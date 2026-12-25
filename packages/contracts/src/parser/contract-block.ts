@@ -18,7 +18,6 @@
  */
 
 import * as ts from "typescript";
-import { labeledStatementsIn } from "@typesugar/core";
 import {
   type ContractCondition,
   type ContractBlockDiagnostic,
@@ -69,34 +68,18 @@ const asContractLabel = (name: string): ContractLabel | undefined =>
  */
 export type ContractLabelKind = (label: string) => ContractLabel | undefined;
 
-/** The labels under their own names (a file that imports them unrenamed). */
-export const contractLabelsByOwnName: ContractLabelKind = asContractLabel;
-
 /**
  * The contract label kinds as `ctx`'s file imports them: a label is a
  * contract block when the file's imports bind it to the `contract` macro;
  * its kind is the name `@typesugar/contracts/syntax` exports it under.
- *
- * A file that imports none of the contract labels uses them under their own
- * names: an explicit `@contract` needs no label import (importing `contract`
- * is the opt-in), and inside it `requires:`/`ensures:`/`assert:` are its
- * blocks. `body` is the function's body, whose labels may be renamed ones.
  */
-export function contractLabelKindIn(
-  ctx: {
-    labelBinding(label: string): { macro: { name: string }; exportName: string } | undefined;
-  },
-  body: ts.Block | undefined
-): ContractLabelKind {
-  const bound: ContractLabelKind = (label) => {
+export function contractLabelKindIn(ctx: {
+  labelBinding(label: string): { macro: { name: string }; exportName: string } | undefined;
+}): ContractLabelKind {
+  return (label) => {
     const binding = ctx.labelBinding(label);
     return binding?.macro.name === "contract" ? asContractLabel(binding.exportName) : undefined;
   };
-  for (const label of CONTRACT_LABELS) if (bound(label)) return bound;
-  for (const { label } of body ? labeledStatementsIn(body) : []) {
-    if (bound(label.text)) return bound;
-  }
-  return (label) => (ctx.labelBinding(label) ? undefined : contractLabelsByOwnName(label));
 }
 
 /**
@@ -108,7 +91,7 @@ export function contractLabelKindIn(
 export function parseContractBlocks(
   body: ts.Block | undefined,
   onDiagnostic?: ContractBlockDiagnostic,
-  kindOf: ContractLabelKind = contractLabelsByOwnName
+  kindOf: ContractLabelKind = asContractLabel
 ): ParsedContractBlocks {
   if (!body) {
     return { requires: [], ensures: [], body: [] };

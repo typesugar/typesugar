@@ -1,11 +1,10 @@
-// DerivedDeclarationReference, DerivedCompanionAccess and MacroDecorator: a
-// derived companion is named directly (`Q.Eq`), and `@derive` decorates a
-// class. A typeclass the type doesn't derive is still an error. From
+// DerivedDeclarationReference and DerivedCompanionAccess: a derived companion
+// is named directly (`Q.Eq`), of a class too. A typeclass the type doesn't derive is still an error. From
 // packages/transformer/tests/cli-companion-access.test.ts.
 import { derive, Eq } from "typesugar";
 import { Debug } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 class P {
   constructor(public x: number) {}
 }

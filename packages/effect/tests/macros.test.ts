@@ -1,6 +1,6 @@
 /**
- * The per-program `@layer` index (service-layer-index.ts): what a program's
- * `@layer` consts provide and require, derived from their declarations.
+ * The per-program layer index (service-layer-index.ts): what a program's
+ * `layer<…>(…)` consts provide and require, derived from their declarations.
  *
  * The end-to-end behaviour (generated code executed against `effect`, several
  * modules, transform orders) is in service-layer-identity.test.ts and
@@ -43,18 +43,16 @@ function constNamed(program: ts.Program, file: string, name: string): ts.Variabl
 }
 
 const SERVICES = `import { service, layer } from "@typesugar/effect";
-@service
+/** @service */
 export interface Database { query(sql: string): unknown }
-@service
+/** @service */
 export interface UserRepo { find(id: string): unknown }
-@layer(Database)
-export const databaseLive = { query: (sql: string) => sql };
-@layer(UserRepo, { requires: [Database] })
-export const userRepoLive = Effect.gen(function* () {});
+export const databaseLive = layer<Database>({ query: (sql: string) => sql });
+export const userRepoLive = layer<UserRepo, [Database]>(Effect.gen(function* () {}));
 `;
 
-describe("@layer index", () => {
-  it("derives what each @layer const provides and requires", () => {
+describe("layer index", () => {
+  it("derives what each layer const provides and requires", () => {
     const program = programOf({ "/s.ts": SERVICES });
     const layers = getProgramLayers(program);
     expect(
@@ -73,8 +71,7 @@ describe("@layer index", () => {
       "/s.ts": SERVICES,
       "/other.ts": `import { layer as provide } from "@typesugar/effect";
 import { Database as Db } from "./s.js";
-@provide(Db)
-export const testDb = { query: (sql: string) => "test" };
+export const testDb = provide<Db>({ query: (sql: string) => "test" });
 `,
     });
     const testDb = getLayerDeclaration(program, constNamed(program, "/other.ts", "testDb"))!;
@@ -112,28 +109,26 @@ export const repo = make<UserRepo, [Db]>(Effect.gen(function* () {})) as unknown
     expect(serviceKey(a.service.symbol!)).not.toBe(serviceKey(b.service.symbol!));
   });
 
-  it("ignores a decorator named layer that is not this package's", () => {
+  it("ignores a function named layer that is not this package's", () => {
     const program = programOf({
       "/own.ts": `import { service } from "@typesugar/effect";
-function layer(_s: unknown) { return (t: unknown) => t; }
-@service
+function layer<T>(impl: unknown) { return impl; }
+/** @service */
 export interface Database { query(sql: string): unknown }
-@layer(Database)
-export const notALayer = {};
+export const notALayer = layer<Database>({});
 `,
       "/other.ts": `import { layer } from "some-other-package";
 import { Database } from "./own.js";
-@layer(Database)
-export const alsoNot = {};
+export const alsoNot = layer<Database>({});
 `,
     });
     expect(getProgramLayers(program)).toEqual([]);
   });
 
-  it("reads each program afresh: an edited file's old @layer is gone", () => {
+  it("reads each program afresh: an edited file's old layer is gone", () => {
     const before = programOf({ "/s.ts": SERVICES });
     expect(getProgramLayers(before)).toHaveLength(2);
-    const after = programOf({ "/s.ts": SERVICES.replace("@layer(Database)\n", "") });
+    const after = programOf({ "/s.ts": SERVICES.replace("layer<Database>(", "other(") });
     expect(getProgramLayers(after).map((l) => l.name)).toEqual(["userRepoLive"]);
   });
 });

@@ -38,16 +38,3 @@ export function invariant<T = any>(
     warnNotEnforced("invariant");
   };
 }
-
-/**
- * Optional explicit marker for `requires:` / `ensures:` blocks: `@contract`.
- * Expanded by the transformer; see the runtime-stub note above.
- *
- * @deprecated Delete it: the blocks are enough in a file that imports
- * `@typesugar/contracts/syntax`.
- */
-export function contract(target: unknown, ...rest: unknown[]): void {
-  void target;
-  void rest;
-  warnNotEnforced("contract");
-}

@@ -11,7 +11,7 @@
 import { describe, it, expect } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MatchError, match as runtimeMatch } from "@typesugar/std";
+import { MatchError } from "@typesugar/std";
 import { transformCode } from "@typesugar/transformer";
 import { transformAndRun } from "./match-exec-helpers.js";
 
@@ -1099,119 +1099,8 @@ export const f = (v: V) => match(v).case({ kind: "a", extra: 1 }).then(1).case({
   });
 });
 
-describe("object-handler form (#6)", () => {
-  it("boolean scrutinee with true/false keys", () => {
-    const r = run(
-      `export const f = (flag: boolean) => match(flag, { true: () => "yes", false: () => "no" });`
-    );
-    const f = r.exports.f as Fn;
-    expect(f(true)).toBe("yes");
-    expect(f(false)).toBe("no");
-  });
-
-  it('string-literal union "1" | "2" compares as strings', () => {
-    const r = run(
-      `export const f = (code: "1" | "2") => match(code, { 1: () => "one", 2: () => "two" });`
-    );
-    const f = r.exports.f as Fn;
-    expect(f("1")).toBe("one");
-    expect(f("2")).toBe("two");
-  });
-
-  it("number scrutinee with numeric keys", () => {
-    const r = run(
-      `export const f = (n: number) => match(n, { 1: () => "one", 2: () => "two", _: () => "many" });`
-    );
-    const f = r.exports.f as Fn;
-    expect(f(1)).toBe("one");
-    expect(f(9)).toBe("many");
-  });
-
-  it("missing _ handler throws a MatchError (not a TypeError)", () => {
-    const r = run(`export const f = (n: number) => match(n, { 1: () => "one" });`);
-    const f = r.exports.f as Fn;
-    expect(f(1)).toBe("one");
-    expect(() => f(2)).toThrow(MatchError);
-  });
-
-  // Handlers for every member of a literal union: the last one needs no
-  // test, and there is no MatchError (and no runtime @typesugar/std import)
-  // after it. A value outside the type takes the last handler, as in the
-  // fluent form's covering arm.
-  it("handlers covering a literal union: no MatchError, no runtime import", () => {
-    const r = run(
-      `export const f = (s: "a" | "b" | "c") => match(s, { "a|b": () => 1, c: () => 2 });`
-    );
-    expect(r.code).not.toContain("MatchError");
-    expect(r.code).not.toContain("@typesugar/std");
-    expect(r.code).not.toContain(`_m === "c"`);
-    const f = r.exports.f as Fn;
-    expect([f("a"), f("b"), f("c")]).toEqual([1, 1, 2]);
-  });
-
-  it("handlers covering every variant: no non-exhaustive throw", () => {
-    const r = run(`type S = { kind: "circle"; r: number } | { kind: "sq"; s: number };
-export const f = (sh: S) => match(sh, { circle: (c) => c.r, sq: (q) => q.s });`);
-    expect(r.code).not.toContain("Non-exhaustive");
-    const f = r.exports.f as Fn;
-    expect(f({ kind: "circle", r: 3 })).toBe(3);
-    expect(f({ kind: "sq", s: 4 })).toBe(4);
-  });
-
-  it("method-shorthand handlers are kept", () => {
-    const r = run(`type S = { kind: "circle"; r: number } | { kind: "sq"; s: number };
-export const f = (sh: S) => match(sh, { circle(c) { return c.r; }, sq: (q) => q.s });`);
-    const f = r.exports.f as Fn;
-    expect(f({ kind: "circle", r: 3 })).toBe(3);
-    expect(f({ kind: "sq", s: 4 })).toBe(4);
-  });
-
-  it("any-typed value defers to the runtime (agrees with it)", () => {
-    const r = run(`export const f = (anyv: any) => match(anyv, { a: () => 1, _: () => 0 });`);
-    const f = r.exports.f as Fn;
-    expect(f("a")).toBe(1);
-    expect(f({ kind: "a" })).toBe(1);
-    expect(f("b")).toBe(0);
-  });
-
-  it("a|b keys on a primitive", () => {
-    const r = run(
-      `export const f = (s: "a" | "b" | "c") => match(s, { "a|b": () => 1, c: () => 2 });`
-    );
-    const f = r.exports.f as Fn;
-    expect(f("b")).toBe(1);
-    expect(f("c")).toBe(2);
-  });
-
-  it("ok: true/false discriminant on a result union", () => {
-    const r = run(`type R = { ok: true; value: number } | { ok: false; error: string };
-export const f = (res: R) => match(res, { true: (r) => 1, false: (r) => 2 });`);
-    const f = r.exports.f as Fn;
-    expect(f({ ok: true, value: 1 })).toBe(1);
-    expect(f({ ok: false, error: "e" })).toBe(2);
-  });
-});
-
-describe("runtime match (#6, #17)", () => {
-  it("splits a|b keys for primitives", () => {
-    expect(runtimeMatch("b" as string, { "a|b": () => 1, _: () => 0 } as never)).toBe(1);
-  });
-
-  it("does not resolve handlers through the prototype chain", () => {
-    expect(runtimeMatch("toString" as string, { _: () => "fallback" } as never)).toBe("fallback");
-    expect(
-      runtimeMatch({ kind: "constructor" } as { kind: string }, { _: () => "fb" } as never)
-    ).toBe("fb");
-  });
-
-  it("matches a function that carries a tag, and never by the function's own name", () => {
-    const tagged = Object.assign(function b() {}, { kind: "a" as const });
-    expect(runtimeMatch(tagged, { a: (f) => f === tagged })).toBe(true);
-    expect(runtimeMatch(tagged as never, { b: () => 1, _: () => 0 } as never)).toBe(0);
-    expect(runtimeMatch(tagged as never, { b: () => 1 } as never, "name" as never)).toBe(1);
-  });
-
-  it("MatchError.throw exists and throws a MatchError", () => {
+describe("MatchError (#17)", () => {
+  it(".throw exists and throws a MatchError", () => {
     expect(() => (MatchError as unknown as { throw(v: unknown): never }).throw(5)).toThrow(
       MatchError
     );

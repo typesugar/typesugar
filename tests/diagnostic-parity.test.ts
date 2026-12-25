@@ -96,7 +96,7 @@ describe("Diagnostic Parity — unified diagnostic suppression pipeline", () => 
     const expected = [...ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES];
     // Note: we can't easily reflect on create*Rule exports, but ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES
     // is maintained alongside the registration function in the same file.
-    expect(expected).toHaveLength(15);
+    expect(expected).toHaveLength(14);
   });
 
   it("OperatorOverload: suppresses TS2365 only where an @op instance rewrites it", () => {
@@ -210,29 +210,6 @@ const s: string = email;
     expect(remaining).toHaveLength(0);
   });
 
-  it("MacroDecorator: suppresses TS1206 for typesugar decorators", () => {
-    registerAllDiagnosticSuppressionRules();
-
-    const { program, diagnostics } = createProgram({
-      "/test.ts": `
-import type { Eq, Ord } from "typesugar";
-/** @derive(Eq, Ord) */
-interface Point {
-  x: number;
-  y: number;
-}
-`,
-    });
-
-    const fileDiags = getDiagnosticsForFile(diagnostics, "/test.ts");
-    const checker = program.getTypeChecker();
-    const filtered = filterDiagnostics(fileDiags, checker, (f) => program.getSourceFile(f));
-
-    // TS1206 should be suppressed if present
-    const remaining1206 = filtered.filter((d) => d.code === 1206);
-    expect(remaining1206).toHaveLength(0);
-  });
-
   it("MacroGenerated: suppresses diagnostics in unmappable positions", () => {
     // MacroGenerated rule needs a positionMapFn that returns null for generated code
     const positionMapFn = (fileName: string, pos: number): number | null => {
@@ -276,7 +253,6 @@ describe("diagnostic suppression rule completeness (Wave 3B)", () => {
       "MatchSwitch", // from @typesugar/macros
       "ContractBlock", // from @typesugar/macros
       "ComprehensionBlock", // from @typesugar/macros
-      "MacroDecorator", // from @typesugar/macros
       "OperatorOverload", // from @typesugar/macros
       "RewrittenOperatorResult", // from @typesugar/macros
       "TypeRewriteAssignment", // from @typesugar/macros
@@ -291,16 +267,16 @@ describe("diagnostic suppression rule completeness (Wave 3B)", () => {
     expect(actualNames).toEqual(expectedNames);
   });
 
-  it("registerAllDiagnosticSuppressionRules with positionMapFn registers exactly 15 rules", () => {
+  it("registerAllDiagnosticSuppressionRules with positionMapFn registers exactly 14 rules", () => {
     const dummyMapFn = () => null;
     const registered = registerAllDiagnosticSuppressionRules({ positionMapFn: dummyMapFn });
-    expect(registered).toHaveLength(15);
+    expect(registered).toHaveLength(14);
     expect(new Set(registered)).toEqual(new Set(ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES));
   });
 
-  it("registerAllDiagnosticSuppressionRules without positionMapFn registers exactly 14 rules", () => {
+  it("registerAllDiagnosticSuppressionRules without positionMapFn registers exactly 13 rules", () => {
     const registered = registerAllDiagnosticSuppressionRules();
-    expect(registered).toHaveLength(14);
+    expect(registered).toHaveLength(13);
     expect(registered).not.toContain("MacroGenerated");
   });
 });

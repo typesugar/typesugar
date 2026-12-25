@@ -1,6 +1,5 @@
 /**
- * `laws(instance, lawGenerator, options)`, the call form of `@laws` (PEP-070
- * D2): a function that registers the tests, given the instance's name and the
+ * `laws(instance, lawGenerator, options)`, tests an instance: a function that registers the tests, given the instance's name and the
  * file's own `describe` and `it` by the macro. Expanded code is run, and the
  * source as written goes through plain TypeScript.
  */
@@ -39,9 +38,7 @@ const OPTIONS = `{ eq: eqNumber, arbitrary: arbNumber, iterations: 7 }`;
 
 function expand(source: string) {
   const r = transformCode(DECLARATIONS + source, { fileName: "laws-call.ts" });
-  // TS9232 is the warning about the decorator, which gives the same tests until it is removed.
-  const messages = r.diagnostics.filter((d) => d.code !== 9232);
-  return { code: r.code, messages: messages.map((d) => `${d.severity} ${d.message}`) };
+  return { code: r.code, messages: r.diagnostics.map((d) => `${d.severity} ${d.message}`) };
 }
 
 /** `describe` and `it` that note each test's outcome in `results`. */
@@ -97,19 +94,6 @@ const SUM = `const sum: Semigroup<number> = { combine: (x, y) => x + y };\n`;
 const MINUS = `const minus: Semigroup<number> = { combine: (x, y) => x - y };\n`;
 
 describe("laws(instance, lawGenerator, options)", () => {
-  it("gives the tests the decorator gives", () => {
-    for (const [name, decl] of [
-      ["sum", SUM],
-      ["minus", MINUS],
-    ]) {
-      const call = run(`${decl}laws(${name}, semigroupLaws, ${OPTIONS});`);
-      const decorator = run(
-        `@laws(semigroupLaws, ${OPTIONS.replace("{", '{ mode: "property-test",')})\n${decl}`
-      );
-      expect([call.results, call.log]).toEqual([decorator.results, decorator.log]);
-    }
-  });
-
   it("runs every law `iterations` times", () => {
     const { results, log } = run(`${SUM}laws(sum, semigroupLaws, ${OPTIONS});`);
     expect(results).toEqual(["sum laws > satisfies associativity: passed"]);
@@ -183,43 +167,12 @@ for (const it of [give]) laws(1, it, { arbitrary: arbNumber });`);
     ]);
   });
 
-  it("the decorator's expansion type-checks for laws with typed parameters", () => {
-    const { code, messages } =
-      expand(`declare const describe: (name: string, fn: () => void) => void;
-declare const it: typeof describe;
-const typedLaws = (_: unknown) => [defineLaw({ name: "l", arity: 1, check: (x: number) => x > 0 })];
-${SUM}
-@laws(typedLaws, { mode: "property-test", arbitrary: arbNumber })
-const other = sum;`);
-    expect(messages).toEqual([]);
-    expect(code).toContain('describe("other laws"');
-    expect(tsc(code.slice(code.indexOf("declare const describe")))).toEqual([]);
-  });
-
-  it.each([
-    ["a statement", `laws(oneLaw);`],
-    ["options", `laws(oneLaw, { iterations: 5 });`],
-    ["parentheses", `(laws(oneLaw));`],
-    ["void", `void laws(oneLaw);`],
-    ["await", `await laws(oneLaw);`],
-    ["an arrow's result", `[1].forEach(() => laws(oneLaw));`],
-    ["a constant", `export const decorate = laws(oneLaw);`],
-    ["the options left out", `laws({ size: 1 }, oneLaw);`],
-  ])("a call with too few arguments is an error: %s", (_name, source) => {
-    const { messages } = expand(`const oneLaw = (s: Semigroup<number>): LawSet => [];\n${source}`);
+  it("was a decorator before, which is an error", () => {
+    const { code, messages } = expand(`@laws(semigroupLaws, { mode: "property-test" })\n${SUM}`);
     expect(messages).toEqual([
-      expect.stringMatching(
-        /^error \[typesugar\] laws takes the instance to test, its laws and the options: laws\(instance, /
-      ),
+      expect.stringMatching(/^error .*`@laws` was removed: write `laws\(instance, myLaws, /),
     ]);
-  });
-
-  it("the decorator's own call is no error", () => {
-    const { messages } = expand(
-      `class C {\n  @laws(() => []) a = 1;\n  @(laws(() => [], {})) b = 1;\n}`
-    );
-    expect(messages.filter((m) => m.includes("takes the instance"))).toEqual([]);
-    expect(runtime.laws(() => [], {})).toBeTypeOf("function");
+    expect(code).not.toContain("describe(");
   });
 });
 
@@ -380,7 +333,7 @@ ${code}`)
       /^TS\d+ at \{\}: .*arbitrary/,
     ],
     [
-      "a mode, which only the decorator has",
+      "an option that there isn't",
       `laws(sum, semigroupLaws, { mode: "property-test", eq: eqNumber, arbitrary: arbNumber });`,
       /^TS\d+ at mode: /,
     ],
@@ -392,4 +345,10 @@ ${code}`)
   ])("rejects %s", (_name, call, error) => {
     expect(tsc(SUM + call)).toEqual([expect.stringMatching(error)]);
   });
+  it.each([`laws(sum)`, `laws(semigroupLaws, ${OPTIONS})`, `laws(sum, semigroupLaws)`])(
+    "rejects a call with too few arguments: %s",
+    (call) => {
+      expect(tsc(`${SUM}${call};`)).toEqual([expect.stringMatching(/^TS2554 at laws/)]);
+    }
+  );
 });

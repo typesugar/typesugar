@@ -90,8 +90,8 @@ const showPoint: Show<Point> = {
 };
 ```
 
-> A tag type-checks under plain `tsc` on any declaration; a decorator outside a class gets TS1206 there
-> (TypeSugar suppresses it). See [JSDoc Tags and Decorators](./guides/jsdoc-vs-decorators.md).
+> A tag type-checks under plain `tsc` on any declaration; a decorator outside a class gets TS1206 there,
+> and TS9232 from typesugar. See [JSDoc Tags and Decorators](./guides/jsdoc-vs-decorators.md).
 
 **Registration:**
 

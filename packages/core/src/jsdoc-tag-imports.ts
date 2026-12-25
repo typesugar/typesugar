@@ -14,8 +14,8 @@ import { globalRegistry } from "./registry.js";
 
 /**
  * The names a JSDoc macro tag refers to by spelling them: the macro itself
- * (`tailrec`), the derives it lists (`@derive(Eq, Clone)`), and, for `@impl` /
- * `@instance`, the typeclass and every type in its text (`Show`, `Option` and
+ * (`tailrec`), the derives it lists (`@derive(Eq, Clone)`), and, for
+ * `@impl`, the typeclass and every type in its text (`Show`, `Option` and
  * `Point` in `@impl Show<Option<Point>[]>`). This reads the tag's syntax, not
  * what any name means. Whether the tag is at a real tag position is the
  * caller's check ({@link isJSDocTagAtLineStart}).
@@ -23,7 +23,7 @@ import { globalRegistry } from "./registry.js";
 export function jsDocTagSpelledNames(tag: ts.JSDocTag): string[] {
   const macro = tag.tagName.text;
   if (macro === "derive" || macro === "deriving") return [macro, ...deriveTagNames(tag)];
-  if (macro !== "impl" && macro !== "instance") return [macro];
+  if (macro !== "impl") return [macro];
   const comment =
     typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
   return [macro, ...namesInTypeText(comment ?? "")];

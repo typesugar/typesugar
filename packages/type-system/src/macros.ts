@@ -1648,9 +1648,7 @@ function effectKindsFromArgs(args: readonly ts.Expression[]): EffectKind[] {
 }
 
 /**
- * Read the `@pure` / `@effect(...)` annotation written on a declaration's own
- * decorators (TypeScript keeps decorators on function declarations in
- * `modifiers`) or JSDoc tags. Returns undefined for an unannotated declaration.
+ * Read the `@effect(...)` tag on a declaration. Returns undefined without one.
  *
  * A tag counts where it runs the macro, in a file that imports this package,
  * and in a `.d.ts`, which keeps the tag but may have lost that import.
@@ -1660,15 +1658,6 @@ function readEffectAnnotation(
   decl: ts.Declaration
 ): EffectAnnotation | undefined {
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
-  for (const mod of decl.modifiers ?? []) {
-    if (!ts.isDecorator(mod)) continue;
-    const name = typesugarDecoratorName(checker, mod);
-    if (name === "pure") return { name: declName(decl), pure: true, effects: new Set() };
-    if (name === "effect") {
-      const args = ts.isCallExpression(mod.expression) ? mod.expression.arguments : [];
-      return { name: declName(decl), pure: false, effects: new Set(effectKindsFromArgs(args)) };
-    }
-  }
   const file = decl.getSourceFile();
   if (!file.isDeclarationFile && !fileImportsModule(file, TYPE_SYSTEM_MODULE)) return undefined;
   for (const tag of ts.getJSDocTags(decl)) {

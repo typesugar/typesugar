@@ -18,19 +18,10 @@ import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
 import { reflectAttribute, typeInfoMacro, fieldNamesMacro, validatorMacro } from "./reflect.js";
-import {
-  includeStrMacro,
-  includeBytesMacro,
-  includeJsonMacro,
-  includeTextMacro,
-} from "./include.js";
+import { includeStrMacro, includeBytesMacro, includeJsonMacro } from "./include.js";
 import { cfgMacro, cfgAttrMacro } from "./cfg.js";
 import { configWhenMacro, configWhenAttrMacro } from "./config-when.js";
-import {
-  extensionAttribute,
-  registerExtensionsMacro,
-  registerExtensionMacro,
-} from "./extension.js";
+import { extensionAttribute } from "./extension.js";
 
 describe("#2: context-dependent macros are not cacheable", () => {
   const macros = {
@@ -41,14 +32,11 @@ describe("#2: context-dependent macros are not cacheable", () => {
     includeStrMacro,
     includeBytesMacro,
     includeJsonMacro,
-    includeTextMacro,
     cfgMacro,
     cfgAttrMacro,
     configWhenMacro,
     configWhenAttrMacro,
     extensionAttribute,
-    registerExtensionsMacro,
-    registerExtensionMacro,
   };
   for (const [name, macro] of Object.entries(macros)) {
     it(`${name} has cacheable: false`, () => {

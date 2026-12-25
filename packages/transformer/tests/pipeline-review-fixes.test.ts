@@ -119,12 +119,12 @@ export const y = 1;
   });
 });
 
-describe("finding #9: expression-position let: works on the FIRST file (macro packages loaded before the gate)", () => {
+describe("finding #9: expression-position seq: works on the FIRST file (macro packages loaded before the gate)", () => {
   it("arrow-body let:/yield: expands and runs without pre-importing @typesugar/std/macros", async () => {
     const file = path.join(VDIR, "first-file-let.ts");
     const code = `import "@typesugar/std/syntax/do";
 export const f = () =>
-let: {
+seq: {
   x << [1, 2];
 }
 yield: { x * 10 }
@@ -430,7 +430,7 @@ describe("macros-typeclass #6 (pipeline side): derivation caches are cleared per
       out.dispose();
       return text;
     };
-    const header = `import { derive } from "@typesugar/macros";\nimport type { Eq } from "typesugar";\n@derive(Eq)\nexport class Point { constructor(`;
+    const header = `import { derive } from "@typesugar/macros";\nimport type { Eq } from "typesugar";\n/** @derive(Eq) */\nexport class Point { constructor(`;
     const first = run(`${header}public x: number) {} }\n`);
     expect(first).toContain("a.x === b.x");
     const second = run(`${header}public x: number, public y: number) {} }\n`);

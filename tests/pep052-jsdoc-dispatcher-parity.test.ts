@@ -2,10 +2,10 @@
  * PEP-052 Wave 8 — JSDoc dispatcher unification gate.
  *
  * Before this wave, transformer-core's JSDoc/decorator dispatchers had no
- * special case for `@derive`/`@deriving` (PEP-032 deleted the standalone
+ * special case for `@derive` (PEP-032 deleted the standalone
  * `derive` ATTRIBUTE macro, so both pipelines must route it through
  * `globalRegistry.getDerive` directly instead of the ordinary attribute
- * lookup) — `@deriving` JSDoc tags emitted a false "unknown macro" warning
+ * lookup) — `@derive` JSDoc tags emitted a false "unknown macro" warning
  * and real `@derive(...)` decorators silently no-op'd. `@adt` was simply
  * missing from transformer-core's `JSDOC_MACRO_TAGS` map entirely, so it was
  * never even recognized as a macro-triggering tag.
@@ -25,16 +25,16 @@ function errorsOf(diags: { severity: string }[]) {
   return diags.filter((d) => d.severity === "error");
 }
 
-describe("PEP-052 Wave 8: @deriving JSDoc tag — parity between legacy and transformer-core", () => {
+describe("PEP-052 Wave 8: @derive JSDoc tag — parity between legacy and transformer-core", () => {
   it("both pipelines derive Eq from a JSDoc tag", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 export interface Point { x: number; y: number; }
     `.trim();
 
-    const legacy = transformCode(code, { fileName: "parity-deriving-eq-legacy.ts" });
-    const core = transformCodeInMemory(code, { fileName: "parity-deriving-eq-core.ts" });
+    const legacy = transformCode(code, { fileName: "parity-derive-eq-legacy.ts" });
+    const core = transformCodeInMemory(code, { fileName: "parity-derive-eq-core.ts" });
 
     expect(errorsOf(legacy.diagnostics)).toEqual([]);
     expect(errorsOf(core.diagnostics)).toEqual([]);
@@ -45,15 +45,15 @@ export interface Point { x: number; y: number; }
     expect(core.code).toContain("Eq");
   });
 
-  it("both pipelines derive multiple typeclasses from one @deriving tag", () => {
+  it("both pipelines derive multiple typeclasses from one @derive tag", () => {
     const code = `
 import type { Eq, Show } from "typesugar";
-/** @deriving Eq, Show */
+/** @derive Eq, Show */
 export interface Range { start: number; end: number; }
     `.trim();
 
-    const legacy = transformCode(code, { fileName: "parity-deriving-multi-legacy.ts" });
-    const core = transformCodeInMemory(code, { fileName: "parity-deriving-multi-core.ts" });
+    const legacy = transformCode(code, { fileName: "parity-derive-multi-legacy.ts" });
+    const core = transformCodeInMemory(code, { fileName: "parity-derive-multi-core.ts" });
 
     expect(errorsOf(legacy.diagnostics)).toEqual([]);
     expect(errorsOf(core.diagnostics)).toEqual([]);
@@ -63,31 +63,15 @@ export interface Range { start: number; end: number; }
     }
   });
 
-  it("both pipelines accept @derive (not just @deriving) as a JSDoc tag", () => {
-    const code = `
-import type { Eq } from "typesugar";
-/** @derive Eq */
-export interface Coord { x: number; y: number; }
-    `.trim();
-
-    const legacy = transformCode(code, { fileName: "parity-derive-tag-legacy.ts" });
-    const core = transformCodeInMemory(code, { fileName: "parity-derive-tag-core.ts" });
-
-    expect(errorsOf(legacy.diagnostics)).toEqual([]);
-    expect(errorsOf(core.diagnostics)).toEqual([]);
-    expect(legacy.code).toContain("Eq");
-    expect(core.code).toContain("Eq");
-  });
-
-  it("both pipelines strip optional wrapping parens: @deriving (Eq, Show)", () => {
+  it("both pipelines strip optional wrapping parens: @derive (Eq, Show)", () => {
     const code = `
 import type { Eq, Show } from "typesugar";
-/** @deriving (Eq, Show) */
+/** @derive (Eq, Show) */
 export interface Wrapped { value: number; }
     `.trim();
 
-    const legacy = transformCode(code, { fileName: "parity-deriving-parens-legacy.ts" });
-    const core = transformCodeInMemory(code, { fileName: "parity-deriving-parens-core.ts" });
+    const legacy = transformCode(code, { fileName: "parity-derive-parens-legacy.ts" });
+    const core = transformCodeInMemory(code, { fileName: "parity-derive-parens-core.ts" });
 
     expect(errorsOf(legacy.diagnostics)).toEqual([]);
     expect(errorsOf(core.diagnostics)).toEqual([]);
@@ -98,11 +82,11 @@ export interface Wrapped { value: number; }
   });
 });
 
-describe("PEP-052 Wave 8: real @derive(...) decorator — parity between legacy and transformer-core", () => {
-  it("both pipelines expand a real @derive(Eq) decorator on a class", () => {
+describe("PEP-052 Wave 8: a @derive(...) tag on a class — parity between legacy and transformer-core", () => {
+  it("both pipelines expand @derive(Eq) on a class", () => {
     const code = `
 import { derive, Eq } from "typesugar";
-@derive(Eq)
+/** @derive(Eq) */
 export class Point2 { constructor(public x: number, public y: number) {} }
     `.trim();
 
@@ -113,9 +97,6 @@ export class Point2 { constructor(public x: number, public y: number) {} }
     expect(errorsOf(core.diagnostics)).toEqual([]);
     expect(legacy.code).toContain("Eq");
     expect(core.code).toContain("Eq");
-    // The decorator itself must be stripped from the output in both.
-    expect(legacy.code).not.toContain("@derive(Eq)");
-    expect(core.code).not.toContain("@derive(Eq)");
   });
 });
 
@@ -171,7 +152,7 @@ describe("PEP-052 Wave 8: derive diagnostics (TS9101/TS9103/TS9104) — parity b
   it("both pipelines report TS9101 for a function-typed field", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 interface HasFunction { x: number; callback: () => void; }
     `.trim();
 
@@ -192,7 +173,7 @@ interface HasFunction { x: number; callback: () => void; }
   it("both pipelines report TS9103 for a union without a discriminant", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 type NoDiscriminant = { name: string } | { age: number };
     `.trim();
 
@@ -206,7 +187,7 @@ type NoDiscriminant = { name: string } | { age: number };
   it("both pipelines report TS9104 for an empty interface", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 interface EmptyType {}
     `.trim();
 
@@ -229,7 +210,7 @@ interface EmptyType {}
     // reporting "no fields" here.
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 class HasOnlyMethods { getValue() { return 1; } get computed() { return 2; } }
     `.trim();
 
@@ -258,7 +239,7 @@ class HasOnlyMethods { getValue() { return 1; } get computed() { return 2; } }
   it("neither pipeline reports TS9103 for an ordinary (non-union) product type", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 type Wrapper = { value: number };
     `.trim();
 

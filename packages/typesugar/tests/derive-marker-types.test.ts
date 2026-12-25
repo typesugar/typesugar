@@ -89,7 +89,7 @@ export const sameCore: [
 ] = [true, true, true];
 export const isKind: MacroKind = "expression";
 export const sameFpShow: Same<Show<number>, fp.Show<number>> = true;
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 ${POINT}
 const p = new Point(1, 2);
 export const copy = summon<Clone<Point>>().clone(p);
@@ -108,7 +108,7 @@ it("the transformer: an unannotated summon result drives `===`, and a renamed ma
   const r = transformCode(
     `import "@typesugar/std/syntax/eq/ops";
 import { derive, summon, Eq, Clone, Clone as Copyable } from "typesugar";
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 ${POINT}
 const p = new Point(1, 2);
 const copy = summon<Clone<Point>>().clone(p);

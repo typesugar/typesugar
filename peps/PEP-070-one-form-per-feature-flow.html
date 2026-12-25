@@ -340,11 +340,11 @@
           h: 60,
           fill: "--w3",
           title: "Retired form",
-          tag: "Wave 3: warning with a fix",
+          tag: "Wave 4: an error, removed",
           wave: "Wave 3 (M), then Wave 4 (M)",
           today:
             "Works silently, except <code>@deriving</code> and <code>registerExtension(s)</code>, which are already deprecated.",
-          prop: "Wave 3: a warning names the replacement and carries a structured fix; the form still works. Wave 4: an error that names the replacement, and the old code path is deleted.",
+          prop: "Wave 3: a warning names the replacement and carries a structured fix; the form still works. Wave 4 (done): TS9232 is an error that names the replacement, and the old code is deleted. A renamed label or tag, and a decorator that has a tag, still expand after the error, through the kept form's code.",
           inputs:
             'One of: <code>match(x, { … })</code>, <code>let:</code>, <code>all:</code>, <code>@instance</code>, <code>@contract</code>, <code>@deriving</code>, <code>"use extension"</code>, <code>registerExtension(s)</code>, <code>includeText</code>, <code>@mock</code>, or a decorator that D2 retires.',
           outputs: "A warning or error, and a fix.",
@@ -362,7 +362,7 @@
           tag: "Wave 3: rewrites the file",
           wave: "Wave 3 (M)",
           today: "No such command. No diagnostic carries a structured fix.",
-          prop: "Applies the fixes. Handlers that are function references, or take the whole variant, are left for a person, with the reason.",
+          prop: "Applies the fixes. Handlers that are function references, or take the whole variant, are left for a person, with the reason. Since Wave 4 it only renames, and turns decorators into tags; 0.5's <code>fix</code> does the larger rewrites.",
           inputs: "Fixes from <code>typesugar check --json</code>.",
           outputs: "The source file in the kept form.",
           decisions: "None.",
@@ -401,7 +401,7 @@
           inputs: "The benchmark's tasks and hidden tests.",
           outputs: "Solve rate, cost, and which forms agents used.",
           decisions:
-            "If agents do worse with the chain than with handlers, revisit D1 before Wave 4.",
+            "If agents do worse with the chain than with handlers, revisit D1 before Wave 4. That wasn't measured, so D1 stood.",
           checks: "Each result carries its interval.",
         },
       ];

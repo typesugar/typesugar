@@ -414,7 +414,7 @@ interface ImplicitRequest {
   readonly passed: "itself" | "inside" | undefined;
   /**
    * Whether the call's arguments are for `types` in the place of `wanted`,
-   * also those that use a `let:` block's bindings. `isFor` says so of a type
+   * also those that use a `seq:` block's bindings. `isFor` says so of a type
    * and the one that an argument has in its place: undefined when it can't tell.
    */
   given(
@@ -889,8 +889,8 @@ export function transformImplicitsCall(
       }
     }
 
-    // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`/
-    //    `@instance` value for this typeclass + concrete type. Recursive and
+    // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`
+    //    value for this typeclass + concrete type. Recursive and
     //    registry-free — the file brings the instance into scope by importing it.
     //    Registry shape (CLAUDE.md): resolveInstance reads the live same-pass
     //    `getSynthesized` table alongside the pass-start scan.

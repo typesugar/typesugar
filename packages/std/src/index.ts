@@ -28,8 +28,7 @@
  * ## Macros
  *
  * - `match()` — zero-cost pattern matching with exhaustiveness checking
- *   (fluent `.case(...).if(...).then(...).else(...)` chains, or a handler
- *   object `match(value, { ... })`)
+ *   (`.case(...).if(...).then(...).else(...)` chains)
  * - `seq:` / `yield:` and `par:` / `yield:` — do-notation for monadic types
  *
  * @example
@@ -79,7 +78,7 @@ export * from "./data";
 // imports `typescript`) and are loaded by the transformer at build time — they
 // must NOT be bundled into this runtime `.` entry. Here we re-export only the
 // `typescript`-free runtime surface that application code calls directly:
-//   - `match` — runtime fallback dispatch (the fluent chain is macro-expanded)
+//   - `match` — throws at run time: the macro expands the chain
 //   - `registerStdInstances` — runtime no-op stub (registration is compile-time)
 export {
   match,

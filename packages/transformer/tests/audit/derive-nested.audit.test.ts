@@ -18,9 +18,9 @@ describe("audit F21: @derive(Eq) on a product type with a user-typed field", () 
     const result = transformOne(`
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
-@derive(Eq)
+/** @derive(Eq) */
 class Inner { constructor(public v: number) {} }
-@derive(Eq)
+/** @derive(Eq) */
 class Outer { constructor(public inner: Inner, public n: number) {} }
 declare const o1: Outer; declare const o2: Outer;
 export const same = o1 === o2;
@@ -43,7 +43,7 @@ export const eqInner: Eq<Inner> = { equals: (a, b) => a.v === b.v, notEquals: (a
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
 import { Inner, eqInner } from "./inner";
-@derive(Eq)
+/** @derive(Eq) */
 class Outer { constructor(public inner: Inner, public n: number) {} }
 declare const o1: Outer; declare const o2: Outer;
 export const same = o1 === o2;
@@ -58,9 +58,9 @@ export const same = o1 === o2;
     const result = transformOne(`
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
-@derive(Eq)
+/** @derive(Eq) */
 class Inner { constructor(public v: number) {} }
-@derive(Eq)
+/** @derive(Eq) */
 class Outer { constructor(public inner: Inner, public n: number) {} }
 `);
     // Before the #80–#83 stack this emitted "Unknown derive: 'Eq'", naming the
@@ -75,7 +75,7 @@ describe("audit F22: @derive(Eq) on a product type with an array field", () => {
     const result = transformOne(`
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
-@derive(Eq)
+/** @derive(Eq) */
 class Tags { constructor(public tags: string[]) {} }
 declare const t1: Tags; declare const t2: Tags;
 export const same = t1 === t2;
@@ -150,7 +150,7 @@ describe("controls (must stay green)", () => {
     const result = transformOne(`
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
-@derive(Eq)
+/** @derive(Eq) */
 class Point { constructor(public x: number, public y: number) {} }
 declare const p1: Point; declare const p2: Point;
 export const same = p1 === p2;

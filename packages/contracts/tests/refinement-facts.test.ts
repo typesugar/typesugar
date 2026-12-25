@@ -100,28 +100,8 @@ export type Unparsed = Refined<number, "Unparsed">;
  */
 export type LowerNonEmpty = Refined<string, "LowerNonEmpty">;
 `,
-  "src/reexport.ts": `export { decidable } from "@typesugar/contracts";
-`,
-  "src/redecorated.ts": `import type { Refined } from "@typesugar/type-system";
-import { decidable } from "./reexport.js";
-import * as C from "@typesugar/contracts";
-/** @refinement $ > 0 */
-@decidable("compile-time")
-export type ViaReexport = Refined<number, "ViaReexport">;
-/** @refinement $ > 0 */
-@C.decidable("decidable", "linear")
-export type ViaNamespace = Refined<number, "ViaNamespace">;
-`,
-  "src/local-decidable.ts": `import type { Refined } from "@typesugar/type-system";
-function decidable(_level: string): any { return () => {}; }
-/** @refinement $ > 0 */
-@decidable("compile-time")
-export type NotContracts = Refined<number, "NotContracts">;
-`,
   "src/use.ts": `import type { Refined, Positive, Port, Vec, NonNegative, Finite, Email, Uuid } from "@typesugar/type-system";
 import type { Dollars, Price, Tpl, AllPos, Captures, Pre, BadParam, Unparsed, LowerNonEmpty } from "./dollar.js";
-import type { ViaReexport, ViaNamespace } from "./redecorated.js";
-import type { NotContracts } from "./local-decidable.js";
 import type { Positive as Pos2 } from "@typesugar/type-system";
 import type { Pos as PosA } from "./a/pos.js";
 import type { Pos as PosB } from "./b/pos.js";
@@ -159,9 +139,6 @@ export declare function f<N extends number, M extends number>(
   badParam: BadParam<1>,
   unparsed: Unparsed,
   lower: LowerNonEmpty,
-  viaReexport: ViaReexport,
-  viaNamespace: ViaNamespace,
-  notContracts: NotContracts
 ): void;
 `,
 };
@@ -393,24 +370,11 @@ describe("predicates are substituted on the syntax tree", () => {
   });
 });
 
-describe("@widens and @decidable resolve through the checker", () => {
+describe("@widens resolves through the checker", () => {
   it("@widens naming a type that is not refined (TS's intrinsic Lowercase) is reported", () => {
     const lower = useOf("lower")!.refinement;
     expect(lower.widens.length).toBe(0);
     expect(lower.problems.some((p) => p.includes('"Lowercase"'))).toBe(true);
     expect(factsOf("lower")).toEqual(["lower.length > 0"]);
-  });
-
-  it("@decidable(...) imported through a local re-export or a namespace is recognised", () => {
-    expect(useOf("viaReexport")!.refinement.decidability).toBe("compile-time");
-    const ns = useOf("viaNamespace")!.refinement;
-    expect({ d: ns.decidability, s: ns.preferredStrategy }).toEqual({
-      d: "decidable",
-      s: "linear",
-    });
-  });
-
-  it("a local function that happens to be named decidable is not the attribute", () => {
-    expect(useOf("notContracts")!.refinement.decidability).toBeUndefined();
   });
 });

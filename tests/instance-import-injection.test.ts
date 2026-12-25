@@ -70,7 +70,7 @@ interface Point {
 
 // @derive(Eq) should generate code that references eqNumber
 // and the import should already exist (explicitly imported)
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;
@@ -100,7 +100,7 @@ interface Point {
     const code = `
 import type { Eq } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;
@@ -123,7 +123,7 @@ interface Point {
     const code = `
 import type { Eq } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Pair {
   first: number;
   second: string;
@@ -152,7 +152,7 @@ const eqNumber: Eq<number> = {
   notEquals: (a: number, b: number): boolean => a !== b,
 };
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;
@@ -196,7 +196,7 @@ import { eqNumber } from "./lib-instances";
 
 import type { Eq } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;
@@ -242,7 +242,7 @@ export const eqNumber: Eq<number> = {
     const consumerCode = `
 import { Eq, eqNumber } from "./library";
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;

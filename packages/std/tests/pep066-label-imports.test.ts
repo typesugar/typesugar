@@ -61,7 +61,7 @@ const errors = (r: { diagnostics: { severity: string }[] }) =>
 describe("PEP-066 §6: labels are imported names", () => {
   it("expands a label imported under another name, and removes the import", () => {
     const code = `
-import { let as doLet } from "@typesugar/std/syntax/do";
+import { seq as doLet } from "@typesugar/std/syntax/do";
 doLet: {
   x << [1, 2, 3];
 }
@@ -77,27 +77,27 @@ yield: { x * 2 }
 
   it("leaves the label's own name unbound after a renaming import", () => {
     const code = `
-import { let as doLet } from "@typesugar/std/syntax/do";
-let: {
+import { seq as doLet } from "@typesugar/std/syntax/do";
+seq: {
   x << [1, 2, 3];
 }
 yield: { x }
 `;
     const result = transformCode(code, { fileName: "pep066-own-name.ts" });
-    expect(result.code).toContain("let: {");
+    expect(result.code).toContain("seq: {");
     expect(result.diagnostics.some((d) => d.code === 9224)).toBe(true);
   });
 
   it("brings in only the labels a file names", () => {
     const code = `
 import { par } from "@typesugar/std/syntax/do";
-let: {
+seq: {
   x << [1, 2, 3];
 }
 yield: { x }
 `;
     const result = transformCode(code, { fileName: "pep066-only-par.ts" });
-    expect(result.code).toContain("let: {");
+    expect(result.code).toContain("seq: {");
     const hint = result.diagnostics.find((d) => d.code === 9224);
     expect(hint?.message).toContain("letYield");
   });
@@ -172,7 +172,7 @@ par: {
         isApplied: f.preferred && f.safe,
       }));
     };
-    const LET = `let: {\n  x << [1];\n}\nyield: { x }\n`;
+    const LET = `seq: {\n  x << [1];\n}\nyield: { x }\n`;
     const ADD_DO = `import "@typesugar/std/syntax/do";`;
 
     it("is applied when it is the only one", () => {
@@ -204,7 +204,7 @@ par: {
     const code = `
 import "@typesugar/std/syntax/do";
 import "${YIELD_MODULE}";
-let: {
+seq: {
   x << [1];
 }
 yield: { x }
@@ -216,8 +216,8 @@ yield: { x }
 
   it("follows a re-export: effect's do module offers std's labels", () => {
     const code = `
-import { let as effLet } from "@typesugar/effect/syntax/do";
-effLet: {
+import { seq as effSeq } from "@typesugar/effect/syntax/do";
+effSeq: {
   x << [1, 2];
 }
 yield: { x }
@@ -225,12 +225,12 @@ yield: { x }
     const result = transformCode(code, { fileName: "pep066-effect.ts" });
     expect(errors(result)).toEqual([]);
     expect(result.code).toContain(".map(");
-    expect(result.code).not.toContain("effLet");
+    expect(result.code).not.toContain("effSeq");
   });
 
   it("does not report a label-only import as unused (TS6133)", async () => {
     const { createLabelImportRule } = await import("@typesugar/macros");
-    const code = `import { let as doLet } from "@typesugar/std/syntax/do";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`;
+    const code = `import { seq as doLet } from "@typesugar/std/syntax/do";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`;
     // Inside the package, so `@typesugar/std/syntax/do` resolves from it.
     const fileName = new URL("./pep066-unused.virtual.ts", import.meta.url).pathname;
     const host = ts.createCompilerHost({ noUnusedLocals: true, module: ts.ModuleKind.ESNext });
@@ -308,7 +308,7 @@ yield: { x }
   it("where the import resolves, the module's own exports decide, not its specifier", () => {
     const stub = { path: "/v/app/stub.ts", text: "export const other = 1;\n" };
     expect(labelsWithModule(`import "@typesugar/std/syntax/do";`, stub)).toEqual([]);
-    expect(labelsWithModule(`import { let as d } from "@typesugar/std/syntax/do";`, stub)).toEqual(
+    expect(labelsWithModule(`import { seq as d } from "@typesugar/std/syntax/do";`, stub)).toEqual(
       []
     );
   });
@@ -339,7 +339,7 @@ yield: { x }
   it("the label table holds no AST nodes (it outlives the program)", () => {
     const fileName = new URL("./pep066-no-nodes.ts", import.meta.url).pathname;
     transformCode(
-      `import { let as doLet } from "@typesugar/std/syntax/do";\nimport "@typesugar/std/syntax/do";\nimport "${OTHER_MODULE}";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`,
+      `import { seq as doLet } from "@typesugar/std/syntax/do";\nimport "@typesugar/std/syntax/do";\nimport "${OTHER_MODULE}";\ndoLet: {\n  x << [1];\n}\nyield: { x }\n`,
       { fileName }
     );
     const bindings = [...globalResolutionScope.getLabelBindings(fileName).values()];

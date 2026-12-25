@@ -46,7 +46,7 @@ describe("comprehension macro registration", () => {
 
 describe("let:/yield: transformation", () => {
   it("transforms single bind to map", () => {
-    const result = transform(`let: { x << [1, 2, 3]; } yield: { x * 2 }`, {
+    const result = transform(`seq: { x << [1, 2, 3]; } yield: { x * 2 }`, {
       fileName: "let-single.ts",
     });
     expect(errorsOf(result)).toHaveLength(0);
@@ -56,7 +56,7 @@ describe("let:/yield: transformation", () => {
 
   it("transforms multiple binds to flatMap chain", () => {
     const code = `
-let: {
+seq: {
   x << [1, 2, 3];
   y << [x * 10, x * 20];
 }
@@ -85,7 +85,7 @@ yield: { x + y }
 
   it("handles guard steps", () => {
     const code = `
-let: {
+seq: {
   x << [1, 2, 3, 4, 5];
   if (x % 2 === 0) {}
 }
@@ -98,7 +98,7 @@ yield: { x }
 
   it("handles pure map steps", () => {
     const code = `
-let: {
+seq: {
   x << [1, 2, 3];
   doubled = x * 2;
 }
@@ -111,7 +111,7 @@ yield: { doubled }
 
   it("let: without yield: uses implicit return", () => {
     const code = `
-let: {
+seq: {
   x << [1, 2, 3];
   y << [x * 10];
 }
@@ -147,7 +147,7 @@ yield: { a + b }
     const code = `
 declare function fetchA(): Promise<string>;
 declare function fetchB(): Promise<number>;
-all: {
+par: {
   a << fetchA();
   b << fetchB();
 }
@@ -176,7 +176,7 @@ yield: { user }
 });
 
 // ============================================================================
-// Nested parallel blocks: par:/all: inside seq:/let:
+// Nested parallel blocks: par:/all: inside seq:
 // ============================================================================
 
 describe("nested par: inside seq:", () => {
@@ -226,14 +226,14 @@ yield: { a + b + c + d }
     expect((result.code.match(/Promise\.all/g) || []).length).toBe(2);
   });
 
-  it("nested all: inside let: works (mixed aliases)", () => {
+  it("nested all: inside seq: works (mixed aliases)", () => {
     const code = `
 declare function loadConfig(): Promise<{ url: string }>;
 declare function fetchUsers(c: { url: string }): Promise<string[]>;
 declare function fetchProducts(c: { url: string }): Promise<number[]>;
-let: {
+seq: {
   config << loadConfig();
-  all: {
+  par: {
     users << fetchUsers(config);
     products << fetchProducts(config);
   }
@@ -252,8 +252,8 @@ yield: { config }
 // ============================================================================
 
 describe("comprehension error reporting", () => {
-  it("errors on empty let: block", () => {
-    const result = transform(`let: {} yield: { 42 }`, { fileName: "empty-let.ts" });
+  it("errors on empty seq: block", () => {
+    const result = transform(`seq: {} yield: { 42 }`, { fileName: "empty-let.ts" });
     expect(errorsOf(result).length).toBeGreaterThan(0);
   });
 

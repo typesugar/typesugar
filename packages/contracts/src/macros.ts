@@ -32,7 +32,7 @@ export { oldMacro } from "./macros/old.js";
 export { contractAttribute } from "./macros/contract.js";
 export { invariantAttribute } from "./macros/invariant.js";
 export { decidableAttribute } from "./macros/decidable.js";
-export { lawsAttribute, lawsMacro, type LawsDecoratorOptions } from "./macros/laws.js";
+export { lawsAttribute, lawsMacro } from "./macros/laws.js";
 
 // --- Checks on the ways to make a refined value, whose types the prover trusts ---
 import "@typesugar/type-system/macros"; // casts, `any` and unsafeRefine

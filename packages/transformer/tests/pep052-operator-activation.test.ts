@@ -40,7 +40,7 @@ export interface Eq<A> {
 
 export interface Point { x: number; y: number; }
 
-/** @instance */
+/** @impl */
 export const eqPoint: Eq<Point> = {
   equals: (a, b) => a.x === b.x && a.y === b.y,
   notEquals: (a, b) => !(a.x === b.x && a.y === b.y),
@@ -114,7 +114,7 @@ export interface Same<A> {
   same(a: A, b: A): boolean;
 }
 export interface Point { x: number; y: number; }
-/** @instance */
+/** @impl */
 export const samePoint: Same<Point> = { same: (a, b) => a.x === b.x && a.y === b.y };
 `.trim();
     const SAME_OPS_MARKER = `/** @syntax-operators Same */\nexport type { Same } from "./ambig-lib";\n`;
@@ -198,7 +198,7 @@ export interface Eq<A> {
   isSame(a: A, b: A): boolean;
 }
 export interface Point { x: number; y: number; }
-/** @instance */
+/** @impl */
 export const eqPoint: Eq<Point> = { isSame: (a, b) => a.x === b.x };
 `.trim();
     const consumer = `
@@ -299,7 +299,7 @@ export interface Range<A> {
   same(a: A, b: A): boolean;
 }
 export interface Span { lo: number; hi: number; }
-/** @instance */
+/** @impl */
 export const rangeSpan: Range<Span> = { same: (a, b) => a.lo === b.lo && a.hi === b.hi };
 `.trim(),
       "range-ops.ts": `/** @syntax-operators Range */\nexport const __m = true;\nexport type { Range } from "./range-lib";\n`,

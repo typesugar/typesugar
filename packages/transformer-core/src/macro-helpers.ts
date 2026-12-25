@@ -138,7 +138,39 @@ function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
  */
 export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | undefined {
   const name = tag.tagName.text;
-  return isMacroTagName(sourceFileOf(node), name) ? name : undefined;
+  const file = sourceFileOf(node);
+  if (!isMacroTagName(file, name)) return undefined;
+  const macro = lookupMacroByName(file, name, "attribute");
+  const isRemoved = macro?.kind === "attribute" && macro.form === "retired";
+  return isRemoved && !isRemovedFormTag(file, tag, macro, node) ? undefined : name;
+}
+
+/**
+ * Is `tag` a use of the removed macro of its name, and not documentation?
+ * `@instance` is a tag of JSDoc itself, and `@contract callers hold the lock`
+ * or `@layer infrastructure` is prose. A file that imports no macro package
+ * uses none, unless the function has a labeled block: `/** @contract *\/` ran
+ * one without an import, which must not stop without a word.
+ */
+function isRemovedFormTag(
+  file: ts.SourceFile | undefined,
+  tag: ts.JSDocTag,
+  macro: AttributeMacro,
+  node: ts.Node
+): boolean {
+  if (!file) return false;
+  if (!importsMacroModule(file)) return !tag.comment && hasLabeledBlock(node);
+  // `@instance Show<P>` had its instance as text.
+  return !!macro.renamedTo || file.text[tag.tagName.end] === "(" || !tag.comment;
+}
+
+function hasLabeledBlock(node: ts.Node): boolean {
+  const body = ts.isFunctionLike(node) ? (node as ts.FunctionLikeDeclaration).body : undefined;
+  return (
+    !!body &&
+    ts.isBlock(body) &&
+    body.statements.some((s) => ts.isLabeledStatement(s) && ts.isBlock(s.statement))
+  );
 }
 
 /** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
@@ -187,19 +219,13 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 }
 
 /** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
-const TAGS_WITH_TEXT: ReadonlySet<string> = new Set([
-  "typeclass",
-  "impl",
-  "instance",
-  "adt",
-  "opaque",
-]);
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "adt", "opaque"]);
 
 /**
  * The macro tags that run nothing where they are, and why. They are reported,
  * since they may be meant: above the last comment, each that does something in
  * it; later on a line, one with its arguments (`a @pure function` is prose).
- * A built-in tag only in a file that imports a macro package: `@instance` and
+ * A built-in tag only in a file that imports a macro package: `@impl` and
  * `@extension` are words of other tools too.
  */
 function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
@@ -347,7 +373,9 @@ export function applyMemberTags(
     if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
       macro.checkMember?.(ctx, member);
       if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
-      if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
+      // `/** @instance */` on a member is JSDoc's own tag.
+      const isRemoved = macro.form === "retired" && !macro.renamedTo;
+      if (!(macro.expandsTaggedMembers || isRemoved) || !ts.isClassElement(member)) continue;
       const args = literalTagArgs(ctx, tag, name);
       if (args) sources.push({ ...tagSource(ctx, tag, name, args, member), macro });
     }
@@ -717,10 +745,20 @@ function literalTagArgs(
   if (!macro) return parseJSDocMacroArgs(ctx, tag, macroName);
   const { args, problem } = readJSDocTagArguments(tag);
   if (!problem) return [...args];
+  const { message, reason } = problem;
   const advice = macro.tagArgumentsAdvice;
+  const decorator =
+    `For any other expression, write @${tag.tagName.text} as a decorator on a class or class member, ` +
+    `or use a function call.`;
   ctx.reportError(
     problem.at,
-    advice && problem.reason ? `${problem.reason} ${advice}` : problem.message
+    !reason
+      ? message
+      : advice
+        ? `${reason} ${advice}`
+        : macro.form === "tag"
+          ? message
+          : `${message} ${decorator}`
   );
   return undefined;
 }
@@ -747,13 +785,12 @@ export function parseJSDocMacroArgs(
       }
 
     case "impl":
-    case "instance":
       if (!trimmed) return [];
       return [ctx.factory.createStringLiteral(trimmed)];
 
     case "derive":
     case "deriving":
-      // @derive Eq, Clone or @deriving (Show, Eq, Ord): only the leading list
+      // @derive Eq, Clone or @derive (Show, Eq, Ord): only the leading list
       // is read, never prose after it (the shared parser, deriveTagNames).
       return deriveTagNames(tag).map((name) => ctx.factory.createIdentifier(name));
 

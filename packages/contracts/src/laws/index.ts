@@ -37,13 +37,6 @@
  * laws(myStack, stackLaws, { eq: eqString, arbitrary: arbString });
  * ```
  *
- * ## Verification Modes
- *
- * For the `@laws` decorator, configured via `laws.mode`:
- * - `false` (default): No verification, decorators erased
- * - `"compile-time"`: Static verification using the prover
- * - `"property-test"`: Generate forAll() property tests
- *
  * @module
  */
 
@@ -59,8 +52,6 @@ export {
   type ProofHint,
   type Arbitrary,
   // Verification types
-  type VerificationMode,
-  type UndecidableAction,
   type VerifyOptions,
   type LawVerificationResult,
   type VerificationSummary,
@@ -91,12 +82,4 @@ export {
   formatVerificationSummary,
 } from "./verify.js";
 
-// ============================================================================
-// Macro (import to register)
-// ============================================================================
-
-// The @laws macro (`lawsAttribute`) imports `typescript` and lives in the
-// build-time `@typesugar/contracts/macros` entry (PEP-050). The runtime `laws`
-// stub lives in the runtime API. Re-export both for convenience.
-export { lawsAttribute, type LawsDecoratorOptions } from "../macros/laws.js";
 export { laws } from "../runtime/api.js";

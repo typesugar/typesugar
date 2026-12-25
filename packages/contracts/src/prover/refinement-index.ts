@@ -26,9 +26,7 @@
  *   through its file's imports). Their facts hold for its values too. A name
  *   that does not resolve to a refined alias (one with `@refinement` or
  *   `@widens`, or an alias of one) is reported, never silently bound.
- * - `@decidable <level> [strategy]`, or the `@decidable(level, strategy)`
- *   decorator from `@typesugar/contracts` on the alias (resolved through the
- *   checker to that package's export, so a local re-export works too).
+ * - `@decidable <level> [strategy]`, or `@decidable("level", "strategy")`.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): derived from
  * the declaration on first use and cached per `ts.Program`, keyed by the
@@ -153,90 +151,6 @@ function aliasTarget(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
 
 function typeAliasOf(symbol: ts.Symbol | undefined): ts.TypeAliasDeclaration | undefined {
   return symbol?.declarations?.find(ts.isTypeAliasDeclaration);
-}
-
-const CONTRACTS_MODULE = "@typesugar/contracts";
-
-/**
- * The `decidable` exports of `@typesugar/contracts` as resolved from `file`
- * (unaliased): one per resolution mode, since a NodeNext project can reach
- * the package's ESM and CJS declarations. Empty when the package is not
- * reachable from there. Cached per program and resolved module file.
- */
-const decidableExports = new WeakMap<ts.Program, Map<string, ts.Symbol | null>>();
-
-function contractsDecidableExports(
-  program: ts.Program,
-  checker: ts.TypeChecker,
-  file: ts.SourceFile
-): ts.Symbol[] {
-  let byFile = decidableExports.get(program);
-  if (!byFile) decidableExports.set(program, (byFile = new Map()));
-  const out: ts.Symbol[] = [];
-  for (const mode of [ts.ModuleKind.ESNext, ts.ModuleKind.CommonJS] as const) {
-    const resolved = ts.resolveModuleName(
-      CONTRACTS_MODULE,
-      file.fileName,
-      program.getCompilerOptions(),
-      ts.sys,
-      undefined,
-      undefined,
-      mode
-    ).resolvedModule?.resolvedFileName;
-    if (!resolved) continue;
-    let found = byFile.get(resolved);
-    if (found === undefined) {
-      found = null;
-      const moduleFile = program.getSourceFile(resolved);
-      try {
-        const moduleSymbol = moduleFile && checker.getSymbolAtLocation(moduleFile);
-        // A module export looked up by its exported name: the module itself
-        // was found through module resolution, not by name.
-        const exported =
-          moduleSymbol &&
-          checker.getExportsOfModule(moduleSymbol).find((s) => s.name === "decidable");
-        found = exported ? aliasTarget(checker, exported) : null;
-      } catch {
-        found = null;
-      }
-      byFile.set(resolved, found);
-    }
-    if (found) out.push(found);
-  }
-  return out;
-}
-
-/**
- * Is `decorator` the `@decidable(...)` attribute of `@typesugar/contracts`?
- * Decided by identity: the callee (`decidable`, a renamed import, `C.decidable`
- * through a namespace import, or a local re-export) is resolved through the
- * checker, aliases followed, and compared with the package's own `decidable`
- * export as resolved from the declaring file.
- */
-function isDecidableDecorator(
-  program: ts.Program,
-  checker: ts.TypeChecker,
-  decorator: ts.Decorator
-): boolean {
-  if (!ts.isCallExpression(decorator.expression)) return false;
-  const callee = decorator.expression.expression;
-  if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return false;
-  // The checker throws on synthesized nodes (CLAUDE.md).
-  if (isSyntheticNode(callee)) return false;
-  let symbol: ts.Symbol | undefined;
-  try {
-    symbol = checker.getSymbolAtLocation(ts.isIdentifier(callee) ? callee : callee.name);
-  } catch {
-    return false;
-  }
-  if (!symbol) return false;
-  const target = aliasTarget(checker, symbol);
-  return contractsDecidableExports(program, checker, decorator.getSourceFile()).includes(target);
-}
-
-function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
-  const modifiers = (node as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers;
-  return modifiers?.filter(ts.isDecorator) ?? [];
 }
 
 /** Parse `<level> [strategy]` (tag) into decidability facts, or a problem. */
@@ -550,7 +464,7 @@ function deriveRefinement(
   const problems: string[] = [];
   let tagged = false;
 
-  /** `("compile-time", "constant")`, of the decorator or of the tag. */
+  /** `("compile-time", "constant")` */
   const readList = (args: readonly ts.Expression[]): void => {
     const level = args[0] && ts.isStringLiteralLike(args[0]) ? args[0].text : undefined;
     const strategy = args[1] && ts.isStringLiteralLike(args[1]) ? args[1].text : undefined;
@@ -610,13 +524,6 @@ function deriveRefinement(
         break;
       }
     }
-  }
-
-  // The decorator form, `@decidable("compile-time", "constant")`.
-  for (const decorator of decoratorsOf(declaration)) {
-    if (!isDecidableDecorator(program, checker, decorator)) continue;
-    tagged = true;
-    readList((decorator.expression as ts.CallExpression).arguments);
   }
 
   if (!tagged) return undefined;

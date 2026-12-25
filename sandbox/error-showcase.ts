@@ -233,23 +233,6 @@ const lightMsg = match(light).case("red").then("stop").case("green").then("go");
 // Fix: add .case("blue").then("wait") or .else("unknown")
 
 // ============================================================================
-// TS9402: Pattern can never match (dead arm)
-// ============================================================================
-// Error: "Pattern "pending" can never match type "ok" | "fail""
-
-type Status = "ok" | "fail";
-declare const status: Status;
-
-// MACRO ERROR: TS9402 - "pending" is not in the union
-const statusMsg = match(status)
-  .case("ok")
-  .then("success")
-  .case("fail")
-  .then("failure")
-  .case("pending" as any)
-  .then("waiting");
-
-// ============================================================================
 // Pattern Matching — VALID EXAMPLES (no errors)
 // ============================================================================
 
@@ -286,7 +269,6 @@ Expected macro errors (TS9xxx):
 9. TS9303 - @hkt type alias missing _ placeholder (BadNoPlaceholder)
 10. TS9304 - @hkt must contain exactly one _ placeholder (BadMultiplePlaceholders)
 11. TS9401 - Non-exhaustive match: missing "blue" case for TrafficLight
-12. TS9402 - Pattern "pending" can never match type "ok" | "fail"
 
 Valid examples (no errors expected):
 - ValidPoint with @derive Eq, Ord

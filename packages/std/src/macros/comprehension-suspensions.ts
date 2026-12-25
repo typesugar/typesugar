@@ -1,5 +1,5 @@
 /**
- * `await` and `yield` in the parts of a `let:`/`par:` block.
+ * `await` and `yield` in the parts of a `seq:`/`par:` block.
  *
  * A comprehension runs most of its parts in callbacks it generates. An `await`
  * or a `yield` the user wrote there belongs to the function around the block,
@@ -233,7 +233,7 @@ function isShortCircuit(kind: ts.SyntaxKind): boolean {
   }
 }
 
-/** The body in `await (async () => { let: { … } return <tag>; })()`, when the rewrite wrote that. */
+/** The body in `await (async () => { seq: { … } return <tag>; })()`, when the rewrite wrote that. */
 function wrappedBlock(node: ts.AwaitExpression): ts.Block | undefined {
   const call = node.expression;
   if (!ts.isCallExpression(call) || !ts.isParenthesizedExpression(call.expression)) return;

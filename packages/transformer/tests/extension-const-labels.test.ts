@@ -46,23 +46,23 @@ describe("a call in a label block above the @extension object", () => {
   const DO = `import "@typesugar/std/syntax/do";\n`;
   const P = (value: string) => `Promise.resolve(${value})`;
   it.each([
-    ["let:", `let: { a << ${P("1")}; b << ${P("(2).triple()")}; } yield: { void (a + b); }`, DO],
-    ["let:'s first bind", `let: { a << ${P("(1).triple()")}; } yield: { void a; }`, DO],
+    ["let:", `seq: { a << ${P("1")}; b << ${P("(2).triple()")}; } yield: { void (a + b); }`, DO],
+    ["let:'s first bind", `seq: { a << ${P("(1).triple()")}; } yield: { void a; }`, DO],
     ["seq:", `seq: { a << ${P("1")}; b << ${P("(2).triple()")}; } yield: { void (a + b); }`, DO],
     ["par:", `par: { a << ${P("(1).triple()")}; b << ${P("2")}; } yield: { void (a + b); }`, DO],
-    ["all:", `all: { a << ${P("(1).triple()")}; b << ${P("2")}; } yield: { void (a + b); }`, DO],
-    ["yield:", `let: { a << ${P("1")}; } yield: { void (a + (3).triple()); }`, DO],
+    ["all:", `par: { a << ${P("(1).triple()")}; b << ${P("2")}; } yield: { void (a + b); }`, DO],
+    ["yield:", `seq: { a << ${P("1")}; } yield: { void (a + (3).triple()); }`, DO],
     [
       "pure:",
       `par: { a << ${P("1")}; b << ${P("2")}; } pure: { void (a + b + (3).triple()); }`,
       DO,
     ],
-    ["yield: of a value", `export const r = let: { a << ${P("1")}; } yield: a + (3).triple()`, DO],
-    ["a value in a call", `void [let: { a << ${P("1")}; } yield: a + (3).triple()];`, DO],
+    ["yield: of a value", `export const r = seq: { a << ${P("1")}; } yield: a + (3).triple()`, DO],
+    ["a value in a call", `void [seq: { a << ${P("1")}; } yield: a + (3).triple()];`, DO],
     [
       "a renamed label",
       `go: { a << ${P("1")}; } yield: { void (a + (3).triple()); }`,
-      `import { let as go } from "@typesugar/std/syntax/do";\n`,
+      `import { seq as go } from "@typesugar/std/syntax/do";\n`,
     ],
   ])("is not reported in %s", (_name, body, imports) => {
     expect(errorsOf(body, imports)).toEqual([]);
@@ -81,15 +81,15 @@ describe("a call in a label block above the @extension object", () => {
       `import "${NOW}";\n`,
     ],
     // Without the import these are ordinary labels.
-    ["a block labelled let:", `{ let: { (7).triple(); } }`, ``],
+    ["a block labelled let:", `{ seq: { (7).triple(); } }`, ``],
     [
       "a statement after a comprehension",
-      `all: { a << [1]; } yield: { void a; }\n(7).triple();`,
+      `par: { a << [1]; } yield: { void a; }\n(7).triple();`,
       DO,
     ],
     [
       "a label after a comprehension that isn't its own",
-      `all: { a << [1]; } other: { (7).triple(); }`,
+      `par: { a << [1]; } other: { (7).triple(); }`,
       DO,
     ],
   ])("is reported in %s", (_name, body, imports) => {

@@ -16,8 +16,6 @@ import { getContractConfig } from "../config.js";
 import type {
   Law,
   LawSet,
-  VerificationMode,
-  UndecidableAction,
   LawVerificationResult,
   VerificationSummary,
   VerifyOptions,
@@ -33,17 +31,11 @@ import type {
  * Can be extended by domain-specific packages like @typesugar/fp.
  */
 export interface LawsConfig {
-  /** Default verification mode */
-  mode: VerificationMode;
-  /** What to do when undecidable */
-  onUndecidable: UndecidableAction;
   /** Property test iterations */
   iterations: number;
 }
 
 const DEFAULT_CONFIG: LawsConfig = {
-  mode: false, // Off by default (zero-cost)
-  onUndecidable: "warn",
   iterations: 100,
 };
 

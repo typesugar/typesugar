@@ -184,10 +184,10 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       3,
     ],
     [
-      "a decorator macro",
+      "a macro that a tag names",
       `import { tailrec } from "typesugar";
        ${CODEC}const codec: Codec<number> = { enc: (n: number): number => {
-         @tailrec
+         /** @tailrec */
          function count(k: number, acc: number): number { return k === 0 ? acc : count(k - 1, acc + 1); }
          return count(n, 0);
        } };
@@ -387,6 +387,20 @@ describe("a body in, or a type from, another file", () => {
     expect(same({ "main.ts": main, "rule.ts": rule })).toBe(true);
   });
 });
+
+it.each(["@since 1.2.0", "@pure", "@invariant the result is even", "@effect none"])(
+  "a method documented with %s is inlined",
+  (tag) => {
+    const { code, result } = check(`${SIZE}/** @impl Size<number> */
+      const sizeNumber: Size<number> = {
+        /** ${tag} */
+        size(n: number): number { return n * 2; }
+      };
+      function run() { return sizeNumber.size(4); }`);
+    expect(result).toBe(8);
+    expect(code).toMatch(/function run\(\) \{ return 4 \* 2; \}/);
+  }
+);
 
 describe("forward() advice with syntax the transformer rewrites is called, not copied", () => {
   it.each([

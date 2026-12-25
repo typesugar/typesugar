@@ -23,7 +23,6 @@ globalRegistry.register(
 );
 
 const HEADER = `import "@typesugar/contracts/syntax";
-import { contract } from "@typesugar/contracts";
 import { comptime } from "@typesugar/macros";
 import type { Finite, Positive, Vec } from "@typesugar/type-system";
 import { abs, below, clamp, even, fail, later, named, percent, percent as share, room, Range } from "./lib.js";
@@ -33,7 +32,6 @@ interface Box { n: number }
 `;
 
 const LIB = `import "@typesugar/contracts/syntax";
-import { contract } from "@typesugar/contracts";
 export function clamp(x: number, lo: number, hi: number): number {
   requires: { lo <= hi; }
   if (x < lo) return lo;
@@ -44,7 +42,6 @@ export function below(n: number): number { requires: { n < 0; } return n; }
 export function abs(n: number): number { ensures: { result >= 0; } return Math.abs(n); }
 export function named(s: string): number { requires: { s.length > 0; } return s.length; }
 export function room(xs: readonly number[]): number { requires: { xs.length > 0; } return xs[0]; }
-@contract
 export function even(n: number): number { requires: { n % 2 === 0; } return n / 2; }
 export async function later(n: number): Promise<number> { requires: { n > 0; } return n; }
 export function fail(): never { throw new Error("fail"); }
@@ -297,7 +294,8 @@ const QUIET: Record<string, Case> = {
     args: [50, 5, { n: 0 }],
   },
   "a function that a macro leaves out": {
-    before: `import { cfgAttr } from "@typesugar/macros"; @cfgAttr("nope") function gone(): number { return percent(-1); }`,
+    before: `import { cfgAttr } from "@typesugar/macros";
+  /** @cfgAttr("nope") */ function gone(): number { return percent(-1); }`,
     f: `(): number { return 1; }`,
     args: [],
   },

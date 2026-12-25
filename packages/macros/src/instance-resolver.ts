@@ -805,7 +805,7 @@ function resolveFromLocalScope(
   const sourceFile = ctx.sourceFile;
 
   // Scan the file's top-level declarations directly (not just module exports), so
-  // a `@impl`/`@instance` const that is in local scope but NOT exported is still
+  // a `@impl` const that is in local scope but NOT exported is still
   // found — and found independent of declaration order. This is the registry-free
   // replacement for instances the global registry used to provide.
   const allScanned = dropFailedDerivations(
@@ -1870,7 +1870,7 @@ function findScannedInScope(
   // resolver.
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(ctx, scanned.filter(match));
-  // Local file (includes non-exported @impl/@instance values). Also check
+  // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`
   // companion) — invisible to the scan above, since that reads the
   // pre-transform source text and the companion doesn't exist there yet.
@@ -2030,7 +2030,7 @@ export interface ResolvedDoNotationInstance {
  * Scope-based (registry-free) do-notation instance lookup: find a
  * `FlatMap`/`ParCombine` instance for an inferred type-constructor brand
  * (e.g. `"Option"`, `"Effect"`) visible from `ctx.sourceFile` — a local
- * `@impl`/`@instance` declaration or an export of any imported module
+ * `@impl` declaration or an export of any imported module
  * (side-effect imports and re-exports included).
  *
  * This is the "HKT-aware" variant PEP-052 calls for: brand-keyed by NAME,

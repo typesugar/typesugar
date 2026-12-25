@@ -141,7 +141,7 @@ export const invariantAttribute = defineAttributeMacro({
     // postconditions. What a label is comes from the file's imports
     // (PEP-066 §6), as for parseContractBlocks.
     const wrap = (body: ts.Block): ts.Block => {
-      const kindOf = contractLabelKindIn(ctx, body);
+      const kindOf = contractLabelKindIn(ctx);
       const threw = ctx.generateUniqueName("threw");
       const err = ctx.generateUniqueName("e");
       let lead = 0;

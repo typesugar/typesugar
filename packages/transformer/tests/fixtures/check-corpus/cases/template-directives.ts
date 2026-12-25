@@ -5,7 +5,7 @@ import "@typesugar/std/syntax/do";
 /** Text with a directive in it: // @ts-expect-error */
 export const text = "// @ts-expect-error";
 
-export const label = `total ${let: { a << [1, 2] } yield: { a + 1 }} items`;
+export const label = `total ${seq: { a << [1, 2] } yield: { a + 1 }} items`;
 
 // @ts-expect-error
 export const wrong: string = 1;

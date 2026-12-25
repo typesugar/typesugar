@@ -19,8 +19,6 @@ export {
   type ProofHint,
   type Arbitrary,
   // Verification types
-  type VerificationMode,
-  type UndecidableAction,
   type LawVerificationResult,
   type VerificationSummary,
   // Builder utilities
@@ -52,35 +50,6 @@ export type EqF<F, A> = {
  * Used in law generators that need to compare F-wrapped values.
  */
 export type EqFA<F, A> = EqF<F, A>;
-
-/**
- * Options for the @verifyLaws macro (@typesugar/fp-specific version).
- * Extends the base verification options with typeclass-specific fields.
- */
-export interface VerifyLawsOptions<A = unknown> {
-  /**
-   * Eq instance for comparing results.
-   * Required for most law checks.
-   */
-  readonly eq?: { readonly equals: (x: A, y: A) => boolean };
-
-  /**
-   * Arbitrary instance for generating test values.
-   * Required for property-test mode.
-   */
-  readonly arbitrary?: { readonly arbitrary: () => A };
-
-  /**
-   * Override the default verification mode from config.
-   */
-  readonly mode?: false | "compile-time" | "property-test";
-
-  /**
-   * Whether to fail compilation on undecidable laws.
-   * Default: false (emit warning instead).
-   */
-  readonly strict?: boolean;
-}
 
 // ============================================================================
 // Typeclass Law Type Aliases

@@ -1,8 +1,6 @@
 /**
- * The `layer<Service, [Requires], Error>(impl)` expression macro and the
- * `@layer(Service, { requires })` attribute macro
- *
- * Both make an Effect Layer, and the same one.
+ * The `layer<Service, [Requires], Error>(impl)` expression macro, which makes
+ * an Effect Layer. The decorator `@layer` was removed (TS9232).
  *
  * Input:
  * ```typescript
@@ -17,23 +15,6 @@
  *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
  *   }
  * }))
- * ```
- *
- * Input, as a decorator, a retired form (TS9232):
- * ```typescript
- * @layer(HttpClient)
- * const httpClientLive = {
- *   get: (url) => Effect.tryPromise(() => fetch(url)),
- *   post: (url, body) => Effect.tryPromise(() => fetch(url, { method: "POST", body: JSON.stringify(body) })),
- * }
- *
- * @layer(UserRepo, { requires: [Database] })
- * const userRepoLive = Effect.gen(function*() {
- *   const db = yield* DatabaseTag
- *   return {
- *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
- *   }
- * })
  * ```
  *
  * Output (`HttpClient.Tag` is the `@service` namespace's tag; a service that
@@ -53,7 +34,7 @@
  * }))
  * ```
  *
- * The call's output also says `satisfies` the layer type that its type arguments
+ * The output also says `satisfies` the layer type that its type arguments
  * give, so the expanded code is checked against them.
  *
  * @module
@@ -64,8 +45,8 @@ import {
   type AttributeMacro,
   type ExpressionMacro,
   type MacroContext,
-  defineAttributeMacro,
   defineExpressionMacro,
+  defineRetiredDecorator,
   isSyntheticNode,
   leftmostIdentifier,
 } from "@typesugar/core";
@@ -73,20 +54,16 @@ import {
   aliasTarget,
   detectLayerType,
   isEffectOrValue,
-  layerCallOf,
   parseLayerCall,
-  parseLayerDecoratorArgs,
-  referenceText,
-  resolveServiceExpression,
   resolveServiceName,
   serviceNameText,
   serviceKey,
+  hasServiceTag,
   serviceTagForm,
   tagPropertyError,
   tagIdentifier,
   type ServiceTagForm,
 } from "./service-layer-index.js";
-import { reportLayerDecorator } from "./retired-layer.js";
 
 /**
  * A layer as the dependency-graph code sees it (`layer-graph.ts`). Service
@@ -204,11 +181,11 @@ function reachableTagValue(
   return directSpecifier !== undefined ? ctx.ensureImport(tagExport, directSpecifier) : undefined;
 }
 
-/** The service a layer provides, as one of the two spellings names it. */
+/** The service a layer provides. */
 interface ProvidedService {
   /** What the user wrote, for diagnostics. */
   readonly node: ts.Node;
-  /** The spelling, for messages: `@layer(Database)`, `layer<Database>(…)`. */
+  /** The spelling, for messages: `layer<Database>(…)`. */
   readonly spelling: string;
   readonly symbol: ts.Symbol | undefined;
   readonly form: ServiceTagForm;
@@ -264,62 +241,6 @@ function serviceTagExpression(
   return form === "value"
     ? service.reference
     : ctx.factory.createPropertyAccessExpression(service.reference, "Tag");
-}
-
-/** The service named by the first argument of `@layer(Service)`. */
-function decoratorService(ctx: MacroContext, serviceExpr: ts.Expression): ProvidedService {
-  const text = referenceText(serviceExpr);
-  const symbol = resolveServiceExpression(ctx.typeChecker, serviceExpr);
-  return {
-    node: serviceExpr,
-    spelling: `@layer(${text})`,
-    symbol,
-    form: symbol ? serviceTagForm(ctx.typeChecker, symbol) : "unknown",
-    root: ts.isIdentifier(serviceExpr) ? serviceExpr : undefined,
-    reference: ts.isStringLiteral(serviceExpr)
-      ? ctx.factory.createIdentifier(serviceExpr.text)
-      : serviceExpr,
-  };
-}
-
-/**
- * The tag expression for the decorator's service. A name that does not resolve
- * to a service is `<name>Tag`, with a warning.
- */
-function decoratorTagExpression(
-  ctx: MacroContext,
-  serviceExpr: ts.Expression
-): ts.Expression | undefined {
-  const text = referenceText(serviceExpr);
-  let service: ProvidedService | undefined;
-  try {
-    service = decoratorService(ctx, serviceExpr);
-  } catch (e) {
-    ctx.reportWarning(
-      serviceExpr,
-      `@layer: the type checker failed resolving '${text}' ` +
-        `(${e instanceof Error ? e.message : String(e)}); assuming an @service interface.`
-    );
-  }
-  if (service && service.form !== "unknown") return serviceTagExpression(ctx, service);
-  ctx.reportWarning(
-    serviceExpr,
-    `Service '${text}' not found. Make sure @service is applied to the interface ` +
-      `(or pass a Context.Tag) and that this file imports it.`
-  );
-  return ctx.factory.createIdentifier(`${text}Tag`);
-}
-
-/** Report the tags among a decorator's services that are a property. True when there are any. */
-function reportTagProperties(ctx: MacroContext, services: readonly ts.Expression[]): boolean {
-  let found = false;
-  for (const service of services) {
-    const error = tagPropertyError(ctx.typeChecker, service);
-    if (!error) continue;
-    ctx.reportError(service, `@layer: ${error}`);
-    found = true;
-  }
-  return found;
 }
 
 /**
@@ -422,7 +343,10 @@ function callService(
       node,
       property
         ? `layer<…>(…): ${property}`
-        : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
+        : symbol?.declarations?.some(hasServiceTag)
+          ? `layer<${node.getText()}>(…): the @service tag of '${text}' does nothing in its file. ` +
+            `Add \`import "@typesugar/effect"\` there.`
+          : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
             `/** @service */ on it, or a Context.Tag as layer<typeof ${text}>(…).`
     );
     return undefined;
@@ -444,8 +368,7 @@ const LAYER_CALL_USAGE =
 /**
  * layer<Service, [Requires], Error>(impl) expression macro.
  *
- * The same layer as `@layer(Service, { requires: [...] })` on a const. The
- * type arguments are for the checker, which the output passes them on to
+ * The type arguments are for the checker, which the output passes them on to
  * ({@link satisfiesLayerType}), and for `resolveLayer<R>()` /
  * `layerMake<R>()`, which read them from the declaration
  * (service-layer-index.ts); nothing is registered here. Services are matched
@@ -461,8 +384,7 @@ export const layerExpression: ExpressionMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    // `@layer(Service)` is the attribute macro's; one it left in place has
-    // had its error.
+    // `@layer(Service)` has its own error.
     if (callExpr.parent && ts.isDecorator(callExpr.parent)) return callExpr;
 
     if (!callExpr.typeArguments?.length) {
@@ -527,77 +449,12 @@ export const layerExpression: ExpressionMacro = defineExpressionMacro({
   },
 });
 
-/**
- * @layer attribute macro.
- *
- * Transforms a const declaration into an Effect Layer with automatic
- * Layer.succeed/effect/scoped wrapping. It registers nothing:
- * `resolveLayer<R>()` and `layerMake<R>()` derive what the const provides
- * and requires from this decorator on its declaration
- * (service-layer-index.ts), whichever file is transformed first.
- */
-export const layerAttribute: AttributeMacro = defineAttributeMacro({
+export const layerAttribute: AttributeMacro = defineRetiredDecorator({
   name: "layer",
   module: "@typesugar/effect",
-  description: "Define an Effect Layer for a service with automatic wrapping",
-  validTargets: ["property"],
-  form: "retired",
-
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Declaration,
-    args: readonly ts.Expression[]
-  ): ts.Node | ts.Node[] {
-    const factory = ctx.factory;
-
-    if (!ts.isVariableDeclaration(target)) {
-      ctx.reportError(target, "@layer can only be applied to const declarations");
-      return target;
-    }
-
-    const parsedArgs = parseLayerDecoratorArgs(args);
-    if (!parsedArgs) {
-      ctx.reportError(
-        target,
-        "@layer needs the name of its service. Write layer<Service, [Requires]>(…) around the implementation"
-      );
-      return target;
-    }
-
-    if (!target.initializer) {
-      ctx.reportError(target, "@layer requires an initializer (the layer implementation)");
-      return target;
-    }
-
-    if (!isSyntheticNode(target.initializer) && layerCallOf(target.initializer, ctx.typeChecker)) {
-      ctx.reportError(target, "This const is already a layer<…>(…): remove the @layer decorator");
-      return target;
-    }
-
-    if (reportTagProperties(ctx, [parsedArgs.service, ...parsedArgs.requires])) return target;
-    for (const part of parsedArgs.unreadable) {
-      ctx.reportWarning(
-        part,
-        `@layer: '${part.getText()}' is ignored: only the names of services written in the list ` +
-          "are read. Write requires: [Database, Clock]."
-      );
-    }
-    const tag = decoratorTagExpression(ctx, parsedArgs.service);
-    if (!tag) return target;
-    const layerType = layerTypeOf(ctx, target.initializer, () =>
-      resolveServiceExpression(ctx.typeChecker, parsedArgs.service)
-    );
-    reportLayerDecorator(ctx, decorator, target, parsedArgs, layerType);
-
-    return factory.createVariableDeclaration(
-      target.name,
-      target.exclamationToken,
-      target.type,
-      generateLayerWrapper(ctx, tag, target.initializer, layerType)
-    );
-  },
+  instead: "write `layer<Service, [Requires]>(impl)` around the implementation",
+  help: "An implementation that can fail names its error third: `layer<Repo, [Db], DbError>(impl)`.",
 });
 
-// The runtime placeholder for both spellings, with the types plain tsc checks.
+// The runtime placeholder, with the types plain tsc checks.
 export { layer } from "../index.js";

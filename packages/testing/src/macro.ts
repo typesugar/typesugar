@@ -21,20 +21,17 @@ import * as ts from "typescript";
 import {
   booleanLiteralValue,
   defineExpressionMacro,
-  defineAttributeMacro,
+  defineRetiredDecorator,
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
-  isStrayDecoratorCall,
   ownTestFunctionInScope,
   writtenFormOf,
   type MacroContext,
-  type AttributeTarget,
 } from "@typesugar/core";
 
-import { constStatement, dataToExpression, iife, propertyName, runtimeRef } from "./codegen.js";
+import { constStatement, dataToExpression, iife, runtimeRef } from "./codegen.js";
 import { ArbitraryDerive } from "./arbitrary.js";
-import { reportMockDecorator, reportTestCasesDecorator } from "./retired.js";
 
 export { ArbitraryDerive };
 
@@ -432,7 +429,7 @@ import { staticAssertMacro as _staticAssertMacro } from "@typesugar/macros";
 export const staticAssertMacro = _staticAssertMacro;
 
 // ============================================================================
-// @testCases — Parameterized Test Generation
+// testCases — Parameterized Test Generation
 // ============================================================================
 
 /** `<fn> (case #<n>: a=1, b="x")`, from the source text of the values. */
@@ -450,97 +447,11 @@ function caseLabel(
   }).join(", ");
 }
 
-export const testCasesAttribute = defineAttributeMacro({
+export const testCasesAttribute = defineRetiredDecorator({
   name: "testCases",
   module: "@typesugar/testing",
-  description: "Expand a single test function into multiple parameterized test cases",
-  validTargets: ["function"] as AttributeTarget[],
-  form: "retired",
-  // Each case is a copy of the body, with the checks of its `requires:` block.
-  expandAfter: ["contract"],
-
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Declaration,
-    args: readonly ts.Expression[]
-  ): ts.Node | ts.Node[] {
-    if (!ts.isFunctionDeclaration(target)) {
-      ctx.reportError(target, "@testCases can only be applied to function declarations");
-      return target;
-    }
-
-    if (args.length !== 1 || !ts.isArrayLiteralExpression(args[0])) {
-      ctx.reportError(decorator, "@testCases expects a single array argument of test case objects");
-      return target;
-    }
-
-    const f = ctx.factory;
-    const casesArray = args[0] as ts.ArrayLiteralExpression;
-    const fnName = target.name?.text ?? "anonymous";
-    const body = target.body;
-    const isAsync = (target.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
-
-    if (!body) {
-      ctx.reportError(target, "@testCases: function must have a body");
-      return target;
-    }
-    reportTestCasesDecorator(ctx, decorator, target, casesArray);
-
-    // The generated code reuses the original AST nodes, so macros inside the
-    // body or the case values are still expanded.
-    const statements: ts.Statement[] = [];
-
-    for (let i = 0; i < casesArray.elements.length; i++) {
-      const caseExpr = casesArray.elements[i];
-
-      if (!ts.isObjectLiteralExpression(caseExpr)) {
-        ctx.reportError(caseExpr, `@testCases: element ${i} must be an object literal`);
-        continue;
-      }
-
-      const props = new Map<string, ts.Expression>();
-      for (const prop of caseExpr.properties) {
-        if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
-          props.set(prop.name.text, prop.initializer);
-        } else if (ts.isShorthandPropertyAssignment(prop)) {
-          props.set(prop.name.text, prop.name);
-        }
-      }
-
-      // it("<fn> (case #<n>: <label>)", () => { let <param> = <value>; ...body })
-      const bindings: ts.Statement[] = [];
-      for (const p of target.parameters) {
-        if (!ts.isIdentifier(p.name)) continue;
-        const value = props.get(p.name.text);
-        if (value === undefined) continue;
-        bindings.push(constStatement(f, p.name.text, value, undefined, ts.NodeFlags.Let));
-      }
-
-      statements.push(
-        f.createExpressionStatement(
-          f.createCallExpression(f.createIdentifier("it"), undefined, [
-            f.createStringLiteral(`${fnName} (case #${i + 1}: ${caseLabel(ctx, props)})`),
-            f.createArrowFunction(
-              isAsync ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)] : undefined,
-              undefined,
-              [],
-              undefined,
-              f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-              f.createBlock([...bindings, ...body.statements], true)
-            ),
-          ])
-        )
-      );
-    }
-
-    // One Block rather than an array of statements: the transformer only
-    // re-visits the FIRST node an attribute macro returns (extra statements
-    // are spliced in un-visited), so with an array, macros in the body of
-    // every case after the first would never expand. A block of `it(...)`
-    // calls is equivalent at the top level of a test file.
-    return f.createBlock(statements, true);
-  },
+  instead: "write `testCases(test, [[…], […]])` after the function",
+  help: "A case lists the function's arguments in their order.",
 });
 
 /**
@@ -594,10 +505,10 @@ function writtenName(test: ts.Expression): string | undefined {
 const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isSpreadElement);
 
 /**
- * `testCases(test, [[…], […]])`: the call form of `@testCases` (PEP-070 D2).
+ * `testCases(test, [[…], […]])`: one test per case (PEP-070 D2).
  * The function itself registers the tests; this adds, as its last argument,
  * what a function can't know: the file's own `it`, and for each case written
- * in the call the title that the decorator gives it.
+ * in the call its title.
  */
 export const testCasesMacro = defineExpressionMacro({
   name: "testCases",
@@ -610,15 +521,7 @@ export const testCasesMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    if (isStrayDecoratorCall(ctx, callExpr)) {
-      ctx.reportError(
-        callExpr,
-        "testCases takes the test function and its cases: testCases(test, [[…], […]]). " +
-          "This call only makes a decorator, so it runs no test."
-      );
-      return callExpr;
-    }
-    // One argument is the decorator, three are this macro's own output.
+    // Three arguments are this macro's own output.
     if (args.length !== 2 || args.some(ts.isSpreadElement)) return callExpr;
     const [, cases] = args;
     const test = unwrap(args[0]);
@@ -993,7 +896,7 @@ export const assertTypeMacro = defineExpressionMacro({
 export { typeInfoMacro } from "@typesugar/macros";
 
 // ============================================================================
-// @mock — Generate Mock Implementations from Interfaces
+// mock<T>() — Generate Mock Implementations from Interfaces
 // ============================================================================
 
 /** Names of the callable (method / function-valued) properties of `type`. */
@@ -1024,81 +927,11 @@ function createMockObjectCall(
   return f.createCallExpression(runtimeRef(ctx, "createMockObject"), [typeNode], args);
 }
 
-/**
- * `@mock` decorator that generates a mock implementation from an interface
- * or class declaration: a retired form (TS9232), for which `mock<T>()` is
- * written. The mock tracks all method calls and allows stubbing
- * return values.
- *
- * @example
- * ```typescript
- * @mock
- * interface UserService {
- *   getUser(id: string): Promise<User>;
- *   createUser(data: UserInput): Promise<User>;
- * }
- *
- * // Generates (createMockObject is imported from @typesugar/testing):
- * // const mockUserService = createMockObject<UserService>(["getUser", "createUser"]);
- *
- * // Usage in tests:
- * mockUserService.getUser.mockReturnValue(Promise.resolve(testUser));
- * await mockUserService.getUser("123");
- * expect(mockUserService._calls.getUser).toEqual([["123"]]);
- * ```
- */
-export const mockAttribute = defineAttributeMacro({
+export const mockAttribute = defineRetiredDecorator({
   name: "mock",
   module: "@typesugar/testing",
-  description:
-    "Generate a mock implementation from an interface or class with call tracking and stubbing support",
-  validTargets: ["interface", "class"] as AttributeTarget[],
-  form: "retired",
-
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Declaration,
-    args: readonly ts.Expression[]
-  ): ts.Node | ts.Node[] {
-    const f = ctx.factory;
-
-    if (!(ts.isInterfaceDeclaration(target) || (ts.isClassDeclaration(target) && target.name))) {
-      ctx.reportError(target, "@mock can only be applied to named interfaces or classes");
-      return target;
-    }
-    const typeName = target.name!.text;
-    if (isSyntheticNode(target)) {
-      ctx.reportWarning(
-        target,
-        `@mock: '${typeName}' is macro-generated and cannot be inspected by the type checker; no mock was generated`
-      );
-      return target;
-    }
-
-    const type = ctx.typeChecker.getTypeAtLocation(target);
-    const methodNames = methodNamesOf(ctx.typeChecker, type, target);
-
-    // One mock stands for every instantiation of a generic type.
-    const typeArgs = target.typeParameters?.map(() =>
-      f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
-    );
-
-    let mockVarName = `mock${typeName}`;
-    if (args.length > 0 && ts.isStringLiteral(args[0])) {
-      mockVarName = args[0].text;
-    }
-    reportMockDecorator(ctx, decorator, target, mockVarName);
-
-    return [
-      target,
-      constStatement(
-        f,
-        mockVarName,
-        createMockObjectCall(ctx, f.createTypeReferenceNode(typeName, typeArgs), methodNames)
-      ),
-    ];
-  },
+  instead: "write `mock<T>()`",
+  help: "`const mockUsers = mock<Users>()` for an interface `Users`.",
 });
 
 /**

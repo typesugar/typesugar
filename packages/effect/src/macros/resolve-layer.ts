@@ -87,7 +87,7 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
 /**
  * The resolveLayer<R>() expression macro.
  *
- * Candidates are the program's layer consts, `layer<…>(…)` or `@layer(…)` (derived from their
+ * Candidates are the program's `layer<…>(…)` consts (derived from their
  * declarations, service-layer-index.ts), matched to the required services by
  * declaration identity. A layer is usable only through a binding in this
  * file — its own declaration here, or an import (possibly renamed) — and the

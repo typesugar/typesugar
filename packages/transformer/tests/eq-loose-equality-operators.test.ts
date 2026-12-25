@@ -194,7 +194,7 @@ describe("comparison operators on a nullable operand (strictNullChecks)", () => 
       `import "@typesugar/std/syntax/eq/ops";`,
       `import "@typesugar/std/syntax/ord/ops";`,
       `import { derive, Eq, Ord } from "typesugar";`,
-      `@derive(Eq, Ord)`,
+      `/** @derive(Eq, Ord) */`,
       `interface P { x: number }`,
       `const a: P = { x: 1 };`,
       `const b: P = { x: 2 };`,

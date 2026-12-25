@@ -726,7 +726,7 @@ match(o)
 // (() => { const _o = o; if (_o != null) { const v = _o as unknown as number; return v * 2; } return 0; })()
 ```
 
-Object patterns on a discriminated union (`{ kind: "circle", r }`, compiled to the discriminant switch) have no throw either when every variant has an arm with no guard and nothing left to test (see [Discriminated Union Patterns](#discriminated-union-patterns)). The same goes for an arm that takes every value (`_`, a binding) at the end of a match compiled to an `if` chain, and for the handler form `match(value, { ... })` with a handler for every member of a literal union or every variant: its last handler is called with no test.
+Object patterns on a discriminated union (`{ kind: "circle", r }`, compiled to the discriminant switch) have no throw either when every variant has an arm with no guard and nothing left to test (see [Discriminated Union Patterns](#discriminated-union-patterns)). The same goes for an arm that takes every value (`_`, a binding) at the end of a match compiled to an `if` chain.
 
 Extractor arms may match their payload with further extractors or literals. With `has` or `field = value` extractors, `Ok(Ok(v))`, `Ok(Err(e))` and `Err(e)` cover a `Result<Result<number, string>, string>`, so the match needs no `.else()`, and dropping `Ok(Err(e))` is reported as non-exhaustive. It compiles to a decision tree with no throw (see [Nested extractors](#nested-extractors)). Payloads under `Some(...)` (a `not-null` extractor) aren't looked through, so `Some(Some(v))` still needs a fallback.
 
@@ -1002,72 +1002,9 @@ warning: Unreachable pattern — value "ok" is already matched by an earlier arm
 
 ## Moving from the handler form
 
-`match(value, { variant: handler })` is an earlier spelling of the same match. It still works, with a warning, and
-`typesugar fix --code TS9232` rewrites the calls it can ([TS9232](../errors/TS9232.md)). The chain also has guards, nested
-patterns and arrays.
-
-<!-- retired-form: the one place that shows how the handler form maps to the chain -->
-
-```typescript
-import { match } from "@typesugar/std";
-
-// Handler form
-const before = match(shape, {
-  circle: ({ radius }) => Math.PI * radius ** 2,
-  square: ({ side }) => side ** 2,
-  _: () => 0,
-});
-
-// Chain
-const after = match(shape)
-  .case({ kind: "circle", radius })
-  .then(Math.PI * radius ** 2)
-  .case({ kind: "square", side })
-  .then(side ** 2)
-  .else(0);
-```
-
-| Handler form                                      | Chain                                                    |
-| ------------------------------------------------- | -------------------------------------------------------- |
-| `circle: ({ radius }) => …`                       | `.case({ kind: "circle", radius }).then(…)`              |
-| `circle: (c) => area(c)`, the whole variant       | `.case({ kind: "circle" }).as(c).then(area(c))`          |
-| `ok: () => 200`, on a union of literals           | `.case("ok").then(200)`                                  |
-| `null: f`, `undefined: g`                         | `.case(null).then(f())`, `.case(undefined).then(g())`    |
-| `_: (v) => …`                                     | `.else(…)`, or `.case(v).then(…)` when it uses the value |
-| a third argument, `"op"`, naming the discriminant | the property in the pattern: `.case({ op: "add", by })`  |
-
-What differs, and what to know while a handler form is still in the code:
-
-- **The discriminant.** The handler form looks for it: for each value it takes the first of `kind`, `_tag`,
-  `type`, `ok`, `status`, `tag`, `variant`, `action`, `event`, `case`, `state`, `name` and `nodeType` whose value
-  has a handler, and a `_` handler counts for any value. With only the handlers `true` and `false`, and none of
-  those matching, it takes the value's first boolean property; plain `tsc` needs its name when the type has one of
-  the listed properties as well. A pattern names the property.
-- **When the third argument is needed:**
-  - The discriminant has another name. Without it only a `_` handler can run (a warning), and with no `_`
-    handler the call is a compile error, or a warning if one of the names above is there too, as a plain `string`.
-  - The tag can be missing or null, and `undefined` or `null` has a handler:
-    `match(value, { a: f, undefined: g }, "kind")`.
-  - There is a `_` handler, and an earlier property in the list isn't the discriminant (a warning says so).
-- **Exhaustiveness.** A variant with no handler is TS9226 in both. The handler form has no check, and throws at
-  run time, where the chain asks for `.else()`: a type with no list of values (a `string`, a `number` or `{}`), a
-  mix of objects and primitives, and an object type with an index signature by string. It has none either for a
-  discriminant that isn't known at compile time (a third argument that is a union or a `string`). Add a `_` handler
-  there.
-
-  Neither form checks these, so add `.else()` or a `_` handler yourself:
-  - `any`;
-  - a value whose type is a type parameter, in the places where TypeScript keeps it as one;
-  - `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them.
-
-- **An unmatched value** throws `MatchError` from the chain, and an `Error` from the handler form. A chain whose arms
-  cover every value of the type has no such check: a value outside the type can run the last arm, give `undefined`, or
-  throw a `TypeError` if it is `null`.
-- **Without the transformer** the handler form runs as an ordinary function; the chain throws. The handler form also
-  stays a call when the types don't show that every value is matched on the same property, or when a handler isn't a
-  function written in place or the name of a function whose type takes a parameter (`{ a: make("a") }`).
-  Otherwise it compiles to a conditional chain that reads the discriminant once, and calls a handler with no
-  parameters without an argument.
+`match(value, { variant: handler })` was removed in favour of the chain. [TS9232](../errors/TS9232.md#match-value) shows
+the arm for each kind of handler, and what can differ. The `fix` command of typesugar 0.5 rewrites most calls, so run
+it before you upgrade.
 
 The older helpers were removed: `when(pred, handler)` is `.case(n).if(pred).then(…)`, `otherwise(handler)` is
 `.else(value)`, `P.empty` is `.case([])`, `P.length(n)` is an array pattern such as `.case([a, b])`, and

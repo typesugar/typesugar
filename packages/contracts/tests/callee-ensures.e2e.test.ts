@@ -13,7 +13,7 @@ import { contractsReportFor, type ContractConditionRecord } from "@typesugar/cor
 import { ContractProject } from "./helpers/contract-project.js";
 
 const HEADER = `import "@typesugar/contracts/syntax";
-import { contract, old } from "@typesugar/contracts";
+import { old } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
 import type { Finite, Positive } from "@typesugar/type-system";
 import first, { abs, atLeast, clamp, longer, magnitude as size, isSmall, later, Range } from "./lib.js";
@@ -23,7 +23,7 @@ interface Box { n: number }
 `;
 
 const LIB = `import "@typesugar/contracts/syntax";
-import { contract, old } from "@typesugar/contracts";
+import { old } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
 import type { Finite } from "@typesugar/type-system";
 export function clamp(x: Finite, lo: number, hi: number): number {
@@ -35,8 +35,7 @@ export function clamp(x: Finite, lo: number, hi: number): number {
 export function abs(n: number): number { ensures: { result >= 0; } return Math.abs(n); }
 export function atLeast(n: number, lo: number): number { ensures: { (result >= lo, "too low"); } return n > lo ? n : lo; }
 export function longer(s: string, t: string): string { ensures: { result.length >= s.length && result.length >= t.length; } return s.length > t.length ? s : t; }
-@contract
-@pure
+/** @pure */
 export function magnitude(n: number): number { ensures: (r) => { r >= 0; } return n > 0 ? n : 0 - n; }
 export function isSmall(n: number): boolean { ensures: { result === n < 10; } return n < 10; }
 export async function later(n: number): Promise<number> { ensures: { result >= 0; } await null; return Math.abs(n); }
@@ -84,7 +83,7 @@ const REMOVED: Record<string, Case> = {
   "an argument the condition does not mention": {
     f: `(b: Box): number { const v = atLeast(b.n, 2); assert: { v > 1; } return v; }`,
   },
-  "a renamed import, a named result, @contract and @pure": {
+  "a renamed import, a named result and @pure": {
     f: `(n: number): number { const v = size(n); assert: { v >= 0; } return v; }`,
   },
   "a default import": {
@@ -402,7 +401,7 @@ const KEPT: Record<string, Case> = {
   // --- something else may change the callee or its conditions ----------------------------
   "a callee another macro changes": {
     files: {
-      "tailrec.ts": `import "@typesugar/contracts/syntax";\nimport { tailrec } from "@typesugar/macros";\n@tailrec\nexport function g(n: number, acc: number): number { ${UNREAD} if (n <= 0) return acc; return g(n - 1, acc + 1); }`,
+      "tailrec.ts": `import "@typesugar/contracts/syntax";\nimport { tailrec } from "@typesugar/macros";\n/** @tailrec */\nexport function g(n: number, acc: number): number { ${UNREAD} if (n <= 0) return acc; return g(n - 1, acc + 1); }`,
     },
     before: `import { g } from "./tailrec.js";`,
     f: `(n: number): number { const v = g(n, 0); assert: { v >= 0; } return v; }`,

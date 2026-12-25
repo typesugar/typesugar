@@ -1237,19 +1237,7 @@ Fix one of:
 1. Add an arm for each missing case or variant.
 2. End the chain with .else(handler) to handle every remaining value
    (in a match: switch, add a default: that does more than throw).
-3. Add a catch-all .case(_).then(...) arm.
-
-The object-handler form match(value, { Variant: handler }) reports each literal
-in the type of the value, or of its discriminant, that no handler names, and
-null and undefined: add a handler for each, or a _ handler for the rest. match
-finds a discriminant with a common name (kind, type, status and others) by
-itself, but not one that is missing or null. For those, name the property too:
-match(value, { a: f, undefined: g }, "kind").
-
-It asks for no _ handler where the type has no list of values (string, number,
-any, an object with a string index signature), for a value whose type is a type
-parameter, for a mix of objects and primitives, or when the third argument
-isn't a single known name. There, a value with no handler throws at runtime.`,
+3. Add a catch-all .case(_).then(...) arm.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
@@ -1397,16 +1385,14 @@ Fix one of:
 
 export const TS9232: DiagnosticDescriptor = {
   code: 9232,
-  severity: "warning",
+  severity: "error",
   category: DiagnosticCategory.MacroSyntax,
-  messageTemplate: "{form} is a retired form: {instead}",
-  explanation: `Each feature of typesugar has one form. This is an older one. It still works, and
-a later release removes it.
+  messageTemplate: "{form} was removed: {instead}",
+  explanation: `Each feature of typesugar has one form. This is an older one, which no longer works.
 
-\`typesugar fix\` rewrites the retired forms of a project where the result is
-certain to do the same. For the rest, the help line of the warning says what to
-write. The name of a macro or a label is reported once per file, and its fix
-renames it throughout the file. Any other form is reported at each use.
+\`typesugar fix\` renames the names, and turns a decorator into its tag. For the
+rest, the help line of the error says what to write. The name of a macro or a
+label is reported once per file. Any other form is reported at each use.
 
 Names:
 - let: and all: blocks       -> seq: and par:
@@ -1414,7 +1400,8 @@ Names:
 - @instance, @deriving       -> /** @impl ... */, /** @derive(...) */
 - registerExtension(s)(...)  -> /** @extension */ on the declaration
 - "use extension"            -> nothing: it has no effect
-- @contract                  -> nothing: requires: and ensures: blocks are enough
+- @contract                  -> import "@typesugar/contracts/syntax": requires: and
+                                ensures: blocks are enough
 
 Decorators:
 - @derive(Eq), @impl(...) and the others that have a tag
@@ -1544,37 +1531,6 @@ Extension methods come from:
 
 Check that the required typeclass or extension is imported in this file.`,
   seeAlso: "https://typesugar.org/errors/TS9401",
-};
-
-export const TS9402: DiagnosticDescriptor = {
-  code: 9402,
-  severity: "error",
-  category: DiagnosticCategory.Extension,
-  messageTemplate: "registerExtensions expects 2 arguments: (typeName, namespace)",
-  explanation: `registerExtensions() is a retired form (TS9232). It makes the functions of a namespace extension methods in this file.
-
-Usage:
-  registerExtensions("number", NumberOps);
-
-This makes the functions of NumberOps whose first parameter accepts a number available as
-methods on it, in this file only. Prefer /** @extension */ on the object; another file
-imports it with an @extension tag on the import.`,
-  seeAlso: "https://typesugar.org/errors/TS9402",
-};
-
-export const TS9403: DiagnosticDescriptor = {
-  code: 9403,
-  severity: "error",
-  category: DiagnosticCategory.Extension,
-  messageTemplate: "registerExtension expects 2 arguments: (typeName, function)",
-  explanation: `registerExtension() is a retired form (TS9232). It makes a single function an extension method in this file.
-
-Usage:
-  registerExtension("string", capitalize);
-
-This makes capitalize() available as a method on string, in this file only. Prefer
-/** @extension */ on the function; another file imports it.`,
-  seeAlso: "https://typesugar.org/errors/TS9403",
 };
 
 // ============================================================================
@@ -2063,8 +2019,6 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
 
   // Extension Methods (9400-9499)
   [9401, TS9401],
-  [9402, TS9402],
-  [9403, TS9403],
 
   // Comptime (9500-9599)
   [9501, TS9501],

@@ -36,9 +36,7 @@ import {
   ResolutionScopeTracker,
   scanImportsForScope,
   deriveMacroAt,
-  globalRegistry,
   isInOptedOutScope,
-  decoratorMacro,
   deriveNamesOf,
   isImportUsedByJSDocTag,
   isLabelValueTag,
@@ -88,7 +86,7 @@ import {
  * suggestion: `user.info()` where `user` has `infos`) when the "missing"
  * property is actually an extension method that the transformer will rewrite
  * at emit time. Checks both:
- * - The standalone extension registry (from `registerExtensions` / `@extension`)
+ * - The standalone extension registry (from `@extension`)
  * - Import-scoped resolution (any imported function whose name matches and whose
  *   first parameter accepts the receiver type, generic parameters erased to
  *   their constraints as the transformer matches them)
@@ -226,7 +224,7 @@ function isRewrittenMethodCall(
     return true;
   }
 
-  // 3. Typeclass instance method (derived / @instance): e.g. `p.equals(q)` is
+  // 3. Typeclass instance method (derived / @impl): e.g. `p.equals(q)` is
   // rewritten by the transformer to `Point.Eq.equals(p, q)`. Suppress the
   // pre-transform TS2339 when the method belongs to a typeclass whose
   // method syntax is active here (as the rewrite requires) and that the
@@ -439,7 +437,7 @@ function isMethodSyntaxActive(
  * companion call `Type.TC.methodName(recv, ...)`.
  *
  * This is decided from the AST (the receiver type's declaration carries a
- * `@derive(...)` decorator or `@derive`/`@deriving` JSDoc tag), NOT from the
+ * `@derive(...)` decorator or `@derive` JSDoc tag), NOT from the
  * instance registry: `typesugar check` runs with `noEmit`, so the transformer
  * never runs and the registry is empty at diagnostic-filter time. The annotation
  * is always present in the source, so it is the reliable signal — and it works
@@ -1285,74 +1283,6 @@ function isUnderlyingMatch(candidateText: string, underlyingText: string): boole
 }
 
 // ===========================================================================
-// Rule 5: MacroDecorator — suppress TS1206 for typesugar decorators on interfaces
-// ===========================================================================
-
-/**
- * Known typesugar decorator names that the transformer handles on interfaces,
- * type aliases, and other non-class declarations where TypeScript doesn't
- * normally allow decorators.
- */
-const MACRO_DECORATOR_NAMES = new Set([
-  "derive",
-  "typeclass",
-  "service",
-  "hkt",
-  "adt",
-  "opaque",
-  "mock",
-  "existential",
-  "tailrec",
-  "contract",
-]);
-
-/**
- * Create the MacroDecorator diagnostic suppression rule.
- *
- * Suppresses TS1206 ("Decorators are not valid here") when the decorator is a
- * known typesugar macro. TypeScript doesn't allow decorators on interfaces or
- * type aliases, but the typesugar transformer handles them at compile time.
- */
-export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
-  return {
-    name: "MacroDecorator",
-    errorCodes: [1206],
-
-    shouldSuppress(
-      diagnostic: ts.Diagnostic,
-      checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
-    ): boolean {
-      if (diagnostic.start === undefined) return false;
-
-      // Find the node at the diagnostic position — should be the @ decorator
-      const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
-      if (!node) return false;
-
-      // Walk up to find a decorator
-      let current: ts.Node | undefined = node;
-      for (let i = 0; i < 5 && current; i++) {
-        if (ts.isDecorator(current)) {
-          const expr = current.expression;
-          const callee = ts.isCallExpression(expr) ? expr.expression : expr;
-          const name = ts.isIdentifier(callee) ? decoratorMacro(checker, callee)?.name : undefined;
-          // A name in the table, or any registered attribute macro
-          // (`@reflect` from @typesugar/reflect was missing from the table,
-          // so `typesugar check` reported TS1206 on its documented
-          // `@reflect interface User`).
-          if (name && (MACRO_DECORATOR_NAMES.has(name) || globalRegistry.getAttribute(name))) {
-            return true;
-          }
-        }
-        current = current.parent;
-      }
-
-      return false;
-    },
-  };
-}
-
-// ===========================================================================
 // JSDocDeriveImport — an import a JSDoc macro tag uses is not unused
 // ===========================================================================
 
@@ -1371,7 +1301,7 @@ const UNUSED_IMPORT_CODES: readonly number[] = [6133, 6192, 6196];
  * tag as a use, so under `noUnusedLocals` that import is reported unused —
  * the moment the user writes what typesugar asks for. The macro does use it:
  * the import is what activates the derive. The same goes for the typeclass and
- * the types an `@impl` / `@instance` tag spells (`@impl Show<Option<P>>`) and
+ * the types an `@impl` tag spells (`@impl Show<Option<P>>`) and
  * for a macro imported for its tag (`import { tailrec }`, `/** @tailrec *\/`).
  * Suppressed only when a tag in the same file uses every name the reported
  * import (or specifier) binds.

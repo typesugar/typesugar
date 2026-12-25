@@ -30,14 +30,11 @@ export type {
   LawGenerator,
   ProofHint,
   Arbitrary,
-  VerificationMode,
-  UndecidableAction,
   LawVerificationResult,
   VerificationSummary,
   // @typesugar/fp-specific types
   EqF,
   EqFA,
-  VerifyLawsOptions,
   ValueLawGenerator,
   HKTLawGenerator,
 } from "./types.js";

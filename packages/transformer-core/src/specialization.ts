@@ -1621,7 +1621,7 @@ function typeNodeRefsAny(typeNode: ts.TypeNode, names: ReadonlySet<string>): boo
 /**
  * Is `arg` an identifier for a value declared ONLY in .d.ts files (an instance
  * imported from a compiled package) that is a typeclass instance -- its
- * declaration carries `@impl`/`@instance`, or its type is a known typeclass
+ * declaration carries `@impl`, or its type is a known typeclass
  * (`Functor<OptionF>`, `Pretty<number>`)? This check keeps ordinary
  * declaration-only values (config objects, lib globals) from producing noise.
  */
@@ -1648,11 +1648,7 @@ function isDeclarationOnlyTypeclassInstance(
     }
     // Marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts) ...
-    if (
-      decls.some((d) =>
-        ts.getJSDocTags(d).some((t) => t.tagName.text === "impl" || t.tagName.text === "instance")
-      )
-    ) {
+    if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
       return true;
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).
@@ -2133,7 +2129,7 @@ export function tryAutoSpecialize(
       !instantiated?.params.has(i) &&
       (p.type ? typeNodeRefsAny(p.type, typeParamNames) : !p.initializer)
   );
-  // A label macro's block (`let: { … }`) is checked again after expansion, where
+  // A label macro's block (`seq: { … }`) is checked again after expansion, where
   // `noImplicitAny` reports the parameter whose annotation the copy drops.
   if (untyped && ts.findAncestor(realLocation(node), ts.isLabeledStatement)) {
     if (!suppressWarnings) {

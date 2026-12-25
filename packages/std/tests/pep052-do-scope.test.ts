@@ -25,7 +25,7 @@ describe("PEP-052 Wave 3 phase 0: current do-notation resolution", () => {
   it("Array comprehension expands with only the std syntax/do import", () => {
     const code = `
 import "@typesugar/std/syntax/do";
-let: {
+seq: {
   x << [1, 2, 3];
   y << [x * 10];
 }
@@ -42,7 +42,7 @@ yield: { x + y }
 import "@typesugar/std/syntax/do";
 declare function fetchA(): Promise<number>;
 const r =
-let: {
+seq: {
   a << fetchA();
 }
 yield: { a + 1 }
@@ -73,7 +73,7 @@ yield: { a + b }
 import "@typesugar/effect/syntax/do";
 import { Effect } from "effect";
 const prog =
-let: {
+seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }
@@ -89,7 +89,7 @@ yield: { x + y }
 import "@typesugar/effect/syntax/do";
 import { Effect } from "effect";
 const prog =
-let: {
+seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }
@@ -151,7 +151,7 @@ declare function parse(s: string): Either<string, number>;
 declare function validate(n: number): Either<string, number>;
 
 const r =
-let: {
+seq: {
   x << parse("42");
   y << validate(x);
 }
@@ -174,7 +174,7 @@ yield: { x + y }
 import "@typesugar/std/syntax/do";
 import { Effect } from "effect";
 const prog =
-let: {
+seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }
@@ -264,7 +264,7 @@ ${exported ? "export " : ""}const ${name} = {
 import "@typesugar/std/syntax/do";
 import { mk } from "./__do_receiver_instances";
 export const r =
-let: {
+seq: {
   x << mk(1);
   y << mk(2);
 }

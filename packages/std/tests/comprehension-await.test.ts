@@ -1,5 +1,5 @@
 /**
- * `await` and `yield` in a `let:`/`par:` block. The macro moves most of a
+ * `await` and `yield` in a `seq:`/`par:` block. The macro moves most of a
  * block into callbacks, where neither may stand: that is an error at the
  * keyword, and whatever stays in the user's own function keeps working.
  */
@@ -87,16 +87,16 @@ describe("await in a callback of the block is an error at the await", () => {
     for (const { place, steps, result } of places) {
       it(`${kind}: ${place}`, () => {
         const code =
-          DO + lib + ID + async_(`const r = let: { ${steps} } yield: { ${result}; }\nreturn r;`);
+          DO + lib + ID + async_(`const r = seq: { ${steps} } yield: { ${result}; }\nreturn r;`);
         const errors = errorsOf(code);
         expect(errors.map((e) => e.at)).toEqual(["await id(7)"]);
-        expect(errors[0].message).toContain(`\`let:\` runs this ${place} in a callback`);
+        expect(errors[0].message).toContain(`\`seq:\` runs this ${place} in a callback`);
       });
     }
 
     it(`${kind}: the last bind of a block without a result`, () => {
       const steps = `x << ${of("1")}; y << ${of("await id(7)")};`;
-      const errors = errorsOf(DO + lib + ID + async_(`const r = let: { ${steps} }\nreturn r;`));
+      const errors = errorsOf(DO + lib + ID + async_(`const r = seq: { ${steps} }\nreturn r;`));
       expect(errors.map((e) => e.at)).toEqual(["await id(7)"]);
     });
 
@@ -118,10 +118,10 @@ describe("await in a callback of the block is an error at the await", () => {
     const errors = errorsOf(
       DO +
         ID +
-        async_(`const r = let: { x << [1]; if (x > await id(0)) {} } yield: { x; }\nreturn r;`)
+        async_(`const r = seq: { x << [1]; if (x > await id(0)) {} } yield: { x; }\nreturn r;`)
     );
     expect(errors.map((e) => e.at)).toEqual(["await id(0)"]);
-    expect(errors[0].message).toContain("`let:` runs this guard in a callback");
+    expect(errors[0].message).toContain("`seq:` runs this guard in a callback");
   });
 
   it.each(["||", "??"])("a fallback after %s, on the first bind too", (operator) => {
@@ -129,11 +129,11 @@ describe("await in a callback of the block is an error at the await", () => {
       DO +
       ID +
       async_(
-        `const r = let: { x << Promise.reject(1) ${operator} await id(7); } yield: { x; }\nreturn r;`
+        `const r = seq: { x << Promise.reject(1) ${operator} await id(7); } yield: { x; }\nreturn r;`
       );
     const errors = errorsOf(code);
     expect(errors.map((e) => e.at)).toEqual(["await id(7)"]);
-    expect(errors[0].message).toContain("`let:` runs this fallback in a callback");
+    expect(errors[0].message).toContain("`seq:` runs this fallback in a callback");
   });
 
   it("a bind after the first of par:, when the instance chains them", () => {
@@ -154,21 +154,21 @@ describe("await in a callback of the block is an error at the await", () => {
       DO +
         ID +
         async_(
-          `const r = let: { x << id(1); par: { a << id(await id(2)); b = await id(3); } c << id(await id(4)); } yield: { x + a + b + c; }\nreturn r;`
+          `const r = seq: { x << id(1); par: { a << id(await id(2)); b = await id(3); } c << id(await id(4)); } yield: { x + a + b + c; }\nreturn r;`
         )
     );
     const awaits = errors.filter((e) => e.message.includes("in a callback"));
     expect(awaits.map((e) => e.at)).toEqual(["await id(2)", "await id(4)", "await id(3)"]);
     expect(awaits.map((e) => /`\w+:` runs this \w+/.exec(e.message)?.[0])).toEqual([
       "`par:` runs this bind",
-      "`let:` runs this bind",
+      "`seq:` runs this bind",
       "`par:` runs this step",
     ]);
   });
 
   it("the first bind, after a step", () => {
     const errors = errorsOf(
-      DO + ID + async_(`const r = let: { n = 1; x << [n, await id(2)]; } yield: { x; }\nreturn r;`)
+      DO + ID + async_(`const r = seq: { n = 1; x << [n, await id(2)]; } yield: { x; }\nreturn r;`)
     );
     expect(errors.map((e) => e.at)).toEqual(["await id(2)"]);
   });
@@ -178,7 +178,7 @@ describe("await in a callback of the block is an error at the await", () => {
       DO +
         ID +
         async_(
-          `const r = let: { x << [1]; y << [await id(2), await (await id(id))(3)]; } yield: { x + y; }\nreturn r;`
+          `const r = seq: { x << [1]; y << [await id(2), await (await id(id))(3)]; } yield: { x + y; }\nreturn r;`
         )
     );
     expect(errors.map((e) => e.at).sort()).toEqual([
@@ -192,16 +192,15 @@ describe("await in a callback of the block is an error at the await", () => {
 describe("every way to write the block", () => {
   const BLOCK = (label: string) => `${label}: { x << [1]; y << [await id(x)]; } yield: { x + y; }`;
   it.each([
-    ["statement", DO, async_(BLOCK("let"))],
-    ["declaration", DO, async_(`const r = ${BLOCK("let")}\nreturn r;`)],
-    ["return", DO, async_(`return ${BLOCK("let")}`)],
-    ["arrow body", DO, `export const run = async () => ${BLOCK("let")}`],
-    ["argument", DO, async_(`return String(${BLOCK("let").replace(/;$/, "")});`)],
-    ["top level", DO, `export const r = ${BLOCK("let")}`],
-    ["seq:", DO, async_(`const r = ${BLOCK("seq")}\nreturn r;`)],
+    ["statement", DO, async_(BLOCK("seq"))],
+    ["declaration", DO, async_(`const r = ${BLOCK("seq")}\nreturn r;`)],
+    ["return", DO, async_(`return ${BLOCK("seq")}`)],
+    ["arrow body", DO, `export const run = async () => ${BLOCK("seq")}`],
+    ["argument", DO, async_(`return String(${BLOCK("seq").replace(/;$/, "")});`)],
+    ["top level", DO, `export const r = ${BLOCK("seq")}`],
     [
       "renamed",
-      `import { let as each } from "@typesugar/std/syntax/do";\n`,
+      `import { seq as each } from "@typesugar/std/syntax/do";\n`,
       async_(`const r = ${BLOCK("each")}\nreturn r;`),
     ],
   ])("%s", (_name, imports, body) => {
@@ -228,7 +227,7 @@ describe("every way to write the block", () => {
       DO +
         ID +
         async_(
-          `const r = let: { x << [1]; y << f(let: { ${steps} } yield: { z }); } yield: { y; }\nreturn r;`
+          `const r = seq: { x << [1]; y << f(seq: { ${steps} } yield: { z }); } yield: { y; }\nreturn r;`
         ) +
         `declare function f(x: unknown): number[];`
     );
@@ -241,25 +240,25 @@ describe("a nested block that reuses a name", () => {
   // Whether the nested block runs the `await` in a callback depends on where
   // it stands there, not on the names it reads.
   it.each([
-    [`let: { x << id(await id(x)); } yield: { x }`, "await id(x)"],
-    [`let: { x = await id(x); z << [x]; } yield: { z }`, "await id(x)"],
+    [`seq: { x << id(await id(x)); } yield: { x }`, "await id(x)"],
+    [`seq: { x = await id(x); z << [x]; } yield: { z }`, "await id(x)"],
     [`par: { x << await id([x]); z << [2]; } yield: { z }`, "await id([x])"],
-    [`let: { par: { x << await id([x]); z << [2]; } } yield: { z }`, "await id([x])"],
-    [`let: { z << await id([v]); v << [z]; } yield: { v }`, "await id([v])"],
-    [`let: { if (await id(z)) {} z << [1]; } yield: { z }`, "await id(z)"],
+    [`seq: { par: { x << await id([x]); z << [2]; } } yield: { z }`, "await id([x])"],
+    [`seq: { z << await id([v]); v << [z]; } yield: { v }`, "await id([v])"],
+    [`seq: { if (await id(z)) {} z << [1]; } yield: { z }`, "await id(z)"],
     [
-      `let: { z << await id((() => { const z = 2; return [z]; })()); } yield: { z }`,
+      `seq: { z << await id((() => { const z = 2; return [z]; })()); } yield: { z }`,
       "await id((() => { const z = 2; return [z]; })())",
     ],
-    [`let: { z << [1] || await id([z]); } yield: { z }`, "await id([z])"],
-    [`let: { z << [1]; } yield: { await id(z) }`, "await id(z)"],
-    [`let: { par: { a = await id(1); b = 2; } z << [a]; } yield: { z + b }`, "await id(1)"],
+    [`seq: { z << [1] || await id([z]); } yield: { z }`, "await id([z])"],
+    [`seq: { z << [1]; } yield: { await id(z) }`, "await id(z)"],
+    [`seq: { par: { a = await id(1); b = 2; } z << [a]; } yield: { z + b }`, "await id(1)"],
   ])("%s", (nested, at) => {
     const code =
       DO +
       ID +
       `declare function f(x: unknown): number[]; declare const v: number, z: number;\n` +
-      async_(`const r = let: { x << [1]; y << f(${nested}); } yield: { y; }\nreturn r;`);
+      async_(`const r = seq: { x << [1]; y << f(${nested}); } yield: { y; }\nreturn r;`);
     expect(errorsOf(code).map((e) => e.at)).toEqual([at]);
   });
 
@@ -268,7 +267,7 @@ describe("a nested block that reuses a name", () => {
       DO +
       ID +
       async_(
-        `const r = let: { x << [1]; y << let: { x << await id([x]); } yield: { x }; } yield: { y; }\nreturn r;`
+        `const r = seq: { x << [1]; y << seq: { x << await id([x]); } yield: { x }; } yield: { y; }\nreturn r;`
       );
     expect(errorsOf(code).map((e) => e.at)).toEqual(["await id([x])"]);
   });
@@ -282,36 +281,36 @@ describe("what to write instead", () => {
   };
 
   it("over promises: bind the promise", () => {
-    expect(message(`let: { x << id(1); y << await id(x); } yield: { x + y; }`)).toContain(
+    expect(message(`seq: { x << id(1); y << await id(x); } yield: { x + y; }`)).toContain(
       "`y << id(x)`"
     );
-    expect(message(`let: { x << id(1); y = await id(x); } yield: { x + y; }`)).toContain(
+    expect(message(`seq: { x << id(1); y = await id(x); } yield: { x + y; }`)).toContain(
       "`y << id(x)`"
     );
-    expect(message(`let: { x << id(1) || await id(2); } yield: { x; }`)).toContain("`id(2)`");
-    expect(message(`let: { x << id(1) ?? await id(2); } yield: { x; }`)).toContain("`id(2)`");
-    expect(message(`let: { x << id(1); } yield: { await id(x); }`)).toContain("`id(x)`");
+    expect(message(`seq: { x << id(1) || await id(2); } yield: { x; }`)).toContain("`id(2)`");
+    expect(message(`seq: { x << id(1) ?? await id(2); } yield: { x; }`)).toContain("`id(2)`");
+    expect(message(`seq: { x << id(1); } yield: { await id(x); }`)).toContain("`id(x)`");
   });
 
   it("over promises, inside a larger expression: a bind of its own", () => {
-    const text = message(`let: { x << id(1); } yield: { 1 + await id(x); }`);
+    const text = message(`seq: { x << id(1); } yield: { 1 + await id(x); }`);
     expect(text).toContain("`value << id(x)`");
   });
 
   it("over promises, in some cases only: not a bind, which would always run", () => {
-    expect(message(`let: { x << id(1); } yield: { x > 5 ? await id(x) : 0; }`)).toContain(
+    expect(message(`seq: { x << id(1); } yield: { x > 5 ? await id(x) : 0; }`)).toContain(
       "Leave out the `await`"
     );
-    expect(message(`let: { x << id(1); } yield: { x > 5 ? 1 + await id(x) : 0; }`)).toContain(
+    expect(message(`seq: { x << id(1); } yield: { x > 5 ? 1 + await id(x) : 0; }`)).toContain(
       "`(async () => …)()`"
     );
-    expect(message(`let: { x << id(1); y = x > 5 && await id(x); } yield: { y; }`)).toContain(
+    expect(message(`seq: { x << id(1); y = x > 5 && await id(x); } yield: { y; }`)).toContain(
       "`y << (async () => …)()`"
     );
-    expect(message(`let: { x << id(1) || 1 + await id(2); } yield: { x; }`)).toContain(
+    expect(message(`seq: { x << id(1) || 1 + await id(2); } yield: { x; }`)).toContain(
       "`(async () => …)()`"
     );
-    expect(message(`let: { x << [1]; } yield: { x > 5 && await id(2); }`)).toContain(
+    expect(message(`seq: { x << [1]; } yield: { x > 5 && await id(2); }`)).toContain(
       "runs in every case"
     );
   });
@@ -319,36 +318,36 @@ describe("what to write instead", () => {
   it("in a nested block, when it needs a name of the block around it", () => {
     const lib = `declare function g(x: unknown): Promise<number>;\n`;
     for (const nested of [
-      `let: { z << [1]; w << [await id(x)]; } yield: { w }`,
-      `let: { z << [1]; } yield: { z + await id(x) }`,
+      `seq: { z << [1]; w << [await id(x)]; } yield: { w }`,
+      `seq: { z << [1]; } yield: { z + await id(x) }`,
     ]) {
-      const text = message(`let: { x << id(1); y << g(${nested}); } yield: { y; }`, lib);
+      const text = message(`seq: { x << id(1); y << g(${nested}); } yield: { y; }`, lib);
       expect(text).toContain("`x` from the block around this one");
       expect(text).not.toContain("before the block");
     }
     const inResult = message(
-      `let: { x << id(1); } yield: { g(let: { z << [1]; w << [await id(x)]; } yield: { w }); }`,
+      `seq: { x << id(1); } yield: { g(seq: { z << [1]; w << [await id(x)]; } yield: { w }); }`,
       lib
     );
     expect(inResult).toContain("`x` from the block around this one");
   });
 
   it("over promises, when the value may not be one", () => {
-    expect(message(`let: { x << id(1); y << await (x, 5); } yield: { y; }`)).toContain(
+    expect(message(`seq: { x << id(1); y << await (x, 5); } yield: { y; }`)).toContain(
       "`y << Promise.resolve((x, 5))`"
     );
     const text = message(
-      `let: { x << id(1); y << await (cached ?? id(x)); } yield: { x + y; }`,
+      `seq: { x << id(1); y << await (cached ?? id(x)); } yield: { x + y; }`,
       `declare const cached: number | undefined;\n`
     );
     expect(text).toContain("`y << Promise.resolve(cached ?? id(x))`");
   });
 
   it("over anything else: await before the block, unless it needs a name of the block", () => {
-    expect(message(`let: { x << [1]; y << await id([2]); } yield: { x + y; }`)).toContain(
+    expect(message(`seq: { x << [1]; y << await id([2]); } yield: { x + y; }`)).toContain(
       "before the block"
     );
-    const text = message(`let: { x << [1]; y << await id([x]); } yield: { x + y; }`);
+    const text = message(`seq: { x << [1]; y << await id([x]); } yield: { x + y; }`);
     expect(text).toContain("`x`");
     expect(text).not.toContain("`y << id([x])`");
   });
@@ -356,14 +355,14 @@ describe("what to write instead", () => {
 
 describe("what the errors suggest over promises works", () => {
   it.each([
-    [`let: { x << id(1); y << id(x + 1); } yield: { x + y; }`, 3],
-    [`let: { x << Promise.reject(1) || id(2); } yield: { x; }`, 2],
-    [`let: { x << Promise.reject(1) || (async () => 1 + await id(2))(); } yield: { x; }`, 3],
-    [`let: { x << id(1); } yield: { id(x + 1); }`, 2],
-    [`let: { x << id(1); } yield: { x > 5 ? id(x) : 0; }`, 0],
-    [`let: { x << id(1); y << (async () => x > 5 ? 1 : 1 + await id(x))(); } yield: { y; }`, 2],
-    [`let: { x << id(1); y << Promise.resolve(5); } yield: { x + y; }`, 6],
-    [`let: { x << id(1); value << id(x + 1); } yield: { x + value; }`, 3],
+    [`seq: { x << id(1); y << id(x + 1); } yield: { x + y; }`, 3],
+    [`seq: { x << Promise.reject(1) || id(2); } yield: { x; }`, 2],
+    [`seq: { x << Promise.reject(1) || (async () => 1 + await id(2))(); } yield: { x; }`, 3],
+    [`seq: { x << id(1); } yield: { id(x + 1); }`, 2],
+    [`seq: { x << id(1); } yield: { x > 5 ? id(x) : 0; }`, 0],
+    [`seq: { x << id(1); y << (async () => x > 5 ? 1 : 1 + await id(x))(); } yield: { y; }`, 2],
+    [`seq: { x << id(1); y << Promise.resolve(5); } yield: { x + y; }`, 6],
+    [`seq: { x << id(1); value << id(x + 1); } yield: { x + value; }`, 3],
     [`par: { x << id(1); value << id(5); } yield: { x + value; }`, 6],
     [`seq: { par: { x << id(1); y << id(2); } value << id(x + y); } yield: { x + value; }`, 4],
   ])("%s", async (block, expected) => {
@@ -382,9 +381,9 @@ describe("what the errors suggest over promises works", () => {
 
 describe("yield in a generator", () => {
   it.each([
-    ["bind", `let: { x << [1]; y << [(yield 7) as number]; } pure: { x + y; }`],
-    ["result", `let: { x << [1]; } pure: { x + ((yield 7) as number); }`],
-    ["step", `let: { x << [1]; y = (yield 7) as number; } pure: { x + y; }`],
+    ["bind", `seq: { x << [1]; y << [(yield 7) as number]; } pure: { x + y; }`],
+    ["result", `seq: { x << [1]; } pure: { x + ((yield 7) as number); }`],
+    ["step", `seq: { x << [1]; y = (yield 7) as number; } pure: { x + y; }`],
     ["result", `par: { x << [1]; } pure: { x + ((yield 7) as number); }`],
   ])("in a %s", (place, block) => {
     const errors = errorsOf(DO + generator(`const r = ${block}\nreturn r;`));
@@ -395,7 +394,7 @@ describe("yield in a generator", () => {
 
   it("in the first bind it works", () => {
     const { run: start } = run(
-      DO + generator(`const r = let: { x << ((yield 7) as number[]); } pure: { x + 1; }\nreturn r;`)
+      DO + generator(`const r = seq: { x << ((yield 7) as number[]); } pure: { x + 1; }\nreturn r;`)
     );
     const g = start();
     expect(g.next().value).toBe(7);
@@ -404,7 +403,7 @@ describe("yield in a generator", () => {
 
   it("yield: itself is still TS9223", () => {
     const { diagnostics } = transformShared(
-      DO + generator(`const r = let: { x << [1]; } yield: { x; }\nreturn r;`)
+      DO + generator(`const r = seq: { x << [1]; } yield: { x; }\nreturn r;`)
     );
     expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.code)).toEqual([9223]);
   });
@@ -412,15 +411,15 @@ describe("yield in a generator", () => {
 
 describe("what stays in the user's function keeps working", () => {
   it.each([
-    ["the first bind", `let: { x << await id([1, 2]); y << [x]; } yield: { x * y; }`, [1, 4]],
-    ["the only bind", `let: { x << await id([1, 2]); }`, [1, 2]],
+    ["the first bind", `seq: { x << await id([1, 2]); y << [x]; } yield: { x * y; }`, [1, 4]],
+    ["the only bind", `seq: { x << await id([1, 2]); }`, [1, 2]],
     [
       "the first step of a leading group without binds",
-      `let: { par: { a = await id(1); b = 2; } z << [a]; } yield: { z + b; }`,
+      `seq: { par: { a = await id(1); b = 2; } z << [a]; } yield: { z + b; }`,
       [3],
     ],
-    ["a leading step", `let: { n = await id(3); x << [n]; } yield: { x + n; }`, [6]],
-    ["a leading guard", `let: { if (await id(true)) {} x << await id([1]); } yield: { x; }`, [1]],
+    ["a leading step", `seq: { n = await id(3); x << [n]; } yield: { x + n; }`, [6]],
+    ["a leading guard", `seq: { if (await id(true)) {} x << await id([1]); } yield: { x; }`, [1]],
     [
       "the binds of par: over arrays",
       `par: { x << await id([1, 2]); y << await id([3]); } yield: { x + y; }`,
@@ -428,7 +427,7 @@ describe("what stays in the user's function keeps working", () => {
     ],
     [
       "the binds of a leading group",
-      `let: { par: { x << await id([1, 2]); y << await id([3]); } } yield: { x + y; }`,
+      `seq: { par: { x << await id([1, 2]); y << await id([3]); } } yield: { x + y; }`,
       [4, 5],
     ],
     [
@@ -457,7 +456,7 @@ describe("what stays in the user's function keeps working", () => {
     const { run: start } = run(
       DO +
         ID +
-        async_(`const r = let: {
+        async_(`const r = seq: {
           x << [1, 2];
           f = async () => (await id(x)) + 1;
           g << [async function () { for await (const v of [id(x)]) return v; }];
@@ -470,7 +469,7 @@ describe("what stays in the user's function keeps working", () => {
   it("the function's body, but not what the enclosing function evaluates", () => {
     const at = (result: string) =>
       errorsOf(
-        DO + ID + async_(`const r = let: { x << [1]; } yield: { ${result}; }\nreturn r;`)
+        DO + ID + async_(`const r = seq: { x << [1]; } yield: { ${result}; }\nreturn r;`)
       ).map((e) => e.at);
     expect(at(`(class extends (await id(Object)) { async m() { await id(1); } })`)).toEqual([
       "await id(Object)",

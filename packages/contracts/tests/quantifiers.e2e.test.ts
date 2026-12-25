@@ -22,7 +22,7 @@ let shared = 1;
 function touch(xs: number[]): void { xs[0] = -1; }
 function drain(xs: number[]): number { xs[0] = -1; return 0; }
 function drop(b: Box): number { b.n = -1; return 1; }
-@pure function isGood(x: number): boolean { return x > 0; }
+/** @pure */ function isGood(x: number): boolean { return x > 0; }
 class Loud { get n(): number { return shared; } }
 class List extends Array<number> {}
 interface Convertible { valueOf(): number }

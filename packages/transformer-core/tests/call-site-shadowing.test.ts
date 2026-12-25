@@ -243,7 +243,7 @@ describe("implicit() fill-in shadowed at the call site", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. registerExtension(s) only when it is typesugar's
+// 2. Another library's registerExtension(s) is its own function
 // ---------------------------------------------------------------------------
 
 describe("registerExtension(s) from another library", () => {
@@ -282,24 +282,6 @@ describe("registerExtension(s) from another library", () => {
     expect(mod.log, code["main.ts"]).toEqual(["my.ext=OK", "my.ops:twice"]);
     expect(mod.tryShout(), code["main.ts"]).toBe("no shout");
     expect(mod.tryTwice(), code["main.ts"]).toBe("no twice");
-  });
-
-  it("typesugar's own, imported under another name, still works", () => {
-    const { mod, code } = transformAndRun({
-      "main.ts": [
-        `import { registerExtension as reg, registerExtensions as regAll } from "typesugar";`,
-        `function shout(s: string) { return s.toUpperCase() + "!"; }`,
-        `const Ops = { twice: (s: string) => s + s };`,
-        `reg("string", shout);`,
-        `regAll("string", Ops);`,
-        `// @ts-expect-error extension method`,
-        `export const a = "hi".shout();`,
-        `// @ts-expect-error extension method`,
-        `export const b = "hi".twice();`,
-      ].join("\n"),
-    });
-    expect(mod.a, code["main.ts"]).toBe("HI!");
-    expect(mod.b, code["main.ts"]).toBe("hihi");
   });
 });
 

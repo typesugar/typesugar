@@ -1,14 +1,13 @@
 /**
- * @contract — Attribute Macro for Function Contracts, a retired form (TS9232):
- * the blocks are enough, with `import "@typesugar/contracts/syntax"`.
+ * The macro of contract blocks: `requires:`, `ensures:` and `assert:` in a
+ * function, in a file that has `import "@typesugar/contracts/syntax"`.
  *
- * Activates `requires:`, `ensures:` and `assert:` labeled block parsing
- * inside the decorated function. Generates runtime checks (strippable) and
- * attempts compile-time proofs.
+ * Generates runtime checks (strippable) and attempts compile-time proofs.
  *
  * @example
  * ```typescript
- * @contract
+ * import "@typesugar/contracts/syntax";
+ *
  * function withdraw(account: Account, amount: Positive): Balance {
  *   requires: {
  *     account.balance >= amount;
@@ -21,6 +20,8 @@
  *   return Balance.refine(account.balance);
  * }
  * ```
+ *
+ * The labels run it. The marker `@contract`, which once did, was removed (TS9232).
  */
 
 import * as ts from "typescript";
@@ -29,6 +30,7 @@ import {
   globalRegistry,
   isSyntheticNode,
   MacroContext,
+  reportRetiredForm,
   withJsDocTags,
   type AttributeTarget,
 } from "@typesugar/core";
@@ -38,7 +40,6 @@ import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { BodyFacts, type BodyProof, type HeldCondition } from "../prover/body-facts.js";
 import { countCallsOf } from "./call-check.js";
 import { summaryTags } from "./summary-tags.js";
-import { reportRetiredContractMarker } from "./contract-marker.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
 import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
@@ -56,11 +57,9 @@ export const contractAttribute = defineAttributeMacro({
     "Generates runtime checks (strippable) and attempts compile-time proofs.",
   validTargets: ["function", "method"] as AttributeTarget[],
   form: "retired",
-  // Functions/methods containing `requires:`/`ensures:`/`assert:` labeled blocks
-  // are treated as if decorated with @contract, so the documented block form works
-  // without an explicit decorator. Only active when @typesugar/contracts is
-  // loaded (which is what registers this macro). The labels in arrow
-  // functions, function expressions, constructors and accessors are reported
+  // Runs on a function or method that contains `requires:`/`ensures:`/`assert:`
+  // labeled blocks. Only active when @typesugar/contracts is loaded (which is
+  // what registers this macro). The labels in arrow functions, function expressions, constructors and accessors are reported
   // as errors by the transformer (they are not contract targets).
   triggerLabels: ["requires", "ensures", "assert"],
   syntaxModule: "@typesugar/contracts/syntax",
@@ -71,7 +70,12 @@ export const contractAttribute = defineAttributeMacro({
     target: ts.Declaration,
     _args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
-    reportRetiredContractMarker(ctx, decorator, target);
+    // The labels run this with a decorator of its own making.
+    reportRetiredForm(ctx, decorator, {
+      form: "`@contract`",
+      instead: "delete it, the `requires:` and `ensures:` blocks are enough",
+      help: 'The labels of the blocks need `import "@typesugar/contracts/syntax"` in the file.',
+    });
     if (!ts.isFunctionDeclaration(target) && !ts.isMethodDeclaration(target)) {
       ctx.reportError(target, "@contract can only be applied to functions and methods");
       return target;
@@ -83,7 +87,7 @@ export const contractAttribute = defineAttributeMacro({
     const report = reportTo(ctx);
 
     // Parse requires:/ensures: blocks from the function body
-    const labelKind = contractLabelKindIn(ctx, fn.body);
+    const labelKind = contractLabelKindIn(ctx);
     const parsed = parseContractBlocks(fn.body, report, labelKind);
     const assertBlocks = assertBlocksIn(fn.body, labelKind, report);
 

@@ -5,12 +5,8 @@
  * prover to emit warnings when a compile-time predicate falls back to runtime
  * checking.
  *
- * The prover reads the decorator from the type alias's declaration, per
- * program (`prover/refinement-index.ts`). This macro validates its arguments
- * and replaces it with the equivalent JSDoc tag (`@decidable compile-time
- * constant`), which is valid TypeScript and survives into the emitted `.ts`
- * and `.d.ts`, so a library's published refined types keep their
- * decidability as well as their `@refinement` predicate.
+ * The prover reads the tag from the type alias's declaration, per program
+ * (`prover/refinement-index.ts`). This macro validates its arguments.
  *
  * Inspired by Coq's termination and decidability requirements.
  *
@@ -37,7 +33,6 @@ import {
   globalRegistry,
   isJSDocTagDecorator,
   MacroContext,
-  withJsDocTag,
 } from "@typesugar/core";
 import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 
@@ -74,60 +69,18 @@ export const decidableAttribute = defineAttributeMacro({
     // `@decidable compile-time constant`: the prover reads and checks the words.
     if (isJSDocTagDecorator(decorator) && args.length === 0) return target;
 
-    // Validate arguments: @decidable(decidability, strategy?)
-    if (args.length < 1 || args.length > 2) {
-      ctx.reportError(
-        decorator,
-        '@decidable expects 1-2 arguments: @decidable("compile-time" | "decidable" | "runtime" | "undecidable", strategy?)'
-      );
-      return stripDecorator(ctx, target, decorator);
-    }
-
-    // Parse decidability level
-    const decidabilityArg = args[0];
-    if (!ts.isStringLiteral(decidabilityArg)) {
-      ctx.reportError(decorator, "@decidable first argument must be a string literal");
-      return stripDecorator(ctx, target, decorator);
-    }
-
-    const decidability = decidabilityArg.text as Decidability;
-    if (!VALID_DECIDABILITY.includes(decidability)) {
-      ctx.reportError(
-        decorator,
-        `@decidable: invalid decidability "${decidability}". Must be one of: ${VALID_DECIDABILITY.join(", ")}`
-      );
-      return stripDecorator(ctx, target, decorator);
-    }
-
-    // Parse optional strategy
-    let strategy: ProofStrategy = "algebra"; // default
-    let strategyGiven = false;
-    if (args.length >= 2) {
-      strategyGiven = true;
-      const strategyArg = args[1];
-      if (!ts.isStringLiteral(strategyArg)) {
-        ctx.reportError(decorator, "@decidable second argument must be a string literal");
-        return stripDecorator(ctx, target, decorator);
-      }
-      strategy = strategyArg.text as ProofStrategy;
-      if (!VALID_STRATEGIES.includes(strategy)) {
-        ctx.reportError(
-          decorator,
-          `@decidable: invalid strategy "${strategy}". Must be one of: ${VALID_STRATEGIES.join(", ")}`
-        );
-        return stripDecorator(ctx, target, decorator);
-      }
-    }
-
     if (!ts.isTypeAliasDeclaration(target)) {
       ctx.reportError(decorator, "@decidable applies to a refined type alias");
-      return stripDecorator(ctx, target, decorator);
+      return target;
     }
-    // For a `.d.ts` to say it. A tag that is there already stays as it is.
-    return withJsDocTag(
-      stripDecoratorFromTypeAlias(ctx, target, decorator),
+    const problem = problemIn(args);
+    if (problem) ctx.reportError(decorator, problem);
+    return ctx.factory.updateTypeAliasDeclaration(
       target,
-      `@decidable ${decidability}${strategyGiven ? ` ${strategy}` : ""}`
+      target.modifiers?.filter((m) => m !== decorator),
+      target.name,
+      target.typeParameters,
+      target.type
     );
   },
 });
@@ -136,70 +89,23 @@ export const decidableAttribute = defineAttributeMacro({
 // Helpers
 // ============================================================================
 
-function stripDecorator(
-  ctx: MacroContext,
-  target: ts.Declaration,
-  decoratorToRemove: ts.Decorator
-): ts.Node {
-  if (ts.isClassDeclaration(target)) {
-    const remainingDecorators =
-      ts.getDecorators(target)?.filter((d) => d !== decoratorToRemove) ?? [];
-    const otherModifiers = ts.canHaveModifiers(target) ? (ts.getModifiers(target) ?? []) : [];
-
-    return ctx.factory.updateClassDeclaration(
-      target,
-      [...remainingDecorators, ...otherModifiers],
-      target.name,
-      target.typeParameters,
-      target.heritageClauses,
-      target.members
-    );
+/** What is wrong with the arguments of `@decidable(decidability, strategy?)`. */
+function problemIn(args: readonly ts.Expression[]): string | undefined {
+  const [decidability, strategy] = args;
+  if (args.length < 1 || args.length > 2) {
+    return '@decidable expects 1-2 arguments: @decidable("compile-time" | "decidable" | "runtime" | "undecidable", strategy?)';
   }
-
-  if (ts.isFunctionDeclaration(target)) {
-    // Function declarations in standard TS don't have decorators, but in the
-    // macro system they can. We use type assertion since we know the decorator
-    // was applied by the macro system.
-    const hasDecorators = target as unknown as ts.HasDecorators;
-    const remainingDecorators =
-      ts.getDecorators(hasDecorators)?.filter((d) => d !== decoratorToRemove) ?? [];
-    const otherModifiers = ts.canHaveModifiers(target) ? (ts.getModifiers(target) ?? []) : [];
-
-    return ctx.factory.updateFunctionDeclaration(
-      target,
-      [...remainingDecorators, ...otherModifiers],
-      target.asteriskToken,
-      target.name,
-      target.typeParameters,
-      target.parameters,
-      target.type,
-      target.body
-    );
+  if (!ts.isStringLiteral(decidability))
+    return "@decidable first argument must be a string literal";
+  if (!(VALID_DECIDABILITY as readonly string[]).includes(decidability.text)) {
+    return `@decidable: invalid decidability "${decidability.text}". Must be one of: ${VALID_DECIDABILITY.join(", ")}`;
   }
-
-  // Fallback: return as-is
-  return target;
-}
-
-function stripDecoratorFromTypeAlias(
-  ctx: MacroContext,
-  target: ts.TypeAliasDeclaration,
-  decoratorToRemove: ts.Decorator
-): ts.TypeAliasDeclaration {
-  // Type aliases can't have decorators in standard TS, but with macros they can.
-  // We use type assertion since we know the decorator was applied by the macro system.
-  const hasDecorators = target as unknown as ts.HasDecorators;
-  const remainingDecorators =
-    ts.getDecorators(hasDecorators)?.filter((d) => d !== decoratorToRemove) ?? [];
-  const otherModifiers = ts.canHaveModifiers(target) ? (ts.getModifiers(target) ?? []) : [];
-
-  return ctx.factory.updateTypeAliasDeclaration(
-    target,
-    [...remainingDecorators, ...otherModifiers],
-    target.name,
-    target.typeParameters,
-    target.type
-  );
+  if (!strategy) return undefined;
+  if (!ts.isStringLiteral(strategy)) return "@decidable second argument must be a string literal";
+  if (!(VALID_STRATEGIES as readonly string[]).includes(strategy.text)) {
+    return `@decidable: invalid strategy "${strategy.text}". Must be one of: ${VALID_STRATEGIES.join(", ")}`;
+  }
+  return undefined;
 }
 
 // Register the macro

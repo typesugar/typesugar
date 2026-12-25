@@ -1,5 +1,5 @@
 /**
- * `/** @cfgAttr("...") *\/` on a declaration behaves as `@cfgAttr("...")` does.
+ * `/** @cfgAttr("...") *\/` on a declaration removes it where its condition is false.
  * Each case is transformed once with `debug` on and once with it off, and the
  * output is run.
  */
@@ -131,13 +131,11 @@ function dump() {}`,
       ["a static field", "static dump = 1;", `"dump" in C`],
     ];
     for (const [name, member, probe] of members) {
-      it(`removes ${name} as the decorator does`, () => {
-        for (const mark of [`/** @cfgAttr("debug") */`, `@cfgAttr("debug")`]) {
-          const code = `class C {\n${mark}\n${member}\nother = 2;\n}`;
-          expect(run(code, probe, true), mark).toBe(true);
-          expect(run(code, probe, false), mark).toBe(false);
-          expect(run(code, "new C().other", false), mark).toBe(2);
-        }
+      it(`removes ${name}`, () => {
+        const code = `class C {\n/** @cfgAttr("debug") */\n${member}\nother = 2;\n}`;
+        expect(run(code, probe, true)).toBe(true);
+        expect(run(code, probe, false)).toBe(false);
+        expect(run(code, "new C().other", false)).toBe(2);
       });
     }
 

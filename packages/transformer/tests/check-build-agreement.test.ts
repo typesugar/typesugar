@@ -10,7 +10,7 @@
  *   another type), and hid TS2339 on calls the build left as written: a
  *   TypeError at run time. It now calls the transformer's decision
  *   (`findImportedExtensionMatches`).
- * - A union instance (`@impl Describe<Shape>`) did not serve a receiver
+ * - A union instance (an `@impl` tag, `Describe<Shape>`) did not serve a receiver
  *   narrowed to a member (`if (t.kind === "circle") t.describe()`): check
  *   passed, the build left the call, and it threw.
  * - The OperatorOverload rule's TS2365 branch had its own instance lookup:
@@ -377,11 +377,11 @@ export function escape(h: Html): string { return h.s.replace(/</g, "&lt;"); }
 const h: Html = { s: "<b>" };
 console.log(h.escape());
 `,
-      // A registry entry for an imported object (registerExtensions), untagged.
+      // An imported object without the tag.
       "src/ns.ts": `export const NumberExt = { clampTo(n: number, hi: number): number { return Math.min(hi, n); } };\n`,
-      "src/n1.ts": `import { registerExtensions } from "@typesugar/macros";
+      "src/n1.ts": `import "typesugar";
 import { NumberExt } from "./ns.js";
-registerExtensions("number", NumberExt);
+export const own = NumberExt.clampTo(1, 2);
 console.log((42).clampTo(10));
 `,
       // TS2551 ("did you mean 'infos'?") on a call the build rewrites.
@@ -407,7 +407,7 @@ console.log(user.info());
     ["p1", 4, "a property read, not a call (TS2551)"],
     ["m1", 9, "typeclass method sugar opted out of extensions"],
     ["esc", 3, "a registered function not in scope (a global of that name is)"],
-    ["n1", 4, "an untagged import registered with registerExtensions"],
+    ["n1", 4, "an untagged import of an object of functions"],
   ])("%s.ts line %i: %s is reported (TS2339)", (file, line) => {
     expect(check).toMatch(new RegExp(`${file}\\.ts\\(${line},\\d+\\): error TS(2339|2551)`));
   });
@@ -723,14 +723,14 @@ const fetchUser = (id: number) => Promise.resolve({ id, name: "u" + id });
 const fetchAge = (_n: string) => Promise.resolve(40);
 
 export const describe = (id: number) =>
-  let: {
+  seq: {
     user << fetchUser(id);
     age << fetchAge(user.name);
   }
   yield: \`\${user.name} is \${age}\`;
 
 export const both =
-  let: {
+  seq: {
     a << Promise.resolve(1);
     b << Promise.resolve(2);
   }
@@ -776,28 +776,28 @@ describe.skipIf(!hasBuild)("stored comprehensions in typesugar check / build", (
 const one = Promise.resolve(1);
 const items = Promise.resolve([{ n: 1 }, { n: 2 }]);
 
-export const shared = let: { a << one; } yield: ({ a });
-export const load = (id: number) => let: { a << Promise.resolve(id); } yield: ({ a });
+export const shared = seq: { a << one; } yield: ({ a });
+export const load = (id: number) => seq: { a << Promise.resolve(id); } yield: ({ a });
 
 export async function callbacks(): Promise<number[]> {
   const all = par: { a << items; b << one; } yield: ({ a, b });
   const { a } = await all;
   const fromName = a.map((x) => x.n);
   const fromCall = await load(5).then(({ a }) => a + 1);
-  const fromBlock = await (let: { q << items; } yield: { q }).then((q) => q.map((y) => y.n));
+  const fromBlock = await (seq: { q << items; } yield: { q }).then((q) => q.map((y) => y.n));
   return [...fromName, fromCall, ...fromBlock, await all.then(({ b }) => b)];
 }
 
 export async function chained(): Promise<number> {
   const all = par: { a << one; b << one; } yield: a + b;
   const again = all;
-  const more = let: { got << again; } yield: got + 1;
+  const more = seq: { got << again; } yield: got + 1;
   const both = par: { m << more; n << all; } yield: m * 10 + n;
   return both;
 }
 
-const twice = let: { i << [1, 2]; } yield: i * 2;
-export const nested = let: { j << twice; k << [j, 0]; } yield: j + k;
+const twice = seq: { i << [1, 2]; } yield: i * 2;
+export const nested = seq: { j << twice; k << [j, 0]; } yield: j + k;
 `,
       // The comprehension is in another file; this one has no label syntax.
       "src/uses.ts": `import { shared } from "./lib.js";
@@ -806,7 +806,7 @@ export const plusOne = shared.then(({ a }) => a + 1);
       "src/main.ts": `import "@typesugar/std/syntax/do";
 import { callbacks, chained, nested, shared } from "./lib.js";
 import { plusOne } from "./uses.js";
-const bound = let: { s << shared; } yield: s.a;
+const bound = seq: { s << shared; } yield: s.a;
 console.log(
   JSON.stringify([await callbacks(), await chained(), nested, await plusOne, await bound])
 );
@@ -823,7 +823,7 @@ export async function f() {
   free.go((p) => p);
   return (z) => z;
 }
-export const shared = let: { a << one; } yield: ({ a });
+export const shared = seq: { a << one; } yield: ({ a });
 export const n: Promise<string> = shared.then(({ a }) => a + 1);
 export function g(): Promise<string> { return shared.then(({ a }) => a + 1); }
 export const member = (await shared.then(({ a }) => ({ a }))).nope;
@@ -846,19 +846,19 @@ export const wrong = shared.then(({ zzz }) => zzz);
 export function pairs(v: number[] | Promise<number>) {
   const c = v;
   if (!Array.isArray(c)) return undefined;
-  return let: { x << c; y << [10]; } yield: x + y;
+  return seq: { x << c; y << [10]; } yield: x + y;
 }
-const xs = let: { p << Promise.resolve(1); } yield: p;
-export const inner = let: {
+const xs = seq: { p << Promise.resolve(1); } yield: p;
+export const inner = seq: {
   xs << [[1, 2], [3]];
   n << (xs.length > 0 ? xs : []);
 } yield: n;
 // A local const with the name of a bound one is the local one.
-export const local = let: {
+export const local = seq: {
   ys << [1, 2];
   n << [ys].map((v) => {
-    const ys = let: { q << [v, v]; } yield: q;
-    return let: { y << ys; } yield: y;
+    const ys = seq: { q << [v, v]; } yield: q;
+    return seq: { y << ys; } yield: y;
   });
 } yield: n;
 console.log(JSON.stringify([pairs([1, 2]), inner, local, await xs]));
@@ -866,17 +866,17 @@ console.log(JSON.stringify([pairs([1, 2]), inner, local, await xs]));
     });
     reassigned = makeProject({
       "src/re.ts": `import "@typesugar/std/syntax/do";
-let q = let: { a << Promise.resolve(1); } yield: a;
+let q = seq: { a << Promise.resolve(1); } yield: a;
 q = [7, 8];
-export const r = let: { x << q; } yield: x * 2;
+export const r = seq: { x << q; } yield: x * 2;
 `,
       // The checker finds the Promise under the name the outer block binds.
       "src/bound.ts": `import "@typesugar/std/syntax/do";
 const xs = Promise.resolve(1);
-export const r = let: { xs << [[1, 2], [3]]; n << (let: { y << xs; } yield: y); } yield: n;
-export const typed = let: {
+export const r = seq: { xs << [[1, 2], [3]]; n << (seq: { y << xs; } yield: y); } yield: n;
+export const typed = seq: {
   ys << [[1, 2], [3]];
-  n << (let: { y << (ys as number[]); } yield: y);
+  n << (seq: { y << (ys as number[]); } yield: y);
 } yield: n;
 `,
     });
@@ -950,7 +950,7 @@ const fallback = () => Promise.resolve(0);
 
 async function main() {
   const out: string[] = [];
-  let: {
+  seq: {
     user << fetchUser(7);
     age << fetchAge(user.name) || fallback();
     label = \`\${user.name}:\${age}\`;
@@ -972,7 +972,7 @@ const fetchUser = (id: number) => Promise.resolve({ id, name: "u" + id });
 const fetchAge = (_n: string) => Promise.resolve(40);
 
 export async function f() {
-  let: {
+  seq: {
     user << fetchUsr(7);
     age << fetchAge(42);
     posts << fetchAge(usr.name);
@@ -1025,7 +1025,7 @@ const fetchUser = (id: number) => Promise.resolve({ id, name: "u" + id });
 const fetchAge = (_n: string) => Promise.resolve(40);
 
 export const describe = (id: number) =>
-  let: {
+  seq: {
     user << fetchUser(id);
     age << fetchAge(user.nme);
   }
@@ -1033,7 +1033,7 @@ export const describe = (id: number) =>
 
 export async function inner(id: number) {
   const r =
-    let: {
+    seq: {
       user << fetchUser(id);
       age << fetchAge(user.name);
     }
@@ -1207,7 +1207,7 @@ export function notSquare(s: Shape): number {
 }
 
 export const total = (n: number) =>
-  let: {
+  seq: {
     a << Promise.resolve(n);
   }
   yield: a + 1;

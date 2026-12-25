@@ -134,9 +134,9 @@ const result = display(stringShow, "hello");
     expect(result.code).toContain('`"${');
   });
 
-  it("@instance alias works the same as @impl", () => {
+  it("specializes a generic instance", () => {
     const code = `
-/** @instance Functor<Array> */
+/** @impl Functor<Array> */
 const arrayFunctor = {
   map: (fa: any[], f: (a: any) => any) => fa.map(f),
 };
@@ -147,7 +147,7 @@ const result = double(arrayFunctor, [1, 2, 3]);
 
     const result = transformCode(code, { fileName: "auto-spec-instance-alias.ts" });
 
-    // @instance should trigger auto-specialization same as @impl
+    // Should specialize
     expect(result.code).toMatch(/__.*double.*Array/);
     // Method should be inlined
     expect(result.code).toContain(".map(");

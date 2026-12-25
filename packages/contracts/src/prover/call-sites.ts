@@ -30,11 +30,14 @@ import {
   type TrustedFact,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
-import { parseContractBlocks, type ContractLabelKind } from "../parser/contract-block.js";
+import {
+  contractLabelKindIn,
+  parseContractBlocks,
+  type ContractLabelKind,
+} from "../parser/contract-block.js";
 import { extractConditionsFromBlock } from "../parser/predicate.js";
 import { BodyFacts, declaresUsing, operatorsMayDispatch, type State } from "./body-facts.js";
 import {
-  blockKindsIn,
   mayBeRewritten,
   requiresOf,
   resolveCallee,
@@ -355,9 +358,7 @@ class CallSiteWalk extends BodyFacts {
     const { kind } = this.labels;
     this.places.current = fn;
     const isContract = ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn);
-    this.labels.kind = blockKindsIn(this.checker, fn as ts.FunctionLikeDeclaration, (label) =>
-      this.ctx.labelBinding(label)
-    );
+    this.labels.kind = contractLabelKindIn(this.ctx);
 
     const inside = new Map(this.lasting(state));
     const own = this.entryFacts(fn, {

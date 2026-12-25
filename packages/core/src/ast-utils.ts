@@ -219,21 +219,6 @@ function argumentType(
     : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
 }
 
-/**
- * Whether `call`, of a function that is also a decorator factory (`laws`,
- * `testCases`), gives a decorator (by its resolved signature) and isn't written
- * as one (`@laws(…)`).
- */
-export function isStrayDecoratorCall(ctx: MacroContext, call: ts.CallExpression): boolean {
-  const parsed = ts.getParseTreeNode(call, ts.isCallExpression);
-  if (!parsed || isSyntheticNode(parsed)) return false;
-  let { parent } = parsed;
-  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
-  if (ts.isDecorator(parent)) return false;
-  const signature = ctx.typeChecker.getResolvedSignature(parsed);
-  return !!signature && signature.getReturnType().getCallSignatures().length > 0;
-}
-
 // =============================================================================
 // forEachDescendant — whole-tree walks without one stack frame per level
 // =============================================================================
@@ -852,12 +837,12 @@ export function tagsOfEarlierComments(node: ts.Node): ts.JSDocTag[] {
 }
 
 // =============================================================================
-// deriveTagNames — the derive list of a @derive / @deriving JSDoc tag
+// deriveTagNames — the derive list of a @derive JSDoc tag
 // =============================================================================
 
 /**
- * The names a `@derive` / `@deriving` JSDoc tag lists: `@derive(Eq, Clone)`,
- * `@derive Eq, Clone` or `@deriving (Show, Eq)`. A tag's comment runs to the
+ * The names a `@derive` JSDoc tag lists: `@derive(Eq, Clone)` or
+ * `@derive Eq, Clone`. A tag's comment runs to the
  * next tag, so only the leading list is the derive list: the parenthesized
  * part, or the comma-separated names that start the comment. Prose after it
  * ("@derive(Meta)" then a description line that mentions "Show") is

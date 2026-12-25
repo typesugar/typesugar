@@ -228,24 +228,6 @@ export const numericExprNumber = { add: (a: any, b: any) => a };
     });
   });
 
-  it("handles @instance tag synonym", () => {
-    const mod = createTestModule(`
-interface Hash<A> { hash(a: A): number; }
-/** @instance("Hash<string>") */
-export const hashString = { hash: (a: string): number => a.length };
-    `);
-
-    const scanner = new InstanceScanner();
-    const results = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
-
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatchObject({
-      typeclassName: "Hash",
-      forTypeString: "string",
-      detectedVia: "impl-tag",
-    });
-  });
-
   it("returns empty array for module with no exports", () => {
     const mod = createTestModule(`
 const internal = 42;

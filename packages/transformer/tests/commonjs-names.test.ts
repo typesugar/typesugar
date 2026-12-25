@@ -143,7 +143,7 @@ import { v, _m } from "./lib.js";
 type U = { kind: "a"; n: number } | { kind: "b"; s: string };
 const isU = is<U>();
 const u = { kind: "a", n: 1 } as U;
-export const result = [isU(u), isU({ kind: "a" }), match(u, { a: () => _m, b: () => v }), v];`,
+export const result = [isU(u), isU({ kind: "a" }), match(u).case({ kind: "a" }).then(_m).case({ kind: "b" }).then(v), v];`,
       [true, false, "_m", "v"],
     ],
     [

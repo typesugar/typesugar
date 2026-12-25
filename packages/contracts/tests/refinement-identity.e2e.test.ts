@@ -37,8 +37,10 @@ export type Pos = Refined<number, "Pos">;
 `,
   "src/custom.ts": `import type { Refined } from "@typesugar/type-system";
 import { decidable } from "@typesugar/contracts";
-/** @refinement $ < 0 */
-@decidable("runtime")
+/**
+ * @refinement $ < 0
+ * @decidable("runtime")
+ */
 export type Neg = Refined<number, "Neg">;
 `,
   "src/consumer.ts": `import "@typesugar/contracts/syntax";
@@ -166,15 +168,10 @@ describe("refinement facts by declaration (executed)", () => {
       expect(m.local(-1)).toBe(-1);
       // Port @widens Int.
       expect(m.port(1.5)).toBe(1.5);
-      // A user type with the decorator form of @decidable keeps its facts.
+      // A user type with @decidable keeps its facts.
       expect(m.neg(1)).toBe(1);
       // No refined type, no facts.
       expect(() => m.plain(-1)).toThrow(contracts.PreconditionError);
-
-      // The decorator on the type alias is gone from the output; its
-      // equivalent JSDoc tag takes its place.
-      expect(out["src/custom.ts"].code).not.toContain("@decidable(");
-      expect(out["src/custom.ts"].code).toContain("@decidable runtime");
     });
   }
 

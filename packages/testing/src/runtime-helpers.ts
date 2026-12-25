@@ -429,14 +429,14 @@ export const __arbitrary = {
 };
 
 // ============================================================================
-// mock<T>() / @mock — mock objects
+// mock<T>() — mock objects
 // ============================================================================
 
 /**
  * Build a mock object with one tracked {@link createMockFn} per method name,
  * plus `_calls` (per-method argument lists) and `_reset()`.
  *
- * This is what `mock<T>()` and `@mock` expand to (the macro supplies the
+ * This is what `mock<T>()` expands to (the macro supplies the
  * method names from the type), and it can be called directly without the
  * transformer.
  *

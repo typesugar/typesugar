@@ -16,13 +16,10 @@ import {
   setDiagnosticSuppressionAuditMode,
   getDiagnosticSuppressionAuditLog,
   clearDiagnosticSuppressionAuditLog,
-  globalRegistry,
-  defineAttributeMacro,
 } from "@typesugar/core";
 import {
   createExtensionMethodCallRule,
   createMacroCallChainRule,
-  createMacroDecoratorRule,
   createOperatorOverloadRule,
   createTypeRewriteAssignmentRule,
 } from "@typesugar/macros";
@@ -140,14 +137,14 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
   describe("rule registration", () => {
     it("registers all built-in diagnostic suppression rules for CLI", () => {
       registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
-      registerDiagnosticSuppressionRule(createMacroDecoratorRule());
+      registerDiagnosticSuppressionRule(createMacroCallChainRule());
       registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
 
       const rules = getDiagnosticSuppressionRules();
       expect(rules).toHaveLength(3);
       expect(rules.map((r) => r.name)).toEqual([
         "ExtensionMethodCall",
-        "MacroDecorator",
+        "MacroCallChain",
         "TypeRewriteAssignment",
       ]);
     });
@@ -157,8 +154,8 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
         if (!getDiagnosticSuppressionRules().some((r) => r.name === "ExtensionMethodCall")) {
           registerDiagnosticSuppressionRule(createExtensionMethodCallRule());
         }
-        if (!getDiagnosticSuppressionRules().some((r) => r.name === "MacroDecorator")) {
-          registerDiagnosticSuppressionRule(createMacroDecoratorRule());
+        if (!getDiagnosticSuppressionRules().some((r) => r.name === "MacroCallChain")) {
+          registerDiagnosticSuppressionRule(createMacroCallChainRule());
         }
         if (!getDiagnosticSuppressionRules().some((r) => r.name === "TypeRewriteAssignment")) {
           registerDiagnosticSuppressionRule(createTypeRewriteAssignmentRule());
@@ -377,91 +374,6 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
   // =========================================================================
   // PEP-033: New diagnostic suppression rules
   // =========================================================================
-
-  describe("MacroDecorator rule (TS1206)", () => {
-    beforeEach(() => {
-      clearDiagnosticSuppressionRules();
-      registerDiagnosticSuppressionRule(createMacroDecoratorRule());
-    });
-
-    it("suppresses TS1206 on @derive decorator on interface", () => {
-      const result = simulateCliBuild({
-        "/test.ts": `
-          declare function derive(...args: any[]): any;
-          @derive("Eq")
-          interface Point { x: number; y: number; }
-        `,
-      });
-
-      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
-      expect(ts1206).toHaveLength(0);
-    });
-
-    it("suppresses TS1206 on @tailrec decorator on function", () => {
-      const result = simulateCliBuild({
-        "/test.ts": `
-          declare function tailrec(target: any): any;
-          @tailrec
-          function factorial(n: number, acc: number = 1): number {
-            if (n <= 1) return acc;
-            return factorial(n - 1, n * acc);
-          }
-        `,
-      });
-
-      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
-      expect(ts1206).toHaveLength(0);
-    });
-
-    it("suppresses TS1206 on any registered attribute macro (@reflect interface)", () => {
-      // The rule's name table missed @typesugar/reflect's `@reflect`, which
-      // its guide puts on an interface, so `typesugar check` reported TS1206.
-      globalRegistry.register(
-        defineAttributeMacro({
-          name: "__reflectLike1206",
-          module: "test-macros",
-          validTargets: ["interface"],
-          expand: (_ctx, _dec, target) => target,
-        })
-      );
-      const result = simulateCliBuild({
-        "/test.ts": `
-          declare function __reflectLike1206(target: any): any;
-          @__reflectLike1206
-          interface User { id: number; }
-        `,
-      });
-
-      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
-      expect(ts1206).toHaveLength(0);
-    });
-
-    it("does NOT suppress TS1206 on the file's own decorator, whatever its name", () => {
-      const result = simulateCliBuild({
-        "/test.ts": `
-          function derive(...args: any[]): any { return (target: any) => target; }
-          @derive("Eq")
-          interface Point { x: number; y: number; }
-        `,
-      });
-
-      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
-      expect(ts1206).toHaveLength(1);
-    });
-
-    it("does NOT suppress TS1206 for unknown decorators", () => {
-      const result = simulateCliBuild({
-        "/test.ts": `
-          function myCustom(target: any): any { return target; }
-          @myCustom
-          interface Foo { x: number; }
-        `,
-      });
-
-      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
-      expect(ts1206.length).toBeGreaterThan(0);
-    });
-  });
 
   describe("OperatorOverload rule (TS2365)", () => {
     beforeEach(() => {

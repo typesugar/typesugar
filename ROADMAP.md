@@ -92,15 +92,14 @@ Implemented via PEP-014. The `@adt` JSDoc macro generates constructors, type gua
 - [x] Auto-derive `Eq`, `Show`, `Clone` for ADT variants
 
 ```typescript
-@adt
-type Shape =
-  | { kind: "circle"; radius: number }
-  | { kind: "rect"; width: number; height: number };
+/** @adt */
+type Shape = { kind: "circle"; radius: number } | { kind: "rect"; width: number; height: number };
 
-const area = match(shape, {
-  circle: ({ radius }) => Math.PI * radius ** 2,
-  rect: ({ width, height }) => width * height,
-});
+const area = match(shape)
+  .case({ kind: "circle", radius })
+  .then(Math.PI * radius ** 2)
+  .case({ kind: "rect", width, height })
+  .then(width * height);
 ```
 
 ### Zero-Cost Optics (`@optics` / Lens)

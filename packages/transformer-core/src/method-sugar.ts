@@ -224,7 +224,7 @@ export function tryResolveTypeclassMethod(
   let isStatic = false;
   for (const { typeclass } of candidates) {
     // Resolve the instance purely from scope (PEP-052): an imported/local
-    // `@impl`/`@instance` value, or a `@derive(TC)` companion on the receiver's
+    // `@impl` value, or a `@derive(TC)` companion on the receiver's
     // type. No process-global instance registry.
     let inst: MethodSugarInstance | undefined;
     for (const view of views) {
@@ -496,7 +496,7 @@ function isPlainReference(e: ts.Expression): boolean {
 
 /**
  * Resolve an instance of `typeclass` for `receiverType`, as either a scope-based
- * `@impl`/`@instance` value or a `@derive(TC)` companion. The companion form is
+ * `@impl` value or a `@derive(TC)` companion. The companion form is
  * emitted by convention as `<TypeName>.<TC>` (e.g. `Point.Eq`).
  */
 function resolveMethodSugarInstance(
@@ -510,7 +510,7 @@ function resolveMethodSugarInstance(
   const tcName = typeclass.name;
   const typeName = ctx.typeChecker.typeToString(receiverType);
 
-  // 1. Scope-based @impl/@instance resolution.
+  // 1. Scope-based @impl resolution.
   try {
     const r = resolveInstance(ctx, typeclass, receiverType);
     if (r && r.kind === "resolved") {
@@ -730,7 +730,7 @@ function exportedNameOf(
 }
 
 /**
- * Does the receiver's type declaration carry a `@derive`/`@deriving` (decorator
+ * Does the receiver's type declaration carry a `@derive` (decorator
  * or JSDoc tag) of `typeclass`, meaning a `<Type>.<member>` companion will
  * exist? Returns the member, the derive's name as written. Which typeclass
  * each derive names is resolved at the declaration and compared by identity

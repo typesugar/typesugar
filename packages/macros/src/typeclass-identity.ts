@@ -223,7 +223,7 @@ export function typeclassCacheKey(ref: TypeclassRef): string {
 }
 
 /**
- * `@impl`/`@instance` tags already reported as naming no typeclass in scope,
+ * `@impl` tags already reported as naming no typeclass in scope,
  * per program: the `@impl` macro and the instance scanner both read a file's
  * own tags, and the user is told once per build. Keyed by program, then by
  * the tag's statement, both weakly: a watch or language-service rebuild that
@@ -244,7 +244,7 @@ export function firstUnresolvedTagReport(program: ts.Program, statement: ts.Node
   return true;
 }
 
-/** The warning for an `@impl`/`@instance` tag whose typeclass is no type in scope. */
+/** The warning for an `@impl` tag whose typeclass is no type in scope. */
 export function unresolvedTagMessage(tag: string, typeclassName: string): string {
   return (
     `its @${tag} tag names '${typeclassName}', which is not a type in scope there, so it is ` +

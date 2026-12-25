@@ -40,8 +40,7 @@ function compile(
   return {
     code: r.code,
     checked: (r.checked ?? r).code,
-    // `@mock` and `@testCases` are retired: they warn, and work until they are removed.
-    diagnostics: r.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message),
+    diagnostics: r.diagnostics.map((d) => d.message),
   };
 }
 
@@ -76,6 +75,7 @@ function run(
   const modules: Record<string, unknown> = {
     "@typesugar/testing": runtime,
     typesugar: {},
+    vitest: { it: fakeIt },
     // An activation marker: imported for its effect on the transform only.
     "@typesugar/std/syntax/eq/ops": {},
     ...extraModules,
@@ -252,20 +252,6 @@ describe("mock<T>() — executes (finding #9)", () => {
     expect(bare.toString()).toBeUndefined();
   });
 
-  it("@mock on a generic interface type-checks", () => {
-    const { code, diagnostics } = compile(
-      [
-        `import { mock } from "@typesugar/testing";`,
-        `@mock`,
-        `interface Store<T, K extends string> { get(k: K): T }`,
-        `export { mockStore };`,
-      ].join("\n")
-    );
-    expect(diagnostics).toEqual([]);
-    expect(strictErrors(code)).toEqual([]);
-    expect(run(code).exports.mockStore.get("a")).toBeUndefined();
-  });
-
   it("reports an error for more than one argument", () => {
     const { diagnostics } = compile(
       [
@@ -277,20 +263,12 @@ describe("mock<T>() — executes (finding #9)", () => {
     expect(diagnostics.length).toBeGreaterThan(0);
   });
 
-  it("@mock generates a working mock binding", () => {
+  it("@mock, which was removed, is one error", () => {
     const { code, diagnostics } = compile(
-      [
-        `import { mock } from "@typesugar/testing";`,
-        `@mock`,
-        `interface Repo { find(id: number): string }`,
-        `export { mockRepo };`,
-      ].join("\n")
+      `import { mock } from "@typesugar/testing";\n@mock\ninterface Repo { find(id: number): string }\n`
     );
-    expect(diagnostics).toEqual([]);
-    const { exports } = run(code);
-    exports.mockRepo.find.mockImplementation((id: number) => `#${id}`);
-    expect(exports.mockRepo.find(7)).toBe("#7");
-    expect(exports.mockRepo._calls.find).toEqual([[7]]);
+    expect(diagnostics).toEqual([expect.stringMatching(/\[TS9232\] `@mock` was removed: .*mock</)]);
+    expect(code).not.toContain("mockRepo");
   });
 });
 
@@ -592,15 +570,16 @@ describe("assertType<T>() — literal and primitive types (findings #10, #25)", 
   });
 });
 
-describe("@testCases — nested macros and awkward labels (finding #18)", () => {
+describe("testCases — nested macros and awkward labels (finding #18)", () => {
   it("expands macros inside the body and runs each case", () => {
     const { code, diagnostics } = compile(
       [
+        `import { it } from "vitest";`,
         `import { testCases, assert } from "@typesugar/testing";`,
-        `@testCases([{ a: 1 }, { a: 2 }])`,
         `function t(a: number) {`,
         `  assert(a === 1);`,
         `}`,
+        `testCases(t, [[1], [2]]);`,
       ].join("\n")
     );
     expect(diagnostics).toEqual([]);
@@ -614,13 +593,14 @@ describe("@testCases — nested macros and awkward labels (finding #18)", () => 
   it("case values with quotes, backslashes and line breaks give a valid test name", () => {
     const { code, diagnostics } = compile(
       [
+        `import { it } from "vitest";`,
         `import { testCases } from "@typesugar/testing";`,
-        `@testCases([{ s: "say \\"hi\\"\\n", o: {`,
-        `  k: 1,`,
-        `} }])`,
         `function t(s: string, o: { k: number }) {`,
         `  if (s.length !== 9 || o.k !== 1) throw new Error("bad binding");`,
         `}`,
+        `testCases(t, [["say \\"hi\\"\\n", {`,
+        `  k: 1,`,
+        `}]]);`,
       ].join("\n")
     );
     expect(diagnostics).toEqual([]);

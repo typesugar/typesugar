@@ -11,7 +11,7 @@ export interface Mapped<F> {
   ): F<B>;
 }
 
-export const label = `total ${let: { a << [1, 2] } yield: { a + 1 }} items`;
+export const label = `total ${seq: { a << [1, 2] } yield: { a + 1 }} items`;
 
 // @ts-ignore
 export const wrong: string = 1;

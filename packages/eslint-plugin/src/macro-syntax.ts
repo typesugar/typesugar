@@ -28,7 +28,7 @@ const MACRO_LABELS = new Set([
 ]);
 
 /** JSDoc tags whose text names typeclasses or types: `@derive(Eq)`, `@impl Eq<Point>`. */
-const NAMING_TAGS = new Set(["derive", "deriving", "impl", "instance"]);
+const NAMING_TAGS = new Set(["derive", "impl"]);
 
 interface ImportSpan {
   start: number;

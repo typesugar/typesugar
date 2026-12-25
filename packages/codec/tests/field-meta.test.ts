@@ -1,9 +1,9 @@
 /**
- * Tests for the field-level metadata decorators:
+ * Tests for the field-level annotations:
  * @since, @removed, @renamed, @defaultValue
  *
  * These tests verify:
- * 1. readFieldMeta extracts decorator arguments from AST nodes
+ * 1. readFieldMeta reads the tags' arguments
  * 2. The generated schema metadata drives correct migration behaviour
  * 3. End-to-end decode scenarios with versioned data
  */
@@ -17,33 +17,25 @@ import { createJsonCodec } from "../src/json-codec.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-interface Parsed {
-  cls: ts.ClassDeclaration;
-  checker: ts.TypeChecker;
-}
-
-/** The first class declaration of `source`, in a program of its own. */
-function parseClass(source: string): Parsed {
+/** The first class declaration of `source`. */
+function parseClass(source: string): ts.ClassDeclaration {
   const sf = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
-  const host = ts.createCompilerHost({});
-  host.getSourceFile = (name) => (name === "test.ts" ? sf : undefined);
-  const checker = ts.createProgram(["test.ts"], { noLib: true, types: [] }, host).getTypeChecker();
   const cls = sf.statements.find(ts.isClassDeclaration);
   if (!cls) throw new Error("No class declaration found");
-  return { cls, checker };
+  return cls;
 }
 
 /** The metadata of every member that has any. */
-function metaByName({ cls, checker }: Parsed): Map<string, ReturnType<typeof readFieldMeta>> {
+function metaByName(cls: ts.ClassDeclaration): Map<string, ReturnType<typeof readFieldMeta>> {
   return new Map(
     cls.members
-      .map((m) => [m.name!.getText(), readFieldMeta(checker, m)] as const)
+      .map((m) => [m.name!.getText(), readFieldMeta(m)] as const)
       .filter(([, meta]) => Object.keys(meta).length > 0)
   );
 }
 
 // ---------------------------------------------------------------------------
-// readFieldMeta — unit tests for decorator extraction
+// readFieldMeta — unit tests
 // ---------------------------------------------------------------------------
 
 it("registers @codec under its public name and module", () => {
@@ -51,10 +43,10 @@ it("registers @codec under its public name and module", () => {
 });
 
 describe("readFieldMeta", () => {
-  it("extracts @since(version) from a decorated property", () => {
+  it("extracts @since(version) from a tagged property", () => {
     const cls = parseClass(`
       class Foo {
-        @since(2)
+        /** @since(2) */
         email: string;
       }
     `);
@@ -62,10 +54,10 @@ describe("readFieldMeta", () => {
     expect(meta.get("email")?.since).toBe(2);
   });
 
-  it("extracts @removed(version) from a decorated property", () => {
+  it("extracts @removed(version) from a tagged property", () => {
     const cls = parseClass(`
       class Foo {
-        @removed(3)
+        /** @removed(3) */
         legacy: string;
       }
     `);
@@ -73,10 +65,10 @@ describe("readFieldMeta", () => {
     expect(meta.get("legacy")?.removed).toBe(3);
   });
 
-  it("extracts @renamed(version, oldName) from a decorated property", () => {
+  it("extracts @renamed(version, oldName) from a tagged property", () => {
     const cls = parseClass(`
       class Foo {
-        @renamed(2, "userName")
+        /** @renamed(2, "userName") */
         displayName: string;
       }
     `);
@@ -88,50 +80,49 @@ describe("readFieldMeta", () => {
   it("extracts @defaultValue(value) with a string literal", () => {
     const cls = parseClass(`
       class Foo {
-        @defaultValue("fallback")
+        /** @defaultValue("fallback") */
         tag: string;
       }
     `);
     const meta = metaByName(cls);
-    expect(meta.get("tag")?.defaultValueExpr?.getText()).toBe('"fallback"');
+    expect((meta.get("tag")?.defaultValueExpr as ts.StringLiteral).text).toBe("fallback");
   });
 
   it("extracts @defaultValue(value) with a numeric literal", () => {
     const cls = parseClass(`
       class Foo {
-        @defaultValue(42)
+        /** @defaultValue(42) */
         count: number;
       }
     `);
     const meta = metaByName(cls);
-    expect(meta.get("count")?.defaultValueExpr?.getText()).toBe("42");
+    expect((meta.get("count")?.defaultValueExpr as ts.NumericLiteral).text).toBe("42");
   });
 
   it("extracts @defaultValue(value) with a boolean literal", () => {
     const cls = parseClass(`
       class Foo {
-        @defaultValue(false)
+        /** @defaultValue(false) */
         active: boolean;
       }
     `);
     const meta = metaByName(cls);
-    expect(meta.get("active")?.defaultValueExpr?.getText()).toBe("false");
+    expect(meta.get("active")?.defaultValueExpr?.kind).toBe(ts.SyntaxKind.FalseKeyword);
   });
 
-  it("extracts multiple decorators on the same property", () => {
+  it("extracts multiple tags on the same property", () => {
     const cls = parseClass(`
       class Foo {
-        @since(2)
-        @defaultValue("none")
+        /** @since(2) @defaultValue("none") */
         email: string;
       }
     `);
     const meta = metaByName(cls);
     expect(meta.get("email")?.since).toBe(2);
-    expect(meta.get("email")?.defaultValueExpr?.getText()).toBe('"none"');
+    expect((meta.get("email")?.defaultValueExpr as ts.StringLiteral).text).toBe("none");
   });
 
-  it("returns empty map for class with no field decorators", () => {
+  it("returns empty map for class with no field annotations", () => {
     const cls = parseClass(`
       class Foo {
         name: string;
@@ -142,10 +133,10 @@ describe("readFieldMeta", () => {
     expect(meta.size).toBe(0);
   });
 
-  it("ignores non-field decorators", () => {
+  it("ignores other tags", () => {
     const cls = parseClass(`
       class Foo {
-        @someOther(99)
+        /** @someOther(99) */
         name: string;
       }
     `);
@@ -312,7 +303,7 @@ describe("@renamed migration", () => {
 // Combined evolution scenarios
 // ---------------------------------------------------------------------------
 
-describe("combined decorator scenarios", () => {
+describe("combined scenarios", () => {
   it("handles since + removed + renamed in a multi-version migration", () => {
     // Version history:
     //   v1: { userName: string }

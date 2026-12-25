@@ -228,34 +228,6 @@ export function staticAssert(_condition: boolean, _message?: string): void {
 // ============================================================================
 
 /**
- * Expand a single test function into multiple parameterized test cases, as a
- * decorator: a retired form (TS9232). Write `testCases(test, [[…], […]])`.
- *
- * Each element in the array becomes a separate `it()` test case with a
- * descriptive name showing the parameter values.
- *
- * @param cases - Array of test case objects whose keys match the function parameters
- *
- * @example
- * ```typescript
- * @testCases([
- *   { input: "", expected: true },
- *   { input: "hello", expected: false },
- *   { input: "  ", expected: true },
- * ])
- * function testIsBlank(input: string, expected: boolean) {
- *   expect(isBlank(input)).toBe(expected);
- * }
- * // Expands to:
- * // it('testIsBlank (case #1: input="", expected=true)', () => { ... })
- * // it('testIsBlank (case #2: input="hello", expected=false)', () => { ... })
- * // it('testIsBlank (case #3: input="  ", expected=true)', () => { ... })
- * ```
- */
-export function testCases(
-  _cases: Array<Record<string, unknown>>
-): MethodDecorator & ClassDecorator & PropertyDecorator;
-/**
  * Run `test` once per case, each as its own `it()` test.
  *
  * A case lists the function's arguments, so TypeScript checks every value
@@ -287,9 +259,7 @@ export function testCases<Args extends unknown[]>(
   cases: ReadonlyArray<NoInfer<Readonly<Args>>>,
   context?: TestCasesContext
 ): void;
-export function testCases(...params: unknown[]): unknown {
-  // The decorator's own call, which the transformer expands.
-  if (params.length < 2 && typeof params[0] !== "function") return () => {};
+export function testCases(...params: unknown[]): void {
   const [test, cases, context = {}] = params as [unknown, unknown, TestCasesContext?];
   if (typeof test !== "function") {
     throw new TypeError("testCases(): the first argument must be the test function.");

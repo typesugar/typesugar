@@ -49,8 +49,8 @@ export type AorB = Refined<string, "AorB">;
 /**
  * A negative number.
  * @refinement $ < 0
+ * @decidable("compile-time", "linear")
  */
-@decidable("compile-time", "linear")
 export type Neg = Refined<number, "Neg">;
 /**
  * @refinement $.length > 0
@@ -272,16 +272,6 @@ describe("refinement facts are sound (executed)", () => {
 });
 
 describe("@decidable(...) survives into the emitted declarations", () => {
-  it("becomes the JSDoc tag, merged into the alias's own JSDoc", () => {
-    const out = transform("src/types.ts");
-    expect(out.errors).toEqual([]);
-    expect(out.code).not.toContain("@decidable(");
-    expect(out.code).toContain(
-      "/**\n * A negative number.\n * @refinement $ < 0\n * @decidable compile-time linear\n */\n" +
-        "export type Neg"
-    );
-  });
-
   it("reads back from the .d.ts emitted for the expanded file", () => {
     const expanded = transform("src/types.ts").code;
     const dir = makeProject({ "src/types.ts": expanded });
@@ -293,7 +283,7 @@ describe("@decidable(...) survives into the emitted declarations", () => {
         if (name.endsWith(".d.ts")) dts = text;
       }
     );
-    expect(dts).toContain("@decidable compile-time linear");
+    expect(dts).toContain('@decidable("compile-time", "linear")');
 
     // A library consumer's program sees the published declaration.
     const lib = makeProject({ "src/types.d.ts": dts });

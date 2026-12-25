@@ -75,8 +75,6 @@ export {
   // Extension method decorator
   extension,
   // Extension registration
-  registerExtensions,
-  registerExtension,
   // Comptime
   comptime,
   type ComptimePermissions,
@@ -103,7 +101,6 @@ export {
   type MethodKeys,
   // File includes
   includeStr,
-  includeText,
   includeBytes,
   includeJson,
   // Static assert / compile-time diagnostics

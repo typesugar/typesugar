@@ -1,10 +1,10 @@
 /**
- * PEP-033 N4: @contract old() pre-state snapshot, end-to-end through the
+ * PEP-033 N4: old() pre-state snapshot, end-to-end through the
  * transformer pipeline.
  *
  * Covers:
- *  - explicit @contract + ensures: block with old()
- *  - implicit @contract via `requires:`/`ensures:` trigger labels (no decorator)
+ *  - an `ensures: (result) => …` block with old()
+ *  - an `ensures:` block with the implicit `result`
  *  - standalone ensures(old(...)) reports a diagnostic (cannot capture pre-state)
  */
 
@@ -37,9 +37,9 @@ function execRun(tsCode: string): unknown {
   return fn(req, mod.exports, mod);
 }
 
-const EXPLICIT = `
-import { contract, old } from "@typesugar/contracts";
-@contract
+const WITH_PARAMETER = `
+import { old } from "@typesugar/contracts";
+import "@typesugar/contracts/syntax";
 function withdraw(account: { balance: number }, amount: number): number {
   ensures: (result) => { result === old(account.balance) - amount; }
   account.balance -= amount;
@@ -70,10 +70,10 @@ function buggyWithdraw(account: { balance: number }, amount: number): number {
 function __run__() { return buggyWithdraw({ balance: 100 }, 30); }
 `;
 
-describe("PEP-033 N4: @contract old() pre-state snapshot", () => {
-  it("explicit @contract hoists old() to a pre-state snapshot before the body", () => {
-    const { code, diagnostics } = transform(EXPLICIT);
-    expect(diagnostics.map((d) => d.code)).toEqual([9232]);
+describe("PEP-033 N4: old() pre-state snapshot", () => {
+  it("an ensures: block with a parameter hoists old() to a pre-state snapshot before the body", () => {
+    const { code, diagnostics } = transform(WITH_PARAMETER);
+    expect(diagnostics).toEqual([]);
     // old(account.balance) must be captured BEFORE the mutation, not inline.
     expect(code).toMatch(/const __typesugar_old_\w+ = account\.balance;/);
     // The captured snapshot — not the live current value — is used in the check.
@@ -81,15 +81,15 @@ describe("PEP-033 N4: @contract old() pre-state snapshot", () => {
   });
 
   it("captures the value with its error where the types don't rule out null", () => {
-    const { code, diagnostics } = transform(EXPLICIT, false);
-    expect(diagnostics.map((d) => d.code)).toEqual([9232]);
+    const { code, diagnostics } = transform(WITH_PARAMETER, false);
+    expect(diagnostics).toEqual([]);
     expect(code).toMatch(/const __typesugar_old_\w+ = captureOld\(\(\) => account\.balance\);/);
     expect(code).toMatch(/=== __typesugar_old_\w+\(\) - amount/);
     expect(execRun(code)).toBe(70);
   });
 
   it("explicit @contract: a satisfied postcondition does not throw", () => {
-    expect(execRun(transform(EXPLICIT).code)).toBe(70);
+    expect(execRun(transform(WITH_PARAMETER).code)).toBe(70);
   });
 
   it("implicit @contract: bare requires:/ensures: blocks work without a decorator", () => {

@@ -329,7 +329,7 @@ export function reportLabelImportProblems(ctx: GateContext): void {
   }
 }
 
-/** Warn when the label at `use`, which `binding` gives its meaning, is an older spelling. */
+/** Report the label at `use`, which `binding` gives its meaning, when it is an older spelling. */
 function reportRetiredLabel(
   ctx: Pick<MacroContext, "sourceFile" | "diagnostic" | "program">,
   use: ts.Node,

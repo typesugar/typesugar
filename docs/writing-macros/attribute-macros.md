@@ -40,12 +40,12 @@ globalRegistry.register(
 A macro with a `module` can also be written as a JSDoc tag, `/** @myMacro */`, in a file that
 imports that module. `form` says which of the two is meant:
 
-| `form`        | A decorator                                                                                              | A tag                                |
-| ------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| not set       | works; [TS9232](/errors/TS9232) where TypeScript allows no decorator, such as an interface or a function | works                                |
-| `"tag"`       | works, with TS9232 and a fix that writes the tag                                                         | works                                |
-| `"decorator"` | works                                                                                                    | documentation, `expand` isn't called |
-| `"retired"`   | works; `expand` reports what to write instead, with `reportRetiredForm`                                  | the same                             |
+| `form`        | A decorator                                                                                          | A tag                                |
+| ------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| not set       | works on a class or its member; elsewhere TypeScript allows none, and it is [TS9232](/errors/TS9232) | works                                |
+| `"tag"`       | TS9232, with a fix that writes the tag                                                               | works                                |
+| `"decorator"` | works                                                                                                | documentation, `expand` isn't called |
+| `"retired"`   | `expand` reports what to write instead, with `reportRetiredForm`                                     | the same                             |
 
 Set `"decorator"` if the macro makes no sense as a tag, for example because it needs a function as
 an argument. A tag can hold only names and literals.

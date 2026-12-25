@@ -62,12 +62,12 @@ export const r = p.equals(q);
     expect(result.code).toContain("export const r = p.equals(q);");
   });
 
-  it("rewrites p.equals(q) for a same-file @derive(Eq) companion (the pre-transform-scan bug this PEP fixes)", () => {
+  it("rewrites p.equals(q) for a same-file /** @derive(Eq) */ companion (the pre-transform-scan bug this PEP fixes)", () => {
     const code = `
 import "@typesugar/std/syntax/eq";
-import { derive, Eq } from "typesugar";
+import type { Eq } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }

@@ -104,13 +104,6 @@ export function f(v: V): string {
     expect(f({ k: "b" })).toBe("B:undefined");
     expect(f({ k: "b", extra: "q" })).toBe("B:q");
   });
-
-  it("the object-handler form passes the value as it is", () => {
-    const r = run(`type V = { kind: "a" } | { kind: "b"; extra?: string };
-export const f = (v: V) => match(v, { a: () => "A", b: (x) => "B:" + String(x.extra) });`);
-    expect(r.errors).toEqual([]);
-    expect((r.exports.f as Fn)({ kind: "b" })).toBe("B:undefined");
-  });
 });
 
 describe("enum-member discriminants", () => {

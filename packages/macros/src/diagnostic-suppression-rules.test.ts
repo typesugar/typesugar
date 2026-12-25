@@ -1812,14 +1812,14 @@ describe("JSDocDeriveImport — an import a JSDoc macro tag uses is not unused (
     expect(r.kept.join(" ")).not.toMatch(/\bEq\b/);
   });
 
-  it("reads the typeclass and every type an @impl or @instance tag spells", () => {
+  it("reads the typeclass and every type an @impl tag spells", () => {
     const r = unused(
       [
         `import { type Show, type Eq, Option } from "typesugar";`,
         `import type { Point, Line } from "./shapes";`,
         `/** @impl Show<Option<Point>[]> */`,
         `export const showPoints = 1;`,
-        `/** @instance Eq<[Line, "Option"]> */`,
+        `/** @impl Eq<[Line, "Option"]> */`,
         `export const eqLine = 1;`,
       ].join("\n")
     );

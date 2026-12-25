@@ -17,9 +17,7 @@ const IMPORT = `import { testCases, assert } from "@typesugar/testing";\n`;
 /** `fileName` is where imports resolve from: by default, nowhere. */
 function expand(source: string, fileName = "/virtual/project/x.test.ts") {
   const r = transformCode(IMPORT + source, { fileName });
-  // TS9232 is the warning about the decorator, which gives the same tests until it is removed.
-  const errors = r.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message);
-  return { code: r.code, errors };
+  return { code: r.code, errors: r.diagnostics.map((d) => d.message) };
 }
 
 const RESOLVING = fileURLToPath(new URL("./x.test.ts", import.meta.url));
@@ -64,18 +62,12 @@ const failure = (fn: () => unknown): string => {
 afterEach(() => void vi.unstubAllGlobals());
 
 describe("testCases(test, cases)", () => {
-  it("gives the tests the decorator gives", () => {
+  it("registers a test for each case", () => {
     const body = `(a: number, b: { k: string }) { assert(a === 1 && b.k === "x y"); }`;
     const cases = [`{ k: "x y" }`, `{\n  k: "z"\n}`];
     const call = testsOf(
       `function t${body}\ntestCases(t, [[1, ${cases[0]}], [2, ${cases[0]}], [1, ${cases[1]}]]);`
     );
-    const decorator = testsOf(
-      `@testCases([{ a: 1, b: ${cases[0]} }, { a: 2, b: ${cases[0]} }, { a: 1, b: ${cases[1]} }])
-function t${body}`
-    );
-    const outcome = (tests: Tests) => tests.map((t) => [t.name, failure(t.fn)]);
-    expect(outcome(call.tests)).toEqual(outcome(decorator.tests));
     expect(names(call.tests)).toEqual([
       't (case #1: a=1, b={ k: "x y" })',
       't (case #2: a=2, b={ k: "x y" })',
@@ -300,32 +292,12 @@ testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
     expect(r.code).toContain("testCases(t, [[1]])");
   });
 
-  it.each([
-    ["a statement", `testCases([{ a: 2 }]);`],
-    ["parentheses", `(testCases([{ a: 2 }]));`],
-    ["void", `void testCases([{ a: 2 }]);`],
-    ["await", `await testCases([{ a: 2 }]);`],
-    ["an arrow's result", `[1].forEach(() => testCases([{ a: 2 }]));`],
-    ["&&", `true && testCases([{ a: 2 }]);`],
-    ["a constant", `export const decorate = testCases([{ a: 2 }]);`],
-    ["a spread", `const args: [Record<string, unknown>[]] = [[{ a: 2 }]];\ntestCases(...args);`],
-    ["only the function", `declare const t: any;\ntestCases(t);`],
-  ])("one of the two left out is an error: %s", (_name, source) => {
-    expect(expand(source, RESOLVING).errors).toEqual([
-      expect.stringMatching(
-        /^\[typesugar\] testCases takes the test function and its cases: testCases\(test, /
-      ),
+  it("the decorator, which was removed, is one error", () => {
+    const { code, errors } = expand(`@testCases([{ a: 1 }])\nfunction t(a: number) {}`, RESOLVING);
+    expect(errors).toEqual([
+      expect.stringMatching(/`@testCases` was removed: .*testCases\(test, /),
     ]);
-  });
-
-  it("the decorator's own call is no error", () => {
-    const { errors } = expand(
-      `@testCases([{ a: 1 }])\nfunction t(a: number) {}
-@(testCases([{ a: 1 }]))\nfunction u(a: number) {}`,
-      RESOLVING
-    );
-    expect(errors.filter((e) => e.includes("takes the test function"))).toEqual([]);
-    expect(runtime.testCases([{ a: 1 }])).toBeTypeOf("function");
+    expect(names(record(code).tests)).toEqual([]);
   });
 });
 
@@ -425,9 +397,9 @@ describe("testCases(test, cases) under plain tsc", () => {
     expect(
       tsc(`function t(input: string, expected: boolean, note?: string) {}
 testCases(t, [["", true], ["a", false, "why"]]);
-testCases(async (n: number) => {}, [[1], [2]] as const);
-testCases([{ input: "" }]);`)
+testCases(async (n: number) => {}, [[1], [2]] as const);`)
     ).toEqual([]);
+    expect(tsc(`testCases([{ input: "" }]);`)).toEqual(["TS2554 testCases"]);
     expect(
       tsc(`function t(input: string, expected: boolean) {}
 testCases(t, [["", 1]]);

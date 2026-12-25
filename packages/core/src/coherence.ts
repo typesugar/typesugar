@@ -2,7 +2,7 @@
  * Coherence Checking System — EXPERIMENTAL, NOT WIRED IN.
  *
  * @experimental Nothing calls this yet (deep review core #38): the
- * `@instance`/`@impl`/`@derive` macros never register instances with
+ * `@impl`/`@derive` macros never register instances with
  * {@link CoherenceChecker} or `globalCoherenceChecker`, so TS9050/TS9051 are
  * never emitted and duplicate instances compile silently. The docs say so
  * (guides/typeclasses.md "Coherence"). Wiring it in means registering from the
@@ -25,8 +25,8 @@ import * as ts from "typescript";
  * Source of an instance definition.
  */
 export type InstanceSource =
-  | "explicit" // @instance decorator
-  | "derived" // @derive(TC) or @deriving(TC)
+  | "explicit" // @impl
+  | "derived" // @derive(TC)
   | "auto-derived" // Automatic derivation via summon()
   | "prelude" // From the prelude (built-in primitives)
   | "imported" // Imported from another module

@@ -7,7 +7,7 @@
  * typeclass instances and helpers live in the package's `.` entry. See PEP-050.
  *
  * Provides the macro definitions and compile-time utilities for `@service`,
- * `@layer`, `layer<S>()`, `resolveLayer<R>()`, `layerMake<R>()`, `@compiled`/`compileGen()`,
+ * `layer<S>()`, `resolveLayer<R>()`, `layerMake<R>()`, `@compiled`/`compileGen()`,
  * `@fused`/`fusePipeline()`, `specializeSchema()` and the `@derive` macros for
  * Effect Schema/Equal/Hash, plus the FlatMap instance registration that powers
  * @typesugar/std's `seq:/yield:` do-notation for Effect.
@@ -39,7 +39,7 @@ import { EffectHashDerive } from "./derive/hash.js";
 
 // Re-export the macro definitions and compile-time utilities so the build-time
 // entry exposes the full macro surface (attributes, expression macros, derive
-// macros, the per-program @layer index, the layer-graph helpers and the
+// macros, the per-program layer index, the layer-graph helpers and the
 // EFFECT0xx diagnostics).
 export * from "./macros/index.js";
 export * from "./derive/index.js";
@@ -57,7 +57,7 @@ export function register(): void {
   // The Effect FlatMap instance (enables seq:/yield: from @typesugar/std) is
   // registered as a side effect of importing the runtime `./index.js` entry above.
 
-  // Register the @service and @layer attribute macros and layer<Service>()
+  // Register @service, layer<Service>() and the error for a @layer decorator
   globalRegistry.register(serviceAttribute);
   globalRegistry.register(layerAttribute);
   globalRegistry.register(layerExpression);

@@ -459,14 +459,11 @@ type Rule = { kind: "above" | "below"; limit: number } | { kind: "rise" | "fall"
   const missingOf = (errors: string[]) =>
     errors.map((e) => /missing (?:variants|a fallback): ([^\n]*)/.exec(e)?.[1] ?? e);
 
-  it("accepts one arm per tag when a variant has several, in all three forms", () => {
+  it("accepts one arm per tag when a variant has several, in both forms", () => {
     const code = `${RULE}
 export const fluent = (r: Rule) => match(r)
   .case({ kind: "above" }).then("a").case({ kind: "below", limit }).then("b" + limit)
   .case({ kind: "rise" }).then("r").case({ kind: "fall" }).then("f");
-export const handlers = (r: Rule) => match(r, {
-  above: () => "a", below: (x) => "b" + x.limit, rise: () => "r", fall: () => "f",
-});
 export const labelled = (r: Rule): string => {
   match: switch (r) {
     case { kind: "above" }: return "a";
@@ -492,7 +489,7 @@ export const constant = () => match(assigned)
         { kind: "rise", by: 2 },
         { kind: "fall", by: 2 },
       ];
-      for (const form of ["fluent", "handlers", "labelled"]) {
+      for (const form of ["fluent", "labelled"]) {
         expect(rules.map((rule) => m[form](rule))).toEqual(["a", "b1", "r", "f"]);
       }
       expect(rules.map((rule) => m.narrowed(rule))).toEqual(["a", "b", "", ""]);
@@ -500,11 +497,10 @@ export const constant = () => match(assigned)
     }
   });
 
-  it("names the tag with no arm, in all three forms", () => {
+  it("names the tag with no arm, in both forms", () => {
     const r = transformAndRun(`${RULE}
 export const fluent = (r: Rule | null) => match(r)
   .case({ kind: "above" }).or({ kind: "below" }).then("a").case({ kind: "rise" }).then("r");
-export const handlers = (r: Rule) => match(r, { above: () => "a", below: () => "b", rise: () => "r" });
 export const guarded = (r: Rule) => match(r)
   .case({ kind: "above" }).then("a").case({ kind: "below", limit }).if(limit > 1).then("b")
   .case({ kind: "rise" }).then("r").case({ kind: "fall", by: 1 }).then("f");
@@ -517,7 +513,6 @@ export const sharedTag = (e: Same) =>
 `);
     expect(missingOf(r.errors)).toEqual([
       `"fall", null (discriminant: "kind")`,
-      `"fall" (discriminant: "kind")`,
       `"below", "fall" (discriminant: "kind")`,
       `"b" (discriminant: "kind"); the "b" arm matches only when optional field "note" is present`,
       `"key" (discriminant: "type"); the "key" arm matches only when field "up" is present`,
@@ -713,56 +708,6 @@ export const nullTag = (r: Rule | null) => match(r)
   });
 });
 
-// `make(...)` handlers leave a `match(x, handlers)` call to the runtime, which
-// evaluates all of them: `made` shows that it did.
-describe("match(): patterns next to a call left to the runtime match", () => {
-  const MADE = `${FIXTURE}
-export const made: string[] = [];
-const make = <A, R>(name: string, f: (a: A) => R) => (made.push(name), f);
-type Msg = { kind: "user"; email: string; tags: string[] } | { kind: "none" };
-`;
-
-  it("tests every part of a pattern inside its handlers", () => {
-    const m = run(`${MADE}
-export const f = (msg: Msg) => match(msg, {
-  user: make("user", (u: Extract<Msg, { kind: "user" }>) =>
-    match(u)
-      .case({ email: Email("admin", d) }).then("admin@" + d)
-      .case({ email: /^x/ }).then("x")
-      .case({ tags: [first, ...mid, last] }).then(first + mid.length + last)
-      .else("other")),
-  none: make("none", () => "none"),
-});
-`);
-    const user = (email: string, ...tags: string[]) => m.f({ kind: "user", email, tags });
-    expect(user("admin@b.c")).toBe("admin@b.c");
-    expect(m.made).toEqual(["user", "none"]);
-    expect(user("x@b.c", "p", "q")).toBe("x");
-    expect(user("y@b.c", "p", "q", "r")).toBe("p1r");
-    expect(user("y@b.c", "p")).toBe("other");
-    expect(m.f({ kind: "none" })).toBe("none");
-  });
-
-  it("holds with the call as the scrutinee, a guard and a result", () => {
-    const m = run(`${MADE}
-type Tag = "a" | "b";
-const text = (t: Tag) => match(t, { a: make("a", () => "xa"), b: make("b", () => "yb") });
-export const scrutinee = (t: Tag) => match(match(t, { a: make("a", () => ["xa", "1"]), b: make("b", () => ["yb", "2"]) }))
-  .case([/^x/, n]).then(n)
-  .case(t).then(t.length);
-export const inside = (o: { t: Tag; n: number }) => match(o)
-  .case({ t: "a", n }).if(match(text("a"), { xa: make("xa", () => n > 1), _: make("_", () => false) }))
-    .then(match(o.t, { a: make("a", () => "big" + n), b: make("b", () => "never") }))
-  .case(o).then(match(o.t, { a: make("a", () => "a" + o.n), b: make("b", () => "b" + o.n) }));
-`);
-    expect([m.scrutinee("a"), m.scrutinee("b")]).toEqual(["1", 2]);
-    expect(m.made).toEqual(["a", "b", "a", "b"]);
-    expect(m.inside({ t: "a", n: 2 })).toBe("big2");
-    expect(m.inside({ t: "a", n: 1 })).toBe("a1");
-    expect(m.inside({ t: "b", n: 3 })).toBe("b3");
-  });
-});
-
 describe("match(): a rebuild sees the types as they are now", () => {
   it("reports a variant added in another file, and accepts its removal", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -776,10 +721,7 @@ describe("match(): a rebuild sees the types as they are now", () => {
         use,
         `import { match } from "@typesugar/std";
 import type { Shape } from "./__match_rebuild_shape.js";
-const make = (n: number) => () => n;
 export const f = (s: Shape) => match(s).case({ kind: "a" }).then(1).case({ kind: "b" }).then(2);
-export const g = (s: Shape) => match(s, { a: () => 1, b: () => 2 });
-export const h = (s: Shape) => match(s, { a: make(1), b: make(2) });
 `,
       ],
     ]);
@@ -806,7 +748,7 @@ export const h = (s: Shape) => match(s, { a: make(1), b: make(2) });
     expect(errors()).toEqual([]);
     files.set(shape, variants("a", "b", "c"));
     pipeline.invalidate(shape);
-    expect(errors().filter((e) => e.includes('"c"'))).toHaveLength(3);
+    expect(errors().filter((e) => e.includes('"c"'))).toHaveLength(1);
     files.set(shape, variants("a", "b"));
     pipeline.invalidate(shape);
     expect(errors()).toEqual([]);

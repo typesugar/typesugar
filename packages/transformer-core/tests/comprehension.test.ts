@@ -1,5 +1,5 @@
 /**
- * End-to-end tests for `let:`/`yield:` do-notation comprehension handling
+ * End-to-end tests for `seq:`/`yield:` do-notation comprehension handling
  * (PEP-056 Wave 4 parity gap #6), ported from legacy's
  * `visitStatementContainer` fragment-reconstruction + wrapper-flatten +
  * arrow-body/return-statement collapse logic.
@@ -22,10 +22,10 @@ const SYNTAX_MODULE = "__test-do-syntax-marker";
 const ACTIVATE = `import "${SYNTAX_MODULE}";\n`;
 
 /**
- * Test-double `let:`/`yield:` macro: instead of real monadic bind/map
+ * Test-double `seq:`/`yield:` macro: instead of real monadic bind/map
  * semantics, it serializes the received `mainBlock`/`continuation` AST back
  * to text and wraps it in a detectable `__testDoResult(...)` call — this
- * proves the RECONSTRUCTED synthetic `let: { ... }` statement the transformer
+ * proves the RECONSTRUCTED synthetic `seq: { ... }` statement the transformer
  * builds contains every bind/guard fragment in the right shape, without
  * needing a real Effect/Option-style runtime to assert against.
  */
@@ -34,7 +34,7 @@ function registerTestDoMacro(): void {
     defineLabeledBlockMacro({
       name: "__testDo",
       description: "test-only do-notation macro for comprehension dispatch tests",
-      label: ["let", "seq"],
+      label: "seq",
       continuationLabels: ["yield", "pure", "return"],
       syntaxModule: SYNTAX_MODULE,
       expandExpression(
@@ -65,13 +65,13 @@ beforeAll(() => {
   registerTestDoMacro();
 });
 
-describe("expression-level do-notation: const x = let: { ... } yield: { ... }", () => {
+describe("expression-level do-notation: const x = seq: { ... } yield: { ... }", () => {
   it("reconstructs a single-bind comprehension (2-decl destructuring parse shape)", () => {
     const result = transformCode(
       ACTIVATE +
         [
           "const result =",
-          "let: {",
+          "seq: {",
           "  a << e1();",
           "}",
           "yield: { a }",
@@ -90,7 +90,7 @@ describe("expression-level do-notation: const x = let: { ... } yield: { ... }", 
       ACTIVATE +
         [
           "const result =",
-          "let: {",
+          "seq: {",
           "  a << e1();",
           "  b << e2();",
           "  c = a + b;",
@@ -116,7 +116,7 @@ describe("expression-level do-notation: const x = let: { ... } yield: { ... }", 
       ACTIVATE +
         [
           "const result =",
-          "let: {",
+          "seq: {",
           "  a << e1();",
           "}",
           "yield: { a }",
@@ -134,11 +134,11 @@ describe("expression-level do-notation: const x = let: { ... } yield: { ... }", 
   });
 });
 
-describe("statement-position do-notation: let: { ... } yield: { ... } (no assignment)", () => {
+describe("statement-position do-notation: seq: { ... } yield: { ... } (no assignment)", () => {
   it("still dispatches via the plain labeled-block path (pre-existing, not part of this gap)", () => {
     const result = transformCode(
       ACTIVATE +
-        ["let: {", "  a << e1();", "}", "yield: { a }", "declare function e1(): number;"].join(
+        ["seq: {", "  a << e1();", "}", "yield: { a }", "declare function e1(): number;"].join(
           "\n"
         ),
       { fileName: "comp-statement-position.ts" }
@@ -152,12 +152,12 @@ describe("statement-position do-notation: let: { ... } yield: { ... } (no assign
 describe("the value slot of a labeled block in expression position", () => {
   // transformCode() here doesn't run the text rewrite (it is in
   // @typesugar/transformer), so this writes the shape the rewrite produces
-  // for `(x) => let: {...} yield: {...}`.
+  // for `(x) => seq: {...} yield: {...}`.
   it("gives the block's value to the statement that reads it, and collapses the arrow", () => {
     const result = transformCode(
       ACTIVATE +
         [
-          "const fn = (x: number) => { let: {",
+          "const fn = (x: number) => { seq: {",
           "  a << e1();",
           "}",
           "yield: { a } return __labelvalue_0; }",
