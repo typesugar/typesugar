@@ -212,13 +212,7 @@ function open(program: ts.Program, kept: Kept): Asked | string {
     const taken = takeOpened(kept);
     const last = taken?.api === api ? taken : undefined;
     try {
-      const opened = !last
-        ? openProgram(program, configFile, api)
-        : "as" in last
-          ? openProgram(program, configFile, api, isUsable(last.as) ? last.as : undefined)
-          : hasSameFiles(last.program, program)
-            ? last.why
-            : openProgram(program, configFile, api);
+      const opened = openAfter(last, program, configFile, api);
       if (typeof opened === "string") {
         kept.opened = { api, program, why: opened };
         return `with TypeScript ${api.version}, ${opened}`;
@@ -250,6 +244,19 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       return `TypeScript ${api.version} can't open the project (${messageOf(error)})`;
     }
   }
+}
+
+/** {@link openProgram}, after what was made of the program before an edit. */
+function openAfter(
+  last: Kept["opened"],
+  program: ts.Program,
+  configFile: string,
+  api: Api
+): Opened | string {
+  if (last && "why" in last) {
+    return hasSameFiles(last.program, program) ? last.why : openProgram(program, configFile, api);
+  }
+  return openProgram(program, configFile, api, last && isUsable(last.as) ? last.as : undefined);
 }
 
 /** After a question without an answer, 7's state isn't known. */
