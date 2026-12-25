@@ -195,6 +195,48 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * A project whose `use.ts` has a macro call that becomes `(null! as import("../gen/hidden").H)`.
+ * Nothing else leads to `gen`. Its files are `gen`, and `deep.ts`.
+ */
+function beginWithHidden(gen: Record<string, string>, ...typescript: BeginWith): void {
+  begin({ noEmit: true, rootDir: "." }, ...typescript);
+  for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+  const writeAll = (folder: string, texts: Record<string, string>): void => {
+    fs.mkdirSync(path.join(dir, folder));
+    for (const [name, text] of Object.entries(texts)) {
+      fs.writeFileSync(path.join(dir, folder, name), text);
+    }
+  };
+  const exports = {
+    ".": { types: "./index.d.ts" },
+    "./macros": "./macros.cjs",
+    "./package.json": "./package.json",
+  };
+  writeAll("node_modules/typed", {
+    "package.json": JSON.stringify({
+      name: "typed",
+      version: "1.0.0",
+      typesugar: { macros: "./macros" },
+      exports,
+    }),
+    "index.d.ts": "export declare function typed(): any;\n",
+    "macros.cjs": `const ts = require("typescript"), f = ts.factory;
+const type = f.createImportTypeNode(f.createLiteralTypeNode(f.createStringLiteral("../gen/hidden")), undefined, f.createIdentifier("H"));
+const expand = () => f.createParenthesizedExpression(f.createAsExpression(f.createNonNullExpression(f.createNull()), type));
+exports.__typesugar_macros__ = [{ kind: "expression", name: "typed", module: "typed", description: "", expand }];
+`,
+  });
+  fs.writeFileSync(
+    path.join(dir, ".typesugarrc.json"),
+    JSON.stringify({ security: { allowedMacroPackages: ["typed"] } })
+  );
+  writeAll("gen", gen);
+  write("use.ts", `${GUARD}import { typed } from "typed";\nexport const s: string = typed().v;\n`);
+  write("deep.ts", "export type D = string;\n");
+}
+type BeginWith = [NonNullable<Parameters<typeof begin>[1]>];
+
 const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
 const CALL = "call.ts TS9901";
 const NAME = "name.ts TS9001";
@@ -315,6 +357,26 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     },
     180_000
   );
+
+  it("after an edit to a file that only a macro's output imports", async () => {
+    const hidden = (type: string): string =>
+      `import type { D } from "../src/deep";\nexport interface H { v: ${type} }\n`;
+    beginWithHidden({}, { with7: true });
+    const [file, moved] = ["hidden.ts", "hidden.d.ts"].map((name) => path.join(dir, "gen", name));
+    watch = new Watch();
+    const next = async (): Promise<string[]> => codes(await watch!.settled());
+    expect(await next()).toEqual(["use.ts TS2307"]);
+    fs.writeFileSync(file, hidden("D"));
+    expect(await next()).toEqual([]);
+    write("deep.ts", "export type D = number;\n");
+    expect(await next()).toEqual(["use.ts TS2322"]);
+    fs.writeFileSync(file, hidden("string"));
+    expect(await next()).toEqual([]);
+    fs.rmSync(file);
+    expect(await next()).toEqual(["use.ts TS2307"]);
+    fs.writeFileSync(moved, hidden("D"));
+    expect(await next()).toEqual(["use.ts TS2322"]);
+  }, 60_000);
 
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",

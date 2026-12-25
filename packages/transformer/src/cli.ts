@@ -1413,9 +1413,14 @@ function watch(options: CliOptions): void {
   const watchedReadFiles = new Set<string>();
   const withNewline = new Set<string>();
   const changedSinceRead = new Set<string>();
+  /** The files that only the macros' output imports: the watch program doesn't have them either. */
+  let behindOutput: ReturnType<ProgramOf7["behindOutput"]> = { files: new Set(), importers: [] };
   const onReadFileChanged = (readFile: string): void => {
-    for (const [dependent, reads] of readFilesOf) {
-      if (!reads.has(readFile)) continue;
+    const dependents = [...readFilesOf].flatMap(([name, reads]) =>
+      reads.has(readFile) ? [name] : []
+    );
+    if (behindOutput.files.has(readFile)) dependents.push(...behindOutput.importers.map(canonical));
+    for (const dependent of new Set(dependents)) {
       changedSinceRead.add(dependent);
       sourceWatchers.get(dependent)?.(dependent, ts.FileWatcherEventKind.Changed, new Date());
     }
@@ -1423,7 +1428,7 @@ function watch(options: CliOptions): void {
   // Stop polling files that no source reads any more.
   const unwatchUnreadFiles = (): void => {
     for (const readFile of watchedReadFiles) {
-      if ([...readFilesOf.values()].some((r) => r.has(readFile))) continue;
+      if ([behindOutput.files, ...readFilesOf.values()].some((r) => r.has(readFile))) continue;
       fs.unwatchFile(readFile);
       watchedReadFiles.delete(readFile);
     }
@@ -1433,7 +1438,10 @@ function watch(options: CliOptions): void {
     if (reads.size === 0) readFilesOf.delete(dependent);
     else readFilesOf.set(dependent, reads);
     unwatchUnreadFiles();
-    for (const readFile of reads) {
+    watchReadFiles(reads);
+  };
+  const watchReadFiles = (files: ReadonlySet<string>): void => {
+    for (const readFile of files) {
       if (watchedReadFiles.has(readFile)) continue;
       watchedReadFiles.add(readFile);
       // Stat polling, not ts.sys.watchFile: it takes its baseline when the
@@ -1533,6 +1541,9 @@ function watch(options: CliOptions): void {
       makeProgram: (request) => (program7 = makeProgram!(request)),
     });
     if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
+    behindOutput = program7!.behindOutput();
+    unwatchUnreadFiles();
+    watchReadFiles(behindOutput.files);
     const found = causesFirst(
       dedupeDiagnostics([
         ...builder.getConfigFileParsingDiagnostics(),
