@@ -470,25 +470,26 @@ extension that needs `number[]` after a call whose result is known only as an ar
 transformer reports an error instead of leaving a call that would fail at run time.
 
 **A value keeps its own methods.** After a `!`, a property, an element or an `await`, the value may be
-what the calls before it were given: the first receiver, one of its elements or properties, or an
-argument. When that has a method of the extension's name, the call stays as written, so the value's own
-method runs. There is a warning where typesugar can't tell which of them the value is, as the call fails
-at run time if it is one without the method. The same goes for a result that is declared as a type
-parameter: `items.firstOf()`, which returns `A | undefined`.
+what the calls before it were given, and have a method of the extension's name itself. The call then
+stays as written, so the value's own method runs. typesugar reads the declared type of the result where it
+has a plain form: a type without type parameters, `T`, `T | undefined`, `T[]` or `{ v: T }`. Of any other
+form, such as the conditional type that remeda's `first` returns, it knows no more than whether the value
+is an array. If the value can then have the method, the call stays as written with a warning, as it fails
+at run time if the value has none. An annotation settles it:
 
 ```typescript
-import { clone, first } from "remeda";
+import { chunk, first, pick, take } from "remeda";
 
-class Money {
-  constructor(readonly amount: number) {}
-  clone() {
-    return new Money(this.amount);
-  }
-}
+users.first()!.pick(["id"]); // left as written, with a warning
+(users.first() as User).pick(["id"]); // → pick(first(users) as User, ["id"])
 
-[new Money(5)].first()!.clone(); // Money's own clone, with a warning
-[new Money(5)].take(1).first()!.clone(); // the same
+users.chunk(2)[0].take(1); // left as written, with a warning
+const page: User[] = users.chunk(2)[0];
+page.take(1); // → take(page, 1)
 ```
+
+The same goes for a result that is declared as a type parameter: `items.firstOf()`, which returns
+`A | undefined`.
 
 A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
 though `chart` has a field `values`.
@@ -504,8 +505,10 @@ declared type doesn't show the method:
   declared type too: when `"a".toTeam().owner` is declared as `{ id: number }`,
   `"a".toTeam().owner.label()` calls an extension `label` for that type, though the owner may have a
   `label` of its own.
-- the type parameter of a function around the call: in `function f<T extends HasId>(v: T[])`,
+- the type parameter of a function or class around the call: in `function f<T extends HasId>(v: T[])`,
   `v.firstOf()!.label()` calls the extension.
+- what a callback returns when its parameter has no type and it calls an overloaded function with that:
+  the first overload counts for `parse` in `texts.mapAll((x) => parse(x))[0]!.label()`.
 - another overload than the first one that fits, or a callback that returns an object with that method
 - a variable set from such a call and then given another kind of value (`st = { ...st, name }` keeps the
   type)

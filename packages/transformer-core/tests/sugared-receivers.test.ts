@@ -129,6 +129,9 @@ export function open(self: string, kind: string): HasId { return kind === "plain
 export function openLater(self: string, kind: "plain"): Promise<HasId>;
 export function openLater(self: string, kind: "tagged"): Promise<Tagged>;
 export async function openLater(self: string, kind: string): Promise<HasId> { return new Tagged(); }
+export function sized(self: string, kind: "plain"): HasId[];
+export function sized(self: string, kind: "tagged"): { length: Tagged };
+export function sized(self: string, kind: string): any { return { length: new Tagged() }; }
 export function find(self: string, kind: "plain"): HasId | undefined;
 export function find(self: string, kind: "tagged"): Tagged | undefined;
 export function find(self: string, kind: string): HasId | undefined { return new Tagged(); }
@@ -157,12 +160,16 @@ export function drop<T extends readonly unknown[], N extends number>(self: T, n:
 export function partition<T>(self: readonly T[], f: (a: T) => boolean): [T[], T[]] { return [self.filter(f), []]; }
 export function sortBy<T extends readonly unknown[]>(self: T, f: (a: T[number]) => unknown): { -readonly [K in keyof T]: T[number] } { return [...self] as any; }
 export function same<A>(self: A): A[] { return [self]; }
+export function copy<A>(self: A): A { return self; }
 export function pair<A, B>(self: A, b: B): [A, B] { return [self, b]; }
 export function omit<T extends object, K extends keyof T>(self: T, keys: readonly K[]): Omit<T, K> {
   const all: any = { ...self };
   for (const k of keys) delete all[k];
   return all;
 }
+export function second<A>(self: A, other: A): A | undefined { return other; }
+export function secondOf<A>(self: A, other: Partial<A>): A | undefined { return other as A; }
+export function listed<A, B = A>(self: A): B[] { return [self as any]; }
 /** Of one of the arguments' elements. */
 export function headOf<A extends readonly unknown[], B extends readonly unknown[]>(self: A, b: B): First<A> | First<B> { return b[0] as First<B>; }
 /** A type of its own beside the type parameter. */
@@ -191,6 +198,44 @@ export function fromNames<K extends string, V>(self: readonly K[], f: (k: K) => 
 export function getters<T extends object>(self: T): { [K in keyof T as \`x\${string & K}\`]: () => T[K] } { return Object.fromEntries(Object.entries(self).map(([k, v]) => ["x" + k, () => v])) as any; }
 export function xname<T>(self: T): string { return "extension"; }
 export interface Nest extends Array<Nest> {}
+/** As remeda declares \`sortBy\`: it also takes the list last, and its rules say something of \`T\` that isn't read. */
+type By<T> = (a: T) => bigint | boolean | number | string | { [Symbol.toPrimitive]: (hint: string) => string } | { toString: () => string };
+type Rule<T> = By<T> | readonly [by: By<T>, direction: "asc" | "desc"];
+type Rules<T> = Readonly<[Rule<T>, ...Rule<T>[]]>;
+type Reordered<T extends readonly unknown[]> = { -readonly [K in keyof T]: T[number] };
+export function order<T extends readonly unknown[]>(self: T, ...rules: Rules<T[number]>): Reordered<T>;
+export function order<T extends readonly unknown[]>(...rules: Rules<T[number]>): (self: T) => Reordered<T>;
+export function order(self: any, ...rules: any[]): any { return [...self]; }
+/** Results of a type that only a declaration names. */
+export interface Registry { money: Money; id: number }
+const money = new Money(1) as any;
+export class Repo { find<K extends keyof Registry>(k: K): Registry[K] | undefined { return money; } all<K extends keyof Registry>(k: K): Registry[K][] { return [money]; } }
+export function repo(self: string): Repo { return new Repo(); }
+export function byDefault<K extends keyof Registry, R = Registry[K]>(self: K): R | undefined { return money; }
+export type Of<K, R = Registry> = K extends keyof R ? R[K] : never;
+export function byAliasDefault<K extends keyof Registry>(self: K): Of<K> | undefined { return money; }
+export function byImport<K extends keyof Registry>(self: K): import("./parts").Of<K> | undefined { return money; }
+export function getterOf<R>(from: R): <K extends string & keyof R>(self: K) => R[K] | undefined { return (self) => from[self]; }
+export const fetchIt = getterOf<Registry>({ money, id: 1 });
+export interface Api<R> { obtain<K extends string & keyof R>(self: K): R[K] | undefined }
+export const obtain: Api<Registry>["obtain"] = () => money;
+export interface Getter<K, R = Registry> { get(): R[K & keyof R] }
+export function getter<K extends string>(self: K): Getter<K> { return { get: () => money }; }
+export class Codec<X> { constructor(readonly x: X) {} held(): X extends { v: infer V } ? V : Money { return money; } }
+export function codec<T>(self: T): Codec<T> { return new Codec(self); }
+/** Of an object's or function's type, a part that its members don't show or that has no name. */
+export function anyOf<T extends object>(self: T): T[keyof T] | undefined { return Object.values(self)[0]; }
+export function oneOf<T>(self: T | Record<string, T>): T | undefined { return Object.values(self as any)[0] as any; }
+export interface Stream<X> { subscribe(f: (x: X) => void): void }
+export const stream: Stream<Money> = { subscribe: (f) => f(money) };
+export function latest<S>(self: S): (S extends { subscribe(f: (x: infer X) => void): void } ? X : never) | undefined { return money; }
+export function fieldOf<F>(self: F): (F extends (x: { v: infer V }) => unknown ? V : never) | undefined { return money; }
+export interface Key<X> { readonly name: string }
+export const key: Key<Money> = { name: "money" };
+export function inject<K>(self: K): (K extends Key<infer X> ? X : never) | undefined { return money; }
+export const twin = <Q>(q: Q): Q[] => [q, q];
+export function flattened<T extends readonly unknown[]>(self: T): (T[number] extends readonly (infer U)[] ? U : T[number])[] { return self.flat() as any; }
+export function later<T>(self: T): Promise<T & { tag?: string }> { return Promise.resolve(self) as any; }
 `;
 
 /** Another file of the program that uses the extensions of ext.ts. */
@@ -616,7 +661,7 @@ log(${expr});`);
 
   describe("where a part of the type says nothing of its methods", () => {
     const PARTS_HEAD = `
-import { Money, Wallet, clone, entries, size, head, take, chunk, drop, same, pair, omit, hide, pick, frozen, castAll, argOf, argOfNew, itemOf, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
+import { Money, Wallet, clone, entries, size, head, take, chunk, drop, sortBy, order, same, copy, pair, second, secondOf, listed, omit, hide, pick, frozen, castAll, argOf, argOfNew, itemOf, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
 const ms = [new Money(1), new Money(2)];
 const plain = [{ id: 1 }];
 const grid = [[1, 2], [3]];
@@ -630,10 +675,19 @@ const grid = [[1, 2], [3]];
       `ms.take(2).take(1).head()!`,
       `ms.take(2).firstOf()!`,
       `ms.chunk(2)[0].head()!`,
+      // An array that isn't read, through an extension that returns what it is given.
+      `ms.sortBy((m) => 1).copy()[0]!`,
+      `ms.sortBy((m) => 1).copy().firstOf()!`,
       // Two calls of one function, whose type parameters are the same.
       `plain.mapAll((p) => p).headOf(ms.mapAll((m) => m))!`,
       // A copy without the methods, and the thing itself.
       `ms[0].pair(ms[0].omit([])).head()!`,
+      // An argument that says nothing, beside a receiver that does.
+      `plain[0].second(ms.head() ?? ms[0])!`,
+      // An argument for a parameter whose form is not read.
+      `plain[0].secondOf(ms[0])!`,
+      // One list or another.
+      `(ms as { id: number }[] | Money[]).firstOf()!`,
       // `Omit` and `Pick` don't say what the object has.
       `ms[0].hide("id")!`,
       `ms[0].pick(["clone"])!`,
@@ -659,6 +713,38 @@ const grid = [[1, 2], [3]];
       expect(logged).toEqual(["own"]);
       expect(diagnostics).toEqual([warning(it_, "clone")]);
     });
+
+    /** Each way in which a type comes to a result that none of its arguments shows. */
+    it.each([
+      `"money".repo().find("money")!`,
+      `"money".repo().all("money")[0]!`,
+      `"money".byDefault()!`,
+      `"money".byAliasDefault()!`,
+      `"money".byImport()!`,
+      `"money".fetchIt()!`,
+      `"money".obtain()!`,
+      `"money".getter().get()`,
+      `({ id: 1 }).codec().held()`,
+      `((): Record<number, Money> => ({ 5: ms[0] }))().anyOf()!`,
+      `((): Record<number, Money> => ({ 5: ms[0] }))().prop(5)!`,
+      `({ a: ms[0] }).oneOf()!`,
+      `stream.latest()!`,
+      `((x: { v: Money }) => x.v.id).fieldOf()!`,
+      `key.inject()!`,
+      `ms.mapAll(twin).flattened()[0]!`,
+      `(await Promise.resolve(ms[0]).later())!`,
+    ])(
+      "the value's own method runs, with a warning, where only a declaration says it: %s",
+      async (expr) => {
+        const { logged, diagnostics } = run(
+          `${PARTS_HEAD}
+import { repo, byDefault, byAliasDefault, byImport, fetchIt, obtain, getter, codec, anyOf, oneOf, stream, latest, fieldOf, key, inject, twin, flattened, later } from "./parts";
+log((async () => ${expr}.clone())());`
+        );
+        expect(await Promise.all(logged)).toEqual(["own"]);
+        expect(diagnostics).toEqual([warning(it_, "clone")]);
+      }
+    );
 
     it("also from a variable, and under another name than the field's", () => {
       const { logged, diagnostics } = run(
@@ -689,9 +775,26 @@ const grid = [[1, 2], [3]];
       `plain.take(1).head()!`,
       `grid.head()!`,
       `({ value: plain[0] }).valueOf_()!`,
-    ])("the extension runs where nothing in the value has the method: %s", (expr) => {
-      const { logged, diagnostics } = run(`${PARTS_HEAD}log(${expr}.size());`);
-      expect(logged).toEqual(["extension"]);
+    ])("no form is worked out, so the call stays also where the extension is meant: %s", (expr) => {
+      const { code, diagnostics } = transform(
+        `${HEAD}${PARTS_HEAD}export const f = () => ${expr}.size();`
+      );
+      expect(code).toContain(".size()");
+      expect(diagnostics.map((d) => `${d.severity}: ${d.message}`)).toEqual([warning(it_, "size")]);
+    });
+
+    it.each([
+      [`[2, 1].sortBy((n) => n as number).slice(0).chunk(2)`, [[[2, 1]]]],
+      [`ms.sortBy((m) => 1).filter(() => true).chunk(2).length`, [1]],
+      [`ms.order((m) => m.id).slice(1).chunk(2).length`, [1]],
+      [`ms.drop(1).slice(0).take(1).length`, [1]],
+      [`ms.chunk(1).map((c) => c).take(1).length`, [1]],
+      [`ms.sortBy((m) => 1).length.size()`, ["extension"]],
+      // By the default of a type parameter that no argument shows.
+      [`plain[0].listed()[0].size()`, ["extension"]],
+    ])("an array is one, whatever its elements are: %s", (expr, value) => {
+      const { logged, diagnostics } = run(`${PARTS_HEAD}log(${expr});`);
+      expect(logged).toEqual(value);
       expect(diagnostics).toEqual([]);
     });
 
@@ -730,8 +833,7 @@ const grid = [[1, 2], [3]];
     });
 
     it.each([
-      [`(v: T[]) => v.head()!.clone()`, "plain"],
-      [`(v: T[]) => v.take(1).head()!.clone()`, "plain"],
+      [`(v: T[]) => v.firstOf()!.clone()`, "plain"],
       [`(v: T[]) => v[0].clone()`, "plain"],
     ])("a type parameter of the function around it goes by its declaration: %s", (f, arg) => {
       const { logged, diagnostics } = run(
@@ -786,12 +888,13 @@ log(first.entries());`);
 
   describe("overloads and rest parameters", () => {
     const OPEN = `
-import { Tagged, tagOf, open, openLater, find, mix, orElse } from "./made";
+import { Tagged, tagOf, open, openLater, sized, find, mix, orElse } from "./made";
 const plain = { id: 1 };
 `;
     it.each([
       `"x".find("tagged")!`,
       `(await "x".openLater("tagged"))`,
+      `"x".sized("tagged").length`,
       `plain.mix({ z: 1 }, new Tagged())!`,
       `plain.mix(...[{ z: 1 }, new Tagged()])!`,
       `(undefined as { id: number } | undefined).orElse(plain, new Tagged())!`,

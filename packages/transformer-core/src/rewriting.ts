@@ -40,8 +40,10 @@ import {
   isExtendFallbackCall,
   isMadeWithSugar,
   sugaredReceiverType,
-  isArray,
   isRead,
+  sameExtensionTarget,
+  type ImportedExtensionMatch,
+  type LocalExtensionMatch,
   type KnownType,
   type Value,
   type MethodCall,
@@ -458,53 +460,52 @@ function warnOtherExtension(
 ): void {
   const location = isProgramNode(node) ? node : (ts.getParseTreeNode(node) ?? ctx.sourceFile);
   const count = rewrittenArgumentCount(node);
-  const nameOf = (ext: StandaloneExtensionInfo): string =>
-    ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName;
+  const { typeChecker: checker } = ctx;
+  const env = extensionImportEnv(ctx);
   // `any` would accept every one of them.
-  const isKnown = ({ type, isPart }: Value): boolean => !isPart && ctx.isTypeReliable(type);
+  const isKnown = ({ type }: Value): boolean => ctx.isTypeReliable(type);
+  type Match = ImportedExtensionMatch | LocalExtensionMatch;
   /** The one that a receiver of `type` is for, in the order of the rewrite: this file's own first. */
-  const extensionFor = ({ type, parameters }: Value): StandaloneExtensionInfo | undefined => {
+  const extensionFor = ({ type, parameters }: Value): Match | undefined => {
     const standsFor: TypeArguments = {
       get(parameter) {
-        const known = parameters?.values.get(parameter);
+        const known = parameters?.get(parameter);
         // Without `undefined`: `T & Tag` has none of it.
         return known?.every(isKnown)
-          ? known.map(({ type }) => ctx.typeChecker.getNonNullableType(type))
+          ? known.map(({ type }) => checker.getNonNullableType(type))
           : undefined;
       },
     };
-    const env = { ...extensionImportEnv(ctx), standsFor };
+    const typed = { ...env, standsFor };
     const { match } = chooseExtensionMatch(
-      findLocalExtensionMatches(env, location, methodName, type, count)
+      findLocalExtensionMatches(typed, location, methodName, type, count)
     );
-    if (match) return match.ext;
-    const imported = findImportedExtensionMatches(env, methodName, type, count);
+    if (match) return match;
+    const imported = findImportedExtensionMatches(typed, methodName, type, count);
     return chooseExtensionMatch(
-      imported.filter(({ ext }) => isImportExtensionInScopeAt(ctx.typeChecker, location, ext))
-    ).match?.ext;
+      imported.filter(({ ext }) => isImportExtensionInScopeAt(checker, location, ext))
+    ).match;
   };
-  const { couldBe = [], isDirect } = receiver;
+  const { couldBe = [receiver], isDirect } = receiver;
   const others = [extensionFor(receiver), ...couldBe.filter(isKnown).map(extensionFor)];
-  // `Many<B>`, a class that is an array: the match looks no further than its name.
-  const { typeChecker: checker } = ctx;
-  const isKnownForm =
-    isArray(checker, receiver.type) ||
-    !receiver.parameters ||
-    !checker.getIndexTypeOfType(receiver.type, ts.IndexKind.Number);
-  const isAllRead = (receiver.couldBe ?? [receiver]).every((value) => isRead(checker, value));
-  if (!isDirect && !(isKnownForm && isAllRead)) {
-    // Nothing says that it is not for one of the others.
-    const env = extensionImportEnv(ctx);
-    const type = checker.getAnyType();
-    others.push(
-      ...[
-        ...findLocalExtensionMatches(env, location, methodName, type, count),
-        ...findImportedExtensionMatches(env, methodName, type, count),
-      ].map(({ ext }) => ext)
-    );
-  }
-  const other = others.find((ext) => ext !== undefined && nameOf(ext) !== nameOf(chosen));
+  /** All that have the name, for a receiver of any type. */
+  const named: readonly Match[] = [
+    ...findLocalExtensionMatches(env, location, methodName, checker.getAnyType(), count),
+    ...findImportedExtensionMatches(env, methodName, checker.getAnyType(), count),
+  ];
+  // Nothing says of a value that isn't read that it is not for one of the others.
+  if (!isDirect && !couldBe.every((value) => isRead(checker, value))) others.push(...named);
+  const isChosen = ({ ext, target }: Match): boolean =>
+    ext.qualifier === chosen.qualifier ||
+    // One function under two names: `import { chunk }` and `import * as R`.
+    named.some((own) => {
+      const isSame = own.target && target && sameExtensionTarget(own.target, target);
+      return isSame && own.ext.qualifier === chosen.qualifier;
+    });
+  const other = others.find((match) => match && !isChosen(match))?.ext;
   if (!other) return;
+  const nameOf = ({ qualifier }: StandaloneExtensionInfo): string =>
+    qualifier ? `${qualifier}.${methodName}` : methodName;
   ctx.reportWarning(
     node,
     `Ambiguous extension method '${methodName}': typesugar calls '${nameOf(chosen)}', but it can't ` +

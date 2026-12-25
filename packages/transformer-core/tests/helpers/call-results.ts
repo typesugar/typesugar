@@ -18,12 +18,14 @@ export interface Build {
 }
 
 export interface Signature {
-  /** `<T>(self: T): T[]` */
-  text: string;
-  /** The kinds of type node that `text` is made of, for the counts. */
+  /** `<T>(self: T): T[]`, one for each overload; or `= expr`, for a function that an expression gives. */
+  texts: readonly string[];
+  /** The kinds of type node that `texts` are made of, for the counts. */
   kind: string;
   /** What to pass after the receiver: each is tried. */
   args: readonly string[];
+  /** What is written after the call, before anything is asked (`.find("money")`): each is tried. */
+  after: readonly string[];
 }
 
 const LIB = `
@@ -39,8 +41,26 @@ export class Many<X> extends Array<X> { only(): X { return this[0]; } }
 export type List<X> = { head: X; tail?: List<X> };
 export type Deep<X> = X | Deep<X>[];
 export type Fn = (...a: any[]) => any;
+export interface Registry { money: Money; plain: Plain; moneys: Money[] }
+export type Of<K, R = Registry> = K extends keyof R ? R[K] : never;
+export interface Getter<K, R = Registry> { get(): R[K & keyof R]; got: R[K & keyof R] }
+export interface Repo<R = Registry> { find<K extends keyof R>(k: K): R[K] | undefined; all<K extends keyof R>(k: K): R[K][] }
+export interface Codec<X> { held(): X extends { v: infer V } ? V : Money; put<Y>(y: Y): Y extends X ? X : Y }
+export interface Stream<X> { subscribe(f: (x: X) => void): void }
+export interface Key<X> { readonly name: string }
+export type Mark<X> = { readonly mark: string };
+export interface MoneyKey extends Key<Money> { extra: number }
 export declare function clone<T>(self: T): "extension";
 export declare function which<T>(self: T): "import";
+export declare function getterOf<R>(): <K extends string & keyof R>(self: K) => R[K];
+export declare function mapperOf<R>(): <T>(self: T) => T | R;
+export declare function wrapperOf<R>(r: R): <T>(self: T) => { v: T; r: R };
+export declare const twin: <Q>(q: Q) => Q[];
+export declare const boxed: <Q>(q: Q) => { v: Q };
+export declare const load: <Q>(q: Q) => Promise<Q>;
+export declare function convert(x: Plain): Plain;
+export declare function convert(x: Money): Money;
+export declare function convert(x: readonly unknown[]): Money[];
 export declare const money: Money;
 export declare const plain: Plain;
 export declare const moneys: Money[];
@@ -62,10 +82,28 @@ export declare const tuple: [Money, Plain];
 export declare const maybe: Money | undefined;
 export declare const text: string;
 export declare const names: ("clone" | "n")[];
+export declare const key: "money";
+export declare const keys: ("money" | "plain")[];
+export declare const byNumber: Record<number, Money>;
+export declare const byTemplate: { [k: \`id\${number}\`]: Money };
+export declare const like: ArrayLike<Money>;
+export declare const fields: { a: Money; b: Money };
+export declare const stream: Stream<Money>;
+export declare const takesHolder: (x: { v: Money }) => number;
+export declare const token: Key<Money>;
+export declare const moneyKey: MoneyKey;
+export declare const mark: Mark<Money>;
+export declare const wallets: Wallet[];
+export declare const walletHolder: { v: Wallet };
+export declare const laters: Promise<Money>[];
 export declare const functions: { v: number; clone: () => string };
 export declare const box: Box<Money>;
 export declare const set: Set<Money>;
 `;
+/** What an argument can name. */
+const NAMES = ["Money", ...LIB.matchAll(/^export declare (?:const|function) (\w+)/gm)].map((m) =>
+  typeof m === "string" ? m : m[1]
+);
 const RECEIVERS = [
   ...[
     "money",
@@ -81,7 +119,20 @@ const RECEIVERS = [
     "tuple",
   ],
   ...["plains", "bank", "makes", "Money", "plainHolder", "record", "later", "plainNested", "maybe"],
-  ...["functions", "tagged", "box", "set", "text", "names"],
+  ...[
+    "functions",
+    "tagged",
+    "box",
+    "set",
+    "text",
+    "names",
+    "key",
+    "keys",
+    "byNumber",
+    "byTemplate",
+  ],
+  ...["like", "fields", "stream", "takesHolder", "token", "moneyKey", "mark", "wallets"],
+  ...["walletHolder", "laters", "twin"],
 ];
 
 type Form = readonly [kind: string, write: (x: string) => string];
@@ -105,6 +156,13 @@ const FORMS: readonly Form[] = [
   ["object, method that takes", (x) => `{ add(x: ${x}): void }`],
   ["record", (x) => `Record<string, ${x}>`],
   ["index signature", (x) => `{ [k: string]: ${x} }`],
+  ["index signature, number", (x) => `{ [k: number]: ${x} }`],
+  ["index signature, template", (x) => `{ [k: \`id\${number}\`]: ${x} }`],
+  ["array-like", (x) => `ArrayLike<${x}>`],
+  ["union, record", (x) => `(${x}) | Record<string, ${x}>`],
+  ["union, function", (x) => `(${x}) | (() => ${x})`],
+  ["union, Promise", (x) => `(${x}) | Promise<${x}>`],
+  ["union, array-like", (x) => `(${x}) | ArrayLike<${x}>`],
   ["record of names", (x) => `Record<"clone", ${x}>`],
   ["mapped", (x) => `{ [P in keyof (${x})]: (${x})[P] }`],
   ["mapped, renamed", (x) => `{ [P in keyof (${x}) as \`x\${string & P}\`]: (${x})[P] }`],
@@ -129,10 +187,21 @@ const FORMS: readonly Form[] = [
   ],
   ["infer, taken by a method", (x) => `(${x}) extends { add(a: infer V): unknown } ? V : ${x}`],
   ["infer, type argument", (x) => `(${x}) extends Box<infer V> | Map<string, infer V> ? V : ${x}`],
+  [
+    "infer, given to a function that it takes",
+    (x) => `(${x}) extends { subscribe(f: (a: infer V) => void): void } ? V : ${x}`,
+  ],
+  ["infer, member of what it takes", (x) => `(${x}) extends (a: { v: infer V }) => any ? V : ${x}`],
+  ["infer, phantom", (x) => `(${x}) extends Key<infer V> ? V : ${x}`],
+  ["infer, array", (x) => `(${x}) extends { v: infer V extends readonly unknown[] } ? V : never`],
   ["keyof", (x) => `keyof (${x})`],
   ["template", (x) => `\`a\${string & (${x})}\``],
   ["function", (x) => `(a: ${x}) => void`],
   ["function, returned", (x) => `() => ${x}`],
+  ["function that takes a function", (x) => `(f: (a: ${x}) => void) => void`],
+  ["interface that takes a function", (x) => `Stream<${x}>`],
+  ["interface, phantom", (x) => `Key<${x}>`],
+  ["alias, phantom", (x) => `Mark<${x}>`],
   ["constructor", (x) => `new (a: ${x}) => Plain`],
   ["constructor, returned", (x) => `new () => ${x}`],
   ["Readonly", (x) => `Readonly<${x}>`],
@@ -167,6 +236,16 @@ const FORMS_OF_TWO: readonly Form[] = [
   ["conditional on the other, element", () => "U extends readonly (infer E)[] ? E | T : U"],
   ["Omit & U", () => "Omit<T, keyof U> & U"],
   ["mapped to the other", () => "{ [P in keyof T]: U }"],
+  ["Promise of both", () => "Promise<T & U>"],
+  ["one or a record", () => "U | Record<string, T>"],
+];
+/** Forms of `K`, a key of an interface that only the declaration names: no argument shows that type. */
+const FORMS_OF_NAME: readonly Form[] = [
+  ["indexed", () => "Registry[K]"],
+  ["alias with a default", () => "Of<K>"],
+  ["imported alias", () => `import("./lib").Of<K>`],
+  ["imported interface", () => `import("./lib").Registry[K]`],
+  ["mapped", () => "{ [P in K]: Registry[P] }"],
 ];
 const FORMS_OF_KEY: readonly Form[] = [
   ["T[K]", () => "T[K]"],
@@ -189,8 +268,12 @@ const twice: readonly Form[] = FORMS.flatMap(([a, outer]) =>
 /** All of the signatures: a type to depth two for the result, then for the receiver, then two parameters. */
 export function signatures(): Signature[] {
   const all: Signature[] = [];
-  const add = (kind: string, text: string, args: readonly string[] = [""]): void =>
-    void all.push({ kind, text, args });
+  const add = (
+    kind: string,
+    text: string | readonly string[],
+    args: readonly string[] = [""],
+    after: readonly string[] = [""]
+  ): void => void all.push({ kind, texts: [text].flat(), args, after });
   const all1 = [...FORMS, ...twice];
   for (const [kind, write] of all1) {
     const result = write("T");
@@ -205,18 +288,31 @@ export function signatures(): Signature[] {
   });
   const values = ["money", "plain", "moneys", "holder"];
   const makers = ["(a) => a", "(a) => [a]", "() => money", "(a: any) => a"];
+  const generic = ["twin", "boxed", "load", "convert", "(a) => twin(a)", OVERLOADED_CALLBACK];
   const keys = [`"v"`, `"n"`, `"clone"`, `"length"`, "0"];
   for (const [kind, write] of [...FORMS_OF_TWO, ...FORMS]) {
     const result = write("U");
     const two = `two: ${kind}`;
-    add(two, `<T, U>(self: T, u: U): ${result}`, values);
-    add(two, `<T, U>(self: readonly T[], ...u: U[]): ${result}`, [...values, "money, money"]);
+    add(two, `<T, U>(self: T, u: U): ${result}`, [...values, "stream", "token", "twin"]);
+    add(two, `<T, U>(self: readonly T[], ...u: U[]): ${result}`, [
+      ...values,
+      "money, money",
+      "...moneys",
+    ]);
+    // `u` is the second of the tuple, and `moneys` comes after it.
+    add(two, `<T, U, V>(self: T, v: V, u: U, w?: unknown): ${result}`, ["...tuple, moneys"]);
+    add(two, `<T, U>(self: T, make: new () => U): ${result}`, ["Money"]);
     add(two, `<T, U extends T>(self: T, u?: U): ${result}`, ["", ...values]);
     add(two, `<T, U = T>(self: T): ${result}`);
     add(two, `<T, U = Money>(self: T): ${result}`);
-    add(two, `<T, U>(self: T, f: (a: T) => U): ${result}`, makers);
-    add(two, `<T, U>(self: readonly T[], f: (a: T) => U): ${result}`, makers);
+    add(
+      `${two}, conditional default`,
+      `<T, U = T extends { v: infer V } ? V : T>(self: T): ${result}`
+    );
+    add(two, `<T, U>(self: T, f: (a: T) => U): ${result}`, [...makers, ...generic]);
+    add(two, `<T, U>(self: readonly T[], f: (a: T) => U): ${result}`, [...makers, ...generic]);
     add(two, `<T, U extends readonly unknown[]>(self: T, ...u: U): ${result}`, values);
+    add(two, `<T, U>(self: T, u: T | Record<string, U>): ${result}`, ["fields", "record", "money"]);
   }
   for (const [kind, write] of FORMS_OF_KEY) {
     add(`key: ${kind}`, `<T, K extends keyof T>(self: T, k: K): ${write("")}`, keys);
@@ -226,8 +322,74 @@ export function signatures(): Signature[] {
       keys.map((k) => `[${k}]`)
     );
   }
+  // A type parameter that two arguments show, one of them in any form.
+  for (const [kind, write] of FORMS) {
+    const given = [...values, "{ n: 1 }", "makes", "fields", "() => ({ n: 1 })"];
+    add(`argument: ${kind}`, `<T>(self: T, u: ${write("T")}): T`, given);
+    add(`argument: ${kind}`, `<T>(self: readonly T[], u: ${write("T")}): T[]`, given);
+  }
+  // An array in what the receiver has to be: what is given for it may be of a class of its own.
+  for (const extended of ["{ v: readonly unknown[] }", "readonly (readonly unknown[])[]"]) {
+    for (const [kind, write] of [...FORMS_OF_KEY.slice(0, 3), ...FORMS]) {
+      const one = extended.startsWith("{") ? `T["v"]` : "T[number]";
+      const result = kind.startsWith("T[K]") ? write("").replaceAll("T[K]", one) : write(one);
+      add(`array inside: ${kind}`, `<T extends ${extended}>(self: T): ${result}`);
+    }
+  }
+  const named = [
+    ...FORMS_OF_NAME,
+    ...FORMS.slice(1).map(([a, f]): Form => [`${a} of a name`, () => f("Registry[K]")]),
+  ];
+  for (const [kind, write] of named) {
+    add(`name: ${kind}`, `<K extends keyof Registry>(self: K): ${write("")}`);
+    add(`name: ${kind}`, `<K extends keyof Registry>(self: readonly K[]): ${write("")}`);
+    add(`name: ${kind}, by default`, `<K extends keyof Registry, U = ${write("")}>(self: K): U`);
+    add(`name: ${kind}, by default`, `<K extends keyof Registry, U = ${write("")}>(self: K): U[]`);
+  }
+  // Members with type parameters of their own, and defaults of an interface.
+  const finds = [`.find("money")`, `.find("plain")`, `.all("money")`];
+  const puts = [".held()", ".put(money)", ".put(plain)"];
+  const gets = [".get()", ".got"];
+  add("member: of a name", "<T>(self: T): Repo", [""], finds);
+  add("member: of what is given", "<T>(self: T): Repo<T>", [""], [`.find("v")`, `.all("v")`]);
+  add("member: of what is given", "<T>(self: T): Repo<{ money: T; plain: Plain }>", [""], finds);
+  add("member: of a default", "<K extends string>(self: K): Getter<K>", [""], gets);
+  add("member: of a default", "<T>(self: T): Getter<keyof T, T>", [""], gets);
+  for (const [kind, write] of FORMS) {
+    add(`member: conditional, ${kind}`, `<T>(self: T): Codec<${write("T")}>`, [""], puts);
+  }
+  // Functions that an expression gives.
+  for (const from of ["getterOf<Registry>()", "getterOf<{ money: { v: Money } }>()"]) {
+    add("factory: of a name", `= ${from}`);
+  }
+  for (const from of ["mapperOf<Money>()", "mapperOf<Plain>()", "mapperOf<Money[]>()"]) {
+    add("factory: of a type", `= ${from}`);
+  }
+  add("factory: of a value", "= wrapperOf(money)", [""], ["", ".r", ".v"]);
+  add("factory: of a member", `= (null! as Repo["find"])`);
+  add("factory: of a function", "= twin");
+  add("factory: of an overloaded function", "= convert");
+  // Overloads: one that takes the receiver last, one for a type that is known, one by an argument.
+  for (const [kind, write] of [...FORMS_OF_TWO.slice(0, 1), ...FORMS]) {
+    const result = write("T");
+    if (kind === "U") continue;
+    const overloads = `overloads: ${kind}`;
+    add(overloads, [`<T>(self: T): ${result}`, `(how?: string): <T>(self: T) => ${result}`]);
+    add(overloads, ["(self: Plain): Plain", `<T>(self: T): ${result}`]);
+    add(
+      overloads,
+      [`<T>(self: T, how: "a"): T[]`, `<T>(self: T, how: "b"): ${result}`],
+      [`"a"`, `"b"`]
+    );
+  }
   return all;
 }
+
+/**
+ * A callback that gives an overloaded function a parameter without a type. In a call of an extension as a method,
+ * TypeScript itself takes the first overload: `a` has no type there.
+ */
+export const OVERLOADED_CALLBACK = "(a) => convert(a)";
 
 /** What is asked of the result of a call: a method of it, or of a part of it. */
 export type Probe = "itself" | "!" | "element" | "property" | "awaited" | "choice";
@@ -235,6 +397,8 @@ export type Probe = "itself" | "!" | "element" | "property" | "awaited" | "choic
 export interface Outcome {
   probe: Probe;
   call: string;
+  /** `Signature.after` */
+  after: string;
   signature: string;
   kind: string;
   /** What the checker says of the plain call. */
@@ -246,8 +410,14 @@ export interface Outcome {
    * - `broken`: the value has no such method, and the call stays as written without a word
    * - `false warning`: as `broken`, with a warning; or a warning where the right one is called
    * - `right`: including a warning where the value has the method
+   * - `dropped`: not asked, as a call before the method stays as written: typesugar can't tell what
+   *   that is called on, or its function doesn't take it
+   * - `skipped`: not asked, as TypeScript doesn't say whether the value has the method (`any`, `unknown`,
+   *   a record, which may have a member of any name)
    */
-  result: "right" | "wrong" | "broken" | "false warning";
+  result: "right" | "wrong" | "broken" | "false warning" | "dropped" | "skipped";
+  /** Is there a warning or an error? */
+  isSaid: boolean;
 }
 
 export interface Tally {
@@ -260,6 +430,7 @@ interface Case {
   /** One call, or two in a row. */
   steps: readonly { index: number; args: string }[];
   receiver: string;
+  after: string;
 }
 
 /** A small random number generator, so that each run is the same. */
@@ -286,6 +457,7 @@ function programs({ ts }: Build): (files: Record<string, string>) => TS.Program 
   const options = OPTIONS(ts);
   const host = ts.createCompilerHost(options, true);
   const read = new Map<string, TS.SourceFile | undefined>();
+  let lib: TS.SourceFile | undefined;
   const { getSourceFile, fileExists, readFile, directoryExists } = host;
   host.directoryExists = (name) => name === "/judge" || directoryExists!(name);
   return (files) => {
@@ -295,7 +467,12 @@ function programs({ ts }: Build): (files: Record<string, string>) => TS.Program 
     host.readFile = (name) => text(name) ?? readFile(name);
     host.getSourceFile = (name, version) => {
       const own = text(name);
-      if (own !== undefined) return ts.createSourceFile(name, own, version, true);
+      if (own !== undefined) {
+        if (name === "/judge/lib.ts" && lib?.text === own) return lib;
+        const file = ts.createSourceFile(name, own, version, true);
+        if (name === "/judge/lib.ts") lib = file;
+        return file;
+      }
       if (!read.has(name)) read.set(name, getSourceFile(name, version));
       return read.get(name);
     };
@@ -317,35 +494,44 @@ function wrongLines(ts: typeof TS, program: TS.Program, file: string): Set<numbe
 export interface JudgeOptions {
   signatures: readonly Signature[];
   /**
-   * How many receivers to keep for each signature, half of them with the method in the result. A signature
-   * of one type parameter whose types aren't nested gets `simple` of them.
+   * How many receivers to try with each signature, and how many to keep of those that it takes, for each of
+   * its arguments: half of them with the method in the result. Every one if not given.
    */
-  receivers: number;
-  simple: number;
-  /** How many random chains of two calls to judge, and the seed for them. */
+  receivers?: { tried: number; kept: number };
+  /** How many random chains of two calls to try, and the seed for them. */
   chains?: { count: number; seed: number };
+  /** Only one of `of` equal parts: together they ask the same as all at once. */
+  part?: { index: number; of: number };
 }
 
 export function judge(build: Build, options: JudgeOptions): Tally {
   const { ts } = build;
   const createProgram = programs(build);
+  const { index: partIndex, of } = options.part ?? { index: 0, of: 1 };
+  const isInPart = (i: number): boolean => i % of === partIndex;
 
   // Which signatures are there? `infer` in a union can be an error, or a constraint that isn't met.
-  const declare = (sig: Signature, i: number): string =>
-    `export declare function f${i}${sig.text};`;
+  const declare = ({ texts }: Signature, i: number): string =>
+    texts
+      .map((t) =>
+        t.startsWith("=") ? `export const f${i} ${t};` : `export declare function f${i}${t};`
+      )
+      .join(" ");
   const written = options.signatures.map(declare);
-  const first = createProgram({ "sigs.ts": `${LIB}${written.join("\n")}` });
+  const first = createProgram({ "lib.ts": `${LIB}${written.join("\n")}` });
   const offset = LIB.split("\n").length - 1;
-  const bad = wrongLines(ts, first, "sigs.ts");
+  const bad = wrongLines(ts, first, "lib.ts");
   const usable = options.signatures.flatMap((sig, i) => (bad.has(i + offset) ? [] : [{ sig, i }]));
   const lib = LIB + written.map((line, i) => (bad.has(i + offset) ? "" : line)).join("\n");
   const imports = (names: Iterable<string>): string =>
-    `import { ${[...new Set([...RECEIVERS, "Money", ...names])].join(", ")} } from "./lib";`;
+    `import { ${[...new Set([...NAMES, ...names])].join(", ")} } from "./lib";`;
 
   /** The cases that TypeScript accepts as plain calls, with the type of each. */
   const accepted = (cases: readonly Case[]) => {
-    const calls = cases.map(({ receiver, steps }) =>
-      steps.reduce((on, { index, args }) => `f${index}(${on}${args && `, ${args}`})`, receiver)
+    const calls = cases.map(
+      ({ receiver, steps, after }) =>
+        steps.reduce((on, { index, args }) => `f${index}(${on}${args && `, ${args}`})`, receiver) +
+        after
     );
     const names = new Set(cases.flatMap(({ steps }) => steps.map(({ index }) => `f${index}`)));
     // In a function each: the checker would look through all the lines before it for what a name holds.
@@ -363,37 +549,47 @@ export function judge(build: Build, options: JudgeOptions): Tally {
     return { checker, found };
   };
 
-  const cases = usable.flatMap(({ sig, i }) =>
-    sig.args.flatMap((args) =>
-      RECEIVERS.map((receiver): Case => ({ receiver, steps: [{ index: i, args }] }))
-    )
-  );
+  const { tried, kept } = options.receivers ?? { tried: RECEIVERS.length, kept: RECEIVERS.length };
+  const cases = usable
+    .filter(({ i }) => isInPart(i))
+    .flatMap(({ sig, i }) =>
+      sig.args.flatMap((args) =>
+        sig.after.flatMap((after) =>
+          RECEIVERS.filter((_, r) => (r + 7 * i) % RECEIVERS.length < tried).map(
+            (receiver): Case => ({ receiver, steps: [{ index: i, args }], after })
+          )
+        )
+      )
+    );
   const one = accepted(cases);
-  const outcomes: Outcome[] = [];
-  const kept = keep(ts, one.checker, one.found, (index) =>
-    /^(result|receiver): (?!.* of )/.test(options.signatures[index].kind)
-      ? options.simple
-      : options.receivers
-  );
-  outcomes.push(
-    ...compare(build, createProgram, lib, imports, options.signatures, one.checker, kept)
+  const outcomes = compare(
+    build,
+    createProgram,
+    lib,
+    imports,
+    options.signatures,
+    one.checker,
+    options.receivers ? keep(ts, one.checker, one.found, kept) : one.found
   );
 
   if (options.chains) {
     const { count, seed } = options.chains;
     const random = randomFrom(seed);
     const pick = <A>(from: readonly A[]): A => from[random(from.length)];
-    const pairs = Array.from({ length: count }, (): Case => {
-      const { value } = pick(one.found);
+    const step = () => {
       const { sig, i } = pick(usable);
-      return { ...value, steps: [...value.steps, { index: i, args: pick(sig.args) }] };
+      return { step: { index: i, args: pick(sig.args) }, after: pick(sig.after) };
+    };
+    const pairs = Array.from({ length: count }, (): Case => {
+      const [a, b] = [step(), step()];
+      return { receiver: pick(RECEIVERS), steps: [a.step, b.step], after: b.after };
     });
-    const two = accepted(pairs);
+    const two = accepted(pairs.filter((_, i) => isInPart(i)));
     outcomes.push(
       ...compare(build, createProgram, lib, imports, options.signatures, two.checker, two.found)
     );
   }
-  return { signatures: usable.length, outcomes };
+  return { signatures: usable.filter(({ i }) => isInPart(i)).length, outcomes };
 }
 
 interface Found {
@@ -430,23 +626,22 @@ function hasClone(
   return (parts.isUnion() ? parts.types : [parts]).every((t) => t.getCallSignatures().length > 0);
 }
 
-/** Up to `countOf` receivers of each signature, those whose result has the method and others by turns. */
+/** Up to `count` receivers for each signature and its arguments, half of them with the method in the result. */
 function keep(
   ts: typeof TS,
   checker: TS.TypeChecker,
   found: readonly Found[],
-  countOf: (signature: number) => number
+  count: number
 ): Found[] {
-  const bySignature = new Map<number, Found[]>();
+  const byCall = new Map<string, Found[]>();
   for (const one of found) {
-    const { index } = one.value.steps[0];
-    bySignature.set(index, [...(bySignature.get(index) ?? []), one]);
+    const [{ index, args }] = one.value.steps;
+    const call = `${index}(${args})${one.value.after}`;
+    const others = byCall.get(call);
+    if (others) others.push(one);
+    else byCall.set(call, [one]);
   }
-  return [...bySignature].flatMap(([index, inOrder]) => {
-    const count = countOf(index);
-    // Not the first receivers each time.
-    const start = index % inOrder.length;
-    const all = [...inOrder.slice(start), ...inOrder.slice(0, start)];
+  return [...byCall.values()].flatMap((all) => {
     const own = all.filter(({ type }) => partsOf(ts, checker, type).some(([, t]) => has(t)));
     function has(type: TS.Type): boolean {
       return (hasClone(ts, checker, type) ?? false) !== false;
@@ -505,20 +700,24 @@ function compare(
   found: readonly Found[]
 ): Outcome[] {
   const { ts, transformCode } = build;
+  const skipped: (Pick<Outcome, "after" | "signature" | "kind" | "type" | "call" | "probe"> & {
+    at: TS.Node;
+  })[] = [];
   const questions = found.flatMap(({ value, type, at }) => {
-    const call = value.steps.reduce(
-      (on, { index, args }) => `${on}.f${index}(${args})`,
-      value.receiver
-    );
+    const call =
+      value.steps.reduce((on, { index, args }) => `${on}.f${index}(${args})`, value.receiver) +
+      value.after;
     const sig = value.steps.map(({ index }) => all[index]);
     const about = {
-      signature: sig.map(({ text }) => text).join("  then  "),
+      after: value.after,
+      signature: sig.map(({ texts }) => texts.join("; ")).join("  then  "),
       kind: sig.map(({ kind }) => kind).join(" -> "),
     };
     return partsOf(ts, checker, type).flatMap(([probe, part, after]) => {
       const on = after === "await" ? `(await ${call}!)!` : call + after;
       const ask = { ...about, type: checker.typeToString(part, at), call: on, at };
       const own = hasClone(ts, checker, part);
+      if (own === undefined) skipped.push({ ...ask, probe });
       const asked = own === undefined ? [] : [{ ...ask, probe, part, own, method: "clone" }];
       const inner = checker.getIndexTypeOfType(part, ts.IndexKind.Number);
       const isAnyInside = inner && inner.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never);
@@ -527,7 +726,9 @@ function compare(
     });
   });
 
-  const outcomes: Outcome[] = [];
+  const outcomes = skipped.map(
+    ({ at: _, ...about }): Outcome => ({ ...about, own: false, result: "skipped", isSaid: false })
+  );
   const PART = 200;
   for (let from = 0; from < questions.length; from += PART) {
     const part = questions.slice(from, from + PART);
@@ -540,11 +741,9 @@ function compare(
     const program = createProgram({ "lib.ts": lib, "main.ts": text });
     const done = transformCode(text, { program, fileName: "/judge/main.ts" });
     const lines = program.getSourceFile("/judge/main.ts")!;
-    const said = new Map<number, string[]>();
-    for (const { start, message } of done.diagnostics) {
-      const { line } = lines.getLineAndCharacterOfPosition(start);
-      said.set(line - 2, [...(said.get(line - 2) ?? []), message]);
-    }
+    const said = new Set(
+      done.diagnostics.map(({ start }) => lines.getLineAndCharacterOfPosition(start).line - 2)
+    );
     if (done.diagnostics.some(({ message }) => message.startsWith("Transform failed"))) {
       throw new Error(done.diagnostics[0].message);
     }
@@ -560,26 +759,29 @@ function compare(
     part.forEach(({ at, part: type, own, method, call, ...about }, i) => {
       const { expression: callee, arguments: args } = written.get(`a${i}`) as TS.CallExpression;
       const rest = callee.getText(output);
-      // The extension under test was never called: `f` doesn't take such a receiver as a method.
-      if (/\.f\d+\(/.test(args.length > 0 ? args[0].getText(output) : rest)) return;
       const chosen = ts.isIdentifier(callee) ? "import" : args.length > 0 ? "own" : undefined;
-      const messages = said.get(i) ?? [];
+      const isSaid = said.has(i);
+      const asked = { ...about, own, call: `${call}.${method}()`, isSaid };
+      if (/\.f\d+\(/.test(args.length > 0 ? args[0].getText(output) : rest)) {
+        outcomes.push({ ...asked, result: "dropped" });
+        return;
+      }
       const isRight =
         method === "clone"
           ? (chosen === undefined) === (own !== false)
           : chosen === (isMeantByOwn(checker, type, at) ? "own" : "import");
       const result = isRight
-        ? !own && messages.length > 0
+        ? !own && isSaid
           ? "false warning"
           : "right"
-        : messages.length > 0
+        : isSaid
           ? own
             ? "right"
             : "false warning"
           : chosen
             ? "wrong"
             : "broken";
-      outcomes.push({ ...about, own, call: `${call}.${method}()`, result });
+      outcomes.push({ ...asked, result });
     });
   }
   return outcomes;

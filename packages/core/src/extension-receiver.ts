@@ -113,16 +113,14 @@ export function eraseGenericReturnType(
   type: ts.Type
 ): ts.Type | undefined {
   if (type.flags & ts.TypeFlags.TypeParameter) return type;
-  if (type.flags & ts.TypeFlags.Instantiable) {
-    return checker.getBaseConstraintOfType(type) ?? undefined;
-  }
-  if (
-    type.flags & ts.TypeFlags.Object &&
-    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped
-  ) {
-    return checker.getApparentType(type);
-  }
-  return type;
+  const isMapped =
+    type.flags & ts.TypeFlags.Object && (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped;
+  if (!isMapped && !(type.flags & ts.TypeFlags.Instantiable)) return type;
+  const erased = isMapped ? checker.getApparentType(type) : checker.getBaseConstraintOfType(type);
+  if (!erased?.isUnion()) return erased;
+  // `unknown[] | []` is an `unknown[]`. As a union, it has no method that takes a type parameter (`map`).
+  const { types } = erased;
+  return types.find((all) => types.every((t) => checker.isTypeAssignableTo(t, all))) ?? erased;
 }
 
 /**
@@ -165,7 +163,25 @@ export function inferredFrom(
     given.flatMap((other) =>
       next(sig && checker.getReturnTypeOfSignature(sig), checker.getReturnTypeOfSignature(other))
     );
+  // `Record<string, T>` or `ArrayLike<T>`: what `arg` has by such a key shows a `T`. The fields of an object
+  // literal count, as they do for TypeScript.
+  const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
+  const fields = (arg.symbol?.flags ?? 0) & literal ? arg.getProperties() : [];
+  const held = [
+    ...checker.getIndexInfosOfType(arg).map(({ keyType, type }) => ({ keyType, type })),
+    ...fields.map((field) => ({
+      keyType: checker.getStringLiteralType(field.name),
+      type: checker.getTypeOfSymbol(field),
+    })),
+  ];
+  const isKeyOf = (key: ts.Type, all: ts.Type): boolean =>
+    checker.isTypeAssignableTo(key, all) || (all.flags & ts.TypeFlags.String) !== 0;
   return [
+    ...checker
+      .getIndexInfosOfType(param)
+      .flatMap(({ keyType, type }) =>
+        held.flatMap((own) => (isKeyOf(own.keyType, keyType) ? next(type, own.type) : []))
+      ),
     ...nextReturned(param.getCallSignatures(), arg.getCallSignatures()),
     // `make: new (n: number) => T`, given a class.
     ...nextReturned(param.getConstructSignatures(), arg.getConstructSignatures()),

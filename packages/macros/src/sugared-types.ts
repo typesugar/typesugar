@@ -13,8 +13,7 @@
  * be told, the value may have the method itself, and replacing that by an
  * extension would run another function without a word. So nothing is read from
  * a value declared `any`. One that a call made of its type parameters keeps
- * what it could be (`KnownType.couldBe`, call-result.ts), and a part of it may be any part
- * of those.
+ * what it could be (`KnownType.couldBe`, call-result.ts), and so does a part of it.
  *
  * Only nodes of the program reach the checker (CLAUDE.md), and what is read are
  * declarations as written, no registry.
@@ -33,9 +32,8 @@ import {
   skipWrappers,
 } from "@typesugar/core";
 import {
-  isAnyPart,
-  isArray,
   isDeclaredAny,
+  isEachArray,
   isUninferred,
   resultOfCall,
   typeOfValues,
@@ -125,9 +123,8 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
 }
 
 /**
- * Does something that `value` could be have a method that its type doesn't show? Of a value that is
- * made by imported extensions alone, whose type programs rely on, only what it is counts, not
- * what it may be a part of.
+ * Does something that `value` could be have a method that its type doesn't show? One of which nothing
+ * is known may, but for a value that is made by imported extensions alone: programs rely on its type.
  */
 function mayHaveOwn(
   checker: ts.TypeChecker,
@@ -136,7 +133,7 @@ function mayHaveOwn(
 ): boolean {
   const { isDirect = false, couldBe } = value;
   const has = ({ type, parameters }: Value): boolean =>
-    (type.flags & ts.TypeFlags.Any) !== 0 ||
+    isAny(type) ||
     (type.isUnion()
       ? type.types.some((part) => has({ type: part, parameters }))
       : hasOwnMethod(checker, type, name) || mayBeMember({ type, parameters }));
@@ -147,21 +144,8 @@ function mayHaveOwn(
       ? checker.getTypeOfSymbol(property)
       : checker.getIndexTypeOfType(type, ts.IndexKind.String);
     if (!held || isPrimitive(held)) return false;
-    return valuesOf(checker, at, { type: held, parameters }).some((member) =>
-      isAnyPart(checker, member, ({ type }) => isAnyOrCallable(type))
-    );
-  };
-  /** `Record<K, V>` can have a member by a name that `K` stands for, `{ [P in keyof T]: V }` by that of a field. */
-  const mayGive = (part: Value): boolean =>
-    (part.type.isStringLiteral() && part.type.value === name) ||
-    (!isPrimitive(part.type) && checker.getPropertyOfType(part.type, name) !== undefined) ||
-    has(part);
-  /** `Record<K, V>` where `K` is any string and `V` a function has a method of any name. */
-  const hasAnyName = ({ isPart, parameters }: Value): boolean => {
-    const given = isPart && parameters ? [...parameters.values.values()].flat() : [];
-    return (
-      given.some(({ type }) => type.flags & ts.TypeFlags.String) &&
-      given.some(({ type }) => type.getCallSignatures().length > 0)
+    return valuesOf(checker, at, { type: held, parameters }).some(
+      ({ type }) => isAny(type) || type.getCallSignatures().length > 0
     );
   };
   const type = checker.getNonNullableType(value.type);
@@ -169,17 +153,15 @@ function mayHaveOwn(
   // A method that all of its type has is known, and so is what a call of it does.
   if (parts.every((part) => hasOwnMethod(checker, part, name))) return false;
   const all: readonly Value[] = couldBe ?? [value];
-  return all
-    .filter((other) => !isDirect || !isGuess(other))
-    .some((v) => hasAnyName(v) || isAnyPart(checker, v, v.isPart ? mayGive : has));
+  return all.filter(({ type }) => !isDirect || !isAny(type)).some(has);
 }
 
-function isGuess({ type, isPart }: Value): boolean {
-  return isPart === true || (type.flags & ts.TypeFlags.Any) !== 0;
+function isNullish({ type }: Value): boolean {
+  return (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
 }
 
-function isAnyOrCallable(type: ts.Type): boolean {
-  return (type.flags & ts.TypeFlags.Any) !== 0 || type.getCallSignatures().length > 0;
+function isAny(type: ts.Type): boolean {
+  return (type.flags & ts.TypeFlags.Any) !== 0;
 }
 
 function typeOfParts(
@@ -188,16 +170,27 @@ function typeOfParts(
   typeOf: (part: ts.Expression) => SugaredType
 ): SugaredType {
   const { checker } = host;
-  /** `expr`, a part of `value`, or what a method of it returned, when that has the type `type`. */
-  const partOf = (value: KnownType, type: ts.Type | undefined): SugaredType => {
+  /** `expr`, a part of `value` or what a method of it returned, whose type `read` gives. */
+  const partOf = (value: KnownType, read: (type: ts.Type) => ts.Type | undefined): SugaredType => {
+    const type = read(value.type);
     if (!type || !saysWhatItIs(type)) return { unknown: expr, isAny: type && isDeclaredAny(type) };
     const { parameters, couldBe } = value;
     if (couldBe) {
-      // `value` is at least what its type says, and so is a part of it.
-      if (isUninferred(checker, type)) return { unknown: expr };
-      if (couldBe.some((v) => v.type.flags & ts.TypeFlags.Any)) return { unknown: expr };
+      // It may be what another overload returns, whose part of that name is of another type.
+      if (couldBe.some((v) => isAny(v.type))) return { unknown: expr };
+      // Else it is at least what its type says, and so is a part of it.
       if (isPrimitive(type)) return { type };
-      return { type, parameters, couldBe: couldBe.map((v) => ({ ...v, isPart: true })) };
+      const parts = couldBe
+        .filter((v) => !isNullish(v))
+        .flatMap((v): readonly Value[] => {
+          const part = read(v.type);
+          if (part && !v.isUnreadArray) return valuesOf(checker, expr, { ...v, type: part });
+          const isKnown = part && (isPrimitive(part) || isEachArray(checker, part));
+          return [isKnown ? { type: part, isUnreadArray: true } : { type: checker.getAnyType() }];
+        });
+      return isUninferred(checker, type) || parts.some((v) => isAny(v.type))
+        ? { unknown: expr }
+        : { type, parameters, couldBe: parts };
     }
     if (!isUninferred(checker, type)) return { type, parameters };
     return (
@@ -219,9 +212,11 @@ function typeOfParts(
     const value = typeOf(expr.expression);
     if (!value.type) return value;
     const { type, ...rest } = whole(checker, value);
-    return rest.couldBe
-      ? { unknown: expr }
-      : partOf({ type, ...rest }, checker.getAwaitedType(type));
+    if (rest.couldBe) return { unknown: expr };
+    const awaited = partOf({ type, ...rest }, (t) => checker.getAwaitedType(t));
+    // Of a `Promise<T & Tag>` where `T` is a promise, it is what that is a promise of.
+    const ofPromise = (v: Value) => ({ ...v, type: checker.getAwaitedType(v.type) ?? v.type });
+    return awaited.couldBe ? { ...awaited, couldBe: awaited.couldBe.map(ofPromise) } : awaited;
   }
   // `a?.b.c()`: whether it is undefined is up to the whole chain, but for an extension's result.
   const isOptional = (expr.flags & ts.NodeFlags.OptionalChain) !== 0;
@@ -230,7 +225,7 @@ function typeOfParts(
     const found = typeOf(expr.expression);
     if (!found.type) return found;
     const value = whole(checker, found);
-    return partOf(value, memberType(host, expr, value.type));
+    return partOf(value, (type) => memberType(host, expr, type));
   }
   if (isMethodCall(expr)) {
     const receiver = typeOf(expr.expression.expression);
@@ -252,12 +247,14 @@ function typeOfParts(
     }
     if (isOptional) return { unknown: expr };
     const value = whole(checker, receiver);
-    const method = memberType(host, expr.expression, value.type);
-    return partOf(value, method && returnTypeOf(checker, expr, method));
+    return partOf(value, (type) => {
+      const method = memberType(host, expr.expression, type);
+      return method && returnTypeOf(checker, expr, method);
+    });
   }
   if (ts.isCallExpression(expr)) {
     const callee = typeOf(expr.expression);
-    return callee.type ? partOf(callee, returnTypeOf(checker, expr, callee.type)) : callee;
+    return callee.type ? partOf(callee, (type) => returnTypeOf(checker, expr, type)) : callee;
   }
   if (ts.isIdentifier(expr)) {
     const symbol = checker.getSymbolAtLocation(expr);
@@ -286,10 +283,8 @@ function typeOfParts(
 /** `value` by the one type that it can be, if that is known. */
 function whole(checker: ts.TypeChecker, value: KnownType): KnownType {
   if (!value.couldBe) return value;
-  const isNullish = ({ type }: Value): boolean =>
-    (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
   const [one, ...others] = value.couldBe.filter((v) => !isNullish(v));
-  if (!one || others.length > 0 || isGuess(one)) return value;
+  if (!one || others.length > 0 || isAny(one.type) || one.isUnreadArray) return value;
   return { type: checker.getNonNullableType(one.type), parameters: one.parameters };
 }
 
