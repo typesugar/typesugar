@@ -19,7 +19,6 @@ import {
   isErrorType,
   isPrimitive,
   mappedTypeSource,
-  skipWrappers,
   type TypeArguments,
 } from "@typesugar/core";
 import type { MethodCall, SugaredType } from "./sugared-types.js";
@@ -46,16 +45,20 @@ export interface KnownType {
   /**
    * It has this type from TypeScript, or from imported extensions and typeclass
    * methods alone (`users.sortBy(f).chunk(2)`), not from a part of what
-   * they returned. See `variableType` in sugared-types.ts.
+   * they returned. Programs rely on that type, so an extension is called on such a value
+   * even where `isOpen` is set.
    */
   isDirect?: boolean;
 }
 
-/** What `call` returns, when it calls `sig` with `receiver` before its own arguments. */
+/**
+ * What `call` returns, when it calls `sig` with `receiver` before its own arguments. It may be
+ * one of the `others` that it calls: overloads that take the receiver and as many arguments.
+ */
 export function resultOfCall(
   checker: ts.TypeChecker,
   call: MethodCall,
-  sig: ts.Signature,
+  [sig, ...others]: readonly ts.Signature[],
   receiver: KnownType,
   typeOf: (arg: ts.Expression) => SugaredType
 ): SugaredType {
@@ -64,20 +67,22 @@ export function resultOfCall(
   if (!type || type.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
     return { unknown: call, isAny: isDeclaredAny(returned) };
   }
+  const more = others
+    .map((other) => checker.getReturnTypeOfSignature(other))
+    .filter((other) => other !== returned)
+    .map((other) => eraseGenericReturnType(checker, other));
   const inferred = typeArguments(checker, call, sig, receiver, typeOf);
   const { standsFor } = inferred;
-  if (!isUninferred(checker, returned)) return { type, standsFor };
-  const { couldBe, copies, isOpen } = madeOf(checker, returned, inferred);
-  if (!isArray(checker, type)) return { type, standsFor, couldBe, copies, isOpen };
+  const made = isUninferred(checker, returned) ? madeOf(checker, returned, inferred) : undefined;
+  if (!made && more.length === 0) return { type, standsFor };
+  const { couldBe = [], copies, isOpen = false } = made ?? {};
+  if (!isArray(checker, type) || !more.every((other) => other && isArray(checker, other))) {
+    return { type, standsFor, couldBe, copies, isOpen: isOpen || more.length > 0 };
+  }
   // An array has the methods of an array, whatever its elements are.
   const arrays = couldBe.filter((other) => isArray(checker, other));
-  return {
-    type,
-    standsFor,
-    couldBe: arrays,
-    copies,
-    hasOpenElements: isOpen || arrays.length === 0,
-  };
+  const hasOpenElements = isOpen || arrays.length === 0 || more.length > 0;
+  return { type, standsFor, couldBe: arrays, copies, hasOpenElements };
 }
 
 export function isArray(checker: ts.TypeChecker, type: ts.Type): boolean {
@@ -135,17 +140,16 @@ function typeArguments(
     candidates.set(parameter, [...(candidates.get(parameter) ?? []), ...types]);
     if (!isAll) partly.add(parameter);
   };
-  /** Add what `param` shows when it is given a value of the type `value`. */
-  const inferFrom = (param: ts.Symbol, value: KnownType, arg?: ts.Expression): void => {
-    const declared = checker.getTypeOfSymbolAtLocation(param, call);
+  /** Add what a parameter of the type `declared` shows when it is given `value`. */
+  const inferFrom = (declared: ts.Type, value: KnownType, isAll = true): void => {
+    isAll &&= !value.isOpen;
     value.copies?.forEach((type) => copies.add(type));
     for (const [parameter, type] of inferredFrom(checker, declared, value.type)) {
       if (type.flags & ts.TypeFlags.Any) {
         // What `(x) => x.item` returns is `any` only because `x` has no type here.
-        const types = arg && returnedBy(arg, declared);
-        add(parameter, types ?? [], types !== undefined);
+        add(parameter, [], false);
       } else if (type === value.type) {
-        add(parameter, [type, ...(value.couldBe ?? [])], !value.isOpen && !value.hasOpenElements);
+        add(parameter, [type, ...(value.couldBe ?? [])], isAll && !value.hasOpenElements);
       } else if (value.standsFor && isUninferred(checker, type)) {
         // `B`, or `T[number]`, of an earlier call.
         const { standsFor } = value;
@@ -155,66 +159,49 @@ function typeArguments(
           copies,
           isComplete: false,
         });
-        add(parameter, made.couldBe, !made.isOpen);
+        add(parameter, made.couldBe, isAll && !made.isOpen);
       } else if (value.hasOpenElements === false) {
         // The arrays that it could be say more of the elements.
         const elements = (value.couldBe ?? []).flatMap((other) =>
           inferredFrom(checker, declared, other).flatMap(([p, t]) => (p === parameter ? [t] : []))
         );
-        add(parameter, elements, elements.length > 0);
+        add(parameter, elements, isAll && elements.length > 0);
       } else {
         // A part of what the value is at least is no more than that.
-        add(parameter, [type], !value.couldBe || isPrimitive(type));
+        add(parameter, [type], isAll && (!value.couldBe || isPrimitive(type)));
       }
     }
   };
 
-  /** What `arg` returns, when it is a function like `(x) => x.a.b`, given to a parameter of the type `param`. */
-  const returnedBy = (arg: ts.Expression, param: ts.Type): readonly ts.Type[] | undefined => {
-    const path = pathOf(arg);
-    const [sig] = checker.getNonNullableType(param).getCallSignatures();
-    const [first] = sig?.getParameters() ?? [];
-    if (!path || !first) return undefined;
-    const from = checker.getTypeOfSymbolAtLocation(first, call);
-    let types = partly.has(from) ? undefined : candidates.get(from);
-    for (const name of path) {
-      const parts = types?.map((type) => checker.getPropertyOfType(type, name));
-      types = parts?.every((part) => part !== undefined)
-        ? parts.map((part) => checker.getTypeOfSymbol(part))
-        : undefined;
-    }
-    return types;
-  };
-
-  const [self, ...others] = sig.getParameters();
-  if (self) inferFrom(self, receiver);
+  const [self, ...others] = sig.getParameters().map((param) => ({
+    type: checker.getTypeOfSymbolAtLocation(param, call),
+    isRest: isRestParameter(param),
+  }));
+  if (self) inferFrom(self.type, receiver);
+  const last = others.at(-1);
   for (const [i, arg] of call.arguments.entries()) {
-    if (ts.isSpreadElement(arg) || !others[i]) break;
+    const param = others[i] ?? last;
+    if (!param || (i >= others.length && !param.isRest)) break;
+    if (ts.isSpreadElement(arg)) {
+      parameters.forEach((parameter) => partly.add(parameter));
+      break;
+    }
+    // `...others: B[]` takes a `B` each time; `...others: B` has all of them in `B`.
+    const isElement = param.isRest && isArray(checker, param.type);
+    const declared = isElement
+      ? checker.getIndexTypeOfType(param.type, ts.IndexKind.Number)!
+      : param.type;
     const type = checker.getTypeAtLocation(arg);
     // `u.merge(u.pick(["a"]))`: sugar in an argument has no type either.
     const value: SugaredType = isErrorType(type) ? typeOf(arg) : { type };
-    if (value.type) inferFrom(others[i], value, arg);
+    if (value.type) inferFrom(declared, value, isElement || !param.isRest);
   }
   const standsFor = new Map([...candidates].filter(([parameter]) => !partly.has(parameter)));
   return { standsFor, candidates, copies, isComplete: standsFor.size === parameters.length };
 }
 
-/** `["a", "b"]` for `(x) => x.a.b`, where `x` has no type. */
-function pathOf(node: ts.Expression): string[] | undefined {
-  node = skipWrappers(node);
-  const [parameter] = ts.isArrowFunction(node) ? node.parameters : [];
-  if (!ts.isArrowFunction(node) || node.type || !parameter || parameter.type) return undefined;
-  if (ts.isBlock(node.body)) return undefined;
-  const path: string[] = [];
-  let read = skipWrappers(node.body);
-  while (ts.isPropertyAccessExpression(read) && !read.questionDotToken) {
-    path.unshift(read.name.text);
-    read = skipWrappers(read.expression);
-  }
-  const { name } = parameter;
-  return ts.isIdentifier(read) && ts.isIdentifier(name) && read.text === name.text
-    ? path
-    : undefined;
+function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
+  return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
 }
 
 /**

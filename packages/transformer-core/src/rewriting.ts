@@ -32,15 +32,14 @@ import {
   chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
-  extensionCallSignature,
+  extensionCallSignatures,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
+  isBuiltInMethod,
   isExtendFallbackCall,
   isMadeWithSugar,
-  noFoundTypes,
   sugaredReceiverType,
-  type FoundTypes,
   type KnownType,
   type MethodCall,
   type RewrittenCall,
@@ -549,6 +548,9 @@ export function reportUnrewrittenSugaredReceiverCall(
  * (`isMadeWithSugar`): one named after a common method (`map`) would otherwise
  * make a warning of every value that is declared `any` or that an untyped
  * module gave. A same-file extension always counts.
+ *
+ * Nothing is said of a name that arrays, strings and the like have a method of
+ * (`map`, `values`): most likely, the value is one of those.
  */
 function warnUnknownReceiver(
   ctx: MacroContextImpl,
@@ -577,6 +579,7 @@ function warnUnknownReceiver(
     );
   };
   try {
+    if (isBuiltInMethod(checker, name.text)) return;
     if (!mayHaveLocalExtension(ctx.sourceFile, name.text, env) && !isImported()) return;
   } catch (error) {
     ctx.reportWarning(
@@ -589,9 +592,10 @@ function warnUnknownReceiver(
   ctx.reportWarning(
     node,
     `typesugar can't tell the type of ${text}, so it left '.${name.text}()' as it is instead of ` +
-      `calling the extension '${name.text}'. That fails at run time unless the value has a method ` +
-      `of that name. Fix the type errors reported for it, if there are any; otherwise give it a ` +
-      `type annotation, or call the extension as a function.`
+      `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
+      `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
+      `type annotation, which settles that, or call the extension as a function if you know that the ` +
+      `value has no '${name.text}' of its own.`
   );
 }
 
@@ -638,7 +642,7 @@ function hasMethod(
 }
 
 /** The types recovered in a file, which hold for all of its transform. */
-const sugaredTypes = new WeakMap<MacroContextImpl, FoundTypes>();
+const sugaredTypes = new WeakMap<MacroContextImpl, SugaredTypeHost["found"]>();
 
 /**
  * The type the receiver of `call` WILL have once typesugar's sugar is rewritten,
@@ -661,7 +665,7 @@ export function sugaredReceiverTypeOf(
   call: MethodCall
 ): SugaredType {
   let found = sugaredTypes.get(ctx);
-  if (!found) sugaredTypes.set(ctx, (found = noFoundTypes()));
+  if (!found) sugaredTypes.set(ctx, (found = new Map()));
   return sugaredReceiverType(
     {
       checker: ctx.typeChecker,
@@ -734,7 +738,7 @@ function rewrittenExtensionCall(
   // The overload choice is shared with the ExtensionImport rule.
   const providerType = checker.getTypeOfSymbolAtLocation(skipAlias(checker, sym), call);
   return {
-    signature: extensionCallSignature(checker, call, ext, providerType, receiverType),
+    signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
     isLocal: match !== undefined,
   };
 }

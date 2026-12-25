@@ -63,14 +63,6 @@ export function receiverMatchesFirstParam(
 export type TypeArguments = ReadonlyMap<ts.Type, readonly ts.Type[]>;
 
 /**
- * Can a value of `type` be one of `other`, for some types of the type
- * parameters that are left in either (`number[]` and `B[]`)?
- */
-export function fitsWhenInferred(checker: ts.TypeChecker, type: ts.Type, other: ts.Type): boolean {
-  return matchesErased(checker, type, other, { has: () => true }, new Map(), 0);
-}
-
-/**
  * How many arguments the rewrite of `recv.method(args)` passes: the receiver
  * plus the call's own. `undefined` when a spread argument makes the count
  * unknown, so no import is ruled out by it.

@@ -367,7 +367,6 @@ export {
   receiverMatchesFirstParam,
   acceptsArgumentCount,
   eraseGenericReturnType,
-  fitsWhenInferred,
   inferredFrom,
   rewrittenArgumentCount,
   type TypeArguments,

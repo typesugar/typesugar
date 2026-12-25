@@ -309,8 +309,9 @@ export {
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
-  extensionCallSignature,
+  extensionCallSignatures,
   hasOwnMethod,
+  isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
   importClauseBindings,
@@ -324,10 +325,8 @@ export {
 export type { KnownType } from "./call-result.js";
 export {
   isMadeWithSugar,
-  noFoundTypes,
   sugaredReceiverType,
   sugaredType,
-  type FoundTypes,
   type MethodCall,
   type RewrittenCall,
   type SugaredType,

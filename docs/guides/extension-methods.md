@@ -471,8 +471,8 @@ extension that needs `number[]` after a call whose result is known only as an ar
 transformer reports an error instead of leaving a call that would fail at run time.
 
 **A value keeps its own methods.** The value may be what the call was given: the receiver, one of its
-elements or properties, or what a callback returns. When that has a method of the extension's name,
-the call stays as written, with a warning.
+elements or properties, or an argument. When that has a method of the extension's name, the call stays
+as written, with a warning.
 
 ```typescript
 import { clone, first } from "remeda";
@@ -492,26 +492,32 @@ though `chart` has a field `values`. Nor is a method of a class once `Omit` or `
 object of its fields.
 
 **Where the type can't be told,** the call stays as written too, with a warning when an extension of
-that name is in scope:
+that name is in scope. That is the case for:
 
 - one element of a generic result: `[1, 2].mapAll(inc)[0]`
-- a destructured variable or a loop variable
+- a loop variable, and many destructured ones
 - the parameter of a function passed to an extension call: `users.mapAll((u) => u.name.shout())`
+- a part of a result of a function whose overloads return different types
+- a variable that starts as a part of a result (`let name = "a".toTeam().name`) and is given another value
 - a value that another file exports without a type annotation: `export const team = "a".toTeam()`
 
-There is no warning for a class field that is only set in the constructor, or for what a generator
-yields. Annotate these.
+There is no warning for a name that a built-in type (an array, a string, a number, a map, a set or a
+promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
+class field that is only set in the constructor, or for what a generator yields.
 
-**A variable** has the type of its first value, also when it is given another of that kind later
-(`st = { ...st, name }`, `n = n + 1`). Given another kind of value, it could be either: a method of the
-other value is its own.
+**The result of an extension call itself,** with no `!`, property or `await` after it, is otherwise
+taken to be what the extension declares. A variable set from one keeps that type when it is given
+another value (`st = { ...st, name }`). Where the value is something else after all, the extension
+runs without a warning: another overload was called, a callback returned an object with a method of
+that name, or the variable holds another kind of value.
 
 **Two extensions of one name** can both fit, and which one is meant can depend on the part of the type
 that isn't known: a `total(self: number[])` declared in the file and an imported
 `total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`. typesugar calls the one that
 fits what is known (here the import), and warns, naming both.
 
-In each case, call that step as a function, or annotate a variable:
+To settle any of these, annotate a variable; for a loop variable or a destructured one, annotate what
+it is taken from. Call that step as a function only if the value has no method of that name:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);

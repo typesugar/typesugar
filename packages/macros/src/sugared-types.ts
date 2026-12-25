@@ -25,7 +25,6 @@ import {
   acceptsArgumentCount,
   assignmentTargets,
   eraseGenericReturnType,
-  fitsWhenInferred,
   forEachDescendant,
   isConstVariable,
   isErrorType,
@@ -54,22 +53,13 @@ export interface SugaredTypeHost {
   /** A checker failure, made visible (CLAUDE.md). */
   warn(node: ts.Node, message: string): void;
   /** What was found, for as long as the host says it holds. */
-  found: FoundTypes;
+  found: Map<ts.Node, SugaredType>;
 }
-
-/** Types found of expressions and variables. */
-export interface FoundTypes {
-  readonly types: Map<ts.Node, SugaredType>;
-  /** The same, with each variable taken for what it starts with. */
-  readonly initial: Map<ts.Node, SugaredType>;
-}
-
-export const noFoundTypes = (): FoundTypes => ({ types: new Map(), initial: new Map() });
 
 /** What a call is rewritten to: neither a signature nor a type when that can't be told. */
 export interface RewrittenCall {
-  /** That of the function it calls, for a call with these arguments. */
-  signature?: ts.Signature;
+  /** Those of the function it calls that take such a call, the likeliest first. */
+  signatures?: readonly ts.Signature[];
   /** What it returns, when no signature says it. */
   type?: ts.Type;
   /** Is the function one of the file's own, not an import's? */
@@ -94,17 +84,8 @@ function saysWhatItIs(type: ts.Type): boolean {
   return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
 }
 
-export function sugaredType(host: SugaredTypeHost, expr: ts.Expression): SugaredType {
-  return typeIn(host, host.found.types, expr, 0);
-}
-
-/** {@link sugaredType}, by what is in `found`: `host.found.types` or `host.found.initial`. */
-function typeIn(
-  host: SugaredTypeHost,
-  found: Map<ts.Node, SugaredType>,
-  expr: ts.Expression,
-  steps: number
-): SugaredType {
+export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 0): SugaredType {
+  const { found } = host;
   if (steps > MAX_STEPS || isSyntheticNode(expr)) return { unknown: expr };
   const known = found.get(expr);
   if (known) return known;
@@ -113,7 +94,7 @@ function typeIn(
     if (saysWhatItIs(type)) return { type, isDirect: true };
     // Declared `any`: no error, so no sugar either.
     if (isDeclaredAny(type)) return { unknown: expr };
-    const result = typeOfParts(host, found, expr, (part) => typeIn(host, found, part, steps + 1));
+    const result = typeOfParts(host, expr, (part) => sugaredType(host, part, steps + 1));
     if (result.type) found.set(expr, result);
     return result;
   } catch (error) {
@@ -153,7 +134,6 @@ function mayHaveOwn(checker: ts.TypeChecker, value: KnownType, name: string): bo
 
 function typeOfParts(
   host: SugaredTypeHost,
-  found: Map<ts.Node, SugaredType>,
   expr: ts.Expression,
   typeOf: (part: ts.Expression) => SugaredType
 ): SugaredType {
@@ -186,8 +166,9 @@ function typeOfParts(
     if (!value.type) return value;
     return value.couldBe ? { unknown: expr } : partOf(value, checker.getAwaitedType(value.type));
   }
-  // `a?.b.c()`: whether it is undefined is up to the whole chain.
-  if (expr.flags & ts.NodeFlags.OptionalChain) return { unknown: expr };
+  // `a?.b.c()`: whether it is undefined is up to the whole chain, but for an extension's result.
+  const isOptional = (expr.flags & ts.NodeFlags.OptionalChain) !== 0;
+  if (isOptional && !isMethodCall(expr)) return { unknown: expr };
   if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
     const value = typeOf(expr.expression);
     return value.type ? partOf(value, memberType(host, expr, value.type)) : value;
@@ -200,16 +181,17 @@ function typeOfParts(
     // called (std's `step(range, n)` for a Range, whose `step` is a number).
     const rewritten = host.rewrittenCall(expr, receiver.type);
     if (rewritten) {
-      const { signature, type } = rewritten;
+      const { signatures, type } = rewritten;
       const isDirect = receiver.isDirect && !rewritten.isLocal;
-      if (signature) {
-        const result = resultOfCall(checker, expr, signature, receiver, typeOf);
+      if (signatures?.length) {
+        const result = resultOfCall(checker, expr, signatures, receiver, typeOf);
         return result.type ? { ...result, isDirect } : result;
       }
       if (!type) return { unknown: expr };
       // `p.clone()` is what `p` is.
       return type === receiver.type ? { ...receiver, isDirect } : { type, isDirect };
     }
+    if (isOptional) return { unknown: expr };
     const method = memberType(host, expr.expression, receiver.type);
     return partOf(receiver, method && returnTypeOf(checker, expr, method));
   }
@@ -230,128 +212,14 @@ function typeOfParts(
       decl.getSourceFile() === expr.getSourceFile()
     ) {
       const first = typeOf(decl.initializer);
-      if (!first.type || isConstVariable(decl) || found === host.found.initial) return first;
-      let result = found.get(decl);
-      if (!result) found.set(decl, (result = afterAssignments(host, decl, first)));
-      return result;
+      if (!first.type || isConstVariable(decl) || assignmentsTo(checker, decl).length === 0)
+        return first;
+      // Set from an extension call, it is most likely given another value of that kind
+      // (`st = { ...st, name }`).
+      return first.isDirect ? { ...first, isOpen: true } : { unknown: expr };
     }
   }
   return { unknown: expr };
-}
-
-/**
- * What the variable `decl`, which starts as `first`, can be after each
- * assignment to it.
- *
- * A value of another kind is one more thing that it could be. When what is
- * assigned has no type (`st = { ...st, name }`, `j = JSON.parse(s)`), it depends
- * on what `first` is. A variable set from an extension call itself keeps that
- * type: it is by far the likeliest, and programs rely on it. For any other
- * (`let name = "a".toTeam().name`) the type is unknown: the calls on it stay as
- * written, with a warning.
- *
- * What is assigned is read with each variable taken for what it starts with
- * (`FoundTypes.initial`), so no answer waits for that of another variable.
- */
-function afterAssignments(
-  host: SugaredTypeHost,
-  decl: ts.VariableDeclaration,
-  first: KnownType
-): SugaredType {
-  const { checker } = host;
-  const kind = checker.getBaseTypeOfLiteralType(first.type);
-  const isString = (kind.flags & ts.TypeFlags.StringLike) !== 0;
-  const isNumeric = (kind.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike)) !== 0;
-  const couldBe = new Set(first.couldBe);
-  const copies = new Set(first.copies);
-  let isUnsure = false;
-  let { hasOpenElements } = first;
-
-  const fits = (type: ts.Type): boolean =>
-    // A call on `null` or `undefined` fails, whatever becomes of it.
-    fitsWhenInferred(checker, checker.getNonNullableType(type), kind);
-  const typeOf = (value: ts.Expression) => typeIn(host, host.found.initial, value, 0);
-  const isFitting = (value: ts.Expression): boolean => {
-    const { type } = typeOf(value);
-    return type !== undefined && !(type.flags & ts.TypeFlags.Unknown) && fits(type);
-  };
-  const assign = (value: ts.Expression): void => {
-    const assigned = typeOf(value);
-    if (assigned.type && !(assigned.type.flags & ts.TypeFlags.Unknown)) {
-      assigned.couldBe?.forEach((type) => couldBe.add(type));
-      assigned.copies?.forEach((type) => copies.add(type));
-      if (assigned.isOpen) isUnsure = true;
-      hasOpenElements ||= assigned.hasOpenElements;
-      if (fits(assigned.type)) {
-        // It can have more methods than `first` shows.
-        if (assigned.type !== kind && !isPrimitive(assigned.type)) couldBe.add(assigned.type);
-        return;
-      }
-      couldBe.add(assigned.type);
-      isUnsure = true;
-      return;
-    }
-    const parts = alternatives(value);
-    if (parts) return parts.forEach(assign);
-    // `n + 1`, `text + more`
-    const isSum =
-      ts.isBinaryExpression(value) &&
-      value.operatorToken.kind === ts.SyntaxKind.PlusToken &&
-      ((isNumeric && isFitting(value.left) && isFitting(value.right)) ||
-        (isString && (isFitting(value.left) || isFitting(value.right))));
-    if (!isSum) isUnsure = true;
-  };
-
-  for (const { target, by } of assignmentsTo(checker, decl)) {
-    const kindOf = ts.isBinaryExpression(by) ? by.operatorToken.kind : undefined;
-    if (ts.isBinaryExpression(by) && skipWrappers(by.left) === target) {
-      if (kindOf === ts.SyntaxKind.PlusEqualsToken) {
-        if (!isString && !(isNumeric && isFitting(by.right))) isUnsure = true;
-        continue;
-      }
-      if (kindOf !== undefined && ASSIGNS_ITS_RIGHT.has(kindOf)) {
-        assign(by.right);
-        continue;
-      }
-      // `n *= 2`
-      if (!isNumeric) isUnsure = true;
-    } else if (!isNumeric || !(ts.isPrefixUnaryExpression(by) || ts.isPostfixUnaryExpression(by))) {
-      // Not `n++`: a destructuring or a loop.
-      isUnsure = true;
-    }
-  }
-  if (isUnsure && !first.isDirect) return { unknown: decl.name as ts.Identifier };
-  return {
-    ...first,
-    couldBe: first.couldBe || couldBe.size > 0 ? [...couldBe] : undefined,
-    copies,
-    isOpen: first.isOpen || isUnsure,
-    hasOpenElements,
-  };
-}
-
-const ASSIGNS_ITS_RIGHT: ReadonlySet<ts.SyntaxKind> = new Set([
-  ts.SyntaxKind.EqualsToken,
-  ts.SyntaxKind.BarBarEqualsToken,
-  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-  ts.SyntaxKind.QuestionQuestionEqualsToken,
-]);
-
-/** The expressions one of which gives `value` its value: `a` and `b` in `c ? a : b` and `a || b`. */
-function alternatives(value: ts.Expression): ts.Expression[] | undefined {
-  if (ts.isParenthesizedExpression(value)) return [value.expression];
-  if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse];
-  if (!ts.isBinaryExpression(value)) return undefined;
-  switch (value.operatorToken.kind) {
-    case ts.SyntaxKind.BarBarToken:
-    case ts.SyntaxKind.AmpersandAmpersandToken:
-    case ts.SyntaxKind.QuestionQuestionToken:
-      return [value.left, value.right];
-    case ts.SyntaxKind.CommaToken:
-      return [value.right];
-    default:
-      return undefined;
-  }
 }
 
 /** What the variable `decl` is given another value by. */

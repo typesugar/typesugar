@@ -71,7 +71,6 @@ import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import {
   isMethodCall,
-  noFoundTypes,
   sugaredReceiverType,
   sugaredType,
   type RewrittenCall,
@@ -275,6 +274,14 @@ export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: strin
   return own !== undefined && !isGlobalAugmentationStub(own) && isCallable(checker, own);
 }
 
+/** Has an array, a string or another of the common built-in values a method `name`? */
+export function isBuiltInMethod(checker: ts.TypeChecker, name: string): boolean {
+  return ["Array", "String", "Number", "Map", "Set", "Promise"].some((type) => {
+    const symbol = checker.resolveName(type, undefined, ts.SymbolFlags.Interface, false);
+    return symbol && hasOwnMethod(checker, checker.getDeclaredTypeOfSymbol(symbol), name);
+  });
+}
+
 /** Is the member `name` of `type` a method of a class, which objects made with its fields don't have? */
 export function isClassMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   return (ownMember(checker, type, name)?.declarations ?? []).some(
@@ -414,7 +421,7 @@ export function extensionImportUses(
       provider
     );
     return {
-      signature: extensionCallSignature(checker, call, ext, providerType, receiverType),
+      signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
       isLocal: local !== undefined,
     };
   };
@@ -423,7 +430,7 @@ export function extensionImportUses(
     options: env.program?.getCompilerOptions(),
     warn: env.warn,
     rewrittenCall,
-    found: noFoundTypes(),
+    found: new Map(),
   };
   /**
    * The type of the receiver of `call` as the rewrite recovers it (the same walk,
@@ -547,25 +554,25 @@ export function inactiveExtensionImportTags(
 }
 
 /**
- * The signature that an extension call is made with: among those of `ext`, a
- * member of the value whose type is `calleeValueType` or that value itself, one that
- * takes the receiver and the call's own arguments (any number with a spread
+ * The signatures that an extension call can be made with: those of `ext`, a
+ * member of the value whose type is `calleeValueType` or that value itself, that
+ * take the receiver and as many arguments as the call has (any number with a spread
  * argument). One without type parameters comes first, as all of its return type
  * is known. What the call returns is for `resultOfCall` to say. Shared by the rewrite's chain recovery
  * (transformer-core `rewrittenExtensionCall`) and {@link extensionImportUses}, so
  * both pick the same overload.
  */
-export function extensionCallSignature(
+export function extensionCallSignatures(
   checker: ts.TypeChecker,
   call: MethodCall,
   ext: StandaloneExtensionInfo,
   calleeValueType: ts.Type,
   receiverType: ts.Type
-): ts.Signature | undefined {
+): readonly ts.Signature[] {
   let fnType = calleeValueType;
   if (ext.qualifier !== undefined) {
     const prop = fnType.getProperty(ext.methodName);
-    if (!prop) return undefined;
+    if (!prop) return [];
     fnType = checker.getTypeOfSymbolAtLocation(prop, call);
   }
   const argumentCount = rewrittenArgumentCount(call);
@@ -576,7 +583,8 @@ export function extensionCallSignature(
         (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
         receiverMatchesFirstParam(checker, receiverType, sig, call)
     );
-  return sigs.find((x) => !x.getTypeParameters()?.length) ?? sigs[0];
+  const plain = sigs.find((sig) => !sig.getTypeParameters()?.length);
+  return plain ? [plain, ...sigs.filter((sig) => sig !== plain)] : sigs;
 }
 
 /**

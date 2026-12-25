@@ -122,6 +122,18 @@ export function firstTagged<A extends object>(self: readonly A[], tag: string): 
 export function chunk<T extends readonly unknown[]>(self: T, n: number): T[number][][] { return [[...self]]; }
 export function info(self: { tag: string }): string { return "by tag"; }
 export function total<A>(self: readonly A[]): string { return "of " + self.length; }
+export function map<A, B>(self: readonly A[], f: (a: A) => B): string { return "extension"; }
+export function open(self: string, kind: "plain"): HasId;
+export function open(self: string, kind: "tagged"): Tagged;
+export function open(self: string, kind: string): HasId { return kind === "plain" ? { id: 1 } : new Tagged(); }
+export function openLater(self: string, kind: "plain"): Promise<HasId>;
+export function openLater(self: string, kind: "tagged"): Promise<Tagged>;
+export async function openLater(self: string, kind: string): Promise<HasId> { return new Tagged(); }
+export function find(self: string, kind: "plain"): HasId | undefined;
+export function find(self: string, kind: "tagged"): Tagged | undefined;
+export function find(self: string, kind: string): HasId | undefined { return new Tagged(); }
+export function mix<A extends object, B>(self: A, ...others: B[]): (A & B) | undefined { return Object.assign(self, ...(others as object[])); }
+export function orElse<A, B>(self: A | undefined, ...others: B[]): A | B | undefined { return self ?? others[0]; }
 export function parse(self: string): any { return JSON.parse(self); }
 `;
 
@@ -398,7 +410,6 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
       `({ owner: new Tagged() }).omit(["id" as never]).owner`,
       // A property by its key, a function's result, a type argument that is written, a class.
       `({ item: new Tagged() }).prop("item")`,
-      `({ item: new Tagged() }).mapOne((h) => h.item)`,
       `({ item: new Tagged() }).mapOne((h: { item: Tagged }) => h.item)`,
       `"x".decode<Tagged>()`,
       `"x".resolveBy(Tagged)`,
@@ -486,7 +497,6 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
     [`let v = "ab".shout(); v = v || "none";`, `v.shout()`, "AB!!"],
     [`let v = [1].mapAll(inc); v = v.length > 5 ? [] : v;`, `v.mapAll(inc)`, [3]],
     [`let v = 2.0.twice(); v = v + 1;`, `v.twice()`, 10],
-    [`let v = "a".toTeam().name; v += "b"; v = v + "c"; v = v || "none";`, `v.shout()`, "ABC!"],
   ])("a variable has the type of its first value: %s", (body, expr, value) => {
     const { logged, diagnostics } = run(`
 /** @extension */
@@ -510,12 +520,60 @@ log(${expr});`);
     expect(logged).toEqual([1]);
   }, 10_000);
 
-  it("a number that is counted up has its type", () => {
-    const { logged, diagnostics } = run(
-      `let n = "a".toTeam().people[0].age; n++; n += 2; n *= 2; log(n.twice());`
+  it("a variable that starts as a part of a result, and is given another value, is a warning", () => {
+    const { diagnostics } = run(
+      `export const f = () => { let n = "a".toTeam().people[0].age; n++; return n.twice(); };`
     );
+    expect(diagnostics).toEqual([warning("'n'", "twice")]);
+  });
+
+  describe("overloads and rest parameters", () => {
+    const OPEN = `
+import { Tagged, tagOf, open, openLater, find, mix, orElse } from "./made";
+const plain = { id: 1 };
+`;
+    it.each([
+      `"x".find("tagged")!`,
+      `(await "x".openLater("tagged"))`,
+      `plain.mix({ z: 1 }, new Tagged())!`,
+      `plain.mix(...[{ z: 1 }, new Tagged()])!`,
+      `(undefined as { id: number } | undefined).orElse(plain, new Tagged())!`,
+    ])("another overload or argument can make the value: %s", (expr) => {
+      const { code, diagnostics } = run(`${OPEN}export const f = async () => ${expr}.tagOf();`);
+      expect(code).toMatch(/\.tagOf\(\)/);
+      expect(diagnostics).toEqual([warning(it_, "tagOf")]);
+    });
+
+    it("the result of the call itself has the type of the first that fits", () => {
+      const { logged, diagnostics } = run(`${OPEN}log("x".open("plain").tagOf());`);
+      expect(logged).toEqual(["extension"]);
+      expect(diagnostics).toEqual([]);
+    });
+  });
+
+  it.each([
+    [`user?.tags.mapAll((t) => t).firstOf()`, "b"],
+    [`user?.tags.mapAll((t) => t + "!").mapAll((t) => t + "?")`, ["b!?"]],
+    [`users.find((u) => u.id === 1)?.same().firstOf()?.tags`, ["b"]],
+    [`users.find((u) => u.id === 2)?.same().firstOf()`, undefined],
+  ])("a chain with `?.`: %s", (expr, value) => {
+    const { logged, diagnostics } = run(`
+import { same } from "./ext";
+const user = { id: 1, tags: ["b"] };
+const users = [user];
+log(${expr});`);
     expect(diagnostics).toEqual([]);
-    expect(logged).toEqual([24]);
+    expect(logged).toEqual([value]);
+  });
+
+  it("is no warning for a name that a built-in type has a method of", () => {
+    const { logged, diagnostics } = run(`
+import { map, values } from "./made";
+const orders = [{ by: "ann", lines: [1, 2] }];
+log(orders.firstOf()!.lines.map((n: number) => n + 1));
+log(orders.mapAll((o) => o.lines.map((n: number) => n)));`);
+    expect(logged).toEqual([[2, 3], [[1, 2]]]);
+    expect(diagnostics).toEqual([]);
   });
 
   it.each([
