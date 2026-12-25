@@ -72,8 +72,7 @@ export class ContractProject {
     if (!pipeline) {
       pipeline = new TransformationPipeline(
         this.options,
-        this.sources((name) => /\.tsx?$/.test(name)),
-        { cacheDir: false }
+        this.sources((name) => /\.tsx?$/.test(name))
       );
       this.pipelines.set(key, pipeline);
     }

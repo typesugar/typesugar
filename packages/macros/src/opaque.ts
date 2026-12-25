@@ -272,7 +272,6 @@ function hasIdentityMark(fn: ts.FunctionDeclaration): boolean {
 export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
   name: "opaque",
   module: "typesugar",
-  cacheable: false,
   description: "Declare an opaque type with method-to-function rewriting",
   validTargets: ["interface"],
   form: "tag",
@@ -477,7 +476,6 @@ export function deriveOpaqueInterfaceRewrite(
 export const opaqueIdentityAttribute: AttributeMacro = defineAttributeMacro({
   name: OPAQUE_IDENTITY_TAG,
   module: "typesugar",
-  cacheable: false,
   description: "Say that a constructor of an @opaque type returns its argument as it is",
   validTargets: ["function"],
   form: "tag",

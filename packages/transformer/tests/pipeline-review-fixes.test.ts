@@ -14,7 +14,6 @@ import {
   TransformationPipeline,
   transformCode,
   createPipeline,
-  getExpansionCacheStats,
   transpileExpanded,
 } from "../src/pipeline.js";
 import "@typesugar/macros";
@@ -36,7 +35,6 @@ function virtualPipeline(files: Map<string, string>, options: Record<string, unk
     {
       readFile: (f) => files.get(f) ?? ts.sys.readFile(f),
       fileExists: (f) => files.has(f) || ts.sys.fileExists(f),
-      transformerConfig: { cacheDir: false },
       ...options,
     }
   );
@@ -108,7 +106,6 @@ export const y = 1;
 `;
     const r = transformCode(code, {
       fileName: path.join(VDIR, "strip.ts"),
-      transformerConfig: { cacheDir: false },
     });
     expect(r.changed).toBe(true);
     const mod = evalModule(r.code);
@@ -241,7 +238,6 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
         readFile: (f) => (f === file ? code : ts.sys.readFile(f)),
         fileExists: (f) => f === file || ts.sys.fileExists(f),
         diskCache: path.join(tmp, "transforms"),
-        cacheDir: false,
         transformerConfig: cfg ? { cfgConfig: cfg } : undefined,
       }
     );
@@ -291,8 +287,8 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
   });
 });
 
-describe("cacheDir: false is honoured by TransformationPipeline", () => {
-  it("writes no expansion cache when cacheDir is false", () => {
+describe("TransformationPipeline without `diskCache`", () => {
+  it("writes no cache folder", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ts-nocache-"));
     const cwd = process.cwd();
     try {
@@ -305,11 +301,9 @@ describe("cacheDir: false is honoured by TransformationPipeline", () => {
         {
           readFile: (f) => (f === file ? code : ts.sys.readFile(f)),
           fileExists: (f) => f === file || ts.sys.fileExists(f),
-          cacheDir: false,
         }
       );
       p.transform(file);
-      expect(getExpansionCacheStats()).toBeUndefined();
       p.cleanup();
       expect(fs.existsSync(path.join(tmp, ".typesugar-cache"))).toBe(false);
     } finally {
@@ -404,7 +398,7 @@ describe("macros-typeclass #6 (pipeline side): derivation caches are cleared per
   it("a reused TransformerState (CLI watch) sees an edited type on the next program", async () => {
     const { macroTransformerFactory, TransformerState } = await import("../src/pipeline.js");
     const file = path.join(VDIR, "watch-derive.ts");
-    const state = new TransformerState({ cacheDir: false });
+    const state = new TransformerState();
     const run = (code: string) => {
       const host = ts.createCompilerHost({});
       const orig = host.getSourceFile.bind(host);
@@ -425,7 +419,7 @@ describe("macros-typeclass #6 (pipeline side): derivation caches are cleared per
         host
       );
       const sf = program.getSourceFile(file)!;
-      const out = ts.transform(sf, [macroTransformerFactory(program, { cacheDir: false }, state)]);
+      const out = ts.transform(sf, [macroTransformerFactory(program, undefined, state)]);
       const text = ts.createPrinter().printFile(out.transformed[0]);
       out.dispose();
       return text;

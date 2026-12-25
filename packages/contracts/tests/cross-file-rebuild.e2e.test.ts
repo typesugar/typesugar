@@ -60,7 +60,7 @@ afterEach(() => {
 
 const APP = (): string => at("src/app.ts");
 const pipelineOf = (options: PipelineOptions = {}, compiler = OPTIONS): TransformationPipeline =>
-  new TransformationPipeline(compiler, [APP()], { cacheDir: false, ...options });
+  new TransformationPipeline(compiler, [APP()], { ...options });
 /** Does `app` check its postcondition? */
 const isChecked = (code: string): boolean => /PostconditionError/.test(code);
 const appIn = (pipeline: TransformationPipeline): boolean => {
@@ -209,11 +209,10 @@ describe("a pipeline notices that an import leads to another file", () => {
   it.each(each)("$name, before the file is first expanded", ({ move }) => {
     begin(move);
     write({ "src/first.ts": `import { app } from "./app";\nexport const first = app;\n` });
-    const pipeline = new TransformationPipeline(
-      move.compiler ?? OPTIONS,
-      [at("src/first.ts"), APP()],
-      { cacheDir: false }
-    );
+    const pipeline = new TransformationPipeline(move.compiler ?? OPTIONS, [
+      at("src/first.ts"),
+      APP(),
+    ]);
     pipeline.transform(at("src/first.ts"));
     move.after();
     expect(appIn(pipeline)).toBe(true);
@@ -268,9 +267,7 @@ describe("a pipeline notices that an import leads to another file", () => {
       "src/app.ts": `import { floor } from "./floor";\nexport const zero = floor(0);\n`,
       "src/floor/index.ts": strict(""),
     });
-    const pipeline = new TransformationPipeline(OPTIONS, [at("src/first.ts"), APP()], {
-      cacheDir: false,
-    });
+    const pipeline = new TransformationPipeline(OPTIONS, [at("src/first.ts"), APP()], {});
     pipeline.transform(at("src/first.ts"));
     write({ "src/floor.ts": strict("  requires: { x > 0; }\n") });
     expect(pipeline.transform(APP()).diagnostics.map((d) => d.code)).toEqual([9901]);
@@ -770,7 +767,7 @@ describe("a type that a proof rests on has changed", () => {
   it.each(each)("$name, in a pipeline", ({ change }) => {
     const roots = begin(change);
     const options = { ...OPTIONS, ...change.options };
-    const pipeline = new TransformationPipeline(options, roots, { cacheDir: false });
+    const pipeline = new TransformationPipeline(options, roots);
     expect(ask(pipeline)).toBe(false);
     edit(change.edited, "number", "any");
     expect(ask(pipeline)).toBe(true);
@@ -808,7 +805,7 @@ describe("a type that a proof rests on has changed", () => {
   it.each(each)("$name, between two processes that share a disk cache", ({ change }) => {
     const roots = begin(change);
     const start = (): { isUsed: boolean; checked: boolean } => {
-      const options = { cacheDir: false, diskCache: at("cache") } as const;
+      const options = { diskCache: at("cache") } as const;
       const compilerOptions = { ...OPTIONS, ...change.options };
       const pipeline = new TransformationPipeline(compilerOptions, roots, options);
       const checked = ask(pipeline);

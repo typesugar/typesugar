@@ -99,7 +99,7 @@ afterEach(() => {
 });
 
 const pipelineOf = (options: PipelineOptions = {}): TransformationPipeline =>
-  new TransformationPipeline(OPTIONS, [at("src/app.ts")], { cacheDir: false, ...options });
+  new TransformationPipeline(OPTIONS, [at("src/app.ts")], { ...options });
 const appIn = (pipeline: TransformationPipeline): boolean => {
   const { code, diagnostics } = pipeline.transform(at("src/app.ts"));
   expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -198,9 +198,11 @@ describe("a pipeline follows a package's declarations", () => {
 
   it("when they changed before the caller was first expanded", () => {
     write({ "src/first.ts": `import { floor } from "lib";\nexport const f = floor;\n` });
-    const pipeline = new TransformationPipeline(OPTIONS, [at("src/first.ts"), at("src/app.ts")], {
-      cacheDir: false,
-    });
+    const pipeline = new TransformationPipeline(
+      OPTIONS,
+      [at("src/first.ts"), at("src/app.ts")],
+      {}
+    );
     pipeline.transform(at("src/first.ts"));
     install({ "floor.d.ts": tagged("result >= -1") });
     expect(appIn(pipeline)).toBe(true);
