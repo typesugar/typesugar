@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-075 one cache: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-075: from a file to its output, with one cache</h1>
+      <p>
+        What is looked up, what is recorded and what is kept. Click a box to compare today with the
+        proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, unchanged</span
+        ><span style="background: var(--w3)">Changed in Wave 2</span
+        ><span style="background: var(--w4)">Changed in Wave 3</span
+        ><span style="background: var(--w5)">Removed in Wave 1</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 600"
+        role="img"
+        aria-label="Flow from a file, through the lookup by key and the check of its record, to the stored result or to expansion, which writes a new record"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "file",
+          x: 250,
+          y: 20,
+          w: 300,
+          h: 54,
+          fill: "--today",
+          title: "A file to expand",
+          tag: "run, a bundler, or a dev server",
+          wave: "Input",
+          today:
+            "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
+          prop: "The same. <code>run</code> looks without being asked in Wave 4.",
+          inputs: "A path and its text.",
+          outputs: "A lookup.",
+          decisions: "D3: <code>run</code> uses the cache by default. D4: the others never do.",
+          checks: "<code>--no-cache</code> turns it off.",
+        },
+        {
+          id: "key",
+          x: 250,
+          y: 125,
+          w: 300,
+          h: 54,
+          fill: "--w3",
+          title: "Is there a result for this text and key?",
+          tag: "version, format, compiler options, checker",
+          wave: "Changed in Wave 2 (M)",
+          today:
+            "The key also lists some settings one by one. One that isn't listed is missed: <code>TYPESUGAR_CFG_*</code> is.",
+          prop: "Only what applies to every file. Settings are recorded where they are read.",
+          inputs: "The file's text, typesugar's version, the compiler options.",
+          outputs: "A stored result, or none.",
+          decisions: "None.",
+          checks: "A new version of typesugar uses none of the old results.",
+        },
+        {
+          id: "record",
+          x: 250,
+          y: 230,
+          w: 300,
+          h: 54,
+          fill: "--w3",
+          title: "Does its record still hold?",
+          tag: "files, imports, packages, macros, settings",
+          wave: "Changed in Wave 2 (M)",
+          today:
+            "Files, imports and directly imported packages are compared. Four kinds of change are missed: a package's own dependency, a linked package's macro, a variable read by <code>comptime</code>, and a <code>cfg()</code> variable.",
+          prop: "Everything that the expansion read is compared, by one function for all hosts.",
+          inputs: "The record beside the result.",
+          outputs: "Yes, or expand again.",
+          decisions:
+            "D2: the time isn't recorded. <code>comptime(new Date())</code> keeps the time of the expansion.",
+          checks:
+            "Eight changes, each followed by a run with the cache and one without: the same output.",
+        },
+        {
+          id: "result",
+          x: 250,
+          y: 480,
+          w: 300,
+          h: 54,
+          fill: "--today",
+          title: "The output",
+          tag: "code, source map, errors and warnings",
+          wave: "Unchanged",
+          today: "The expanded file, with its diagnostics.",
+          prop: "The same. Copies (PEP-074) and generic instances (PEP-073) are inside it.",
+          inputs: "A stored result, or a new one.",
+          outputs:
+            "What the host needs. An unchanged <code>fp</code> takes 149 ms instead of 1906.",
+          decisions: "None.",
+          checks: "The same output with the cache and without it.",
+        },
+        {
+          id: "expand",
+          x: 600,
+          y: 230,
+          w: 240,
+          h: 54,
+          fill: "--w3",
+          title: "Expand it",
+          tag: "and record each read",
+          wave: "Changed in Wave 2 (M)",
+          today:
+            "Three separate records: files that macros read, facts from other files, and imports.",
+          prop: "One record, written where the read happens.",
+          inputs: "The file, in its program.",
+          outputs: "A result and its record.",
+          decisions: "None.",
+          checks:
+            "A setting read by <code>cfg()</code> or <code>config.when</code> is in the record.",
+        },
+        {
+          id: "memory",
+          x: 600,
+          y: 370,
+          w: 240,
+          h: 54,
+          fill: "--w4",
+          title: "Answers in memory",
+          tag: "for one program, by declaration",
+          wave: "Changed in Wave 3 (M)",
+          today:
+            "About 155 <code>WeakMap</code>s in several forms. 26 of them saved 1 ms or more in one of seven packages.",
+          prop: "One form. Records stay. A cache that saves nothing goes. With TypeScript 7.1, answers live as long as its snapshot.",
+          inputs: "A question about a declaration.",
+          outputs: "The answer, until the program is replaced.",
+          decisions: "None.",
+          checks: "The time of each package before and after.",
+        },
+        {
+          id: "gone",
+          x: 20,
+          y: 370,
+          w: 200,
+          h: 60,
+          fill: "--w5",
+          title: "Three unused caches",
+          tag: "macro results, derives, a text layer",
+          wave: "Removed in Wave 1 (S)",
+          today:
+            "<code>MacroExpansionCache</code>, the derive cache's disk level, and a layer of preprocessed text. Nothing uses them.",
+          prop: "Gone, with <code>cacheable</code> and <code>cacheDir</code>.",
+          inputs: "None.",
+          outputs: "None.",
+          decisions: "D1: removed from the API without a deprecation.",
+          checks: "Every test and example gives the same output.",
+        },
+      ];
+      const E = [
+        ["file", "key"],
+        ["key", "record", "yes"],
+        ["record", "result", "yes"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M550,152 H720 V226");
+      label(560, 146, "no");
+      side("M550,257 H596");
+      label(560, 251, "no");
+      side("M700,284 V366");
+      side("M740,370 V288", true);
+      label(750, 330, "asks");
+      side("M600,275 H576 V507 H554");
+      label(470, 440, "stores and returns");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("record");
+    </script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+NOTICE from the coordinator (Wed 23 Dec, 18:25 AEST):
+- Two heavy slots, first come, first served. Short lane: `LIMIT_QUICK=1 .../limit.sh <command>`, one at a time, stopped after 90 seconds.
+- Split a suite into parts that don't depend on each other and run them side by side. No watch modes. Don't raise the cap.
+- One worktree per thread. Rebuild a package after changing it: tests in other packages use its dist.
+v22.23.2, load 10.3, 3 rounds; ms to expand all files: median (range), and CPU ms
+| project | files (changed by macros) | check afterwards | off | cold | warm | one edit | same output |
+|---|--:|---|--:|--:|--:|--:|---|
+| fp | 51 (17) | no | 1906 (1697-2088), 4662 | 2369 (1818-2500), 5460 | 149 (132-175), 198 | 2070 (1921-2247), 4823 | yes |
+| fp | 51 (17) | strict | 2535 (2097-2683), 6562 | 2495 (2100-2972), 6404 | 1430 (1062-1936), 3351 | 2166 (2145-2784), 5748 | yes |
+| std | 65 (3) | no | 1788 (1638-1862), 4104 | 1867 (1678-1878), 4304 | 88 (82-105), 119 | 2011 (1879-2027), 4490 | yes |
+| std | 65 (3) | strict | 3061 (2575-3663), 7117 | 3135 (2464-3165), 7458 | 1388 (1244-1398), 3410 | 2748 (2357-2884), 6578 | yes |
+| graph | 10 (0) | no | 603 (596-628), 1386 | 609 (600-623), 1396 | 14 (14-16), 25 | 609 (590-650), 1386 | yes |
+| graph | 10 (0) | strict | 1360 (671-1674), 2800 | 889 (654-1836), 2180 | 426 (422-919), 1066 | 670 (665-1290), 1677 | yes |
+| effect-service | 1 (1) | no | 911 (884-966), 1873 | 899 (839-901), 1781 | 7 (7-8), 17 |  | NO |
+| effect-service | 1 (1) | strict | 1695 (1301-2121), 3162 | 1881 (1788-2119), 3490 | 1368 (1328-1376), 2588 |  | NO |
