@@ -19,7 +19,7 @@
  * a method. The function is handed along in it, and is called as a member of what
  * comes out:
  *
- *     it?.constructor.toString().split("").reduce((f) => f, { label }).label?.(it!, x).trim()
+ *     it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x).trim()
  *
  * Which `?.` is written so is known only once a call after it is rewritten, and
  * that is decided on the way down, from the chain's last link to its first. So a
@@ -34,7 +34,6 @@ import {
   TS9233,
   cloneWithoutComments,
   eraseTo,
-  hasStrictNullChecks,
   isLink,
   isOptionalLink,
   isSyntheticNode,
@@ -256,11 +255,9 @@ export class TransformedChains {
     } finally {
       this.callee = outerCallee;
     }
-    const { start, kept } =
-      // Without `strictNullChecks` no type says that a value may be missing.
-      rewritten && hasStrictNullChecks(this.ctx.typeChecker)
-        ? this.checkedStart(source, value, typeOf)
-        : { kept: () => value };
+    const { start, kept } = rewritten
+      ? this.checkedStart(source, value, typeOf)
+      : { kept: () => value };
     const on = callee?.on;
     const nullish = this.nullishTested(at, typeOf);
     // Each value it can have is one of the type's own: `?.` never finds it missing.
@@ -270,7 +267,7 @@ export class TransformedChains {
     const isName = ts.isIdentifier(bare) || bare.kind === ts.SyntaxKind.ThisKeyword;
     const name = isName ? undefined : this.variable("_it");
     const again = (): ts.Expression => (name ? f.createIdentifier(name) : cloneOf(bare));
-    const tested = name ? f.createAssignment(f.createIdentifier(name), value) : again();
+    const tested = name ? f.createAssignment(f.createIdentifier(name), value) : bare;
     const isMissing = f.createBinaryExpression(
       name ? f.createParenthesizedExpression(tested) : tested,
       nullish === "either"
@@ -326,9 +323,7 @@ export class TransformedChains {
   /** The nearest link in `e` whose `?.` can find nothing: that of a supplied method's `()` can't. */
   private questionIn(e: ts.Expression): ChainLink | undefined {
     const link = questionOf(e);
-    return link && this.supplied.has(link)
-      ? this.questionIn(link.expression)
-      : link;
+    return link && this.supplied.has(link) ? this.questionIn(link.expression) : link;
   }
 
   /** Can `e` be `undefined` because it is a chain that was cut short? A recovered type doesn't say. */
@@ -389,7 +384,9 @@ export class TransformedChains {
         : ts.isCallExpression(link)
           ? f.createCallExpression(link.expression, link.typeArguments, link.arguments)
           : f.createNonNullExpression(link.expression);
-    return ts.setTextRange(ts.setOriginalNode(made, link), link);
+    ts.setTextRange(ts.setOriginalNode(made, link), link);
+    // What is before the chain is printed with the value that is tested.
+    return ts.setCommentRange(made, { pos: -1, end: link.end });
   }
 
   /** `o.m?.(x)` after its test: `_m.call(o, x)`, for `m` to have its `this`. */
@@ -512,8 +509,7 @@ export class TransformedChains {
   /** The name of a member that the value of `e` has if it is there, a function for any value. */
   private functionOf(e: ts.Expression, typeOf: TypeOf): string | undefined {
     const type = typeOf(e);
-    if (!type) return FUNCTIONS_OF_ALL[0];
-    if (type.flags & ts.TypeFlags.Unknown) return undefined;
+    if (!type) return undefined;
     const { typeChecker: checker, program } = this.ctx;
     const there = checker.getApparentType(checker.getNonNullableType(type));
     return FUNCTIONS_OF_ALL.find((name) => {
@@ -555,9 +551,8 @@ export class TransformedChains {
   }
 
   /**
-   * `it?.constructor.toString().split("").reduce((f) => f, { label }).label?.(it!, x)`.
-   * The members are ES5's. The last `?.` is for a function that asserts something:
-   * TypeScript wants a plain name for one, except in an optional chain.
+   * `it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x)`.
+   * The members are ES5's.
    */
   private asLink(
     value: ts.Expression,
@@ -599,14 +594,14 @@ export class TransformedChains {
       f.createPropertyAccessChain(on, isUnsure ? question : undefined, cloneOf(member));
     if (!root || !ts.isCallExpression(value)) {
       const callee = preserveSourceMap(memberOf(from, name), name);
-      return f.createCallChain(callee, question, undefined, [value]);
+      return f.createCallChain(callee, undefined, undefined, [value]);
     }
     const within = (callee: ts.Expression): ts.Expression =>
       ts.isPropertyAccessExpression(callee)
         ? f.createPropertyAccessChain(within(callee.expression), undefined, callee.name)
         : memberOf(from, root);
     const callee = preserveSourceMap(within(value.expression), name);
-    return f.createCallChain(callee, question, value.typeArguments, value.arguments);
+    return f.createCallChain(callee, undefined, value.typeArguments, value.arguments);
   }
 
   /** `<V extends unknown>(v: V): V => v`, which a `.tsx` file can have too. */

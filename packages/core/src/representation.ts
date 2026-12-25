@@ -149,9 +149,8 @@ export function nullishOf(
   const walk = (type: ts.Type, to: typeof declared, depth: number): void =>
     forEachTypeWithin(checker, type, (t) => {
       add(to, t);
-      const variant = t.symbol && nullVariantsOf(program).get(canonicalSymbol(checker, t.symbol));
-      if (variant) {
-        erased[variant] = true;
+      if (t.symbol && nullVariantsOf(program).has(canonicalSymbol(checker, t.symbol))) {
+        erased.null = true;
         return true;
       }
       const parts = depth < 20 ? nullishPartsOf(program, t) : undefined;
@@ -170,28 +169,26 @@ export function nullishOf(
   return { declared, erased };
 }
 
-const nullVariants = new WeakMap<ts.Program, ReadonlyMap<ts.Symbol, "null" | "undefined">>();
+const nullVariants = new WeakMap<ts.Program, ReadonlySet<ts.Symbol>>();
 
 /**
  * The variants of `@adt` types that are `null` at run time (`@adt { Leaf: null }`),
  * by the symbol the union names. A union of the type with another has lost the
  * type's own name, and is known by its variants.
  */
-function nullVariantsOf(program: ts.Program): ReadonlyMap<ts.Symbol, "null" | "undefined"> {
+function nullVariantsOf(program: ts.Program): ReadonlySet<ts.Symbol> {
   let known = nullVariants.get(program);
   if (known) return known;
   const checker = program.getTypeChecker();
-  const found = new Map<ts.Symbol, "null" | "undefined">();
+  const found = new Set<ts.Symbol>();
   for (const [declaration, entry] of getTypeRewriteDeclarations(program)) {
     if (!ts.isTypeAliasDeclaration(declaration) || !ts.isUnionTypeNode(declaration.type)) continue;
     for (const variant of declaration.type.types) {
       if (!ts.isTypeReferenceNode(variant)) continue;
       const symbol = checker.getSymbolAtLocation(variant.typeName);
       const rewrite = entry.constructors?.get(variant.typeName.getText());
-      if (!symbol || rewrite?.kind !== "constant") continue;
-      const { value } = rewrite;
-      if (value === "null" || value === "undefined") {
-        found.set(canonicalSymbol(checker, symbol), value);
+      if (symbol && rewrite?.kind === "constant" && rewrite.value === "null") {
+        found.add(canonicalSymbol(checker, symbol));
       }
     }
   }

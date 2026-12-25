@@ -475,7 +475,8 @@ function isAssertionNode(
 function startsWithLineBreak(e: ts.Expression): boolean {
   let n: ts.Expression | undefined = e;
   while (n) {
-    const parsed = ts.getParseTreeNode(n);
+    // A copy without comments (cloneWithoutComments) prints none.
+    const parsed = ts.getCommentRange(n).pos >= 0 ? ts.getParseTreeNode(n) : undefined;
     if (parsed && !isSyntheticNode(parsed)) {
       const source = parsed.getSourceFile();
       if (source) {
