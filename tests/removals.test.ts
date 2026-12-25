@@ -27,11 +27,15 @@ interface Marker {
 const root = path.resolve(__dirname, "..");
 const markers: Marker[] = findMarkers(root);
 const HOW = 'say when it goes: a comment "remove-in <x.y.z>: <what>", or "remove-in never: <why>"';
+const PROSE = "If this only talks about it, ";
 
 describe("this repository's temporary code", () => {
   it("has markers that can be read", () => {
     expect(markers.length).toBeGreaterThan(0);
-    expect(markers.filter((m) => !m.version)).toEqual([]);
+    expect(
+      markers.filter((m) => !m.version),
+      `${HOW}. ${PROSE}leave out the colon after the version`
+    ).toEqual([]);
   });
 
   // The release step stops at a due marker, but a release pull request that was
@@ -39,7 +43,10 @@ describe("this repository's temporary code", () => {
   // and nothing is published until CI passes there.
   it("has nothing left that is due in the version released already", () => {
     const release = releaseVersion(root);
-    expect(markers.filter((m) => m.version && isDue(m.version, release))).toEqual([]);
+    expect(
+      markers.filter((m) => m.version && isDue(m.version, release)),
+      `${release} is out, and this was to be gone from it: remove it, or move the marker to a later version and say why`
+    ).toEqual([]);
   });
 
   it("dates every @deprecated in the packages", () => {
@@ -61,7 +68,7 @@ describe("this repository's temporary code", () => {
           (line: number) => `${file}:${line}`
         )
       );
-    expect(undated, HOW).toEqual([]);
+    expect(undated, `${HOW}. ${PROSE}put @deprecated in backticks`).toEqual([]);
   });
 
   it("dates every diagnostic that says it is about a change between releases", () => {
@@ -127,6 +134,8 @@ describe("the check", () => {
       " */",
       "const e = 1;",
       "/** What `@deprecated` does. */",
+      "// Skips @deprecated members.",
+      "/** The rest. */",
     ].join("\n");
     expect(undatedDeprecations(text)).toEqual([1, 8]);
     expect(undatedDeprecations(text.replaceAll("\n", "\r\n"))).toEqual([1, 8]);

@@ -60,9 +60,10 @@ export function undatedDeprecations(text) {
   for (const comment of text.matchAll(
     /(?:^[ \t]*\/\/.*\r?\n)*[ \t]*\/\*\*(?:[^*]|\*(?!\/))*\*\//gm
   )) {
-    const tag = /(?<![`\w])@deprecated\b/.exec(comment[0]);
+    const doc = comment[0].indexOf("/**");
+    const tag = /(?<![`\w])@deprecated\b/.exec(comment[0].slice(doc));
     if (!tag || markersIn(comment[0]).some((m) => m.version)) continue;
-    const upToTag = text.slice(0, comment.index + tag.index + tag[0].length);
+    const upToTag = text.slice(0, comment.index + doc + tag.index);
     undated.push(upToTag.split("\n").length);
   }
   return undated;
