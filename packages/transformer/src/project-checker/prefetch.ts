@@ -232,7 +232,9 @@ export class InTheSameList<T extends Symbol7 | Type7> {
     private readonly ask: (all: readonly T[]) => readonly unknown[],
     private readonly questions: Questions,
     /** What else the question is about, the same for all. */
-    private readonly rest: readonly unknown[] = []
+    private readonly rest: readonly unknown[] = [],
+    /** For the answers of one message: they can be a list of their own. */
+    private readonly found: (things: readonly T[], answers: readonly unknown[]) => void = () => {}
   ) {
     questions.watch(method, ([thing, ...rest]) => {
       if (rest.every((part, i) => part === this.rest[i])) this.beforeAsking(thing as T);
@@ -271,6 +273,7 @@ export class InTheSameList<T extends Symbol7 | Type7> {
     const { method, questions, rest } = this;
     const answers = questions.send(method, () => this.ask(things));
     things.forEach((thing, i) => questions.give(method, [thing, ...rest], answers[i]));
+    this.found(things, answers);
   }
 }
 

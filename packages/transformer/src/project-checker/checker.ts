@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { isProjectSource } from "@typesugar/core";
+import { isProjectSource, keepFor } from "@typesugar/core";
 import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
@@ -63,6 +63,7 @@ export function createChecker(
     );
 
   const isA = (symbol: Symbol7, flag: ts.SymbolFlags) => ((symbol.flags as number) & flag) !== 0;
+  const isOf = (type: Type7, flags: ts.TypeFlags) => ((type.flags as number) & flags) !== 0;
   const exported = new InTheSameList<Symbol7>(
     "getAliasedSymbol",
     (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
@@ -71,12 +72,26 @@ export function createChecker(
   const aliases = new InTheSameList<Symbol7>(
     "getImmediateAliasedSymbol",
     (symbols) => api.process.batch(...symbols.map((s) => seven.getImmediateAliasedSymbol.gen(s))),
-    questions
+    questions,
+    [],
+    // An import is often followed to its end, through the files that export it again.
+    (_, next) => {
+      const things = (next as (Symbol7 | undefined)[]).filter((s) => s && isA(s, SymbolFlags.Alias));
+      aliases.add({ sort: "behind names", things: things as Symbol7[] });
+    }
   );
   const members = new InTheSameList<Symbol7>(
     "getTypeOfSymbol",
     (symbols) => seven.getTypeOfSymbol(symbols),
-    questions
+    questions,
+    [],
+    // Whoever looks for a method in what a file imports looks in all of it.
+    (symbols, types) => {
+      const things = (types as Type7[]).filter(
+        (type, i) => isA(symbols[i], SymbolFlags.Alias) && isOf(type, ts.TypeFlags.Object)
+      );
+      properties7.add({ sort: "imported", things });
+    }
   );
   /** What a type is made of: a macro that looks into the types of some values does so for them all. */
   const unionMembers = new InTheSameList<Type7>(
@@ -125,7 +140,6 @@ export function createChecker(
   /** For {@link calls}, then the others: a function's properties are rarely asked for. */
   const addTypes = (given: readonly OfOneSort<Type7>[]) => {
     const { Object: ObjectType, Intersection, Union } = ts.TypeFlags;
-    const isOf = (type: Type7, flags: ts.TypeFlags) => ((type.flags as number) & flags) !== 0;
     const unions = given.map(({ sort, things }) => ({
       sort,
       things: things.filter((type) => isOf(type, Union)),
@@ -220,9 +234,11 @@ export function createChecker(
   const predicates7 = new Map<ts.TypePredicate, Sync.TypePredicate>();
 
   const properties = new Properties(
+    program,
     ask,
     () => objects,
-    () => scope.scriptFile()
+    () => scope.scriptFile(),
+    (type) => questions.has("getPropertiesOfType", [sevenOf(type)])
   );
 
   /** `SymbolFlags.All` is every bit in TypeScript 6, and every flag there is in 7. */
@@ -457,9 +473,10 @@ const FOR_ALL = ["Object", "Function", "CallableFunction", "NewableFunction"];
 /** A type's properties. */
 class Properties {
   private readonly lists = new Map<ts.Type, { first?: string; all?: Map<string, ts.Symbol> }>();
-  private forAll: Set<string> | undefined;
+  private forAll: ReadonlySet<string> | undefined;
 
   constructor(
+    private readonly program: ts.Program,
     private readonly ask: <T>(
       method:
         | "getPropertiesOfType"
@@ -469,7 +486,8 @@ class Properties {
       ...about: unknown[]
     ) => T,
     private readonly objects: () => Objects,
-    private readonly script: () => ts.SourceFile | undefined
+    private readonly script: () => ts.SourceFile | undefined,
+    private readonly isKnown: (type: ts.Type) => boolean
   ) {}
 
   of(type: ts.Type): ts.Symbol[] {
@@ -486,23 +504,32 @@ class Properties {
       this.objects().symbol(this.ask<Symbol7>("getPropertyOfType", sevenOf(type), name));
     let list = this.lists.get(type);
     if (!list) this.lists.set(type, (list = { first: name }));
-    if (list.first === name) return askFor();
+    if (list.first === name && !this.isKnown(type)) return askFor();
     list.all ??= new Map(this.of(type).map((p) => [p.escapedName as string, p]));
     const escaped = ts.escapeLeadingUnderscores(name) as string;
     return list.all.get(escaped) ?? (this.namesForAll().has(escaped) ? askFor() : undefined);
   }
 
+  /** After an edit they are the same, unless it changed something global. */
   private namesForAll(): ReadonlySet<string> {
-    if (this.forAll) return this.forAll;
+    const script = this.script();
+    return (this.forAll ??= keepFor(this.program)(
+      "the names that every object has",
+      script?.fileName ?? "",
+      () => this.findNamesForAll(script)
+    ));
+  }
+
+  private findNamesForAll(script: ts.SourceFile | undefined): Set<string> {
     const names = new Set<string>();
     const { checker, nodes } = this.objects().owner;
-    const script = nodes.of(this.script());
+    const script7 = nodes.of(script);
     for (const name of FOR_ALL) {
-      const symbol = this.ask<Symbol7>("resolveName", name, SymbolFlags.Interface, script, false);
+      const symbol = this.ask<Symbol7>("resolveName", name, SymbolFlags.Interface, script7, false);
       if (!symbol) continue;
       const type = checker.getDeclaredTypeOfSymbol(this.objects().symbol(symbol));
       for (const property of this.of(type)) names.add(property.escapedName as string);
     }
-    return (this.forAll = names);
+    return names;
   }
 }
