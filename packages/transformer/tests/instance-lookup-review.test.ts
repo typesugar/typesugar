@@ -663,6 +663,26 @@ export const summoned = summon<Sub<Size, Size>>();
     });
     expect(code).toContain(expected);
   });
+
+  it("names every type in TS9052, with a declaration for the one that is wanted", () => {
+    const { said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+/** @typeclass */ export interface Conv<A, B> { to(a: A): B; from(b: B): A }
+export interface A1 { a: number }
+export interface Cm { v: number }
+export interface Mm { v: number }
+export interface Any { v: number }
+/** @impl */ export const one: Conv<A1, Cm> = null!;
+/** @impl */ export const two: Conv<A1, Mm> = null!;
+export const conv = summon<Conv<A1, Any>>();
+`,
+    });
+    expect(said).toMatchInlineSnapshot(`
+      "error: [TS9052] Two instances fit Conv<A1, Any> equally well
+        = note: one (main.ts:7) and two (main.ts:8) are for Conv<A1, Cm> and Conv<A1, Mm>, and both are in this file
+        = help: Remove the @impl tag from all but the one to use, or declare one for Conv<A1, Any>, such as /** @impl */ const convA1Any: Conv<A1, Any> = one;"
+    `);
+  });
 });
 
 describe("a long tag on a constant without an annotation", () => {

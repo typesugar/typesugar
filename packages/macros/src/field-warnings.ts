@@ -81,13 +81,13 @@ const fieldIs = (field: string): string => `The field is \`${field}\``;
 export function reportAmbiguousField(
   ctx: MacroContext,
   at: ts.Node,
-  typeclass: Pick<TypeclassRef, "name">,
+  typeclass: TypeclassRef,
   e: AmbiguousField
 ): void {
-  reportAmbiguous(ctx, at, typeclass, e.type, e.candidates, [
-    fieldIs(e.field),
-    ...stepNotes(ctx, e.steps),
-  ]);
+  reportAmbiguous(ctx, at, typeclass, e.type, e.candidates, {
+    notes: [fieldIs(e.field), ...stepNotes(ctx, e.steps)],
+    covers: e.covers,
+  });
 }
 
 /** `uses` in groups of one instance, in their order. */

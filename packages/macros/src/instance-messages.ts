@@ -45,6 +45,7 @@ import {
 import { doInstanceWithoutTags } from "./instance-resolver.js";
 import type { DerivationResult } from "./auto-derive.js";
 import type { FieldFailure } from "./field-instances.js";
+import { typeclassArguments } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /** `Eq<Set<Money>>`. */
@@ -118,16 +119,24 @@ const COUNTS = ["No", "One", "Two", "Three", "Four"];
 export function reportAmbiguous(
   ctx: MacroContext,
   at: ts.Node,
-  typeclass: Pick<TypeclassRef, "name">,
+  typeclass: TypeclassRef,
   type: string,
   candidates: readonly PlacedInstance[],
-  notes: readonly string[]
+  {
+    notes,
+    covers,
+  }: {
+    readonly notes: readonly string[];
+    /** None of them is for exactly what was asked for. */
+    readonly covers: boolean;
+  }
 ): void {
   const all = candidates.length === 2 ? "both" : "all";
   const names = listed(candidates.map((c) => `${nameOf(c)} (${placeOf(c)})`));
-  const types = new Set(
-    candidates.map(({ resolved: r }) => ctx.typeChecker.typeToString(r.declaredFor ?? r.forType))
-  );
+  const types = candidates.map((c) => ownTypes(ctx, typeclass, c));
+  const areFor = types.some((t) => t.length > 1)
+    ? `for ${listed([...new Set(types.map((t) => `${typeclass.name}<${t.join(", ")}>`))])}`
+    : `${all} for ${listed([...new Set(types.flat())])}`;
   const { place } = candidates[0];
   const value = nameOf(candidates[0]);
   const isGeneric = candidates.some((c) => c.resolved.generic);
@@ -138,7 +147,13 @@ export function reportAmbiguous(
     place === 1
       ? [
           "are in this file",
-          isGeneric ? declare : "Remove the @impl tag from all but the one to use",
+          isGeneric
+            ? declare
+            : "Remove the @impl tag from all but the one to use" +
+              (covers
+                ? `, or declare one for ${typeclass.name}<${type}>, such as ` +
+                  declarationOf(ctx, typeclass, type, value)
+                : ""),
         ]
       : place === 2
         ? ["are imported by name", declare]
@@ -154,10 +169,24 @@ export function reportAmbiguous(
       type,
     });
   for (const note of notes) builder.note(note);
-  builder
-    .note(`${names} are ${all} for ${listed([...types])}, and ${all} ${came}`)
-    .help(help)
-    .emit();
+  builder.note(`${names} are ${areFor}, and ${all} ${came}`).help(help).emit();
+}
+
+/** What an instance says that it is for: each type, where the typeclass is applied to several. */
+function ownTypes(
+  { typeChecker: checker }: MacroContext,
+  typeclass: TypeclassRef,
+  { resolved }: PlacedInstance
+): readonly string[] {
+  const { origin, generic, namesOnly, tagArguments, declaredFor, forType } = resolved;
+  if (namesOnly) return namesOnly;
+  const isValue = !generic && !!origin && ts.isVariableDeclaration(origin);
+  const written = isValue
+    ? typeclassArguments(checker, checker.getTypeAtLocation(origin), typeclass)
+    : [];
+  const all = written.length > 1 ? written : (tagArguments ?? []);
+  if (all.length < 2) return [checker.typeToString(declaredFor ?? forType)];
+  return all.map((t) => (t ? checker.typeToString(t) : "unknown"));
 }
 
 // ============================================================================
@@ -573,7 +602,10 @@ export function reportFailure(
   const { sought, steps } = failure;
   if (failure.why === "ambiguous") {
     const all = [...stepNotes(ctx, steps), ...notes];
-    reportAmbiguous(ctx, at, sought.typeclass, typesText(ctx, sought), failure.candidates, all);
+    reportAmbiguous(ctx, at, sought.typeclass, typesText(ctx, sought), failure.candidates, {
+      notes: all,
+      covers: failure.covers,
+    });
     return;
   }
   const text = failureText(ctx, failure);
