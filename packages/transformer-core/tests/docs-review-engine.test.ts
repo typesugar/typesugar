@@ -537,7 +537,7 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
     expect(count(result, /already provided by 'eqPoint'/)).toBe(1);
   });
 
-  it("a skipped auto-specialization nested in another call warns once (TS9602)", () => {
+  it("a skipped auto-specialization nested in another call is reported once (TS9602)", () => {
     const result = transformCode(
       [
         `declare const out: { log(v: unknown): void };`,

@@ -16,9 +16,6 @@
  *   typeAssert<Not<Equal<A, B>>>()   - A and B are DIFFERENT
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
- * The TS9602 warnings mark calls where typesugar passes a package's instance, such
- * as `ordNumber`, as an argument because it can't copy the instance's code in.
- *
  * Run:   typesugar run examples/showcase.ts
  * Build: npx tspc && node dist/examples/showcase.js
  */
@@ -666,10 +663,8 @@ assert(largest([v1_10, v1_2]) === v1_10);
 assert(total([lunch, coffee, coffee]).cents === 2750);
 
 // An instance from a package comes without its source, so the call passes it as
-// an argument. typesugar warns about that (TS9602); the comments accept it.
-// @no-specialize
+// an argument.
 assert(largest(["apple", "banana"]) === "banana"); // finds ordString
-// @no-specialize
 assert(largest([1, 3, 2], reverseOrd(ordNumber)) === 1); // or pass one yourself
 
 // ============================================================================

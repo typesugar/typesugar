@@ -138,7 +138,7 @@ Rules:
   `return (async () => { ... })();` after the argument `const`s, which is exactly the call
   (synchronous argument errors, the same promise and timing, the caller's own `try` never
   sees the body's throws) with the arguments substituted. The expression inliner applies an
-  `async` method in place as an async arrow, so an async instance doesn't add TS9602 warnings.
+  `async` method in place as an async arrow, so an async instance doesn't add a TS9602.
 - Type names in the inlined body are re-expressed for the call site by the existing
   `reexpressInlinedTypes`.
 
