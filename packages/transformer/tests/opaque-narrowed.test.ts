@@ -252,6 +252,22 @@ export const r = [f({ k: "l" }), f({ k: "m" })];`,
     expect(expanded, code).toEqual([]);
   });
 
+  it("one that an extension's call follows, after a ?.", () => {
+    const { code, expanded } = compile(`/** @extension */
+function kindOf(self: { k: number }): "odd" | "even" { return self.k % 2 ? "odd" : "even"; }
+type K = { k: number };
+const f = (b?: Box<K>) => (b?.value.kindOf() === "odd" ? b.value.k : 0);
+const g = (b?: Box<K | null> & Brand) => (b?.value?.kindOf() === "odd" ? b.value.k : 0);
+const h = <T extends Box<K> & Brand>(o?: { b: T }) => o?.b.value.kindOf();
+const i = (o?: Opt<K> & Brand) => o?.map((x) => ({ k: x.k + 1 })).toArray()[0]?.kindOf();
+export const r = [
+  f(box({ k: 1 })), f(), g(box({ k: 3 }) as any), g(box(null) as any), g(),
+  h({ b: box({ k: 2 }) as any }), h(), i(some({ k: 2 }) as any), i(none() as any), i(),
+];`);
+    expect(run(code)).toEqual([1, 0, 3, 0, 0, "even", undefined, "odd", undefined, undefined]);
+    expect(expanded, code).toEqual([]);
+  });
+
   it.each([
     [
       "two opaque types that both have the method",

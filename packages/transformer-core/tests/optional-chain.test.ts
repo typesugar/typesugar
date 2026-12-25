@@ -218,7 +218,7 @@ const CASES: Record<string, string> = {
   "a call of super": `
     class A { t = "T"; get u() { return say("get", it); } m?(x: string): User; }
     A.prototype.m = function (this: A, x: string) { return user(this.t + x); };
-    class B extends A { go() { return [super.u?.label(super.u?.name), super.m?.("q").label()]; } }
+    class B extends A { go() { return [super.u?.label(super.u.name), super.m?.("q").label()]; } }
     return new B().go();`,
   "?. of a call that a method follows": `
     if (it) it.name.length + it.friend?.()?.label().length;
@@ -238,6 +238,10 @@ const CASES: Record<string, string> = {
     if (by["a"]?.kind() === "admin") seen.push(by["a"].name);
     if (all[0]?.boss?.label()) seen.push(all[0].boss.name);
     return seen;`,
+  "an element that an enum names": `
+    enum Role { Owner = "o" }
+    const by: Partial<Record<Role, User>> = { [Role.Owner]: it };
+    return by[Role.Owner]?.isNamed("Ann") ? by[Role.Owner].name : 0;`,
   "an element after it": `return it?.label()[say("key", 0)];`,
   "in its own arguments": `return it?.label(it?.label(none?.label()));`,
   "in the arguments of another": `return none?.label(it?.friend().label());`,
@@ -273,12 +277,68 @@ const CASES: Record<string, string> = {
     const queue = [it, user("Ed"), undefined, it]; const seen: unknown[] = []; let u: User | undefined;
     while ((u = queue.shift())?.label()) seen.push(u.name);
     return seen;`,
+  "an assignment that is tested further on": `
+    const queue = [user("Ed", it), user("Flo")]; const seen: unknown[] = []; let u: User | undefined;
+    while ((u = queue.shift())?.chief()?.label()) seen.push(u.name);
+    let v: User;
+    if ((v = user("Gus", it))?.boss?.chief()?.label(v.boss.name)) seen.push(v.name);
+    return seen;`,
+  "an assignment that changes its own argument": `
+    const find = (name: string): User | undefined => say("find", it && user(name, it));
+    let who: string | User | undefined = "Ann";
+    return (who = find(who))?.isNamed("Ann") ? who.name : who;`,
+  "an assignment to something wider": `
+    const by: Record<string, unknown> = {};
+    const o = { v: it, get u(): string { return "u"; }, set u(x: string | User | undefined) { this.v = x as User; } };
+    return [(o.u = it)?.label(), (by["a"] = it)?.label(), (by[say("key", "b")] = say("b", it))?.chief()?.label(), by["b"] === it];`,
+  "an assignment that is made or not": `
+    let u = none; let v = it;
+    return [(u ??= user("Hal"))?.label(), (v &&= v.boss)?.label(), u.name, v?.name];`,
   "a value with a ! and the end of a comma": `
     const seen: unknown[] = [];
     if (it!?.kind() === "admin") seen.push(it.name);
     if ((say("a", 1), it)?.kind() === "guest") seen.push(it.name);
     if (it!.boss!?.kind() === "guest") seen.push(it!.boss!.name);
+    if (it!?.friend()?.kind() === "admin") seen.push(it.name);
     return seen;`,
+  "a ! that says a chain isn't cut short": `const sure: string = it?.friend()!?.label(); return sure;`,
+  "a chain in parentheses": `return [(it?.friend())?.label(), (it?.chief() satisfies User | undefined)?.label()];`,
+  "a condition in parentheses": `
+    const a = it?.boss; const b = say("b", it); const seen: unknown[] = [];
+    if ((it?.friend())?.label()) seen.push(it.name);
+    if (((it?.friend())?.friend())?.label(it.name)) seen.push(it.name);
+    while ((it && a)?.label(it.name)) { seen.push(it.name); break; }
+    return [
+      ...seen,
+      (a && say("find", b))?.label(a.name),
+      (say("find", b) && a && b)?.label(a.name),
+      ((it && a)?.friend())?.label(it.name),
+      (it?.boss ?? it?.run?.(1))?.label(it.name),
+      ((it && a) || (it && b))?.label(it.name),
+      ((it || it) && a)?.label(it.name),
+      (say("c", a) ?? say("d", it))?.label(),
+    ];`,
+  "an assignment in a condition": `
+    const a = it?.boss; let u: User | undefined; let v: User | undefined;
+    const seen: unknown[] = [((u = it) && a)?.label(u.name), (a && (v = say("v", it)))?.label(a.name + v.name)];
+    seen.push((it && (v = say<User | undefined>("v", it))?.boss)?.label(v.name));
+    seen.push((none ?? (v = say("v", it)))?.label(), v?.name, (say("w", 1), say("x", 2), v = a)?.label(v.name));
+    if ((it && (none || (v = it)))?.label(it.name)) seen.push(it.name);
+    return seen;`,
+  "a chain that is awaited": `return (await it?.friend())?.label(await it?.later(1));`,
+  "a ! on a member before it": `
+    const p: { in: { boss: User | null } } | undefined = it && { in: { boss: it } };
+    const seen: unknown[] = [];
+    if (p?.in.boss!.kind() === "admin") seen.push(p.in.boss.name);
+    if (p?.in.boss!.friend().kind() === "admin") seen.push(p.in.boss.name);
+    if (p?.in.boss!.friend().chief()?.kind() === "admin") seen.push(p.in.boss.name);
+    return seen;`,
+  "values before it that may be missing": `
+    const s: { in?: { title: string; users?: User[] } } | undefined = it && { in: { title: "T", users: [it] } };
+    return [
+      s?.in?.users?.find((u) => u.name === "Ann")?.isNamed("Ann") ? s.in.users.length : 0,
+      s?.in?.users?.at(0)?.label(s.in.title),
+    ];`,
   "a promise as a condition": `
     const seen: unknown[] = [none?.later(1) ? "yes" : "no", (it?.later(2) && 1) || 2, !it?.friend().later(3)];
     if (it?.later(4)) seen.push(it.name);
@@ -400,6 +460,12 @@ describe("?. before an extension call is the ?. of JavaScript", () => {
       "compared with false": `if (it?.isLed() !== true) return [it?.name]; return it.boss.name;`,
       "after another link": `const o = it && { in: it }; return o?.in.isLed() ? o.in.boss.name : 0;`,
       "an assertion": `it?.mustBeLed(); return it?.boss;`,
+      "an assertion on a value that is there": `
+        const f = (u: User) => { u?.mustBeLed(); return u.boss.name; };
+        return it ? f(it) : 0;`,
+      "a call that never returns": `
+        const f = (u: User): string => { if (u.boss) return u.boss.name; u?.fail(); };
+        return it ? f(it) : 0;`,
       // Only without `strictNullChecks`, where TypeScript narrows after the `?.` too.
       "an assertion that narrows": `it?.mustBeLed(); return it.led;`,
     })
@@ -410,6 +476,7 @@ describe("?. before an extension call is the ?. of JavaScript", () => {
       `
   isLed(): this is Led { return say("isLed", !!this.boss); }
   mustBeLed(): asserts this is Led { if (!this.boss) throw new RangeError(); }
+  fail(): never { throw new TypeError(this.name); }
 }
 const user`
     )}${led}${both(body)}`;
@@ -417,6 +484,8 @@ const user`
 function isLed(self: User): self is Led { return say("isLed", !!self.boss); }
 /** @extension */
 function mustBeLed(self: User): asserts self is Led { if (!self.boss) throw new RangeError(); }
+/** @extension */
+function fail(self: User): never { throw new TypeError(self.name); }
 ${both(body)}`;
     for (const strict of name === "an assertion that narrows" ? [false] : [true, false]) {
       const options = { ...base, strict };
@@ -432,10 +501,12 @@ ${both(body)}`;
     Object.entries({
       "a value that may be null": {
         head: `/** @extension */ function orNobody(self: User | null): string { return say("orNobody", self ? self.name : "nobody"); }`,
-        body: `const o = it && { m: none }; return [o?.m.orNobody(), say("o", o)?.m.orNobody().length];`,
-        plain: `const o = it && { m: none }; return [o && orNobody(o.m), say("o", o) && orNobody(o!.m).length];`,
+        body: `const o = it && { m: none }; const sure: string = o!?.m.orNobody();
+          return [o?.m.orNobody(), say("o", o)?.m.orNobody().length, sure];`,
+        plain: `const o = it && { m: none }; const sure = o && orNobody(o.m);
+          return [o && orNobody(o.m), say("o", o) && orNobody(o!.m).length, sure];`,
         // As for `m.orNobody()` with no `?.`.
-        errorsLeft: ["TS18047 o?.m", `TS2531 say("o", o)?.m`],
+        errorsLeft: ["TS2531 o!?.m", "TS18047 o?.m", `TS2531 say("o", o)?.m`],
       },
       "a value of any type": {
         head: `/** @extension */ function shown(self: unknown): string { return say("shown", typeof self); }`,
@@ -464,8 +535,65 @@ ${both(body)}`;
   /** Where the ordinary method's program has an error, so has this one: one, and the same. */
   it.each<[string, string, ts.CompilerOptions?]>([
     ["a missing result", `export const f = (u?: User): string => u?.label();`],
+    [
+      "a missing result, further back",
+      `export const f = (u: User): string => u?.chief()?.label();`,
+    ],
+    [
+      "a missing result, in parentheses",
+      `export const f = (u?: User): string => (u?.friend())?.label();`,
+    ],
+    [
+      "a missing result, in parentheses, of a value that is there",
+      `export const f = (u: User): string => (u?.chief())?.label();`,
+    ],
+    ["a missing result, after a !", `export const f = (u?: User): string => u?.boss!.label();`],
+    [
+      "a missing result, awaited",
+      `export const f = async (u?: User): Promise<string> => (await u?.friend())?.label();`,
+    ],
+    [
+      "a missing result, by satisfies",
+      `export const f = (u?: User): string => (u?.friend() satisfies User | undefined)?.label();`,
+    ],
+    [
+      "a missing result, of a constant",
+      `export const f = (u?: User): string => { const t = u?.friend(); return t?.label(); };`,
+    ],
+    [
+      "a missing result, by a type parameter",
+      `export const f = <U extends User | undefined>(find: () => U): string => find()?.label();`,
+    ],
     ["a wrong argument", `export const f = (u?: User) => u?.friend().label(1);`],
     ["a wrong member of the result", `export const f = (u?: User) => u?.label().nope;`],
+    [
+      "what is in parentheses before a ?.",
+      `export const f = (u?: User) => ((u?.boss)?.kind() === "admin" ? u.name : 0);`,
+    ],
+    [
+      "what is compared after a chain in parentheses",
+      `export const f = (u?: User) => ((u?.friend())?.kind() === "admin" ? u.name : 0);`,
+    ],
+    [
+      "what is compared after a condition in parentheses",
+      `export const f = (u?: User, v?: User) => ((u && v)?.kind() === "admin" ? v.name : 0);`,
+    ],
+    [
+      "a condition of which one side says nothing",
+      `export const f = (find: () => User | undefined, u?: User) => (u?.boss ?? find())?.label(u.name);`,
+    ],
+    [
+      "a wrong assignment in a condition",
+      `export const f = (u?: User, v?: User) => { let w: User; return (v || (w = u))?.label(); };`,
+    ],
+    [
+      "a wrong assignment in a condition that narrows nothing",
+      `export const f = (find: () => User | undefined, u?: User) => { let w: User; return (((w = u) && u) || find())?.label(); };`,
+    ],
+    [
+      "what is before a ! and a ?.",
+      `export const f = (u?: User) => (u!?.chief()!?.isNamed("Bo") ? u.name : 0);`,
+    ],
     ["a use of what may be missing", `export const f = (u?: User) => u?.label() + u.name;`],
     ["a comparison that is never true", `export const f = (u?: User) => u?.kind() === "nope";`],
     ["an unawaited promise", `export const f = (u: User) => { if (u.later(1)) return 1; };`],
@@ -478,7 +606,19 @@ ${both(body)}`;
     const expected = errorsOf(programOf({ [MAIN]: METHODS + body }, { ...base, ...more }), MAIN);
     expect(expected).toHaveLength(1);
     const { strictErrors } = expand({ [MAIN]: EXTENSIONS + body }, more);
-    expect(strictErrors.map((e) => e.replace(/ .*/, ""))).toEqual([expected[0].replace(/ .*/, "")]);
+    // The checked text can have what is assigned twice. At one place, so it is printed once.
+    const codes = new Set(strictErrors.map((e) => e.replace(/ .*/, "")));
+    expect([...codes]).toEqual([expected[0].replace(/ .*/, "")]);
+  });
+
+  it("an error: a member that only one side of a ??= has", () => {
+    const { strictErrors } = expand({
+      [MAIN]: `${EXTENSIONS}interface Admin extends User { readonly role: string }
+/** @extension */
+function same<U extends User>(self: U): U { return self; }
+export const f = (u?: User, a?: Admin) => (u ??= a)?.same().role;`,
+    });
+    expect(strictErrors).toEqual(["TS2339 Property 'role' does not exist on type 'User'."]);
   });
 
   it("an error: a value in the chain that may be null", () => {
@@ -495,7 +635,9 @@ export const next = (u?: User) => u?.friend().chief()?.tools().next;
 export const found = (us: User[]) => us.find((u) => u.name)?.label();
 export const sure = (u?: User) => u!?.friend()?.label();
 export const both = (u: User) => [u?.kind(), u.boss?.isNamed("a")] as const;
-export const late = async (u?: User) => await u?.later(1);`;
+export const late = async (u?: User) => await u?.later(1);
+export const waited = async (u?: User) => (await u?.friend())?.label();
+export const told = (u?: User) => u?.friend()!?.label();`;
     const declarations = (text: string): string => {
       const options = { ...base, strict, noEmit: false, declaration: true };
       const program = programOf({ [MAIN]: text }, options);
@@ -648,6 +790,24 @@ const ERASED_CASES: Record<string, string> = {
   "an arrow run again in its own chain": `
     const f = (m: Maybe<P> | undefined): number | undefined => say("f", m)?.filter((p) => !p.in || f(Just(p.in)) === 5).or({ n: 9 }).n;
     return f(it);`,
+  "a function run again in its own chain": `
+    const make = (n: number): Maybe<P> | undefined => it?.map(() => ({ n }));
+    function f(n: number): number | undefined {
+      return make(n)?.filter(() => n === 0 || f(n - 1) !== n).or({ n: 9 }).n;
+    }
+    return f(2);`,
+  "a default run again in its own chain": `
+    const make = (n: number): Maybe<P> | undefined => it?.map(() => ({ n }));
+    function f(n: number, x = make(n)?.filter(() => n === 0 || f(n - 1) !== n).or({ n: 9 }).n): number | undefined { return x; }
+    function g(n: number, { x = make(n)?.filter(() => n === 0 || g(n - 1) !== n).or({ n: 9 }).n } = {}): number | undefined { return x; }
+    const keys: Record<number, number> = { 0: 0, 1: 1, 2: 2 };
+    function h(n: number, { [make(n)?.filter(() => n === 0 || h(n - 1) !== n).or({ n: 9 }).n ?? 0]: x } = keys): number { return x; }
+    return [f(2), g(2), h(2)];`,
+  "a class field run again in its own chain": `
+    const make = (n: number): Maybe<P> | undefined => it?.map(() => ({ n }));
+    let n = 2;
+    class K { x: number | undefined = make(n)?.filter(() => n-- === 0 || new K().x !== 9).or({ n: 9 }).n; }
+    return new K().x;`,
   "a loop": `const seen = []; for (const m of [it, undefined, Nothing as Maybe<P>]) seen.push(m?.map((p) => p.n).or(9)); return seen;`,
   "a generic one": `
     const g = <M extends Maybe<P>>(m: M | undefined) => m?.map((p) => p.n).or(9);
@@ -841,6 +1001,31 @@ describe("the code for a ?.", () => {
     expect(code).toContain("((_it = us[0]) == null ? undefined : label(_it))");
   });
 
+  it("is one chain in the checked text, which starts with what TypeScript narrows", () => {
+    const { checked } = expand({
+      [MAIN]: `${EXTENSIONS}export const f = (u: User | undefined, find: () => User | undefined) => [
+  u?.label(),
+  u?.chief()?.label(),
+  find()?.label(),
+  u!.label?.(),
+  (u?.friend())?.label(),
+  (u && find())?.label(),
+  (u?.boss ?? find())?.label(),
+];`,
+    });
+    const first = `toString().split("").reduce(f => f, `;
+    const lines = checked.slice(checked.indexOf("export const f")).split(/,?\n\s*/);
+    expect(lines.slice(1, 8)).toEqual([
+      `u?.constructor.${first}{ label }).label(u!)`,
+      `u?.constructor.${first}[{ label }]).pop()?.label(u?.constructor.${first}{ chief }).chief(u!)!)`,
+      `[{ label }].pop()?.label(find()!)`,
+      `label(u!)`,
+      `(u?.constructor)?.constructor.${first}[{ label }]).pop()?.label((u?.constructor.${first}{ friend }).friend(u!))!)`,
+      `(u && find())?.constructor.${first}[{ label }]).pop()?.label((u && find())!)`,
+      `[{ label }].pop()?.label((u?.boss ?? find())!)`,
+    ]);
+  });
+
   it("takes a name that the file doesn't have", () => {
     const code = codeOf(`export const f = (_it: User[]) => _it[0]?.label();`);
     expect(code).toContain("var _it2; return ((_it2 = _it[0]) == null");
@@ -865,6 +1050,17 @@ function label(self: { n: string }, mark: string): string { return self.n + mark
     expect(code.match(/\/\* b \*\//g)).toHaveLength(1);
     expect(code).toContain("// c");
     expect(checked).not.toContain("_it");
+  });
+
+  it("puts a function around it in a class field and a default, and not in the checked text", () => {
+    const { code, checked } = expand({
+      [MAIN]: `${EXTENSIONS}export const f = (us: User[], l = us[0]?.label()) => l;
+export class K { constructor(readonly us: User[]) {} l = this.us[0]?.label(); }`,
+    });
+    const isMissing = String.raw`=> \{\s+var _it\d?;\s+return \(+_it\d? = `;
+    expect(code).toMatch(new RegExp(String.raw`l = \(\(\) ${isMissing}us\[0\]\)`));
+    expect(code).toMatch(new RegExp(String.raw`l = \(\(\) ${isMissing}this\.us\[0\]\)`));
+    expect(checked.slice(checked.indexOf("export const f"))).not.toContain("return");
   });
 
   it("prints a comment before a statement once", () => {
@@ -912,6 +1108,27 @@ export const out = [0, 1].map((i) => __testTwice(users[i]?.label(__testTwice(use
       [label, label],
       [undefined, undefined],
     ]);
+  });
+
+  it("has its variable in an arrow that a macro puts around the chain", async () => {
+    globalRegistry.register(
+      defineExpressionMacro({
+        name: "__testLater",
+        module: "test-macros",
+        description: "async () => x",
+        expand: ({ factory: f }, _call, [x]) => {
+          const isAsync = [f.createModifier(ts.SyntaxKind.AsyncKeyword)];
+          return f.createArrowFunction(isAsync, undefined, [], undefined, undefined, x);
+        },
+      })
+    );
+    const { code, errors } = expand({
+      [MAIN]: `import { __testLater } from "test-macros";
+${EXTENSIONS}const users = [user("Ann"), undefined];
+export const out = (async () => [await __testLater(users[0]?.label(await "?"))(), await __testLater(users[1]?.label(await "?"))()])();`,
+    });
+    expect(errors).toEqual([]);
+    expect(await outOf(code)).toEqual(["Ann?", undefined]);
   });
 
   // The copy is made of the source, where `.second` is the declared member that isn't there.

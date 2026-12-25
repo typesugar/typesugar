@@ -223,7 +223,6 @@ export {
   hasUnknownKeys,
   isComputedReadonly,
   mappedTypeSource,
-  hasStrictNullChecks,
   isErrorType,
   isInstantiable,
   isMissingMarker,

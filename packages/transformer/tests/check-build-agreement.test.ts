@@ -1518,3 +1518,34 @@ console.log(JSON.stringify([seen.map(String), calls]));
     });
   }
 );
+
+describe.skipIf(!hasBuild)("an error in a chain with a rewritten call", () => {
+  it("is where TypeScript has it for a method", () => {
+    const dir = makeProject({
+      "src/main.ts": `interface User { readonly name: string; readonly boss?: User }
+/** @extension */
+function label(self: User): string { return self.name + "!"; }
+/** @extension */
+function chief(self: User): User | undefined { return self.boss; }
+/** @extension */
+function tag(self: User, name: string, n: number): string;
+/** @extension */
+function tag(self: User, n: number, name: string): string;
+function tag(self: User, ...args: unknown[]): string { return label(self) + args; }
+export const awaited = async (u?: User) => (await u)?.label().length + 1;
+export const found = (us: User[]) => us.find((u) => u.name)?.label().length + 1;
+export const further = (u?: User) => u?.chief()?.label().length + 1;
+export const tagged = (u?: User) => u?.tag("a", "b");
+`,
+    });
+    dirs.push(dir);
+    const { output } = cli(dir, "check", "--strict");
+    const places = [...output.matchAll(/\((\d+),(\d+)\): error (TS\d+)/g)].map((m) => m.slice(1));
+    expect(places).toEqual([
+      ["11", "44", "TS2532"],
+      ["12", "38", "TS2532"],
+      ["13", "38", "TS2532"],
+      ["14", "40", "TS2769"],
+    ]);
+  });
+});

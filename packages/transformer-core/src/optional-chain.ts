@@ -10,8 +10,9 @@
  * The value tested is evaluated once: a name is read again, anything else goes
  * into a variable first, `(_it = find(k)) == null ? undefined : label(_it, x)`.
  * No function is put around the call, so `await` and `yield` stay legal in the
- * arguments. The variable is declared in the nearest list of statements, or in
- * the arrow, class field or parameter that is run each time without one: a call
+ * arguments. The variable is declared in the nearest list of statements. An arrow
+ * that is an expression gets one, and a class field or the default of a parameter,
+ * where neither is legal, is put in a function that is called on the spot: a call
  * that runs the chain again, inside itself, has a variable of its own.
  *
  * The checked text (core's erased-expression.ts) stays one optional chain, for
@@ -21,7 +22,7 @@
  *
  *     it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x).trim()
  *
- * With `strictNullChecks` off a `?.` changes no type, and the text has `label(it, x).trim()`.
+ * For an `it` that is never missing, by its type, the text has `label(it, x).trim()`.
  *
  * Which `?.` is written so is known only once a call after it is rewritten, and
  * that is decided on the way down, from the chain's last link to its first. So a
@@ -36,10 +37,10 @@ import {
   TS9233,
   cloneWithoutComments,
   eraseTo,
-  hasStrictNullChecks,
   isLink,
   isOptionalLink,
   isSyntheticNode,
+  linkedType,
   nullishOf,
   preserveSourceMap,
   questionOf,
@@ -78,10 +79,28 @@ interface Tested {
 
 /** How a chain starts in the checked text. */
 interface CheckedStart {
-  /** `it?.constructor`, a function for any `it`: TypeScript narrows `it` by it. */
-  readonly narrowing?: ts.Expression;
+  /** Makes `it?.constructor`, a function for any `it`: TypeScript narrows `it` by it. */
+  narrowing?: () => ts.Expression;
   /** Can the value be missing in a way that TypeScript has nothing to narrow for: `find(k)?.label()`? */
-  readonly isUnsure: boolean;
+  isUnsure: boolean;
+  /** The types that the code is written by. */
+  readonly typeOf: TypeOf;
+}
+
+/** A part of the value before a `?.` that the start of the chain can have need of: see `keepParts`. */
+interface Part {
+  /** What it became. */
+  visited?: ts.Expression;
+  /** Of an assignment, the start that writes it, if one does: that of the outermost chain. */
+  by?: CheckedStart;
+}
+
+/** What TypeScript narrows as it does by a test of some value, and the types that it can have. */
+interface Condition {
+  readonly text: () => ts.Expression;
+  readonly types: readonly ts.Type[];
+  /** The assignments in it: for the start to write instead of the call, if it is by this. */
+  readonly assigned: readonly Part[];
 }
 
 /** Functions that every value has. A type can have a member of its own with one of the names. */
@@ -112,8 +131,10 @@ export class TransformedChains {
   private readonly lists: ts.Identifier[][] = [];
   /** The calls of a method that become calls of a function. */
   private readonly supplied = new WeakSet<ts.Node>();
-  /** The bodies of arrow functions that are an expression. */
-  private readonly bodies = new WeakSet<ts.Node>();
+  /** The expressions of {@link runOnItsOwn}, each with what it is in. */
+  private readonly bodies = new WeakMap<ts.Node, ts.Node>();
+  /** What a chain starts with, if it is no reference. */
+  private readonly parts = new WeakMap<ts.Node, Part>();
 
   constructor(private readonly ctx: MacroContextImpl) {}
 
@@ -123,7 +144,8 @@ export class TransformedChains {
 
   /** Is `node` for {@link visit}? */
   concern(node: ts.Node): boolean {
-    if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) this.bodies.add(node.body);
+    const body = runOnItsOwn(node);
+    if (body) this.bodies.set(body, node);
     return (
       this.bodies.has(node) ||
       this.open[this.open.length - 1]?.cut?.at.expression === node ||
@@ -142,10 +164,14 @@ export class TransformedChains {
 
   /**
    * What becomes of the last link of a chain, of the value that a `?.` tests, or
-   * of the body of an arrow. `visit` is for what is in it.
+   * of an expression that is run each time. `visit` is for what is in it.
    */
   visit(node: ts.Node, visit: Visit): ts.Node | ts.Node[] {
-    if (this.bodies.delete(node)) return this.visitBody(node, visit);
+    const owner = this.bodies.get(node);
+    if (owner) {
+      this.bodies.delete(node);
+      return this.visitBody(node, owner, visit);
+    }
     const chain = this.open[this.open.length - 1];
     if (chain?.cut?.at.expression === node) {
       return (chain.cut.tested ??= this.testedValue(chain, chain.cut, visit)).read();
@@ -154,17 +180,21 @@ export class TransformedChains {
   }
 
   /**
-   * `(u) => { var _it; return …; }`: a variable further out would keep the last
-   * value that the arrow was called for.
+   * `(u) => { var _it; return …; }`, and `x = (() => { var _it; return …; })()`: a
+   * variable further out would keep the last value that it was run for.
    */
-  private visitBody(body: ts.Node, visit: Visit): ts.Node | ts.Node[] {
+  private visitBody(body: ts.Node, owner: ts.Node, visit: Visit): ts.Node | ts.Node[] {
     const names: ts.Identifier[] = [];
     const value = this.withList(names, () => this.visit(body, visit));
     if (names.length === 0 || Array.isArray(value)) return value;
     const f = this.ctx.factory;
     // A comment before it can end in a line break, which would end the `return`.
     const returned = eraseTo(f, value as ts.Expression, (e) => f.createParenthesizedExpression(e));
-    return f.createBlock([this.declarationOf(names), f.createReturnStatement(returned)]);
+    const block = f.createBlock([this.declarationOf(names), f.createReturnStatement(returned)]);
+    if (ts.isArrowFunction(owner)) return block;
+    const run = f.createArrowFunction(undefined, undefined, [], undefined, undefined, block);
+    const js = f.createCallExpression(f.createParenthesizedExpression(run), undefined, []);
+    return eraseTo(f, js, () => value as ts.Expression);
   }
 
   private visitChain(last: ChainLink, visit: Visit): ts.Node | ts.Node[] {
@@ -246,6 +276,7 @@ export class TransformedChains {
   ): Tested {
     const f = this.ctx.factory;
     const source = at.expression;
+    if (rewritten) this.keepParts(source);
     const outerCallee = this.callee;
     const callee: typeof this.callee = ts.isCallExpression(at)
       ? { at: withoutCasts(source) }
@@ -258,12 +289,8 @@ export class TransformedChains {
     } finally {
       this.callee = outerCallee;
     }
-    // Without `strictNullChecks` a `?.` adds nothing to a type: the call stays as it is, and
-    // TypeScript narrows by an assertion function only where that is called by its own name.
-    const { start, kept } =
-      rewritten && hasStrictNullChecks(this.ctx.typeChecker)
-        ? this.checkedStart(source, value, typeOf)
-        : { kept: () => value };
+    const start = rewritten && this.checkedStart(rewritten, source, typeOf);
+    const kept = (): ts.Expression => (start ? f.createNonNullChain(value) : value);
     const on = callee?.on;
     const nullish = this.nullishTested(at, typeOf);
     // Each value it can have is one of the type's own: `?.` never finds it missing.
@@ -332,15 +359,28 @@ export class TransformedChains {
     return link && this.supplied.has(link) ? this.questionIn(link.expression) : link;
   }
 
-  /** Can `e` be `undefined` because it is a chain that was cut short? A recovered type doesn't say. */
-  private mayBeCutShort(e: ts.Expression, typeOf: TypeOf): boolean {
-    const question = this.questionIn(e);
-    return question !== undefined && this.mayBeMissing(question.expression, typeOf);
-  }
-
+  /** Can the value of `e` be `null` or `undefined`, for all that is known? */
   private mayBeMissing(e: ts.Expression, typeOf: TypeOf): boolean {
     const type = typeOf(e);
     return !type || this.isNullable(type) || this.mayBeCutShort(e, typeOf);
+  }
+
+  /**
+   * Can `e` be `undefined` because of a chain in it that was cut short, where its type
+   * doesn't say so? One that typesugar recovered doesn't: there is no asking for that type.
+   */
+  private mayBeCutShort(e: ts.Expression, typeOf: TypeOf): boolean {
+    if (this.checkedType(e) || ts.isNonNullExpression(e)) return false;
+    if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e)) {
+      return this.mayBeMissing(e.expression, typeOf);
+    }
+    if (ts.isIdentifier(e)) {
+      const declared = this.ctx.typeChecker.getSymbolAtLocation(e)?.valueDeclaration;
+      const from = declared && ts.isVariableDeclaration(declared) && declared.initializer;
+      return !!from && this.mayBeMissing(from, typeOf);
+    }
+    const question = this.questionIn(e);
+    return question !== undefined && this.mayBeMissing(question.expression, typeOf);
   }
 
   private isNullable(type: ts.Type): boolean {
@@ -361,6 +401,9 @@ export class TransformedChains {
     if (ts.isDeleteExpression(visited)) {
       return this.finishDelete(node as ts.DeleteExpression, visited);
     }
+    const part = this.parts.get(node);
+    if (part) part.visited = visited as ts.Expression;
+    if (part && ts.isBinaryExpression(visited)) return this.finishPart(node, part, visited);
     if (ts.isCallExpression(node)) this.checkParentheses(node, node.expression);
     if (ts.isTaggedTemplateExpression(node)) this.checkParentheses(node, node.tag);
     if (!isLink(visited) && !ts.isNonNullExpression(visited)) return visited;
@@ -478,69 +521,222 @@ export class TransformedChains {
   // -------------------------------------------------------------------------
 
   /**
-   * How the chain starts in the checked text, and `kept`: the value as the
-   * function's argument.
+   * How a chain starts in the checked text, for a `?.` that tests `source`. Undefined where
+   * nothing can be missing. TypeScript has the plain call then, as it has to: a call by the
+   * function's own name is the only one that asserts, or that nothing after it is reached.
    *
-   * What TypeScript narrows (a name, a property) starts the chain, as written, and
-   * is read again for the function. Any other value is written once, for the
-   * function: a value that is a chain too would double the text for each `?.`.
+   * What TypeScript narrows (a name, a property) starts the chain and is read again for the
+   * function. Any other value is written once, for the function: a value that is a chain too
+   * would double the text for each `?.`. To be asked once `source` is visited, when the calls
+   * in it that typesugar supplies are known.
    */
   private checkedStart(
+    rewritten: ts.CallExpression,
     source: ts.Expression,
-    value: ts.Expression,
     typeOf: TypeOf
-  ): { readonly start?: CheckedStart; readonly kept: () => ts.Expression } {
-    const f = this.ctx.factory;
-    const narrowing = (e: ts.Expression, member: string): ts.Expression =>
-      f.createPropertyAccessChain(e, f.createToken(ts.SyntaxKind.QuestionDotToken), member);
-    const reference = referenceIn(source);
-    const member = reference && this.functionOf(source, typeOf);
-    if (member) {
-      const start = { narrowing: narrowing(value, member), isUnsure: false };
-      return { start, kept: () => f.createNonNullChain(this.known(reference)) };
-    }
-    const kept = (): ts.Expression => f.createNonNullChain(value);
-    const isUnsure = this.mayBeMissing(source, typeOf);
-    // Further back: `a` in `a?.find()?.label()`.
-    for (let link = this.questionIn(source); link; link = this.questionIn(link.expression)) {
-      // `a!?.b` can't be cut short, for TypeScript.
-      const e = ts.isNonNullExpression(link.expression) ? undefined : referenceIn(link.expression);
-      const member = e && this.functionOf(e, typeOf);
-      // Whatever is tested further back in it is narrowed by this one too.
-      if (member) return { start: { narrowing: narrowing(this.known(e), member), isUnsure }, kept };
-    }
-    return { start: isUnsure ? { isUnsure } : undefined, kept };
+  ): CheckedStart | undefined {
+    const mayBeMissing = this.mayBeMissing(source, typeOf);
+    const start: CheckedStart = { isUnsure: mayBeMissing, typeOf };
+    const by = this.narrowingIn(rewritten.expression, start, mayBeMissing);
+    if (!by) return mayBeMissing ? start : undefined;
+    start.narrowing = by.text;
+    for (const part of by.assigned) part.by = start;
+    // Not by `a` in `a?.find()?.label()`, which can be there with nothing found.
+    if (by.reference && by.reference.end >= source.end) start.isUnsure = false;
+    return start;
   }
 
-  /** The name of a member that the value of `e` has if it is there, a function for any value. */
-  private functionOf(e: ts.Expression, typeOf: TypeOf): string | undefined {
-    const type = typeOf(e);
-    if (!type) return undefined;
+  /**
+   * What TypeScript narrows by the `?.`s of the chain that ends in `last`, as a chain that is a
+   * function: `it?.constructor`. By the longest reference in it, which narrows the others, or
+   * else by what is in parentheses, where the chain ends: `(a && b)?.constructor`.
+   */
+  private narrowingIn(
+    last: ts.Expression,
+    start: CheckedStart,
+    mayBeMissing = true
+  ): (Condition & { readonly reference?: ts.Expression }) | undefined {
+    for (let link: ts.Expression = last; ts.isOptionalChain(link); link = link.expression) {
+      const e = link.expression;
+      // A method that typesugar supplies isn't there to read.
+      if (!isLink(link) || this.supplied.has(link)) continue;
+      // `it!?.label()` narrows `it`, and is never missing.
+      const canStart = mayBeMissing || ts.isNonNullExpression(e);
+      const reference = canStart ? referenceIn(e) : undefined;
+      const type = reference && start.typeOf(e);
+      if (type && !this.isNullable(linkedType(this.ctx.typeChecker, link, type))) {
+        const on = this.referenceTo(e, start, type);
+        const by = this.memberOf(on, link);
+        if (by) return { ...by, reference: e };
+      }
+      if (ts.isOptionalChain(e) || !mayBeMissing) continue;
+      const on = this.conditionOf(e, start);
+      return on && this.memberOf(on, link);
+    }
+    return undefined;
+  }
+
+  /** `it?.constructor`, with the `?.` of `link`. */
+  private memberOf(on: Condition, link: ChainLink): Condition | undefined {
+    const { factory: f } = this.ctx;
+    const member = this.functionOf(on.types);
+    if (!member) return undefined;
+    const text = (): ts.Expression => {
+      const question = link.questionDotToken && f.createToken(ts.SyntaxKind.QuestionDotToken);
+      return f.createPropertyAccessChain(on.text(), question, member);
+    };
+    return { text, types: [], assigned: on.assigned };
+  }
+
+  /**
+   * What `if (e)` narrows by, where `e` is before a `?.`: TypeScript goes on from there only if
+   * `e` is true. Undefined for a value by which it narrows nothing, such as a call.
+   */
+  private conditionOf(e: ts.Expression, start: CheckedStart): Condition | undefined {
+    const f = this.ctx.factory;
+    if (ts.isParenthesizedExpression(e)) {
+      const inner = this.conditionOf(e.expression, start);
+      return (
+        inner && {
+          ...inner,
+          text: () => preserveSourceMap(f.createParenthesizedExpression(inner.text()), e),
+        }
+      );
+    }
+    if (referenceIn(e)) {
+      const type = start.typeOf(e);
+      return type && this.referenceTo(e, start, type);
+    }
+    if (ts.isOptionalChain(e)) return this.narrowingIn(e, start);
+    if (!ts.isBinaryExpression(e) || !isLogical(e)) return undefined;
+    const left = this.conditionOf(e.left, start);
+    const right = this.conditionOf(e.right, start);
+    const isAnd = e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+    // Of `a || b`, either can be the one that is there.
+    if (!isAnd && !(left && right)) return undefined;
+    const [a, b] = [left ?? this.whole(e.left, start), right ?? this.whole(e.right, start)];
+    return (
+      a &&
+      b && {
+        text: () => f.createBinaryExpression(a.text(), e.operatorToken.kind, b.text()),
+        types: [...a.types, ...b.types],
+        // What `b` assigns is read again only where it is known to be assigned.
+        assigned: isAnd ? [...a.assigned, ...b.assigned] : a.assigned,
+      }
+    );
+  }
+
+  /** The part `e` of the value, written once more. */
+  private whole(e: ts.Expression, start: CheckedStart): Condition | undefined {
+    const visited = this.parts.get(e)?.visited;
+    const type = start.typeOf(e);
+    return visited && type && { text: () => visited, types: [type], assigned: [] };
+  }
+
+  /** The reference `e` where a chain starts. What is assigned in it is assigned there. */
+  private referenceTo(e: ts.Expression, start: CheckedStart, type: ts.Type): Condition {
+    const part = this.parts.get(firstIn(e)!);
+    return { text: () => this.known(e, start), types: [type], assigned: part ? [part] : [] };
+  }
+
+  /**
+   * To be told of before `e`, the value before a `?.`, is visited: the assignment, the comma or
+   * the logical expression that it starts with, and the operands of that.
+   */
+  private keepParts(e: ts.Expression): void {
+    const first = firstIn(e);
+    if (!first || this.parts.has(first)) return;
+    this.parts.set(first, {});
+    if (!isLogical(first)) return;
+    for (const operand of [first.left, first.right]) {
+      this.keepParts(operand);
+      this.parts.set(operand, {});
+    }
+  }
+
+  /** `u = q.shift()`: a read of `u` in the checked text, if the start of the chain has the assignment. */
+  private finishPart(node: ts.Node, part: Part, visited: ts.BinaryExpression): ts.Expression {
+    const kept = (): ts.Expression =>
+      part.by ? this.valueOf(node as ts.BinaryExpression, visited, part.by.typeOf) : visited;
+    return preserveSourceMap(eraseTo(this.ctx.factory, visited, kept), node);
+  }
+
+  /** The value of the assignment `e` once more, or that of a comma's right side. */
+  private valueOf(
+    e: ts.BinaryExpression,
+    visited: ts.BinaryExpression,
+    typeOf: TypeOf
+  ): ts.Expression {
+    const kind = e.operatorToken.kind;
+    if (kind === ts.SyntaxKind.CommaToken) return this.known(e.right);
+    if (kind !== ts.SyntaxKind.EqualsToken) return this.known(e.left);
+    // The value is what is assigned. Read again, the variable can have a wider type.
+    const { typeChecker: checker } = this.ctx;
+    const partsOf = (type: ts.Type): readonly ts.Type[] => {
+      const there = checker.getNonNullableType(type);
+      return there.isUnion() ? there.types : [there];
+    };
+    const right = typeOf(e.right);
+    const given = right ? partsOf(right) : [];
+    // Of an accessor, what `get` returns.
+    const symbol = checker.getSymbolAtLocation(e.left);
+    const declared = partsOf(
+      symbol ? checker.getTypeOfSymbol(symbol) : checker.getTypeAtLocation(e.left)
+    );
+    const isRead = (t: ts.Type): boolean =>
+      declared.length === 1 || given.some((part) => checker.isTypeAssignableTo(part, t));
+    const read = declared.filter(isRead);
+    const isSame = read.length === given.length && read.every((t) => given.includes(t));
+    return isSame ? this.known(e.left) : visited.right;
+  }
+
+  /** The name of a member that a value of any of `types` has if it is there, a function for any value. */
+  private functionOf(types: readonly ts.Type[]): string | undefined {
     const { typeChecker: checker, program } = this.ctx;
-    const there = checker.getApparentType(checker.getNonNullableType(type));
-    return FUNCTIONS_OF_ALL.find((name) => {
-      const { declarations = [] } = checker.getPropertyOfType(there, name) ?? {};
-      const isOfAll = (d: ts.Declaration): boolean =>
-        program.isSourceFileDefaultLibrary(d.getSourceFile());
-      return declarations.length > 0 && declarations.every(isOfAll);
-    });
+    const isOfAll = (d: ts.Declaration): boolean =>
+      program.isSourceFileDefaultLibrary(d.getSourceFile());
+    return FUNCTIONS_OF_ALL.find((name) =>
+      types.every((type) => {
+        const there = checker.getApparentType(checker.getNonNullableType(type));
+        if (there.flags & ts.TypeFlags.Never) return true;
+        const { declarations = [] } = checker.getPropertyOfType(there, name) ?? {};
+        return declarations.length > 0 && declarations.every(isOfAll);
+      })
+    );
   }
 
-  /** The reference `e` once more: `a!?.b` for `a?.b`, with no error of its own for what is before it. */
-  private known(e: ts.Expression): ts.Expression {
+  /**
+   * The reference `e` once more, for `start` if that writes what `e` begins with: `a!.b` for
+   * `a.b`, with no error of its own for what is before it.
+   */
+  private known(e: ts.Expression, start?: CheckedStart): ts.Expression {
     const f = this.ctx.factory;
-    if (ts.isParenthesizedExpression(e)) return this.known(e.expression);
-    if (ts.isNonNullExpression(e)) return f.createNonNullChain(this.known(e.expression));
+    if (ts.isParenthesizedExpression(e)) {
+      const inner = f.createParenthesizedExpression(this.known(e.expression, start));
+      return preserveSourceMap(inner, e);
+    }
+    if (ts.isNonNullExpression(e)) return f.createNonNullChain(this.known(e.expression, start));
+    if (ts.isBinaryExpression(e)) {
+      const { by, visited } = this.parts.get(e) ?? {};
+      if (start && visited && (!by || by === start)) return visited;
+      if (!by || !visited) return this.known(referenceIn(e) ?? e.right);
+      return this.valueOf(e, visited as ts.BinaryExpression, by.typeOf);
+    }
     if (!isAccess(e)) return preserveSourceMap(cloneOf(e), e);
     const type = this.checkedType(e.expression);
-    const isKnown = type !== undefined && !this.isNullable(type);
-    const before = this.known(e.expression);
-    const on = isKnown ? before : f.createNonNullChain(before);
+    const isThere = type && !this.isNullable(linkedType(this.ctx.typeChecker, e, type));
+    const before = this.known(e.expression, start);
+    // Not before a `?.`: a `!` would end the chain, and TypeScript narrows nothing further back.
+    const on = isThere || e.questionDotToken ? before : f.createNonNullChain(before);
     const question = e.questionDotToken && f.createToken(ts.SyntaxKind.QuestionDotToken);
     const made = ts.isPropertyAccessExpression(e)
       ? f.createPropertyAccessChain(on, question, cloneOf(e.name))
       : f.createElementAccessChain(on, question, cloneOf(e.argumentExpression));
-    return preserveSourceMap(made, e);
+    // The JavaScript has no such read, so none that typesugar failed to erase.
+    return preserveSourceMap(
+      eraseTo(f, made, () => made, { isRead: true }),
+      e
+    );
   }
 
   /**
@@ -551,24 +747,30 @@ export class TransformedChains {
     const { rewritten, cut } = this.open[this.open.length - 1] ?? {};
     const start = cut?.tested?.start;
     if (!start || rewritten !== node || Array.isArray(made)) return made;
-    const { name } = rewritten.expression as ts.PropertyAccessExpression;
-    const inChain = (value: ts.Expression): ts.Expression => this.asLink(value, start, name);
+    const inChain = (value: ts.Expression): ts.Expression =>
+      preserveSourceMap(this.asLink(value, start, rewritten), rewritten);
     return preserveSourceMap(eraseTo(this.ctx.factory, made as ts.Expression, inChain), node);
   }
 
   /**
-   * `it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x)`.
-   * The members are ES5's.
+   * `it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x)`, and
+   * `[{ label }].pop()?.label(find(k)!, x)` for a value that TypeScript doesn't narrow. The
+   * members are ES5's.
    */
   private asLink(
     value: ts.Expression,
     { narrowing, isUnsure }: CheckedStart,
-    name: ts.MemberName
+    method: ts.CallExpression
   ): ts.Expression {
     const f = this.ctx.factory;
+    const { name } = method.expression as ts.PropertyAccessExpression;
     const question = f.createToken(ts.SyntaxKind.QuestionDotToken);
     // As links of a chain: anywhere else the factory puts parentheses around one.
-    const call = (on: ts.Expression, name: string, ...args: ts.Expression[]): ts.Expression =>
+    const call = (
+      on: ts.Expression,
+      name: string | ts.Identifier,
+      ...args: ts.Expression[]
+    ): ts.Expression =>
       f.createCallChain(
         f.createPropertyAccessChain(on, undefined, name),
         undefined,
@@ -592,21 +794,24 @@ export class TransformedChains {
         undefined,
         f.createIdentifier("f")
       );
-      const letters = call(call(narrowing, "toString"), "split", f.createStringLiteral(""));
+      const letters = call(call(narrowing(), "toString"), "split", f.createStringLiteral(""));
       from = call(letters, "reduce", first, from);
     }
-    if (isUnsure) from = call(from, "pop");
-    const memberOf = (on: ts.Expression, member: ts.MemberName): ts.Expression =>
-      f.createPropertyAccessChain(on, isUnsure ? question : undefined, cloneOf(member));
+    // An error for the chain so far is where the source's starts, and one for the function is
+    // at the method's name.
+    if (isUnsure) from = call(from, preserveSourceMap(f.createIdentifier("pop"), method));
+    const memberOf = (on: ts.Expression, member: ts.MemberName): ts.Expression => {
+      const mapped = preserveSourceMap(cloneOf(member), name);
+      return f.createPropertyAccessChain(on, isUnsure ? question : undefined, mapped);
+    };
     if (!root || !ts.isCallExpression(value)) {
-      const callee = preserveSourceMap(memberOf(from, name), name);
-      return f.createCallChain(callee, undefined, undefined, [value]);
+      return f.createCallChain(memberOf(from, name), undefined, undefined, [value]);
     }
     const within = (callee: ts.Expression): ts.Expression =>
       ts.isPropertyAccessExpression(callee)
         ? f.createPropertyAccessChain(within(callee.expression), undefined, callee.name)
         : memberOf(from, root);
-    const callee = preserveSourceMap(within(value.expression), name);
+    const callee = within(value.expression);
     return f.createCallChain(callee, undefined, value.typeArguments, value.arguments);
   }
 
@@ -704,6 +909,38 @@ function cloneOf<T extends ts.Expression>(e: T): T {
   return cloneWithoutComments(e);
 }
 
+/**
+ * The expression in `node` that is run again and again, with no list of statements around it:
+ * the body of an arrow, the value of a class field, and what is worked out for a parameter.
+ */
+function runOnItsOwn(node: ts.Node): ts.Expression | undefined {
+  if (ts.isArrowFunction(node)) return ts.isBlock(node.body) ? undefined : node.body;
+  if (ts.isPropertyDeclaration(node) || ts.isParameter(node)) return node.initializer;
+  if (isSyntheticNode(node)) return undefined;
+  const isInParameter = (e: ts.Node): boolean =>
+    ts.isBindingElement(e) && ts.isParameter(ts.walkUpBindingElementsAndPatterns(e));
+  if (ts.isBindingElement(node)) return isInParameter(node) ? node.initializer : undefined;
+  if (ts.isComputedPropertyName(node) && isInParameter(node.parent)) return node.expression;
+  return undefined;
+}
+
+/** What `e` starts with, if that has an operator: `u = q.shift()` in `(u = q.shift())?.find()`. */
+function firstIn(e: ts.Expression): ts.BinaryExpression | undefined {
+  while (isLink(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
+    e = e.expression;
+  }
+  return ts.isBinaryExpression(e) && !isSyntheticNode(e) ? e : undefined;
+}
+
+/** `a && b`, `a || b`, `a ?? b` */
+function isLogical({ operatorToken: { kind } }: ts.BinaryExpression): boolean {
+  return (
+    kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    kind === ts.SyntaxKind.BarBarToken ||
+    kind === ts.SyntaxKind.QuestionQuestionToken
+  );
+}
+
 function isDirective(s: ts.Statement): boolean {
   return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
 }
@@ -752,7 +989,7 @@ function referenceIn(e: ts.Expression): ts.Expression | undefined {
     (ts.isElementAccessExpression(e) &&
       (ts.isStringLiteralLike(e.argumentExpression) ||
         ts.isNumericLiteral(e.argumentExpression) ||
-        ts.isIdentifier(e.argumentExpression)));
+        rootOf(e.argumentExpression) !== undefined));
   if (!isRead) return undefined;
   const { expression } = e;
   return expression.kind === ts.SyntaxKind.SuperKeyword || referenceIn(expression) ? e : undefined;

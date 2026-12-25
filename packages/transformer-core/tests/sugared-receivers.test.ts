@@ -969,6 +969,16 @@ log(${expr});`);
     expect(logged).toEqual([value]);
   });
 
+  it.each([
+    `(names?.firstOf() ?? "x").shout()`,
+    `(names?.firstOf() || "x").shout()`,
+    `(first = names?.firstOf())?.shout()`,
+    `(first ? names?.firstOf() : "x")?.shout()`,
+  ])("a value that a call after a `?.` can make: %s", (expr) => {
+    const { diagnostics } = run(`export const f = (names?: string[], first?: string) => ${expr};`);
+    expect(diagnostics).toEqual([warning(it_, "shout")]);
+  });
+
   it("is no warning for a name that a built-in type has a method of", () => {
     const { logged, diagnostics } = run(`
 import { map, values } from "./made";

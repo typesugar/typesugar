@@ -465,7 +465,8 @@ export function isMadeWithSugar(
   };
   const isSugar = (call: MethodCall): boolean => {
     const type = checker.getTypeAtLocation(call.expression.expression);
-    return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, type);
+    const linked = linkedType(checker, call.expression, type);
+    return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, linked);
   };
   /** `pick(users.sortBy(f))`, unless `pick` is declared to return `any`. */
   const takesOne = (call: ts.CallExpression | ts.NewExpression): boolean =>
