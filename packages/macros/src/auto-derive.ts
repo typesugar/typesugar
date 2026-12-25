@@ -3069,7 +3069,7 @@ function cloneInstanceCall(
   x: string,
   options: FieldLookup = {}
 ): string | undefined {
-  const lookup = { inPlace: () => true, skipsStd: true, ...options };
+  const lookup = { inPlace: () => true, skipsStd: true, isCopy: true, ...options };
   const found = fieldInstance(ctx, fieldTypeclassRef(STD_CLONE), t, lookup);
   return found && `${refText(ctx, found)}.clone(${x})`;
 }
@@ -3133,7 +3133,8 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
       : undefined;
   }
   // Functions are shared, like Rc, if they have no instance.
-  if (isFunctionType(t) || isLibFunction(ctx, t)) return cloneInstanceCall(g, t, x);
+  if (isFunctionType(t) || isLibFunction(ctx, t))
+    return cloneInstanceCall(g, t, x, { isNew: true });
 
   // Arrays and tuples: element-wise, through the element type's Clone.
   const elem = arrayElementType(ctx, t);

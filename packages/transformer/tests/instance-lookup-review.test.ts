@@ -530,7 +530,11 @@ class Coin { constructor(readonly n: number) {} }
 /** @derive(Clone) */ export interface Purse { one: Coin | null; two?: Coin | null; three?: Coin }
 `,
   });
-  expect(said).toBe("");
+  // 0.5 used cloneCoin for that.
+  expect(said).toContain(
+    "[TS9054] `two` is now copied by cloneMaybe. typesugar 0.5 used cloneCoin"
+  );
+  expect(said).toContain("const cloneCoinNull: Clone<Coin | null> = cloneCoin;");
   expect(code).toContain("one: cloneMaybe.clone(a.one)");
   expect(code).toContain("two: cloneMaybe.clone(");
   expect(code).toContain("three: cloneCoin.clone(");

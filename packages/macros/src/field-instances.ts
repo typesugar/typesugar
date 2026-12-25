@@ -51,7 +51,7 @@ import {
   type Without,
 } from "./instance-lookup.js";
 import { isSameReference } from "./one-type.js";
-import { previousInstance } from "./previous-answers.js";
+import { previousAnswer } from "./previous-answers.js";
 import {
   goalOf,
   isSameType,
@@ -135,6 +135,8 @@ export interface FieldUse {
 export interface FieldChange {
   readonly field: string;
   readonly type: ts.Type;
+  /** How to write the type, if the checker has none for it. */
+  readonly typeText?: string;
   readonly previous: PlacedInstance;
   readonly now?: Found;
   /** For one that isn't found by the lookup of instances: `Money.Eq`. */
@@ -636,6 +638,10 @@ export interface FieldLookup {
   readonly inPlace?: () => boolean | Found;
   /** The derive makes the same as std's instances do, so those aren't used. */
   readonly skipsStd?: boolean;
+  /** 0.5.0 handled such a field in place, whatever was in scope ({@link FieldUse.isNew}). */
+  readonly isNew?: boolean;
+  /** A copy: 0.5.0 made it with an instance for a similar type too, or in place if there was none. */
+  readonly isCopy?: boolean;
 }
 
 /**
@@ -648,34 +654,86 @@ export function fieldInstance(
   ctx: MacroContext,
   tc: TypeclassRef,
   t: ts.Type,
-  { optional = false, probe = false, inPlace = () => false, skipsStd = false }: FieldLookup = {}
+  {
+    optional = false,
+    probe = false,
+    inPlace = () => false,
+    skipsStd = false,
+    isNew = false,
+    isCopy = false,
+  }: FieldLookup = {}
 ): Found | undefined {
   const all = membersOf(t);
   const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
   const goal = written.length === all.length ? goalOf(t) : goalOfSome(written);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
-  if (!probe) notePrevious(ctx, { typeclass: tc, type: goal.type ?? t }, { now: found, skipsStd });
+  let hadNone = false;
+  if (!probe) {
+    const base = ctx.typeChecker.getNonNullableType(t);
+    const whole = written.length === all.length ? t : goal.type;
+    const isNull = written.some((m) => m.flags & ts.TypeFlags.Null);
+    // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
+    // or if nothing here was for the type with its `null`, it looked for the type without them.
+    const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];
+    const asked = new Set(isNull && !found ? first : optional || isNull ? [...first, base] : first);
+    hadNone = [...asked].every((type) => {
+      const isUnsettled = type !== whole;
+      const now = {
+        now: found,
+        type: goal.type ?? t,
+        typeText: whole ? undefined : orNull(ctx, base),
+      };
+      return notePrevious(ctx, { typeclass: tc, type }, { ...now, skipsStd, isUnsettled, isCopy });
+    });
+  }
   if (!found) {
     progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.at);
     return undefined;
   }
-  if (!probe) recordUse(ctx, tc, t, found, goal, { isNew: false, inPlace });
+  // Only a program for this version has a generic one.
+  const isFirst = isCopy && hadNone && !found.instance.resolved.generic;
+  if (!probe) recordUse(ctx, tc, t, found, goal, { isNew: isNew || isFirst, inPlace });
   return found;
 }
 
-/** Notes what 0.5.0 used for a field, if that is another instance than `now`. */
+/** `X | null`, for an optional field: the checker gives only the type with its `undefined`. */
+function orNull({ typeChecker }: MacroContext, type: ts.Type): string {
+  const inUnion = ts.TypeFormatFlags.InElementType | ts.TypeFormatFlags.NoTruncation;
+  return `${typeChecker.typeToString(type, undefined, inUnion)} | null`;
+}
+
+/** Notes what 0.5.0 used for a field, if that is another instance than `now`. Returns whether it had none. */
 export function notePrevious(
   ctx: MacroContext,
   sought: InstanceType,
-  { now, nowText, skipsStd = false }: Pick<FieldChange, "now" | "nowText"> & FieldLookup
-): void {
+  {
+    now,
+    nowText,
+    type = sought.type,
+    typeText,
+    skipsStd = false,
+    isUnsettled = false,
+    isCopy = false,
+  }: Partial<Pick<FieldChange, "now" | "nowText" | "type" | "typeText">> &
+    Pick<FieldLookup, "skipsStd" | "isCopy"> & {
+      /** 0.5.0 asked for another type than `now` is for. */
+      readonly isUnsettled?: boolean;
+    }
+): boolean {
   const { field, changes } = progress;
-  if (progress.without) return;
-  const previous = previousInstance(ctx, sought, now);
+  if (progress.without) return false;
+  const previous = previousAnswer(ctx, sought, now, {
+    within: progress.at,
+    isUnsettled,
+    match: isCopy ? "assignable" : undefined,
+  });
+  if (previous === "none") return true;
   // Of std's own, the derive does the same in place.
-  if (!previous || (!now && skipsStd && previous.isStd)) return;
-  if (changes.some((c) => c.field === field && c.previous.identity === previous.identity)) return;
-  changes.push({ field, type: sought.type, previous, now, nowText });
+  if (previous === "the same" || (!now && skipsStd && previous.isStd)) return false;
+  if (!changes.some((c) => c.field === field && c.previous.identity === previous.identity)) {
+    changes.push({ field, type, typeText, previous, now, nowText });
+  }
+  return false;
 }
 
 /** Why {@link fieldInstance} found none for `type`, when that was the last it was asked for. */

@@ -100,12 +100,12 @@ function replacedInstances(
   }
   const isAlone = groups.size + others === 1;
   return [...groups].map(([key, fields]) => {
-    const [{ type, previous, now, nowText }] = fields;
+    const [{ type, typeText, previous, now, nowText }] = fields;
     return {
       fields,
       answer: `${handledBy(typeclass)} ${key.split("\0")[0]}`,
       before: `used ${nameOf(previous)}`,
-      change: changeText(ctx, { typeclass, type }, previous, now, { nowText, isAlone }),
+      change: changeText(ctx, { typeclass, type }, previous, now, { nowText, typeText, isAlone }),
     };
   });
 }

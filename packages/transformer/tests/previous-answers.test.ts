@@ -320,6 +320,71 @@ export { lines };`,
   ).toEqual(["This Eq<string[]> is now words. typesugar 0.5 used lines"]);
 });
 
+describe("derived fields with every instance tagged", () => {
+  const FIELD = `import type { Clone, Eq } from "@typesugar/std";
+export interface X { n: number }
+export interface Box<T = string> { v: T }
+`;
+  const eq = (name: string, type: string) =>
+    `/** @impl */ export const ${name}: Eq<${type}> = null!;\n`;
+  const clone = (name: string, type: string) =>
+    `/** @impl */ export const ${name}: Clone<${type}> = null!;\n`;
+
+  it.each([
+    [
+      "an optional field, whose `undefined` 0.5 looked for too",
+      `${eq("eqMaybe", "X | undefined")}${eq("eqX", "X")}/** @derive(Eq) */ export interface W { f?: X }`,
+      "`f` is now compared by eqX. typesugar 0.5 used eqMaybe",
+    ],
+    [
+      "one that std has an instance for",
+      `${eq("eqDay", "Date | undefined")}/** @derive(Eq) */ export interface W { on?: Date }`,
+      "`on` is now compared by eqDate. typesugar 0.5 used eqDay",
+    ],
+    [
+      "one that can be null too, where 0.5 looked for the type alone",
+      `${eq("eqNull", "X | null")}${eq("eqX", "X")}/** @derive(Eq) */ export interface W { f?: X | null }`,
+      "`f` is now compared by eqNull. typesugar 0.5 used eqX",
+    ],
+    [
+      "one that 0.5 copied in place then",
+      `${clone("cloneNull", "X | null")}/** @derive(Clone) */ export interface W { f?: X | null }`,
+      "`f` is now copied by cloneNull. typesugar 0.5 ignored it",
+    ],
+    [
+      "a function, which 0.5 shared",
+      `${clone("cloneFn", "() => void")}/** @derive(Clone) */ export interface W { f: () => void; n: number }`,
+      "`f` is now copied by cloneFn. typesugar 0.5 ignored it",
+    ],
+    [
+      "a type with the same fields, which 0.5 copied in place",
+      `/** @impl Clone<Box> */ export const cloneBox: Clone<Box> = null!;
+/** @derive(Clone) */ export interface W { f: { v: string } }`,
+      "`f` is now copied by cloneBox. typesugar 0.5 ignored it",
+    ],
+    [
+      "one with a second instance, which has no tag",
+      `${clone("one", "X")}export const two: Clone<X> = null!;
+/** @derive(Clone) */ export interface W { f: X }`,
+      "`f` is now copied by one. typesugar 0.5 ignored it",
+    ],
+  ])("%s", (_, code, expected) => {
+    expect(changes({ "main.ts": FIELD + code })).toEqual([expected]);
+  });
+
+  it("not where 0.5 used the same one, nor for a generic one, which only a program for this version has", () => {
+    expect(
+      changes({
+        "main.ts": `${FIELD}${eq("eqX", "X")}${clone("cloneNull", "X | null")}
+export interface Tin<A> { v: A }
+/** @impl */ export function cloneTin<A>(A: Clone<A>): Clone<Tin<A>> { return null!; }
+/** @derive(Eq, Clone) */ export interface W { a?: X; b: X | null }
+/** @derive(Clone) */ export interface V { t: Tin<string>; d?: Date | null }`,
+      })
+    ).toEqual([]);
+  });
+});
+
 describe("no warning", () => {
   it.each([
     [
