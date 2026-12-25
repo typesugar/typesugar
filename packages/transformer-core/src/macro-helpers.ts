@@ -12,6 +12,7 @@ import {
   tryExpandGenericDerive,
   tryExtractSumType,
   describeSumTypeProblem,
+  builtinUnder,
   reportFieldUses,
   reportUnionProblem,
   type SumType,
@@ -1066,7 +1067,9 @@ export function expandDeriveDecorator(
       continue;
     }
 
-    if (strategy?.readsType) {
+    // The methods of a built-in underneath aren't fields: the derive says why it is refused.
+    const isBuiltin = !!typeInfo.type && !!builtinUnder(ctx.program, typeInfo.type);
+    if (strategy?.readsType && !isBuiltin) {
       for (const field of fields) {
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx

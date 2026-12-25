@@ -131,7 +131,7 @@ import {
   unwrittenMembers,
 } from "./union-members.js";
 import { fieldsAsWritten } from "./field-order.js";
-import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
+import { builtinUnder, isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
  * Parse cached/generated derivation text (the string cache contract — see the
@@ -836,6 +836,9 @@ function deriveViaGeneric(
         `${typeclassName}<${typeName}> */).`,
     });
     return { expression: null, trace, builtin: true };
+  }
+  if (typeSymbol) {
+    refuseBuiltinUnder(ctx, concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(typeSymbol));
   }
 
   // L1 fast path: return in-memory cached derivation
@@ -2265,8 +2268,21 @@ function fieldEq(
   return eqExprFromText(meta.fieldTypes![i], x, y);
 }
 
+/** Refuses to take a type apart into its fields when it holds more than those ({@link builtinUnder}). */
+function refuseBuiltinUnder(ctx: MacroContext, type: ts.Type): void {
+  const builtin = builtinUnder(ctx.program, type);
+  if (!builtin) return;
+  const [name, under] = [type, builtin].map((t) => ctx.typeChecker.typeToString(t));
+  throw new DerivationRefused(
+    `${name === under ? "it" : name} is a ${under} underneath, and only the methods of a built-in ` +
+      `reach what it holds, so a derive can't see it. Make the ${under} a field of the type, or ` +
+      `write the instance by hand`
+  );
+}
+
 /** Data fields of a sum variant, excluding the discriminant. */
 function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): DataProperty[] {
+  refuseBuiltinUnder(ctx, vt);
   return [
     ...dataProperties(ctx, vt, false).filter((p) => p.name !== discriminant),
     ...symbolFields(ctx, vt),
@@ -3342,6 +3358,7 @@ function isClassInstanceType(ctx: MacroContext, t: ts.Type): boolean {
 function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): string {
   const { ctx } = g;
   const checker = ctx.typeChecker;
+  refuseBuiltinUnder(ctx, t);
   const isClass = isClassInstanceType(ctx, t);
   if (isClass) {
     const problem = classCloneProblem(ctx, t);

@@ -151,6 +151,40 @@ export function isBuiltinObjectType(program: ts.Program, type: ts.Type, depth = 
 }
 
 /**
+ * The built-in under a type: one of its bases, or a member of its intersection,
+ * that TypeScript's lib declares and that has a method (`Set<string>` for
+ * `interface Tags extends Set<string> {}`). What it holds is only reachable
+ * through its methods, so a type's fields don't say it, and no instance can be
+ * built from them. `Error` has no method there: an error's fields are its own.
+ *
+ * Read from the declarations, by where they are, not by their names. Not for a
+ * union: ask it of each member.
+ */
+export function builtinUnder(program: ts.Program, type: ts.Type, depth = 0): ts.Type | undefined {
+  const checker = program.getTypeChecker();
+  if (checker.isTupleType(type)) return type;
+  const isInLib = type.symbol?.declarations?.some(
+    (d) => ts.isInterfaceDeclaration(d) && program.isSourceFileDefaultLibrary(d.getSourceFile())
+  );
+  if (isInLib && type.getProperties().some((p) => p.flags & ts.SymbolFlags.Method)) return type;
+  if (depth > 20 || !(type.flags & ts.TypeFlags.StructuredType)) return undefined;
+  const under = (t: ts.Type): ts.Type | undefined => builtinUnder(program, t, depth + 1);
+  if (type.isIntersection()) return type.types.map(under).find((t) => t !== undefined);
+  const { objectFlags } = type as ts.ObjectType;
+  if (objectFlags & ts.ObjectFlags.Mapped) {
+    const source = mappedTypeSource(checker, type);
+    return source && under(source);
+  }
+  const declared =
+    objectFlags & ts.ObjectFlags.Reference ? (type as ts.TypeReference).target : type;
+  if (!declared.isClassOrInterface()) return undefined;
+  return checker
+    .getBaseTypes(declared)
+    .map(under)
+    .find((t) => t !== undefined);
+}
+
+/**
  * The type a homomorphic mapped type maps (`T` in `{ [P in keyof T]: ... }`,
  * or in `{ [P in K]: ... }` with `K extends keyof T`): the type parameter's
  * index in the alias declaring the mapped type, looked up in the type

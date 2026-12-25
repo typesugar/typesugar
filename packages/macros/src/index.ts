@@ -43,6 +43,7 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 // registration of typeInfo macro. Import it separately when needed.
 
 // Re-export for programmatic use
+export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
 export {
   comptimeMacro,
