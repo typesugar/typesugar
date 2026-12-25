@@ -311,7 +311,9 @@ export {
   assignmentTargets,
   isConstVariable,
   isOwnTarget,
+  isPrimitive,
   isStructuredClone,
+  skipWrappers,
 } from "./assignment-targets.js";
 
 // The labeled statements of a function body, at any depth
@@ -373,7 +375,9 @@ export {
   receiverMatchesFirstParam,
   acceptsArgumentCount,
   eraseGenericReturnType,
+  inferredFrom,
   rewrittenArgumentCount,
+  type TypeArguments,
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,

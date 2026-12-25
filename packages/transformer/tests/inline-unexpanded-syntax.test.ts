@@ -371,6 +371,23 @@ describe("a body in, or a type from, another file", () => {
     expect(same({ "ext.ts": ext, "main.ts": main })).toBe(9);
   });
 
+  it.each([
+    ["an element", "(4).pair()[0].plus(n)"],
+    ["a field, through `!`", "(4).boxed()!.item.plus(n)"],
+    ["what a function made with one returns", "(4).adder()(0).plus(n)"],
+  ])("a method on a part of such a value: %s", (_, body) => {
+    const ext = `/** @extension */ export function plus(n: number, k: number): number { return n + k; }
+      /** @extension */ export function pair(n: number): [number, number] { return [n, n]; }
+      /** @extension */ export function boxed(n: number): { item: number } { return { item: n }; }
+      /** @extension */ export function adder(n: number): (k: number) => number { return (k) => n + k; }`;
+    const main = `import { plus, pair, boxed, adder } from "./ext";
+      interface Codec<T> { enc(x: T): number }
+      const codec: Codec<number> = { enc: (n: number): number => ${body} };
+      ${HIDE}export const seen = codec.enc(5);
+      export const plain = hide(codec).enc(5);`;
+    expect(same({ "ext.ts": ext, "main.ts": main })).toBe(9);
+  });
+
   it("an instance whose own file has the operator's import", () => {
     const rule = `import type { Eq } from "@typesugar/std";
       import "@typesugar/std/syntax/eq/ops";

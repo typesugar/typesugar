@@ -18,10 +18,10 @@ export const same = p.equals({ x: 1 });
 export const operand = p.equals(/*!TS2345@expanded*/5);
 export const noSuch = Point.Eq./*!TS2339@expanded*/nope(p);
 
-// Not rewritten past the first call: a TypeError at run time.
+// Valid: a call on what an extension call returns.
 /** @extension */
 export function half(x: number): number { return x / 2; }
-export const chained = (8).half()./*!TS2339@expanded*/half();
+export const chained = (8).half().half();
 
 // Valid: a same-file instance, and a derive on an alias.
 export interface M { m: number }

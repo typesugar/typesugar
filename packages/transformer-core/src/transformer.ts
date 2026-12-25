@@ -1712,6 +1712,7 @@ class MacroTransformer {
         this.verbose,
         this.visit.bind(this),
         this.resolveMacroFromSymbol.bind(this),
+        this.resolveExtensionFromImports.bind(this),
         node
       );
       if (opaqueResult !== undefined) {
