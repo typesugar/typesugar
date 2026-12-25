@@ -532,8 +532,9 @@ class field that is only set in the constructor, or for what a generator yields.
 Two more things keep a call as written:
 
 - An object with a field of the method's name, when the type of that field is made of type parameters
-  (`Record<"clone", T[K]>`) and what the call was given has a method or holds a function: the field may be
-  that function, so the call stays as written, with a warning.
+  (`Record<"clone", T[K]>`; in a `Record<string, Partial<T>>`, a field can have any name) and what the call was
+  given has a method or holds a function: the field may be that function, so the call stays as written, with a
+  warning.
 - A chain of more than a few hundred calls, which is too deep for the stack. The limit is about 150 calls
   when many of them have a `!` or an index after them, or nest the type deeper. Near the limit the type
   can't be told, which is a warning; beyond it there is an error.
