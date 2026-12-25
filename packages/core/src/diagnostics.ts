@@ -656,18 +656,33 @@ An instance that comes with its own type is expected: no warning for \`eqColor\`
   seeAlso: "https://typesugar.org/errors/TS9053",
 };
 
-// remove-in 0.7.0: TS9054 for derived fields (`field-changes.ts` in @typesugar/macros), and its page
+// remove-in 0.7.0: TS9054, with `previous-answers.ts` and `field-changes.ts` in @typesugar/macros, and its page
 export const TS9054: DiagnosticDescriptor = {
   code: 9054,
   severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
   explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
-upgrade only, and goes in a later release.
+upgrade only, and goes in a later release. There are three reasons for it.
 
-A derive now uses the instance in scope for a field that is a primitive, a literal,
-an enum, a brand, an array or a tuple. In 0.5 it compared, copied or wrote these
-itself, whatever was in scope:
+1. A value has no \`@impl\` tag. In 0.5 its type was enough. Now nothing uses it by
+itself, and the code gets another instance, or none:
+
+  const caseless: Eq<string> = { ... };
+  summon<Eq<string>>();   // now eqString. In 0.5: caseless
+
+To use it as before, add the tag: \`typesugar fix\` does that. A value from a package
+can't be given one, so declare it in your file, as the help shows. To keep the new
+answer, declare that one. For an operator that is meant to compare references, write
+\`Object.is(a, b)\`.
+
+2. Another instance is a better match. 0.5 used the nearest, and now the best match
+comes first: \`Eq<Pair<A, string>>\` before one for a type with the same fields. To use
+the other one, declare it for this type.
+
+3. A derived field uses an instance that 0.5 ignored. For a field that is a primitive,
+a literal, an enum, a brand, an array or a tuple, 0.5 wrote the code itself, whatever
+was in scope:
 
   /** @impl */ const caseless: Eq<string> = { ... };
   /** @derive(Eq) */ interface User { name: string }   // 0.5: a.name === b.name
@@ -676,11 +691,7 @@ To keep the new behavior, do nothing. To go back, remove the \`@impl\` tag from 
 instance, or declare another one in the file, as the help shows.
 
 With an instance of \`Json\`, the stored form changes too: JSON that an earlier
-version wrote may no longer be read back.
-
-The derived code reads the instance when it is called. If that happens while the
-file loads, the instance has to stand above the call, and is best declared above the
-type. The help says so when it stands below.`,
+version wrote may no longer be read back.`,
   seeAlso: "https://typesugar.org/errors/TS9054",
 };
 
