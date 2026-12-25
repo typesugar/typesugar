@@ -177,6 +177,24 @@ export const f3 = (): Rational => 5;
 const count = a * b;
 export const o1: { count: string } = { count };
 `,
+      // TypeScript stops at the first part of a literal or a call that doesn't
+      // fit. Once that is a rewritten value, the next error has to be found.
+      "src/rest.ts": `${HEADER}
+interface Row { name: string; amount: Rational }
+declare function take(r: { amount: Rational }, n: string): void;
+declare function lazy(f: () => Rational, n: string): void;
+export const missing: Row = { amount: a * b };
+export const extra: Row = { name: "x", amount: a * b, more: 1 };
+export const short: [Rational, string] = [a * b];
+export const long: [Rational] = [a * b, 5];
+export const spread: Row = { ...{ name: 5 }, amount: a * b };
+export const nested: { r: Row } = { r: { amount: a * b } };
+export function returned(): Row { return { amount: a * b }; }
+export const arrow = (): Row => ({ amount: a * b });
+take({ amount: a * b }, 5);
+lazy(() => a * b, 5);
+export const either: { v: Rational; w: string } | { v: string; w: number } = { v: a * b, w: 1 };
+`,
     });
     // With overloads, the contextual type is the overload TypeScript chose for
     // the `number` it sees; another may take the rewritten Rational (review 7).
@@ -252,19 +270,30 @@ console.log(rationalToString(s3), s4);
     expect(errors, r.output).toHaveLength(6);
   });
 
-  it("a field, an arrow body, an element: an error only where the result doesn't fit", () => {
+  it("a field, an arrow body, an element: an error where the result, or what is around it, doesn't fit", () => {
     const { output } = check(places);
     const errors = [...output.matchAll(/(\w+\.ts\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
     expect(errors, output).toEqual([
       "wrong.ts(9,26): error TS2322",
       "wrong.ts(9,39): error TS2322",
-      "wrong.ts(10,59): error TS2322",
+      "wrong.ts(10,52): error TS2322",
       "wrong.ts(11,44): error TS2322",
       "wrong.ts(12,44): error TS2322",
       "wrong.ts(13,30): error TS2322",
       "wrong.ts(14,14): error TS2322",
       "wrong.ts(15,35): error TS2322",
       "wrong.ts(17,40): error TS2322",
+      "rest.ts(11,14): error TS2741",
+      "rest.ts(12,55): error TS2353",
+      "rest.ts(13,14): error TS2322",
+      "rest.ts(14,14): error TS2322",
+      "rest.ts(15,14): error TS2322",
+      "rest.ts(16,37): error TS2741",
+      "rest.ts(17,35): error TS2741",
+      "rest.ts(18,34): error TS2741",
+      "rest.ts(19,25): error TS2345",
+      "rest.ts(20,19): error TS2345",
+      "rest.ts(21,14): error TS2322",
     ]);
   });
 

@@ -3600,6 +3600,12 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
  * rewrite's own decision), and its rewritten type is assignable to the
  * target.
  *
+ * In a literal, an arrow body or an argument, TypeScript reports the first
+ * part that doesn't fit and stops, so a missing field or a wrong later
+ * argument goes unsaid once this error is dropped: `typesugar check`/`build`
+ * check those places in the expansion (strict-check.ts BLIND_SPOT_RULES). The
+ * editor doesn't.
+ *
  * tsc reports only the FIRST failing argument of a call, so suppressing the
  * TS2345 on `g(a * b, 5)`'s `a * b` would hide `5`'s error: the later
  * arguments are re-checked (`replacementDiagnostics`), each typed as
@@ -4035,7 +4041,8 @@ function rewrittenValueMisuse(
       )
     : expandedCodeError(
         sourceFile,
-        outer,
+        // On a field's name, where TypeScript reports it on the expanded code.
+        ts.isPropertyAssignment(parent) ? parent.name : outer,
         2322,
         `Type '${checker.typeToString(R)}' is not assignable to type '${checker.typeToString(target)}'.`,
         note

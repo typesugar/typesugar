@@ -332,8 +332,9 @@ export function mapExpandedDiagnostics(
  * the expansion makes checkable: they hide "Cannot find name" for the names
  * a construct binds (a comprehension's steps, a `match:` case's pattern, an
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
- * use of those names is unchecked as written. Matched by rule name, the
- * registry's key.
+ * use of those names is unchecked as written; and RewrittenOperatorResult,
+ * which hides the one error TypeScript gives for a literal or a call
+ * (rewrittenValueRegions). Matched by rule name, the registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -345,6 +346,7 @@ const BLIND_SPOT_RULES = new Set([
   "MatchSwitch",
   "ContractBlock",
   "MacroCallChain",
+  "RewrittenOperatorResult",
 ]);
 
 /** The chain methods of a fluent `match()` (std's match.ts parseArms). */
@@ -447,6 +449,39 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
   return sinks;
 }
 
+/**
+ * What the source check leaves unchecked around a rewritten operator's value
+ * whose error the RewrittenOperatorResult rule hid. In an object or array
+ * literal, an arrow function's body or an argument, TypeScript reports the
+ * one part that doesn't fit and stops: `{ amount: a * b }` with `name`
+ * missing is an error on `amount` only, and a wrong later argument of the
+ * call isn't mentioned. So: the outermost of those around the value, and
+ * where that one's own value meets a type (chainSinks). None when the value
+ * is directly what is assigned or returned: the rule judged the whole of it.
+ */
+function rewrittenValueRegions(node: ts.Node, sf: ts.SourceFile): Array<[number, number]> {
+  // On a field, the error is on its name.
+  const isField = (n: ts.Node | undefined): n is ts.Node =>
+    n !== undefined && (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n));
+  const from = isField(node.parent) ? node.parent : node;
+  let outermost: ts.Node | undefined;
+  for (let n = from, p = n.parent; p; n = p, p = p.parent) {
+    if (ts.isArrowFunction(p) && p.body !== n) break;
+    if (!ts.isExpression(p) && !isField(p) && !ts.isSpreadAssignment(p)) break;
+    if (
+      ts.isObjectLiteralExpression(p) ||
+      ts.isArrayLiteralExpression(p) ||
+      ts.isArrowFunction(p) ||
+      ts.isCallExpression(p) ||
+      ts.isNewExpression(p)
+    ) {
+      outermost = p;
+    }
+  }
+  if (!outermost) return [];
+  return [[outermost.getStart(sf), outermost.end], ...chainSinks(from, sf)];
+}
+
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
 
@@ -496,7 +531,8 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * the constructs where a {@link BLIND_SPOT_RULES} rule hid a diagnostic: the
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
- * outermost fluent `match()` chain around it. The
+ * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
+ * literal or call around it (rewrittenValueRegions). The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -508,6 +544,14 @@ export function blindSpotRegions(
   for (const { diagnostic: d, rule } of suppressed) {
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
+    if (rule === "RewrittenOperatorResult") {
+      const spans = rewrittenValueRegions(deepestNodeAt(sf, d.start), sf);
+      if (spans.length > 0) {
+        const key = path.resolve(sf.fileName);
+        regions.set(key, [...(regions.get(key) ?? []), ...spans]);
+      }
+      continue;
+    }
     if (rule === "MacroCallChain") {
       // A fluent chain is an expression: the region is the whole chain, and
       // the places its value is checked against a type (chainSinks). An

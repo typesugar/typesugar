@@ -31,7 +31,8 @@ for `+` and comparisons) whose result it types as `number`. `typesugar check` an
 TS2322 of its value where the instance type is expected: an argument
 (`rationalToString(product)`), a `return`, a field (`{ total: a * b }`), an arrow body
 (`(x: Rational): Rational => x * x`). The other arguments of that call are still checked
-(`g(a * b, 5)` with a `string` parameter is an error at `5`). A rewritten value used
+(`g(a * b, 5)` with a `string` parameter is an error at `5`). So is the rest of the
+literal: in `{ total: a * b }`, a missing field is an error, though the editor doesn't show it. A rewritten value used
 as a number is an error, as it is in the compiled code: `(a * b).toFixed(2)` (TS2339),
 `const n: number = a * b` (TS2322), `Math.sqrt(a * b)` (TS2345), and `a * b > 0` when
 `>` itself isn't rewritten (TS2365). An overloaded function is judged by all its
