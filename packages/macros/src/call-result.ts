@@ -175,11 +175,13 @@ function unread(checker: ts.TypeChecker, { type, parameters }: Value): Value {
     // What an element holds isn't looked at.
     return depth > 0 && !checker.getIndexTypeOfType(given, ts.IndexKind.Number);
   };
-  const given = [...(parameters?.values() ?? [])].flat();
+  // One that something is known of: another argument can add `any` to it (`sortBy(users, (u) => u.age)`).
+  const isPlainOne = (values: readonly Value[]): boolean => {
+    const known = values.filter((v) => !(v.type.flags & ts.TypeFlags.Any));
+    return known.length > 0 && known.every((v) => isPlain(v.type));
+  };
   const isPlainArray =
-    erased &&
-    isEachArray(checker, erased) &&
-    given.every((v) => isDeclaredAny(v.type) || isPlain(v.type));
+    erased && isEachArray(checker, erased) && [...(parameters?.values() ?? [])].every(isPlainOne);
   return isPlainArray ? { type: erased, isUnreadArray: true } : { type: checker.getAnyType() };
 }
 

@@ -188,9 +188,11 @@ export function pick<T, K extends keyof T>(self: T, keys: readonly K[]): Pick<T,
 /** An array of a class of its own, in a mapped type. */
 export class Wallet extends Array<Money> { clone(): string { return "own"; } }
 export function frozen<T extends readonly unknown[]>(self: T): Readonly<T> { return self; }
+export function listIn<T>(self: T): T extends { v: infer V extends readonly unknown[] } ? V : never { return (self as any).v; }
 export function castAll<A>(self: A | readonly A[]): A[] { return Array.isArray(self) ? self : [self as A]; }
 /** What a function, a class or an object takes. */
 export function argOf<F>(self: F, v: unknown): F extends (x: infer X) => unknown ? X : never { return v as any; }
+export function takenBy<T>(self: T[][keyof T[]]): T | undefined { return new Money(1) as any; }
 export function argOfNew<C>(self: C, v: unknown): C extends new (x: infer X) => unknown ? X : never { return v as any; }
 export function itemOf<S>(self: S, v: unknown): S extends { add(x: infer X): void } ? X : never { return v as any; }
 /** Members under names that the call gives. */
@@ -661,7 +663,7 @@ log(${expr});`);
 
   describe("where a part of the type says nothing of its methods", () => {
     const PARTS_HEAD = `
-import { Money, Wallet, clone, entries, size, head, take, chunk, drop, sortBy, order, same, copy, pair, second, secondOf, listed, omit, hide, pick, frozen, castAll, argOf, argOfNew, itemOf, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
+import { Money, Wallet, clone, entries, size, head, take, chunk, drop, sortBy, order, same, copy, pair, second, secondOf, listed, omit, hide, pick, frozen, listIn, castAll, argOf, takenBy, argOfNew, itemOf, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
 const ms = [new Money(1), new Money(2)];
 const plain = [{ id: 1 }];
 const grid = [[1, 2], [3]];
@@ -693,8 +695,10 @@ const grid = [[1, 2], [3]];
       `ms[0].pick(["clone"])!`,
       `ms[0].pick(["id", "clone"])!`,
       `new Wallet().frozen()!`,
+      `({ v: new Wallet() }).listIn().frozen()!`,
       `(ms as { id: number } | Money[]).castAll().firstOf()!`,
       `((m: Money) => m.id).argOf(ms[0])!`,
+      `((m: Money) => m.id).takenBy()!`,
       `(class { constructor(readonly m: Money) {} }).argOfNew(ms[0])!`,
       `new Set<Money>().itemOf(ms[0])!`,
       // A type that stands beside the type parameter.

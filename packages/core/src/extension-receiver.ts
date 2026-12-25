@@ -144,6 +144,10 @@ export function inferredFrom(
     const others = arg.types.filter((part) => !param.types.includes(part));
     if (others.length < arg.types.length) return others.flatMap((part) => next(param, part));
   }
+  // `T | ((before: T) => T)`: what a function takes can show another `T` than the rest does, and isn't read.
+  const some = checker.getNonNullableType(param);
+  const takes = ({ parameters }: ts.Signature): boolean => parameters.length > 0;
+  if (some.isUnion() && some.types.some((part) => part.getCallSignatures().some(takes))) return [];
   if (param.isUnionOrIntersection()) return param.types.flatMap((part) => next(part, arg));
   // `readonly A[]`, given `User[] | Money[]`: each of them shows an `A`.
   if (arg.isUnion()) return arg.types.flatMap((part) => next(param, part));
