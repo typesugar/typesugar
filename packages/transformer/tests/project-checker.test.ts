@@ -314,6 +314,24 @@ interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }
 `;
 
+  /** Errors inside what macros move, inline or leave out. */
+  const ERRORS = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { cfg, comptime, pipe, staticAssert } from "typesugar";
+import { match } from "@typesugar/std";
+const inc = (n: number) => n + 1;
+const size = (s: string) => s.length;
+export const wrongStep = pipe(1, inc, size);
+export const wrongName = pipe(1, inc, (n) => n.missing);
+export const right = pipe("a", size, inc);
+export const discarded = cfg("no.such.flag", (1 as number).nothing, 2);
+export const chosen: string = cfg("no.such.flag", "a", 2);
+export const inBlock = seq: { a << [1, 2]; b = a.nope } yield: { a + b };
+export const arm = match(1 as number).when((n) => n.gone, () => 1).else(() => "x");
+export const run: string = comptime(() => 1 + 1);
+staticAssert(1 + 1 === 2, 5);
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -330,6 +348,7 @@ interface B { t: U }
         "spreads.ts": SPREADS,
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
+        "errors.ts": ERRORS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,
