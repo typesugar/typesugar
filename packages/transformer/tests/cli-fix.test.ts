@@ -665,13 +665,59 @@ export const three = defineExpressionMacro({ name: "three", module: "app", cache
 export const a = createPipeline("tsconfig.json", { cacheDir: false });
 export const b = new TransformationPipeline({}, [], { cacheDir: ".cache", verbose: true });
 `,
+      "src/shapes.ts": `import type { PipelineOptions } from "@typesugar/transformer";
+const cacheDir = ".cache";
+export const quoted: PipelineOptions = { "cacheDir": false /* off */, };
+export const shorthand: PipelineOptions = { cacheDir };
+export const heading: PipelineOptions = {
+  // --- output ---
+
+  // the cache
+  cacheDir: false,
+  verbose: true,
+};
+export const before: PipelineOptions = {
+  verbose: true, // about verbose
+  cacheDir: false };
+export const note: PipelineOptions = {
+  verbose: true, cacheDir: false, // note
+  maxCacheSize: 3,
+};
+export const comma: PipelineOptions = {
+  cacheDir: false // why
+  , verbose: true
+};
+export const mixed: Pick<PipelineOptions, "verbose"> & { root: string } = { root: "", cacheDir: "x" };
+`,
       "src/other.ts": `interface Mine { name: string }
 export const mine: Mine = { name: "x", cacheDir: "mine" };
 `,
     });
     const other = read(dir, "src/other.ts");
     const { document } = await cliJson<FixDocument>(dir, "fix", "--code", "TS2353");
-    expect(document.applied).toHaveLength(4);
+    expect(document.applied).toHaveLength(10);
+    expect(read(dir, "src/shapes.ts"))
+      .toBe(`import type { PipelineOptions } from "@typesugar/transformer";
+const cacheDir = ".cache";
+export const quoted: PipelineOptions = {};
+export const shorthand: PipelineOptions = {};
+export const heading: PipelineOptions = {
+  // --- output ---
+
+  verbose: true,
+};
+export const before: PipelineOptions = {
+  verbose: true, // about verbose
+  };
+export const note: PipelineOptions = {
+  verbose: true,  // note
+  maxCacheSize: 3,
+};
+export const comma: PipelineOptions = {
+  verbose: true
+};
+export const mixed: Pick<PipelineOptions, "verbose"> & { root: string } = { root: "", cacheDir: "x" };
+`);
     expect(read(dir, "src/macro.ts")).toBe(`import { defineExpressionMacro } from "@typesugar/core";
 export const one = defineExpressionMacro({
   name: "one",

@@ -4,7 +4,6 @@
  * Verifies:
  * - Hygiene: multiple macros generating same variable name → no collision
  * - Expansion tracking: after transform, tracker has recorded expansions
- * - Cache: same macro call twice → second is cache hit
  * - Config: cfg config propagated to macros
  */
 

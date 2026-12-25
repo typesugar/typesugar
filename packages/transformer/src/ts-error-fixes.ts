@@ -107,6 +107,8 @@ function nodeStartingAt(sourceFile: ts.SourceFile, pos: number): ts.Node | undef
   return found;
 }
 
+type Option = ts.PropertyAssignment | ts.ShorthandPropertyAssignment;
+
 /** Delete an option of {@link REMOVED_OPTIONS}, with the comments that are only about it. */
 function removedOptionFix(
   sourceFile: ts.SourceFile,
@@ -114,10 +116,11 @@ function removedOptionFix(
   program: ts.Program
 ): DiagnosticFix[] {
   const option = name.parent;
-  if (!ts.isIdentifier(name) || !ts.isPropertyAssignment(option) || option.name !== name) return [];
+  if (!ts.isPropertyAssignment(option) && !ts.isShorthandPropertyAssignment(option)) return [];
+  if (option.name !== name || !(ts.isIdentifier(name) || ts.isStringLiteral(name))) return [];
   const owner = REMOVED_OPTIONS.get(name.text);
   // Deleting `cacheable: log()` would delete the call.
-  if (!owner || !hasNoEffect(option.initializer)) return [];
+  if (!owner || (ts.isPropertyAssignment(option) && !hasNoEffect(option.initializer))) return [];
   // Whose option it is goes by where the other options of the type are declared.
   const file = program.getSourceFile(sourceFile.fileName);
   if (file?.text !== sourceFile.text) return [];
@@ -126,17 +129,17 @@ function removedOptionFix(
   // `options?: PipelineOptions` is a union with `undefined`, which has no properties.
   const type = program.getTypeChecker().getContextualType(literal);
   const known = type?.getNonNullableType().getProperties() ?? [];
-  const isTheirs = known.some((p) =>
+  const isTheirs = known.every((p) =>
     p.declarations?.some((d) => packageNameOfFile(d.getSourceFile().fileName) === owner)
   );
-  if (!isTheirs) return [];
+  if (known.length === 0 || !isTheirs) return [];
   return [
     {
       id: "remove-option",
       description: `Remove \`${name.text}\`, which typesugar no longer has`,
       preferred: true,
       safe: true,
-      edits: [removeOptionEdit(sourceFile, option)],
+      edits: [{ file: sourceFile.fileName, ...rangeOfOption(sourceFile, option), newText: "" }],
     },
   ];
 }
@@ -150,35 +153,45 @@ function hasNoEffect(value: ts.Expression): boolean {
   );
 }
 
-/** The whole lines of `option` when it has them to itself, else the option and one comma. */
-function removeOptionEdit(sourceFile: ts.SourceFile, option: ts.PropertyAssignment) {
-  const { text, fileName } = sourceFile;
-  const comma = /^\s*,/.exec(text.slice(option.end));
-  const end = option.end + (comma?.[0].length ?? 0);
-  const comments = ts.getLeadingCommentRanges(text, option.pos) ?? [];
-  const start = comments[0]?.pos ?? option.getStart(sourceFile);
-  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
-  const trailing = ts.getTrailingCommentRanges(text, end) ?? [];
-  const restOfLine = /^[^\S\n]*(\r?\n|$)/.exec(text.slice(trailing.at(-1)?.end ?? end));
-  if (restOfLine && text.slice(lineStart, start).trim() === "") {
-    const lineEnd = (trailing.at(-1)?.end ?? end) + restOfLine[0].length;
-    return { file: fileName, start: lineStart, end: lineEnd, newText: "" };
+/**
+ * What to delete for `option`: whole lines when it has them to itself, with the
+ * comments directly above it and after it, else it and one comma. A comment
+ * that may be about something else stays.
+ */
+function rangeOfOption({ text }: ts.SourceFile, option: Option): { start: number; end: number } {
+  const start = option.end - option.getText().length;
+  // The comma may be after a comment: `cacheDir: false /* why */,`.
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true);
+  scanner.setText(text, option.end);
+  const end = scanner.scan() === ts.SyntaxKind.CommaToken ? scanner.getTokenEnd() : option.end;
+  const lineOf = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
+  const isBlank = (from: number, to: number) => text.slice(from, to).trim() === "";
+
+  const trailing = ts.getTrailingCommentRanges(text, end)?.at(-1)?.end ?? end;
+  const restOfLine = /^[^\S\n]*(\r?\n|$)/.exec(text.slice(trailing));
+  if (restOfLine && isBlank(lineOf(start), start)) {
+    let from = lineOf(start);
+    for (const { pos, end } of (ts.getLeadingCommentRanges(text, option.pos) ?? []).reverse()) {
+      // Not one on the line of the option before, nor one with an empty line after it.
+      const isDirectlyAbove = isBlank(end, from) && !/\n[^\S\n]*\n/.test(text.slice(end, from));
+      if (!isDirectlyAbove || !isBlank(lineOf(pos), pos)) break;
+      from = lineOf(pos);
+    }
+    return { start: from, end: trailing + restOfLine[0].length };
   }
+
   const { properties } = option.parent;
   const next = properties[properties.indexOf(option) + 1];
   const previous = properties[properties.indexOf(option) - 1];
   // `{ a, cacheDir: false }` loses the comma before it, `{ cacheDir: false, a }` the one after.
-  if (!next && previous) {
-    return { file: fileName, start: previous.end, end: comma ? end : option.end, newText: "" };
+  if (next && isBlank(end, next.getStart())) return { start, end: next.getStart() };
+  if (!next && previous && /^\s*,\s*$/.test(text.slice(previous.end, start))) {
+    return { start: previous.end, end };
   }
-  if (!next) {
-    // `{ cacheDir: false }` becomes `{}`.
-    const inside = { start: option.parent.getStart(sourceFile) + 1, end: option.parent.end - 1 };
-    const others = text.slice(inside.start, start) + text.slice(end, inside.end);
-    if (others.trim() === "") return { file: fileName, ...inside, newText: "" };
-  }
-  const until = next ? next.getStart(sourceFile) : end;
-  return { file: fileName, start: option.getStart(sourceFile), end: until, newText: "" };
+  // `{ cacheDir: false }` becomes `{}`.
+  const inside = { start: option.parent.getStart() + 1, end: option.parent.end - 1 };
+  if (!isBlank(end, inside.end)) return { start, end };
+  return isBlank(inside.start, start) ? inside : { start, end: inside.end };
 }
 
 function missingImportFixes(

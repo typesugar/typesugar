@@ -2,8 +2,6 @@
  * 2026-10 deep review (findings-macros-typeclass) — unit-level regressions
  * that need a hand-built MacroContext:
  *
- * - #6: the disk-cache key for a derivation includes the type's name, so two
- *   structurally identical types (Point / Vec2) don't share `Show` output.
  * - #19: collectTypes emits caller-relative `/` module paths (never absolute
  *   build paths) and `@name` matches JSDoc tags as well as decorators.
  */

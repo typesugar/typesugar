@@ -14,8 +14,8 @@ All paths share core infrastructure for caching and transformation.
 
 ## Caching Architecture
 
-A file's expansion is kept in two places. Both compare the file's text and everything it
-depends on before they use a result again.
+A file's expansion is kept in two places. Before a result is used again, the file, the files
+it imports and the files its macros read are compared with what they were.
 
 | Cache                                   | Lasts        | Used by                                             |
 | --------------------------------------- | ------------ | --------------------------------------------------- |
@@ -27,7 +27,12 @@ A result is out of date when
 - the file changed;
 - a file it depends on changed;
 - one of its imports leads to another file;
-- on disk only: typesugar's version, the compiler options or the configuration differ.
+- on disk only: typesugar's version, the compiler options, or a setting that typesugar itself
+  uses for the output (such as `contracts`) differ.
+
+The cache on disk doesn't notice some changes yet, such as a new value of an environment
+variable or of a setting that `config.when()` reads.
+[PEP-075](https://github.com/typesugar/typesugar/blob/main/peps/PEP-075-one-cache.md#the-disk-cache-can-be-wrong) lists them. Delete `.typesugar-cache` after one.
 
 ### Content Hashing
 

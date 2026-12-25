@@ -419,7 +419,7 @@ describe("macros-typeclass #6 (pipeline side): derivation caches are cleared per
         host
       );
       const sf = program.getSourceFile(file)!;
-      const out = ts.transform(sf, [macroTransformerFactory(program, state)]);
+      const out = ts.transform(sf, [macroTransformerFactory(program, undefined, state)]);
       const text = ts.createPrinter().printFile(out.transformed[0]);
       out.dispose();
       return text;

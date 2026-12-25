@@ -109,7 +109,7 @@ describe("audit F20: the transformer must not mutate the program's SourceFile", 
       const sf = program.getSourceFile(roots[0])!;
       const diags = program.getSemanticDiagnostics(sf);
       program.emit(sf, () => {}, undefined, false, {
-        before: [macroTransformerFactory(program, state)],
+        before: [macroTransformerFactory(program, undefined, state)],
       });
       return { program, sf, diags };
     };
