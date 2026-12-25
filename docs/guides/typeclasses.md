@@ -418,8 +418,10 @@ function double<A>(a: A, N: Numeric<A>): A {
 
 double(p, numericPoint);
 
-// Compiles to a hoisted, dedup'd specialization — no dictionary:
-// (a) => ({ x: a.x + a.x, y: a.y + a.y })
+// Calls a copy of double at the top of the module, without the dictionary:
+// function __typesugar___double_Point_0__(a: Point): Point {
+//   return { x: a.x + a.x, y: a.y + a.y };
+// }
 ```
 
 Both the instance name (`numericPoint`) and companion-path access
