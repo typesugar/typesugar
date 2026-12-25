@@ -407,27 +407,26 @@ const PLAIN_TYPES = new Set([
 ]);
 
 /**
- * Does what `e` is returned from or passed to say its type? A variable doesn't, also when its
- * type is written: `const r: Shape = { kind: "none" }` narrows `r` to that value.
+ * Does what `e` is returned from or passed to ask for exactly its `type`? A variable doesn't count,
+ * also when its type is written: `const r: Shape = { kind: "none" }` narrows `r` to that value.
  */
-function hasTypeFromContext(checker: ts.TypeChecker, e: ts.Node): boolean {
-  const parent = e.parent;
-  if (
-    ts.isParenthesizedExpression(parent) ||
-    (ts.isConditionalExpression(parent) && parent.condition !== e)
+function isTypeOfContext(checker: ts.TypeChecker, e: ts.Expression, type: ts.Type): boolean {
+  let at: ts.Node = e;
+  while (
+    ts.isParenthesizedExpression(at.parent) ||
+    (ts.isConditionalExpression(at.parent) && at.parent.condition !== at)
   ) {
-    return hasTypeFromContext(checker, parent);
+    at = at.parent;
   }
-  if (ts.isPropertyDeclaration(parent)) return !!parent.type;
-  if (ts.isAsExpression(parent) || ts.isExpressionStatement(parent)) return true;
-  if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === e)) {
-    const fn = ts.findAncestor(parent, ts.isFunctionLike);
-    return !!fn?.type;
+  const { parent } = at;
+  if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
+    const declared = ts.findAncestor(parent, ts.isFunctionLike)?.type;
+    return !!declared && checker.getTypeFromTypeNode(declared) === type;
   }
-  if (ts.isCallExpression(parent) && parent.expression !== e) {
+  if (ts.isCallExpression(parent) && parent.expression !== at) {
     // A generic function's parameter takes its type from the argument.
     const callee = checker.getResolvedSignature(parent)?.declaration;
-    return !!callee && !callee.typeParameters?.length;
+    return !!callee && !callee.typeParameters?.length && checker.getContextualType(e) === type;
   }
   return false;
 }
@@ -447,11 +446,12 @@ export function callTypeInCopy(
 ): ts.TypeNode | undefined {
   const { typeChecker: checker, program } = ctx;
   if (isSyntheticNode(call) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return undefined;
-  if (hasTypeFromContext(checker, call)) return undefined;
+  if (ts.isExpressionStatement(call.parent)) return undefined;
   const type = operator
     ? resultOfMethod(checker, call, operator.binding, operator.method)
     : checker.getTypeAtLocation(call);
-  const node = type && typeToPortableTypeNode(program, checker, call.getSourceFile(), type, call);
+  if (!type || isTypeOfContext(checker, call, type)) return undefined;
+  const node = typeToPortableTypeNode(program, checker, call.getSourceFile(), type, call);
   if (!node) return undefined;
   const visit = (n: ts.Node): ts.Node => {
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments) {

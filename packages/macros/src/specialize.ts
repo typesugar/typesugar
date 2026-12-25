@@ -2600,7 +2600,16 @@ function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
   const isEndless =
     (ts.isForStatement(last) && !last.condition) ||
     (ts.isWhileStatement(last) && last.expression.kind === ts.SyntaxKind.TrueKeyword);
-  return !isEndless || !!findStatement(last.statement, ts.isBreakStatement);
+  return !isEndless || hasBreakOut(last.statement);
+}
+
+/** Has the body of a loop a `break` that may end the loop, and not only a `switch` or loop in it? */
+function hasBreakOut(node: ts.Node, isNested = false): boolean {
+  if (ts.isBreakStatement(node)) return !isNested || !!node.label;
+  if (ts.isExpression(node) || ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+  const nested =
+    isNested || ts.isSwitchStatement(node) || ts.isIterationStatement(node, /*labels*/ false);
+  return !!ts.forEachChild(node, (child) => hasBreakOut(child, nested));
 }
 
 /** How {@link inlineMethod} may bind a value it must not compute twice. */

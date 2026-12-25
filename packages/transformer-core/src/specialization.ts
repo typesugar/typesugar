@@ -1155,10 +1155,16 @@ export function rewriteDictCallsForAutoSpec(
         binding ? { binding, method: methodName } : undefined,
         typeArguments
       );
-    return preserveSourceMap(
-      type ? factory.createAsExpression(reexpressed, type) : reexpressed,
-      site
+    if (!type) return preserveSourceMap(reexpressed, site);
+    // The printer adds no parentheses for `as`, and `x as T | mask` would be the type `T | mask`.
+    const cast = factory.createAsExpression(
+      ts.isLeftHandSideExpression(reexpressed)
+        ? reexpressed
+        : factory.createParenthesizedExpression(reexpressed),
+      type
     );
+    const isWhole = ts.isVariableDeclaration(site.parent) || ts.isReturnStatement(site.parent);
+    return preserveSourceMap(isWhole ? cast : factory.createParenthesizedExpression(cast), site);
   }
 
   function visit(n: ts.Node): ts.Node {

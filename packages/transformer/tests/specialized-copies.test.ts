@@ -796,6 +796,68 @@ export const all = f([1, 2], 2, sameNumber);`);
   });
 });
 
+describe("the type written on a method's code", () => {
+  it.each([
+    [
+      "is before an operator",
+      `flag(a: A): 1 | 2 | 4`,
+      `flag: (a) => (a > 1 ? 2 : 1)`,
+      `number[]`,
+      `const m = M.flag(xs[0]) | 4; return [m, M.flag(xs[0]) & 4 ? 1 : 0, M.flag(xs[0]) < M.flag(xs[1]) ? 1 : 0];`,
+      [5, 0, 1],
+    ],
+    [
+      "is of a function",
+      `inc(): (a: A) => A`,
+      `inc: () => (a) => a + 1`,
+      `A[]`,
+      `const inc = M.inc(); return xs.map((x) => inc(x));`,
+      [2, 3],
+    ],
+    [
+      "is before ??",
+      `best(a: A, b: A): A | null`,
+      `best: (a, b) => (a === b ? null : a)`,
+      `A[]`,
+      `const p = [M.best(xs[0], xs[0]) ?? xs[1]]; return p;`,
+      [2],
+    ],
+    [
+      "is of an argument to an array without a type",
+      `mk(a: A): { kind: "x"; a: A }`,
+      `mk: (a) => ({ kind: "x", a })`,
+      `{ kind: "x"; a: A }[]`,
+      `const rs = []; rs.push(M.mk(xs[0])); return rs;`,
+      [{ kind: "x", a: 1 }],
+    ],
+    [
+      "is wider than the parameter's",
+      `mk(a: A): { s: string; a: A }`,
+      `mk: (a) => ({ s: "ok", a })`,
+      `string`,
+      `const take = (t: { s: string }) => t.s; return take(M.mk(xs[0]));`,
+      "ok",
+    ],
+    [
+      "is wider than the function's result",
+      `mk(a: A): { s: string; a: A }`,
+      `mk: (a) => ({ s: "ok", a })`,
+      `{ s: string }`,
+      `return M.mk(xs[0]);`,
+      { s: "ok", a: 1 },
+    ],
+  ])("%s", (_, member, code, result, body, expected) => {
+    const r = expand(`/** @typeclass */
+interface Tc<A> { ${member} }
+/** @impl Tc<number> */
+const tc: Tc<number> = { ${code} };
+function f<A>(xs: A[], M: Tc<A>): ${result} { ${body} }
+export const all = f([1, 2], tc);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toEqual(expected);
+  });
+});
+
 it("an enum in the function that has the name of one the method uses", () => {
   const r = expand(`enum Color { Red = 1 }
 /** @typeclass */
@@ -810,6 +872,25 @@ function total<A>(xs: A[], C: Cost<A>): number {
 }
 export const all = total([1, 2], cost);`);
   expect(r.exports.all).toBe(105);
+});
+
+it("a method with an endless loop, and a `switch` in it", () => {
+  const r = expand(`/** @typeclass */
+interface Run<A> { run(a: A, k: () => A): A }
+const log: string[] = [];
+/** @impl Run<number> */
+const runs: Run<number> = {
+  run: (a, k) => {
+    for (;;) {
+      switch (a) { case 1: log.push("one"); break; default: log.push("other"); }
+      try { return k(); } finally { log.push("end"); }
+    }
+  },
+};
+function f<A>(x: A, M: Run<A>): A { return M.run(x, () => x); }
+export const all = [f(1, runs), log];`);
+  expect(copies(r.code)).toHaveLength(1);
+  expect(r.exports.all).toEqual([1, ["one", "end"]]);
 });
 
 it("a method that tries again until it returns", () => {
