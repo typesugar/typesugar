@@ -717,7 +717,8 @@ function instanceNameInScope(
   at: ts.CallExpression
 ): string | undefined {
   const [{ type }] = wanted;
-  const own = type && wanted.length === 1 ? findInstance(ctx, typeclass, type) : undefined;
+  const own =
+    type && wanted.length === 1 ? findInstance(ctx, typeclass, type, { useSite: at }) : undefined;
   if (own && isFound(own)) return foundText(own);
   if (own?.why === "ambiguous") return nameOf(own.candidates[0]);
   return findInstanceForArguments(ctx, typeclass, wanted, at).found?.name;

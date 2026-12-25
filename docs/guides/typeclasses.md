@@ -290,7 +290,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 `summon`, `= implicit()` and the fields of a derived `Eq` or `Clone` choose by one rule:
 
 1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
-2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is.
+2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
 3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
 
 The one that wins is final. If it needs another instance that is missing, that is an error, and the next one isn't tried.

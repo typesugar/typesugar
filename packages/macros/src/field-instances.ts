@@ -105,7 +105,7 @@ function fitting(
   const { without: alsoWithout } = progress;
   const isLeftOut: Without = (i, g) =>
     (!!i.resolved.generic && !isGenericUsed) || without(i, g) || !!alsoWithout?.(i, g);
-  return fittingInstances(ctx, tc, goal, { nearOnly, without: isLeftOut });
+  return fittingInstances(ctx, tc, goal, { nearOnly, without: isLeftOut, at: progress.at });
 }
 
 // ============================================================================
@@ -161,7 +161,7 @@ export interface TakesApart {
  * The derivation in progress. Shared by the two builds of this package, like
  * the strategies that report to it (F20).
  */
-const progress = sharedAcrossBuilds("fieldInstances@2", () => ({
+const progress = sharedAcrossBuilds("fieldInstances@3", () => ({
   field: "",
   uses: [] as FieldUse[],
   changes: [] as FieldChange[],
@@ -171,6 +171,8 @@ const progress = sharedAcrossBuilds("fieldInstances@2", () => ({
   inPlaceOnly: 0,
   /** What no lookup is to find, while TS9053 asks what would be used without it. */
   without: undefined as Without | undefined,
+  /** What the code is written in or next to: only the names that this can read are used. */
+  at: undefined as ts.Node | undefined,
   /** Undefined for a derive that uses no generic instances yet. */
   apart: undefined as TakesApart | undefined,
   /** The way from the field's type to the part of it that is asked for. */
@@ -184,7 +186,7 @@ const progress = sharedAcrossBuilds("fieldInstances@2", () => ({
 /** Runs a derivation, and gives the instances that its fields used. */
 export function withFieldUses<T>(
   derivation: () => T,
-  apart?: TakesApart
+  { apart, at }: { readonly apart?: TakesApart; readonly at?: ts.Node } = {}
 ): { result: T; uses: readonly FieldUse[]; changes: readonly FieldChange[] } {
   const outer = { ...progress };
   const fresh = {
@@ -197,7 +199,7 @@ export function withFieldUses<T>(
     missed: undefined,
     without: undefined,
   };
-  Object.assign(progress, fresh, { apart });
+  Object.assign(progress, fresh, { apart, at });
   try {
     const result = derivation();
     const isNew = !progress.isFirst;
@@ -372,9 +374,11 @@ function presentMembers(t: ts.Type): readonly ts.Type[] {
 /** What a derive does with a requirement that nothing fits, in the lookup of an instance of `tc`. */
 function searchOf(ctx: MacroContext, tc: TypeclassRef, without = progress.without): Search {
   const apart = takesApart(tc);
-  if (!apart) return newSearch({ without });
+  const { at } = progress;
+  if (!apart) return newSearch({ without, at });
   return newSearch({
     without,
+    at,
     takeApart: ({ typeclass, type }, steps) => {
       if (!sameTypeclassRef(typeclass, tc)) return undefined;
       const write = lookingWithout(without, () => withSteps(steps, () => apart.write(ctx, type)));
@@ -652,7 +656,7 @@ export function fieldInstance(
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
   if (!probe) notePrevious(ctx, { typeclass: tc, type: goal.type ?? t }, { now: found, skipsStd });
   if (!found) {
-    progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps);
+    progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.at);
     return undefined;
   }
   if (!probe) recordUse(ctx, tc, t, found, goal, { isNew: false, inPlace });

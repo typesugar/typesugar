@@ -1120,6 +1120,7 @@ export function expandDeriveDecorator(
             exportName: `${typeName}.${deriveName}`,
             sourceModule: ctx.sourceFile.fileName,
             detectedVia: "derived",
+            origin: ts.getOriginalNode(node),
           });
         }
         continue;

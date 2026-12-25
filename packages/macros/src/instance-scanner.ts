@@ -962,6 +962,31 @@ export class InstanceScanner {
     );
   }
 
+  /** {@link scanLocalDeriveCompanions}, with those of the types that its functions and namespaces declare. */
+  scanAllDeriveCompanions(
+    typeChecker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    program: ts.Program,
+    onCheckerFailure?: ScannerCheckerFailure
+  ): ScannedInstance[] {
+    return this.withFailureSink(onCheckerFailure, program, () => {
+      const cache = this.cacheFor(program);
+      const cacheKey = sourceFile.fileName + "::all-derive";
+      const cached = cache.get(cacheKey);
+      if (cached) return cached;
+      const results = [...this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)];
+      const visit = (node: ts.Node): void => {
+        if (isTypeDeclaration(node) && !ts.isSourceFile(node.parent)) {
+          results.push(...this.deriveCompanionsOf(typeChecker, node));
+        }
+        ts.forEachChild(node, visit);
+      };
+      if (sourceFile.text.includes("@derive")) visit(sourceFile);
+      cache.set(cacheKey, results);
+      return results;
+    });
+  }
+
   private scanLocalDeriveCompanionsImpl(
     typeChecker: ts.TypeChecker,
     sourceFile: ts.SourceFile,
@@ -971,38 +996,36 @@ export class InstanceScanner {
     const cacheKey = sourceFile.fileName + "::local-derive";
     const cached = cache.get(cacheKey);
     if (cached) return cached;
-    const results: ScannedInstance[] = [];
-    for (const stmt of sourceFile.statements) {
-      if (
-        !ts.isInterfaceDeclaration(stmt) &&
-        !ts.isClassDeclaration(stmt) &&
-        !ts.isTypeAliasDeclaration(stmt)
-      ) {
-        continue;
-      }
-      if (!stmt.name) continue;
-      let sym: ts.Symbol | undefined;
-      try {
-        sym = typeChecker.getSymbolAtLocation(stmt.name);
-      } catch (error) {
-        this.checkerFailed(stmt.name, error, `'${stmt.name.text}'s @derive companions`);
-        sym = undefined;
-      }
-      if (!sym) continue;
-      results.push(
-        ...deriveCompanionInstances(
-          typeChecker,
-          sym,
-          stmt,
-          stmt.name.text,
-          sourceFile.fileName,
-          this.scanProgram,
-          this.checkerFailed
-        )
-      );
-    }
+    const results = sourceFile.statements
+      .filter(isTypeDeclaration)
+      .flatMap((stmt) => this.deriveCompanionsOf(typeChecker, stmt));
     cache.set(cacheKey, results);
     return results;
+  }
+
+  private deriveCompanionsOf(
+    typeChecker: ts.TypeChecker,
+    decl: TypeDeclaration
+  ): ScannedInstance[] {
+    const { name } = decl;
+    if (!name) return [];
+    let symbol: ts.Symbol | undefined;
+    try {
+      symbol = typeChecker.getSymbolAtLocation(name);
+    } catch (error) {
+      this.checkerFailed(name, error, `'${name.text}'s @derive companions`);
+    }
+    if (!symbol) return [];
+    const { fileName } = decl.getSourceFile();
+    return deriveCompanionInstances(
+      typeChecker,
+      symbol,
+      decl,
+      name.text,
+      fileName,
+      this.scanProgram,
+      this.checkerFailed
+    );
   }
 
   /**
@@ -1199,6 +1222,17 @@ function exportedOfItsFile(specifier: ts.ExportSpecifier): readonly ts.Declarati
   }).get(nameExported(specifier));
 }
 
+type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
+
+/** Is it a declaration that `@derive` can stand on? */
+export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
+  return (
+    ts.isInterfaceDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
+  );
+}
+
 /**
  * The companions `@derive` gives an exported type, as instances:
  * `/** @derive(Eq) *\/ export interface Point` has `Point.Eq`, an `Eq<Point>`.
@@ -1227,7 +1261,7 @@ function exportedOfItsFile(specifier: ts.ExportSpecifier): readonly ts.Declarati
 function deriveCompanionInstances(
   typeChecker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
-  decl: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
+  decl: TypeDeclaration,
   exportName: string,
   resolvedPath: string,
   program: ts.Program | undefined,

@@ -212,7 +212,7 @@ export function reportBroughtInParts(
 ): readonly PlacedInstance["identity"][] {
   const reported = new Set<PlacedInstance["identity"]>();
   const others: PlacedInstance["identity"][] = [];
-  const searchWithout = (without: Without) => newSearch({ without: eitherOf(left, without) });
+  const searchWithout = (without: Without) => newSearch({ without: eitherOf(left, without), at });
   for (const part of broughtIn(ctx, found, searchWithout)) {
     const { identity } = part.found.instance;
     if (!reported.has(identity)) reportBroughtInPart(ctx, at, part);
@@ -309,6 +309,17 @@ export function failureText(
   const notes = stepNotes(ctx, steps);
   switch (failure.why) {
     case "missing":
+      if (failure.outOfReach) {
+        const name = nameOf(failure.outOfReach);
+        const type = name.split(".")[0];
+        return {
+          notes: [
+            ...notes,
+            `${name} (${placeOf(failure.outOfReach)}) is ${what}, and ${type} doesn't mean that type here`,
+          ],
+          help: `Move ${type} to the top level of the file, or use ${name} where ${type} is declared`,
+        };
+      }
       if (steps.length > 0 || isField) notes.push(`${what} — no instance in scope`);
       break;
     case "loop":
@@ -438,7 +449,7 @@ export function fieldsRemedy(
   }
   const ends = fieldFailuresText(
     ctx,
-    failures.filter(({ failure }) => failure.why !== "missing")
+    failures.filter(({ failure: f }) => f.why !== "missing" || f.outOfReach)
   );
   if (ends.help) return { notes: [], help: ends.help };
   const texts = types.map((type) => {

@@ -180,7 +180,7 @@ The functions:
 
 **An instance that the typeclass's package declares is always in place 4**, whichever import brings it, unless the file imports it by name. So it makes no difference whether `Eq` is imported from `typesugar`, which re-exports the type without std's instances, or from `@typesugar/std`. A typeclass that the project declares for itself has no place 4.
 
-A type's own companion, `Money.Eq`, is found through the type, and is as near as the type's name is. If the file doesn't have the name, it counts as place 4.
+A type's own companion, `Money.Eq`, is found through the type, and is as near as the type's name is. If the file doesn't have the name, it counts as place 4. That of a type declared in a function, or in another block, is usable only where the type's name can be read. There it competes as any other instance does.
 
 ### Which instances fit
 

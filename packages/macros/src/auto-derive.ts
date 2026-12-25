@@ -682,7 +682,10 @@ export function tryDeriveViaGeneric(
     }
   };
   try {
-    const { result, uses, changes } = withFieldUses(derive, takesApartFor(ref));
+    const { result, uses, changes } = withFieldUses(derive, {
+      apart: takesApartFor(ref),
+      at: within,
+    });
     if (result.expression) Object.assign(result, { fieldUses: uses, fieldChanges: changes });
     else {
       for (const reason of new Set(deriveState.passedOver)) {

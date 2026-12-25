@@ -664,3 +664,26 @@ export const summoned = summon<Sub<Size, Size>>();
     expect(code).toContain(expected);
   });
 });
+
+it("a generic instance nearby doesn't hide the companion that the type has", () => {
+  const { code, said } = mainOf({
+    "pair.ts": `import type { Eq } from "@typesugar/std";
+export interface Pair<A, B> { a: A; b: B }
+/** @impl */ export function eqAnyPair<A, B>(A: Eq<A>, B: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }`,
+    "names.ts": `import type { Eq } from "@typesugar/std";
+import type { Pair } from "./pair.js";
+/** @derive(Eq) */ export type Names = Pair<string, string>;`,
+    "row.ts": `import type { Names } from "./names.js";
+export const row: { names: Names } = { names: { a: "x", b: "y" } };`,
+    "main.ts": `import { implicit } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import { eqAnyPair } from "./pair.js";
+import { row } from "./row.js";
+function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
+export const is = same(row.names, row.names);
+export { eqAnyPair };
+`,
+  });
+  expect(said).toBe("");
+  expect(code).toMatch(/is = same\(row\.names, row\.names, \w*Names\w*\.Eq\)/);
+});

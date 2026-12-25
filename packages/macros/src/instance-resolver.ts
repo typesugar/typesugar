@@ -962,6 +962,9 @@ function resolveFromLocalScope(
  * The references are found through the checker, by symbol, not by name. An
  * `export { f }` above the declaration does not count (it doesn't call `f`);
  * a call through a circular import during module evaluation is not modelled.
+ *
+ * A type that a function declares follows in that function's block: only a
+ * function inside the block can run later than the declaration.
  */
 export function companionAssignedBefore(
   useSite: ts.Node,
@@ -984,6 +987,7 @@ export function companionAssignedBefore(
   return runsOnlyLater(site, {
     checker,
     sourceFile,
+    block: typeDecl.parent,
     declEnd: typeDecl.end,
     verdicts: new Map(),
     memberVerdicts: new Map(),
@@ -998,6 +1002,8 @@ export function companionAssignedBefore(
 interface DeferralCheck {
   checker: ts.TypeChecker;
   sourceFile: ts.SourceFile;
+  /** What the type declaration is a statement of. */
+  block: ts.Node;
   /** End of the type declaration the companion follows. */
   declEnd: number;
   /** Per function binding: settled, or `"pending"` while being checked (a cycle). */
@@ -1020,7 +1026,7 @@ function runsOnlyLater(node: ts.Node, check: DeferralCheck): boolean {
   let prev: ts.Node = node;
   let viaDecorator = false;
   for (let n: ts.Node | undefined = node.parent; n; prev = n, n = n.parent) {
-    if (ts.isSourceFile(n)) break;
+    if (ts.isSourceFile(n) || n === check.block) break;
     if (ts.isDecorator(n)) viaDecorator = true;
     if (ts.isFunctionLike(n) || isInstancePropertyDeclaration(n)) {
       const callTime = ts.isPropertyDeclaration(n)
@@ -1992,6 +1998,16 @@ export function buildInstanceReference(
   return buildDottedReference(f, resolved.exportName);
 }
 
+/** Is it the companion of a type that a function or a namespace of the file declares? */
+export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInstance): boolean {
+  return (
+    source === "local-scope" &&
+    detectedVia === "derived" &&
+    !!origin?.parent &&
+    !ts.isSourceFile(origin.parent)
+  );
+}
+
 /**
  * {@link buildInstanceReference} for a reference emitted at `at` (a call
  * site): hygienic against a parameter or local of the same name there. The
@@ -2001,14 +2017,17 @@ export function buildInstanceReference(
  * alias instead ({@link MacroContext.referenceModuleBinding}): an aliased
  * re-import for an imported instance, a module-level alias const for a
  * same-file one. A dictionary bound in scope at `at` ({@link
- * ResolvedInstance.binding}) is named as is: it was found in that scope.
+ * ResolvedInstance.binding}) is named as is: it was found in that scope. So is
+ * the companion of a type that a block declares.
  */
 export function buildInstanceReferenceAt(
   ctx: MacroContext,
   resolved: ResolvedInstance,
   at: ts.Node
 ): ts.Expression {
-  if (resolved.binding) return buildDottedReference(ctx.factory, resolved.exportName);
+  if (resolved.binding || isCompanionOfBlock(resolved)) {
+    return buildDottedReference(ctx.factory, resolved.exportName);
+  }
   const moduleName =
     resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport
       ? resolved.localName

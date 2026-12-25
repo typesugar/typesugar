@@ -16,6 +16,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   getOrCreateWeak,
   importOf,
+  isSyntheticNode,
   packageNameOfSourceFile,
   resolveModuleInProgram,
 } from "@typesugar/core";
@@ -25,6 +26,7 @@ import {
   findInstanceForArguments,
   importedModules,
   instancesInScope,
+  isCompanionOfBlock,
   isTypeMatch,
   isWorkingInstance,
   otherFits,
@@ -35,6 +37,7 @@ import {
 import {
   derivedTypeclassesOf,
   instanceScanner,
+  isTypeDeclaration,
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
@@ -261,11 +264,11 @@ export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedI
   return !all.some((i) => i.place < instance.place && !i.resolved.generic);
 }
 
-/** The companions that the file's `@derive` tags will make, and haven't yet. */
+/** The companions that the file's `@derive` tags will make, and haven't yet: in its functions too. */
 function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
   const coming = instanceScanner
-    .scanLocalDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
+    .scanAllDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
     .filter((i) => !isMade(ctx, i));
   return asScopeInstances(coming, tc, "local-scope");
 }
@@ -273,11 +276,34 @@ function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] 
 /** Has this pass made the companion? Two functions can each have a type of one name. */
 function isMade(
   { sourceFile, program }: MacroContext,
-  { exportName, forType }: Pick<ScannedInstance, "exportName" | "forType">
+  { exportName, origin }: Pick<ScannedInstance, "exportName" | "origin">
 ): boolean {
   return instanceScanner
     .getSynthesized(program, sourceFile.fileName)
-    .some((made) => made.exportName === exportName && made.forType === forType);
+    .some((made) => made.exportName === exportName && made.origin === origin);
+}
+
+/**
+ * Can `at` read `instance` by its name? Always, but for the companion of a type that a block
+ * declares: `Local.Eq` can be read where `Local` means that type, and no value hides it. Without a
+ * place, or in code that has none, only what the top of the file can read.
+ */
+export function isReadable(
+  { typeChecker: checker }: MacroContext,
+  resolved: ResolvedInstance,
+  at: ts.Node | undefined
+): boolean {
+  const { origin } = resolved;
+  if (!isCompanionOfBlock(resolved) || !origin || !isTypeDeclaration(origin)) return true;
+  const site = at && ts.getOriginalNode(at);
+  const name = origin.name?.text;
+  if (!site || !name || isSyntheticNode(site)) return false;
+  const meaning = (flags: ts.SymbolFlags, from: ts.Node): ts.Symbol | undefined =>
+    checker.resolveName(name, from, flags, false);
+  return (
+    !!meaning(ts.SymbolFlags.Type, site)?.declarations?.includes(origin) &&
+    meaning(ts.SymbolFlags.Value, site) === meaning(ts.SymbolFlags.Value, origin)
+  );
 }
 
 /** Will a `@derive` of the file make `instance`, later in this pass? */
@@ -377,26 +403,17 @@ function fromPackage(
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
 
-/**
- * `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. And the
- * one that a `@derive` in a function of the file will make: the file's own scan has only its top.
- */
+/** `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. */
 function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
   const symbols = new Set([type.aliasSymbol, type.symbol]);
   return [...symbols].flatMap((symbol) => {
     const file = symbol?.declarations?.[0]?.getSourceFile();
-    const isHere = file === sourceFile;
-    if (!symbol || !file || !(isHere || checker.getSymbolAtLocation(file))) return [];
-    if (isHere && symbol.declarations!.some((d) => ts.isSourceFile(d.parent))) return [];
+    if (!symbol || !file || file === sourceFile || !checker.getSymbolAtLocation(file)) return [];
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
       .scanCompanions(checker, symbol, file.fileName, program, warn)
       .filter((i) => isAutomatic(i) && i.exportName.startsWith(`${symbol.name}.`));
-    if (isHere) {
-      const coming = scanned.filter((i) => !isMade(ctx, i));
-      return asScopeInstances(coming, tc, "local-scope").map((i) => placed(ctx, tc, i));
-    }
     const companions = asScopeInstances(scanned, tc, "module-scan");
     const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol);
     if (!from) return [];
@@ -472,6 +489,8 @@ export interface Where {
   readonly nearOnly?: boolean;
   /** The other types that `tc` is applied to. */
   readonly others?: OtherTypes;
+  /** What the instance is used in: see {@link isReadable}. */
+  readonly at?: ts.Node;
 }
 
 /**
@@ -482,13 +501,14 @@ export function fittingInstances(
   ctx: MacroContext,
   tc: TypeclassRef,
   goal: Goal,
-  { without, nearOnly = false, others }: Where = {}
+  { without, nearOnly = false, others, at }: Where = {}
 ): readonly Fitting[] {
   const { near, home, namespaced } = poolsOf(ctx, tc);
   const { type } = goal;
   const usable = (all: readonly Fitting[]): readonly Fitting[] =>
     forOthers(all, others).filter(
-      ({ instance: i }) => !without?.(i, goal) && isWorkingInstance(ctx, i.resolved)
+      ({ instance: i }) =>
+        !without?.(i, goal) && isWorkingInstance(ctx, i.resolved) && isReadable(ctx, i.resolved, at)
     );
   const known = (all: Pool["exact"], find: () => readonly Fitting[]): readonly Fitting[] => {
     const found = (type && all.get(type)) ?? find();
@@ -583,7 +603,8 @@ export interface Step {
 }
 
 type Reason =
-  | { readonly why: "missing" }
+  /** `outOfReach` is the type's own companion, if that can't be read here ({@link isReadable}). */
+  | { readonly why: "missing"; readonly outOfReach?: PlacedInstance }
   /** The type is a use of an alias that names `end`, which can't be followed without a new type. */
   | { readonly why: "alias"; readonly end: ts.Symbol }
   | {
@@ -624,6 +645,8 @@ export interface LookupOptions {
 /** How a lookup is made. */
 export interface Search {
   readonly without?: Without;
+  /** What the instance is used in: see {@link isReadable}. */
+  readonly at?: ts.Node;
   /**
    * What a derive does with a requirement that nothing fits: writes the
    * instance itself, or says why it can't. Undefined if it has nothing to say.
@@ -654,7 +677,7 @@ export function findInstance(
   type: ts.Type,
   { without, useSite, others }: LookupOptions = {}
 ): Found | Failure {
-  const found = lookUp(ctx, { typeclass: tc, type, others }, newSearch({ without }));
+  const found = lookUp(ctx, { typeclass: tc, type, others }, newSearch({ without, at: useSite }));
   return (isFound(found) && useSite && tooEarly(ctx, found, useSite)) || found;
 }
 
@@ -732,9 +755,9 @@ function lookUpNew(
   const { typeclass, type, others } = sought;
   const unending = unendingFailure(ctx, sought, steps);
   if (unending) return unending;
-  const { without } = search;
-  const fitting = fittingInstances(ctx, typeclass, goalOf(type), { without, others });
-  if (fitting.length === 0) return nothingFits(ctx, sought, steps);
+  const { without, at } = search;
+  const fitting = fittingInstances(ctx, typeclass, goalOf(type), { without, others, at });
+  if (fitting.length === 0) return nothingFits(ctx, sought, steps, at);
   const { best, tie } = choose(ctx, fitting);
   if (tie) return { why: "ambiguous", candidates: tie, covers: !isExactFit(best), sought, steps };
   return withNeeds(ctx, sought, best, search, steps);
@@ -759,10 +782,17 @@ export function unendingFailure(
 export function nothingFits(
   ctx: MacroContext,
   sought: InstanceType,
-  steps: readonly Step[]
+  steps: readonly Step[],
+  at: ts.Node | undefined
 ): Failure {
-  const end = unfollowedAlias(ctx, sought);
-  return end ? { why: "alias", end, sought, steps } : { why: "missing", sought, steps };
+  const end = unfollowedAlias(ctx, sought, at);
+  if (end) return { why: "alias", end, sought, steps };
+  const { typeclass, type } = sought;
+  const hidden = poolsOf(ctx, typeclass).near.all.filter((i) => !isReadable(ctx, i.resolved, at));
+  const [outOfReach] = exactOf(ctx, goalOf(type), hidden)
+    .map((f) => f.instance)
+    .filter(({ resolved }) => resolved.forType === type);
+  return { why: "missing", outOfReach, sought, steps };
 }
 
 /** The instance chosen for `sought`, with one for each parameter of a generic one. */
@@ -801,12 +831,17 @@ function lookUpPart(
 }
 
 /** The alias that ends the walk from the type, if an instance is for a use of it. */
-function unfollowedAlias(ctx: MacroContext, { typeclass, type }: InstanceType) {
+function unfollowedAlias(
+  ctx: MacroContext,
+  { typeclass, type }: InstanceType,
+  at: ts.Node | undefined
+): ts.Symbol | undefined {
   const { typeChecker: checker } = ctx;
   const { end } = aliasUsesOf(checker, type);
   if (!end) return undefined;
   const isFor = ({ resolved }: PlacedInstance): boolean =>
-    aliasUsesOf(checker, resolved.forType).uses.some((u) => u.symbol === end);
+    aliasUsesOf(checker, resolved.forType).uses.some((u) => u.symbol === end) &&
+    isReadable(ctx, resolved, at);
   const { near, home } = poolsOf(ctx, typeclass);
   return near.all.some(isFor) || home().all.some(isFor) ? end : undefined;
 }
@@ -933,7 +968,7 @@ export interface BroughtIn {
 export function broughtIn(
   ctx: MacroContext,
   found: Part,
-  searchWithout: (without: Without) => Search = (without) => newSearch({ without }),
+  searchWithout: (without: Without) => Search,
   parent?: Found,
   seen = new Set<Part>()
 ): BroughtIn[] {
