@@ -38,6 +38,7 @@ import {
   isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
+  isProjectSource,
   isSyntheticNode,
   labeledStatementsIn,
   preserveSourceMap,
@@ -45,6 +46,7 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
+  resolveModuleInProgram,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
@@ -91,6 +93,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  commentPlaceholderFor,
 } from "./import-resolution.js";
 
 import {
@@ -352,6 +355,44 @@ class MacroTransformer {
   ): ts.Statement[] {
     const original = ts.getOriginalNode(container);
     return this.ctx.fileBindingCache.getOnceDeclarations(original, statements, referencedNames);
+  }
+
+  /**
+   * Does `statement` import values from a file of this project? Not `import "./setup.js"`,
+   * which is written first to run first.
+   */
+  private importsOwnFile(statement: ts.Statement): boolean {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      return false;
+    }
+    const { importClause, moduleSpecifier } = statement;
+    if (!importClause || importClause.isTypeOnly) return false;
+    const { program, sourceFile } = this.ctx;
+    const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
+    // One that isn't found stays where it is.
+    return !file || isProjectSource(program, file);
+  }
+
+  /** `added` before `statements`, after the comments of the first: a file's header stays at its start. */
+  private withCommentsFirst(
+    added: readonly ts.Statement[],
+    [first, ...rest]: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(first) as ts.Statement;
+    const comments = commentPlaceholderFor(this.ctx.factory, original);
+    if (!ts.isImportDeclaration(first) || !ts.getSyntheticLeadingComments(comments)?.length) {
+      return [...added, first, ...rest];
+    }
+    const { modifiers, importClause, moduleSpecifier, attributes } = first;
+    const bare = this.ctx.factory.createImportDeclaration(
+      modifiers,
+      importClause,
+      moduleSpecifier,
+      attributes
+    );
+    ts.setTextRange(ts.setOriginalNode(bare, first), first);
+    ts.setEmitFlags(bare, ts.EmitFlags.NoLeadingComments);
+    return [comments, ...added, bare, ...rest];
   }
 
   /**
@@ -1361,9 +1402,20 @@ class MacroTransformer {
           }
         }
 
+        const leading = cleanedStatements.slice(0, insertIndex);
+        // A package can't import this project's files, so it is loaded in full before any of
+        // them. In an import cycle, a function of this file can be called while it loads what
+        // it imports, and then needs what was added for it.
+        const firstOwn = leading.findIndex((s) => this.importsOwnFile(s));
+        const early = firstOwn < 0 ? [] : pendingImports.filter((s) => !this.importsOwnFile(s));
+        const [before, after] = [leading.slice(0, firstOwn), leading.slice(firstOwn)];
         cleanedStatements = [
-          ...cleanedStatements.slice(0, insertIndex),
-          ...pendingImports,
+          ...(early.length === 0
+            ? leading
+            : before.length === 0
+              ? this.withCommentsFirst(early, after)
+              : [...before, ...early, ...after]),
+          ...pendingImports.filter((s) => !early.includes(s)),
           ...hoistedDecls,
           ...cleanedStatements.slice(insertIndex),
         ];

@@ -305,6 +305,27 @@ export const isSame = sameTags(new Set(["a", "b"]), new Set(["b", "a"]));
     expect(printed(code, ["tags.js"])).toEqual(["true false true"]);
   });
 
+  // What this adds comes from a package, which is loaded before the project's files.
+  it("can call it when the import of std's instances is added", () => {
+    const code = expand({
+      "tags.ts": `// About this file.
+
+import { isSame } from "./check.js";
+import { summon, type Eq } from "typesugar";
+export function sameTags(a: Set<string>, b: Set<string>): boolean {
+  return summon<Eq<Set<string>>>().equals(a, b);
+}
+console.log(isSame, sameTags(new Set(["a"]), new Set(["b"])));
+`,
+      "check.ts": `import { sameTags } from "./tags.js";
+export const isSame = sameTags(new Set(), new Set());
+`,
+    });
+    expect(code["tags.ts"].startsWith("// About this file.")).toBe(true);
+    expect(printed(code, ["tags.js"])).toEqual(["true false"]);
+    expect(printed(code, ["tags.js"], ts.ModuleKind.CommonJS)).toEqual(["true false"]);
+  });
+
   // PEP-073, "What is emitted": the one limit. If this changes, so does the text there.
   it("keep a part that isn't ready, but only in CommonJS", () => {
     const code = expand({
