@@ -555,6 +555,15 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 }
 
 /**
+ * "Cannot find name", each form of it: plain (TS2304), with a suggestion
+ * ("Did you mean 'radii'?", TS2552; "the static member 'K.radius'", TS2662;
+ * "the instance member 'this.radius'", TS2663), and for a shorthand property
+ * (TS18004). TypeScript picks the form by what else is in scope, so a rule
+ * about a name the expansion declares takes all of them.
+ */
+const UNRESOLVED_NAME_CODES: readonly number[] = [2304, 2552, 2662, 2663, 18004];
+
+/**
  * Create the DerivedDeclarationReference diagnostic suppression rule.
  *
  * A derive that declares values next to the type (`@derive(Destructure)`:
@@ -567,7 +576,7 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  *   emit, which stops on errors in the source, fail);
  * - TS2693 "'Point' only refers to a type" on `Point(1, 2)`, the product's
  *   constructor, which merges with the interface;
- * - TS2304 "Cannot find name" on `Circle(2)` in the file that derives it;
+ * - "Cannot find name" (UNRESOLVED_NAME_CODES) on `Circle(2)` in the file that derives it;
  * - under `verbatimModuleSyntax` / `isolatedModules`, TS1484 ("'Vec' is a
  *   type and must be imported using a type-only import") on `import { Vec }`
  *   and TS1205 ("Re-exporting a type ... requires using 'export type'") on
@@ -588,7 +597,7 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRule {
   return {
     name: "DerivedDeclarationReference",
-    errorCodes: [1205, 1484, 2304, 2305, 2614, 2693, 2724],
+    errorCodes: [1205, 1484, ...UNRESOLVED_NAME_CODES, 2305, 2614, 2693, 2724],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -623,7 +632,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
             (d) => isDerivableDeclaration(d) && namesGeneratedBy(checker, d).includes(node.text)
           );
         }
-        if (diagnostic.code === 2304) {
+        if (UNRESOLVED_NAME_CODES.includes(diagnostic.code)) {
           return generatedValueNames(checker, sourceFile, false).has(node.text);
         }
         const spec = node.parent;
@@ -1513,8 +1522,7 @@ const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
  *
  * - TS2339 on a chain method itself (`.case`, `.then`, ... on `never`), which
  *   the macro consumes;
- * - TS2304 ("Cannot find name") and TS18004 (shorthand with no value) only for
- *   a name the arm's own pattern binds (`.case({ kind: "circle", r })`,
+ * - "Cannot find name" (UNRESOLVED_NAME_CODES) only for a name the arm's own pattern binds (`.case({ kind: "circle", r })`,
  *   `.case([p, ...rest])`, `.case(Some(x))`, `.as(name)`), used in that arm's
  *   pattern, `.as`, `.if` or `.then`. The transformer emits `const r = ...`
  *   for exactly those names. Any other unknown name is a real error.
@@ -1551,7 +1559,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       ...new Set([
         2339,
         NOT_CALLABLE_CLASS,
-        ...UNRESOLVED_CHAIN_NAME_CODES,
+        ...UNRESOLVED_NAME_CODES,
         ...POSSIBLY_NULLISH_CODES,
         ...SHADOWED_NAME_CODES,
         ...RESULT_TYPE_CODES,
@@ -1600,7 +1608,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       // check (strict-check.ts BLIND_SPOT_RULES), so `typesugar check` and
       // `build` check the uses in the expansion, against the binding. Same
       // approach as ComprehensionBlock's shadowed names.
-      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
+      const subjects = UNRESOLVED_NAME_CODES.includes(diagnostic.code)
         ? ts.isIdentifier(node)
           ? [node]
           : []
@@ -1742,9 +1750,6 @@ function isValueReference(id: ts.Identifier): boolean {
   }
   return true;
 }
-
-/** "Cannot find name" and the shorthand-property form, for a pattern name. */
-const UNRESOLVED_CHAIN_NAME_CODES: readonly number[] = [2304, 18004];
 
 /**
  * "Value of type 'typeof X' is not callable. Did you mean to include 'new'?":
@@ -2252,7 +2257,7 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
  * return value inside an `ensures:` block, so the checker's view of the
  * unexpanded block has errors the expansion removes:
  *
- * - TS2304 "Cannot find name 'result'" for the implicit `result` of the
+ * - "Cannot find name 'result'" (UNRESOLVED_NAME_CODES) for the implicit `result` of the
  *   block and expression forms (`ensures: { result >= 0; }`). Only that name,
  *   only in such a block: any other unknown name, or `result` elsewhere in
  *   the function, is a real error.
@@ -2274,7 +2279,7 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 2448, 2454, 7006, 7031, TS_UNUSED_COMMA_LEFT],
+    errorCodes: [...UNRESOLVED_NAME_CODES, 2448, 2454, 7006, 7031, TS_UNUSED_COMMA_LEFT],
 
     shouldSuppress(diagnostic, checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
@@ -2418,7 +2423,8 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivatio
   const { pattern, guarded } = labelPattern(clause.expression);
   if (!guarded) return false;
   if (code === TS_ALWAYS_TRUTHY) return isWithin(node, pattern);
-  if (code === 2304) return ts.isIdentifier(node) && node === pattern && node.text === "_";
+  if (UNRESOLVED_NAME_CODES.includes(code))
+    return ts.isIdentifier(node) && node === pattern && node.text === "_";
   // TS2678 / TS2367: on the label as a whole (its span starts with the pattern).
   const label = unparen(clause.expression);
   return node.getStart() === label.getStart() && node.end === label.end;
@@ -2431,7 +2437,7 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivatio
  * a `match: switch` is expanded by the macro, so the checker's view of the
  * unexpanded switch has errors the expansion removes:
  *
- * - TS2304 / TS18004 for a name a case's pattern binds
+ * - "Cannot find name" (UNRESOLVED_NAME_CODES) for a name a case's pattern binds
  *   (`case { type: "Point", coordinates: [x, y] }:`), used in that case's
  *   pattern or its own statements. The expansion declares exactly those
  *   names, in a block around exactly those statements. A name bound by one
@@ -2473,7 +2479,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
     name: "MatchSwitch",
     errorCodes: [
       ...new Set([
-        ...UNRESOLVED_CHAIN_NAME_CODES,
+        ...UNRESOLVED_NAME_CODES,
         7028,
         2366,
         7030,
@@ -2518,7 +2524,9 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       if (diagnostic.code === TS_DUPLICATE_LABEL) return duplicatesOnlyMatchSwitches(node, act);
 
       if (
-        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
+        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, ...UNRESOLVED_NAME_CODES].includes(
+          diagnostic.code
+        ) &&
         isGuardedLabelArtifact(node, diagnostic.code, act)
       ) {
         return true;
@@ -2542,7 +2550,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       // switch is a blind spot of the source check, so `typesugar check` and
       // `build` check the uses in the expansion, against the binding (as the
       // MacroCallChain rule does for the fluent chain).
-      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
+      const subjects = UNRESOLVED_NAME_CODES.includes(diagnostic.code)
         ? ts.isIdentifier(node)
           ? [node]
           : []
@@ -2960,8 +2968,6 @@ function isBoundByComprehension(
 
 /** Codes for a label TypeScript rejects or flags: `let`/`yield` are reserved in strict code; unused label. */
 const LABEL_CODES: readonly number[] = [1212, 1213, 1214, 7028];
-/** "Cannot find name" and its variants with a suggestion, and the shorthand-property form. */
-const UNRESOLVED_NAME_CODES: readonly number[] = [2304, 2552, 2662, 2663, 18004];
 /**
  * What TypeScript reports about a bound name that also names an outer
  * declaration (a DOM global such as `name` or `top`, an outer `const`): it
