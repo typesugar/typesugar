@@ -7,6 +7,7 @@
 import * as ts from "typescript";
 import type { Api, Node7, Sync } from "./api.js";
 import type { Failures } from "./failure.js";
+import { isParsed } from "./lazy-file.js";
 
 type Handle = NonNullable<Sync.Symbol["valueDeclaration"]>;
 
@@ -48,8 +49,11 @@ export class Nodes {
       this.heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
     }
     // As TypeScript 6 does when it makes a checker: a macro can read a `parent` before it asks
-    // anything, and the parser sets only a few.
-    program.getSourceFiles().forEach((file) => this.bind(file));
+    // anything, and the parser sets only a few. A file that isn't parsed yet is bound when it is.
+    program
+      .getSourceFiles()
+      .filter(isParsed)
+      .forEach((file) => this.bind(file));
   }
 
   /** TypeScript 6's number for a kind; undefined for a kind it doesn't have. */

@@ -16,6 +16,7 @@ export { ProjectCheckerError } from "./failure.js";
 import { createChecker } from "./checker.js";
 import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
 import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
+import { createLazyFile } from "./lazy-file.js";
 import { openProgram } from "./open.js";
 
 /** Programs that have asked for the project's checker, and got it. */
@@ -50,6 +51,29 @@ export function useProjectChecker(
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
     program.getTypeChecker = ownChecker;
     return ownChecker();
+  };
+}
+
+/**
+ * `host`, for programs that `useProjectChecker` is for: if the project's checker is asked,
+ * a declaration file is parsed only when something reads its syntax.
+ */
+export function withLazyFiles(host: ts.CompilerHost, options: ts.CompilerOptions): ts.CompilerHost {
+  if (checkerKey(options, config.get("checker")) === undefined) return host;
+  return {
+    ...host,
+    getSourceFile(fileName, versionOrOptions, ...rest) {
+      if (!/\.d\.[cm]?ts$/.test(fileName)) {
+        return host.getSourceFile(fileName, versionOrOptions, ...rest);
+      }
+      const text = host.readFile(fileName);
+      if (text === undefined) return undefined;
+      const parsing =
+        typeof versionOrOptions === "number"
+          ? { languageVersion: versionOrOptions }
+          : versionOrOptions;
+      return createLazyFile(fileName, text, parsing, options);
+    },
   };
 }
 

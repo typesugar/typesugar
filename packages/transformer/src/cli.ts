@@ -77,6 +77,7 @@ import {
   projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
+  withLazyFiles,
 } from "./project-checker/index.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { WrittenTexts } from "./written-texts.js";
@@ -666,7 +667,7 @@ const createPrograms =
     made: ts.Program[]
   ) =>
   (old?: ts.Program): ts.Program => {
-    const program = ts.createProgram(files, options, host, old);
+    const program = ts.createProgram(files, options, withLazyFiles(host, options), old);
     useProjectChecker(program);
     made.push(program);
     return program;

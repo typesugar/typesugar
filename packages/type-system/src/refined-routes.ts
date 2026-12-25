@@ -327,6 +327,14 @@ class RefinedTypes {
     return this.membersOfTuple(tuple).slice(Math.min(index, fixedLength));
   }
 
+  /** Has an object type a `then`? Its properties are asked for anyway, so this costs no other question. */
+  private mayBeAwaited(type: ts.Type): boolean {
+    return (
+      (type.flags & ts.TypeFlags.Intersection) !== 0 || // `T & { … }` is awaited as an `Awaited<…>`
+      this.checker.getPropertiesOfType(type).some((p) => p.name === "then")
+    );
+  }
+
   private *partsOf(type: ts.Type): Iterable<Part> {
     const { checker } = this;
     for (const member of membersOf(type)) {
@@ -351,7 +359,8 @@ class RefinedTypes {
       }
       // A function is not data that `any` came in with.
       if (target.getCallSignatures().length > 0) continue;
-      const awaited = checker.getAwaitedType(target);
+      const isArray = checker.isArrayType(target);
+      const awaited = !isArray && this.mayBeAwaited(target) && checker.getAwaitedType(target);
       if (awaited && awaited !== target) {
         yield { type: awaited, of: (other) => listOf(checker.getAwaitedType(other)) };
         continue;
@@ -359,7 +368,7 @@ class RefinedTypes {
       // An array, a `Set`, an `Iterable`, an `ArrayLike`.
       const elements = this.elementOf(target);
       if (elements) yield { type: elements, of: element };
-      if (checker.isArrayType(target)) continue;
+      if (isArray) continue;
       for (const { keyType, type } of checker.getIndexInfosOfType(target)) {
         if (keyType.flags & ts.TypeFlags.Number) continue; // an element, above
         yield {

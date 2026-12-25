@@ -7,6 +7,7 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
+import { isAlsoGlobal } from "./lazy-file.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
 type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
@@ -77,7 +78,7 @@ const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
   !program.isSourceFileDefaultLibrary(file) &&
   (!ts.isExternalModule(file) ||
     augmentationsOf(file).length > 0 ||
-    file.statements.some(ts.isNamespaceExportDeclaration)); // `export as namespace React`
+    isAlsoGlobal(file));
 
 /**
  * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after

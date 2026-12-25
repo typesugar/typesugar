@@ -185,10 +185,16 @@ export function createChecker(
     getTypeOfPropertyOfType: (type, name) =>
       objects.type(of("getTypeOfPropertyOfType", type, name)),
     getAugmentedPropertiesOfType: (type) => type.getApparentProperties(),
-    getSignaturesOfType: (type, kind) =>
-      of<readonly Signature7[]>("getSignaturesOfType", type, kind).map(
+    getSignaturesOfType(type, kind) {
+      // An interface has signatures for every type argument, or for none.
+      const { target } = type as ts.TypeReference;
+      if (target && target !== type && checker.getSignaturesOfType!(target, kind).length === 0) {
+        return [];
+      }
+      return of<readonly Signature7[]>("getSignaturesOfType", type, kind).map(
         (signature) => objects.signature(signature)!
-      ),
+      );
+    },
     getIndexInfosOfType: (type) =>
       of<readonly Sync.IndexInfo[]>("getIndexInfosOfType", type).map((info) => indexInfo(info)!),
     getIndexInfoOfType: (type, kind) => indexInfo(of("getIndexInfoOfType", type, kind)),
@@ -205,7 +211,11 @@ export function createChecker(
     getBaseConstraintOfType: typeOf("getBaseConstraintOfType"),
     getDefaultFromTypeParameter: typeOf("getDefaultFromTypeParameter"),
     getTypeArguments: (type) => objects.types(of("getTypeArguments", type)),
-    isArrayType: (type) => of("isArrayType", type),
+    isArrayType(type) {
+      // `T[]` is a reference to `Array`: one question for all of them.
+      const { target } = type as ts.TypeReference;
+      return target !== undefined && of("isArrayType", target);
+    },
     isTupleType: (type) => of("isTupleType", type),
     isArrayLikeType: (type) => of("isArrayLikeType", type),
     isTypeAssignableTo: (source, target) =>
