@@ -32,15 +32,22 @@ interface Variant {
   readonly served: ReadonlyMap<string, string>;
 }
 
-/** By expanded file: where the imports lead that only it has. */
-const importsAdded = new WeakMap<ts.SourceFile, readonly string[]>();
-
 /** A file to write. */
 export interface OutputOf7 {
   readonly fileName: string;
   readonly text: string;
   readonly sourceFileName: string | undefined;
 }
+
+/** An import that only the expanded text of a file has. */
+interface ImportAdded {
+  readonly specifier: string;
+  /** Where it leads, and where it was looked for, when that was last found out. */
+  to?: string;
+  tried: readonly string[];
+}
+/** By expanded file. */
+const importsAdded = new WeakMap<ts.SourceFile, readonly ImportAdded[]>();
 
 type ByFile = Map<ts.SourceFile | undefined, ts.Diagnostic[]>;
 
@@ -76,7 +83,8 @@ export class ProgramOf7 implements ExpandedProgram {
     last?: ProgramOf7
   ) {
     const { program: A } = request;
-    const isReshaped = !last || !hasSameRequest(last.request, request);
+    const isReshaped =
+      !last || !hasSameRequest(last.request, request) || last.isMissingAny(request);
     this.options = isReshaped ? this.readOptions() : last.options;
     this.texts = new Map(last?.texts);
     const removedPaths = [...this.texts.keys()].filter(
@@ -198,10 +206,12 @@ export class ProgramOf7 implements ExpandedProgram {
     }));
   }
 
-  /** What the macros' output for a file of A imports, and the file doesn't. */
+  /** The files of A that only the macros' output for `file` imports. */
   private readonly addedImports = (file: ts.SourceFile): readonly ts.SourceFile[] => {
-    const { program } = this.request;
-    return this.namesAdded(file).flatMap((name) => program.getSourceFile(name) ?? []);
+    const { program, host } = this.request;
+    return this.importsAdded(file, host).flatMap(
+      ({ to }) => (to && program.getSourceFile(to)) || []
+    );
   };
 
   /**
@@ -209,28 +219,69 @@ export class ProgramOf7 implements ExpandedProgram {
    * that one imports isn't in A's graph, so such a file is always checked again.
    */
   private leadsOutside(file: ts.SourceFile): boolean {
-    const { program } = this.request;
-    return this.namesAdded(file).some((name) => !isInstalled(name) && !program.getSourceFile(name));
+    const { program, host } = this.request;
+    return this.importsAdded(file, host).some(({ to }) => to && isOutside(program, to));
   }
 
-  private namesAdded(file: ts.SourceFile): readonly string[] {
-    const { options, host } = this.request;
-    const expanded = this.program.getSourceFile(file.fileName);
-    if (!expanded || expanded === file) return [];
-    let names = importsAdded.get(expanded);
-    if (!names) {
-      const own = new Set(moduleSpecifiersIn(file).map((specifier) => specifier.text));
-      names = moduleSpecifiersIn(expanded).flatMap(({ text }) => {
-        if (own.has(text)) return [];
-        const mode = file.impliedNodeFormat;
-        const found = ts.resolveModuleName(
-          ...([text, file.fileName, options, host, undefined, undefined, mode] as const)
-        );
-        return found.resolvedModule?.resolvedFileName ?? [];
-      });
-      importsAdded.set(expanded, names);
+  /**
+   * The project's files that only the macros' output leads to, or would if they were there, and
+   * those whose output does. A has none of the first, so who made A isn't told when one changes.
+   */
+  behindOutput(): { readonly files: ReadonlySet<string>; readonly importers: readonly string[] } {
+    const { program: A, host } = this.request;
+    const files = new Set(this.names.filter((name) => isOutside(A, name)));
+    const importers: string[] = [];
+    for (const file of A.getSourceFiles()) {
+      const outside = this.importsAdded(file, host).filter(({ to }) => !to || isOutside(A, to));
+      if (outside.length > 0) importers.push(file.fileName);
+      for (const { to, tried } of outside)
+        for (const name of to ? [] : tried) if (!isInstalled(name)) files.add(name);
     }
-    return names;
+    return { files, importers };
+  }
+
+  /**
+   * Has a file gone, or come, that only the macros' output leads to? 7 only looks for it again when
+   * it is told to for every file.
+   */
+  private isMissingAny({ program: A, host }: ExpandedProgramRequest): boolean {
+    const hasGone = this.names.some((n) => isOutside(A, n) && host.readFile(n) === undefined);
+    // Not `some`: where every import leads now is noted for the next edit.
+    const come = A.getSourceFiles().filter((file) => {
+      const before = this.importsAdded(file).map(({ to }) => to);
+      return this.importsAdded(file, host).some(
+        ({ to }, i) => to !== before[i] && to && !this.byName.has(canonical(to))
+      );
+    });
+    return hasGone || come.length > 0;
+  }
+
+  /** What the macros' output for a file of A imports, and the file doesn't. With `host`, looked for again. */
+  private importsAdded(
+    file: ts.SourceFile,
+    host?: ts.ModuleResolutionHost
+  ): readonly ImportAdded[] {
+    const { options, program: A } = this.request;
+    const expanded = this.program.getSourceFile(file.fileName);
+    const inA = A.getSourceFile(file.fileName);
+    if (!inA || !expanded || expanded === inA) return [];
+    let imports = importsAdded.get(expanded);
+    if (!imports) {
+      const own = new Set(moduleSpecifiersIn(inA).map(({ text }) => text));
+      const added = moduleSpecifiersIn(expanded).filter(({ text }) => !own.has(text));
+      imports = added.map(({ text }) => ({ specifier: text, tried: [] }));
+      importsAdded.set(expanded, imports);
+    }
+    for (const found of host ? imports : []) {
+      if (found.to && !isOutside(A, found.to)) continue;
+      const mode = inA.impliedNodeFormat;
+      const { resolvedModule, failedLookupLocations = [] } = ts.resolveModuleName(
+        ...([found.specifier, file.fileName, options, host!, undefined, undefined, mode] as const)
+      ) as ts.ResolvedModuleWithFailedLookupLocations & { failedLookupLocations?: string[] };
+      found.to = resolvedModule?.resolvedFileName;
+      found.tried = failedLookupLocations;
+    }
+    return imports;
   }
 
   private ask<T>(what: string, question: () => T): T {
@@ -621,6 +672,10 @@ function hasUsing(file: ts.SourceFile): boolean {
   });
   return isFound;
 }
+
+/** Is it a file of the project that `program` doesn't have? */
+const isOutside = (program: ts.Program, name: string): boolean =>
+  !isInstalled(name) && !program.getSourceFile(name);
 
 const hasSameRequest = (before: ExpandedProgramRequest, now: ExpandedProgramRequest): boolean =>
   before.rootNames.join("\0") === now.rootNames.join("\0") &&
