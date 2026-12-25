@@ -451,6 +451,28 @@ function packageNameAt(
   }
 }
 
+/** The `version` in the package.json that {@link packageNameOfSourceFile} reads the name from. */
+export function packageVersionOfSourceFile(
+  program: ts.Program,
+  sf: ts.SourceFile
+): string | undefined {
+  const sys = ts.sys as ts.System | undefined;
+  const host = hostOfProgram(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
+  let dir = sf.fileName.replace(/\\/g, "/");
+  while (host && dir) {
+    dir = dir.slice(0, Math.max(dir.lastIndexOf("/"), 0));
+    const file = `${dir}/package.json`;
+    if (!host.fileExists(file)) continue;
+    try {
+      const { version } = JSON.parse(host.readFile(file) ?? "{}") as { version?: unknown };
+      return typeof version === "string" ? version : undefined;
+    } catch {
+      return undefined; // an unreadable package.json has no version
+    }
+  }
+  return undefined;
+}
+
 /**
  * The module that declares a typeclass, for matching it against a
  * `(module, name)` registration: its package ({@link packageNameOfSourceFile}),

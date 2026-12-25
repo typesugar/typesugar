@@ -142,6 +142,7 @@ export {
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
+  packageVersionOfSourceFile,
   registerProgramHost,
   resolveModuleFileName,
   resolveModuleInProgram,
@@ -459,6 +460,7 @@ export {
 // A type as a type node a given file can contain (declaration annotations,
 // match()'s scrutinee assertion)
 export {
+  importOf,
   typeToPortableTypeNode,
   portableTypeNode,
   PORTABLE_NODE_BUILDER_FLAGS,

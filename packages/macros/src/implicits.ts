@@ -54,17 +54,24 @@ import {
   hasSourceText,
   isSyntheticNode,
 } from "@typesugar/core";
-import { MacroContext } from "@typesugar/core";
+import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
+import { buildFound, findInstance, foundText, isFound, nameOf } from "./instance-lookup.js";
+import type { Failure, Found } from "./instance-lookup.js";
 import {
-  resolveInstance,
-  resolveFromTypeclassHome,
+  isOnlyMissing,
+  reportBroughtInParts,
+  fieldsRemedy,
+  reportFailure,
+  untaggedText,
+  type FailureText,
+} from "./instance-messages.js";
+import {
   typeclassRefFromTypeName,
   sameTypeclassRef,
   type TypeclassRef,
-  buildInstanceReferenceAt,
   findInstanceForArguments,
   restArgumentsFit,
   findNearInstances,
@@ -87,7 +94,7 @@ import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
-import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
+import { declareInstanceFix, instanceTypeNodeAt, type DeriveForFix } from "./instance-fixes.js";
 import {
   calledName,
   filledArguments,
@@ -700,10 +707,9 @@ function instanceNameInScope(
   at: ts.CallExpression
 ): string | undefined {
   const [{ type }] = wanted;
-  const own = type && wanted.length === 1 ? resolveInstance(ctx, typeclass, type) : undefined;
-  if (own?.kind === "resolved") return own.localName ?? own.exportName;
-  const [candidate] = own?.candidates ?? [];
-  if (candidate) return candidate.localName ?? candidate.exportName;
+  const own = type && wanted.length === 1 ? findInstance(ctx, typeclass, type) : undefined;
+  if (own && isFound(own)) return foundText(own);
+  if (own?.why === "ambiguous") return nameOf(own.candidates[0]);
   return findInstanceForArguments(ctx, typeclass, wanted, at).found?.name;
 }
 
@@ -897,16 +903,17 @@ export function transformImplicitsCall(
     //    `getSynthesized` table alongside the pass-start scan.
     let instanceExpr: ts.Expression | undefined;
     let unread: readonly ScannedInstance[] = [];
+    let failure: Failure | undefined;
     try {
-      const lookUp = (t: ts.Type) => {
-        let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
-        // Then the typeclass's own package (see resolveFromTypeclassHome).
-        if (!found && typeclassSymbol) {
-          found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclass, t).result;
+      const lookUp = (t: ts.Type): Found | undefined => {
+        const found = findInstance(ctx, typeclass, t, { useSite: callExpr });
+        if (!isFound(found)) {
+          if (!failure || isOnlyMissing(failure)) failure = found;
+          return undefined;
         }
-        if (rest.length === 0 || !found) return found;
         // It compared the first type argument only.
-        return found.kind === "resolved" && restArgumentsFit(ctx, typeclass, found, rest, target)
+        const { resolved } = found.instance;
+        return rest.length === 0 || restArgumentsFit(ctx, typeclass, resolved, rest, target)
           ? found
           : undefined;
       };
@@ -919,27 +926,20 @@ export function transformImplicitsCall(
       };
       // The whole of `Conv<number, string>` comes before a match by its first type.
       if (rest.length > 0 && !findForArguments()) return undefined;
-      let r = instanceExpr ? undefined : lookUp(concreteTsType);
+      let found = instanceExpr ? undefined : lookUp(concreteTsType);
       // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
       // which no instance is declared for: retry with its base type
       // (`number`), widened by the checker (by the type's flags, not its
       // text), as method syntax widens a literal receiver.
-      if (!r && !instanceExpr) {
+      if (!found && !instanceExpr && (!failure || isOnlyMissing(failure))) {
         const widened = ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType);
-        if (widened !== concreteTsType) r = lookUp(widened);
+        if (widened !== concreteTsType) found = lookUp(widened);
       }
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).
-      if (r && r.kind === "resolved") instanceExpr = buildInstanceReferenceAt(ctx, r, callExpr);
-      if (r && r.kind === "ambiguous") {
-        ctx.reportError(
-          callExpr,
-          `Ambiguous ${typeclassName} instance for '${concreteType}' (implicit parameter ` +
-            `${parameterName(param)}): ` +
-            `${r.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
-            `Keep exactly one in scope, or pass the instance explicitly.`
-        );
-        return undefined;
+      if (found) {
+        reportBroughtInParts(ctx, callExpr, found);
+        instanceExpr = buildFound(ctx, found, callExpr);
       }
       if (!instanceExpr && rest.length === 0 && !findForArguments()) return undefined;
     } catch (e) {
@@ -953,6 +953,14 @@ export function transformImplicitsCall(
       newArgs.push(instanceExpr);
       continue;
     }
+    const forParameter = `implicit parameter: ${parameterName(param)}`;
+    if (failure && !isOnlyMissing(failure)) {
+      const derive = (tc: TypeclassRef): DeriveForFix | undefined => tryDeriveForFix(ctx, tc);
+      const sought = { typeclass, type: concreteTsType };
+      reportFailure(ctx, callExpr, sought, failure, derive, [forParameter]);
+      return undefined;
+    }
+    const untagged = (): FailureText => untaggedText(ctx, { typeclass, type: concreteTsType });
 
     // 3. Try auto-derivation via Generic (Scala 3-style)
     // Deprecated (TS9009): implicit() will find instances only.
@@ -972,7 +980,7 @@ export function transformImplicitsCall(
       const { fieldUses = [] } = derivationResult;
       reportFieldUses(ctx, callExpr, typeclass, concreteTsType, fieldUses);
       const derived = derivationResult.expression;
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, () => {
+      const fix = (): DiagnosticFix | undefined => {
         const instance = instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
         return (
           instance &&
@@ -986,7 +994,8 @@ export function transformImplicitsCall(
             derived
           )
         );
-      });
+      };
+      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, fix, untagged);
       newArgs.push(derived);
       continue;
     }
@@ -1023,7 +1032,7 @@ export function transformImplicitsCall(
 
       const traceNotes = formatResolutionTrace(trace);
       const missing = derivationResult.failedFieldTypes ?? [];
-      const remedy = missingInstancesFix(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
+      const remedy = fieldsRemedy(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
       const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
 
       const builder = ctx
@@ -1031,10 +1040,10 @@ export function transformImplicitsCall(
         .at(callExpr)
         .withArgs({ typeclass: typeclassName, type: askedType });
 
-      for (const traceNote of traceNotes) {
-        builder.note(traceNote);
+      const lacksTag = untagged();
+      for (const note of [...traceNotes, forParameter, ...lacksTag.notes, ...remedy.notes]) {
+        builder.note(note);
       }
-      builder.note(`implicit parameter: ${parameterName(param)}`);
       for (const { exportName, forTypeString } of unread) {
         const type = `${typeclassName}<${forTypeString}>`;
         builder.note(
@@ -1053,7 +1062,9 @@ export function transformImplicitsCall(
       const help =
         primitiveInstanceHelp(concreteTsType, typeclassName, concreteType, ctx.program) ??
         (notOwned ? `${helpMessage}\n    ${notOwned}` : helpMessage);
-      if (tcSuggestions.length > 0 && !typeclassSymbol) {
+      if (lacksTag.help) {
+        builder.help(lacksTag.help);
+      } else if (tcSuggestions.length > 0 && !typeclassSymbol) {
         // Only when the typeclass itself isn't in scope (the instance is what's missing).
         builder.help(`${help}\n    Add: ${tcSuggestions[0].importStatement}`);
       } else {

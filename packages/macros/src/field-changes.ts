@@ -7,7 +7,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, TS9054 } from "@typesugar/core";
-import { nameOf, type FieldUse } from "./field-instances.js";
+import type { FieldUse } from "./field-instances.js";
 import {
   byInstance,
   declareShipped,
@@ -15,6 +15,7 @@ import {
   handledBy,
   isComparedWhole,
 } from "./field-warnings.js";
+import { nameOf } from "./instance-lookup.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** One warning for the derive at `at`, for all the fields that have changed. */

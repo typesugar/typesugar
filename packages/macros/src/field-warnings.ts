@@ -7,17 +7,18 @@
  */
 
 import * as ts from "typescript";
-import type { DiagnosticFix, FixEdit, MacroContext } from "@typesugar/core";
-import { importEdit, TS9052, TS9053, TS9109, topLevelNames } from "@typesugar/core";
-import { freeInstanceName } from "./derived-in-place.js";
+import type { MacroContext } from "@typesugar/core";
+import { TS9053, TS9109, topLevelNames } from "@typesugar/core";
 import { reportFieldChanges } from "./field-changes.js";
+import type { AmbiguousField, FieldUse } from "./field-instances.js";
+import { nameOf, type PlacedInstance } from "./instance-lookup.js";
 import {
-  isDefaultExport,
-  nameOf,
-  type AmbiguousField,
-  type FieldInstance,
-  type FieldUse,
-} from "./field-instances.js";
+  declarationOf,
+  keepBroughtIn,
+  listed,
+  placeOf,
+  reportAmbiguous,
+} from "./instance-messages.js";
 import { findShippedInstance } from "./instance-resolver.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
@@ -53,18 +54,6 @@ export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): b
   return !members.some((t) => typeChecker.isArrayType(t) || typeChecker.isTupleType(t));
 }
 
-/** The line that makes `value` the instance of the file for a type. */
-export function declarationOf(
-  ctx: MacroContext,
-  typeclass: Pick<TypeclassRef, "name">,
-  type: string,
-  value: string
-): string {
-  let name = freeInstanceName(ctx, typeclass.name, type);
-  if (name === value) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
-  return `/** @impl */ const ${name}: ${typeclass.name}<${type}> = ${value};`;
-}
-
 /**
  * How to go back to what the derive does in place for the type that `instance`
  * is for: with std's own instance, if it has one. Undefined if it doesn't.
@@ -72,7 +61,7 @@ export function declarationOf(
 export function declareShipped(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  { resolved }: FieldInstance
+  { resolved }: PlacedInstance
 ): string | undefined {
   const type = resolved.declaredFor ?? resolved.forType;
   const shipped = findShippedInstance(ctx, typeclass, type);
@@ -82,18 +71,6 @@ export function declareShipped(
   return `${isImported ? "" : `import { ${shipped.name} } from "${shipped.module}" and `}declare: ${line}`;
 }
 
-/** Where an instance comes from: `"./bag.js"`, or `main.ts:3` in the file itself. */
-function placeOf({ resolved }: FieldInstance): string {
-  const { importSpecifier, origin, source } = resolved;
-  if (source !== "local-scope" && importSpecifier) return `"${importSpecifier}"`;
-  if (!origin) return "this file";
-  const file = origin.getSourceFile();
-  const { line } = file.getLineAndCharacterOfPosition(origin.getStart(file));
-  return `${file.fileName.replace(/^.*[\\/]/, "")}:${line + 1}`;
-}
-
-const COUNTS = ["No", "One", "Two", "Three", "Four"];
-
 /** TS9052, for a derive that stopped at `e`. */
 export function reportAmbiguousField(
   ctx: MacroContext,
@@ -101,48 +78,14 @@ export function reportAmbiguousField(
   typeclass: Pick<TypeclassRef, "name">,
   e: AmbiguousField
 ): void {
-  const { typeChecker } = ctx;
-  const { candidates } = e;
-  const type = fieldTypeText(ctx, e);
-  const all = candidates.length === 2 ? "both" : "all";
-  const listed = candidates.map((c) => `${nameOf(c)} (${placeOf(c)})`);
-  const names = `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1]}`;
-  const types = new Set(
-    candidates.map(({ resolved: r }) => typeChecker.typeToString(r.declaredFor ?? r.forType))
-  );
-  const { place } = candidates[0];
-  const [came, help] =
-    place === 1
-      ? [
-          "are in this file",
-          candidates[0].tagged
-            ? "Remove the @impl tag from all but the one to use"
-            : "Add /** @impl */ above the one to use",
-        ]
-      : place === 2
-        ? [
-            "are imported by name",
-            `Declare the one to use in this file, such as ` +
-              declarationOf(ctx, typeclass, type, nameOf(candidates[0])),
-          ]
-        : ["came with an import of something else", "Import the one to use by name"];
-  ctx
-    .diagnostic(TS9052)
-    .at(at)
-    .withArgs({
-      count: COUNTS[candidates.length] ?? candidates.length,
-      typeclass: typeclass.name,
-      type,
-    })
-    .note(`The field is \`${e.field}\``)
-    .note(`${names} are ${all} for ${[...types].join(" and ")}, and ${all} ${came}`)
-    .help(help)
-    .emit();
+  reportAmbiguous(ctx, at, typeclass, fieldTypeText(ctx, e), e.candidates, [
+    `The field is \`${e.field}\``,
+  ]);
 }
 
 /** `uses` in groups of one instance, in their order. */
 export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
-  const groups = new Map<FieldInstance["identity"], FieldUse[]>();
+  const groups = new Map<PlacedInstance["identity"], FieldUse[]>();
   for (const use of uses) {
     const { identity } = use.instance;
     groups.set(identity, [...(groups.get(identity) ?? []), use]);
@@ -153,9 +96,7 @@ export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
 /** The fields of `uses`: `` `a`, `b` and `c` ``. */
 export function fieldNames(uses: readonly FieldUse[]): { names: string; isOne: boolean } {
   const all = [...new Set(uses.map((u) => `\`${u.field}\``))];
-  const last = all[all.length - 1];
-  const isOne = all.length === 1;
-  return { names: isOne ? last : `${all.slice(0, -1).join(", ")} and ${last}`, isOne };
+  return { names: listed(all), isOne: all.length === 1 };
 }
 
 /** `` `a` and `b` are``. */
@@ -233,9 +174,7 @@ function reportBroughtIn(
   uses: readonly FieldUse[]
 ): void {
   const [{ instance, instead, isExact }] = uses;
-  const { exportName, importSpecifier } = instance.resolved;
-  const isDefault = isDefaultExport(instance.resolved);
-  const imported = isDefault ? nameOf(instance) : exportName.split(".")[0];
+  const { help, fix } = keepBroughtIn(ctx, instance, nameOf(instance));
   const { names, isOne } = fieldNames(uses);
   const verb =
     typeclass.name === "Eq"
@@ -264,32 +203,9 @@ function reportBroughtIn(
         ? `${nameOf(instance)} is for exactly ${fieldTypeText(ctx, uses[0])}. The best match wins, however it was imported`
         : `A derive uses the instance in scope for a field, however it was imported`
     )
-    .help(
-      isDefault && importSpecifier
-        ? `To keep it, import it: import ${imported} from "${importSpecifier}"`
-        : `To keep it, import ${imported} by name`,
-      ...new Set(all.flatMap((a) => a.help ?? []))
-    )
-    .fix(importSpecifier ? importByName(ctx, imported, importSpecifier, isDefault) : undefined)
+    .help(help, ...new Set(all.flatMap((a) => a.help ?? [])))
+    .fix(fix)
     .emit();
-}
-
-function importByName(
-  ctx: MacroContext,
-  name: string,
-  module: string,
-  isDefault: boolean
-): DiagnosticFix | undefined {
-  if (topLevelNames(ctx.sourceFile).has(name)) return undefined;
-  const edit: FixEdit | undefined = importEdit(ctx.sourceFile, module, [{ name, isDefault }]);
-  if (!edit) return undefined;
-  return {
-    id: "import-instance",
-    description: `Import ${name} from "${module}"`,
-    preferred: true,
-    safe: true,
-    edits: [edit],
-  };
 }
 
 /**

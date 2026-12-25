@@ -303,12 +303,17 @@ export const TS9001: DiagnosticDescriptor = {
 Possible causes:
 1. The type has no @derive, @impl or derived<...>() instance for this
    typeclass in scope (declared in this file or in a module it imports)
-2. Auto-derivation failed (e.g., a field lacks a required instance)
-3. The type is opaque or from a library without typeclass support
+2. There is a value for it without an \`@impl\` tag, which nothing uses by itself.
+   A note names it
+3. There is an instance for the container, but none for what is in it:
+   \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
+4. Auto-derivation failed (e.g., a field lacks a required instance)
+5. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
-- Provide an explicit @impl implementation (JSDoc: /** @impl Typeclass<Type> */)
+- Write the instance by hand, with a tag:
+  /** @impl */ const eqMoney: Eq<Money> = { ... };
 - For a type you don't own (from a library), declare its instance once in a
   module of your own and import that module: by hand with @impl, or derived with
   export const x = derived<Typeclass<Type>>();
@@ -320,16 +325,19 @@ export const TS9002: DiagnosticDescriptor = {
   code: 9002,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "@impl must annotate a const declaration",
+  messageTemplate: "@impl must annotate a const or function declaration",
   explanation: `@impl registers a typeclass instance.
 
-Correct (a JSDoc tag on a const; decorators are not valid on a const in TypeScript):
-  /** @impl Show<Point> */
+Correct (a JSDoc tag on a const, or on a function that makes an instance from others):
+  /** @impl */
   const showPoint: Show<Point> = { show: (p) => \`(\${p.x}, \${p.y})\` };
 
+  /** @impl */
+  function showBox<A>(S: Show<A>): Show<Box<A>> { ... }
+
 Incorrect:
-  /** @impl Show<Point> */  // ✗ Not a const
-  function showPoint() { ... }`,
+  /** @impl Show<Point> */  // ✗ Not a const or a function
+  class ShowPoint { ... }`,
   seeAlso: "https://typesugar.org/errors/TS9002",
 };
 
@@ -507,10 +515,11 @@ export const TS9012: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "This @impl tag can't work: {reason}",
-  explanation: `An \`@impl\` tag makes a constant an instance. Which instance it is comes from the
-type beside it:
+  explanation: `An \`@impl\` tag makes a constant or a function an instance. Which instance it is
+comes from the type beside it:
 
   /** @impl */ export const eqMoney: Eq<Money> = { ... };
+  /** @impl */ export function eqSet<A>(E: Eq<A>): Eq<Set<A>> { ... }
 
 The tag may name the instance as well, and must then name the same one. Without a
 type beside it, a bare tag says nothing, so either write the type, or name the
@@ -519,7 +528,24 @@ instance in the tag: \`/** @impl Eq<Money> */\`.
 The two are compared as types. Another spelling of one type agrees with it:
 \`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for. A tag may
 also name a typeclass that the constant's own extends, such as \`Eq<Money>\` above an
-\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.`,
+\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.
+
+typesugar calls a tagged function where it needs that instance, and passes it the
+instances for its parameters. So the function has to meet these rules:
+
+- Its return type is written, and is a typeclass applied to a type
+- Each parameter is a typeclass applied to one of the function's own type
+  parameters, such as \`E: Eq<A>\`. Nothing else can be filled in
+- Each type parameter is in the return type. In
+  \`eqBox<A, B>(E: Eq<B>): Eq<Box<A>>\` nothing says what \`B\` is
+- The return type is for a named type, an array or a tuple. \`Eq<A>\` would fit every
+  type, and \`Eq<{ v: A }>\` has no name to find it by
+- It isn't for a union with \`null\` or \`undefined\`, which TypeScript merges with that
+  of an optional field
+- The constraint of a type parameter is another one (\`B extends A\`), or has none in it
+
+A function that can't meet them needs no tag: call it by hand, and tag the constant
+that holds the result.`,
   seeAlso: "https://typesugar.org/errors/TS9012",
 };
 
@@ -585,12 +611,13 @@ export const TS9052: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{count} instances fit {typeclass}<{type}> equally well",
-  explanation: `A field of a derived type has more than one instance to use, and nothing decides
-between them. The notes name them and say where each comes from.
+  explanation: `There is more than one instance to use for a type, and nothing decides between
+them. The notes name them and say where each comes from.
 
-A derive chooses in this order:
+\`summon\`, \`implicit()\` and a derive choose in this order:
 1. The best match: an instance for the type itself, before one for a wider type,
-   such as \`Eq<string>\` for a field of type \`"s" | "m"\`
+   such as \`Eq<string>\` for \`"s" | "m"\`. A more specific generic instance comes
+   before a more general one: \`Eq<Pair<A, string>>\` before \`Eq<Pair<A, B>>\`
 2. The nearest: the file's own, then those it imports by name, then the others
    that come from a module it imports, then those of the typeclass's own package
 
@@ -609,8 +636,9 @@ export const TS9053: DiagnosticDescriptor = {
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{fields} {uses} {instance}, which {module} also exports, not {instead}",
   explanation: `The file imports a module for something else, and the module also exports an
-instance that a derive now uses for these fields. Without that import, the derived
-code would do something else. The warning names both.
+instance that is now used: by \`summon\`, by \`implicit()\`, or by a derive for the
+fields it names. Without that import another instance would be used. The warning
+names both.
 
 To keep the instance, import it by name, or a default export under any name:
 \`typesugar fix\` does that. To use the other one, declare it in the file, as the help

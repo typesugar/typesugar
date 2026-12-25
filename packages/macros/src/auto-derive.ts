@@ -98,7 +98,6 @@ import {
   inField,
   inPlaceOnly,
   isAmbiguousField,
-  nameOf,
   ownInstance,
   ownKinds,
   recordFound,
@@ -106,14 +105,15 @@ import {
   UndecidableField,
   usesOwn,
   noteFirstDerived,
-  primitiveKindOf,
   withFieldUses,
   type AmbiguousField,
   type FieldUse,
   type OwnInstance,
   type OwnLookup,
 } from "./field-instances.js";
+import { nameOf } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
+import { primitiveKindOf } from "./type-matching.js";
 import {
   sameTypeclassRef,
   typeclassCacheKey,

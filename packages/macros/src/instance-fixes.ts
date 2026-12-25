@@ -44,7 +44,10 @@ import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
 
 /** The declaration of `type`, when the project owns it and `@derive` can go on it. */
-function ownedDeclaration(ctx: MacroContext, type: ts.Type): DerivableDeclaration | undefined {
+export function ownedDeclaration(
+  ctx: MacroContext,
+  type: ts.Type
+): DerivableDeclaration | undefined {
   // The type's own declaration first; an alias only for an anonymous type.
   for (const sym of [type.symbol, type.aliasSymbol]) {
     const decls = (sym?.declarations ?? []).filter(

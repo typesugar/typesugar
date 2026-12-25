@@ -91,7 +91,7 @@ export function tagAgreement(
  * interface can extend `Eq<P>` and `Eq<Q>`, so there may be several. Undefined
  * stands for one that can't be read: an interface that extends `Ord<A[]>`.
  */
-function argumentsFor(
+export function argumentsFor(
   checker: ts.TypeChecker,
   type: ts.Type,
   typeclass: TypeclassRef

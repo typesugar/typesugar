@@ -44,6 +44,7 @@
 import * as ts from "typescript";
 import {
   booleanLiteralValue,
+  isJSDocTagAtLineStart,
   isSyntheticNode,
   type MacroContext,
   type TypeclassRef,
@@ -214,7 +215,10 @@ function jsDocTagText(tag: ts.JSDocTag): string {
 const IMPL_DESTRUCTURE_TAG =
   /^((?:import\(\s*["'][^"']+["']\s*\)\.)?[A-Za-z_$][\w$.]*)\s*<\s*typeof\s+([A-Za-z_$][\w$]*)/;
 
-/** The `typeof X` symbol of a `Destructure<typeof X, ...>` annotation or `@impl` tag. */
+/**
+ * The `typeof X` symbol of a `Destructure<typeof X, ...>` that has an `@impl` tag: in the
+ * annotation, or in the tag. Without a tag nothing uses it by itself (PEP-073).
+ */
 function instanceTarget(
   checker: ts.TypeChecker,
   program: ts.Program,
@@ -222,6 +226,10 @@ function instanceTarget(
   decl: ts.VariableDeclaration
 ): ts.Symbol | undefined {
   const t = decl.type;
+  const isTagged = ts
+    .getJSDocTags(stmt)
+    .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag));
+  if (!isTagged) return undefined;
   if (
     t &&
     ts.isTypeReferenceNode(t) &&

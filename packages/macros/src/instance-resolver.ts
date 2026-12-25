@@ -58,6 +58,8 @@ export {
 import {
   InstanceScanner,
   instanceScanner as defaultScanner,
+  implTagOf,
+  isAutomatic,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
@@ -138,11 +140,13 @@ interface NamedImportBinding {
   typeOnly: boolean;
 }
 
-interface ImportMapEntry {
+export interface ImportMapEntry {
   specifier: string;
   resolvedPath: string;
+  /** Undefined for a script, which exports nothing. */
+  module: ts.Symbol | undefined;
   namedImports: NamedImportBinding[];
-  /** `import x from "./m.js"`. {@link instancesInScope} reads it; `summon` doesn't yet (PEP-073 Wave 1). */
+  /** `import x from "./m.js"`. */
   defaultImport?: NamedImportBinding;
 }
 
@@ -183,6 +187,8 @@ function getImportMap(
       moduleFile?.fileName ??
       resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile)?.fileName;
     if (!resolvedPath) continue;
+    const file = moduleFile ? undefined : ctx.program.getSourceFile(resolvedPath);
+    const module = moduleFile ? moduleSymbol : file && checker.getSymbolAtLocation(file);
 
     const namedImports: NamedImportBinding[] = [];
     const clause = stmt.importClause;
@@ -201,7 +207,7 @@ function getImportMap(
       localName: clause.name.text,
       typeOnly: clause.isTypeOnly,
     };
-    entries.push({ specifier, resolvedPath, namedImports, defaultImport });
+    entries.push({ specifier, resolvedPath, module, namedImports, defaultImport });
   }
 
   cache.set(key, entries);
@@ -559,7 +565,7 @@ function scopeNodeOf(node: ts.Node): ts.Node {
  * `typeParam`, in scope at `useSite`: a parameter or variable of this file
  * whose type is `TC<typeParam>` (`c: Calc<A>`, an enclosing function's
  * `calculator: Calc<A>`, `const { calculator } = holder`, or through an alias
- * `type MyCalc<T> = Calc<T>`). The typeclass by identity
+ * `type MyCalc<T> = Calc<T>`), a variable only with an `@impl` tag. The typeclass by identity
  * ({@link followTypeclassSymbol}, compared as {@link isSameTypeclass}); the
  * type argument by identity (the same type parameter).
  *
@@ -612,7 +618,8 @@ export function resolveDictionaryInScope(
     ) {
       whole = whole.parent;
     }
-    if (!ts.isParameter(whole) && whole.getEnd() > start) continue;
+    // A parameter was asked for as an instance; a constant is one only with a tag.
+    if (!ts.isParameter(whole) && (whole.getEnd() > start || !implTagOf(whole))) continue;
     if (
       isDictionaryType(checker, checker.getTypeOfSymbolAtLocation(symbol, useSite), ref, typeParam)
     ) {
@@ -1364,7 +1371,9 @@ function resolveFromImports(
       // (`import { Point as P }` → `P.Eq`).
       const dot = match.exportName.indexOf(".");
       const importedName = dot === -1 ? match.exportName : match.exportName.slice(0, dot);
-      const binding = entry.namedImports.find((b) => b.exportName === importedName);
+      const binding =
+        entry.namedImports.find((b) => b.exportName === importedName) ??
+        (importedName === "default" ? entry.defaultImport : undefined);
       if (binding) {
         explicitMatches.push({
           ...match,
@@ -1389,14 +1398,59 @@ function resolveFromImports(
 /** An instance of a file's scope, with what says that it is one. */
 export interface ScopeInstance extends ResolvedInstance {
   readonly detectedVia: ScannedInstance["detectedVia"];
+  /** {@link ScannedInstance.writtenType} */
+  readonly writtenType?: ts.Type;
+  /** A function that makes the instance: then `forType` is its head ({@link ScannedInstance.generic}). */
+  readonly generic?: ScannedInstance["generic"];
+}
+
+/** `scanned` as what a file has of `ref`: `entry` is the import that brings it. */
+export function asScopeInstances(
+  scanned: readonly ScannedInstance[],
+  ref: TypeclassRef,
+  source: ResolutionSource,
+  entry?: ImportMapEntry
+): ScopeInstance[] {
+  return scanned.flatMap((inst) => {
+    if (!inst.forType || !isSameTypeclass(inst, ref)) return [];
+    const [imported, ...members] = inst.exportName.split(".");
+    const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
+    const binding = bindings.find((b) => b?.exportName === imported);
+    return {
+      kind: "resolved",
+      typeclassName: ref.name,
+      forType: inst.forType,
+      forTypeString: inst.forTypeString,
+      exportName: inst.exportName,
+      sourceModule: inst.sourceModule,
+      source: binding ? "explicit-import" : source,
+      importSpecifier: entry?.specifier,
+      localName: binding && [binding.localName, ...members].join("."),
+      typeOnlyImport: binding?.typeOnly,
+      declaredFor: inst.forType,
+      origin: inst.origin,
+      detectedVia: inst.detectedVia,
+      writtenType: inst.writtenType,
+      generic: inst.generic,
+    };
+  });
+}
+
+/** The modules that `ctx`'s file imports, each with what it imports by name. */
+export function importedModules(
+  ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">
+): { readonly entry: ImportMapEntry; readonly module: ts.Symbol }[] {
+  return getImportMap(ctx).flatMap((entry) =>
+    entry.module ? [{ entry, module: entry.module }] : []
+  );
 }
 
 /** {@link instancesInScope} without the companions of this pass, per program, file and typeclass. */
 const scopeInstances = new WeakMap<ts.Program, Map<string, ScopeInstance[]>>();
 
 /**
- * Every instance of `tc` that {@link resolveInstance} searches in `ctx`'s
- * file, whatever its type: the file's own, those it imports, by name or with
+ * Every instance of `tc` in `ctx`'s file that may be used by itself ({@link
+ * isAutomatic}), whatever its type: the file's own, those it imports, by name or with
  * something else, and the companions that this pass has generated so far.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): the live
@@ -1415,28 +1469,7 @@ export function instancesInScope(
     scanned: readonly ScannedInstance[],
     source: ResolutionSource,
     entry?: ImportMapEntry
-  ): ScopeInstance[] =>
-    scanned.flatMap((inst) => {
-      if (!inst.forType || !isSameTypeclass(inst, ref)) return [];
-      const [imported, ...members] = inst.exportName.split(".");
-      const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
-      const binding = bindings.find((b) => b?.exportName === imported);
-      return {
-        kind: "resolved",
-        typeclassName: ref.name,
-        forType: inst.forType,
-        forTypeString: inst.forTypeString,
-        exportName: inst.exportName,
-        sourceModule: inst.sourceModule,
-        source: binding ? "explicit-import" : source,
-        importSpecifier: entry?.specifier,
-        localName: binding && [binding.localName, ...members].join("."),
-        typeOnlyImport: binding?.typeOnly,
-        declaredFor: inst.forType,
-        origin: inst.origin,
-        detectedVia: inst.detectedVia,
-      };
-    });
+  ): ScopeInstance[] => asScopeInstances(scanned.filter(isAutomatic), ref, source, entry);
   const byFile = getOrCreateWeak(scopeInstances, program, () => new Map());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(ref)}`;
   let declared = byFile.get(key);
@@ -1445,10 +1478,7 @@ export function instancesInScope(
       scanner.scanLocalFile(typeChecker, sourceFile, program, scanWarnings(ctx)),
       "local-scope"
     );
-    for (const entry of getImportMap(ctx)) {
-      const file = program.getSourceFile(entry.resolvedPath);
-      const module = file && typeChecker.getSymbolAtLocation(file);
-      if (!module) continue;
+    for (const { entry, module } of importedModules(ctx)) {
       const path = entry.resolvedPath;
       const scanned = scanner.scanModule(typeChecker, module, path, program, scanWarnings(ctx));
       declared.push(...read(scanned, "module-scan", entry));
@@ -1720,7 +1750,8 @@ function filterMatches(
   const results: ResolvedInstance[] = [];
 
   for (const inst of scanned) {
-    if (!isSameTypeclass(inst, ref)) continue;
+    // A generic one is only for `findInstance` (instance-lookup.ts), so far.
+    if (!isAutomatic(inst) || inst.generic || !isSameTypeclass(inst, ref)) continue;
 
     // `identityOnly`: only an instance declared for this very type (by
     // symbol), not one that serves it as well.
@@ -2047,7 +2078,10 @@ function findScannedInScope(
   // (companion-path extraction, do-notation) agrees with the type-based
   // resolver.
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
-    dropFailedDerivations(ctx, scanned.filter(match));
+    dropFailedDerivations(
+      ctx,
+      scanned.filter((inst) => isAutomatic(inst) && !inst.generic && match(inst))
+    );
   // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`
   // companion) — invisible to the scan above, since that reads the

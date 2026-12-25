@@ -1084,8 +1084,8 @@ function extensionTarget(
 }
 
 /**
- * An instance form that a published `.d.ts` keeps: a long
- * `@impl Eq<Point>` tag. (`@derive` companions are read from the derived type's own
+ * An instance form that a published `.d.ts` keeps: an `@impl` tag, bare or
+ * with a type. (`@derive` companions are read from the derived type's own
  * declaration, never an imported variable, so they don't come through here;
  * their methods reach a call through typeclass method sugar.)
  */
