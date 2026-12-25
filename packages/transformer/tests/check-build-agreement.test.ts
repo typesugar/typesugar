@@ -1353,7 +1353,7 @@ export function k(u: U): string {
 // that the expansion declares. Not in the check corpus: TypeScript suggests a
 // spelling only for the first ten unknown names of a program.
 describe.skipIf(!hasBuild)(
-  "a name the expansion declares, where a similar name is in scope",
+  "a name the expansion declares: with a similar name in scope, and used as a type",
   () => {
     let dir: string;
     beforeAll(() => {
