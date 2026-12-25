@@ -607,13 +607,14 @@ export const TS9053: DiagnosticDescriptor = {
   code: 9053,
   severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "`{field}` {uses} {instance}, which {module} also exports, not {instead}",
+  messageTemplate: "{fields} {uses} {instance}, which {module} also exports, not {instead}",
   explanation: `The file imports a module for something else, and the module also exports an
-instance that a derive now uses for this field. Without that import, the derived
+instance that a derive now uses for these fields. Without that import, the derived
 code would do something else. The warning names both.
 
-To keep the instance, import it by name: \`typesugar fix\` does that. To use the
-other one, declare it in the file, as the help shows.
+To keep the instance, import it by name, or a default export under any name:
+\`typesugar fix\` does that. To use the other one, declare it in the file, as the help
+shows.
 
 An instance that comes with its own type is expected: no warning for \`eqColor\` when
 \`import { Color } from "./color.js"\` brings both.`,
@@ -640,7 +641,11 @@ To keep the new behavior, do nothing. To go back, remove the \`@impl\` tag from 
 instance, or declare another one in the file, as the help shows.
 
 With an instance of \`Json\`, the stored form changes too: JSON that an earlier
-version wrote may no longer be read back.`,
+version wrote may no longer be read back.
+
+The derived code reads the instance when it is called. If that happens while the
+file loads, the instance has to stand above the call, and is best declared above the
+type. The help says so when it stands below.`,
   seeAlso: "https://typesugar.org/errors/TS9054",
 };
 
@@ -880,9 +885,9 @@ export const TS9109: DiagnosticDescriptor = {
   code: 9109,
   severity: "warning",
   category: DiagnosticCategory.DeriveFailed,
-  messageTemplate: "`{field}` is compared by {instance}, but hashed as if by ===",
+  messageTemplate: "{fields} compared by {instance}, but hashed as if by ===",
   explanation: `The type derives \`Eq\` and \`Hash\`. Its \`Eq\` uses an instance of the project for
-this field, and its \`Hash\` doesn't. Two values can then be equal and have different
+these fields, and its \`Hash\` doesn't. Two values can then be equal and have different
 hashes, and a \`HashMap\` or \`HashSet\` doesn't find one by the other.
 
 Write the \`Hash\` that agrees with the \`Eq\`: equal values must give equal hashes.

@@ -59,9 +59,16 @@ export interface FieldInstance {
   readonly isStd: boolean;
 }
 
-/** What the file calls `instance`: `eqText`, or `Money.Eq`. */
+/** What the file calls `instance`: `eqText`, or `Money.Eq`. A default export's name is its constant's. */
 export function nameOf({ resolved }: FieldInstance): string {
-  return resolved.localName ?? resolved.exportName;
+  const { localName, exportName, origin } = resolved;
+  if (localName) return localName;
+  const isNamed = origin && ts.isVariableDeclaration(origin) && ts.isIdentifier(origin.name);
+  return isDefaultExport(resolved) && isNamed ? (origin.name as ts.Identifier).text : exportName;
+}
+
+export function isDefaultExport({ exportName }: ResolvedInstance): boolean {
+  return exportName === "default";
 }
 
 function isTagged({ detectedVia, origin }: ScopeInstance): boolean {

@@ -9,7 +9,7 @@
 
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { TS9009 } from "@typesugar/core";
+import { topLevelNames, TS9009 } from "@typesugar/core";
 
 /** The (typeclass, type) pairs already warned about, per file transform (its context). */
 const derivedInPlaceWarned = new WeakMap<object, Set<string>>();
@@ -25,6 +25,16 @@ export function suggestedInstanceName(typeclassName: string, typeName: string): 
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join("");
   return typeclassName.charAt(0).toLowerCase() + typeclassName.slice(1) + stem;
+}
+
+/** {@link suggestedInstanceName}, or `myEqString` where the file has that name already. */
+export function freeInstanceName(
+  { sourceFile }: Pick<MacroContext, "sourceFile">,
+  typeclassName: string,
+  typeName: string
+): string {
+  const name = suggestedInstanceName(typeclassName, typeName);
+  return topLevelNames(sourceFile).has(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
 }
 
 /**

@@ -6,9 +6,15 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { TS9054 } from "@typesugar/core";
-import { nameOf, type FieldInstance, type FieldUse } from "./field-instances.js";
-import { declareShipped, handledBy, isComparedWhole } from "./field-warnings.js";
+import { isSyntheticNode, TS9054 } from "@typesugar/core";
+import { nameOf, type FieldUse } from "./field-instances.js";
+import {
+  byInstance,
+  declareShipped,
+  fieldsAre,
+  handledBy,
+  isComparedWhole,
+} from "./field-warnings.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** One warning for the derive at `at`, for all the fields that have changed. */
@@ -21,28 +27,20 @@ export function reportFieldChanges(
   // TS9053 names the instance of the others already.
   const changed = uses.filter((u) => u.isNew && !u.instead);
   if (changed.length === 0) return;
-  const byInstance = new Map<FieldInstance["identity"], FieldUse[]>();
-  for (const use of changed) {
-    const { identity } = use.instance;
-    byInstance.set(identity, [...(byInstance.get(identity) ?? []), use]);
-  }
-  const groups = [...byInstance.values()];
-  const fieldsOf = (group: FieldUse[]): string => {
-    const names = [...new Set(group.map((u) => `\`${u.field}\``))];
-    const last = names.pop();
-    return names.length > 0 ? `${names.join(", ")} and ${last} are` : `${last} is`;
-  };
+  const groups = byInstance(changed);
   const by = handledBy(typeclass);
   const builder = ctx
     .diagnostic(TS9054)
     .at(at)
     .withArgs({
-      subject: fieldsOf(groups[0]),
+      subject: fieldsAre(groups[0]),
       answer: `${by} ${nameOf(groups[0][0].instance)}`,
       before: "ignored it",
     });
   for (const group of groups.slice(1)) {
-    builder.note(`${fieldsOf(group)} now ${by} ${nameOf(group[0].instance)}, which it ignored too`);
+    builder.note(
+      `${fieldsAre(group)} now ${by} ${nameOf(group[0].instance)}, which it ignored too`
+    );
   }
   const isJson = typeclass.name === "Json";
   if (isJson) builder.note("JSON stored by an earlier version may no longer be read back");
@@ -50,9 +48,35 @@ export function reportFieldChanges(
   const form = isJson ? "form" : typeclass.name === "Eq" ? "comparison" : "behavior";
   const helps = [
     `To keep the new ${form}, do nothing. This warning goes in a later release`,
+    ...groups.flatMap((group) => declareAbove(ctx, at, typeclass, group[0]) ?? []),
     ...groups.flatMap((group) => goBack(ctx, typeclass, group) ?? []),
   ];
   builder.help(...helps).emit();
+}
+
+/**
+ * What to do when the instance stands below the derive in its file: 0.5.0 did
+ * without it, and now the derived code reads it, which throws until the file has
+ * come to it. PEP-073's Wave 1 finds the uses that run too early.
+ */
+function declareAbove(
+  ctx: MacroContext,
+  at: ts.Node,
+  { name }: TypeclassRef,
+  { instance }: FieldUse
+): string | undefined {
+  const { origin, source } = instance.resolved;
+  const derive = ts.getOriginalNode(at);
+  const isBelow =
+    source === "local-scope" && !!origin && !isSyntheticNode(derive) && derive.pos < origin.pos;
+  if (!isBelow) return undefined;
+  const type = ts.findAncestor(
+    derive,
+    (n): n is ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration =>
+      ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) || ts.isTypeAliasDeclaration(n)
+  );
+  const used = type?.name ? `\`${type.name.text}.${name}\`` : "the derived instance";
+  return `If ${used} is used while this file loads, declare \`${nameOf(instance)}\` above it`;
 }
 
 /** How to have the fields of `group` handled as they were, or undefined if there is no short way. */

@@ -9,9 +9,10 @@
 import * as ts from "typescript";
 import type { DiagnosticFix, FixEdit, MacroContext } from "@typesugar/core";
 import { importEdit, TS9052, TS9053, TS9109, topLevelNames } from "@typesugar/core";
-import { suggestedInstanceName } from "./derived-in-place.js";
+import { freeInstanceName } from "./derived-in-place.js";
 import { reportFieldChanges } from "./field-changes.js";
 import {
+  isDefaultExport,
   nameOf,
   type AmbiguousField,
   type FieldInstance,
@@ -59,9 +60,8 @@ export function declarationOf(
   type: string,
   value: string
 ): string {
-  const taken = topLevelNames(ctx.sourceFile);
-  let name = suggestedInstanceName(typeclass.name, type);
-  if (name === value || taken.has(name)) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
+  let name = freeInstanceName(ctx, typeclass.name, type);
+  if (name === value) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
   return `/** @impl */ const ${name}: ${typeclass.name}<${type}> = ${value};`;
 }
 
@@ -140,7 +140,49 @@ export function reportAmbiguousField(
     .emit();
 }
 
-/** The warnings for a derived instance of `typeclass` for `type`. */
+/** `uses` in groups of one instance, in their order. */
+export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
+  const groups = new Map<FieldInstance["identity"], FieldUse[]>();
+  for (const use of uses) {
+    const { identity } = use.instance;
+    groups.set(identity, [...(groups.get(identity) ?? []), use]);
+  }
+  return [...groups.values()];
+}
+
+/** The fields of `uses`: `` `a`, `b` and `c` ``. */
+export function fieldNames(uses: readonly FieldUse[]): { names: string; isOne: boolean } {
+  const all = [...new Set(uses.map((u) => `\`${u.field}\``))];
+  const last = all[all.length - 1];
+  const isOne = all.length === 1;
+  return { names: isOne ? last : `${all.slice(0, -1).join(", ")} and ${last}`, isOne };
+}
+
+/** `` `a` and `b` are``. */
+export function fieldsAre(uses: readonly FieldUse[]): string {
+  const { names, isOne } = fieldNames(uses);
+  return `${names} ${isOne ? "is" : "are"}`;
+}
+
+/**
+ * The types whose derived instances have had their warnings, by the typeclass.
+ * Each `summon<Eq<Money>>()` derives it again, with the same fields, and one
+ * warning is enough. Live state, read only while its file is transformed.
+ */
+const reported = new WeakMap<object, Map<ts.Type, Set<ts.Symbol | string>>>();
+
+function isFirstReport(ctx: MacroContext, typeclass: TypeclassRef, type: ts.Type): boolean {
+  const types = reported.get(ctx) ?? new Map<ts.Type, Set<ts.Symbol | string>>();
+  reported.set(ctx, types);
+  const typeclasses = types.get(type) ?? new Set();
+  types.set(type, typeclasses);
+  const key = typeclass.symbol ?? typeclass.name;
+  if (typeclasses.has(key)) return false;
+  typeclasses.add(key);
+  return true;
+}
+
+/** The warnings for a derived instance of `typeclass` for `type`: once in a file. */
 export function reportFieldUses(
   ctx: MacroContext,
   at: ts.Node,
@@ -148,66 +190,98 @@ export function reportFieldUses(
   type: ts.Type,
   uses: readonly FieldUse[]
 ): void {
-  for (const use of uses) if (use.instead) reportBroughtIn(ctx, at, typeclass, use);
+  if (!isFirstReport(ctx, typeclass, type)) return;
+  for (const group of byInstance(uses.filter((u) => u.instead))) {
+    reportBroughtIn(ctx, at, typeclass, group);
+  }
   // remove-in 0.7.0: this call, with TS9054 for derived fields
   reportFieldChanges(ctx, at, typeclass, uses);
   reportHashApart(ctx, at, typeclass, type, uses);
 }
 
-/** TS9053: the instance came with an import made for something else, and changes the answer. */
+/** What the derive would do for a field without the import, and how to have that. */
+function insteadOf(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  use: FieldUse
+): { not: string; help?: string } {
+  const { instance, instead, isExact } = use;
+  const isEq = typeclass.name === "Eq";
+  if (instead === undefined || instead === "in place") {
+    const isWhole = isComparedWhole(ctx, use.type);
+    const declare = declareShipped(ctx, typeclass, instance);
+    return {
+      not: !isEq ? "by the derive itself" : isWhole ? "with ===" : "element by element",
+      help: declare && `To use ${isEq ? "===" : "that"}, ${declare}`,
+    };
+  }
+  const other = nameOf(instead.instance);
+  const isFarther = instead.isExact === isExact && instead.instance.place > 2;
+  return {
+    not: `${isEq ? "with" : "by"} ${other}`,
+    help: isFarther
+      ? `To use ${other}, import it by name`
+      : `To use ${other}, declare: ${declarationOf(ctx, typeclass, fieldTypeText(ctx, use), other)}`,
+  };
+}
+
+/** TS9053: one instance came with an import made for something else, and changes these fields. */
 function reportBroughtIn(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
-  use: FieldUse
+  uses: readonly FieldUse[]
 ): void {
-  const { instance, instead, field, isExact } = use;
-  if (!instead) return;
+  const [{ instance, instead, isExact }] = uses;
   const { exportName, importSpecifier } = instance.resolved;
-  const isEq = typeclass.name === "Eq";
-  const type = fieldTypeText(ctx, use);
-  const [imported] = exportName.split(".");
-  const helps = [`To keep it, import ${imported} by name`];
-  let not: string;
-  if (instead === "in place") {
-    const isWhole = isComparedWhole(ctx, use.type);
-    not = !isEq ? "by the derive itself" : isWhole ? "with ===" : "element by element";
-    const declare = declareShipped(ctx, typeclass, instance);
-    if (declare) helps.push(`To use ${isEq ? "===" : "that"}, ${declare}`);
-  } else {
-    const other = nameOf(instead.instance);
-    not = `${isEq ? "with" : "by"} ${other}`;
-    const isFarther = instead.isExact === isExact && instead.instance.place > 2;
-    helps.push(
-      isFarther
-        ? `To use ${other}, import it by name`
-        : `To use ${other}, declare: ${declarationOf(ctx, typeclass, type, other)}`
-    );
-  }
-  const isBetter = isExact && instead !== "in place" && !instead.isExact;
-  ctx
+  const isDefault = isDefaultExport(instance.resolved);
+  const imported = isDefault ? nameOf(instance) : exportName.split(".")[0];
+  const { names, isOne } = fieldNames(uses);
+  const verb =
+    typeclass.name === "Eq"
+      ? `${isOne ? "compares" : "compare"} with`
+      : `${isOne ? "is" : "are"} ${handledBy(typeclass)}`;
+  const all = uses.map((use) => ({ use, ...insteadOf(ctx, typeclass, use) }));
+  const [{ not }] = all;
+  const builder = ctx
     .diagnostic(TS9053)
     .at(at)
     .withArgs({
-      field,
-      uses: isEq ? "compares with" : `is ${handledBy(typeclass)}`,
+      fields: names,
+      uses: verb,
       instance: nameOf(instance),
       module: placeOf(instance),
       instead: not,
-    })
+    });
+  for (const other of new Set(all.map((a) => a.not))) {
+    const same = all.filter((a) => a.not === other).map((a) => a.use);
+    if (other !== not) builder.note(`For ${fieldNames(same).names}, it is not ${other}`);
+  }
+  const isBetter = isExact && typeof instead === "object" && !instead.isExact;
+  builder
     .note(
       isBetter
-        ? `${nameOf(instance)} is for exactly ${type}. The best match wins, however it was imported`
+        ? `${nameOf(instance)} is for exactly ${fieldTypeText(ctx, uses[0])}. The best match wins, however it was imported`
         : `A derive uses the instance in scope for a field, however it was imported`
     )
-    .help(...helps)
-    .fix(importSpecifier ? importByName(ctx, imported, importSpecifier) : undefined)
+    .help(
+      isDefault && importSpecifier
+        ? `To keep it, import it: import ${imported} from "${importSpecifier}"`
+        : `To keep it, import ${imported} by name`,
+      ...new Set(all.flatMap((a) => a.help ?? []))
+    )
+    .fix(importSpecifier ? importByName(ctx, imported, importSpecifier, isDefault) : undefined)
     .emit();
 }
 
-function importByName(ctx: MacroContext, name: string, module: string): DiagnosticFix | undefined {
+function importByName(
+  ctx: MacroContext,
+  name: string,
+  module: string,
+  isDefault: boolean
+): DiagnosticFix | undefined {
   if (topLevelNames(ctx.sourceFile).has(name)) return undefined;
-  const edit: FixEdit | undefined = importEdit(ctx.sourceFile, module, [{ name }]);
+  const edit: FixEdit | undefined = importEdit(ctx.sourceFile, module, [{ name, isDefault }]);
   if (!edit) return undefined;
   return {
     id: "import-instance",
@@ -245,17 +319,19 @@ function reportHashApart(
   if (!pair.Eq || !pair.Hash) return;
   const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.instance.isStd);
   const hashed = new Set(own(pair.Hash).map((u) => u.field));
-  for (const { field, instance, type } of own(pair.Eq)) {
-    if (hashed.has(field)) continue;
-    const text = fieldTypeText(ctx, { type });
+  for (const group of byInstance(own(pair.Eq).filter((u) => !hashed.has(u.field)))) {
+    const types = new Set(group.map((u) => `a Hash<${fieldTypeText(ctx, u)}>`));
+    const each = types.size > 1 ? ", each" : "";
     ctx
       .diagnostic(TS9109)
       .at(at)
-      .withArgs({ field, instance: nameOf(instance) })
+      .withArgs({ fields: fieldsAre(group), instance: nameOf(group[0].instance) })
       .note(
         "Two equal values can then have different hashes, and a HashMap doesn't find one by the other"
       )
-      .help(`Declare a Hash<${text}> that gives equal values equal hashes, with an @impl tag`)
+      .help(
+        `Declare ${[...types].join(" and ")}${each} with an @impl tag, that gives equal values equal hashes`
+      )
       .emit();
   }
 }

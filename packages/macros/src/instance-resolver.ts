@@ -142,6 +142,8 @@ interface ImportMapEntry {
   specifier: string;
   resolvedPath: string;
   namedImports: NamedImportBinding[];
+  /** `import x from "./m.js"`. {@link instancesInScope} reads it; `summon` doesn't yet (PEP-073 Wave 1). */
+  defaultImport?: NamedImportBinding;
 }
 
 // Keyed per program (and per file within a program) so watch/LSP rebuilds — which
@@ -194,7 +196,12 @@ function getImportMap(
       }
     }
 
-    entries.push({ specifier, resolvedPath, namedImports });
+    const defaultImport = clause?.name && {
+      exportName: "default",
+      localName: clause.name.text,
+      typeOnly: clause.isTypeOnly,
+    };
+    entries.push({ specifier, resolvedPath, namedImports, defaultImport });
   }
 
   cache.set(key, entries);
@@ -1412,7 +1419,8 @@ export function instancesInScope(
     scanned.flatMap((inst) => {
       if (!inst.forType || !isSameTypeclass(inst, ref)) return [];
       const [imported, ...members] = inst.exportName.split(".");
-      const binding = entry?.namedImports.find((b) => b.exportName === imported);
+      const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
+      const binding = bindings.find((b) => b?.exportName === imported);
       return {
         kind: "resolved",
         typeclassName: ref.name,

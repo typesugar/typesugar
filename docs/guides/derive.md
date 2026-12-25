@@ -456,6 +456,8 @@ interface User {
 - **`Json` changes what is stored.** With a `Json<string>` of your own in scope, a derived `Json` writes its strings with it.
 - **`Eq` and `Hash` have to agree.** With `caseless` and no matching `Hash<string>`, deriving both gives [TS9109](/errors/TS9109).
 
+- **Declare the instance above the type** if the file uses the derived instance while it loads. [TS9054](/errors/TS9054#an-instance-below-the-type) says so when it stands below.
+
 typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.
 
 **For a field of any other type**, `Eq`, `Semigroup` and `Monoid` use the own derive of the field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: such a field is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. An enum for a `number`, or one member for a union, is [read in full too](./typeclasses.md#which-types-an-instance-serves), also further down. Any other instance could ignore part of the value, so it isn't used:
