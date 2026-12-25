@@ -47,7 +47,8 @@ export function isShortCircuitUndefined(checker: ts.TypeChecker, type: ts.Type):
 export function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
   const { getNonOptionalType } = checker as { getNonOptionalType?(type: ts.Type): ts.Type };
   if (getNonOptionalType) return getNonOptionalType(type);
-  // TypeScript 7 has no type to give for `User | null` with it taken out.
+  // TypeScript 7 has no type to give for `User | null` with it taken out: an extension of
+  // that isn't found after a `?.` further back, and the call is an error.
   const parts = type.isUnion() ? type.types : [type];
   const nullish = parts.filter((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
   return nullish.length > 0 && nullish.every((t) => isShortCircuitUndefined(checker, t))
