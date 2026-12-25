@@ -22,12 +22,11 @@
  *   unconstrained `T` accepts every receiver, so without this an imported
  *   `log.info(msg: unknown)` turned `user.info()` -- a TS2339 mistake -- into
  *   `log.info(user)`, and the shared suppression rule hid the error;
- * - a member of an imported value declared as a typeclass instance by an
- *   `@impl` JSDoc tag (an instance is meant to supply its
- *   methods), for receivers of its own type
- *   ({@link instancesServeReceiver}). Not `derived<TC<T>>()`
- *   untagged: a published `.d.ts` shows them as a plain `TC<T>` annotation,
- *   so they would supply methods from source and not from `dist/`.
+ * - a member of an imported value declared as a typeclass instance by a long
+ *   tag, `@impl Eq<Point>` (an instance is meant to supply its methods), for
+ *   receivers of its own type ({@link instancesServeReceiver}). Not by a bare
+ *   `@impl`, which leaves the typeclass to the annotation, and so not by
+ *   `derived<TC<T>>()` either: a published `.d.ts` shows a bare tag there.
  *
  * A match is used only at a call where its name is still the import binding
  * ({@link isImportExtensionInScopeAt}, applied per call by each consumer).
@@ -148,10 +147,9 @@ export function findImportedExtensionMatches(
         const instances = importedInstances(env, ident);
         // Not opted in: only an instance declared in a form that reads the
         // same from source and from a published `.d.ts` supplies its members:
-        // an `@impl` JSDoc tag.
-        // `derived<TC<T>>()` is erased to a `TC<T>`
-        // annotation in the `.d.ts`, and an annotation alone doesn't open the
-        // gate: whether `TC` is a typeclass is read by name
+        // a long `@impl Eq<Point>` tag. `derived<TC<T>>()` becomes a `TC<T>`
+        // annotation with a bare tag in the `.d.ts`, and an annotation doesn't
+        // open the gate: whether `TC` is a typeclass is read by name
         // (isTypeclassDeclared), and without a program not at all.
         if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) return;
         if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
@@ -1061,8 +1059,8 @@ function extensionTarget(
 }
 
 /**
- * An instance form that a published `.d.ts` keeps: an `@impl`
- * JSDoc tag. (`@derive` companions are read from the derived type's own
+ * An instance form that a published `.d.ts` keeps: a long
+ * `@impl Eq<Point>` tag. (`@derive` companions are read from the derived type's own
  * declaration, never an imported variable, so they don't come through here;
  * their methods reach a call through typeclass method sugar.)
  */

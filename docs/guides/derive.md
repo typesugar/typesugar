@@ -142,7 +142,7 @@ Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so
 | Field type                                      | How it is copied                                                                                                      |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Primitives, literals, enums, functions          | As is                                                                                                                 |
-| Arrays, readonly arrays, tuples                 | Element by element (`xs.slice()`, `xs.map((e) => ...)`)                                                               |
+| Arrays, readonly arrays, tuples                 | Element by element (`xs.slice()`, `xs.map((e) => ...)`), unless an instance for the array is in scope                 |
 | `Date`, `Map`, `Set`, `RegExp`, typed arrays    | Into a new one (a `Map`'s keys are kept, its values cloned)                                                           |
 | A type with a `Clone` instance in scope         | Through that instance (`Address.Clone.clone(a.address)`, or your `@impl`)                                             |
 | Any other object type, or a discriminated union | Structurally, by these same rules, inlined (a union per variant)                                                      |
@@ -185,7 +185,7 @@ c2 instanceof Config; // true
 // { clone: (a: Config): Config => (Object.assign(Object.create(Object.getPrototypeOf(a)), a)) }
 ```
 
-Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; and a class that extends a built-in such as `Map`, `Date` or `Error`, whose state lives in internal slots. Write their `Clone` by hand with `/** @impl Clone<T> */`.
+Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; and a class that extends `Error`, whose state lives in internal slots. A type with `Map`, `Date` or another built-in underneath is [refused by every derive](#types-a-derive-refuses). Write their `Clone` by hand with `/** @impl Clone<T> */`.
 
 ### Debug — Developer-Facing String Representation
 
@@ -430,7 +430,37 @@ The generated Eq checks the tag first, then compares variant-specific fields. Or
 
 ### Which Instance a Field Uses
 
-`Eq`, `Semigroup` and `Monoid` use the own derive of a field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: a field with an object type is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. An enum for a `number`, or one member for a union, is [read in full too](./typeclasses.md#which-types-an-instance-serves), also further down. Any other instance could ignore part of the value, so it isn't used:
+**A primitive, an array or a tuple** uses the instance in scope for its type, in every derive. Without one, the derive writes the code itself, `a.name === b.name`. A literal, an enum or a brand counts as a primitive.
+
+```typescript
+import type { Eq } from "typesugar";
+
+/** @impl */
+const caseless: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+
+/** @derive(Eq) */
+interface User {
+  name: string; // caseless.equals(a.name, b.name)
+  aliases: string[]; // caseless for each element
+  age: number; // a.age === b.age
+}
+```
+
+- **The instance needs a tag**, `/** @impl */`, or `derived<…>()`. An annotation alone isn't enough here.
+- **The best match wins**: an `Eq<Sku>` before an `Eq<string>` for a brand `Sku`, and an `Eq<string[]>` before an `Eq<string>` for each element. Only a typeclass that never returns the value, such as `Eq`, `Ord`, `Hash`, `Show` or `Debug`, can use a `string` instance for a `Sku`.
+- **Then the nearest wins**: one in the file, one that it imports by name, one that comes with another import ([TS9053](/errors/TS9053) names it), and last the typeclass's own package. Two that are equally near are an error, [TS9052](/errors/TS9052).
+- **An element** is looked up where a field of its type is. `Json`, `Debug`, `Ord`, `Hash` and `Show` don't use an instance for an object, so they don't use one for the elements of a `Money[]` either.
+- **`Json` changes what is stored.** With a `Json<string>` of your own in scope, a derived `Json` writes its strings with it.
+- **`Eq` and `Hash` have to agree.** With `caseless` and no matching `Hash<string>`, deriving both gives [TS9109](/errors/TS9109).
+
+- **Declare the instance above the type** if the file uses the derived instance while it loads. [TS9054](/errors/TS9054#an-instance-below-the-type) says so when it stands below.
+
+typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.
+
+**For a field of any other type**, `Eq`, `Semigroup` and `Monoid` use the own derive of the field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: such a field is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. An enum for a `number`, or one member for a union, is [read in full too](./typeclasses.md#which-types-an-instance-serves), also further down. Any other instance could ignore part of the value, so it isn't used:
 
 ```typescript
 import type { Eq } from "typesugar";
@@ -470,7 +500,10 @@ An instance derived for one of the typeclasses above covers the whole value (`Cl
 | A field keyed by any other `unique symbol`                | Every derive                                                                                                                                                                        |
 | An index signature                                        | Every derive except `Default`, whose value has only the named fields, and `TypeGuard` when it allows `unknown` or `any`                                                             |
 | A field that holds a function                             | `Ord` and `Hash`; `Eq`, `Semigroup` and `Monoid` unless the function's type has an instance; and `Default` unless the field is optional or an array ([TS9101](../errors/TS9101.md)) |
+| A built-in underneath, as in `extends Set<string>`        | Every derive                                                                                                                                                                        |
 | The value itself, when it is a function with fields       | Every derive except `Show`, `Debug` and `Json`                                                                                                                                      |
+
+What a `Set`, a `Map`, an array or a `Date` holds is only reached through its methods, so a derive can't read it from `interface Tags extends Set<string> {}` or `Set<string> & { label: string }`. Make it a field: `interface Tags { items: Set<string> }`. An `Error` isn't one of these: it has no methods in TypeScript's lib.
 
 `Show`, `Debug` and `Json` leave a field that is always a function out of their output. `Show` refuses one that can also be something else (`onClose?: () => void`), and `Debug` prints it as `undefined`.
 
@@ -599,13 +632,17 @@ export const cloneFeature = derived<Clone<Feature>>(); // what @derive(Clone) wo
 export const eqPoint = derived<Eq<Point>>();
 ```
 
-It supports every typeclass in the table above, and field instances come from scope where it is written. A built-in type from TypeScript's lib (`Array<number>`, `ReadonlyArray<T>`, `Map<K, V>`, `Set<T>`, `Date`, `Promise<T>`: an interface or class the lib declares, including through an alias such as `type Nums = number[]`) is not derived: its properties are methods and internals, not fields, so `derived<Eq<Array<number>>>()` is [TS9106](/errors/TS9106). The lib's utility types are different: `Readonly<Point>`, `Partial<Point>`, `Required<Point>`, `Pick<Point, "x">`, `Omit<Point, "y">` and `Record<"a" | "b", number>` are ordinary object types, and `derived<Eq<Readonly<Point>>>()` derives from their fields; over a built-in (`Readonly<Map<K, V>>`, `Partial<Date>`) they are built-ins too, and TS9106. What counts is the type the utility maps, by symbol: your own `interface AppError extends Error` is not a built-in, and neither is `Readonly<AppError>`, though some of its fields are declared by the lib. Fields of those types are handled inside a derived instance; for the built-in itself, use a library's instance (`@typesugar/std` has them, and instance constructors such as `eqArray(eqNumber)`) or write one with `@impl`. An `@impl` tag on a `derived<...>()` const is optional; when present it must name the same type, compared as types (an alias of the type agrees, and so does a qualified name such as `geo.Point` from `import * as geo`). See [Instances for types you don't own](./typeclasses.md#external-types) for the details: the `.d.ts`, generic types, and the errors.
+It supports every typeclass in the table above, and field instances come from scope where it is written. A built-in type from TypeScript's lib (`Array<number>`, `ReadonlyArray<T>`, `Map<K, V>`, `Set<T>`, `Date`, `Promise<T>`: an interface or class the lib declares, including through an alias such as `type Nums = number[]`) is not derived: its properties are methods and internals, not fields, so `derived<Eq<Array<number>>>()` is [TS9106](/errors/TS9106). The lib's utility types are different: `Readonly<Point>`, `Partial<Point>`, `Required<Point>`, `Pick<Point, "x">`, `Omit<Point, "y">` and `Record<"a" | "b", number>` are ordinary object types, and `derived<Eq<Readonly<Point>>>()` derives from their fields; over a built-in (`Readonly<Map<K, V>>`, `Partial<Date>`) they are built-ins too, and TS9106. What counts is the type the utility maps, by symbol: your own `interface AppError extends Error` is not a built-in, and neither is `Readonly<AppError>`, though some of its fields are declared by the lib. Fields of those types are handled inside a derived instance; for the built-in itself, use a library's instance (`@typesugar/std` has them, and instance constructors such as `eqArray(eqNumber)`) or write one with `@impl`. The output and the `.d.ts` have an `@impl` tag on the constant, so you don't write one. A tag that you do write must name the same type ([TS9012](/errors/TS9012)), compared as types: an alias agrees, and so does a qualified name such as `geo.Point` from `import * as geo`. See [Instances for types you don't own](./typeclasses.md#external-types) for the details: the `.d.ts`, generic types, and the errors.
 
 `summon<Clone<Feature>>()` with no instance in scope still derives one in place, a new copy at each call, with a [TS9009](/errors/TS9009) warning. That fallback is deprecated; declare the instance with `@derive` or `derived` instead.
 
 ## Generic Types
 
-Deriving for a generic class such as `Box<T>` is not yet supported: `@derive(Eq)` on it fails with `TS9106: Cannot derive Eq for 'Box'` (the trace notes `T lacks Eq`), and `summon<Eq<Box<number>>>()` is TS9001, as is `a === b` on two `Box<number>` values in a file that activates Eq's operators (the type asks for `Eq` with its `@derive`, so the comparison is not left as reference equality silently). Write those instances by hand for now. `derived<Eq<Box<number>>>()` derives one for a single instantiation; with a free type parameter it is [TS9011](/errors/TS9011).
+`@derive` doesn't support generic types yet: on a `Box<T>` it is [TS9106](/errors/TS9106), whether or not a field uses `T`. Declare an instance for each type that you use, `export const eqBoxNumber = derived<Eq<Box<number>>>();`, or write it by hand. Without one, `summon<Eq<Box<number>>>()` is TS9001, and so is `a === b` in a file that activates Eq's operators, if `Box` has a `@derive(Eq)`: the type asks for `Eq`, so the comparison isn't silently left as reference equality. In a generic function, `derived<Eq<Box<T>>>()` with the function's own `T` is [TS9011](/errors/TS9011).
+
+## Types in a Function
+
+A type declared in a function can derive too, with the same operators and `summon`. TypeScript allows no namespace there, so an interface or an alias gets a constant, `const Local = { Eq: { … } }`, and a class gets static members.
 
 ## See Expanded Code
 
