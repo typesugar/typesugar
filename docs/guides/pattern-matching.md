@@ -660,8 +660,8 @@ switch idiom.
 The label without the import is an ordinary JavaScript label on a plain switch, and the
 transformer warns (TS9224). Plain `tsc` accepts the literal form as written (a labelled
 switch is valid JavaScript; under `allowUnusedLabels: false` it reports TS7028). Names bound
-by destructuring cases are undeclared to plain `tsc` (TS2304), as in the chain; the
-editor plugin and `typesugar check` don't report them.
+by destructuring cases are undeclared to plain `tsc`, as [in the chain](#editors-and-tools-that-read-unexpanded-source);
+the editor plugin and `typesugar check` don't report them.
 
 ---
 
@@ -1082,8 +1082,9 @@ written**. For them `@typesugar/std` types the chain, so that:
   is `… | undefined`;
 - after an arm whose result may be `null` or `undefined`, the next `.case()` is "possibly
   null" (TS2531 / TS18047) to plain `tsc`. Put that arm last, or end with `.else()`;
-- names bound by a pattern are undeclared identifiers to plain `tsc` (TS2304), whatever the
-  types say. Exhaustiveness is checked only by the macro.
+- names bound by a pattern are undeclared identifiers to plain `tsc` (TS2304, or a code such as
+  TS2552 when the name resembles a global), and so is the wildcard `_`. A callback on such a
+  name has an implicitly `any` parameter (TS7006). Exhaustiveness is checked only by the macro.
 
 So code that plain `tsc` must accept should use literal arms and `.else()`. Check code with
 binding patterns with `typesugar check`, and check a library's public types against its
