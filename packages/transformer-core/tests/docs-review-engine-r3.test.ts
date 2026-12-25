@@ -448,7 +448,7 @@ describe("= implicit() calls are filled in and then specialized (docs guides-c #
     expect(result.code).toMatch(/__typesugar___sortWith_number_\d+__\(\[3, 1, 2\]\)/);
     expect(result.code).not.toContain("sortWith([3, 1, 2], numberOrd)");
     // The compare body is inlined into the hoisted function: no dictionary lookup.
-    const hoisted = result.code.match(/const __typesugar___sortWith_number_\d+__ =[^;]*;/s)?.[0];
+    const hoisted = result.code.match(/function __typesugar___sortWith_number_\d+__\([^;]*;/)?.[0];
     expect(hoisted).toBeDefined();
     expect(hoisted).toContain("a < b ? -1 : a > b ? 1 : 0");
     expect(hoisted).not.toContain("compare");

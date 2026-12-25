@@ -1,6 +1,6 @@
 # PEP-074: What typesugar Copies When It Specializes a Call
 
-**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026
+**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026. Wave 1 is built (#320)
 **Date:** 2026-12-25
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-053](PEP-053-always-on-specialization.md) (specialization is automatic), [PEP-055](PEP-055-macro-package-discovery.md) (which packages are trusted), [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-075](PEP-075-one-cache.md) (caching)

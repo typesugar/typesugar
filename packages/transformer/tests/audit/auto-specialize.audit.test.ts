@@ -18,11 +18,11 @@ export const arrayFunctor: Functor<Array<any>> = { map: (fa: any[], f: (a: any) 
 `;
 
 /**
- * The hoisted `const __typesugar___<fn>_…__ = …;` declaration, if any — the whole
- * statement, since a block-bodied specialization prints across several lines.
+ * The hoisted `function __typesugar___<fn>_…__(…) { … }`, if any: the whole
+ * declaration, which may print across several lines.
  */
 function hoistedLine(code: string, fnName: string): string | undefined {
-  const m = new RegExp(`^const __typesugar___${fnName}_[\\s\\S]*?;\\n(?=\\S)`, "m").exec(
+  const m = new RegExp(`^function __typesugar___${fnName}_[\\s\\S]*?}\\n(?=\\S)`, "m").exec(
     code + "\n"
   );
   return m?.[0].trimEnd();

@@ -166,6 +166,7 @@ export {
   extractBrandFromImpl,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
+export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export { activatedOperatorTypeclasses } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---

@@ -70,8 +70,8 @@ import { canChange, constantName, isConstantName } from "./can-change.js";
 export interface SpecCacheEntry {
   /** The identifier referencing the hoisted function */
   ident: ts.Identifier;
-  /** The variable declaration statement to be hoisted to module scope */
-  declaration: ts.VariableStatement;
+  /** The declaration of the function, for the top of the module */
+  declaration: ts.Statement;
 }
 
 /**
@@ -105,7 +105,7 @@ function toIdentifierText(text: string): string {
 
 export class SpecializationCache {
   private cache = new Map<string, SpecCacheEntry>();
-  private hoistedDeclarations: ts.VariableStatement[] = [];
+  private hoistedDeclarations: ts.Statement[] = [];
 
   /**
    * Compute a cache key for a specialization.
@@ -156,9 +156,9 @@ export class SpecializationCache {
    *
    * @param key - The cache key
    * @param ident - The identifier for the hoisted function
-   * @param declaration - The variable declaration to hoist
+   * @param declaration - The declaration to hoist
    */
-  set(key: string, ident: ts.Identifier, declaration: ts.VariableStatement): void {
+  set(key: string, ident: ts.Identifier, declaration: ts.Statement): void {
     this.cache.set(key, { ident, declaration });
     this.hoistedDeclarations.push(declaration);
   }
@@ -167,7 +167,7 @@ export class SpecializationCache {
    * Hoist a specialization no other call may share (its callee has no
    * symbol identity to key the cache by).
    */
-  hoistUncached(_ident: ts.Identifier, declaration: ts.VariableStatement): void {
+  hoistUncached(_ident: ts.Identifier, declaration: ts.Statement): void {
     this.hoistedDeclarations.push(declaration);
   }
 
@@ -175,7 +175,7 @@ export class SpecializationCache {
    * Get all declarations that need to be hoisted to module scope.
    * Call this once when processing the source file to get statements to prepend.
    */
-  getHoistedDeclarations(): ts.VariableStatement[] {
+  getHoistedDeclarations(): ts.Statement[] {
     return this.hoistedDeclarations;
   }
 
@@ -197,35 +197,27 @@ export class SpecializationCache {
 }
 
 /**
- * Create a hoisted variable declaration for a specialized function.
+ * The declaration of a specialized function: `function __fnName_Brand(…) { … }`.
  *
- * Emits: `/*#__PURE__*\/ const __fnName_Brand = <specializedFn>;`
- *
- * The PURE annotation allows bundlers to tree-shake unused specializations.
+ * A function declaration and not a `const`: it exists before any code of the
+ * module runs, also when an import cycle calls an exported function first.
+ * Bundlers drop it when nothing calls it.
  */
 export function createHoistedSpecialization(
   factory: ts.NodeFactory,
   ident: ts.Identifier,
-  specializedFn: ts.Expression
-): ts.VariableStatement {
-  // Add /*#__PURE__*/ comment for tree-shaking
-  const pureSpecializedFn = ts.addSyntheticLeadingComment(
-    specializedFn,
-    ts.SyntaxKind.MultiLineCommentTrivia,
-    "#__PURE__",
-    false
-  );
-
-  const declaration = factory.createVariableDeclaration(
+  fn: ts.ArrowFunction
+): ts.FunctionDeclaration {
+  return factory.createFunctionDeclaration(
+    fn.modifiers,
+    undefined,
     ident,
-    undefined,
-    undefined,
-    pureSpecializedFn
-  );
-
-  return factory.createVariableStatement(
-    undefined,
-    factory.createVariableDeclarationList([declaration], ts.NodeFlags.Const)
+    fn.typeParameters,
+    fn.parameters,
+    fn.type,
+    ts.isBlock(fn.body)
+      ? fn.body
+      : factory.createBlock([factory.createReturnStatement(fn.body)], true)
   );
 }
 
@@ -1330,6 +1322,12 @@ const unwrapParens = skipErasures;
 function withoutParens(expr: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   return expr;
+}
+
+/** A literal, a function or a name: evaluating it does nothing, unlike `o.v`, which may be a getter. */
+function isPlainValue(arg: ts.Expression): boolean {
+  const kind = classifyArgument(arg);
+  return kind === "literal" || kind === "pure" || ts.isIdentifier(unwrapParens(arg));
 }
 
 function classifyArgument(arg: ts.Expression): ArgClass {
@@ -2668,6 +2666,19 @@ function inlineFromNode(
   // index; the IIFE drops it and evaluates every argument.
   if (fn.parameters.some(isThisParameter)) {
     return isInlineableShape(body) ? applyAsIIFE(ctx, fn, callArgs) : undefined;
+  }
+
+  // `equals: () => true`: what it doesn't take, and does nothing, isn't passed.
+  // Parameters and arguments only line up without a rest and a spread.
+  const taken = fn.parameters.length;
+  if (
+    callArgs.length > taken &&
+    !fn.parameters.some((p) => p.dotDotDotToken) &&
+    !callArgs.some(ts.isSpreadElement)
+  ) {
+    // `m(x, next())`: the body applied to both would be an error in TypeScript.
+    if (!callArgs.slice(taken).every(isPlainValue)) return undefined;
+    callArgs = callArgs.slice(0, taken);
   }
 
   // An object-literal argument read only as `p.name` (an operator chain:
