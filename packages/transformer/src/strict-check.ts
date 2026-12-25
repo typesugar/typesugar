@@ -425,6 +425,16 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       sinks.push(nameSpan(p.name));
       break;
     }
+    // A destructuring default (`{ row = ... }: Opts`), and a JSX attribute.
+    if (ts.isBindingElement(p) && p.initializer === n) {
+      sinks.push(nameSpan(p.name));
+      break;
+    }
+    if (ts.isJsxExpression(p)) continue;
+    if (ts.isJsxAttribute(p)) {
+      sinks.push(nameSpan(p.name));
+      break;
+    }
     if (ts.isPropertyAssignment(p) && p.initializer === n) {
       sinks.push(nameSpan(p.name));
       continue;
@@ -460,8 +470,12 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
  * one part that doesn't fit and stops: `{ amount: a * b }` with `name`
  * missing is an error on `amount` only, and a wrong later argument of the
  * call isn't mentioned. So: the outermost of those around the value, and
- * where that one's own value meets a type (chainSinks). None when the value
+ * where that one's own value meets a type (chainSinks). In JSX, the element:
+ * a missing attribute is reported on its tag. None when the value
  * is directly what is assigned or returned: the rule judged the whole of it.
+ *
+ * Where the literal or call is somewhere not known here, the whole statement:
+ * a place left out would let a real error through without a word.
  */
 function rewrittenValueRegions(node: ts.Node, sf: ts.SourceFile): Array<[number, number]> {
   // On a field, the error is on its name.
@@ -469,7 +483,14 @@ function rewrittenValueRegions(node: ts.Node, sf: ts.SourceFile): Array<[number,
     n !== undefined && (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n));
   const from = isField(node.parent) ? node.parent : node;
   let outermost: ts.Node | undefined;
+  let end: ts.Node | undefined;
   for (let n = from, p = n.parent; p; n = p, p = p.parent) {
+    end = p;
+    if (isJsxPart(p)) continue;
+    if (ts.isJsxElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxFragment(p)) {
+      // An element's type doesn't depend on what is in it.
+      return [[p.getStart(sf), p.end]];
+    }
     if (ts.isArrowFunction(p) && p.body !== n) break;
     if (!ts.isExpression(p) && !isField(p) && !ts.isSpreadAssignment(p)) break;
     if (
@@ -483,8 +504,30 @@ function rewrittenValueRegions(node: ts.Node, sf: ts.SourceFile): Array<[number,
     }
   }
   if (!outermost) return [];
+  if (end && !endsValue(end)) {
+    const statement = ts.findAncestor(end, ts.isStatement) ?? sf;
+    return [[statement.getStart(sf), statement.end]];
+  }
   return [[outermost.getStart(sf), outermost.end], ...chainSinks(from, sf)];
 }
+
+/** Between a value in JSX and the element it is in: `{...}`, an attribute, `{...spread}`, an opening tag. */
+const isJsxPart = (n: ts.Node): boolean =>
+  ts.isJsxExpression(n) ||
+  ts.isJsxAttribute(n) ||
+  ts.isJsxSpreadAttribute(n) ||
+  ts.isJsxAttributes(n) ||
+  ts.isJsxOpeningElement(n);
+
+/** Is a value directly under `n` checked against no type, or against one at a place chainSinks finds? */
+const endsValue = (n: ts.Node): boolean =>
+  ts.isStatement(n) ||
+  ts.isVariableDeclaration(n) ||
+  ts.isPropertyDeclaration(n) ||
+  ts.isParameter(n) ||
+  ts.isBindingElement(n) ||
+  ts.isArrowFunction(n) ||
+  ts.isTemplateSpan(n);
 
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);

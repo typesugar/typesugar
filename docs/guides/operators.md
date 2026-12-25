@@ -41,7 +41,9 @@ the `Rational` one (no error, nor for `const r: Rational = f(a * b)`), and only 
 call no overload takes as rewritten is an error (TS2769). Other uses of `const product = a * b` are still
 typed `number` by TypeScript (`product.num` is an error in the editor): annotate it,
 `const product: Rational = a * b`. So is the result of a callback with no return type,
-and `[a, b].map((x) => x * x)` is an error: write `(x): Rational => x * x`.
+and `[a, b].map((x) => x * x)` is an error: write `(x): Rational => x * x`. So is a
+literal TypeScript types before it meets the declared type, as in
+`const line: Line = s ? { total: a * b } : other`: annotate it, or use a `return`.
 
 The activation modules are
 `@typesugar/std/syntax/<typeclass>/ops` for `eq` (`===`, `!==`, `==`, `!=`), `ord`, `semigroup`,

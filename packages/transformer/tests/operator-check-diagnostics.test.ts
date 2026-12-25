@@ -36,6 +36,8 @@ function makeProject(files: Record<string, string>): string {
         strict: true,
         skipLibCheck: true,
         types: [],
+        jsx: "react",
+        jsxFactory: "h",
         outDir: "out",
         rootDir: "src",
       },
@@ -70,6 +72,20 @@ import { rational, rationalToString, type Rational } from "@typesugar/math";
 const a = rational(1n, 2n);
 const b = rational(1n, 3n);
 const c = rational(1n, 4n);
+`;
+
+/** Components, with a JSX factory of their own. */
+const JSX = `
+interface Row { name: string; amount: Rational }
+declare function h(...parts: unknown[]): unknown;
+declare namespace h {
+  namespace JSX { interface Element {} interface ElementChildrenAttribute { children: {} } }
+}
+declare function C(p: { v: Rational }): h.JSX.Element;
+declare function Child(p: { children: Rational }): h.JSX.Element;
+declare function R(p: { r: Row }): h.JSX.Element;
+declare function Titled(p: { r: Row; title: string }): h.JSX.Element;
+declare function Kid(p: { children: Row }): h.JSX.Element;
 `;
 
 describe.skipIf(!hasBuild)("typesugar check: rewritten *, /, - and their results", () => {
@@ -164,6 +180,23 @@ take({ amount: a * b });
 each([a * b]);
 lazy(() => a * b);
 export const squares: Rational[] = [a, b].map((x): Rational => x * x);
+declare const maybe: Rational | undefined;
+export const orElse: Rational = maybe ?? a * b;
+export function orReturned(): Rational { return maybe || a * b; }
+export function byDefault({ x = a * b }: { x?: Rational }): Rational { return x; }
+declare function one(r: Rational): void;
+declare function sum(...rs: Rational[]): void;
+declare function two(r: Rational, l: Line): void;
+declare function both(r: Rational, rs: Rational[], f: () => Rational): void;
+one(a === b ? a * b : a);
+sum(a, a * b);
+two(a * b, { amount: a * b });
+both(a * b, [a * b], () => a * b);
+`,
+      "src/jsx.tsx": `${HEADER}${JSX}
+export const attribute = <C v={a * b} />;
+export const child = <Child>{a * b}</Child>;
+export const field = <R r={{ name: "x", amount: a * b }} />;
 `,
       "src/wrong.ts": `${HEADER}
 interface Row { name: string; amount: Rational; count: number }
@@ -194,6 +227,20 @@ export const arrow = (): Row => ({ amount: a * b });
 take({ amount: a * b }, 5);
 lazy(() => a * b, 5);
 export const either: { v: Rational; w: string } | { v: string; w: number } = { v: a * b, w: 1 };
+declare const maybe: string | undefined;
+export const left: Rational = maybe ?? a * b;
+declare function two(r: Rational, l: Row): void;
+two(a * b, { amount: a * b, name: 5 });
+export function byDefault({ row = { amount: a * b } }: { row?: Row }): string { return row.name; }
+export const [first = { amount: a * b }]: Row[] = [];
+declare function base(r: Row): new () => object;
+export class Sub extends base({ amount: a * b }) {}
+`,
+      "src/restjsx.tsx": `${HEADER}${JSX}
+export const attribute = <R r={{ amount: a * b }} />;
+export const other = <Titled r={{ name: "x", amount: a * b }} />;
+export const child = <Kid>{{ amount: a * b }}</Kid>;
+export const spread = <R {...{ r: { amount: a * b } }} />;
 `,
     });
     // With overloads, the contextual type is the overload TypeScript chose for
@@ -272,8 +319,10 @@ console.log(rationalToString(s3), s4);
 
   it("a field, an arrow body, an element: an error where the result, or what is around it, doesn't fit", () => {
     const { output } = check(places);
-    const errors = [...output.matchAll(/(\w+\.ts\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
+    const errors = [...output.matchAll(/(\w+\.tsx?\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
     expect(errors, output).toEqual([
+      "rest.ts(23,14): error TS2322",
+      "restjsx.tsx(22,24): error TS2322",
       "wrong.ts(9,26): error TS2322",
       "wrong.ts(9,39): error TS2322",
       "wrong.ts(10,52): error TS2322",
@@ -294,6 +343,13 @@ console.log(rationalToString(s3), s4);
       "rest.ts(19,25): error TS2345",
       "rest.ts(20,19): error TS2345",
       "rest.ts(21,14): error TS2322",
+      "rest.ts(25,29): error TS2322",
+      "rest.ts(26,29): error TS2741",
+      "rest.ts(27,15): error TS2741",
+      "rest.ts(29,31): error TS2345",
+      "restjsx.tsx(19,29): error TS2741",
+      "restjsx.tsx(20,23): error TS2741",
+      "restjsx.tsx(21,27): error TS2741",
     ]);
   });
 

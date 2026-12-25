@@ -28,6 +28,8 @@ export const arrow = (): V => a * b;
 export const either = (s: boolean): V => { const r: V = s ? a * b : a; return r; };
 export class K { v: V = a * b; }
 export const dflt = (v: V = a * b): V => v;
+export const orElse = (m?: V): V => m ?? a * b;
+export const unpacked = ({ v = a * b }: { v?: V }): V => v;
 // Both report these, the first at different places.
 export const /*!TS2322@expanded*/wrong: string = /*!TS2322@source*/a + b;
 export const control = make({ /*!TS2322*/k: 5 });
