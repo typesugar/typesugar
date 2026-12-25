@@ -20,6 +20,7 @@ import {
   choose,
   fittingFor,
   isNearest,
+  isReadable,
   foundText,
   nameOf,
   placed,
@@ -44,6 +45,7 @@ import {
   resolveInstance,
   resolveOperatorInstance,
   withoutTags,
+  type InstanceMatch,
   type ResolutionResult,
   type ResolvedInstance,
 } from "./instance-resolver.js";
@@ -65,37 +67,61 @@ function asPlaced(ctx: MacroContext, tc: TypeclassRef, resolved: ResolvedInstanc
 function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | undefined) {
   if (hasUntagged(ctx, typeclass)) return false;
   // 0.5 also took one for the type itself, but not before a nearer `Eq<number[]>` for a `Color[]`.
-  const isOwn = !!now && now.fit === 3 && now.instance.place < 4 && !now.instance.resolved.generic;
-  return isOwn && isNearest(ctx, typeclass, now.instance);
+  if (now?.fit !== 3 || now.instance.place > 3) return false;
+  const { generic, isReread } = now.instance.resolved;
+  return !generic && !isReread && isNearest(ctx, typeclass, now.instance);
 }
 
 interface PreviousOptions {
   readonly exclude?: string;
   readonly useSite?: ts.Node;
+  /** What a derive writes its code in or next to. */
+  readonly within?: ts.Node;
   /** 0.5 looked for a `string` too, if nothing was for the literal type: `implicit()` did. */
   readonly isWidened?: boolean;
+  /** That the best match is for the type itself doesn't say that 0.5 used it. */
+  readonly isUnsettled?: boolean;
+  /** 0.5's derived `Clone` took an instance for a similar type too. */
+  readonly match?: InstanceMatch;
+}
+
+/** The one instance that 0.5 used where `now` is used, if that is another. */
+export function previousInstance(
+  ...asked: Parameters<typeof previousAnswer>
+): PlacedInstance | undefined {
+  const answer = previousAnswer(...asked);
+  return typeof answer === "object" ? answer : undefined;
 }
 
 /**
- * The one instance that 0.5 used where `now` is used, if that is another.
- * Undefined where it had none, or called several "Ambiguous".
+ * What 0.5 used where `now` is used: the same, another instance, or none. It had
+ * none where it called several "Ambiguous" too.
  */
-export function previousInstance(
+export function previousAnswer(
   ctx: MacroContext,
   sought: InstanceType,
   now: Found | undefined,
-  { exclude, useSite, isWidened = false }: PreviousOptions = {}
-): PlacedInstance | undefined {
-  if (isSettled(ctx, sought, now)) return undefined;
+  {
+    exclude,
+    useSite,
+    within = useSite,
+    isWidened = false,
+    isUnsettled = false,
+    match,
+  }: PreviousOptions = {}
+): PlacedInstance | "the same" | "none" {
+  if (!isUnsettled && isSettled(ctx, sought, now)) return "the same";
   const { typeclass: tc, type } = sought;
   const look = (t: ts.Type): ResolutionResult =>
-    resolveInstance(ctx, tc, t, undefined, exclude, useSite) ??
+    resolveInstance(ctx, tc, t, undefined, exclude, useSite, match) ??
     (tc.symbol && resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result);
   const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
   const answer = withoutTags(() => look(type) ?? (base === type ? undefined : look(base)));
-  if (answer?.kind !== "resolved") return undefined;
+  if (answer?.kind !== "resolved") return "none";
+  // 0.5 also took the companion of a type of another function, which can't be read here.
+  if (!isReadable(ctx, answer, within)) return "the same";
   const previous = asPlaced(ctx, tc, answer);
-  return previous.identity === now?.instance.identity ? undefined : previous;
+  return previous.identity === now?.instance.identity ? "the same" : previous;
 }
 
 // ============================================================================
@@ -214,10 +240,22 @@ export function reportOtherInstance(
   const type = found?.sought.type ?? wanted[0].type;
   if (!type || (!found && !whole)) return;
   const sought: InstanceType = { typeclass, type };
-  const previous =
-    wanted.length > 1 || whole
-      ? previousForAll(ctx, at, { typeclass, wanted, result, known, exclude, target })
-      : previousInstance(ctx, sought, found, { exclude, useSite: at, isWidened });
+  const isSeveral = wanted.length > 1;
+  const byFirst = (): PlacedInstance | undefined => {
+    const isUnsettled = isSeveral || !!whole;
+    const options = { exclude, useSite: at, isWidened, isUnsettled };
+    const answer = previousInstance(ctx, sought, found, options);
+    return whole && answer?.identity === asPlaced(ctx, typeclass, whole).identity
+      ? undefined
+      : answer;
+  };
+  const byAll = (): PlacedInstance | undefined =>
+    previousForAll(ctx, at, { typeclass, wanted, result, known, exclude, target });
+  // Of several types, 0.5's `summon` looked for the first alone, and `implicit()` for all of them
+  // before that. A tag that gave no type was only asked for all.
+  const previous = isSeveral
+    ? ((isWidened ? byAll() : undefined) ?? byFirst())
+    : (byFirst() ?? (whole ? byAll() : undefined));
   if (!previous || known.includes(previous.identity)) return;
   const now: Found = found ?? {
     sought,
@@ -240,11 +278,10 @@ function previousForAll(
   at: ts.Node,
   { typeclass: tc, wanted, result, exclude, target }: Asked
 ): PlacedInstance | undefined {
-  if (!hasUntagged(ctx, tc)) return undefined;
   const { found } = withoutTags(() =>
     findInstanceForArguments(ctx, tc, wanted, at, target, exclude)
   );
-  if (!found) return undefined;
+  if (!found || !isReadable(ctx, found.resolved, at)) return undefined;
   const previous = asPlaced(ctx, tc, found.resolved);
   const now = result.whole ? asPlaced(ctx, tc, result.whole) : result.found?.instance;
   return previous.identity === now?.identity ? undefined : previous;

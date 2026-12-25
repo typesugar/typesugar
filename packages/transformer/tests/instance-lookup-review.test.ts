@@ -199,9 +199,12 @@ export { other };
       `/** @impl */ const toMetres: Conv<Feet, Metres> = ${SAME};`,
       `/** @impl */ export const toFeet: Conv<Metres, Feet> = ${SAME};`
     );
-    expect(said).not.toMatch(/TS90/);
     expect(code).toContain("summoned = toMetres");
     expect(code).toContain("asked = ask(toMetres)");
+    // 0.5 had no answer for the `summon`, and compared the first type first for the `implicit()`.
+    expect(said.match(/\[TS90\d+\] .*/g)).toEqual([
+      "[TS9054] This Conv<Metres, Metres> is now toMetres. typesugar 0.5 used toFeet",
+    ]);
   });
 
   it("takes one that is better for one type and as good for the other, with a warning if it is further", () => {

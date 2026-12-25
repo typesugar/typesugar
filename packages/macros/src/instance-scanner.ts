@@ -786,7 +786,10 @@ export class InstanceScanner {
       // when its derivation fails, as for `derived<TC<T>>()`).
       if (varDecl && derivedCallOf(varDecl)) typeResult.detectedVia = "derived-call";
       typeResult.origin = varDecl;
-      results.push(typeResult);
+      // 0.5 read an annotation with one type only, and a long tag with several only for `implicit()`.
+      const isOne = !varDecl?.type || (appliedName(varDecl.type)?.typeArguments ?? []).length < 2;
+      const before = { ...typeResult, forType: undefined };
+      results.push(isOne ? typeResult : { ...typeResult, before });
       return results;
     }
 

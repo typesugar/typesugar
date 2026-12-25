@@ -254,6 +254,72 @@ describe("derived fields", () => {
   });
 });
 
+/** The TS9054 warnings of `files`' main.ts, first lines only. */
+function changes(files: Files): string[] {
+  const { "main.ts": all } = transformAll(files).diagnostics;
+  return all.flatMap((d) => /\[TS9054\] (.*)/.exec(d)?.[1] ?? []);
+}
+
+describe("a typeclass of several types", () => {
+  const CONV: Files = {
+    "units.ts": `/** @typeclass */ export interface Conv<A, B> { to(a: A): B }
+/** @typeclass */ export interface Codec<A, Out = string> { enc(a: A): Out }
+export interface Metres { value: number }
+export interface Feet { value: number }
+export interface Text { s: string }
+export interface Label extends Text { more: number }`,
+  };
+  const TOP = `import { implicit, summon } from "typesugar";
+import type { Codec, Conv, Feet, Label, Metres, Text } from "./units.js";
+`;
+
+  it("implicit() with every instance tagged", () => {
+    expect(
+      changes({
+        ...CONV,
+        "far.ts": `${TOP}export const far = 1;
+/** @impl Conv<Metres, Label> */ export const metresLabel: Conv<Metres, Label> = null!;`,
+        "main.ts": `${TOP}import { far } from "./far.js";
+/** @impl Conv<Feet, Text> */ export const feetText: Conv<Feet, Text> = null!;
+function show<A>(a: A, c: Conv<A, Text> = implicit()) { return c.to(a).s; }
+export const shown = (m: Metres) => show(m);
+export { far };`,
+      })
+    ).toEqual(["This Conv<Metres, Text> is now feetText. typesugar 0.5 used metresLabel"]);
+  });
+
+  it("summon, which looked for the first type alone, and only where one type was written", () => {
+    const files = (tag: string): Files => ({
+      ...CONV,
+      "named.ts": `${TOP}/** @impl Codec<Date, unknown> */ export const bytes: Codec<Date, unknown> = null!;`,
+      "main.ts": `${TOP}import { bytes } from "./named.js";
+/** @impl ${tag} */ export const text: Codec<Date> = null!;
+export const codec = summon<Codec<Date, unknown>>();
+export { bytes };`,
+    });
+    expect(changes(files("Codec<Date>"))).toEqual([
+      "This Codec<Date, unknown> is now bytes. typesugar 0.5 used text",
+    ]);
+    expect(changes(files("Codec<Date, string>"))).toEqual([]);
+  });
+});
+
+it("a long tag without an annotation, which 0.5 used only in implicit()", () => {
+  expect(
+    changes({
+      "named.ts": `import type { Eq } from "@typesugar/std";
+export const lines: Eq<string[]> = ${EQ};`,
+      "main.ts": `import { implicit, summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import { lines } from "./named.js";
+/** @impl Eq<string[]> */
+export const words = { equals: (a: string[], b: string[]) => a === b, notEquals: (a: string[], b: string[]) => a !== b };
+export const eq = summon<Eq<string[]>>();
+export { lines };`,
+    })
+  ).toEqual(["This Eq<string[]> is now words. typesugar 0.5 used lines"]);
+});
+
 describe("no warning", () => {
   it.each([
     [
