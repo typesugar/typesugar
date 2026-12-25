@@ -37,6 +37,7 @@ import {
 } from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
+import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -403,9 +404,7 @@ function enclosingMatchChain(node: ts.Node): ts.CallExpression | undefined {
  * in a function returning `number`.
  *
  * Where nothing declares the type (`const rows = match(b)...`, a function
- * without a return type), the variable or function is `any` as written, and so
- * is all that is made from it: then its whole scope ({@link scopeOf}). What
- * another file makes of an exported one is not covered.
+ * without a return type), the uses are found by {@link BlindSpots.untyped}.
  */
 function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> {
   const sinks: Array<[number, number]> = [];
@@ -415,8 +414,6 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
     if (ts.isReturnStatement(p)) {
       const start = p.getStart(sf);
       sinks.push([start, start + "return".length]);
-      const fn = enclosingFunction(p);
-      if (fn && !fn.type) sinks.push(scopeOf(fn, sf));
       break;
     }
     if (
@@ -424,11 +421,6 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       p.initializer === n
     ) {
       sinks.push(nameSpan(p.name));
-      if (!p.type) sinks.push(scopeOf(p, sf));
-      break;
-    }
-    if (ts.isForOfStatement(p) && p.expression === n) {
-      sinks.push([p.getStart(sf), p.end]);
       break;
     }
     if (ts.isPropertyAssignment(p) && p.initializer === n) {
@@ -459,22 +451,6 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
   return sinks;
 }
 
-function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
-  let n: ts.Node | undefined = node.parent;
-  while (n && !ts.isFunctionLike(n)) n = n.parent;
-  return n;
-}
-
-/** The span of the statements in which what `declaration` declares can be used. */
-function scopeOf(declaration: ts.Node, sf: ts.SourceFile): [number, number] {
-  let n = declaration.parent;
-  while (n.parent && !statementsOf(n)) n = n.parent;
-  return [n.getStart(sf), n.end];
-}
-
-/** A cycle through a name an arm binds: the declaration is `any` as written (MacroCallChain). */
-const SELF_REFERENCE_CODES = new Set([7022, 7023, 7024]);
-
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
 
@@ -503,15 +479,6 @@ function enclosingCallChain(node: ts.Node): ts.Expression | undefined {
 
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
 const CONTINUATION_LABELS = new Set(["yield", "pure", "return"]);
-
-function deepestNodeAt(sf: ts.SourceFile, pos: number): ts.Node {
-  let node: ts.Node = sf;
-  for (;;) {
-    const child = node.forEachChild((c) => (c.pos <= pos && pos < c.end ? c : undefined));
-    if (!child) return node;
-    node = child;
-  }
-}
 
 function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
   if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) return node.statements;
@@ -547,9 +514,7 @@ export function blindSpotRegions(
       const key = path.resolve(sf.fileName);
       const list = regions.get(key) ?? [];
       const chain = enclosingMatchChain(deepestNodeAt(sf, d.start));
-      if (SELF_REFERENCE_CODES.has(d.code)) {
-        list.push(scopeOf(deepestNodeAt(sf, d.start), sf));
-      } else if (chain) {
+      if (chain) {
         list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
       } else {
         list.push([d.start, d.start + Math.max(d.length ?? 0, 1)]);
@@ -592,11 +557,6 @@ export function blindSpotRegions(
     const key = path.resolve(sf.fileName);
     const list = regions.get(key) ?? [];
     list.push([first.getStart(sf), last.end]);
-    if (rule === "MatchSwitch") {
-      // A `return` in a case is the function's value, as in chainSinks.
-      const fn = enclosingFunction(labeled);
-      if (fn && !fn.type) list.push(scopeOf(fn, sf));
-    }
     regions.set(key, list);
   }
   return regions;
@@ -636,20 +596,52 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
   return regions;
 }
 
+/** The rules that hide the names a `match` arm binds. */
+const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
+
+/** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
+export interface BlindSpots {
+  /** The files (absolute paths) with any. */
+  readonly files: ReadonlySet<string>;
+  /** Is `d` (positioned in its file's source text) in one? */
+  covers(d: ts.Diagnostic): boolean;
+}
+
 /**
  * Where the expanded check reports, by default: the constructs whose bound
- * names the suppression filter hid ({@link blindSpotRegions}), and the
- * `@impl` instances ({@link instanceRegions}).
+ * names the suppression filter hid ({@link blindSpotRegions}), the `@impl`
+ * instances ({@link instanceRegions}), and, anywhere in a file where the
+ * filter hid a name a `match` arm binds, code about a value that is `any` as
+ * written ({@link isUntypedAsWritten}): `const rows = match(b)...`, a function
+ * that returns one, and all that is made from them. What another file makes of
+ * an exported one is not covered.
  */
 export function expandedCheckRegions(
   suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
   program: ts.Program
-): Map<string, Array<[number, number]>> {
+): BlindSpots {
   const regions = blindSpotRegions(suppressed);
   for (const [file, spans] of instanceRegions(program)) {
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
-  return regions;
+  const untyped = new Set<string>();
+  for (const { diagnostic, rule } of suppressed) {
+    if (diagnostic.file && MATCH_RULES.has(rule)) {
+      untyped.add(path.resolve(diagnostic.file.fileName));
+    }
+  }
+  return {
+    files: new Set([...regions.keys(), ...untyped]),
+    covers(d) {
+      if (!d.file || d.start === undefined) return false;
+      const { start } = d;
+      const file = path.resolve(d.file.fileName);
+      return (
+        !!regions.get(file)?.some(([s, e]) => s <= start && start < e) ||
+        (untyped.has(file) && isUntypedAsWritten(d, program.getTypeChecker()))
+      );
+    },
+  };
 }
 
 /**
@@ -674,14 +666,4 @@ export function filterExpandedDiagnostics(
     }
   );
   return [...rest, ...unexpanded];
-}
-
-/** Is `d` (positioned in its file's source text) inside one of `regions`? */
-export function inBlindSpot(
-  d: ts.Diagnostic,
-  regions: ReadonlyMap<string, ReadonlyArray<[number, number]>>
-): boolean {
-  if (!d.file || d.start === undefined) return false;
-  const spans = regions.get(path.resolve(d.file.fileName));
-  return spans !== undefined && spans.some(([s, e]) => s <= d.start! && d.start! < e);
 }

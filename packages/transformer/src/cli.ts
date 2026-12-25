@@ -40,7 +40,7 @@ import {
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
-import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
+import { expandedCheckRegions, filterExpandedDiagnostics } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -924,7 +924,7 @@ function build(options: CliOptions): void {
       expandedMode ||
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
-      expandedCheckRegions(suppressed, program).size > 0;
+      expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     for (const [f, file] of expandProgramSources(program, transformerFactory, { print, after })) {
       expandedSources.set(f, file);
@@ -1054,7 +1054,7 @@ function build(options: CliOptions): void {
     const blindSpots = expandedCheckRegions(suppressed, program);
     // Changed by the macros or not: a file that only uses a value another
     // file's comprehension makes has a blind spot too.
-    const expandedCheckFiles = new Set(blindSpots.keys());
+    const expandedCheckFiles = blindSpots.files;
     if (expandedCheckFiles.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1073,7 +1073,7 @@ function build(options: CliOptions): void {
           ensureTypeRewriteProviders();
           return filterExpandedDiagnostics(ds, p);
         },
-        keepAtProgramPosition: (d) => inBlindSpot(d, blindSpots),
+        keepAtProgramPosition: (d) => blindSpots.covers(d),
       });
       strictDiagnostics = result.diagnostics;
       profiler.end("cli.build.strictTypecheck");
@@ -1324,7 +1324,7 @@ function watch(options: CliOptions): void {
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
     // Changed by the macros or not, as in `build`.
-    const files = blindSpots ? new Set(blindSpots.keys()) : undefined;
+    const files = blindSpots?.files;
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
@@ -1346,7 +1346,7 @@ function watch(options: CliOptions): void {
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
                   : filterExpandedDiagnostics(ds, p),
-              keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
+              keepAtProgramPosition: (d: ts.Diagnostic) => blindSpots.covers(d),
             }
           : {
               macroDiagnostics: macroDiagnostics.filter((d) => d.file),

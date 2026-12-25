@@ -1,7 +1,7 @@
 // MacroCallChain and MatchSwitch: a value made from names that a `match` arm
 // binds is `any` as written, and so is all that is made from it. Where nothing
-// declares its type, the uses of the variable or function that holds it are
-// checked in the expansion too.
+// declares its type, the uses of what holds it are checked in the expansion too,
+// and only those (untyped-as-written.test.ts).
 import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/match";
 
@@ -48,4 +48,37 @@ export function calledFirst(b: Block): string {
   const describe = (block: Block) => match(block).case({ kind: "link", url }).then(url).else("");
   const url = describe(b);
   return url.trim() + url./*!TS2339*/size;
+}
+
+function returned(b: Block) {
+  const url = match(b).case({ kind: "link", url }).then(url).else("");
+  return url;
+}
+export const fromReturned = (b: Block): string =>
+  returned(b).trim() + returned(b)./*!TS2551*/toUpperCas();
+
+export function inACallback(blocks: Block[]): number {
+  const urls = blocks.map((b) => {
+    return match(b).case({ kind: "link", url }).then(url).else("");
+  });
+  return urls[0]./*!TS2339*/size + urls[0].length;
+}
+
+export function assignedLater(b: Block): string {
+  let out;
+  out = match(b).case({ kind: "link", url }).then(url).else("");
+  return out.trim() + out./*!TS2551*/toUpperCas();
+}
+
+function* yielded(b: Block) {
+  yield match(b).case({ kind: "link", url }).then(url).else("");
+}
+export const fromYielded = (b: Block): string[] =>
+  [...yielded(b)].map((url) => url.trim() + url./*!TS2551*/toUpperCas());
+
+export function passedOn(b: Block): number {
+  const link = match(b).case({ kind: "link", url }).then({ url }).else({ url: "" });
+  const count: number = link.url.length;
+  const /*!TS2322*/wrong: number = link.url;
+  return Math.max(count, wrong, /*!TS2345*/link.url);
 }
