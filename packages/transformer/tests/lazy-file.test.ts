@@ -27,6 +27,7 @@ const CASES: Record<string, string> = {
   templates:
     "export type A = `a${string}b${`c${number}`}`; import b from 'b'; type C = `${{ a: 1 }['a']}`;",
   aliases: `import a = N.b; export import c = N.d; declare namespace N { const b: 1, d: 2 }`,
+  typeofModule: `declare let v: typeof module\n"use strict"\ndeclare module "m" { import x from "y" }\ndeclare let w: 1`,
   require: `import a = require("a"); export import b = require("./b"); import type c = require("c"); import type = require("d"); export = a;`,
   requireOnly: `import a = require("a"); declare const b: 1;`,
   requireInScript: `declare module "m" { import a = require("a"); import b = require("./b"); export = a; }`,

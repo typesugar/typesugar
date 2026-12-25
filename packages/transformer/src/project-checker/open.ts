@@ -53,10 +53,22 @@ export function openProgram(
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
   const mayHaveOthers = !hasSameReferences(last.program, program);
   if (!opened || (mayHaveOthers && otherFiles(opened.program7, program))) {
+    if (opened) opened.snapshot.dispose();
     return openAnew(program, configFile, api);
   }
   opened.known.takeFrom(last.known, unaffected(last.program, program));
   return opened;
+}
+
+/** Has 7 let go of snapshots, also after a question without an answer. */
+export function dispose(snapshots: Iterable<Sync.Snapshot>): void {
+  for (const one of snapshots) {
+    try {
+      one.dispose();
+    } catch {
+      return; // The process has ended, and the snapshots with it.
+    }
+  }
 }
 
 /** Does each file still name what it named, in the same order? Then 7 loads what it loaded. */
@@ -135,12 +147,13 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
     ({ program7 } = opened);
     notLoaded = notLoadedBy(program7, program);
   }
-  const other = otherFiles(program7, program, notLoaded);
-  if (other) return other;
-  const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
-  return left
-    ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
-    : opened;
+  let other = otherFiles(program7, program, notLoaded);
+  const [left] =
+    !other && entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
+  if (left)
+    other = `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`;
+  if (other) opened.snapshot.dispose();
+  return other ?? opened;
 }
 
 /** What is another file in 7's program, in words. */

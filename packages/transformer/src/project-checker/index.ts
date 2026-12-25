@@ -19,7 +19,7 @@ import { converter } from "./diagnostics.js";
 import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
 import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
 import { createLazyFile } from "./lazy-file.js";
-import { hasSameFiles, type Opened, openProgram } from "./open.js";
+import { dispose, hasSameFiles, type Opened, openProgram } from "./open.js";
 
 /** Programs that have asked for the project's checker, and got it. */
 const failuresOf = new WeakMap<ts.Program, Failures>();
@@ -149,15 +149,17 @@ export function projectProgramMaker(
   }
   let last: { readonly made: ProgramOf7; readonly api: Api } | undefined;
   const make = (request: ExpandedProgramRequest, api: Api): ProgramOf7 => {
-    const before =
-      last?.api === api && !unansweredByProject(last.made.program) ? last.made : undefined;
+    const made = last?.api === api ? last.made : undefined;
+    const canGoOn = made && !unansweredByProject(made.program);
+    if (made && !canGoOn) made.dispose();
     last = undefined; // unless this one can be made
     const failures = new Failures(api, CHECK);
     const given = options as OptionsOf7;
-    const made = new ProgramOf7(request, configFile, api, failures, given, before);
-    failuresOf.set(made.program, failures);
-    last = { made, api };
-    return made;
+    const next = [request, configFile, api, failures, given] as const;
+    const now = new ProgramOf7(...next, canGoOn ? made : undefined);
+    failuresOf.set(now.program, failures);
+    last = { made: now, api };
+    return now;
   };
   return (request) => {
     const now = start();
@@ -257,7 +259,9 @@ function openAfter(
   if (last && "why" in last) {
     return hasSameFiles(last.program, program) ? last.why : openProgram(program, configFile, api);
   }
-  return openProgram(program, configFile, api, last && isUsable(last.as) ? last.as : undefined);
+  const canGoOn = last && isUsable(last.as);
+  if (last && !canGoOn) dispose([...last.as.others, last.as.snapshot]);
+  return openProgram(program, configFile, api, canGoOn ? last.as : undefined);
 }
 
 /** After a question without an answer, 7's state isn't known. */

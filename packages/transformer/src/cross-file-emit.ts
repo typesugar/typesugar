@@ -192,6 +192,12 @@ export class CrossFileEmitter {
     this.renew(program, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
   }
 
+  /** After a round that didn't finish: the next one has every file again. */
+  forget(): void {
+    this.last = undefined;
+    this.inferred.clear();
+  }
+
   /** Has `again` expand each file that wasn't in this round, and may be out of date. */
   private renew(
     program: ts.Program,

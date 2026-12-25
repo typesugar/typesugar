@@ -1562,6 +1562,8 @@ function watch(options: CliOptions): void {
       errors = reportDiagnostics(checkWith7(...given), given[0].getProgram());
     } catch (error) {
       if (!(error instanceof ProjectCheckerError)) throw error;
+      // What its files were expanded to isn't known to be right, whichever the next edit changes.
+      crossFileEmitter.forget();
       errors = reportDiagnostics([unanswered(error)]);
     }
     saySummary(errors);

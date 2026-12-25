@@ -385,9 +385,11 @@ export const same = summon<Eq<Shape>>();
       await step([STAMP]);
 
       // Syntax that needs a global type the project's `lib` doesn't have.
+      write("uses.ts", "export {};\n");
+      await step([STAMP]);
       write(
         "uses.ts",
-        "export function f(x: { [Symbol.dispose](): void }) { using y = x; return y; }\n"
+        "export function f(x: { [Symbol.dispose](): void }) { using é = x; return é; }\n"
       );
       await step(["TS2318", STAMP, "uses.ts TS2550"]);
     },
@@ -406,6 +408,10 @@ export function all(x: Set<number>): Set<number> {
     watch = new Watch();
     expect(await watch.settled()).toEqual({ found: ["TS9706"], errors: 1 });
     expect(outputs()).toEqual({});
+    // Nor after an edit elsewhere: what the macro made without its answer isn't right by then.
+    write("plain.ts", "export const plain = 2;\n");
+    expect(await watch.settled()).toEqual({ found: ["TS9706"], errors: 1 });
+    expect(outputs()).toEqual({});
 
     write("spread.ts", spread("(result as Set<number>)"));
     const mended = await watch.settled();
@@ -413,6 +419,57 @@ export function all(x: Set<number>): Set<number> {
     expect(mended).toEqual(await check());
     expect(Object.keys(outputs())).toContain("spread.js");
   }, 60_000);
+
+  it.each([{ with7: true as const }, { asks7: true as const }])(
+    "after an edit behind a file that only a macro's output imports: %j",
+    async (typescript) => {
+      begin({ noEmit: true, rootDir: "." }, typescript);
+      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      const writeAll = (folder: string, texts: Record<string, string>): void => {
+        fs.mkdirSync(path.join(dir, folder));
+        for (const [name, text] of Object.entries(texts)) {
+          fs.writeFileSync(path.join(dir, folder, name), text);
+        }
+      };
+      // `typed()` is `(null! as import("../gen/hidden").H)`.
+      const exports = {
+        ".": { types: "./index.d.ts" },
+        "./macros": "./macros.cjs",
+        "./package.json": "./package.json",
+      };
+      writeAll("node_modules/typed", {
+        "package.json": JSON.stringify({
+          name: "typed",
+          version: "1.0.0",
+          typesugar: { macros: "./macros" },
+          exports,
+        }),
+        "index.d.ts": "export declare function typed(): any;\n",
+        "macros.cjs": `const ts = require("typescript"), f = ts.factory;
+const type = f.createImportTypeNode(f.createLiteralTypeNode(f.createStringLiteral("../gen/hidden")), undefined, f.createIdentifier("H"));
+const expand = () => f.createParenthesizedExpression(f.createAsExpression(f.createNonNullExpression(f.createNull()), type));
+exports.__typesugar_macros__ = [{ kind: "expression", name: "typed", module: "typed", description: "", expand }];
+`,
+      });
+      fs.writeFileSync(
+        path.join(dir, ".typesugarrc.json"),
+        JSON.stringify({ security: { allowedMacroPackages: ["typed"] } })
+      );
+      writeAll("gen", {
+        "hidden.ts": `import type { D } from "../src/deep";\nexport interface H { v: D }\n`,
+      });
+      write(
+        "use.ts",
+        `${GUARD}import { typed } from "typed";\nexport const s: string = typed().v;\n`
+      );
+      write("deep.ts", "export type D = string;\n");
+      watch = new Watch();
+      expect(await watch.settled()).toEqual({ found: [], errors: 0 });
+      write("deep.ts", "export type D = number;\n");
+      expect(codes(await watch.settled())).toEqual(["use.ts TS2322"]);
+    },
+    60_000
+  );
 
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",

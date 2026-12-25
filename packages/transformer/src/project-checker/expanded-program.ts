@@ -19,7 +19,7 @@ import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
 import { Known } from "./known.js";
 import { declaresForOthers, moduleSpecifiersIn } from "../module-graph.js";
-import { canonical, hasSameFiles, isInstalled, readDisk, unaffected } from "./open.js";
+import { canonical, dispose, hasSameFiles, isInstalled, readDisk, unaffected } from "./open.js";
 
 /** What 7.1 finds in the options. It gives their place in the tsconfig only for a program made from one. */
 const OPTION_ERRORS = { from: 5000, to: 5999 };
@@ -124,11 +124,22 @@ export class ProgramOf7 implements ExpandedProgram {
     for (const name of this.names) this.byName.set(canonical(name), name);
     this.program = this.facade(last);
     this.variants = isReshaped ? {} : last.variants;
+    if (isReshaped) last?.disposeVariants();
     if (last && !isReshaped) this.keepFrom(last);
     last?.snapshot.dispose();
   }
 
   readonly keep = this.known.keep;
+
+  /** For one that no other is made from. */
+  dispose(): void {
+    this.disposeVariants();
+    dispose([this.snapshot]);
+  }
+
+  private disposeVariants(): void {
+    dispose(Object.values(this.variants).map(({ snapshot }) => snapshot));
+  }
 
   private keepFrom(last: ProgramOf7): void {
     const { request } = this;
@@ -142,7 +153,7 @@ export class ProgramOf7 implements ExpandedProgram {
       [this.program, last.program].map((program) => program.getSourceFile(fileName));
     const isOther = (file: ts.SourceFile) => {
       const [now, was] = texts(file);
-      return now !== was;
+      return now !== was || this.leadsOutside(file);
     };
     const changed = request.program.getSourceFiles().filter(isOther);
     if (changed.flatMap(texts).some((file) => file && declaresForOthers(file))) return;
@@ -189,7 +200,21 @@ export class ProgramOf7 implements ExpandedProgram {
 
   /** What the macros' output for a file of A imports, and the file doesn't. */
   private readonly addedImports = (file: ts.SourceFile): readonly ts.SourceFile[] => {
-    const { program, options, host } = this.request;
+    const { program } = this.request;
+    return this.namesAdded(file).flatMap((name) => program.getSourceFile(name) ?? []);
+  };
+
+  /**
+   * Does the macros' output for a file of A import a file of the project that A doesn't have? What
+   * that one imports isn't in A's graph, so such a file is always checked again.
+   */
+  private leadsOutside(file: ts.SourceFile): boolean {
+    const { program } = this.request;
+    return this.namesAdded(file).some((name) => !isInstalled(name) && !program.getSourceFile(name));
+  }
+
+  private namesAdded(file: ts.SourceFile): readonly string[] {
+    const { options, host } = this.request;
     const expanded = this.program.getSourceFile(file.fileName);
     if (!expanded || expanded === file) return [];
     let names = importsAdded.get(expanded);
@@ -205,8 +230,8 @@ export class ProgramOf7 implements ExpandedProgram {
       });
       importsAdded.set(expanded, names);
     }
-    return names.flatMap((name) => program.getSourceFile(name) ?? []);
-  };
+    return names;
+  }
 
   private ask<T>(what: string, question: () => T): T {
     return this.failures.ask(what, question);
@@ -310,10 +335,15 @@ export class ProgramOf7 implements ExpandedProgram {
     return file;
   }
 
+  // Not in `facade`: what one of its functions uses, all of them keep, and the program with them.
+  private filesAfter(last: ProgramOf7 | undefined): readonly ts.SourceFile[] {
+    return this.names.map((name) => this.file(name, last)!);
+  }
+
   private facade(last?: ProgramOf7): ts.Program {
     const { request, seven } = this;
     const { program: A } = request;
-    const files = this.names.map((name) => this.file(name, last)!);
+    const files = this.filesAfter(last);
     const found = (kind: "syntactic" | "semantic") => (file?: ts.SourceFile) => {
       const byFile = this.allDiagnostics()[kind];
       const list = file ? (byFile.get(file) ?? []) : [...byFile.values()].flat();
@@ -582,7 +612,7 @@ const NEEDS: ReadonlyMap<string, (file: ts.SourceFile) => boolean> = new Map([
 ]);
 
 function hasUsing(file: ts.SourceFile): boolean {
-  if (!/\busing\s+[\w$]+\s*[:=]/.test(file.text)) return false;
+  if (!/\busing\b/.test(file.text)) return false;
   let isFound = false;
   forEachDescendant(file, (node) => {
     // `await using` has this flag too.

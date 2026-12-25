@@ -141,10 +141,7 @@ export function createChecker(
       members.add({ sort: "values", things: symbols.filter((s) => isA(s, SymbolFlags.Variable)) });
       addTypes(types);
     },
-    program.getSourceFiles().flatMap((now): (readonly [ts.SourceFile, ts.SourceFile])[] => {
-      const was = before?.getSourceFile(now.fileName);
-      return was && was !== now ? [[was, now]] : [];
-    })
+    before ? changedFiles(before, program) : []
   );
   const called = (type: Type7) => sevenOf(calledFor(objects.type(type))) as Type7;
   /** For {@link calls}, then the others: a function's properties are rarely asked for. */
@@ -554,3 +551,17 @@ class Properties {
     return names;
   }
 }
+
+/**
+ * The files of `before` that `now` has another text of, with the one it has. Not in
+ * {@link createChecker}: what one of its functions uses, all of them keep, and so would each
+ * program the one before it.
+ */
+const changedFiles = (
+  before: ts.Program,
+  now: ts.Program
+): (readonly [ts.SourceFile, ts.SourceFile])[] =>
+  now.getSourceFiles().flatMap((file) => {
+    const was = before.getSourceFile(file.fileName);
+    return was && was !== file ? [[was, file] as const] : [];
+  });

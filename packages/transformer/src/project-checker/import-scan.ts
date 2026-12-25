@@ -137,7 +137,9 @@ class ModuleScan {
         return this.export();
       case SyntaxKind.ModuleKeyword:
         if (!this.isStatementLevel) break;
-        if (this.next() === SyntaxKind.StringLiteral) this.declare(this.literal());
+        if (this.next() !== SyntaxKind.StringLiteral) return;
+        // On the next line, it is another statement: `let v: typeof module`, `"use strict"`.
+        if (!this.scanner.hasPrecedingLineBreak()) this.declare(this.literal());
         return;
       case SyntaxKind.GlobalKeyword:
         if (!this.isStatementLevel || BEFORE_NAME.has(this.before)) break;
