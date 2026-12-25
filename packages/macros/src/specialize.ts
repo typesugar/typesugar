@@ -2650,10 +2650,12 @@ function inlineFromNode(
   options: InlineOptions | undefined,
   writesAt: WritesAt
 ): ts.Expression | undefined {
-  const written = asInlineableFunction(methodNode);
-  const body = written?.body;
-  if (!written || !body) return undefined;
-  let fn: InlineableFunction = written;
+  const fn = asInlineableFunction(methodNode);
+  const body = fn?.body;
+  if (!fn || !body) return undefined;
+  const taken = argumentsTaken(fn, callArgs);
+  if (!taken) return undefined;
+  callArgs = taken;
 
   // Receiver/activation-dependent bodies can't move to the call site in any
   // form. An `async` one that only awaits is applied in place as an async
@@ -2663,12 +2665,8 @@ function inlineFromNode(
     const asyncOnly =
       fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) &&
       !methodDependsOnReceiverExceptAsync(fn);
-    return asyncOnly
-      ? applyAsIIFE(ctx, withEveryArgument(ctx, fn, body, callArgs), callArgs)
-      : undefined;
+    return asyncOnly ? applyAsIIFE(ctx, fn, callArgs) : undefined;
   }
-
-  fn = withEveryArgument(ctx, fn, body, callArgs);
 
   // Below, arguments move into the body. One that throws after a `using` would close what that
   // holds, although the call never ran.
@@ -2678,24 +2676,11 @@ function inlineFromNode(
   // equivalent arguments when that is exact, then inlined by the rules below.
   const normalized = normalizeParameterShapes(ctx, fn, body, callArgs);
   if (normalized) return inlineFromNode(ctx, normalized.fn, normalized.args, options, writesAt);
-  // A `this` parameter normalization couldn't drop (extra arguments, say)
-  // would misalign every rule below, which map parameters to arguments by
-  // index; the IIFE drops it and evaluates every argument.
+  // A `this` parameter normalization couldn't drop would misalign every rule
+  // below, which map parameters to arguments by index; the IIFE drops it and
+  // evaluates every argument.
   if (fn.parameters.some(isThisParameter)) {
     return isInlineableShape(body) ? applyAsIIFE(ctx, fn, callArgs) : undefined;
-  }
-
-  // `equals: () => true`: what it doesn't take, and does nothing, isn't passed.
-  // Parameters and arguments only line up without a rest and a spread.
-  const taken = fn.parameters.length;
-  if (
-    callArgs.length > taken &&
-    !fn.parameters.some((p) => p.dotDotDotToken) &&
-    !callArgs.some(ts.isSpreadElement)
-  ) {
-    // `m(x, next())`: the body applied to both would be an error in TypeScript.
-    if (!callArgs.slice(taken).every(isPlainValue)) return undefined;
-    callArgs = callArgs.slice(0, taken);
   }
 
   // An object-literal argument read only as `p.name` (an operator chain:
@@ -2801,43 +2786,24 @@ function inlineFromNode(
   return substituteParamRefs(ctx, cleanBody, names, callArgs) as ts.Expression;
 }
 
-/** What an arrow in place of `fn` keeps of its modifiers. */
-const asyncOf = (ctx: MacroContext, fn: InlineableFunction): ts.Modifier[] | undefined =>
-  fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
-    ? [ctx.factory.createModifier(ts.SyntaxKind.AsyncKeyword)]
-    : undefined;
-
 /**
- * `fn` with a parameter for every argument. An instance's method may have fewer
- * than its typeclass gives it (`equals: () => true`); applied in place, it would
- * be a function called with too many arguments, which TypeScript refuses. The
- * arguments are still evaluated, unless they have no effect.
+ * The arguments to apply `fn` to in place of the call. An instance's method may take fewer than
+ * its typeclass gives it (`equals: () => true`), and TypeScript refuses a function applied to too
+ * many. One it doesn't take, and that does nothing, is left out. Undefined where the call has to
+ * stay: `m(x, next())`, whose `next()` must still run, and a spread that isn't passed to a rest
+ * parameter, since how many it holds isn't known.
  */
-function withEveryArgument(
-  ctx: MacroContext,
+function argumentsTaken(
   fn: InlineableFunction,
-  body: ts.ConciseBody,
-  callArgs: readonly ts.Expression[]
-): InlineableFunction {
-  if (typeof (ctx as Partial<MacroContext>).generateUniqueName !== "function") return fn;
-  if (fn.parameters.some((p) => p.dotDotDotToken)) return fn;
-  const f = ctx.factory;
-  const taken = fn.parameters.filter((p) => !isThisParameter(p)).length;
-  const parameter = (rest?: ts.DotDotDotToken): ts.ParameterDeclaration =>
-    f.createParameterDeclaration(undefined, rest, ctx.generateUniqueName("unused"));
-  // How many a spread holds isn't known.
-  const more = callArgs.some(ts.isSpreadElement)
-    ? [parameter(f.createToken(ts.SyntaxKind.DotDotDotToken))]
-    : callArgs.slice(taken).map(() => parameter());
-  if (more.length === 0) return fn;
-  return f.createArrowFunction(
-    asyncOf(ctx, fn),
-    undefined,
-    [...fn.parameters, ...more],
-    undefined,
-    f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-    body
-  );
+  callArgs: ts.Expression[]
+): ts.Expression[] | undefined {
+  const parameters = fn.parameters.filter((p) => !isThisParameter(p));
+  const rest = parameters.findIndex((p) => p.dotDotDotToken);
+  const spread = callArgs.findIndex(ts.isSpreadElement);
+  if (spread >= 0) return rest >= 0 && spread >= rest ? callArgs : undefined;
+  if (rest >= 0 || callArgs.length <= parameters.length) return callArgs;
+  if (!callArgs.slice(parameters.length).every(isPlainValue)) return undefined;
+  return callArgs.slice(0, parameters.length);
 }
 
 /**
@@ -3015,7 +2981,9 @@ function applyAsIIFE(
     );
   return applyArrow(
     ctx,
-    asyncOf(ctx, fn),
+    fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
+      ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)]
+      : undefined,
     params,
     stripCommentsDeep(cloneNodeDeep(fn.body)),
     callArgs.map((a) => cloneNodeDeep(a))
