@@ -746,16 +746,16 @@ function referenceCount(fn: ts.SignatureDeclaration, name: string): number {
 /**
  * TS9602 for an instance-method call left uninlined because its body uses a
  * name that isn't in scope at the call site: the call goes through the
- * instance, as written. Honors `// @no-specialize-warn` (and
- * `// @no-specialize`) on the call's line or the comment line above it.
+ * instance, as written. Honors `// @no-specialize` on the call's line or the
+ * comment line above it.
  */
-function warnFreeNameNotInScope(
+function reportFreeNameNotInScope(
   ctx: MacroContextImpl,
   location: ts.Node,
   callee: string,
   name: string
 ): void {
-  if (specializeMarker(location) !== undefined) return;
+  if (isMarkedNoSpecialize(location)) return;
   skippedSpecialization(
     ctx,
     location,
@@ -1629,7 +1629,7 @@ function isTypeclassType(ctx: MacroContextImpl, type: ts.Type): boolean {
  * Does `call` make an instance from other instances (`eqSet(eqString)`) once,
  * when the module loads? That is how an instance for a container type is
  * written, so TS9602 on a package's function would only be noise. Inside a
- * function the call makes a new one each time, which is worth the warning.
+ * function the call makes a new one each time, which is worth reporting.
  */
 function makesInstance(ctx: MacroContextImpl, call: ts.CallExpression): boolean {
   if (isSyntheticNode(call)) return false;
@@ -1926,12 +1926,11 @@ function calleeFreeNamesResolveSameAt(
 }
 
 /**
- * The specialization marker on `node`'s line or on a comment line directly
- * above it: `// @no-specialize` ("off") or `// @no-specialize-warn`
- * ("quiet"). Only comment-only lines above count — a marker in a TRAILING
+ * Is there a `// @no-specialize` on `node`'s line or on a comment line directly
+ * above it? Only comment-only lines above count — a marker in a TRAILING
  * comment on the previous line belongs to that line's statement.
  */
-function specializeMarker(node: ts.Node): "off" | "quiet" | undefined {
+function isMarkedNoSpecialize(node: ts.Node): boolean {
   try {
     const sourceText = node.getSourceFile().text;
     const nodeStart = node.getStart();
@@ -1943,15 +1942,81 @@ function specializeMarker(node: ts.Node): "off" | "quiet" | undefined {
     const prevLineTrimmed = prevLineRaw.trim();
     const prevLineText =
       prevLineTrimmed.startsWith("//") || prevLineTrimmed.startsWith("/*") ? prevLineRaw : "";
-    const scanned = lineText + "\n" + prevLineText;
-    // `@no-specialize-warn` contains `@no-specialize` as a substring, so it
-    // must be checked first.
-    if (scanned.includes("@no-specialize-warn")) return "quiet";
-    if (scanned.includes("@no-specialize")) return "off";
+    // The whole word: `@no-specialize-warn` is another marker, which means nothing.
+    return /@no-specialize(?![\w-])/.test(lineText + "\n" + prevLineText);
   } catch {
     // getSourceFile()/getStart() may fail on synthetic nodes: no marker
+    return false;
   }
-  return undefined;
+}
+
+/**
+ * Does `call` pass an instance, one of the arguments at `indices`, to a
+ * parameter that takes one? `sortWith(xs, ordNumber)` does. `console.log(ordNumber)`
+ * and `Object.hasOwn(ordNumber, key)` don't: there was nothing to specialize, so
+ * TS9602 would only be noise.
+ *
+ * A parameter takes an instance when its declared type, or a part of a union, has
+ * members and the instance has them, all but optional ones: the callee can call
+ * those. `any`, `unknown`, `object` and an unconstrained `T` have none, and the
+ * instance has none of the array's in `T | T[]`. It needn't be a typeclass's type,
+ * as an instance needn't be either.
+ */
+function takesInstance(ctx: MacroContextImpl, call: ts.Node, indices: readonly number[]): boolean {
+  if (isSyntheticNode(call) || !ts.isCallExpression(call)) return true;
+  try {
+    const checker = ctx.typeChecker;
+    const signature = checker.getResolvedSignature(call);
+    if (!signature) return true;
+    // `xs.sortedBy(ordNumber)`, an extension's call as written, has no signature.
+    if (!signature.declaration) return isMissingMember(checker, call.expression);
+    const parameters = signature.getParameters();
+    return indices.some((index) => {
+      const argument = call.arguments[index];
+      // `= implicit()` filled the parameter in.
+      if (!argument) return true;
+      const declaration = (parameters[index] ?? parameters.at(-1))?.valueDeclaration;
+      if (!declaration || !ts.isParameter(declaration)) return false;
+      const instance = checker.getTypeAtLocation(argument);
+      const has = (m: ts.Symbol) =>
+        (instance.flags & ts.TypeFlags.Any) !== 0 ||
+        checker.getPropertyOfType(instance, m.name) !== undefined;
+      const isInstance = (declared: ts.Type): boolean => {
+        const type = checker.getBaseConstraintOfType(declared) ?? declared;
+        if (type.isUnion()) return type.types.some(isInstance);
+        const members = checker.getPropertiesOfType(type);
+        return (
+          members.some(has) &&
+          members.every((m) => has(m) || (m.flags & ts.SymbolFlags.Optional) !== 0)
+        );
+      };
+      const type = checker.getTypeAtLocation(declaration);
+      // `...ords: Ord<A>[]` takes one each time.
+      const each = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      return isInstance(declaration.dotDotDotToken && each ? each : type);
+    });
+  } catch (error) {
+    warnCheckerFailure(ctx, call, "auto-specialization (the parameters of a call)", error);
+    return true;
+  }
+}
+
+/** Is `callee` `value.name`, where the type of `value` is known and has no `name`? */
+function isMissingMember(checker: ts.TypeChecker, callee: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const receiver = checker.getTypeAtLocation(callee.expression);
+  return (
+    !(receiver.flags & ts.TypeFlags.Any) && !checker.getPropertyOfType(receiver, callee.name.text)
+  );
+}
+
+/** Is `call` written `value.name(…)` for an extension `name`? Only words a reason, so a checker failure is a no. */
+function isWrittenAsMethod(checker: ts.TypeChecker, call: ts.Node): boolean {
+  try {
+    return ts.isCallExpression(call) && isMissingMember(checker, call.expression);
+  } catch {
+    return false;
+  }
 }
 
 export function tryAutoSpecialize(
@@ -1969,20 +2034,14 @@ export function tryAutoSpecialize(
   }
 
   const nodeIsSynthetic = isSyntheticNode(node);
-  let suppressWarnings = nodeIsSynthetic;
-
-  if (!nodeIsSynthetic) {
-    const marker = specializeMarker(markerNode);
-    if (marker === "quiet") suppressWarnings = true;
-    else if (marker === "off") return undefined;
-  }
+  if (!nodeIsSynthetic && isMarkedNoSpecialize(markerNode)) return undefined;
 
   const instanceArgs: {
     index: number;
     name: string;
     methods: DictMethodMap;
   }[] = [];
-  const declarationOnlyArgs: string[] = [];
+  const declarationOnlyArgs: { index: number; name: string }[] = [];
 
   for (let i = 0; i < node.arguments.length; i++) {
     const arg = node.arguments[i];
@@ -2036,16 +2095,25 @@ export function tryAutoSpecialize(
     if (methods) {
       instanceArgs.push({ index: i, name: argName, methods });
     } else if (isDeclarationOnlyTypeclassInstance(ctx, arg, realLocation(node))) {
-      declarationOnlyArgs.push(argName);
+      declarationOnlyArgs.push({ index: i, name: argName });
     }
   }
+
+  /** Is there nobody to tell why this call isn't specialized? */
+  const isQuiet = () =>
+    nodeIsSynthetic ||
+    !takesInstance(
+      ctx,
+      markerNode,
+      [...instanceArgs, ...declarationOnlyArgs].map((a) => a.index)
+    );
 
   if (instanceArgs.length === 0) {
     // A typeclass instance imported from a package's compiled dist has no
     // readable method bodies, so it can never be inlined. Say so instead of
     // silently keeping dictionary passing (validate `nativeSchema`, fp
     // `optionFunctor`).
-    if (declarationOnlyArgs.length > 0 && !suppressWarnings && !makesInstance(ctx, node)) {
+    if (declarationOnlyArgs.length > 0 && !isQuiet() && !makesInstance(ctx, node)) {
       const fn = ts.isIdentifier(node.expression)
         ? node.expression.text
         : ts.isPropertyAccessExpression(node.expression)
@@ -2055,7 +2123,7 @@ export function tryAutoSpecialize(
         ctx,
         markerNode,
         fn,
-        `instance ${declarationOnlyArgs.map((n) => `'${n}'`).join(", ")} is only visible as a ` +
+        `instance ${declarationOnlyArgs.map((a) => `'${a.name}'`).join(", ")} is only visible as a ` +
           `declaration (from a .d.ts), so its method bodies cannot be inlined; ` +
           `falling back to dictionary passing.`
       );
@@ -2074,7 +2142,7 @@ export function tryAutoSpecialize(
   );
   if (!fnBody) {
     const imported = isImportedCallee(ctx.typeChecker, node.expression);
-    if (!suppressWarnings && !(imported && makesInstance(ctx, node))) {
+    if (!isQuiet() && !(imported && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
@@ -2083,7 +2151,10 @@ export function tryAutoSpecialize(
           ? `the function is imported, and only a function declared in the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
-          : `function body not resolvable. ` +
+          : isWrittenAsMethod(ctx.typeChecker, markerNode)
+            ? `a call written as a method isn't specialized. For a hot path, declare the ` +
+              `function in this file and call it: ${fnName}(…).`
+            : `function body not resolvable. ` +
               `Declare it as a const arrow function or named function so its body can be resolved.`
       );
     }
@@ -2110,7 +2181,7 @@ export function tryAutoSpecialize(
 
   const notCopied = whyNotCopied(ctx, fnBody);
   if (notCopied) {
-    if (!suppressWarnings) {
+    if (!isQuiet()) {
       const instead = "falling back to dictionary passing.";
       skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
     }
@@ -2121,12 +2192,9 @@ export function tryAutoSpecialize(
   if (body && ts.isBlock(body)) {
     const classification = classifyInlineFailureDetailed(body);
     if (classification.reason && !classification.canFlatten) {
-      // Don't warn for void functions - "no return statement" is expected for them
+      // Nothing for void functions - "no return statement" is expected for them
       const isVoidFunction = isVoidReturnType(ctx.typeChecker, fnBody);
-      if (
-        !suppressWarnings &&
-        !(classification.reason === "no return statement" && isVoidFunction)
-      ) {
+      if (!(classification.reason === "no return statement" && isVoidFunction) && !isQuiet()) {
         const help = getInlineFailureHelp(classification.reason);
         skippedSpecialization(ctx, node, fnName, `${classification.reason}. ${help}`);
       }
@@ -2160,7 +2228,7 @@ export function tryAutoSpecialize(
   // A label macro's block (`seq: { … }`) is checked again after expansion, where
   // `noImplicitAny` reports the parameter whose annotation the copy drops.
   if (untyped && ts.findAncestor(realLocation(node), ts.isLabeledStatement)) {
-    if (!suppressWarnings) {
+    if (!isQuiet()) {
       const name = ts.isIdentifier(untyped.name) ? untyped.name.text : "{ … }";
       const reason = `the copy would have no type for its parameter '${name}' in this block`;
       skippedSpecialization(ctx, node, fnName, `${reason}; falling back to dictionary passing.`);
@@ -2221,7 +2289,7 @@ export function tryAutoSpecialize(
       // Type arguments are dropped: the hoisted arrow has no type parameters.
       return ctx.factory.createCallExpression(hoistedIdent, undefined, remainingArgs);
     } else {
-      if (!suppressWarnings) {
+      if (!isQuiet()) {
         skippedSpecialization(
           ctx,
           node,
@@ -2231,7 +2299,7 @@ export function tryAutoSpecialize(
       }
     }
   } catch (error) {
-    if (!suppressWarnings) {
+    if (!isQuiet()) {
       skippedSpecialization(ctx, node, fnName, `${error}. Falling back to dictionary passing.`);
     }
     if (verbose) {
@@ -2292,7 +2360,7 @@ export function hasInlinedCallSites(file: ts.SourceFile): boolean {
   return filesWithInlinedCalls.has(file);
 }
 
-/** Warn TS9602 (from the diagnostic catalog): `fn`'s call keeps dictionary passing, because `reason`. */
+/** Report TS9602 (from the diagnostic catalog): `fn`'s call keeps dictionary passing, because `reason`. */
 function skippedSpecialization(
   ctx: MacroContextImpl,
   node: ts.Node,
@@ -2679,7 +2747,7 @@ export function tryReturnTypeDrivenSpecialize(
 
   const notCopied = whyNotCopied(ctx, fnBody);
   if (notCopied) {
-    if (specializeMarker(realLocation(node) ?? node) === undefined) {
+    if (!isMarkedNoSpecialize(realLocation(node) ?? node)) {
       const instead = `the call keeps returning a ${source.name}.`;
       skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
     }
@@ -2782,7 +2850,7 @@ export function tryInlineDerivedInstanceCall(
   const mismatch = methodFreeNameMismatch(ctx, method, location);
   if (mismatch) {
     if (mismatch.notInScope && mismatch.name && location) {
-      warnFreeNameNotInScope(
+      reportFreeNameNotInScope(
         ctx,
         location,
         `${node.expression.expression.text}.${methodName}`,
