@@ -402,8 +402,6 @@ const PLAIN_TYPES = new Set([
   ts.SyntaxKind.SymbolKeyword,
   ts.SyntaxKind.VoidKeyword,
   ts.SyntaxKind.UndefinedKeyword,
-  ts.SyntaxKind.UnknownKeyword,
-  ts.SyntaxKind.AnyKeyword,
 ]);
 
 /**

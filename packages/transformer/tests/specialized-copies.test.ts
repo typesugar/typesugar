@@ -815,6 +815,14 @@ describe("the type written on a method's code", () => {
       [2, 3],
     ],
     [
+      "is unknown",
+      `get(a: A): unknown`,
+      `get: (a) => a`,
+      `unknown`,
+      `let u = M.get(xs[0]); if (typeof u === "string") return u.length; u = "s"; return u;`,
+      "s",
+    ],
+    [
       "is before ??",
       `best(a: A, b: A): A | null`,
       `best: (a, b) => (a === b ? null : a)`,
