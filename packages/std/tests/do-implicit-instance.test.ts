@@ -149,7 +149,7 @@ function outer<A, B extends A>(bs: B[], S: Show<A> = implicit(), T: Show<B> = im
     expect(code).toContain("item({ v: b }, T)");
   });
 
-  it("a call in the block isn't specialized when the copy would have an implicit any", () => {
+  it("a copy for a call in the block has the type of the binding", () => {
     const { code, diagnostics } = transformShared(`${NO_ANY}
 /** @impl Show<string> */
 const showString: Show<string> = { show: (a) => "str:" + a };
@@ -158,7 +158,8 @@ function outer(xs: string[]) {
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(code).toContain('item({ v: b + "!" }, showString)');
+    expect(code).toMatch(/__typesugar___item\w*\(\{ v: b \+ "!" \}\)/);
+    expect(code).toMatch(/function __typesugar___item\w*\(\w+: \{\s*v: string;?\s*\}/);
   });
 
   it.each([
@@ -172,10 +173,8 @@ function outer(xs: string[]) {
       "a parameter typed by its variable",
       "const fn: <A>(o: { v: A }, S: Show<A>) => string = (o, S) => S.show(o.v);",
     ],
-  ])(
-    "a call in the block isn't specialized when the copy would lose the type of %s",
-    (_what, fn) => {
-      const { code, diagnostics } = transformShared(`${NO_ANY}
+  ])("a copy for a call in the block keeps the type of %s", (_what, fn) => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
 /** @impl Show<string> */
 const showString: Show<string> = { show: (a) => "str:" + a };
 ${fn}
@@ -183,10 +182,10 @@ function outer(xs: string[]) {
   return seq: { b << xs; } yield: { fn({ v: b + "!" }, showString) }
 }
 `);
-      expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-      expect(code).toContain('fn({ v: b + "!" }, showString)');
-    }
-  );
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(code).toMatch(/__typesugar___fn\w*\(\{ v: b \+ "!" \}\)/);
+    expect(code).toMatch(/function __typesugar___fn\w*\(o: \{\s*v\??: string;?\s*\}/);
+  });
 
   it("bindings of two type parameters each get their own instance", () => {
     const { code, diagnostics } = transformShared(`${HEAD}

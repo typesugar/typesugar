@@ -187,7 +187,174 @@ export const r = has(1, 1, eqId);`);
   });
 });
 
+it("passes an instance that no parameter takes, without a warning", () => {
+  const r = expand(`function log(...xs: unknown[]): number { return xs.length; }
+export const n = log("a", 1, eqId);`);
+  expect(copies(r.code)).toEqual([]);
+  expect(r.hints).toBe("");
+  expect(r.exports.n).toBe(3);
+});
+
+it("copies when only a callback's type has a \`this\`", () => {
+  const r =
+    expand(`function has<A>(x: A, y: A, then: (this: void, b: boolean) => boolean, E: Eq<A>): boolean { return then(E.equals(x, y)); }
+export const r = has(1, 1, (b) => b, eqId);`);
+  expect(copies(r.code)).toHaveLength(1);
+  expect(r.exports.r).toBe(true);
+});
+
+it("makes one copy for an instance that is filled in and one that is passed", () => {
+  const r = expand(`import { implicit } from "typesugar";
+function same<A>(x: A, y: A, E: Eq<A> = implicit()): boolean { return E.equals(x, y); }
+export const all = [same(1, 2), same(3, 3, eqId)];`);
+  expect(r.exports.all).toEqual([false, true]);
+  expect(copies(r.code)).toHaveLength(1);
+});
+
+describe("the name of the function itself", () => {
+  // The copy has another name, so where the original's isn't at the top, it is out of reach.
+  it.each([
+    [
+      "calls itself inside a function",
+      `export function f(n: number) {
+  function has<A>(xs: A[], x: A, E: Eq<A>): boolean {
+    return xs.length > 0 && (E.equals(xs[0], x) || has(xs.slice(1), x, E));
+  }
+  return has([1, n], n, eqId);
+}`,
+    ],
+    [
+      "reads itself inside a function",
+      `export function f(n: number) {
+  function has<A>(x: A, y: A, E: Eq<A>): boolean { return has.length === 3 && E.equals(x, y); }
+  return has(n, n, eqId);
+}`,
+    ],
+    [
+      "names itself in a type",
+      `export function f(n: number) {
+  function has<A>(x: A, y: A, E: Eq<A>, next?: typeof has): boolean { return !next && E.equals(x, y); }
+  return has(n, n, eqId);
+}`,
+    ],
+    [
+      "is a named function expression",
+      `const has = function inner<A>(xs: A[], x: A, E: Eq<A>): boolean {
+  return xs.length > 0 && (E.equals(xs[0], x) || inner(xs.slice(1), x, E));
+};
+export const f = (n: number) => has([1, n], n, eqId);`,
+    ],
+    [
+      "is in a namespace",
+      `namespace N {
+  function has<A>(xs: A[], x: A, E: Eq<A>): boolean {
+    return xs.length > 0 && (E.equals(xs[0], x) || has(xs.slice(1), x, E));
+  }
+  export const go = (n: number) => has([1, n], n, eqId);
+}
+export const f = N.go;`,
+    ],
+  ])("is out of reach when it %s", (_, source) => {
+    const r = expand(source);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.exports.f(3)).toBe(true);
+  });
+});
+
+describe("a method's own names", () => {
+  it("aren't taken for the function's", () => {
+    const r = expand(`const norm = (s: string) => s.toLowerCase();
+/** @impl Eq<string> */
+const eqNorm: Eq<string> = { equals: (a, b) => norm(a) === norm(b) };
+function same<A>(x: A, y: A, norm: number, E: Eq<A>): boolean { return norm > 0 && E.equals(x, y); }
+function local<A>(x: A, y: A, E: Eq<A>): boolean {
+  const norm = 1;
+  const both = E.equals(x, y);
+  return both && norm > 0;
+}
+export const all = [same("A", "a", 1, eqNorm), local("A", "a", eqNorm)];`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.exports.all).toEqual([true, true]);
+  });
+});
+
 describe("the types of a copy", () => {
+  it("aren't written when they name a type parameter around the call", () => {
+    const r = expand(`${CONTAINS}
+interface T { other: string }
+/** @impl Eq<unknown> */
+const eqAny: Eq<unknown> = { equals: (a, b) => a === b };
+export function f<T>(x: T): boolean { return contains<T>([x], x, eqAny); }
+export class Box<T> {
+  constructor(readonly value: T) {}
+  same(): boolean { return contains<this>([this], this, eqAny); }
+}
+export const t: T = { other: "" };
+export const all = [f(1), new Box(1).same()];`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.exports.all).toEqual([true, true]);
+  });
+
+  it("aren't guessed for a const whose declared type is generic", () => {
+    const r = expand(`type Same = <A>(x: A, y: A, E: Eq<A>) => boolean;
+const same: Same = <A>(x: A, y: A, E: Eq<A>) => { const z: A = x; return E.equals(z, y); };
+export const r = same(1, 1, eqId);`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toContain("its declared type hides what 'A' is at the call");
+    expect(r.exports.r).toBe(true);
+  });
+
+  it("follow a const's declared type where that says something else", () => {
+    const r = expand(`type Run = (x: number, y: number, E: Eq<number>) => void;
+const run: Run = (x, y, E) => E.equals(x, y);
+type Rest = (E: Eq<number>, ...xs: number[]) => boolean;
+const plain: Rest = (E, x, y) => E.equals(x, y);
+type Plain = (E: Eq<number>, x: number, y: number) => boolean;
+const rest: Plain = (E, ...xs) => E.equals(xs[0], xs[1]);
+run(1, 1, eqId);
+export const all = [plain(eqId, 1, 1), rest(eqId, 2, 2)];`);
+    expect(r.exports.all).toEqual([true, true]);
+  });
+
+  it("are the literal types where the function gives them back", () => {
+    const r = expand(`type One = 1 | 2;
+/** @impl Eq<One> */
+const eqOne: Eq<One> = { equals: (a, b) => a === b };
+function pick<A>(x: A, y: A, E: Eq<A>) { return E.equals(x, y) ? x : y; }
+function tell<A>(x: A, y: A, to: (a: A) => void, E: Eq<A>): boolean { to(x); return E.equals(x, y); }
+export const picked: One = pick<One>(1, 1, eqOne);
+export const inferred: One = pick(1 as One, 2 as One, eqOne);
+export const seen: One[] = [];
+export const told = tell(1 as One, 2 as One, (a) => { const b: One = a; seen.push(b); }, eqOne);`);
+    expect([r.exports.picked, r.exports.inferred, r.exports.seen, r.exports.told]).toEqual([
+      1,
+      2,
+      [1],
+      false,
+    ]);
+  });
+
+  it("are shared by calls with other numbers, where nothing can tell", () => {
+    const r = expand(`function same<A>(x: A, y: A, E: Eq<A>): boolean { return E.equals(x, y); }
+export const all = [same(1, 2, eqId), same(3, 3, eqId)];`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toEqual([false, true]);
+  });
+
+  it("aren't written where a type computed from them would change", () => {
+    const r = expand(`/** @impl Eq<number | string> */
+const eqAny: Eq<number | string> = { equals: (a, b) => a === b };
+type NS = number | string;
+function has<A>(x: A, y: A, E: Eq<A>): boolean {
+  const wrap = (a: A) => [a] as unknown as A extends string ? string[] : number[];
+  return wrap(x).length === 1 && E.equals(x, y);
+}
+export const r = has<NS>(1 as NS, 1 as NS, eqAny);`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toContain("computed from 'A'");
+    expect(r.exports.r).toBe(true);
+  });
+
   it("replace the type parameters, in the body too", () => {
     const r = expand(`function keep<A>(xs: readonly A[], x: A, E: Eq<A>): A[] {
   const kept: A[] = xs.filter((y) => E.equals(y, x));
@@ -317,7 +484,7 @@ export const eqId: Eq<number> = { equals: (a, b) => a === b };
       const r = inApp(kind, CALL);
       expect(copies(r.code)).toEqual([]);
       expect(r.code).toContain("contains([1], 1, eqId)");
-      expect(r.hints).toContain("'eqId' is another package's, whose code stays in that package");
+      expect(r.hints).toContain("'eqId' uses another package's code, which stays in that package");
       expect(inApp(kind, `export const r = eqId.equals(1, 2);`).code).toContain(
         "eqId.equals(1, 2)"
       );
@@ -328,6 +495,18 @@ export const eqId: Eq<number> = { equals: (a, b) => a === b };
     const r = inApp("declaration", CALL);
     expect(r.code).toContain("contains([1], 1, eqId)");
     expect(r.hints).toContain("only visible as a declaration");
+  });
+
+  it.each([
+    ["another name for one", "eqId"],
+    ["one with its methods", "{ equals: eqId.equals }"],
+  ])("says so for %s of a package's", (_, value) => {
+    const r = inApp(
+      "linked",
+      `/** @impl Eq<number> */\nconst mine: Eq<number> = ${value};\n${CONTAINS}export const r = contains([1], 1, mine);`
+    );
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toContain("'mine' uses another package's code");
   });
 
   it("asks each method of an instance that is made from a package's", () => {

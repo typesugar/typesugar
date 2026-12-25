@@ -13,6 +13,7 @@ import {
   cloneNodeDeep,
   isTypeNodeNameableAt,
   leftmostIdentifier,
+  symbolOfPrintedName,
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
@@ -60,7 +61,7 @@ export function typesOfCopy(
     }
     const declarations = symbol.declarations ?? [];
     if (declarations.some((d) => [...leftOut].some((p) => isWithin(d, p)))) return true;
-    if (declarations.length > 0 && declarations.every((d) => isWithin(d, fn))) return false;
+    if (declarations.length > 0 && declarations.every((d) => isDeclaredInside(d, fn))) return false;
     const there = checker.resolveName(id.text, ctx.sourceFile, meaning, false);
     return !there || canonicalSymbol(checker, there) !== canonicalSymbol(checker, symbol);
   });
@@ -87,7 +88,7 @@ export function typesOfCopy(
     const node =
       bareDefaultInstantiation(checker, ctx.factory, type, sourceFile) ??
       typeToPortableTypeNode(program, checker, sourceFile, type, sourceFile);
-    if (!node || !isTypeNodeNameableAt(checker, node, sourceFile)) {
+    if (!node || !isTypeNodeNameableAt(checker, node, sourceFile) || namesTypeOfCall(node, call)) {
       unwritable ??= checker.typeToString(type);
       return undefined;
     }
@@ -102,11 +103,13 @@ export function typesOfCopy(
   const typeArguments = new Map<ts.Symbol, ts.TypeNode>();
   const parameters = new Map<ts.ParameterDeclaration, { type: ts.TypeNode; optional: boolean }>();
   let returnType: ts.TypeNode | undefined;
+  let computed: string | undefined;
 
   if (named.size > 0) {
-    const types = isOwnSignature
-      ? checker.getTypeArgumentsForResolvedSignature(signature!)
-      : undefined;
+    if (!isOwnSignature) {
+      return `its declared type hides what '${[...named][0].name}' is at the call`;
+    }
+    const types = checker.getTypeArgumentsForResolvedSignature(signature!);
     fn.typeParameters!.forEach((declared, i) => {
       const symbol = checker.getSymbolAtLocation(declared.name);
       if (!symbol || !named.has(symbol)) return;
@@ -116,10 +119,14 @@ export function typesOfCopy(
         return;
       }
       // `same(eq, 1, 2)` infers `1 | 2`. As `number`, calls with other numbers
-      // share the copy; the return type and the constraint may rely on it.
-      const widens =
-        !declared.constraint && !call!.typeArguments && !namesType(checker, fn, symbol);
-      const node = write(widens ? checker.getBaseTypeOfLiteralType(type) : type);
+      // share the copy, where nothing can tell the difference.
+      const widens = !call!.typeArguments && onlyTakes(checker, fn, declared, symbol, leftOut);
+      const written = widens ? checker.getBaseTypeOfLiteralType(type) : type;
+      if (computesWith(checker, fn, symbol, written)) {
+        computed ??= declared.name.text;
+        return;
+      }
+      const node = write(written);
       if (node) typeArguments.set(symbol, node);
     });
   }
@@ -127,18 +134,28 @@ export function typesOfCopy(
   // `const f: Finder = (xs, x, E) => …`: what the function doesn't say itself,
   // its declared type does.
   if (signature && !isOwnSignature) {
-    if (checker.getTypePredicateOfSignature?.(signature)) {
+    if (checker.getTypePredicateOfSignature(signature)) {
       return "its declared type is a type guard, which a copy can't be given";
     }
-    fn.parameters.forEach((p, i) => {
+    for (const [i, p] of fn.parameters.entries()) {
       const symbol = signature.parameters[i];
-      if (leftOut.has(p) || p.type || !symbol) return;
-      const type = write(checker.getTypeOfSymbolAtLocation(symbol, call!));
+      if (leftOut.has(p) || p.type || !symbol) continue;
       const from = symbol.valueDeclaration;
-      const optional = !p.initializer && !!from && ts.isParameter(from) && !!from.questionToken;
-      if (type) parameters.set(p, { type, optional });
-    });
-    if (!fn.type) returnType = write(checker.getReturnTypeOfSignature(signature));
+      const declared = from && ts.isParameter(from) ? from : undefined;
+      if (!!declared?.dotDotDotToken !== !!p.dotDotDotToken) {
+        return "its declared type has a rest parameter where it has none, or the other way round";
+      }
+      const type = write(checker.getTypeOfSymbolAtLocation(symbol, call!));
+      if (type) {
+        parameters.set(p, { type, optional: !p.initializer && !!declared?.questionToken });
+      }
+    }
+    // A function given the type `() => void` may return something.
+    const returned = checker.getReturnTypeOfSignature(signature);
+    if (!fn.type && !(returned.flags & ts.TypeFlags.Void)) returnType = write(returned);
+  }
+  if (computed) {
+    return `its types are computed from '${computed}', which gives another type for the one at the call`;
   }
   if (unwritable) {
     return `the type '${unwritable}' can't be written at the top of the module, where a copy goes`;
@@ -181,12 +198,87 @@ function bareDefaultInstantiation(
   return inScope === sym ? f.createTypeReferenceNode(sym.name) : undefined;
 }
 
-/** Does the return type of `fn` name `typeParameter`? */
-function namesType(checker: ts.TypeChecker, fn: CopiedFunction, typeParameter: ts.Symbol): boolean {
+/**
+ * Does `node`, a type written for `call`, name a type parameter of what is
+ * around the call, or its `this`? The printed name has no symbol on it in
+ * TypeScript 6, so another type of that name at the top would pass for it.
+ */
+function namesTypeOfCall(node: ts.TypeNode, call: ts.Node | undefined): boolean {
+  const around = new Set<string>();
+  for (let n = call; n; n = n.parent) {
+    if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) continue;
+    for (const p of ts.getEffectiveTypeParameterDeclarations(n)) around.add(p.name.text);
+  }
+  const visit = (n: ts.Node): boolean =>
+    ts.isThisTypeNode(n) ||
+    (ts.isTypeReferenceNode(n) &&
+      ts.isIdentifier(n.typeName) &&
+      around.has(n.typeName.text) &&
+      !symbolOfPrintedName(n.typeName)) ||
+    (ts.forEachChild(n, visit) ?? false);
+  return visit(node);
+}
+
+/**
+ * Does `fn` only take values of its type parameter, as `A`, `A[]` and the like?
+ * Then a wider `A` changes nothing for its caller. It does if the return type
+ * has an `A`, or a callback gets one, or `A` has a constraint.
+ */
+function onlyTakes(
+  checker: ts.TypeChecker,
+  fn: CopiedFunction,
+  declared: ts.TypeParameterDeclaration,
+  symbol: ts.Symbol,
+  leftOut: ReadonlySet<ts.ParameterDeclaration>
+): boolean {
+  if (declared.constraint) return false;
   const names = (n: ts.Node): boolean =>
-    (ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === typeParameter) ||
+    (ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === symbol) ||
     (ts.forEachChild(n, names) ?? false);
-  return !!fn.type && names(fn.type);
+  if (fn.type) {
+    if (names(fn.type)) return false;
+  } else {
+    const own = checker.getSignatureFromDeclaration(fn);
+    const returned = own && checker.getReturnTypeOfSignature(own);
+    const plain = ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+    const literal = ts.TypeFlags.BooleanLike | ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike;
+    const parts = returned?.isUnion() ? returned.types : [returned];
+    if (!parts.every((t) => t && t.flags & (plain | literal))) return false;
+  }
+  const isPlain = (n: ts.TypeNode): boolean => {
+    if (ts.isArrayTypeNode(n)) return isPlain(n.elementType);
+    if (ts.isParenthesizedTypeNode(n) || ts.isTypeOperatorNode(n)) return isPlain(n.type);
+    if (ts.isUnionTypeNode(n)) return n.types.every(isPlain);
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && names(n.typeName)) return true;
+    return !names(n);
+  };
+  return fn.parameters.every((p) => leftOut.has(p) || !p.type || isPlain(p.type));
+}
+
+/**
+ * Does a type in `fn` say something else once `type` is written for its type
+ * parameter? `A extends string ? X : Y` asks each member of a union `A`, but a
+ * written union as a whole; `{ [K in keyof A]: … }` maps an array `A` to an
+ * array, but a written one to an object.
+ */
+function computesWith(
+  checker: ts.TypeChecker,
+  fn: CopiedFunction,
+  typeParameter: ts.Symbol,
+  type: ts.Type
+): boolean {
+  const isIt = (n: ts.TypeNode): boolean =>
+    ts.isTypeReferenceNode(n) && checker.getSymbolAtLocation(n.typeName) === typeParameter;
+  const isObject = !!(type.flags & ts.TypeFlags.Object) && !checker.isArrayLikeType(type);
+  const visit = (n: ts.Node): boolean => {
+    if (ts.isConditionalTypeNode(n) && isIt(n.checkType) && !isObject) return true;
+    if (ts.isMappedTypeNode(n) && !isObject) {
+      const keys = n.typeParameter.constraint;
+      if (keys && ts.isTypeOperatorNode(keys) && isIt(keys.type)) return true;
+    }
+    return ts.forEachChild(n, visit) ?? false;
+  };
+  return ts.forEachChild(fn, visit) ?? false;
 }
 
 /**
@@ -227,6 +319,14 @@ function isWithin(node: ts.Node, container: ts.Node): boolean {
     node.pos >= container.pos &&
     node.end <= container.end
   );
+}
+
+/**
+ * Does a copy of `fn` have the declaration `d` too? Not when `d` is `fn`
+ * itself: the copy has another name.
+ */
+export function isDeclaredInside(d: ts.Node, fn: CopiedFunction): boolean {
+  return d !== fn && isWithin(d, fn);
 }
 
 /** `n`'s type at the call, when `n` is a type parameter that `types` has one for. */

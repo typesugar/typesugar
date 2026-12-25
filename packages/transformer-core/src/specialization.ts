@@ -60,7 +60,12 @@ import {
   TS9602,
   type MacroDefinition,
 } from "@typesugar/core";
-import { typeArgumentFor, typesOfCopy, type CopiedTypes } from "./copied-types.js";
+import {
+  isDeclaredInside,
+  typeArgumentFor,
+  typesOfCopy,
+  type CopiedTypes,
+} from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
@@ -1074,9 +1079,10 @@ export function rewriteDictCallsForAutoSpec(
   /** Where the copy goes: inlined type names must resolve there. */
   location?: ts.Node,
   /**
-   * The function `node` is the body of: the names it binds and whether it is
-   * `async`. Given, `return D.m(...)` whose method body can't become an
-   * expression is inlined as statements (see inlineMethodAsStatements).
+   * The names that the function `node` is the body of binds: a method that uses
+   * one from outside isn't inlined. Given, `return D.m(...)` whose method body
+   * can't become an expression is inlined as statements (see
+   * inlineMethodAsStatements).
    */
   enclosing?: { bindings: ReadonlySet<string> },
   /**
@@ -1155,6 +1161,14 @@ export function rewriteDictCallsForAutoSpec(
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
+    // `norm(a) === norm(b)` in a function with a parameter `norm` of its own.
+    if (method.node && enclosing) {
+      const own = collectMethodLocalBindings(method.node);
+      for (const name of collectMethodFreeNames(method.node)) {
+        const isFree = method.freeSymbols ? method.freeSymbols.has(name) : !own.has(name);
+        if (isFree && enclosing.bindings.has(name)) return undefined;
+      }
+    }
     const inlined = inlineMethod(ctx, method, args, { methodsOf: instanceMethodsOf(ctx) });
     // A type the body names that can't be written at the call site:
     // the call stays a dictionary call (and the leftover-use check of
@@ -1312,7 +1326,7 @@ export function inlineAutoSpecializeForHoisting(
     body,
     dictParamMap,
     location,
-    ts.isBlock(body) ? enclosing : undefined,
+    enclosing,
     declined,
     types?.typeArguments
   );
@@ -1580,9 +1594,15 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
   let e = arg;
   while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
   if (ts.isCallExpression(e)) e = e.expression;
-  if (!isSyntheticNode(e)) {
+  // One that `= implicit()` filled in is written by its bare name only where
+  // that means the instance, else by an alias that the binding cache records.
+  const filledIn = isSyntheticNode(e);
+  if (!filledIn || implicitFillInTarget(e) || ts.isIdentifier(e)) {
     try {
-      let sym = ctx.typeChecker.getSymbolAtLocation(e);
+      let sym = filledIn
+        ? (implicitFillInTarget(e) ??
+          ctx.typeChecker.resolveName(fallback, ctx.sourceFile, ts.SymbolFlags.Value, false))
+        : ctx.typeChecker.getSymbolAtLocation(e);
       if (sym && sym.flags & ts.SymbolFlags.Alias) sym = ctx.typeChecker.getAliasedSymbol(sym);
       if (sym) return `#${stableSymbolId(sym)}`;
     } catch (error) {
@@ -1652,19 +1672,19 @@ function whyNotCopied(
 
 /**
  * Does the callee use its own receiver/activation (`this`, `super`,
- * `arguments`, `new.target`) outside nested non-arrow functions? The hoisted
- * specialization is an arrow at the call site, where those mean something
- * else. (`await` is fine: the specialization keeps `async`.)
+ * `arguments`, `new.target`) outside nested non-arrow functions? A copy is
+ * called without the receiver and without the instance, so those mean
+ * something else there. (`await` is fine: the specialization keeps `async`.)
  */
 function calleeUsesReceiver(
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
 ): boolean {
-  let depends = false;
+  // `this: void` takes no argument, so the others don't line up with the parameters.
+  const first = fn.parameters[0]?.name;
+  let depends = !!first && ts.isIdentifier(first) && first.text === "this";
   const visit = (n: ts.Node): void => {
     if (depends) return;
     if (
-      // `this: void` takes no argument, so the others don't line up with the parameters.
-      (ts.isParameter(n) && ts.isIdentifier(n.name) && n.name.text === "this") ||
       n.kind === ts.SyntaxKind.ThisKeyword ||
       n.kind === ts.SyntaxKind.SuperKeyword ||
       ts.isMetaProperty(n) ||
@@ -1724,14 +1744,7 @@ function calleeNameOutOfReach(
     }
     const decls = expected?.declarations ?? [];
     if (!expected || decls.length === 0) return;
-    // Declared inside the callee itself: it travels with the body.
-    if (
-      decls.every(
-        (d) => d.getSourceFile() === fn.getSourceFile() && d.pos >= fn.pos && d.end <= fn.end
-      )
-    ) {
-      return;
-    }
+    if (decls.every((d) => isDeclaredInside(d, fn))) return;
     const actual = resolveValueAt(ctx, id.text, sourceFile);
     if (
       actual === "error" ||
@@ -1916,7 +1929,9 @@ export function tryAutoSpecialize(
     if (methods) {
       instanceArgs.push({ index: i, name: argName, methods });
     } else {
-      const where = outOfReachInstance(ctx, arg, realLocation(node));
+      const where = sharedTryExtractInstanceFromSource(ctx, arg)
+        ? "package" // it can be read, so it was left out for where it is written
+        : outOfReachInstance(ctx, arg, realLocation(node));
       if (where) outOfReach.push({ index: i, name: argName, where });
     }
   }
@@ -1947,7 +1962,7 @@ export function tryAutoSpecialize(
         fn,
         `instance ${outOfReach.map((a) => `'${a.name}'`).join(", ")} ` +
           (outOfReach.every((a) => a.where === "package")
-            ? `is another package's, whose code stays in that package; `
+            ? `uses another package's code, which stays in that package; `
             : `is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; `) +
           `falling back to dictionary passing.`
       );
@@ -2030,7 +2045,10 @@ export function tryAutoSpecialize(
 
   const fnSymbolId = calleeCacheId(ctx, node);
   const dictBrands = instanceArgs.map((a) => a.methods.brand);
-  const leftOut = new Set(instanceArgs.map((a) => fnBody.parameters[a.index]));
+  // `log("a", 1, eqId)` with `...rest: unknown[]`: no parameter takes the instance.
+  const taking = instanceArgs.map((a) => fnBody.parameters[a.index]);
+  if (taking.some((p) => !p || p.dotDotDotToken)) return undefined;
+  const leftOut = new Set(taking);
   const types = copiedTypes(ctx, fnBody, node, leftOut);
   if (types === undefined) return undefined;
   if (typeof types === "string") return skipped(types);

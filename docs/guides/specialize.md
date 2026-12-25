@@ -89,7 +89,7 @@ your own source**, and the call is copied:
 const numberOrd: Ord<number> = { compare: (a, b) => (a < b ? -1 : a > b ? 1 : 0) };
 ```
 
-For a type you don't own, `const eqPoint = derived<Eq<Point>>()` does the same.
+An instance made with `derived<Eq<Point>>()` is passed, so write its methods out.
 Elsewhere, passing the instance costs little: a function that is only ever used
 with one type runs about as fast either way.
 
