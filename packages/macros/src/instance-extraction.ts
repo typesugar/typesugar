@@ -18,7 +18,12 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { cloneNodeDeep, extractTypeArgumentsContent, isSyntheticNode } from "@typesugar/core";
+import {
+  cloneNodeDeep,
+  declarationsWithCode,
+  extractTypeArgumentsContent,
+  isSyntheticNode,
+} from "@typesugar/core";
 import {
   type DictMethod,
   type DictMethodMap,
@@ -385,10 +390,9 @@ function resolveInstanceObjectLiteral(
     const callee = unwrapExpression(expr.expression);
     if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return undefined;
     const symbol = resolveAliasedSymbol(checker, callee);
-    const declarations = symbol?.getDeclarations();
-    if (!declarations) return undefined;
+    if (!symbol) return undefined;
 
-    for (const decl of declarations) {
+    for (const decl of declarationsWithCode(symbol)) {
       let fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined;
       let hostDecl: ts.Declaration = decl;
       if (ts.isFunctionDeclaration(decl)) {
@@ -424,10 +428,9 @@ function resolveInstanceObjectLiteral(
   if (!ts.isIdentifier(expr) && !ts.isPropertyAccessExpression(expr)) return undefined;
 
   const symbol = resolveAliasedSymbol(checker, expr);
-  const declarations = symbol?.getDeclarations();
-  if (!declarations) return undefined;
+  if (!symbol) return undefined;
 
-  for (const decl of declarations) {
+  for (const decl of declarationsWithCode(symbol)) {
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) continue;
 
     const accepted =

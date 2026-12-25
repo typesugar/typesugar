@@ -59,6 +59,9 @@ import {
   rewrittenArgumentCount,
   type MacroContext,
   type StandaloneExtensionInfo,
+  declaresGlobals,
+  declaringFiles,
+  isDeclaredOnlyInDefaultLib,
 } from "@typesugar/core";
 import { isDefaultLibMember } from "./default-lib-member.js";
 import {
@@ -1052,6 +1055,8 @@ export function checkImportedSymbolForExtension(
  * they must not count as the receiver's "own" method.
  */
 export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
+  if (isDeclaredOnlyInDefaultLib(prop) || !declaringFiles(prop).every(declaresGlobals))
+    return false;
   const decls = prop.getDeclarations();
   if (!decls || decls.length === 0) return false;
   return decls.every((d) => {

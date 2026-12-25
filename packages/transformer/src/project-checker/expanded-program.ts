@@ -15,6 +15,7 @@ import type {
 } from "@typesugar/transformer-core";
 import type { Api, Sync } from "./api.js";
 import { createChecker } from "./checker.js";
+import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
 import { canonical, readDisk } from "./open.js";
 
@@ -369,22 +370,10 @@ export class ProgramOf7 implements ExpandedProgram {
     }
   }
 
-  private readonly convert = (d: Sync.Diagnostic): ts.Diagnostic => {
-    const file = d.fileName ? this.file(d.fileName) : undefined;
-    return {
-      file,
-      start: file && d.pos,
-      length: file && d.end - d.pos,
-      code: d.code,
-      category: d.category as number,
-      messageText: chainOf(d, this.configFile),
-      ...(d.reportsUnnecessary ? { reportsUnnecessary: {} } : {}),
-      ...(d.reportsDeprecated ? { reportsDeprecated: {} } : {}),
-      ...(d.relatedInformation?.length
-        ? { relatedInformation: d.relatedInformation.map(this.convert) }
-        : {}),
-    };
-  };
+  private readonly convert = converter(
+    (name) => this.file(name),
+    () => this.configFile
+  );
 
   /**
    * Another program where the members have a `?`. A read of one has `undefined` in its type
@@ -517,20 +506,4 @@ function withoutDirectives(file: ts.SourceFile): string {
     text = text.slice(0, range.pos) + comment + text.slice(range.end);
   }
   return text;
-}
-
-/** "File … is not listed within the file list of project '…'". */
-const NOT_LISTED = 6307;
-
-/** A message with what it goes on to say. A program that isn't made from `configFile` has no name for it. */
-function chainOf(d: Sync.Diagnostic, configFile: string): string | ts.DiagnosticMessageChain {
-  const text = d.code === NOT_LISTED ? d.text.replace("''", () => `'${configFile}'`) : d.text;
-  if (!d.messageChain?.length) return text;
-  const link = (part: Sync.Diagnostic): ts.DiagnosticMessageChain => ({
-    messageText: part.text,
-    category: part.category as number,
-    code: part.code,
-    next: part.messageChain?.map(link),
-  });
-  return { ...link(d), messageText: text };
 }

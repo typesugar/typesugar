@@ -27,6 +27,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { declaringFiles } from "./checker-internals.js";
 
 /** Directory → the package name found from it (`null`: none). */
 const packageNameByDir = new Map<string, string | null>();
@@ -117,14 +118,15 @@ export function declaredExportOfSymbol(
     if (next === symbol) break;
     symbol = next;
   }
-  const decl = symbol.getDeclarations()?.[0];
-  if (!decl) return undefined;
+  const file = declaringFiles(symbol).at(0);
+  // A script exports nothing.
+  if (!file || !ts.isExternalModule(file)) return undefined;
+  const module = packageNameOfFile(file.fileName);
+  if (!module) return undefined;
   // Only what its file exports is part of a package's identity: a local
   // function that happens to share an export's name (in the same package)
   // is not that export.
-  if (!isExportOfItsFile(checker, symbol, decl.getSourceFile())) return undefined;
-  const module = packageNameOfFile(decl.getSourceFile().fileName);
-  return module ? { module, name: symbol.name } : undefined;
+  return isExportOfItsFile(checker, symbol, file) ? { module, name: symbol.name } : undefined;
 }
 
 function isExportOfItsFile(

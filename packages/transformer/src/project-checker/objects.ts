@@ -290,6 +290,11 @@ class ProjectSymbol {
     const nodes = this.seven.declarations.map((d) => this.owner.nodes.from(d) as ts.Declaration);
     return keep(this, "declarations", nodes.length > 0 ? nodes : undefined);
   }
+  /** See `declaringFiles` of `@typesugar/core`. */
+  get declaringFiles(): readonly ts.SourceFile[] {
+    const files = this.seven.declarations.map((d) => this.owner.nodes.fileOf(d));
+    return keep(this, "declaringFiles", files);
+  }
   get valueDeclaration(): ts.Declaration | undefined {
     const { valueDeclaration: handle } = this.seven;
     const node = handle && (this.owner.nodes.from(handle) as ts.Declaration);
@@ -343,6 +348,11 @@ class ProjectSignature {
     const { declaration: handle } = this.seven;
     const node = handle && (this.owner.nodes.from(handle) as ts.SignatureDeclaration);
     return keep(this, "declaration", node);
+  }
+  /** See `declaringFileOf` of `@typesugar/core`. */
+  get declaringFile(): ts.SourceFile | undefined {
+    const { declaration: handle } = this.seven;
+    return handle && this.owner.nodes.fileOf(handle);
   }
   get parameters(): ts.Symbol[] {
     return keep(this, "parameters", this.objects.symbols(this.fetch("getParameters")));

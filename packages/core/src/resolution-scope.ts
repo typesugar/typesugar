@@ -368,7 +368,8 @@ function readSyntaxActivationMarkers(
   // Scan every top-level statement so we don't depend on declaration ordering in
   // the generated declaration file.
   const result: SyntaxMarkers = { ...empty, moduleFile, operatorTCs: [], methodTCs: [] };
-  for (const stmt of moduleFile.statements) {
+  const hasMarkers = /@syntax-(operators|methods)/.test(moduleFile.text);
+  for (const stmt of hasMarkers ? moduleFile.statements : []) {
     for (const tag of ts.getJSDocTags(stmt)) {
       const tagName = tag.tagName.text;
       if (tagName !== "syntax-operators" && tagName !== "syntax-methods") continue;

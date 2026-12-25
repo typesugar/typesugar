@@ -41,7 +41,7 @@ import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import { jsValueToExpression } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
-import { isSyntheticNode, recordFileDependency } from "@typesugar/core";
+import { declaringFiles, isSyntheticNode, recordFileDependency } from "@typesugar/core";
 
 /**
  * Permissions that can be granted to comptime blocks.
@@ -806,7 +806,8 @@ function nameFromFile(ctx: MacroContext, expression: ts.Expression): string | un
       const symbol = ts.isShorthandPropertyAssignment(node.parent)
         ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
         : ctx.typeChecker.getSymbolAtLocation(node);
-      return symbol?.declarations?.some(isOutside) ? node.text : undefined;
+      const isHere = symbol && declaringFiles(symbol).includes(ctx.sourceFile);
+      return isHere && symbol.declarations?.some(isOutside) ? node.text : undefined;
     }
     return ts.forEachChild(node, visit);
   };

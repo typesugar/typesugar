@@ -56,6 +56,7 @@ import {
 } from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
+import { declaringFileOf } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
 import {
   resolveInstance,
@@ -744,6 +745,12 @@ export function transformImplicitsCall(
   try {
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
+    // A declaration file has no defaults: only `f.call(…)` can lead to one that has.
+    const { expression: callee } = callExpr;
+    const isCall = ts.isPropertyAccessExpression(callee) && callee.name.text === "call";
+    if (!isCall && declaringFileOf(resolvedSig)?.isDeclarationFile) {
+      return undefined;
+    }
     decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
   } catch {
     return undefined;

@@ -20,6 +20,7 @@ import {
   packageNameOfFile,
   packageOfSpecifier,
   cloneNodeDeep,
+  declaringFiles,
   isProjectSource,
 } from "@typesugar/core";
 import {
@@ -863,7 +864,12 @@ function packageExportsOf(
   const seen = new Set<ts.Symbol>();
   for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
     seen.add(s);
-    for (const decl of s.getDeclarations() ?? []) {
+    // Their declarations are only read if they can be exports (PEP-072).
+    const { Alias, Function, Variable } = ts.SymbolFlags;
+    const isExport =
+      (s.flags & (Alias | Function | Variable)) !== 0 &&
+      declaringFiles(s).some(ts.isExternalModule);
+    for (const decl of (isExport && s.getDeclarations()) || []) {
       if (!isModuleExport(decl)) continue;
       const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
       if (module && module !== own) out.push({ module, name: s.name });
@@ -1015,8 +1021,8 @@ export function resolveSymbolToMacro(
     }
   }
 
-  const declarations = resolved.getDeclarations();
-  if (!declarations || declarations.length === 0) {
+  const files = declaringFiles(resolved);
+  if (files.length === 0) {
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
       fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
@@ -1032,10 +1038,7 @@ export function resolveSymbolToMacro(
   // a tie between several modules' same-named macros in the fallback.
   const declaringModules: string[] = [];
 
-  for (const decl of declarations) {
-    const declSourceFile = decl.getSourceFile();
-    const fileName = declSourceFile.fileName;
-
+  for (const { fileName } of files) {
     const moduleSpecifier = resolveModuleSpecifier(fileName);
     if (moduleSpecifier) {
       declaringModules.push(moduleSpecifier);

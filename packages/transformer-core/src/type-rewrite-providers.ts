@@ -451,11 +451,11 @@ function reExportedDtsFiles(entry: ts.SourceFile, program: ts.Program): ts.Sourc
     seen.add(file.fileName);
     if (!file.isDeclarationFile) continue;
     out.push(file);
-    for (const stmt of file.statements) {
-      if (!ts.isExportDeclaration(stmt) || !stmt.moduleSpecifier) continue;
-      if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-      if (!stmt.moduleSpecifier.text.startsWith(".")) continue;
-      const target = resolveRelativeDts(file.fileName, stmt.moduleSpecifier.text, program);
+    // As the program collected them: a file's statements may not be parsed yet (PEP-072).
+    const { imports } = file as { imports?: readonly ts.StringLiteralLike[] };
+    for (const { parent, text } of imports ?? []) {
+      if (!parent || !ts.isExportDeclaration(parent) || !text.startsWith(".")) continue;
+      const target = resolveRelativeDts(file.fileName, text, program);
       if (target && !seen.has(target.fileName)) stack.push(target);
     }
   }

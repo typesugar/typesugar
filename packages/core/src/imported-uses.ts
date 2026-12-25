@@ -13,6 +13,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { declaringFiles } from "./checker-internals.js";
 import { declaredExportOfSymbol } from "./package-identity.js";
 
 export class ImportedUses {
@@ -99,6 +100,8 @@ export class ImportedUses {
 
   /** What a property written `{ unsafeRefine }` holds; any other symbol as it is. */
   private heldBy(symbol: ts.Symbol): ts.Symbol {
+    // Only an expression has a `{ name }`, and a declaration file has none.
+    if (declaringFiles(symbol).every((f) => f.isDeclarationFile)) return symbol;
     const declaration = symbol.valueDeclaration;
     return (
       (declaration &&

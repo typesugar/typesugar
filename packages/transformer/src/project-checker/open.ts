@@ -15,12 +15,14 @@ type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][n
 /** Taken before `typesugar fix` has `ts.sys` serve its edits (`installOverlay`): 7 reads the disk. */
 export const readDisk = ts.sys.readFile.bind(ts.sys);
 
+/** 7's program, in the snapshot that it was made with. */
+export interface Opened {
+  readonly program7: Sync.Program;
+  readonly snapshot: Sync.Snapshot;
+}
+
 /** 7's program for the same files; the reason in words if it wouldn't be the same program. */
-export function openProgram(
-  program: ts.Program,
-  configFile: string,
-  api: Api
-): Sync.Program | string {
+export function openProgram(program: ts.Program, configFile: string, api: Api): Opened | string {
   const { process: server } = api;
   const { options } = server.parseConfigFile(configFile);
   // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.
@@ -32,17 +34,20 @@ export function openProgram(
   const open = (moduleResolver?: Sync.ModuleResolver) => {
     const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
     const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
-    return snapshot.operation.createdPrograms[0] as Sync.Program;
+    return { snapshot, program7: snapshot.operation.createdPrograms[0] as Sync.Program };
   };
 
-  let program7 = open();
+  let opened = open();
+  let { program7 } = opened;
   let notLoaded = notLoadedBy(program7, program);
   const entries = otherResolutions(program, program7, notLoaded, api);
   if (entries.length > 0) {
     // Under node16, typesugar also finds an import without its extension, as a bundler
     // would. 7 is told where those lead, and finds the others itself.
     const moduleResolutions = { fallback: "resolve" as const, entries };
-    program7 = open(server.createModuleResolver(options, { moduleResolutions }));
+    opened.snapshot.dispose();
+    opened = open(server.createModuleResolver(options, { moduleResolutions }));
+    ({ program7 } = opened);
     notLoaded = notLoadedBy(program7, program);
   }
   const [missing] = notLoaded;
@@ -62,7 +67,7 @@ export function openProgram(
   const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
   return left
     ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
-    : program7;
+    : opened;
 }
 
 export const canonical = (name: string): string =>
@@ -76,9 +81,7 @@ function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.Source
 /** Whether the file declares something that other files can declare too: 7 has library files of its own. */
 const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
   !program.isSourceFileDefaultLibrary(file) &&
-  (!ts.isExternalModule(file) ||
-    augmentationsOf(file).length > 0 ||
-    isAlsoGlobal(file));
+  (!ts.isExternalModule(file) || augmentationsOf(file).length > 0 || isAlsoGlobal(file));
 
 /**
  * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after

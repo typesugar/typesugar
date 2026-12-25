@@ -30,6 +30,9 @@
 
 import * as ts from "typescript";
 import {
+  declaringFileOf,
+  declaringFiles,
+  declaresGlobals,
   excludesRefined,
   ImportedUses,
   isErrorType,
@@ -63,20 +66,30 @@ function canHoldRefined(program: ts.Program, file: ts.SourceFile): boolean {
 }
 
 function filesReachingBrand(program: ts.Program): ReadonlySet<ts.SourceFile> | "all" | "none" {
-  const checker = program.getTypeChecker();
   const all = program.getSourceFiles();
   const found = new Set(all.filter((f) => f.text.includes("__refined__")));
   if (found.size === 0) return "none";
 
   const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
+  const reaches = (from: ts.SourceFile, to: ts.SourceFile): void => {
+    const list = importers.get(to);
+    if (list) list.push(from);
+    else importers.set(to, [from]);
+  };
+  const declaringModules = all.filter((f) => collected(f).ambientModuleNames?.length);
   for (const file of all) {
-    for (const specifier of moduleSpecifiers(file)) {
-      for (const d of checker.getSymbolAtLocation(specifier)?.declarations ?? []) {
-        const target = d.getSourceFile();
-        const list = importers.get(target);
-        if (list) list.push(file);
-        else importers.set(target, [file]);
-      }
+    const { imports = [], moduleAugmentations = [] } = collected(file);
+    for (const specifier of imports) {
+      const target = moduleFile(program, file, specifier);
+      if (target) reaches(file, target);
+      // A `declare module "x"` that its name can mean.
+      else
+        for (const f of declaringModules) if (declaresModule(f, specifier.text)) reaches(file, f);
+    }
+    // What a file adds to a module, all who import that have.
+    for (const name of moduleAugmentations) {
+      const target = ts.isStringLiteral(name) && moduleFile(program, file, name);
+      if (target) reaches(target, file);
     }
   }
   const queue = [...found];
@@ -91,12 +104,40 @@ function filesReachingBrand(program: ts.Program): ReadonlySet<ts.SourceFile> | "
   return [...found].some(declaresGlobals) ? "all" : found;
 }
 
-/** Every module specifier in `file`: imports, re-exports, `import(...)` types and calls. */
-function moduleSpecifiers(file: ts.SourceFile): readonly ts.StringLiteralLike[] {
-  // What the program resolved, collected by TypeScript as it built the file.
-  const { imports } = file as { imports?: readonly ts.StringLiteralLike[] };
-  return (imports ?? []).filter((s) => !isSyntheticNode(s));
+/**
+ * What TypeScript collected from a file to make the program: the specifiers of its imports,
+ * re-exports, `import(...)` types and calls, the names in the `declare module` and `declare
+ * global` of a module, and the modules that a script declares. Its statements may not be parsed
+ * yet (PEP-072).
+ */
+const collected = (file: ts.SourceFile) =>
+  file as {
+    readonly imports?: readonly ts.StringLiteralLike[];
+    readonly moduleAugmentations?: readonly (ts.StringLiteral | ts.Identifier)[];
+    readonly ambientModuleNames?: readonly string[];
+  };
+
+/** The file that the program resolved `specifier` to. */
+function moduleFile(
+  program: ts.Program,
+  file: ts.SourceFile,
+  specifier: ts.StringLiteralLike
+): ts.SourceFile | undefined {
+  // One that TypeScript added (`react/jsx-runtime`) isn't in the text, and has no refined values.
+  if (isSyntheticNode(specifier)) return undefined;
+  const { getResolvedModuleFromModuleSpecifier: resolve } = program as unknown as {
+    getResolvedModuleFromModuleSpecifier(
+      specifier: ts.StringLiteralLike,
+      file: ts.SourceFile
+    ): ts.ResolvedModuleWithFailedLookupLocations | undefined;
+  };
+  const found = resolve(specifier, file)?.resolvedModule;
+  return found && program.getSourceFile(found.resolvedFileName);
 }
+
+/** Does a script declare a module `name`, or one with a `*` in it that can be that? */
+const declaresModule = (file: ts.SourceFile, name: string): boolean =>
+  (collected(file).ambientModuleNames ?? []).some((m) => m === name || m.includes("*"));
 
 /**
  * Is `file` the module that declares the brand? It defines `unsafeRefine` and
@@ -112,13 +153,6 @@ function declaresBrand(file: ts.SourceFile): boolean {
           (d) => ts.isIdentifier(d.name) && d.name.text === "__refined__"
         )
     )
-  );
-}
-
-function declaresGlobals(file: ts.SourceFile): boolean {
-  return (
-    !ts.isExternalModule(file) ||
-    file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
   );
 }
 
@@ -180,11 +214,11 @@ class RefinedTypes {
 
   /** Is `type` one the standard library declares, with nothing filled in (`Date`, `HTMLElement`)? */
   private isOnlyLibrary(type: ts.Type): boolean {
-    const declarations = type.symbol?.declarations;
+    const files = type.symbol ? declaringFiles(type.symbol) : [];
     return (
-      declarations !== undefined &&
+      files.length > 0 &&
       !type.aliasSymbol &&
-      declarations.every((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile())) &&
+      files.every((f) => this.program.isSourceFileDefaultLibrary(f)) &&
       type.isClassOrInterface() &&
       !type.typeParameters
     );
@@ -986,6 +1020,8 @@ function placesIn(pattern: ts.Expression): readonly ts.Expression[] {
 function isNewArray(program: ts.Program, node: ts.Expression): boolean {
   if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return false;
   const checker = program.getTypeChecker();
+  const { symbol } = checker.getTypeAtLocation(node.expression);
+  if (symbol?.name !== "ArrayConstructor") return false;
   const called = checker.getResolvedSignature(node)?.declaration;
   const args = node.arguments ?? [];
   return (
@@ -1020,6 +1056,7 @@ function mappedTo(
     return undefined;
   }
   const { expression: array, name } = node.expression;
+  if (!/^(from|map|flatMap)$/.test(name.text) && !KEEPS_ELEMENTS.test(name.text)) return undefined;
   const checker = program.getTypeChecker();
   const called = checker.getResolvedSignature(node)?.declaration;
   const owner =
@@ -1110,7 +1147,11 @@ function copierOf(
   program: ts.Program,
   call: ts.CallExpression
 ): "Object.assign" | "structuredClone" | undefined {
-  const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
+  const checker = program.getTypeChecker();
+  // The name first: the library's declarations are only parsed when they are read (PEP-072).
+  const { symbol } = checker.getTypeAtLocation(call.expression);
+  if (!/^(assign|structuredClone)$/.test(symbol?.name ?? "")) return undefined;
+  const called = checker.getResolvedSignature(call)?.declaration;
   if (!called || ts.isJSDocSignature(called)) return undefined;
   const { fileName } = called.getSourceFile();
   const isLibrary = program.isSourceFileDefaultLibrary(called.getSourceFile());
@@ -1137,15 +1178,21 @@ function startsEmpty({ initializer }: ts.VariableDeclaration): boolean {
   );
 }
 
+/** Is `signature` declared in this package? */
+function isOurs(signature: ts.Signature): boolean {
+  const file = declaringFileOf(signature);
+  return file !== undefined && packageNameOfFile(file.fileName) === TYPE_SYSTEM;
+}
+
 /** Does `call` run `freeze` or `frozen` of this package, whatever the callee is called? */
 function freezerOf(
   checker: ts.TypeChecker,
   call: ts.CallExpression
 ): "freeze" | "frozen" | undefined {
-  const called = checker.getResolvedSignature(call)?.declaration;
-  if (!called || !ts.isFunctionDeclaration(called)) return undefined;
-  if (packageNameOfFile(called.getSourceFile().fileName) !== TYPE_SYSTEM) return undefined;
-  const name = called.name?.text;
+  const signature = checker.getResolvedSignature(call);
+  if (!signature || !isOurs(signature)) return undefined;
+  const { declaration: called } = signature;
+  const name = called && ts.isFunctionDeclaration(called) ? called.name?.text : undefined;
   return name === "freeze" || name === "frozen" ? name : undefined;
 }
 
@@ -1275,6 +1322,8 @@ const namesIn = (name: ts.BindingName): readonly ts.Identifier[] =>
 
 /** Is `call` a call of the lib's `Function.prototype.call` or `bind`? */
 function isCallOrBind(program: ts.Program, call: ts.CallExpression): boolean {
+  if (!ts.isPropertyAccessExpression(call.expression)) return false;
+  if (!/^(call|bind)$/.test(call.expression.name.text)) return false;
   const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
   const name = called && !ts.isJSDocSignature(called) && ts.getNameOfDeclaration(called);
   return (
@@ -1326,12 +1375,12 @@ function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void
  * callee is called: `Vec["from"]`, `const { from } = Vec`.
  */
 function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
-  const signature = checker.getResolvedSignature(call)?.declaration;
+  const called = checker.getResolvedSignature(call);
+  const signature = called && isOurs(called) ? called.declaration : undefined;
   return (
     signature !== undefined &&
     ts.isFunctionDeclaration(signature) &&
     signature.name?.text === "vecFrom" &&
-    packageNameOfFile(signature.getSourceFile().fileName) === TYPE_SYSTEM &&
     signature.parameters.length === 1 &&
     signature.typeParameters?.length === 2
   );

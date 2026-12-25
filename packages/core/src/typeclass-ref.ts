@@ -18,6 +18,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { importModeOf } from "./import-mode.js";
 
 /**
@@ -240,8 +241,8 @@ export function typeclassKeyName(
  * `Range`) counts as unresolved.
  */
 export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
-  const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => isDefaultLibFile(d.getSourceFile()));
+  const files = declaringFiles(symbol);
+  return files.length > 0 && files.every(isDefaultLibFile);
 }
 
 /**
@@ -458,7 +459,7 @@ function packageNameAt(
  * or the declaration's file path outside any package.
  */
 export function typeclassModuleOf(symbol: ts.Symbol): string | undefined {
-  const sf = symbol.declarations?.[0]?.getSourceFile();
+  const sf = declaringFiles(symbol).at(0);
   if (!sf) return undefined;
   return packageNameOfSourceFile(sf) ?? sf.fileName;
 }

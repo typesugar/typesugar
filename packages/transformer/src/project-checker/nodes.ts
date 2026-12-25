@@ -102,17 +102,13 @@ export class Nodes {
 
   /** The node of TypeScript 6 that an answer names. */
   from(handle: Handle): ts.Node {
+    if (this.kinds6.get(handle.kind) === ts.SyntaxKind.SourceFile) return this.fileOf(handle);
     const node7 = this.failures.ask("reading a declaration", () => handle.resolve());
     if (!node7)
       throw this.failures.record(`it names a node of ${handle.path} that it doesn't have`);
     const known = this.to6.get(node7);
     if (known) return known;
-    const file = this.program.getSourceFileByPath(handle.path as string as ts.Path);
-    if (!file) {
-      throw this.failures.record(
-        `it names a declaration in ${handle.path}, which typesugar didn't load`
-      );
-    }
+    const file = this.fileOf(handle);
     this.file(file);
 
     const path: Node7[] = [];
@@ -127,6 +123,15 @@ export class Nodes {
     if (found) return found;
     throw this.failures.record(
       `it names a node at ${placeOf(file, node7.pos)} that TypeScript 6 doesn't have`
+    );
+  }
+
+  /** The file of a node that an answer names, without reading the node. */
+  fileOf(handle: Handle): ts.SourceFile {
+    const file = this.program.getSourceFileByPath(handle.path as string as ts.Path);
+    if (file) return file;
+    throw this.failures.record(
+      `it names a declaration in ${handle.path}, which typesugar didn't load`
     );
   }
 

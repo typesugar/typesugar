@@ -7,13 +7,15 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { config } from "@typesugar/core";
+import { config, registerProgramWithTexts } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
 import { type Api, messageOf, startApi, stopIfEnded } from "./api.js";
 export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
 export { ProjectCheckerError } from "./failure.js";
+import { programWithTexts } from "./changed-program.js";
 import { createChecker } from "./checker.js";
+import { converter } from "./diagnostics.js";
 import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
 import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
 import { createLazyFile } from "./lazy-file.js";
@@ -41,18 +43,24 @@ export function useProjectChecker(
     return;
   }
   keys.set(program, checkerKey(program.getCompilerOptions(), wanted));
-  const ownChecker = program.getTypeChecker;
-  let checker: ts.TypeChecker | undefined;
-  program.getTypeChecker = () => {
-    if (checker) return checker;
+  const { getTypeChecker, getSemanticDiagnostics } = program;
+  let asked: Asked | undefined;
+  const ask = (): Asked => {
+    if (asked) return asked;
     const opened = open(program);
-    if (typeof opened !== "string") return (checker = opened);
+    if (typeof opened !== "string") return (asked = opened);
     keys.delete(program);
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
-    program.getTypeChecker = ownChecker;
-    return ownChecker();
+    Object.assign(program, { getTypeChecker, getSemanticDiagnostics });
+    return program;
   };
+  program.getTypeChecker = () => ask().getTypeChecker();
+  // Of what macros are given, and leave out: the expanded code is checked by another program.
+  program.getSemanticDiagnostics = (file, token) => ask().getSemanticDiagnostics(file, token);
 }
+
+/** What a program asks of its project's TypeScript. */
+type Asked = Pick<ts.Program, "getTypeChecker" | "getSemanticDiagnostics">;
 
 /**
  * `host`, for programs that `useProjectChecker` is for: if the project's checker is asked,
@@ -60,21 +68,21 @@ export function useProjectChecker(
  */
 export function withLazyFiles(host: ts.CompilerHost, options: ts.CompilerOptions): ts.CompilerHost {
   if (checkerKey(options, config.get("checker")) === undefined) return host;
-  return {
-    ...host,
-    getSourceFile(fileName, versionOrOptions, ...rest) {
-      if (!/\.d\.[cm]?ts$/.test(fileName)) {
-        return host.getSourceFile(fileName, versionOrOptions, ...rest);
-      }
-      const text = host.readFile(fileName);
-      if (text === undefined) return undefined;
-      const parsing =
-        typeof versionOrOptions === "number"
-          ? { languageVersion: versionOrOptions }
-          : versionOrOptions;
-      return createLazyFile(fileName, text, parsing, options);
-    },
+  // A host can be an instance of a class.
+  const lazy: ts.CompilerHost = Object.create(host);
+  lazy.getSourceFile = (fileName, versionOrOptions, ...rest) => {
+    if (!/\.d\.[cm]?ts$/.test(fileName)) {
+      return host.getSourceFile(fileName, versionOrOptions, ...rest);
+    }
+    const text = host.readFile(fileName);
+    if (text === undefined) return undefined;
+    const parsing =
+      typeof versionOrOptions === "number"
+        ? { languageVersion: versionOrOptions }
+        : versionOrOptions;
+    return createLazyFile(fileName, text, parsing, options);
   };
+  return lazy;
 }
 
 /** The options of a command that only writes declarations. */
@@ -159,7 +167,7 @@ export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string
   return typeof typescript === "string" ? undefined : `TypeScript ${typescript.version}`;
 }
 
-function open(program: ts.Program): ts.TypeChecker | string {
+function open(program: ts.Program): Asked | string {
   const { configFilePath } = program.getCompilerOptions();
   if (typeof configFilePath !== "string") return "there is no tsconfig.json";
   const configFile = path.resolve(configFilePath);
@@ -171,12 +179,27 @@ function open(program: ts.Program): ts.TypeChecker | string {
     const api = startApi(typescript, path.dirname(configFile));
     if (typeof api === "string") return `the project has ${api}`;
     try {
-      const program7 = openProgram(program, configFile, api);
-      if (typeof program7 === "string") return `with TypeScript ${api.version}, ${program7}`;
+      const opened = openProgram(program, configFile, api);
+      if (typeof opened === "string") return `with TypeScript ${api.version}, ${opened}`;
       const failures = new Failures(api);
-      const checker = createChecker(program, api, program7, failures);
+      const checker = createChecker(program, api, opened.program7, failures);
       failuresOf.set(program, failures);
-      return checker;
+      registerProgramWithTexts(program, (texts) =>
+        programWithTexts(program, api, opened.snapshot, texts, failures)
+      );
+      const convert = converter(
+        (name) => program.getSourceFile(name),
+        () => configFile
+      );
+      return {
+        getTypeChecker: () => checker,
+        getSemanticDiagnostics: (file) =>
+          failures
+            .ask("checking a file", () =>
+              opened.program7.getSemanticDiagnostics(file && [file.fileName])
+            )
+            .map(convert),
+      };
     } catch (error) {
       // One that has ended since the last program is replaced.
       if (stopIfEnded(api) && !isAgain) continue;

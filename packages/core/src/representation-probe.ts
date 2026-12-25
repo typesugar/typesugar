@@ -329,7 +329,12 @@ class Probe {
 }
 
 /** The text added to each of a program's files, and where. */
-export type Insertions = ReadonlyMap<ts.SourceFile, readonly { at: number; text: string }[]>;
+export type Insertions = ReadonlyMap<ts.SourceFile, readonly Insertion[]>;
+
+interface Insertion {
+  readonly at: number;
+  readonly text: string;
+}
 
 function insertionsOf(tags: Representations): Insertions {
   const added = new Map<ts.SourceFile, { at: number; text: string }[]>();
@@ -358,6 +363,12 @@ export function isOwnSourceFile(file: ts.SourceFile): boolean {
   return SourceFile !== undefined && file instanceof SourceFile;
 }
 
+function withText(file: ts.SourceFile, insertions: readonly Insertion[]): string {
+  return [...insertions]
+    .sort((a, b) => b.at - a.at)
+    .reduce((text, { at, text: added }) => text.slice(0, at) + added + text.slice(at), file.text);
+}
+
 /** This copy's parse of another's file. An edit changes few of a program's files. */
 const reparsed = new WeakMap<ts.SourceFile, ts.SourceFile>();
 
@@ -377,12 +388,27 @@ interface MadeSourceFile extends ts.SourceFile {
   packageJsonScope?: unknown;
 }
 
+type MakeProgram = (texts: ReadonlyMap<string, string>) => ts.Program;
+const makers = new WeakMap<ts.Program, MakeProgram>();
+
+/**
+ * Has `make` make the programs with other texts of some of `program`'s files, by name: for a
+ * program whose checker isn't this copy of TypeScript's.
+ */
+export function registerProgramWithTexts(program: ts.Program, make: MakeProgram): void {
+  makers.set(program, make);
+}
+
 /**
  * A program of `A`'s files, options and resolutions, with text added to some
  * files. Those are parsed for it, one with nothing added too (`[]`), so that its
  * nodes and symbols are this program's own. The others are A's.
  */
 export function programWithInsertions(A: ts.Program, added: Insertions): ts.Program {
+  const make = makers.get(A);
+  if (make) {
+    return make(new Map([...added].map(([file, list]) => [file.fileName, withText(file, list)])));
+  }
   const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
   // How that host resolves imports, which the program doesn't keep.
@@ -399,11 +425,8 @@ export function programWithInsertions(A: ts.Program, added: Insertions): ts.Prog
         if (own) return own;
       }
       // A module that only a tag names (`import("./stats.js").Stats`) isn't in A.
-      let text = file?.text ?? kept.readFile(fileName);
+      const text = file ? withText(file, insertions ?? []) : kept.readFile(fileName);
       if (text === undefined) return undefined;
-      for (const { at, text: inserted } of [...(insertions ?? [])].sort((a, b) => b.at - a.at)) {
-        text = text.slice(0, at) + inserted + text.slice(at);
-      }
       const options =
         typeof languageVersionOrOptions === "object" && file
           ? { ...languageVersionOrOptions, impliedNodeFormat: file.impliedNodeFormat }

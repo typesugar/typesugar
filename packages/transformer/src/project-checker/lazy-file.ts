@@ -66,7 +66,6 @@ export function createLazyFile(
     });
   const parse = () => {
     unparsed.delete(file);
-    if (process.env.WHO) (globalThis as any).__who?.(fileName, text.length); // TEMP
     const parsed = ts.createSourceFile(fileName, text, options) as Internal;
     for (const key of FROM_SYNTAX) set(key, parsed[key as keyof ts.SourceFile]);
     file.flags = parsed.flags;

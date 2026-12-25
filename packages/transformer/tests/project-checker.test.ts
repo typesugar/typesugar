@@ -409,10 +409,10 @@ export interface User { id: Id; name: string }
       const typescript = runnableTypeScript(configFile);
       const api = typeof typescript === "string" ? typescript : startApi(typescript, dir);
       if (typeof api === "string") throw new Error(api);
-      const program7 = openProgram(program, configFile, api);
-      if (typeof program7 === "string") throw new Error(program7);
+      const opened = openProgram(program, configFile, api);
+      if (typeof opened === "string") throw new Error(opened);
       const failures = new Failures(api);
-      const checker = createChecker(program, api, program7, failures);
+      const checker = createChecker(program, api, opened.program7, failures);
       const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
       return { program, checker, failures, file };
     });

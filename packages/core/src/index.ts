@@ -220,6 +220,10 @@ export { getOrCreateWeak } from "./weak-cache.js";
 export {
   arrayTypeOf,
   booleanLiteralValue,
+  declarationsWithCode,
+  declaringFileOf,
+  declaringFiles,
+  declaresGlobals,
   hasUnknownKeys,
   isComputedReadonly,
   mappedTypeSource,
@@ -488,6 +492,7 @@ export {
   hasMember,
   isOwnSourceFile,
   programWithInsertions,
+  registerProgramWithTexts,
   type HasMember,
   type Insertions,
   type ValueAccessor,

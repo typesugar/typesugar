@@ -39,12 +39,16 @@ interface Internal {
 
 type Shape = Partial<ts.TypeChecker> & Internal;
 
-/** The checker of `program`, whose counterpart in 7 is `program7`. */
+/**
+ * The checker of `program`, whose counterpart in 7 is `program7`. `asksAhead`: will it be asked
+ * about most of a file, as macros ask, once it is asked about one node?
+ */
 export function createChecker(
   program: ts.Program,
   api: Api,
   program7: Sync.Program,
-  failures: Failures
+  failures: Failures,
+  { asksAhead = true } = {}
 ): ts.TypeChecker {
   const seven = program7.getProject().checker;
   const nodes = new Nodes(program, program7, api.ast, failures);
@@ -66,7 +70,7 @@ export function createChecker(
     const file = ts.getParseTreeNode(node)!.getSourceFile();
     if (!asked.has(file)) {
       asked.add(file);
-      if (isProjectSource(program, file)) {
+      if (asksAhead && isProjectSource(program, file)) {
         prefetch(file, api, seven, nodes, questions);
       }
     }
@@ -101,8 +105,10 @@ export function createChecker(
       keyType: objects.type(info.keyType),
       type: objects.type(info.valueType),
       isReadonly: info.isReadonly,
-      declaration:
-        info.declaration && (nodes.from(info.declaration) as ts.IndexSignatureDeclaration),
+      get declaration() {
+        const { declaration } = info;
+        return declaration && (nodes.from(declaration) as ts.IndexSignatureDeclaration);
+      },
     };
 
   const predicates = new Map<Sync.TypePredicate, ts.TypePredicate>();

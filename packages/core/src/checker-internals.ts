@@ -51,6 +51,39 @@ function isOtherUndefined(checker: ts.TypeChecker, type: ts.Type, which: string)
 }
 
 /**
+ * The files that `symbol` is declared in, one for each declaration. To know where something comes
+ * from, ask this and not its `declarations`: with the project's checker (PEP-072) a file is only
+ * parsed for its syntax, and `lib.dom.d.ts` is 2.3 MB.
+ */
+export function declaringFiles(symbol: ts.Symbol): readonly ts.SourceFile[] {
+  const { declaringFiles: known } = symbol as { declaringFiles?: readonly ts.SourceFile[] };
+  return known ?? (symbol.declarations ?? []).map((d) => d.getSourceFile());
+}
+
+/** Does `file` declare anything for every file: is it a script, or has it a `declare global`? */
+export function declaresGlobals(file: ts.SourceFile): boolean {
+  if (!ts.isExternalModule(file)) return true;
+  // The names in `declare global` and `declare module "…"`, which TypeScript collects from a file
+  // to make the program. Its statements may not be parsed yet.
+  const { moduleAugmentations } = file as { moduleAugmentations?: readonly ts.Node[] };
+  return moduleAugmentations
+    ? moduleAugmentations.some(ts.isIdentifier)
+    : file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);
+}
+
+/** The declarations of `symbol` that can have a body or a value; a declaration file has none. */
+export function declarationsWithCode(symbol: ts.Symbol): readonly ts.Declaration[] {
+  if (declaringFiles(symbol).every((f) => f.isDeclarationFile)) return [];
+  return symbol.declarations ?? [];
+}
+
+/** The file that `signature` is declared in; see {@link declaringFiles}. */
+export function declaringFileOf(signature: ts.Signature): ts.SourceFile | undefined {
+  const known = signature as { declaringFile?: ts.SourceFile };
+  return "declaringFile" in known ? known.declaringFile : signature.declaration?.getSourceFile();
+}
+
+/**
  * Is `property` readonly because the checker computed it so: a member of a
  * mapped, union, intersected or spread type, of a tuple or of an `as const` value? Its
  * declaration, if it has one, need not say so. False for a property that isn't

@@ -57,6 +57,9 @@ import {
   resolveModuleInProgram,
   TS9602,
   type MacroDefinition,
+  declarationsWithCode,
+  declaringFiles,
+  isDeclaredOnlyInDefaultLib,
 } from "@typesugar/core";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
 
@@ -834,6 +837,7 @@ function methodsForResolvedDeclaration(
       return undefined;
     }
   }
+  if (isDeclaredOnlyInDefaultLib(target)) return undefined;
   for (const decl of target.declarations ?? []) {
     const entry = getInstanceMethodsForDeclaration(ctx.program, decl);
     if (entry) return entry;
@@ -907,6 +911,8 @@ function resolveDictForIdentifier(
     }
   }
 
+  // `console`, `document`: no instance, whatever it is called.
+  if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
   if (symbol && (symbol.declarations?.length ?? 0) > 0) {
     const primitive = allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
     if (primitive && isTypesugarPrimitive(ctx, symbol, extractFrom ?? location ?? ctx.sourceFile)) {
@@ -955,10 +961,8 @@ function resolveBodyFromSymbol(
   try {
     const symbol = typeChecker.getSymbolAtLocation(node);
     if (!symbol) return undefined;
-    const declarations = symbol.getDeclarations();
-    if (!declarations || declarations.length === 0) return undefined;
 
-    for (const decl of declarations) {
+    for (const decl of declarationsWithCode(symbol)) {
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           return decl.initializer;
@@ -1642,10 +1646,10 @@ function isDeclarationOnlyTypeclassInstance(
       ? callLocation && resolveGeneratedReference(ctx, e, callLocation)
       : checker.getSymbolAtLocation(e);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const decls = sym?.declarations ?? [];
-    if (decls.length === 0 || !decls.every((d) => d.getSourceFile().isDeclarationFile)) {
-      return false;
-    }
+    const files = sym ? declaringFiles(sym) : [];
+    if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return false;
+    if (isDeclaredOnlyInDefaultLib(sym!)) return false;
+    const decls = sym!.declarations!;
     // Marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts) ...
     if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
