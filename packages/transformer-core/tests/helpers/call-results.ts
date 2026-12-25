@@ -288,7 +288,7 @@ export function signatures(): Signature[] {
   });
   const values = ["money", "plain", "moneys", "holder"];
   const makers = ["(a) => a", "(a) => [a]", "() => money", "(a: any) => a"];
-  const generic = ["twin", "boxed", "load", "convert", "(a) => twin(a)", OVERLOADED_CALLBACK];
+  const generic = [...GENERIC_CALLBACKS, "convert", "(a) => twin(a)", OVERLOADED_CALLBACK];
   const keys = [`"v"`, `"n"`, `"clone"`, `"length"`, "0"];
   for (const [kind, write] of [...FORMS_OF_TWO, ...FORMS]) {
     const result = write("U");
@@ -384,6 +384,11 @@ export function signatures(): Signature[] {
   }
   return all;
 }
+
+/** Functions with a type parameter of their own, as callbacks. */
+const GENERIC_CALLBACKS = ["twin", "boxed", "load"];
+/** An extension that returns an array of what such a callback returns. */
+const MAPS = "<T, U>(self: readonly T[], f: (a: T) => U): (U)[]";
 
 /**
  * A callback that gives an overloaded function a parameter without a type. In a call of an extension as a method,
@@ -498,7 +503,10 @@ export interface JudgeOptions {
    * its arguments: half of them with the method in the result. Every one if not given.
    */
   receivers?: { tried: number; kept: number };
-  /** How many random chains of two calls to try, and the seed for them. */
+  /**
+   * How many random chains of two calls to try, and the seed for them. Each result that is made of an array is
+   * asked too after a call with a generic callback: random chains hardly ever have one.
+   */
   chains?: { count: number; seed: number };
   /** Only one of `of` equal parts: together they ask the same as all at once. */
   part?: { index: number; of: number };
@@ -584,6 +592,21 @@ export function judge(build: Build, options: JudgeOptions): Tally {
       const [a, b] = [step(), step()];
       return { receiver: pick(RECEIVERS), steps: [a.step, b.step], after: b.after };
     });
+    const maps = usable.filter(({ sig }) => sig.texts[0] === MAPS).map(({ i }) => i);
+    const ofArray = usable.filter(({ sig }) =>
+      sig.texts[0].startsWith("<T extends readonly unknown[]>(")
+    );
+    for (const index of maps) {
+      for (const args of GENERIC_CALLBACKS) {
+        for (const { i } of ofArray) {
+          const steps = [
+            { index, args },
+            { index: i, args: "" },
+          ];
+          pairs.push({ receiver: "moneys", steps, after: "" });
+        }
+      }
+    }
     const two = accepted(pairs.filter((_, i) => isInPart(i)));
     outcomes.push(
       ...compare(build, createProgram, lib, imports, options.signatures, two.checker, two.found)
