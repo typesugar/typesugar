@@ -150,7 +150,7 @@ export class ProgramOf7 implements ExpandedProgram {
   /** What the macros' output for a file of A imports, and the file doesn't. */
   private readonly addedImports = (file: ts.SourceFile): readonly ts.SourceFile[] => {
     const { program, options, host } = this.request;
-    const expanded = this.file(file.fileName);
+    const expanded = this.program.getSourceFile(file.fileName);
     if (!expanded || expanded === file) return [];
     let names = importsAdded.get(expanded);
     if (!names) {
