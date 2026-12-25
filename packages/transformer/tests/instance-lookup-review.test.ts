@@ -665,6 +665,33 @@ export const summoned = summon<Sub<Size, Size>>();
   });
 });
 
+describe("an annotation that isn't a plain name", () => {
+  it.each([
+    ["an import type", 'import("@typesugar/std").Eq<Item>', ""],
+    [
+      "an alias whose typeclass the file doesn't import",
+      "ItemEq",
+      'import type { ItemEq } from "./item-eq.js";',
+    ],
+  ])("is read: %s", (_, annotation, more) => {
+    const { code, said } = mainOf({
+      "item.ts": `export type { Eq as EqOf } from "@typesugar/std";
+export interface Item { id: number }`,
+      "item-eq.ts": `import type { Eq } from "@typesugar/std";
+import type { Item } from "./item.js";
+export type ItemEq = Eq<Item>;`,
+      "main.ts": `import { summon } from "typesugar";
+import type { EqOf, Item } from "./item.js";
+${more}
+/** @impl */ export const eqItem: ${annotation} = ${SAME};
+export const eq = summon<EqOf<Item>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("eq = eqItem;");
+  });
+});
+
 it("a generic instance nearby doesn't hide the companion that the type has", () => {
   const { code, said } = mainOf({
     "pair.ts": `import type { Eq } from "@typesugar/std";

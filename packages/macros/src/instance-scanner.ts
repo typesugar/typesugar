@@ -1128,11 +1128,13 @@ export class InstanceScanner {
     if (!decl.type) return null;
 
     const typeNode = decl.type;
-    if (!ts.isTypeReferenceNode(typeNode)) return null;
+    const applied = appliedName(typeNode);
+    if (!applied) return null;
 
     if (!implTagOf(decl)) {
       // Without a tag, only what looks like a typeclass applied to a type.
-      const { typeName, typeArguments: typeArgs = [] } = typeNode;
+      const { typeName, typeArguments: typeArgs } = applied;
+      if (!ts.isTypeReferenceNode(typeNode)) return null;
       if (!ts.isIdentifier(typeName) || typeArgs.length !== 1) return null;
       if (!/^[A-Z][a-zA-Z0-9]*$/.test(typeName.text)) return null;
     }
@@ -1143,11 +1145,13 @@ export class InstanceScanner {
   /** What `applied`, a typeclass applied to its types or an alias of that, says that `exportName` is. */
   private readApplied(
     typeChecker: ts.TypeChecker,
-    applied: ts.TypeReferenceNode,
+    applied: ts.TypeNode,
     exportName: string,
     resolvedPath: string
   ): Omit<ScannedInstance, "detectedVia"> | null {
-    const { typeName, typeArguments: typeArgs = [] } = applied;
+    const named = appliedName(applied);
+    if (!named) return null;
+    const { typeName, typeArguments: typeArgs } = named;
     // A name that is no type here (nor an import the host can't resolve) is
     // not a typeclass: never matched by its spelling.
     const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
@@ -1179,6 +1183,19 @@ export class InstanceScanner {
       sourceModule: resolvedPath,
     };
   }
+}
+
+/** `Eq` and its arguments, in `Eq<Item>` and in `import("@typesugar/std").Eq<Item>`. */
+export function appliedName(
+  type: ts.TypeNode
+): { typeName: ts.EntityName; typeArguments: readonly ts.TypeNode[] } | undefined {
+  const typeName = ts.isTypeReferenceNode(type)
+    ? type.typeName
+    : ts.isImportTypeNode(type) && !type.isTypeOf
+      ? type.qualifier
+      : undefined;
+  const { typeArguments = [] } = type as ts.NodeWithTypeArguments;
+  return typeName && { typeName, typeArguments };
 }
 
 /** `alias` as a name in `export { … }`, if that is all it is. */

@@ -82,7 +82,7 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import { derivedCallOf, implTagOf } from "./instance-scanner.js";
+import { appliedName, derivedCallOf, implTagOf } from "./instance-scanner.js";
 import { readGenericInstance } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { buildFound, writtenType } from "./instance-emission.js";
@@ -1415,8 +1415,8 @@ function parseTypeclassInstantiation(
 
 /**
  * What a bare `@impl` tag stands for, read from the annotation of its constant:
- * `Eq<Item>`, `Conv<A, B>`, or an alias that says one, `ItemEq` (then with the
- * typeclass itself, which has no name there).
+ * `Eq<Item>`, `Conv<A, B>`, or an alias that says one, `ItemEq`, or an
+ * `import("…").Eq<Item>` (both with the typeclass itself, which has no name there).
  */
 function implArgsFromAnnotation(
   ctx: MacroContext,
@@ -1428,9 +1428,10 @@ function implArgsFromAnnotation(
       ? target
       : undefined;
   const type = decl?.type;
-  if (!type || !ts.isTypeReferenceNode(type)) return undefined;
-  const { typeName, typeArguments = [] } = type;
-  if (typeArguments.length > 0) {
+  const applied = type && appliedName(type);
+  if (!applied) return undefined;
+  const { typeName, typeArguments } = applied;
+  if (typeArguments.length > 0 && ts.isTypeReferenceNode(type)) {
     const text = typeArguments.map((t) => getNodeText(t)).join(", ");
     return { tcName: getNodeText(typeName), typeName: text };
   }
@@ -1631,7 +1632,7 @@ export const implAttribute = defineAttributeMacro({
       tcName = fromAnnotation.tcName;
       typeName = fromAnnotation.typeName;
       read = fromAnnotation.typeclass;
-      isHKTInstance = isHktImpl(ctx, tcName, target);
+      isHKTInstance = isHktImpl(ctx, tcName, target, read);
     } else if (ts.isIdentifier(firstArg)) {
       // @impl(Typeclass, Type) format
       if (args.length < 2) {
@@ -1981,8 +1982,12 @@ function isHKTTypeclass(program: ts.Program, tc: TypeclassRef): boolean {
 }
 
 /** Whether an `@impl`'s typeclass (resolved at the instance) is higher-kinded. */
-function isHktImpl(ctx: MacroContext, tcName: string, at: ts.Node): boolean {
-  const tc = implTypeclassAt(ctx, tcName, at);
+function isHktImpl(
+  ctx: MacroContext,
+  tcName: string,
+  at: ts.Node,
+  tc: TypeclassRef | undefined = implTypeclassAt(ctx, tcName, at)
+): boolean {
   return !!tc && isHKTTypeclass(ctx.program, tc);
 }
 
