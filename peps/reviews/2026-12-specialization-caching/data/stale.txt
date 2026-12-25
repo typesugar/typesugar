@@ -1,0 +1,18 @@
+| what changed | before | after, cached | after, no cache | noticed |
+|---|---|---|---|---|
+| a type in another file of the project | true | false | false | yes |
+| a package's types, with a new version | true | false | false | yes |
+| a package that only a package imports, with a new version | true | true | false | **no** |
+| a linked sibling package rebuilt (its .d.ts), same version | true | false | false | yes |
+| a linked sibling's macro, same version | 1 | 1 | 2 | **no** |
+| a file read by comptime | one | two | two | yes |
+| an environment variable read by comptime | one | one | two | **no** |
+| TYPESUGAR_CFG_PROBE, read by cfg() | off | off | on | **no** |
+| a setting in the config file, read by config.when() | off | off | on | **no** |
+| a TYPESUGAR_* variable, read by config.when() | off | off | on | **no** |
+| an installed package's types, patched at the same version | true | true | false | **no** |
+| a dependency of a macro package, with a new version | 1 | 1 | 2 | **no** |
+| a new file in the project that adds to a global type | true | true | false | **no** |
+| a file of the project that starts to add to a global type | true | true | false | **no** |
+| a file of the project that starts to import a package that adds to a global type | true | true | false | **no** |
+| a file that comptime looked for, now there | false | false | true | **no** |

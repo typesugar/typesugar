@@ -138,25 +138,22 @@ function withCompileWarning<T>(
 // ===========================================================================
 
 describe("static-assert macros — registration metadata", () => {
-  it("staticAssertMacro has the expected name/kind/module/cacheable flag", () => {
+  it("staticAssertMacro has the expected name, kind and module", () => {
     expect(staticAssertMacro.kind).toBe("expression");
     expect(staticAssertMacro.name).toBe("staticAssert");
     expect(staticAssertMacro.module).toBe("typesugar");
-    expect(staticAssertMacro.cacheable).toBe(false);
   });
 
-  it("compileErrorMacro has the expected name/kind/module/cacheable flag", () => {
+  it("compileErrorMacro has the expected name, kind and module", () => {
     expect(compileErrorMacro.kind).toBe("expression");
     expect(compileErrorMacro.name).toBe("compileError");
     expect(compileErrorMacro.module).toBe("typesugar");
-    expect(compileErrorMacro.cacheable).toBe(false);
   });
 
-  it("compileWarningMacro has the expected name/kind/module/cacheable flag", () => {
+  it("compileWarningMacro has the expected name, kind and module", () => {
     expect(compileWarningMacro.kind).toBe("expression");
     expect(compileWarningMacro.name).toBe("compileWarning");
     expect(compileWarningMacro.module).toBe("typesugar");
-    expect(compileWarningMacro.cacheable).toBe(false);
   });
 });
 

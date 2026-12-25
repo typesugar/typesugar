@@ -56,13 +56,13 @@ function sortWith<T>(items: T[], ord: Ord<T> = implicit()): T[] {
 sortWith([3, 1, 2]);
 
 // Compiles to a copy of sortWith for numbers, with compare's body in place of the call:
-const __typesugar___sortWith_number_0__ = (items: number[]): number[] => {
+function __typesugar___sortWith_number_0__(items: number[]): number[] {
   return items.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-};
+}
 __typesugar___sortWith_number_0__([3, 1, 2]);
 ```
 
-The `Ord` dictionary and the `compare` call are gone. What remains is the comparison you would have written by hand. (An instance that only exists as a declaration, from a package's `.d.ts`, has no body to inline, so a call with one keeps passing it; see [Auto-specialization as the default](#auto-specialization-as-the-default).)
+The `Ord` dictionary and the `compare` call are gone. What remains is the comparison you would have written by hand. (A package's instance is passed as it is, so that the package's code stays in the package; see [Auto-specialization as the default](#auto-specialization-as-the-default).)
 
 ---
 
@@ -327,7 +327,7 @@ p1 === p2; // emits: p1.x === p2.x && p1.y === p2.y
 
 This is the zero-cost guarantee made concrete. The typeclass system is a compile-time organizational tool -- it determines _what_ code to generate. The generated code calls the function you would have written, or contains its body. No dictionary objects. No method lookups through a registry.
 
-The same principle applies to generic code: a call that passes an instance to a generic function (`sortWith(xs, ordNumber)`, or one that `= implicit()` filled in) is specialized when the function's body is simple enough and the instance's body is in the program, with the instance's methods substituted into a copy of the function (`sortWith([3, 1, 2])` with a `/** @impl Ord<number> */` of your own becomes a call to a `number` copy of `sortWith`). Otherwise the call keeps passing the dictionary: an instance from a package's `.d.ts` (like `ordNumber` above) has no body to substitute, and a function body with loops, `try` or mutable `let` can't be inlined. `typesugar expand` and a hint in the editor say why, as [TS9602](https://typesugar.org/guides/error-messages#auto-specialization-skipped-ts9602). See the [specialization guide](https://typesugar.org/guides/specialize).
+The same principle applies to generic code: a call that passes an instance to a generic function (`sortWith(xs, ordNumber)`, or one that `= implicit()` filled in) is specialized when the function is in the same file and the instance is your project's own, with the instance's methods substituted into a copy of the function (`sortWith([3, 1, 2])` with a `/** @impl Ord<number> */` of your own becomes a call to a `number` copy of `sortWith`). Otherwise the call keeps passing the dictionary: a package's instance (like `ordNumber` above) is never copied into your code, and a function that passes the instance on to another one needs the instance itself. `typesugar expand` and a hint in the editor say why, as [TS9602](https://typesugar.org/guides/error-messages#auto-specialization-skipped-ts9602). See the [specialization guide](https://typesugar.org/guides/specialize).
 
 This is what Rust calls monomorphization, applied to typeclass dispatch. The abstraction is real at author-time and gone at run-time.
 

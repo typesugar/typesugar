@@ -24,8 +24,10 @@ import {
   type DiagnosticDescriptor,
   type MacroDefinition,
   type MissingMacroModuleError,
+  answerNow,
 } from "@typesugar/core";
 import { useEngineTypeScript } from "./macro-typescript.js";
+import { installListsOf } from "./result-record.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -887,6 +889,63 @@ function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
   loadPackage("@typesugar/std", verbose, chain);
 }
 
+/**
+ * The files that macro packages loaded, with their hash as they were then. For those
+ * outside `node_modules`, which can change without an install; the others have none.
+ */
+const loadedFiles = new Map<string, string | undefined>();
+/** What each of these files imports, for an ES module: Node doesn't say. */
+const importsOfModule = new Map<string, readonly string[]>();
+/** The entry files of the macro packages, with what loaded each. */
+const entries = new Map<string, NodeRequire>();
+
+/** The files of linked macro packages and of the project's own macros, and the lists of what they had installed. */
+export function linkedMacroFiles(): ReadonlyMap<string, string> {
+  noteLoadedFiles();
+  return new Map([...loadedFiles].filter((e): e is [string, string] => e[1] !== undefined));
+}
+
+/** The files of installed macro packages, and of what they depend on. */
+export function installedMacroFiles(): readonly string[] {
+  noteLoadedFiles();
+  return [...loadedFiles.keys()].filter(inNodeModules);
+}
+
+/** Note what the entries have loaded by now: a macro may load something when it first runs. */
+function noteLoadedFiles(): void {
+  const seen = new Set<string>();
+  const pending = [...entries].map(([file, req]) => ({ file, req }));
+  while (pending.length > 0) {
+    const { file, req } = pending.pop()!;
+    if (seen.has(file) || !path.isAbsolute(file)) continue;
+    seen.add(file);
+    const isInstalled = inNodeModules(file);
+    if (!loadedFiles.has(file)) {
+      loadedFiles.set(file, isInstalled ? undefined : answerNow("bytes", file));
+      if (!isInstalled) importsOfModule.set(file, importedBy(file));
+      // Another version of an installed one is an install: its package manager's list says so.
+      else for (const list of installListsOf(file)) loadedFiles.set(list, answerNow("bytes", list));
+    }
+    const children = (req.cache?.[file]?.children ?? []).map((child) => child.filename);
+    for (const next of [...children, ...(importsOfModule.get(file) ?? [])]) {
+      pending.push({ file: next, req });
+    }
+  }
+}
+
+function importedBy(file: string): string[] {
+  const text = ts.sys?.readFile(file);
+  if (text === undefined || !/^\s*(?:import|export)\b/m.test(text)) return [];
+  const from = createRequire(file);
+  return ts.preProcessFile(text).importedFiles.flatMap(({ fileName }) => {
+    try {
+      return [realPath(from.resolve(fileName))];
+    } catch {
+      return []; // Only for `import`, or not there.
+    }
+  });
+}
+
 /** Prefix of a load error where only some `__typesugar_macros__` entries conflicted. */
 const PARTIAL_LOAD = "some of its macros conflict with registered ones: ";
 
@@ -928,6 +987,8 @@ function tryLoadModule(
     }
     useEngineTypeScript(entry);
     const loaded = req(target);
+    entries.set(entry, req);
+    noteLoadedFiles();
 
     // Convention: __typesugar_macros__ exports an array of MacroDefinition
     // objects that should be registered. This is the preferred pattern for

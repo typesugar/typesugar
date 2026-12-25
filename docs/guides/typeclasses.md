@@ -418,14 +418,16 @@ function double<A>(a: A, N: Numeric<A>): A {
 
 double(p, numericPoint);
 
-// Compiles to a hoisted, dedup'd specialization — no dictionary:
-// (a) => ({ x: a.x + a.x, y: a.y + a.y })
+// Calls a copy of double at the top of the module, without the dictionary:
+// function __typesugar___double_Point_0__(a: Point): Point {
+//   return { x: a.x + a.x, y: a.y + a.y };
+// }
 ```
 
 Both the instance name (`numericPoint`) and companion-path access
 (`Point.Numeric`) specialize.
-If the transformer can't prove the inlining is sound (e.g. the function body
-has a loop or try/catch), it falls back to dictionary passing — always
+If the transformer can't prove the inlining is sound (e.g. the function passes
+the instance on to another function), it falls back to dictionary passing — always
 correct, just not zero-cost. `typesugar expand` and a hint in the editor say why
 ([TS9602](/errors/TS9602)). Opt a call out entirely with `// @no-specialize`. See the
 [Specialization Guide](/guides/specialize) for details.

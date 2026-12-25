@@ -26,8 +26,8 @@ PEP for migration):
   instance references.) (The heritage flattening that FEEDS that text is
   AST-based — a scoped visitor + one printer call — per the Wave 4 review;
   only the final text hand-off remains string-shaped.)
-- `auto-derive.ts` — cached derivation output (memory + disk caches store strings;
-  changing the cache contract to store AST is the bigger refactor).
+- `auto-derive.ts` — cached derivation output (the in-memory cache stores strings;
+  changing it to store AST is the bigger refactor).
 - `specialize.ts` — `parseAsStandaloneExpression`/`loadPrimitiveIntrinsicsFromReflection`
   (PEP-052 Wave 7): the 16 primitive-typeclass intrinsics (`eqNumber.equals` →
   `===`, etc.) are populated by reflecting `primitives.ts`'s REAL, live exports
@@ -42,14 +42,6 @@ PEP for migration):
 - `quote.ts` and `syntax-macro.ts` — these ARE the quasi-quote / user-defined
   syntax-macro primitives. String→AST parsing is their documented purpose; they
   are not migration targets.
-- `transformer-core/src/transformer.ts` — `MacroTransformer`'s expression-macro
-  expansion cache (`getCachedExpression`/`cacheExpression`): entries are stored
-  as printed text and re-parsed via `ctx.parseExpression()` on a cache hit.
-  Same category as `auto-derive.ts` (cache contract stores strings; changing
-  it to store AST is the bigger refactor) — and the print/reparse round-trip
-  is why a cache hit must NOT be re-visited (PEP-056 Wave 2): `parseExpression`
-  strips positions, making the reparsed node synthetic, and the visitor skips
-  macro expansion on synthetic nodes by design.
 - `contracts/src/prover/expression-text.ts` — `parseExpressionText` parses a
   condition that a JSDoc tag carries, with `ts.createSourceFile` (not
   `ctx.parseExpression`: it runs per `ts.Program`, outside any `MacroContext`).
@@ -198,6 +190,12 @@ resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl
 import("…").X<T>` tag. Use it only when
 everything the derivation reads is written by the user, not by a macro.
+
+**What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
+changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
+variable (`recordAnswer`), every file of the project (`recordProjectRead`), and anything that can't be
+asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
+whole config is in the cache's key.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the

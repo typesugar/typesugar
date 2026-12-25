@@ -398,7 +398,7 @@ export interface User { id: Id; name: string }
   function pipelineOf(dir: string, options = {}): TransformationPipeline {
     process.env.TYPESUGAR_CHECKER = "project"; // As the pipeline loads the project's own configuration.
     const project = path.join(dir, "tsconfig.json");
-    return createPipeline(project, { projectChecker: true, cacheDir: false, ...options });
+    return createPipeline(project, { projectChecker: true, ...options });
   }
 
   /** A program with its checker in TypeScript 7.1, and what it couldn't answer. */
@@ -533,7 +533,7 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     expect(diagnostics).toEqual([]);
     delete process.env.TYPESUGAR_CHECKER;
     const project = path.join(dir, "tsconfig.json");
-    expect(code).toBe(createPipeline(project, { cacheDir: false }).transform(main).code);
+    expect(code).toBe(createPipeline(project).transform(main).code);
     expect(code).toContain("a.id === b.id");
   });
 
@@ -997,9 +997,7 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       const node = program.getSourceFile(path.join(dir, "src/id.ts"))!.statements[0];
       return !("seven" in program.getTypeChecker().getTypeAtLocation(node));
     };
-    expect(isBuiltIn(createPipeline(project, { projectChecker: true, cacheDir: false }))).toBe(
-      true
-    );
+    expect(isBuiltIn(createPipeline(project, { projectChecker: true }))).toBe(true);
     expect(isBuiltIn(pipelineOf(dir, { projectChecker: false }))).toBe(true);
     expect(isBuiltIn(pipelineOf(dir))).toBe(false);
   });

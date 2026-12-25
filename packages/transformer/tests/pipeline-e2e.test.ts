@@ -213,7 +213,6 @@ describe("Pipeline E2E: cache invalidation", () => {
 
     const stats2 = pipeline.getCacheStats();
     expect(stats2.transformedCount).toBe(0);
-    expect(stats2.preprocessedCount).toBe(0);
   });
 
   it("tracks cache statistics", () => {

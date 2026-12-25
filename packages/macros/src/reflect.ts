@@ -116,7 +116,6 @@ export interface ParameterInfo {
 
 export const reflectAttribute = defineAttributeMacro({
   name: "reflect",
-  cacheable: false, // depends on the checker's view of the type, not just the call text
   module: "typesugar",
   description: "Enable compile-time reflection for a type",
   validTargets: ["interface", "class", "type"] as AttributeTarget[],
@@ -557,7 +556,6 @@ function typeInfoLiteral(factory: ts.NodeFactory, info: TypeInfo): ts.ObjectLite
 
 export const typeInfoMacro = defineExpressionMacro({
   name: "typeInfo",
-  cacheable: false, // depends on the checker's view of the type, not just the call text
   module: "typesugar",
   description: "Get compile-time type information",
 
@@ -654,7 +652,6 @@ function isDeclaredAsMethod(prop: ts.Symbol): boolean {
 
 export const fieldNamesMacro = defineExpressionMacro({
   name: "fieldNames",
-  cacheable: false, // depends on the checker's view of the type, not just the call text
   module: "typesugar",
   description: "Get field names of a type as an array",
 
@@ -705,7 +702,6 @@ function isIdentifierName(name: string): boolean {
 
 export const validatorMacro = defineExpressionMacro({
   name: "validator",
-  cacheable: false, // depends on the checker's view of the type, not just the call text
   module: "typesugar",
   description: "Generate a runtime validator for a type",
 

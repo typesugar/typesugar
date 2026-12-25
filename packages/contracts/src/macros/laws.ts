@@ -62,7 +62,6 @@ export const lawsAttribute = defineRetiredDecorator({
 export const lawsMacro = defineExpressionMacro({
   name: "laws",
   module: "@typesugar/contracts",
-  cacheable: false, // depends on the names in scope at the call
   description: "Test that a value obeys a set of laws",
 
   expand(
