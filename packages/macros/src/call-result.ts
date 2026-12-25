@@ -165,23 +165,36 @@ export function valuesOf(checker: ts.TypeChecker, call: ts.Node, from: Value): r
  */
 function unread(checker: ts.TypeChecker, { type, parameters }: Value): Value {
   const erased = eraseGenericReturnType(checker, type);
-  const isPlain = (given: ts.Type, depth = 0): boolean => {
+  /** `declared`: what the declaration says that `given` is at least. */
+  const isPlain = (given: ts.Type, declared: ts.Type | undefined, depth = 0): boolean => {
     if (depth > 8 || isPrimitive(given)) return true;
-    if (given.isUnion()) return given.types.every((part) => isPlain(part, depth));
+    if (given.isUnion()) return given.types.every((part) => isPlain(part, declared, depth));
     if (isArray(checker, given)) {
+      const element = declared && checker.getIndexTypeOfType(declared, ts.IndexKind.Number);
       const elements = checker.getTypeArguments(given as ts.TypeReference);
-      return elements.every((element) => isPlain(element, depth + 1));
+      return elements.every((held) => isPlain(held, element, depth + 1));
     }
     // What an element holds isn't looked at.
-    return depth > 0 && !checker.getIndexTypeOfType(given, ts.IndexKind.Number);
+    return (
+      depth > 0 && !isAsked(declared) && !checker.getIndexTypeOfType(given, ts.IndexKind.Number)
+    );
   };
-  // One that something is known of: another argument can add `any` to it (`sortBy(users, (u) => u.age)`).
-  const isPlainOne = (values: readonly Value[]): boolean => {
-    const known = values.filter((v) => !(v.type.flags & ts.TypeFlags.Any));
-    return known.length > 0 && known.every((v) => isPlain(v.type));
+  /** `T extends { list: unknown[] }[]`: something in an element is asked for, that may be the result. */
+  const isAsked = (declared: ts.Type | undefined): boolean =>
+    declared !== undefined &&
+    (declared.getCallSignatures().length > 0 ||
+      checker.getIndexInfosOfType(declared).length > 0 ||
+      declared.getProperties().some((held) => !isPrimitive(checker.getTypeOfSymbol(held))));
+  // One that something is known of: another argument can add `any` to it (`sortBy(users, (u) => u.age)`),
+  // and `users.first()!` an `undefined`.
+  const isUnknown = ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+  const isPlainOne = ([parameter, values]: [ts.Type, readonly Value[]]): boolean => {
+    const known = values.filter((v) => !(v.type.flags & isUnknown));
+    const declared = checker.getBaseConstraintOfType(parameter);
+    return known.length > 0 && known.every((v) => isPlain(v.type, declared));
   };
   const isPlainArray =
-    erased && isEachArray(checker, erased) && [...(parameters?.values() ?? [])].every(isPlainOne);
+    erased && isEachArray(checker, erased) && [...(parameters ?? [])].every(isPlainOne);
   return isPlainArray ? { type: erased, isUnreadArray: true } : { type: checker.getAnyType() };
 }
 

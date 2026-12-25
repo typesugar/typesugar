@@ -238,6 +238,14 @@ export function inject<K>(self: K): (K extends Key<infer X> ? X : never) | undef
 export const twin = <Q>(q: Q): Q[] => [q, q];
 export function flattened<T extends readonly unknown[]>(self: T): (T[number] extends readonly (infer U)[] ? U : T[number])[] { return self.flat() as any; }
 export function later<T>(self: T): Promise<T & { tag?: string }> { return Promise.resolve(self) as any; }
+/** As remeda declares \`reverse\`, which leaves the array as it is; the array's own one changes it. */
+export function reverse<T extends readonly unknown[]>(self: T): string { return "extension"; }
+/** Of an array by what \`T\` extends: all that is known of it is \`readonly unknown[]\`. */
+export function nonEmpty<T extends readonly unknown[]>(self: T): (T extends readonly [] ? never : T) | undefined { return self as any; }
+export function kept<T extends readonly unknown[]>(self: string, list: T): { list: T extends readonly [] ? never : T } { return { list } as any; }
+export function linesOf<T extends readonly { lines: readonly unknown[] }[]>(self: T): T[number]["lines"] | undefined { return self[0].lines; }
+export class Shelf { put<T extends readonly unknown[]>(list: T): Readonly<T> { return list; } }
+export function shelf(self: string): Shelf { return new Shelf(); }
 `;
 
 /** Another file of the program that uses the extensions of ext.ts. */
@@ -749,6 +757,37 @@ log((async () => ${expr}.clone())());`
         expect(diagnostics).toEqual([warning(it_, "clone")]);
       }
     );
+
+    const LISTS = `import { reverse, nonEmpty, kept, linesOf, shelf } from "./parts";\n`;
+
+    it.each([
+      `[1, 2].nonEmpty()!`,
+      `grid[0].nonEmpty()!`,
+      `"x".kept([1, 2]).list`,
+      `[{ lines: [1, 2] }].linesOf()!`,
+      `"x".shelf().put([1, 2])`,
+    ])("an array that can be changed is, by its own method: %s", (expr) => {
+      const { logged, diagnostics } = run(
+        `${PARTS_HEAD}${LISTS}const list = ${expr};\nlog(list.reverse());\nlog(list);`
+      );
+      expect(logged).toEqual([
+        [2, 1],
+        [2, 1],
+      ]);
+      expect(diagnostics).toEqual([]);
+    });
+
+    it.each([
+      `new Wallet().nonEmpty()!`,
+      `"x".kept(new Wallet()).list`,
+      `"x".kept(new Wallet().nonEmpty()!).list`,
+      `[{ lines: new Wallet() }].linesOf()!`,
+      `"x".shelf().put(new Wallet())`,
+    ])("a list of a class of its own keeps its method, with a warning: %s", (expr) => {
+      const { logged, diagnostics } = run(`${PARTS_HEAD}${LISTS}log(${expr}.clone());`);
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([warning(it_, "clone")]);
+    });
 
     it("also from a variable, and under another name than the field's", () => {
       const { logged, diagnostics } = run(

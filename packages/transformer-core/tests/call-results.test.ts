@@ -63,6 +63,21 @@ describe("the result of an extension call, for every kind of type", () => {
     expect(wrong.length).toBeGreaterThan(0);
   });
 
+  it("nor for a method that an array has and a readonly one doesn't", () => {
+    const ofArrays = signatures().filter(
+      ({ kind, texts: [text] }) => !kind.includes(" of ") && text.startsWith("<T extends readonly")
+    );
+    const { outcomes } = judge(
+      { ts, transformCode },
+      { signatures: ofArrays, method: "reverse", receivers: { tried: 14, kept: 2 } }
+    );
+    const wrong = outcomes.filter(({ result, probe }) => result === "wrong" && probe !== "itself");
+    expect(wrong.map(shown)).toEqual([]);
+    expect(outcomes.filter(({ own, result }) => own && result === "right").length).toBeGreaterThan(
+      100
+    );
+  }, 60_000);
+
   it("never leaves a call that fails without a warning, but for a part that is `any`", () => {
     const isKnown = ({ kind, call }: Outcome): boolean =>
       // `Parameters` is declared as `any`, and `(a) => [a]` makes an array of them: its `a` has no type.

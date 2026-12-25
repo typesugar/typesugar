@@ -132,8 +132,10 @@ function mayHaveOwn(
   { expression: at, name: { text: name } }: ts.PropertyAccessExpression
 ): boolean {
   const { isDirect = false, couldBe } = value;
-  const has = ({ type, parameters }: Value): boolean =>
+  const has = ({ type, parameters, isUnreadArray }: Value): boolean =>
     isAny(type) ||
+    // `readonly unknown[]` may be an array that can be changed, with a `sort` and `push` of its own.
+    (isUnreadArray && !isDirect && isArrayMethod(name)) ||
     (type.isUnion()
       ? type.types.some((part) => has({ type: part, parameters }))
       : hasOwnMethod(checker, type, name) || mayBeMember({ type, parameters }));
@@ -154,6 +156,10 @@ function mayHaveOwn(
   if (parts.every((part) => hasOwnMethod(checker, part, name))) return false;
   const all: readonly Value[] = couldBe ?? [value];
   return all.filter(({ type }) => !isDirect || !isAny(type)).some(has);
+}
+
+function isArrayMethod(name: string): boolean {
+  return typeof (Array.prototype as unknown as Record<string, unknown>)[name] === "function";
 }
 
 function isNullish({ type }: Value): boolean {
@@ -367,15 +373,16 @@ function returnTypeOf(
   callee: ts.Type
 ): ts.Type | undefined {
   const count = call.arguments.some(ts.isSpreadElement) ? undefined : call.arguments.length;
-  const returned = new Set(
-    callee
-      .getCallSignatures()
-      .filter((sig) => count === undefined || acceptsArgumentCount(sig, count))
-      .filter((sig) => !lacksTypeGuard(checker, call, sig))
-      .map((sig) => checker.getReturnTypeOfSignature(sig))
-  );
-  if (returned.size !== 1) return undefined;
-  const [type] = returned;
+  const signatures = callee
+    .getCallSignatures()
+    .filter((sig) => count === undefined || acceptsArgumentCount(sig, count))
+    .filter((sig) => !lacksTypeGuard(checker, call, sig));
+  const [type, ...others] = new Set(signatures.map((s) => checker.getReturnTypeOfSignature(s)));
+  if (!type || others.length > 0) return undefined;
+  // What it makes of a type parameter of its own: nothing says what that stands for.
+  if (isUninferred(checker, type) && signatures.some((s) => s.getTypeParameters()?.length)) {
+    return undefined;
+  }
   // `Chunks<T>` is an array, whatever `T` is.
   const erased = eraseGenericReturnType(checker, type);
   return erased && (checker.isArrayType(erased) || checker.isTupleType(erased)) ? erased : type;

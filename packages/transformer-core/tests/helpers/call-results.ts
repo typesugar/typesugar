@@ -51,6 +51,7 @@ export interface Key<X> { readonly name: string }
 export type Mark<X> = { readonly mark: string };
 export interface MoneyKey extends Key<Money> { extra: number }
 export declare function clone<T>(self: T): "extension";
+export declare function reverse<T>(self: T): "extension";
 export declare function which<T>(self: T): "import";
 export declare function getterOf<R>(): <K extends string & keyof R>(self: K) => R[K];
 export declare function mapperOf<R>(): <T>(self: T) => T | R;
@@ -498,6 +499,8 @@ function wrongLines(ts: typeof TS, program: TS.Program, file: string): Set<numbe
 
 export interface JudgeOptions {
   signatures: readonly Signature[];
+  /** The method that is called on each result: `reverse` is one that a `readonly` array doesn't have. */
+  method?: "clone" | "reverse";
   /**
    * How many receivers to try with each signature, and how many to keep of those that it takes, for each of
    * its arguments: half of them with the method in the result. Every one if not given.
@@ -514,6 +517,7 @@ export interface JudgeOptions {
 
 export function judge(build: Build, options: JudgeOptions): Tally {
   const { ts } = build;
+  const { method = "clone" } = options;
   const createProgram = programs(build);
   const { index: partIndex, of } = options.part ?? { index: 0, of: 1 };
   const isInPart = (i: number): boolean => i % of === partIndex;
@@ -576,8 +580,9 @@ export function judge(build: Build, options: JudgeOptions): Tally {
     lib,
     imports,
     options.signatures,
+    method,
     one.checker,
-    options.receivers ? keep(ts, one.checker, one.found, kept) : one.found
+    options.receivers ? keep(ts, one.checker, one.found, kept, method) : one.found
   );
 
   if (options.chains) {
@@ -609,7 +614,16 @@ export function judge(build: Build, options: JudgeOptions): Tally {
     }
     const two = accepted(pairs.filter((_, i) => isInPart(i)));
     outcomes.push(
-      ...compare(build, createProgram, lib, imports, options.signatures, two.checker, two.found)
+      ...compare(
+        build,
+        createProgram,
+        lib,
+        imports,
+        options.signatures,
+        method,
+        two.checker,
+        two.found
+      )
     );
   }
   return { signatures: usable.filter(({ i }) => isInPart(i)).length, outcomes };
@@ -622,25 +636,26 @@ interface Found {
 }
 
 /**
- * Has a value of `type` a method `clone`? "in part": one of the types of a union has. Undefined if
+ * Has a value of `type` a method `name`? "in part": one of the types of a union has. Undefined if
  * nothing is known of it, as of a record, which may have a member of any name.
  */
-function hasClone(
+function hasMethod(
   ts: typeof TS,
   checker: TS.TypeChecker,
-  given: TS.Type
+  given: TS.Type,
+  name: string
 ): boolean | "in part" | undefined {
   const type = checker.getNonNullableType(given);
   const { Any, Unknown, Never, Instantiable } = ts.TypeFlags;
   if ((given.flags | type.flags) & (Any | Unknown | Never | Instantiable)) return undefined;
   if (type.isUnion()) {
-    const parts = type.types.map((part) => hasClone(ts, checker, part));
+    const parts = type.types.map((part) => hasMethod(ts, checker, part, name));
     if (parts.every((part) => part === true)) return true;
     if (parts.includes(true) || parts.includes("in part")) return "in part";
     return parts.includes(undefined) ? undefined : false;
   }
   const apparent = checker.getApparentType(type);
-  const member = checker.getPropertyOfType(apparent, "clone");
+  const member = checker.getPropertyOfType(apparent, name);
   if (!member) return checker.getIndexTypeOfType(apparent, ts.IndexKind.String) ? undefined : false;
   const held = checker.getTypeOfSymbol(member);
   if (held.flags & Any) return undefined;
@@ -654,7 +669,8 @@ function keep(
   ts: typeof TS,
   checker: TS.TypeChecker,
   found: readonly Found[],
-  count: number
+  count: number,
+  method: string
 ): Found[] {
   const byCall = new Map<string, Found[]>();
   for (const one of found) {
@@ -667,7 +683,7 @@ function keep(
   return [...byCall.values()].flatMap((all) => {
     const own = all.filter(({ type }) => partsOf(ts, checker, type).some(([, t]) => has(t)));
     function has(type: TS.Type): boolean {
-      return (hasClone(ts, checker, type) ?? false) !== false;
+      return (hasMethod(ts, checker, type, method) ?? false) !== false;
     }
     const others = all.filter((one) => !own.includes(one));
     const half = Math.max(count - others.length, Math.ceil(count / 2));
@@ -719,6 +735,7 @@ function compare(
   lib: string,
   imports: (names: Iterable<string>) => string,
   all: readonly Signature[],
+  asks: string,
   checker: TS.TypeChecker,
   found: readonly Found[]
 ): Outcome[] {
@@ -739,9 +756,9 @@ function compare(
     return partsOf(ts, checker, type).flatMap(([probe, part, after]) => {
       const on = after === "await" ? `(await ${call}!)!` : call + after;
       const ask = { ...about, type: checker.typeToString(part, at), call: on, at };
-      const own = hasClone(ts, checker, part);
+      const own = hasMethod(ts, checker, part, asks);
       if (own === undefined) skipped.push({ ...ask, probe });
-      const asked = own === undefined ? [] : [{ ...ask, probe, part, own, method: "clone" }];
+      const asked = own === undefined ? [] : [{ ...ask, probe, part, own, method: asks }];
       const inner = checker.getIndexTypeOfType(part, ts.IndexKind.Number);
       const isAnyInside = inner && inner.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never);
       if (probe !== "!" || own === undefined || isAnyInside) return asked;
@@ -757,7 +774,7 @@ function compare(
     const part = questions.slice(from, from + PART);
     const names = new Set(part.flatMap(({ call }) => call.match(/\bf\d+/g) ?? []));
     const text = [
-      imports([...names, "clone", "which"]),
+      imports([...names, asks, "which"]),
       `/** @extension */ const Own = { which(self: Money | Money[]) { return 1; } };`,
       ...part.map(({ call, method }, i) => `export const a${i} = async () => ${call}.${method}();`),
     ].join("\n");
@@ -790,7 +807,7 @@ function compare(
         return;
       }
       const isRight =
-        method === "clone"
+        method === asks
           ? (chosen === undefined) === (own !== false)
           : chosen === (isMeantByOwn(checker, type, at) ? "own" : "import");
       const result = isRight
