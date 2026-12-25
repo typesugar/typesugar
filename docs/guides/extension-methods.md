@@ -470,9 +470,9 @@ If the next call in the chain then matches neither a member nor an extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
 transformer reports an error instead of leaving a call that would fail at run time.
 
-**A value keeps its own methods.** The value may be what the call was given: the receiver, one of its
-elements or properties, or an argument. When that has a method of the extension's name, the call stays
-as written, with a warning.
+**A value keeps its own methods.** The value may be what the calls before it were given: the first
+receiver, one of its elements or properties, or an argument. When that has a method of the extension's
+name, the call stays as written, with a warning.
 
 ```typescript
 import { clone, first } from "remeda";
@@ -485,11 +485,17 @@ class Money {
 }
 
 [new Money(5)].first()!.clone(); // Money's own clone, with a warning
+[new Money(5)].take(1).first()!.clone(); // the same
 ```
 
 A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
-though `chart` has a field `values`. Nor is a method of a class once `Omit` or `Pick` made another
-object of its fields.
+though `chart` has a field `values`. Nor is a method of a class, where the result is declared as
+`Omit` or `Pick`: that object has only the fields.
+
+typesugar doesn't work out which fields are left. When a field `keys` of `form` is a function,
+`form.omit(["keys"]).keys()` stays as written, warns, and fails at run time. Where the result type is a
+conditional type (remeda's `omit` and `pick`), the methods of a class count too. An annotation settles
+it: `const rest: Rest = form.omit(["keys"])`.
 
 **Where the type can't be told,** the call stays as written too, with a warning when an extension of
 that name is in scope. That is the case for:
@@ -501,8 +507,8 @@ that name is in scope. That is the case for:
 - a variable that starts as a part of a result (`let name = "a".toTeam().name`) and is given another value
 - a value that another file exports without a type annotation: `export const team = "a".toTeam()`
 
-There is no warning for a name that a built-in type (an array, a string, a number, a map, a set or a
-promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
+There is no warning here for a name that a built-in type (an array, a string, a number, a map, a set or
+a promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
 class field that is only set in the constructor, or for what a generator yields.
 
 **The result of an extension call itself,** with no `!`, property or `await` after it, is otherwise

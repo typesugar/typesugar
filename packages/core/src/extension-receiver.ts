@@ -60,7 +60,9 @@ export function receiverMatchesFirstParam(
 }
 
 /** What type parameters stand for; one that isn't in it can be anything. */
-export type TypeArguments = ReadonlyMap<ts.Type, readonly ts.Type[]>;
+export interface TypeArguments {
+  get(parameter: ts.Type): readonly ts.Type[] | undefined;
+}
 
 /**
  * How many arguments the rewrite of `recv.method(args)` passes: the receiver
@@ -151,12 +153,15 @@ export function inferredFrom(
     );
   }
   if (!(param.flags & ts.TypeFlags.Object)) return [];
-  const returned = ([sig]: readonly ts.Signature[]): ts.Type | undefined =>
-    sig && checker.getReturnTypeOfSignature(sig);
+  // An overloaded function can return what any of its signatures says.
+  const nextReturned = ([sig]: readonly ts.Signature[], given: readonly ts.Signature[]) =>
+    given.flatMap((other) =>
+      next(sig && checker.getReturnTypeOfSignature(sig), checker.getReturnTypeOfSignature(other))
+    );
   return [
-    ...next(returned(param.getCallSignatures()), returned(arg.getCallSignatures())),
+    ...nextReturned(param.getCallSignatures(), arg.getCallSignatures()),
     // `make: new (n: number) => T`, given a class.
-    ...next(returned(param.getConstructSignatures()), returned(arg.getConstructSignatures())),
+    ...nextReturned(param.getConstructSignatures(), arg.getConstructSignatures()),
     ...param.getProperties().flatMap((property) => {
       const own = checker.getPropertyOfType(arg, property.name);
       return own ? next(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own)) : [];

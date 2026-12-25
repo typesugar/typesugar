@@ -81,6 +81,7 @@ import {
   TypeclassRefSet,
   type TypeclassRef,
   isLinkedSource,
+  type TypeArguments,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
@@ -455,10 +456,16 @@ function warnOtherExtension(
   const nameOf = (ext: StandaloneExtensionInfo): string =>
     ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName;
   /** The one that a receiver of `type` is for, in the order of the rewrite: this file's own first. */
-  const extensionFor = (
-    type: ts.Type,
-    standsFor?: KnownType["standsFor"]
-  ): StandaloneExtensionInfo | undefined => {
+  const extensionFor = ({
+    type,
+    parameters,
+  }: Pick<KnownType, "type" | "parameters">): StandaloneExtensionInfo | undefined => {
+    const standsFor: TypeArguments = {
+      get(parameter) {
+        const known = parameters?.get(parameter);
+        return known && !known.isOpen ? known.couldBe.map((value) => value.type) : undefined;
+      },
+    };
     const env = { ...extensionImportEnv(ctx), standsFor };
     const { match } = chooseExtensionMatch(
       findLocalExtensionMatches(env, location, methodName, type, count)
@@ -470,11 +477,11 @@ function warnOtherExtension(
     ).match?.ext;
   };
   const others = [
-    extensionFor(receiver.type, receiver.standsFor ?? new Map()),
+    extensionFor(receiver),
     // `any` would accept every one of them.
     ...(receiver.couldBe ?? [])
-      .filter((type) => ctx.isTypeReliable(type))
-      .map((type) => extensionFor(type)),
+      .filter(({ type, isGuess }) => !isGuess && ctx.isTypeReliable(type))
+      .map(extensionFor),
   ];
   const other = others.find((ext) => ext !== undefined && nameOf(ext) !== nameOf(chosen));
   if (!other) return;
@@ -550,7 +557,8 @@ export function reportUnrewrittenSugaredReceiverCall(
  * module gave. A same-file extension always counts.
  *
  * Nothing is said of a name that arrays, strings and the like have a method of
- * (`map`, `values`): most likely, the value is one of those.
+ * (`map`, `values`): most likely, the value is one of those. That isn't so where imported
+ * extensions alone made the value and one of them takes the type that they `declared`.
  */
 function warnUnknownReceiver(
   ctx: MacroContextImpl,
@@ -558,7 +566,7 @@ function warnUnknownReceiver(
   node: ts.CallExpression,
   receiverType: ts.Type,
   /** The part of the receiver that has no type. */
-  { unknown, isAny }: Pick<SugaredType, "unknown" | "isAny">
+  { unknown, isAny, declared }: Pick<SugaredType, "unknown" | "isAny" | "declared">
 ): void {
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const checker = ctx.typeChecker;
@@ -579,7 +587,11 @@ function warnUnknownReceiver(
     );
   };
   try {
-    if (isBuiltInMethod(checker, name.text)) return;
+    // Without the method that the value may have, the extension would be called.
+    const isMeant =
+      declared &&
+      rewrittenExtensionCall(ctx, resolveExtensionFromImports, node as MethodCall, declared);
+    if (!isMeant && isBuiltInMethod(checker, name.text)) return;
     if (!mayHaveLocalExtension(ctx.sourceFile, name.text, env) && !isImported()) return;
   } catch (error) {
     ctx.reportWarning(

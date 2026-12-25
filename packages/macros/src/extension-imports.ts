@@ -282,10 +282,25 @@ export function isBuiltInMethod(checker: ts.TypeChecker, name: string): boolean 
   });
 }
 
-/** Is the member `name` of `type` a method of a class, which objects made with its fields don't have? */
+/**
+ * Is the member `name` of `type` a method of a class, which objects made with its fields don't have?
+ * `Array`, `Map` and the like are declared as an interface and a constructor of the same name.
+ */
 export function isClassMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const isConstructed = ({ name }: ts.InterfaceDeclaration): boolean => {
+    const { valueDeclaration: value } = checker.getSymbolAtLocation(name) ?? {};
+    return (
+      value !== undefined &&
+      ts.isVariableDeclaration(value) &&
+      checker.getTypeAtLocation(value).getConstructSignatures().length > 0
+    );
+  };
   return (ownMember(checker, type, name)?.declarations ?? []).some(
-    (decl) => ts.isMethodDeclaration(decl) && ts.isClassLike(decl.parent)
+    (decl) =>
+      (ts.isMethodDeclaration(decl) && ts.isClassLike(decl.parent)) ||
+      (ts.isMethodSignature(decl) &&
+        ts.isInterfaceDeclaration(decl.parent) &&
+        isConstructed(decl.parent))
   );
 }
 

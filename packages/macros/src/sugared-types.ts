@@ -33,6 +33,7 @@ import {
   skipWrappers,
 } from "@typesugar/core";
 import {
+  hasWithin,
   isArray,
   isDeclaredAny,
   isUninferred,
@@ -68,9 +69,14 @@ export interface RewrittenCall {
 
 /** An expression's type, or the innermost part of it that has none. */
 export type SugaredType =
-  | (KnownType & { unknown?: undefined; isAny?: undefined })
-  /** `isAny`: what the part reads or calls is declared to be `any`. */
-  | (Partial<Record<keyof KnownType, undefined>> & { unknown: ts.Expression; isAny?: boolean });
+  | (KnownType & { unknown?: undefined; isAny?: undefined; declared?: undefined })
+  | (Partial<Record<keyof KnownType, undefined>> & {
+      unknown: ts.Expression;
+      /** What the part reads or calls is declared to be `any`. */
+      isAny?: boolean;
+      /** The type that programs rely on (`KnownType.isDirect`), of a value that may have the method. */
+      declared?: ts.Type;
+    });
 
 /** Steps from an expression to what it is built on; more is a variable built on itself. */
 const MAX_STEPS = 500;
@@ -111,7 +117,8 @@ export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 
 export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): SugaredType {
   const { expression: receiver, name } = call.expression;
   const found = sugaredType(host, receiver);
-  return found.type && mayHaveOwn(host.checker, found, name.text) ? { unknown: receiver } : found;
+  if (!found.type || !mayHaveOwn(host.checker, found, name.text)) return found;
+  return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
 }
 
 /**
@@ -120,15 +127,32 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
  * extensions alone, whose type programs rely on.
  */
 function mayHaveOwn(checker: ts.TypeChecker, value: KnownType, name: string): boolean {
+  const { isDirect = false, isOpen = false, couldBe = [] } = value;
+  const type = checker.getNonNullableType(value.type);
   const has = (type: ts.Type, isCopy = false): boolean =>
     (type.flags & ts.TypeFlags.Any) !== 0 ||
     (type.isUnion()
       ? type.types.some((part) => has(part, isCopy))
-      : hasOwnMethod(checker, type, name) && !(isCopy && isClassMethod(checker, type, name)));
-  if (has(value.type)) return false;
+      : hasOwnMethod(checker, type, name)
+        ? !(isCopy && isClassMethod(checker, type, name))
+        : holdsFunctions(type));
+  /** `Record<string, () => void>` has a method of any name. */
+  const holdsFunctions = (type: ts.Type): boolean => {
+    const held = checker.getIndexTypeOfType(type, ts.IndexKind.String);
+    return held !== undefined && held.getCallSignatures().length > 0;
+  };
+  // A method that all of its type has is known, and so is what a call of it does.
+  const isKnown = isDirect || !type.isUnion() ? has(type) : type.types.every((part) => has(part));
+  if (isKnown) return false;
   return (
-    (value.isOpen === true && !value.isDirect) ||
-    (value.couldBe ?? []).some((type) => has(type, value.copies?.has(type)))
+    (isOpen && !isDirect) ||
+    (!isDirect && has(type)) ||
+    couldBe.some((other) => {
+      if (other.isGuess && isDirect) return false;
+      return other.isGuess === "any part"
+        ? hasWithin(checker, other, has)
+        : has(other.type, other.isCopy);
+    })
   );
 }
 
@@ -144,12 +168,12 @@ function typeOfParts(
     if (!saysWhatItIs(type) || isUninferred(checker, type)) {
       return { unknown: expr, isAny: isDeclaredAny(type) };
     }
-    const { standsFor = new Map() } = value;
-    if (!value.couldBe || isPrimitive(type)) return { type, standsFor };
+    const { parameters } = value;
+    if (!value.couldBe || isPrimitive(type)) return { type, parameters };
     // `value` is at least what its type says, and so is a part of it. That says enough of an
     // array; any other object may have more methods.
     return isArray(checker, type)
-      ? { type, standsFor, couldBe: [], hasOpenElements: true }
+      ? { type, parameters, couldBe: [], hasOpenElements: true }
       : { unknown: expr };
   };
 
@@ -204,7 +228,6 @@ function typeOfParts(
     const decl = symbol?.valueDeclaration;
     if (
       decl &&
-      symbol.declarations?.length === 1 &&
       ts.isVariableDeclaration(decl) &&
       ts.isIdentifier(decl.name) &&
       !decl.type &&
@@ -212,8 +235,9 @@ function typeOfParts(
       decl.getSourceFile() === expr.getSourceFile()
     ) {
       const first = typeOf(decl.initializer);
-      if (!first.type || isConstVariable(decl) || assignmentsTo(checker, decl).length === 0)
-        return first;
+      const isOnce = (symbol.declarations ?? []).filter(ts.isVariableDeclaration).length === 1;
+      if (!first.type || isConstVariable(decl)) return first;
+      if (isOnce && assignmentsTo(checker, decl).length === 0) return first;
       // Set from an extension call, it is most likely given another value of that kind
       // (`st = { ...st, name }`).
       return first.isDirect ? { ...first, isOpen: true } : { unknown: expr };
