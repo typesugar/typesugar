@@ -232,6 +232,7 @@ export {
   symbolOfPrintedName,
   usesParameter,
 } from "./checker-internals.js";
+export { importModeOf } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
