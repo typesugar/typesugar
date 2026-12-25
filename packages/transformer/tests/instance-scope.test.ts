@@ -102,6 +102,32 @@ export const out = g();
     ]);
   });
 
+  it("isn't used where a value hides the type's name", () => {
+    const { code, said } = transformed(`export function f() {
+  /** @derive(Eq) */ interface Row { n: number }
+  const row: Row = { n: 1 };
+  { const Row = 1; return summon<Eq<Row>>().equals(row, { n: Row }); }
+}
+`);
+    expect(said).toContain("[TS9009] No instance for `Eq<Row>` in scope");
+    expect(code).not.toMatch(/Row\.Eq\.equals/);
+  });
+
+  it("can be used in a function above it, also if another function has a type of its name", () => {
+    const { code, said } = transformed(`export function first() {
+  /** @derive(Eq) */ interface Row { a: string }
+  return summon<Eq<Row>>();
+}
+export function second() {
+  const eq = () => summon<Eq<Row>>();
+  /** @derive(Eq) */ interface Row { n: number }
+  return eq();
+}
+`);
+    expect(said).toBe("");
+    expect(code).toContain("const eq = () => Row.Eq;");
+  });
+
   it("is that of the nearest type, for one name in several blocks", () => {
     expect(
       outOf(`/** @derive(Eq) */ interface Row { a: string }

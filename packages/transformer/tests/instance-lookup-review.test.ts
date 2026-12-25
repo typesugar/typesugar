@@ -734,9 +734,12 @@ export const asked = (a: ${type}) => ask(a);
     expect(code).toMatch(/ask\(a, .*eqMap/);
   });
 
-  it("isn't one for another type", () => {
+  it.each([
+    ["with the types", typed("string[]")],
+    ["without them", "{ equals: () => true, notEquals: () => false }"],
+  ])("isn't one for another type: %s in its members", (_, value) => {
     const { code } = mainOf({
-      "main.ts": `${FILE("Eq<string[]>", typed("string[]"))}export const other = summon<Eq<number[]>>();
+      "main.ts": `${FILE("Eq<string[]>", value)}export const other = summon<Eq<number[]>>();
 `,
     });
     expect(code).toMatch(/other = .*eqNumber/);

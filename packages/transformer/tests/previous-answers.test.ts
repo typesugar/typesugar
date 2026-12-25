@@ -308,7 +308,7 @@ it("a long tag without an annotation, which 0.5 used only in implicit()", () => 
   expect(
     changes({
       "named.ts": `import type { Eq } from "@typesugar/std";
-export const lines: Eq<string[]> = ${EQ};`,
+/** @impl */ export const lines: Eq<string[]> = ${EQ};`,
       "main.ts": `import { implicit, summon } from "typesugar";
 import type { Eq } from "@typesugar/std";
 import { lines } from "./named.js";
@@ -361,6 +361,11 @@ export interface Box<T = string> { v: T }
       `/** @impl Clone<Box> */ export const cloneBox: Clone<Box> = null!;
 /** @derive(Clone) */ export interface W { f: { v: string } }`,
       "`f` is now copied by cloneBox. typesugar 0.5 ignored it",
+    ],
+    [
+      "one that lost a field in 0.5",
+      `${clone("cloneX", "X")}/** @derive(Clone) */ export interface W { f: { n: number; more?: string } }`,
+      "`f` is now copied by the derive itself. typesugar 0.5 used cloneX",
     ],
     [
       "one with a second instance, which has no tag",
