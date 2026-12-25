@@ -557,10 +557,12 @@
           title: "Answers so far",
           kind: "Part of the layer",
           today: "<p>TypeScript 6's checker remembers its own answers.</p>",
-          prop: "<p>Each answer is kept until an edit that its file can see. One message asks the usual questions about a file before it is expanded. Names in scope and a type's properties are fetched as lists.</p>",
+          prop: "<p>Each answer is kept until the next edit. Then the same questions about a file are asked again in one message. Before a file is expanded for the first time, one message asks the usual questions about it. A type's properties are fetched as a list.</p>",
           inputs: ["Answers from 7.1"],
           outputs: ["The same answer, without a message"],
-          decisions: ["Wave 4 (built): answers are carried over an edit that their file can't see"],
+          decisions: [
+            "Wave 4 (built): what macros found out about a file, and its errors, are kept over an edit that the file can't see",
+          ],
           checks: [
             "Messages on 16 files: 129,428 with nothing remembered, 24,459 remembered, 8,930 with every step",
           ],
