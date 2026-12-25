@@ -82,6 +82,9 @@ describe("a long tag and the type beside it", () => {
     ["Functor<Real>", "Functor<Real<unknown>>"],
     ["Functor<Real>", "Functor<Real<any>>"],
     ["Functor<Row>", "Functor<Row<object>>"],
+    // `any` says nothing, so the tag decides.
+    ["Functor<Real>", "Functor<any>"],
+    ["Eq<Box<P>>", "Eq<Box<any, any>>"],
     // TypeScript reports the missing type.
     ["Eq<Undeclared>", "Eq<Undeclared>"],
     // Nothing to compare: the tag decides.
@@ -109,6 +112,7 @@ describe("a long tag and the type beside it", () => {
     ["Eq<Mistyped>", "Eq<P>"],
     ["Functor<Real>", "Functor<OtherF>"],
     ["Functor<Real>", "Functor<Real<string>>"],
+    ["Functor<Real>", "Functor<unknown>"],
     ["Eq<Real>", "Eq<Real<string>>"],
     ["Eq<Box<number>>", "Eq<Box<number, unknown>>"],
     // Only a text, "Real", links the two.

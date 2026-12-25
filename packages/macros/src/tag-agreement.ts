@@ -122,6 +122,9 @@ class TagReader {
     const { checker } = this;
     const node = bare(written);
     const keyword = KEYWORDS.get(node.kind);
+    // `any` is no type to compare with: it was written to say nothing, or is
+    // what the checker gives for a name that it can't resolve.
+    if (type.flags & ts.TypeFlags.Any) return keyword === ts.TypeFlags.Any || undefined;
     if (keyword !== undefined) return (type.flags & keyword) !== 0;
     if (ts.isLiteralTypeNode(node)) return this.isLiteral(node, type);
     if (ts.isArrayTypeNode(node)) return this.isArrayOf(node.elementType, "Array", type, scope);
@@ -255,12 +258,10 @@ class TagReader {
     const symbol = this.symbolOf(node, scope);
     const bound = symbol && scope.bound?.get(symbol);
     if (bound) return this.names(bound.node, type, bound.scope);
-    // A name that isn't a type here names nothing that `type` could be. Two
-    // things may still be it: a type from a module that this program can't
-    // resolve, and one that is undeclared beside the tag too (TS2304).
+    // A name that isn't a type here names nothing that `type` could be, unless
+    // it is from a module that this program can't resolve.
     if (!symbol) {
-      const isUnresolved = ts.isImportTypeNode(node) && !this.moduleOf(node, scope);
-      return isUnresolved || type.flags & ts.TypeFlags.Any ? undefined : false;
+      return ts.isImportTypeNode(node) && !this.moduleOf(node, scope) ? undefined : false;
     }
     if (!symbol.declarations) return undefined;
     const given = node.typeArguments ?? [];
@@ -294,7 +295,8 @@ class TagReader {
     const decl = parameter.symbol.declarations?.find(ts.isTypeParameterDeclaration);
     const said = decl?.default ?? decl?.constraint;
     if (said && this.checker.getTypeFromTypeNode(said) === type) return true;
-    return !decl?.default && (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+    const isAny = (type.flags & ts.TypeFlags.Any) !== 0;
+    return isAny || (!decl?.default && (type.flags & ts.TypeFlags.Unknown) !== 0);
   }
 
   /**
