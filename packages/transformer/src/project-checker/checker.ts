@@ -13,7 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { Exported, prefetch } from "./prefetch.js";
+import { Exported, InTheSamePlace } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -63,25 +63,18 @@ export function createChecker(
     );
 
   const exported = new Exported(api, seven, questions);
-  const asked = new Set<ts.SourceFile>();
-  /** 7's node, after the usual questions about a file that macros see for the first time. */
-  const counterpart = (node: ts.Node | undefined): Node7 | undefined => {
-    const node7 = nodes.of(node);
-    if (!node7) return undefined;
-    const file = ts.getParseTreeNode(node)!.getSourceFile();
-    if (!asked.has(file)) {
-      asked.add(file);
-      if (asksAhead && isProjectSource(program, file)) {
-        prefetch(file, api, seven, nodes, questions);
-      }
-    }
-    return node7;
-  };
+  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions);
+  const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
   /** A question about a node; undefined for a node that 7 can't know. */
   const at = <T>(method: Method, node: ts.Node): T | undefined => {
     const node7 = counterpart(node);
-    return node7 && ask<T>(method, node7);
+    if (!node7) return undefined;
+    const parsed = ts.getParseTreeNode(node)!;
+    if (asksAhead && isProjectSource(program, parsed.getSourceFile())) {
+      inTheSamePlace.beforeAsking(method, parsed, node7);
+    }
+    return ask<T>(method, node7);
   };
   const typeAt = (method: Method, node: ts.Node) => objects.type(at<Type7>(method, node));
   const symbolAt = (method: Method, node: ts.Node) => objects.symbol(at<Symbol7>(method, node));

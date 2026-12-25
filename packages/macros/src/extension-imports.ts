@@ -113,7 +113,7 @@ export function findImportedExtensionMatches(
   const matches: ImportedExtensionMatch[] = [];
   if (!sourceFile?.statements) return matches;
 
-  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
+  let own: ReturnType<typeof receiverOwnMember> | undefined;
 
   const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
     let ext: StandaloneExtensionInfo | undefined;
@@ -129,11 +129,12 @@ export function findImportedExtensionMatches(
         argumentCount
       );
       if (!ext) return;
-      if (hasNativeMethod) return;
+      own ??= receiverOwnMember(env, methodName, receiverType);
+      if (own.hasNativeMethod) return;
       if (ext.qualifier !== undefined) {
         // A member of an imported object never replaces a native member,
         // callable or not.
-        if (hasNativeMember) return;
+        if (own.hasNativeMember) return;
         const instances = importedInstances(env, ident);
         // Not opted in: only an instance declared in a form that reads the
         // same from source and from a published `.d.ts` supplies its members:
@@ -225,7 +226,9 @@ function receiverOwnMember(
   }
   const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
   let hasNativeMethod = false;
-  if (own && hasNativeMember) {
+  if (own && hasNativeMember && own.flags & ts.SymbolFlags.Method) {
+    hasNativeMethod = true;
+  } else if (own && hasNativeMember) {
     try {
       // Callable once `undefined` is removed (an optional method is
       // `F | undefined` under strictNullChecks), or, for a union of
