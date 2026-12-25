@@ -882,9 +882,8 @@ Common causes:
 
 Solutions:
 - Use a concrete field type, or add @derive({typeclass}) / an @impl to the field's type
-- For a container field (Set, Map, Record) and Eq, declare its instance with the function
-  @typesugar/std has for it. The help gives the line to add, such as
-  /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
+- For a container field (Set, Map, Record), Eq and Clone use the instance for its contents. The
+  notes show the way to the one that is missing: it is the last of them that needs a declaration
 - Ord, Hash and Show look up an instance only for a primitive, an array or a tuple: for a
   type with another object in it, write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,

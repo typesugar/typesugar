@@ -139,15 +139,17 @@ v1 < v2; // true (operator overloading)
 
 Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so mutating the clone never changes the original.
 
-| Field type                                      | How it is copied                                                                                                      |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Primitives, literals, enums, functions          | As is                                                                                                                 |
-| Arrays, readonly arrays, tuples                 | Element by element (`xs.slice()`, `xs.map((e) => ...)`), unless an instance for the array is in scope                 |
-| `Date`, `Map`, `Set`, `RegExp`, typed arrays    | Into a new one (a `Map`'s keys are kept, its values cloned)                                                           |
-| A type with a `Clone` instance in scope         | Through that instance (`Address.Clone.clone(a.address)`, or your `@impl`)                                             |
-| Any other object type, or a discriminated union | Structurally, by these same rules, inlined (a union per variant)                                                      |
-| `any`, `unknown`, `object`, type parameters     | By reference: there is no type to clone by. A `Clone<any>`/`Clone<unknown>` instance in scope is used if there is one |
-| A class with no `Clone` instance                | By reference, with a warning: give it `@derive(Clone)` or an `@impl Clone<...>`                                       |
+| Field type                                       | How it is copied                                                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| Primitives, literals, enums                      | As is                                                                                                                 |
+| Arrays, readonly arrays, tuples                  | Element by element (`xs.slice()`, `xs.map((e) => ...)`), unless an instance for the array is in scope                 |
+| `Date`, `Map`, `Set`, `RegExp`, typed arrays     | Into a new one (a `Map`'s keys are kept, what else it holds is copied by these rules)                                 |
+| A type with a `Clone` instance in scope          | Through that instance (`Address.Clone.clone(a.address)`, or your `@impl`)                                             |
+| Any other object type, or a discriminated union  | Structurally, by these same rules, inlined (a union per variant)                                                      |
+| `any`, `unknown`, `object`, type parameters      | By reference: there is no type to clone by. A `Clone<any>`/`Clone<unknown>` instance in scope is used if there is one |
+| A class with no `Clone` instance                 | By reference, with a warning: give it `@derive(Clone)` or an `@impl Clone<...>`                                       |
+| A `Promise`, or another type of TypeScript's lib | By reference, with a warning                                                                                          |
+| A function                                       | An error, [TS9106](/errors/TS9106), unless its type has a `Clone`                                                     |
 
 The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: it is created with the original's prototype (`Object.create(Object.getPrototypeOf(a))`) and its own fields are copied onto it, so methods, getters, `instanceof` and a subclass's overrides all work on the copy, and no constructor runs.
 
@@ -459,7 +461,7 @@ interface User {
 
 typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.
 
-**For a field of any other type**, `Eq`, `Semigroup` and `Monoid` use the own derive of the field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: such a field is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. An enum for a `number`, or one member for a union, is [read in full too](./typeclasses.md#which-types-an-instance-serves), also further down. Any other instance could ignore part of the value, so it isn't used:
+**For a field of any other type**, `Eq`, `Clone`, `Semigroup` and `Monoid` use the own derive of the field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: such a field is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. An enum for a `number`, or one member for a union, is [read in full too](./typeclasses.md#which-types-an-instance-serves), also further down. Any other instance could ignore part of the value, so it isn't used:
 
 ```typescript
 import type { Eq } from "typesugar";
@@ -486,7 +488,7 @@ Methods and classes count too:
 - **A method**, or a field that holds a function, is the same when it takes and returns the same types: `() => void` and `(e?: Event) => void` are two. A generic or overloaded function, a constructor, or a function with properties is the same only where both types get it from one declaration. One gap is left: a function of a generic isn't compared, only the type arguments are. If `Form<T>` has `errors(): Partial<Record<keyof T, string>>`, an `Eq<Form<Note | Memo>>` serves a `Form<Memo>` too, and can leave out what `errors()` says about `by`.
 - **A class** is itself only, also inside another type: it is served by an instance for that class, and not by one for another class with the same fields. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
 
-`summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves). `Clone` doesn't. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo` above the type that uses it or in another file, or write one.
+`Clone` looks up its fields in the same way, and [copies those that have no instance](#clone-—-field-wise-copy). `summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves).
 
 ## Types a Derive Refuses
 
