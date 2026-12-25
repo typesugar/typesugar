@@ -356,7 +356,7 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
       [
         "{ u: 1 | Note }",
         "{ u: 1 | Note | Memo }",
-        "which declares `u` as Note | 1, not Note | Memo | 1",
+        "which declares `u` as Note | 1, not Note | 1 | Memo",
       ],
       ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
       [
@@ -470,7 +470,7 @@ const result = Doc.Clone.clone({ f: { n: 1, by: "me" } });`
     const box = `${noteAndMemo}interface Box<T = Note> { v: T }\n${eq("Box", "a.v.n === b.v.n", "eqBox")}`;
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box }`)).toEqual([]);
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box<Memo> }`)[0]).toMatch(
-      /^TS9106 [^]*`eqBox` is for Box<T>, which declares `v` as T, not Memo/
+      /^TS9106 [^]*`eqBox` is for Box<Note>, which holds Note, which has no `by`/
     );
   });
 

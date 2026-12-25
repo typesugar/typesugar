@@ -37,7 +37,10 @@ const INSTANCES = `import type { Feature, GeoJsonProperties, Point } from "geojs
 import type { Clone, Eq } from "@typesugar/std";
 import { derived } from "typesugar";
 
-/** Like Turf's cloneProperties: nested objects and arrays are copied too. */
+/**
+ * Like Turf's cloneProperties: nested objects and arrays are copied too.
+ * @impl
+ */
 export const cloneProperties: Clone<GeoJsonProperties> = {
   clone: (p) => (p === null ? null : JSON.parse(JSON.stringify(p))),
 };
@@ -198,7 +201,8 @@ describe("derived<TC<T>>() in an instances file, used from another file", () => 
   });
 
   it("a consumer of the published .d.ts finds the instance by its declared type", () => {
-    const d = emitDeclarations({ "geo-instances.ts": INSTANCES })["geo-instances.d.ts"];
+    const built = transformAll({ "geo-instances.ts": INSTANCES }).code;
+    const d = emitDeclarations(built)["geo-instances.d.ts"];
     const files: Files = { "geo-instances.d.ts": d, "use.ts": use(`import "./geo-instances";`) };
     const t = transformAll(files, ["use.ts"]);
     expect(transformErrors(t)).toEqual({});
@@ -209,7 +213,7 @@ describe("derived<TC<T>>() in an instances file, used from another file", () => 
     expect(out).toContain("eqPoint.equals(p1, p2)");
   });
 
-  it("two derived<Clone<Feature>>() in scope: the existing ambiguity error at the use site", () => {
+  it("two derived<Clone<Feature>>() in scope: TS9052 at each use", () => {
     const one = (name: string) => `import type { Feature } from "geojson";
 import type { Clone } from "@typesugar/std";
 import { derived } from "typesugar";
@@ -233,11 +237,9 @@ export const d = dup(sample);
     });
     expect(transformErrors(t)).toEqual({
       "use.ts": [
+        expect.stringMatching(/TS9052.*Clone<Feature<[^]*cloneFeatureA .* and cloneFeatureB /),
         expect.stringMatching(
-          /Ambiguous Clone instance for 'Feature': cloneFeatureA, cloneFeatureB are all in scope/
-        ),
-        expect.stringMatching(
-          /Ambiguous Clone instance for 'Feature.*' \(implicit parameter C\): cloneFeatureA, cloneFeatureB/
+          /TS9052[^]*implicit parameter: C[^]*cloneFeatureA .* and cloneFeatureB /
         ),
       ],
     });
@@ -374,6 +376,7 @@ export const eqFeature = derived<Eq<Feature>>();
 
   it("the same Eq<Feature> derives once the field's instance is supplied, and compares field by field", () => {
     const src = `${header}
+/** @impl */
 export const eqProperties: Eq<GeoJsonProperties> = {
   equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   notEquals: (a, b) => JSON.stringify(a) !== JSON.stringify(b),
@@ -554,8 +557,8 @@ export const d = derived<Eq<Date>>();
     // un-expanded stub, and the only error was at `m`'s line.
     for (const order of ["derived first", "summon first"]) {
       const lines = [
-        "export const m = derived<Eq<Map<string, number>>>();",
-        "export const s = summon<Eq<Map<string, number>>>();",
+        "export const m = derived<Eq<Promise<number>>>();",
+        "export const s = summon<Eq<Promise<number>>>();",
       ];
       if (order === "summon first") lines.reverse();
       const t = transformAll({
@@ -701,12 +704,12 @@ export const picked = derived<Eq<Pick<AppError, "message" | "code">>>();
     const t = transformAll({
       "use.ts": `import type { Eq } from "@typesugar/std";
 import { summon } from "typesugar";
-export const a = summon<Eq<Map<string, number>>>();
+export const a = summon<Eq<Promise<number>>>();
 `,
     });
     const errs = transformErrors(t)["use.ts"] ?? [];
     expect(errs).toHaveLength(1);
-    expect(errs[0]).not.toContain("derived<Eq<Map");
+    expect(errs[0]).not.toContain("derived<Eq<Promise");
     expect(errs[0]).toMatch(/built-in/);
   });
 });

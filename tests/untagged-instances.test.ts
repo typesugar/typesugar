@@ -464,7 +464,10 @@ describe("the instances that typesugar's packages declare", () => {
       expect(errors).toEqual(
         twice.map((two) => {
           const [type, names] = two.split(": ");
-          return expect.stringContaining(`instance for '${type}': ${names} are all in scope`);
+          const both = names.split(", ").map((name) => `${name} \\("@typesugar/${pkg}"\\)`);
+          return expect.stringMatching(
+            `\\[TS9052\\] .*\n.*${both.join(" and ")} are both for ${type}`
+          );
         })
       );
       const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));

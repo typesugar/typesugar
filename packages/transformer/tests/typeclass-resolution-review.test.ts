@@ -218,7 +218,9 @@ const showB: Show<Point> = { show: (p) => "B" };
 export const s = summon<Show<Point>>();`,
     });
     const errs = errors(t, "main.ts");
-    expect(errs.some((e) => /Ambiguous Show instance/.test(e.message))).toBe(true);
+    expect(errs.some((e) => /Two instances fit Show<Point> equally well/.test(e.message))).toBe(
+      true
+    );
     expect(errs.some((e) => /No instance found/.test(e.message))).toBe(false);
   });
 

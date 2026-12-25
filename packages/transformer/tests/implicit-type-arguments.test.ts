@@ -592,7 +592,7 @@ export const r = [fail(1, "s"), fail(1, new Error("x"))];
   it("an instance annotated with an alias is for what the alias stands for", () => {
     const r = results(`${CONV}
 type FromText<B> = Conv<string, B>;
-export const same: FromText<string> = { conv: (s) => "same:" + s };
+/** @impl */ export const same: FromText<string> = { conv: (s) => "same:" + s };
 /** @impl Conv<string, number> */
 export const size: FromText<number> = { conv: (s) => s.length };
 const s: string = "abc";
@@ -603,7 +603,7 @@ export const r = [n, t];
     const t = transform({
       "main.ts": `${HEAD}
 type ShowList<A> = Show<A[]>;
-export const flags: ShowList<boolean> = { show: (a) => "flags:" + a.length };
+/** @impl */ export const flags: ShowList<boolean> = { show: (a) => "flags:" + a.length };
 function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 export const r = [f([true]), () => f(true)];
 `,

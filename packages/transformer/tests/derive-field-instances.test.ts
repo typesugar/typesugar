@@ -134,11 +134,11 @@ export const eq = summon<Eq<Names>>();`;
     expect(eqOf(untagged.code["main.ts"])).toBe(eqOf(plain.code["main.ts"]));
   });
 
-  it("still uses an untagged instance for the elements of an array of objects", () => {
+  it("uses the instance in scope for the elements of an array of objects", () => {
     const { exports } = runs(
       main(`import type { Eq } from "@typesugar/std";
 interface Coin { cents: number }
-const about: Eq<Coin> = {
+/** @impl */ const about: Eq<Coin> = {
   equals: (a, b) => Math.abs(a.cents - b.cents) <= 1,
   notEquals: (a, b) => Math.abs(a.cents - b.cents) > 1,
 };

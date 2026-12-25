@@ -1296,7 +1296,7 @@ describe("tryRewriteTypeclassOperator", () => {
           "  add(a: A, b: A): A;",
           "}",
           "export interface Point { x: number; y: number; }",
-          "export const numericPoint: Numeric<Point> = { add: (a, b) => ({ x: a.x + b.x, y: a.y + b.y }) };",
+          "/** @impl */ export const numericPoint: Numeric<Point> = { add: (a, b) => ({ x: a.x + b.x, y: a.y + b.y }) };",
           "/** @syntax-operators Numeric */",
           "export const __activateNumericOps = true;",
         ].join("\n"),

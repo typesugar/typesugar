@@ -353,14 +353,15 @@ export { eqBag, helperToo };`,
     expect(
       said(`${STD}
 interface Coin { cents: number }
-const eqA: Eq<Coin> = ${EQ};
-const eqB: Eq<Coin> = ${EQ};
+/** @impl */ const eqA: Eq<Coin> = ${EQ};
+/** @impl */ const eqB: Eq<Coin> = ${EQ};
 /** @derive(Eq) */ interface T { coins: Coin[] }`)
     ).toEqual([
+      "warning: @impl Eq<Coin>: 'Coin.Eq' is already provided by 'eqA' in this file; no second companion generated for 'eqB'. Two instances of Eq<Coin> in one scope are ambiguous.",
       `error: [TS9052] Two instances fit Eq<Coin> equally well
   = note: The field is \`coins\`
   = note: eqA (main.ts:4) and eqB (main.ts:5) are both for Coin, and both are in this file
-  = help: Add /** @impl */ above the one to use`,
+  = help: Remove the @impl tag from all but the one to use`,
     ]);
   });
 });
