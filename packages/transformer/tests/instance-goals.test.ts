@@ -33,7 +33,7 @@ describe("TS9012", () => {
     const text = fs.readFileSync(path.join(here, "fixtures/instance-goals/refused.ts"), "utf8");
     const t = transformAll({ "refused.ts": text });
     const marked = text.split("\n").flatMap((l, i) => (l.endsWith("// TS9012") ? [i + 1] : []));
-    expect(marked.length).toBe(19);
+    expect(marked.length).toBe(21);
     expect(t.located["refused.ts"].map((d) => [d.line, d.message.slice(0, 8)])).toEqual(
       marked.map((line) => [line, "[TS9012]"])
     );

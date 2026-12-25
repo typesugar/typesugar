@@ -36,3 +36,8 @@ interface OtherF extends TypeFunction { readonly _: Other<this["__kind__"]> }
 interface _RealTag { readonly _tag: "Real" }
 /** @impl Functor<Real> */ export declare const byText: Functor<_RealTag>; // TS9012
 /** @impl Functor<Real> */ export declare const byMistake: Functor<OtherF>; // TS9012
+// A head that adds `null` or `undefined` would fit nearly every type.
+type Maybe<A> = A | null;
+type Gone<A> = A | undefined;
+/** @impl Eq<Maybe<A>> */ export declare function eqMaybe<A>(E: Eq<A>): Eq<Maybe<A>>; // TS9012
+/** @impl Eq<Gone<A>> */ export declare function eqGone<A>(E: Eq<A>): Eq<Gone<A>>; // TS9012
