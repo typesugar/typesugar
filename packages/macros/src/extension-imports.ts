@@ -51,9 +51,11 @@
 import * as ts from "typescript";
 import {
   acceptsArgumentCount,
+  declaredOnceAt,
   getOrCreateWeak,
   isJSDocTagAtLineStart,
   isSyntheticNode,
+  keepFor,
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
   type MacroContext,
@@ -129,10 +131,16 @@ export function mayImportExtension(
     may = providersIn(sourceFile).some(({ ident, optedIn }) => {
       if (ident.text === methodName) return true;
       try {
-        if (!optedIn && !isVariable(checker, ident)) return false;
-        const symbol = checker.getSymbolAtLocation(ident);
-        const member = symbol && checker.getTypeOfSymbol(symbol).getProperty(methodName);
-        return !!member && !isDefaultLibMember(member, program);
+        const symbol = importedSymbol(checker, ident);
+        if (!symbol || (!optedIn && !isVariable(symbol))) return false;
+        const find = (): boolean => {
+          const member = checker.getTypeOfSymbol(symbol).getProperty(methodName);
+          return !!member && !isDefaultLibMember(member, program);
+        };
+        const declared = declaredOnceAt(symbol);
+        if (!declared) return find();
+        const what = `what is declared at ${declared.place} has the member ${methodName}`;
+        return keepFor(program)(what, declared.file.fileName, find);
       } catch {
         // "Maybe": findImportedExtensionMatches asks again, and warns if it fails.
         return true;
@@ -143,11 +151,12 @@ export function mayImportExtension(
   return may;
 }
 
-function isVariable(checker: ts.TypeChecker, ident: ts.Identifier): boolean {
+const isVariable = (symbol: ts.Symbol | undefined): boolean =>
+  !!symbol && (symbol.flags & ts.SymbolFlags.Variable) !== 0;
+
+function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
   const symbol = checker.getSymbolAtLocation(ident);
-  const target =
-    symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  return !!target && (target.flags & ts.SymbolFlags.Variable) !== 0;
+  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
 /** An import that can provide extensions. */
@@ -211,7 +220,8 @@ export function findImportedExtensionMatches(
     let isInstance = false;
     try {
       // Its members only count if it is an instance, which is a variable.
-      if (!optedIn && ident.text !== methodName && !isVariable(checker, ident)) return;
+      if (!optedIn && ident.text !== methodName && !isVariable(importedSymbol(checker, ident)))
+        return;
       ext = checkImportedSymbolForExtension(
         checker,
         ident,

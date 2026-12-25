@@ -373,9 +373,16 @@ export class InstanceScanner {
 
     const results: ScannedInstance[] = [];
 
+    // The exports to look at. After an edit elsewhere, only those that something was found for.
+    const known = keepFor(program)("exports with instances", resolvedPath, () => ({
+      names: undefined as readonly string[] | undefined,
+    }));
     let exports: ts.Symbol[];
     try {
-      exports = typeChecker.getExportsOfModule(moduleSymbol);
+      exports =
+        known.names?.flatMap(
+          (name) => typeChecker.tryGetMemberInModuleExports(name, moduleSymbol) ?? []
+        ) ?? typeChecker.getExportsOfModule(moduleSymbol);
     } catch (error) {
       const decl = moduleSymbol?.declarations?.[0];
       if (decl) this.checkerFailed(decl, error, "the exports of this module");
@@ -384,15 +391,12 @@ export class InstanceScanner {
       return [];
     }
 
-    // The names that nothing was found for: after an edit elsewhere, they aren't looked at again.
-    const others = keepFor(program)("exports without instances", resolvedPath, () => new Set());
-    for (const sym of exports) {
-      if (others.has(sym.escapedName)) continue;
+    known.names = exports.flatMap((sym) => {
       const failures = this.failures;
       const instances = this.scanExport(typeChecker, sym, resolvedPath);
-      if (instances.length === 0 && this.failures === failures) others.add(sym.escapedName);
       results.push(...instances);
-    }
+      return instances.length > 0 || this.failures !== failures ? [sym.name] : [];
+    });
 
     cache.set(resolvedPath, results);
     return results;

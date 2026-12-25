@@ -528,6 +528,49 @@ export const arrays = { of: <A>(a: A): A[] => [a] };
     60_000
   );
 
+  // What was found in a module's exports is kept while neither it nor what it sees changes.
+  it("after edits beside, in and behind a module with an instance", async () => {
+    begin({}, { asks7: true });
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const show = (more: string): string =>
+      `${GUARD}/** @typeclass */\nexport interface Show<A> { show(a: A): string${more} }\n`;
+    write("show.ts", show(""));
+    const shapes = (
+      tag: string,
+      more = ""
+    ): string => `${GUARD}import type { Show } from "./show.js";
+export interface Dot { x: number }
+export const origin: Dot = { x: 0 };
+/** ${tag} */
+export const showDot = { show: (d: Dot): string => String(d.x) };
+`;
+    write("shapes.ts", shapes("@impl Show<Dot>"));
+    const use = (more: string): string => `${GUARD}import { summon } from "typesugar";
+import type { Show } from "./show.js";
+import { origin, showDot, type Dot } from "./shapes.js";
+export const text = summon<Show<Dot>>().show(origin);
+export const other = showDot;${more}
+`;
+    write("use.ts", use(""));
+    watch = new Watch();
+    const step = async (expected: string[]): Promise<void> => {
+      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+      expect(report).toEqual(fresh);
+      expect(codes(report)).toEqual(expected);
+    };
+    await step([]);
+    write("use.ts", use("\nexport const one = 1;"));
+    await step([]);
+    write("shapes.ts", shapes("Shows a dot."));
+    await step(["use.ts TS9001"]);
+    write("use.ts", use(""));
+    await step(["use.ts TS9001"]);
+    write("shapes.ts", shapes("@impl Show<Dot>"));
+    await step([]);
+    write("show.ts", show("; size(a: A): number"));
+    await step(["shapes.ts TS1360"]);
+  }, 60_000);
+
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {
     begin();
