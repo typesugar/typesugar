@@ -74,7 +74,7 @@ export interface Applicative<F> extends Apply<F> {
  * FlatMap typeclass interface (Apply + flatMap), for this package's HKT
  * instances. Named `MonadFlatMap`, not `FlatMap`: std's do-notation
  * `FlatMap` shares the bundled `index.d.ts` with it, and the
- * `@impl FlatMap<Effect>` tag there must name std's (PEP-060 item 13).
+ * `@impl FlatMap<EffectF>` tag there must name std's (PEP-060 item 13).
  */
 export interface MonadFlatMap<F> extends Apply<F> {
   readonly flatMap: <A, B>(fa: any, f: (a: A) => any) => any;
@@ -198,6 +198,8 @@ export function effectMonadError<E, R = never>(): MonadError<EffectF<E, R>, E> {
 
 /**
  * Functor instance for Chunk.
+ *
+ * @impl
  */
 export const chunkFunctor: Functor<ChunkF> = {
   map: (fa, f) => Chunk.map(fa, f),
@@ -205,6 +207,8 @@ export const chunkFunctor: Functor<ChunkF> = {
 
 /**
  * Foldable instance for Chunk.
+ *
+ * @impl
  */
 export const chunkFoldable: Foldable<ChunkF> = {
   foldLeft: (fa, b, f) => Chunk.reduce(fa, b, f),
@@ -238,6 +242,8 @@ export function chunkTraverse(): Traverse<ChunkF> {
 
 /**
  * Functor instance for Effect's Option.
+ *
+ * @impl
  */
 export const effectOptionFunctor: Functor<EffectOptionF> = {
   map: (fa, f) => Option.map(fa, f),
@@ -245,6 +251,8 @@ export const effectOptionFunctor: Functor<EffectOptionF> = {
 
 /**
  * Monad instance for Effect's Option.
+ *
+ * @impl
  */
 export const effectOptionMonad: Monad<EffectOptionF> = {
   map: (fa, f) => Option.map(fa, f),
