@@ -175,6 +175,21 @@ node untagged.mjs <repo> --list std=packages/std/src guides=docs
 
 **Pages that say an annotation is enough**, to change in Wave 1: `docs/guides/typeclasses.md:79` and `:274`, `docs/guides/specialize.md:63`, `docs/guides/do-notation.md:504` and `:576`, and `docs/errors/TS9107.md:25`, whose text comes from `packages/core/src/diagnostics.ts:786`.
 
+## `Json` and `Debug` on `main`
+
+[#312](https://github.com/typesugar/typesugar/pull/312) changed both derives after 0.5.0. So they were run again from the source of `main` (80bc1b2c3), in the way of its `json-derive-containers.test.ts`:
+
+| Field                                                        | `Json`                                 | `Debug`  |
+| ------------------------------------------------------------ | -------------------------------------- | -------- |
+| `Money`, also in a `Set`, with a tagged instance for it      | Ignores the instance: `{"cents":5}`    | The same |
+| `Set<string>`, `Map<string, number>`, `Record<string, Date>` | `["a"]`, `[["x",2]]`, `{"a":"1970-…"}` | The same |
+| `Date`, `string[]`                                           | `"1970-…"`, `["a","b"]`                | The same |
+| `[NaN, 1, Infinity]`                                         | `[null,1,null]`                        | The same |
+| `Set<string> \| string[]`                                    | TS9106                                 | `["a"]`  |
+| A type that extends `Set<string>`                            | TS9106                                 | `["a"]`  |
+| A class, a `Promise`, a `Set` of functions                   | `{"url":"u"}`, `{}`, `[null]`          | The same |
+| `v: A` in a generic interface                                | Accepted                               | Accepted |
+
 ## A library built with `removeComments`
 
 `repros/remove-comments/` is a library with a derived `Money.Eq`, a tagged `eqItem` and a `derived` constant `eqLot`, and a project that uses it. `run.sh <path> comments` builds it both ways on 0.5.0:
