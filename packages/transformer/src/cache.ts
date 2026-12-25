@@ -481,9 +481,10 @@ interface ManifestEntry {
  * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
  * carry the imports that led to their dependencies. "6": the dependencies
  * include the files that macros read. "7": entries say what `erasableSyntaxOnly`
- * rejects in the source.
+ * rejects in the source. "8": a diagnostic can be information (TS9602), which was
+ * a warning.
  */
-const DISK_CACHE_VERSION = "7";
+const DISK_CACHE_VERSION = "8";
 
 let cachedTypesugarVersion: string | undefined;
 

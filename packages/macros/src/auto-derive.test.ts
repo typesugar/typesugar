@@ -267,6 +267,28 @@ describe("derivation disk cache", () => {
     });
   });
 
+  // The key doesn't say which instances are in scope for a primitive or an array.
+  it("output that can use an instance of the file is not, and none is read for it", () => {
+    const item = (own: string) => `import type { Eq } from "@typesugar/std";
+${own}const caseless: Eq<string> = { equals: () => true, notEquals: () => false };
+export interface Item { name: string }`;
+    const derive = (own: string) =>
+      withStubCache(item(own), (ctx, writes) => {
+        clearDerivationCaches();
+        const { expansionCache } = ctx as { expansionCache?: { get: () => string } };
+        expansionCache!.get = () => `"from the cache"`;
+        const { expression } = tryDeriveViaGeneric(ctx, stdTypeclass("Eq"), "Item");
+        const code = ts
+          .createPrinter()
+          .printNode(ts.EmitHint.Expression, expression!, ctx.sourceFile);
+        return { code, writes };
+      });
+    expect(derive("").code).toBe(`"from the cache"`);
+    const { code, writes } = derive("/** @impl */ ");
+    expect(code).toContain("caseless.equals(a.name, b.name)");
+    expect(writes).toEqual([]);
+  });
+
   it("a registered strategy's output is not", () => {
     const name = `${TEST_TC_PREFIX}DiskCustom`;
     const typeName = `${TEST_TC_PREFIX}DiskCustomType`;

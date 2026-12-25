@@ -666,9 +666,14 @@ describe("expandDeriveDecorator", () => {
       (ctx, sourceFile) => {
         const fn = sourceFile.statements.find(ts.isFunctionDeclaration)!;
         const decorator = ts.factory.createDecorator(ts.factory.createIdentifier("derive"));
-        const result = expandDeriveDecorator(ctx, false, decorator, fn, [
-          ts.factory.createIdentifier("Eq"),
-        ]);
+        const result = expandDeriveDecorator(
+          ctx,
+          false,
+          decorator,
+          fn,
+          [ts.factory.createIdentifier("Eq")],
+          []
+        );
         expect(result).toBeUndefined();
         const diags = ctx.getDiagnostics();
         expect(diags.some((d) => d.severity === "error")).toBe(true);
@@ -691,9 +696,14 @@ describe("expandDeriveDecorator", () => {
       (ctx, sourceFile) => {
         const iface = sourceFile.statements.find(ts.isInterfaceDeclaration)!;
         const decorator = ts.factory.createDecorator(ts.factory.createIdentifier("derive"));
-        const result = expandDeriveDecorator(ctx, false, decorator, iface, [
-          ts.factory.createStringLiteral("not-an-identifier"),
-        ]);
+        const result = expandDeriveDecorator(
+          ctx,
+          false,
+          decorator,
+          iface,
+          [ts.factory.createStringLiteral("not-an-identifier")],
+          []
+        );
         // No identifier args, so nothing successfully expands.
         expect(result).toBeUndefined();
         const diags = ctx.getDiagnostics();
@@ -710,9 +720,14 @@ describe("expandDeriveDecorator", () => {
       (ctx, sourceFile) => {
         const iface = sourceFile.statements.find(ts.isInterfaceDeclaration)!;
         const decorator = ts.factory.createDecorator(ts.factory.createIdentifier("derive"));
-        const result = expandDeriveDecorator(ctx, false, decorator, iface, [
-          ts.factory.createIdentifier("__DefinitelyNotARegisteredDerive__"),
-        ]);
+        const result = expandDeriveDecorator(
+          ctx,
+          false,
+          decorator,
+          iface,
+          [ts.factory.createIdentifier("__DefinitelyNotARegisteredDerive__")],
+          []
+        );
         expect(result).toBeUndefined();
         const diags = ctx.getDiagnostics();
         expect(

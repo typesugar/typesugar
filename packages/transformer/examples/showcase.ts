@@ -129,7 +129,13 @@ typeAssert<
 typeAssert<
   Extends<
     TransformDiagnostic,
-    { file: string; start: number; length: number; message: string; severity: "error" | "warning" }
+    {
+      file: string;
+      start: number;
+      length: number;
+      message: string;
+      severity: "error" | "warning" | "info";
+    }
   >
 >();
 

@@ -6,6 +6,10 @@
 **Absorbs:** [PEP-052](PEP-052-import-scoped-macro-activation.md) Phase D (the "inlining registry" phase)
 **Relates to:** [PEP-004](PEP-004-source-based-typeclass-features.md) (source-based typeclass features), [PEP-032](PEP-032-macro-expansion-import-emission.md) (self-contained expansions)
 
+> **Since December 2026** a skipped specialization (TS9602) is information, not a warning: `typesugar expand` prints it
+> and the editor shows it as a hint. `// @no-specialize-warn` is gone, because there is no warning to turn off. Read
+> "warning" below as this PEP's decision at the time.
+
 ## Summary
 
 Specialization (zero-cost inlining of typeclass dictionary methods at call sites)

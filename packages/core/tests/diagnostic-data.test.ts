@@ -74,6 +74,16 @@ describe("importEdit", () => {
     expect(importEdit(parse(`import { a } from "m";`), "m", [{ name: "a" }])).toBeUndefined();
     expect(importEdit(parse(`import "m";`), "m", [])).toBeUndefined();
   });
+
+  it("imports a default export, into the file's import where that has none", () => {
+    const x = [{ name: "x", isDefault: true }];
+    expect(addImport(`import { a } from "m";\n`, "m", x)).toBe(`import x, { a } from "m";\n`);
+    expect(addImport(`import * as m from "m";\n`, "m", x)).toBe(`import x, * as m from "m";\n`);
+    // TypeScript has no `import type x, { a }`, and a value can't join a type import.
+    for (const text of [`import type { A } from "m";`, `import y from "m";`, `import "m";`]) {
+      expect(addImport(text, "m", x)).toBe(`${text}\nimport x from "m";`);
+    }
+  });
 });
 
 describe("JSDoc edits", () => {

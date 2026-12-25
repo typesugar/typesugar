@@ -67,6 +67,27 @@ describe("node loader compile: class fields with no tsconfig target", () => {
   });
 });
 
+describe("node loader compile: messages", () => {
+  it("prints warnings, and no information (TS9602)", () => {
+    const dir = makeProject(
+      { module: "ESNext", moduleResolution: "Bundler", strict: true, skipLibCheck: true },
+      {
+        "m.ts":
+          `import { ordNumber, type Ord } from "@typesugar/std";\n${MACRO}` +
+          `const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);\n` +
+          `export const m = max(1, 2, ordNumber);\n`,
+      }
+    );
+    const messages: string[] = [];
+    createLoaderCompiler({ warn: (m) => void messages.push(m) }).compile(
+      path.join(dir, "m.ts"),
+      "module"
+    );
+    // Only TS9705: the file has no `import "typesugar/required"`.
+    expect(messages).toEqual([expect.stringContaining("typesugar/required")]);
+  });
+});
+
 describe("node loader compile: JSX", () => {
   // TypeScript only accepts an upper-case `.TSX` where file names are
   // case-insensitive (macOS, Windows); on Linux it is not a TypeScript file.

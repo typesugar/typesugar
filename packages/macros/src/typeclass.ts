@@ -69,6 +69,7 @@ import {
   type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
+  isJSDocTagAtLineStart,
   isSyntheticNode,
   packageNameOfSourceFile,
   resolveModuleInProgram,
@@ -96,6 +97,8 @@ import {
   type ResolutionTrace,
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
+import type { AmbiguousField, FieldUse } from "./field-instances.js";
+import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
 import {
   globalResolutionScope,
@@ -109,6 +112,7 @@ import {
   TS9008,
   TS9010,
   TS9011,
+  TS9012,
   TS9101,
   TS9103,
   TS9106,
@@ -123,6 +127,7 @@ import {
   type UnionMember,
 } from "./union-members.js";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
+import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
@@ -1418,6 +1423,67 @@ function implArgsFromAnnotation(
   return { tcName: type.typeName.text, typeName: getNodeText(type.typeArguments[0]) };
 }
 
+/** Is the text after `@impl` a type, and not a note? It is only parsed to tell. */
+function isTypeText(text: string): boolean {
+  const { statements } = ts.createSourceFile("tag.ts", `type X = ${text};`, ts.ScriptTarget.Latest);
+  return statements.length === 1 && ts.isTypeAliasDeclaration(statements[0]);
+}
+
+/** The `@impl` tag on the statement of a constant. */
+function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
+  const statement = ts.isVariableDeclaration(target) ? target.parent?.parent : target;
+  return (
+    statement &&
+    ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
+  );
+}
+
+const onOneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Report a tag that names another instance than the type beside it: the
+ * constant's annotation, or the type of its value if it has none (TS9012).
+ */
+function tagDisagrees(
+  ctx: MacroContext,
+  tag: string,
+  typeclass: TypeclassRef,
+  decl: ts.VariableDeclaration
+): boolean {
+  // The tag and the type beside it are read at one place, so one text is one
+  // type, also where the checker has another for it than was written.
+  const written = decl.type ?? derivedCallOf(decl)?.typeArguments?.[0];
+  if (written && onOneLine(getNodeText(written)) === onOneLine(tag)) return false;
+  let type: ts.Type;
+  try {
+    type = ctx.typeChecker.getTypeAtLocation(decl);
+    if (tagAgreement(ctx.program, tag, typeclass, type, decl) !== "differs") return false;
+  } catch (error) {
+    ctx.reportWarning(
+      decl,
+      `couldn't compare @impl ${tag} with the type beside it ` +
+        `(${error instanceof Error ? error.message : String(error)}); the tag is not checked.`
+    );
+    return false;
+  }
+  // As it is written, where it is.
+  const typeText = written
+    ? onOneLine(getNodeText(written))
+    : ctx.typeChecker.typeToString(type, decl, ts.TypeFormatFlags.NoTruncation);
+  const name = getNodeText(decl.name);
+  ctx
+    .diagnostic(TS9012)
+    .at(implTagOf(decl) ?? decl)
+    .withArgs({ reason: `it says ${tag}, but the type of ${name} is ${typeText}` })
+    .help(
+      decl.type
+        ? "Write /** @impl */, which reads the type beside it, or correct the type"
+        : `Write /** @impl ${typeText} */`
+    )
+    .emit();
+  return true;
+}
+
 /**
  * Attribute macro to register a typeclass instance.
  *
@@ -1459,35 +1525,45 @@ export const implAttribute = defineAttributeMacro({
     let isHKTInstance = false;
 
     const firstArg = args[0];
+    const text = firstArg && ts.isStringLiteral(firstArg) ? firstArg.text : undefined;
+    // "Typeclass<Type>"
+    const parsed = text === undefined ? null : parseTypeclassInstantiation(text);
 
-    if (args.length === 0) {
-      // Bare `/** @impl */` (PEP-052's design example): the typeclass and
+    if (parsed) {
+      tcName = parsed.typeclassName;
+      typeName = parsed.forType;
+      isHKTInstance = isHktImpl(ctx, tcName, target);
+    } else if (text !== undefined && isTypeText(text)) {
+      ctx
+        .diagnostic(TS9012)
+        .at(implTagOf(target) ?? target)
+        .withArgs({ reason: `it says ${text}, and not a typeclass applied to a type` })
+        .help(
+          "Write /** @impl */, which reads the type beside it, or name both, as in " +
+            "/** @impl Eq<Money> */"
+        )
+        .emit();
+      return target;
+    } else if (args.length === 0 || text !== undefined) {
+      // Bare `/** @impl */`, perhaps with a note after it: the typeclass and
       // type come from the const's `: TC<T>` annotation, as the instance
       // scanner already reads it (audit/FABLE-AUDIT-2026-11.md F19).
       const fromAnnotation = implArgsFromAnnotation(target);
       if (!fromAnnotation) {
-        ctx.reportError(
-          target,
-          "@impl needs the typeclass and type: write /** @impl Typeclass<Type> */, or annotate the const as `: Typeclass<Type>`"
-        );
+        ctx
+          .diagnostic(TS9012)
+          .at(implTagOf(target) ?? target)
+          .withArgs({ reason: "it names no instance, and has no type beside it to read" })
+          .help(
+            "Write the type beside it, as in `const eqMoney: Eq<Money> = ...`, or name the instance " +
+              "in the tag: /** @impl Eq<Money> */"
+          )
+          .emit();
         return target;
       }
       tcName = fromAnnotation.tcName;
       typeName = fromAnnotation.typeName;
       isHKTInstance = isHktImpl(ctx, tcName, target);
-    } else if (ts.isStringLiteral(firstArg)) {
-      const text = firstArg.text;
-
-      // Check for "Typeclass<Type>" format using bracket-aware parser
-      const parsed = parseTypeclassInstantiation(text);
-      if (parsed) {
-        tcName = parsed.typeclassName;
-        typeName = parsed.forType;
-        isHKTInstance = isHktImpl(ctx, tcName, target);
-      } else {
-        // Simple type name - typeclass comes from type annotation
-        typeName = text;
-      }
     } else if (ts.isIdentifier(firstArg)) {
       // @impl(Typeclass, Type) format
       if (args.length < 2) {
@@ -1559,6 +1635,9 @@ export const implAttribute = defineAttributeMacro({
     } else {
       tcRef = implTypeclassAt(ctx, tcName, target);
       if (!tcRef) return target;
+      if (parsed && decl && tagDisagrees(ctx, `${tcName}<${typeName}>`, tcRef, decl)) {
+        return target;
+      }
       tcName = tcRef.name;
     }
 
@@ -1705,7 +1784,13 @@ export const implAttribute = defineAttributeMacro({
     // A multi-parameter typeclass (`@impl Destructure<typeof Some, Option<A>, A>`)
     // has no single type to hang a companion on; the instance is found by its
     // own resolver (std match-extractors.ts), so there is nothing to warn about.
-    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName)) {
+    // Nor is there one for an instance in a function: a namespace isn't allowed
+    // there (TS1235), and it would hide the type's own value (`new Point()`).
+    const isLocal =
+      ts.isVariableDeclaration(target) &&
+      ts.isVariableStatement(target.parent?.parent ?? target) &&
+      isInFunctionOrBlock(target.parent.parent);
+    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName) && !isLocal) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
       const key = `${typeName}.${companionName}`;
@@ -2554,7 +2639,15 @@ export function summonInstanceExpression(
     });
   }
 
+  if (derivationResult.ambiguous) {
+    reportAmbiguousField(ctx, errorNode, typeclass, derivationResult.ambiguous);
+    return undefined;
+  }
   if (derivationResult.expression) {
+    if (!isSyntheticNode(innerType)) {
+      const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
+      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult.fieldUses ?? []);
+    }
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
     const derived = derivationResult.expression;
@@ -2867,134 +2960,6 @@ function freeTypeParameters(ctx: MacroContext, typeNode: ts.TypeNode): string[] 
   return names;
 }
 
-/** The `@impl` tag text on the statement declaring `decl`, if any. */
-function implTagText(decl: ts.VariableDeclaration): string | undefined {
-  for (const tag of ts.getJSDocTags(decl.parent.parent)) {
-    if (tag.tagName.text !== "impl") continue;
-    const c = typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-    if (c) return c.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
-  }
-  return undefined;
-}
-
-/** Split a type-argument list at its top-level commas: `A, B<C, D>` → `["A", "B<C, D>"]`. */
-function splitTypeArgs(text: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "<" || c === "(" || c === "[" || c === "{") depth++;
-    else if ((c === ">" && text[i - 1] !== "=") || c === ")" || c === "]" || c === "}") depth--;
-    else if (c === "," && depth === 0) {
-      out.push(text.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  out.push(text.slice(start).trim());
-  return out.filter((t) => t.length > 0);
-}
-
-/**
- * Whether the type text of an `@impl` tag (`number[]`, `P2`, `Box<number>`)
- * denotes the same type as `node`, the type argument of `derived<TC<T>>()`,
- * as seen from `location`. By identity, not spelling (CLAUDE.md): names are
- * resolved in scope through imports and aliases, and compared by declared
- * type (so `type P2 = Pt` is `Pt`); `X[]` and `Array<X>` are one type;
- * keywords by the checker's intrinsic type; type arguments recursively. A
- * form this doesn't model (a union, an object literal) falls back to the
- * text with whitespace removed.
- */
-function tagTypeMatches(
-  checker: ts.TypeChecker,
-  text: string,
-  node: ts.TypeNode,
-  location: ts.Node,
-  warn: (message: string) => void
-): boolean {
-  const t = text.trim();
-  const sameText = () => t.replace(/\s+/g, "") === getNodeText(node).replace(/\s+/g, "");
-  // Normalize `X[]` / `Array<X>` / `ReadonlyArray<X>` on both sides.
-  const textElem = /^(.*)\[\]$/.exec(t)?.[1];
-  const nodeElem = ts.isArrayTypeNode(node)
-    ? node.elementType
-    : ts.isTypeOperatorNode(node) &&
-        node.operator === ts.SyntaxKind.ReadonlyKeyword &&
-        ts.isArrayTypeNode(node.type)
-      ? node.type.elementType
-      : undefined;
-  const parsed = parseTypeInstantiation(t);
-  const unalias = (sym: ts.Symbol | undefined): ts.Symbol | undefined =>
-    sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
-  // A name in scope at the tag, resolved through the checker; a qualified
-  // one (`geo.Point` with `import * as geo`, or a namespace member) by its
-  // first segment in scope, then each member of the module or namespace.
-  const lookup = (name: string): ts.Symbol | undefined => {
-    const [first, ...rest] = name.split(".");
-    // `resolveName`, as the checker reads a name: for an exported declaration
-    // of the file, `getSymbolsInScope` lists a stand-in without its type.
-    const meaning = rest.length > 0 ? ts.SymbolFlags.Namespace : ts.SymbolFlags.Type;
-    let sym = unalias(checker.resolveName(first, location, meaning, false));
-    for (const member of rest) {
-      if (!sym) return undefined;
-      sym = unalias(checker.getExportsOfModule(sym).find((x) => x.name === member));
-    }
-    return sym;
-  };
-  const nodeSymbol = (n: ts.TypeReferenceNode): ts.Symbol | undefined => {
-    let sym = checker.getSymbolAtLocation(n.typeName);
-    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    return sym;
-  };
-  const sameDeclaredType = (a: ts.Symbol | undefined, b: ts.Symbol | undefined) =>
-    !!a &&
-    !!b &&
-    (a === b || checker.getDeclaredTypeOfSymbol(a) === checker.getDeclaredTypeOfSymbol(b));
-  const isArraySymbol = (sym: ts.Symbol | undefined) =>
-    !!sym && (sym === lookup("Array") || sym === lookup("ReadonlyArray"));
-  try {
-    if (textElem !== undefined || nodeElem) {
-      const tElem =
-        textElem ??
-        (parsed && isArraySymbol(lookup(parsed.base)) ? splitTypeArgs(parsed.args)[0] : undefined);
-      const nElem =
-        nodeElem ??
-        (ts.isTypeReferenceNode(node) &&
-        node.typeArguments?.length === 1 &&
-        isArraySymbol(nodeSymbol(node))
-          ? node.typeArguments[0]
-          : undefined);
-      if (tElem !== undefined && nElem) {
-        return tagTypeMatches(checker, tElem, nElem, location, warn);
-      }
-      return sameText();
-    }
-    if (ts.isTypeReferenceNode(node)) {
-      const base = parsed ? parsed.base : t;
-      if (!/^[A-Za-z_$][\w$.]*$/.test(base)) return sameText();
-      const tArgs = parsed ? splitTypeArgs(parsed.args) : [];
-      const nArgs = node.typeArguments ?? [];
-      if (!sameDeclaredType(lookup(base), nodeSymbol(node))) {
-        // `Array<number>` vs `number[]` is handled above; anything else differs.
-        return false;
-      }
-      return (
-        tArgs.length === nArgs.length &&
-        tArgs.every((a, i) => tagTypeMatches(checker, a, nArgs[i], location, warn))
-      );
-    }
-    // Keywords (`number`): the checker's intrinsic types are singletons.
-    if (ts.SyntaxKind.FirstKeyword <= node.kind && node.kind <= ts.SyntaxKind.LastKeyword) {
-      return t === getNodeText(node).trim();
-    }
-    return sameText();
-  } catch (e) {
-    // Visible degrade (CLAUDE.md): the comparison falls back to the text.
-    warn(`(${e instanceof Error ? e.message : String(e)}); comparing the @impl tag as text.`);
-    return sameText();
-  }
-}
-
 function derivedInstanceExpression(
   ctx: MacroContext,
   callExpr: ts.CallExpression,
@@ -3072,52 +3037,6 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  // An @impl tag is optional (the initializer says what the instance is), but
-  // one that names something else is a contradiction.
-  const tag = implTagText(decl);
-  if (tag !== undefined) {
-    const parsed = parseTypeInstantiation(tag);
-    // Compared through the checker (tagTypeMatches): the tag's typeclass by
-    // identity (alias-resolved, as `tcName` is), and its type argument as a
-    // type, so `@impl Eq<number[]>` agrees with derived<Eq<Array<number>>>()
-    // and an alias of the type agrees with the type.
-    const tagArgs = parsed ? splitTypeArgs(parsed.args) : [];
-    // The tag's typeclass is what its name means at the declaration, by
-    // identity; a name that means no type there names no typeclass, so the
-    // tag doesn't match (never compared by its spelling).
-    let tagTc: TypeclassRef | undefined;
-    let unchecked = false;
-    if (parsed) {
-      try {
-        tagTc = resolveTypeclassNameAt(ctx.typeChecker, parsed.base, decl, ctx.program);
-      } catch (e) {
-        unchecked = true;
-        ctx.reportWarning(
-          decl,
-          `couldn't resolve the typeclass of @impl ${tag} with the type checker ` +
-            `(${e instanceof Error ? e.message : String(e)}); the tag is not checked.`
-        );
-      }
-    }
-    const same =
-      unchecked ||
-      (parsed !== undefined &&
-        tagTc !== undefined &&
-        sameTypeclassRef(tagTc, typeclass) &&
-        tagArgs.length === 1 &&
-        tagTypeMatches(ctx.typeChecker, tagArgs[0], innerType, decl, (m) =>
-          ctx.reportWarning(decl, `couldn't compare @impl ${tag} with the type checker ${m}`)
-        ));
-    if (!same) {
-      ctx.reportError(
-        callExpr,
-        `@impl ${tag} doesn't match derived<${tcName}<${typeText}>>(): the instance is the ` +
-          `one derived<...>() names. Remove the tag (it is optional), or make it @impl ${tcName}<${typeText}>.`
-      );
-      return undefined;
-    }
-  }
-
   const { tryDeriveViaGeneric, hasGenericDerivation } =
     require("./auto-derive.js") as typeof import("./auto-derive.js");
   const subject = derivedSubject(ctx, innerType, { at: callExpr, tcName });
@@ -3133,7 +3052,13 @@ function derivedInstanceExpression(
     subject.concrete,
     subject.symbol
   );
+  if (result.ambiguous) {
+    reportAmbiguousField(ctx, callExpr, typeclass, result.ambiguous);
+    return undefined;
+  }
   if (result.expression) {
+    const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
+    reportFieldUses(ctx, callExpr, typeclass, type, result.fieldUses ?? []);
     // As @derive's companion const: the initializer needs no parentheses.
     let expr = result.expression;
     while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
@@ -3543,7 +3468,9 @@ export class GenericDeriveError extends Error {
     /** The fields that hold a function, when they are why (TS9101). */
     readonly functionFields?: DerivationResult["functionFields"],
     /** Why nothing tells the union's members apart, when that is why (TS9103). */
-    readonly unionProblem?: string
+    readonly unionProblem?: string,
+    /** The field that two instances fit equally well, when that is why (TS9052). */
+    readonly ambiguous?: AmbiguousField
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3573,6 +3500,10 @@ export function reportGenericDeriveFailure(
       reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
       return;
     }
+    if (error.ambiguous) {
+      reportAmbiguousField(ctx, node, { name: error.typeclass }, error.ambiguous);
+      return;
+    }
     const builder = ctx
       .diagnostic(TS9106)
       .at(node)
@@ -3593,7 +3524,92 @@ export function reportGenericDeriveFailure(
 export interface GenericDeriveExpansion {
   /** Statements to insert (may include companion const + namespace). */
   statements: ts.Statement[];
+  /**
+   * For a type declared in a function or a block, in place of `statements`: a
+   * `namespace` isn't allowed there (TS1235). {@link withDeriveMembers} writes
+   * the members of all the type's derives together.
+   */
+  member?: DeriveMember;
   registryEntry: InstanceInfo;
+  /** The instances that the fields use, for {@link reportFieldUses}. */
+  fieldUses: readonly FieldUse[];
+}
+
+/** An instance derived for a type in a function: `Local.Eq` is `name` "Eq" and its value. */
+export interface DeriveMember {
+  name: string;
+  value: ts.Expression;
+}
+
+/** Whether `node` is declared where TypeScript allows no `namespace`: in a function or a block. */
+function isInFunctionOrBlock(node: ts.Node): boolean {
+  const { parent } = ts.getOriginalNode(node);
+  return !!parent && !ts.isSourceFile(parent) && !ts.isModuleBlock(parent);
+}
+
+/**
+ * Write the instances derived for `target`, the type `name` in a function or a
+ * block, so that `Local.Eq` reads them, as it reads the `namespace` of a type
+ * at the top level. A class gets static members (`static readonly Eq = { ... }`).
+ * An interface or an alias gets a constant (`const Local = { Eq: { ... } }`),
+ * or, where a derive wrote a function of that name (`Destructure`),
+ * properties of it (`Local.Eq = { ... }`). `extras` has what the derives
+ * wrote; the result is the target and the extras to use.
+ */
+export function withDeriveMembers(
+  target: ts.Node,
+  name: string,
+  members: readonly DeriveMember[],
+  extras: readonly ts.Statement[]
+): { target: ts.Node; extras: ts.Statement[] } {
+  const f = ts.factory;
+  if (ts.isClassDeclaration(target)) {
+    const keywords = [ts.SyntaxKind.StaticKeyword, ts.SyntaxKind.ReadonlyKeyword] as const;
+    const statics = members.map((m) =>
+      f.createPropertyDeclaration(
+        keywords.map((kind) => f.createModifier(kind)),
+        m.name,
+        undefined,
+        undefined,
+        m.value
+      )
+    );
+    const { modifiers, typeParameters, heritageClauses } = target;
+    const all = [...target.members, ...statics];
+    return {
+      target: f.updateClassDeclaration(
+        target,
+        modifiers,
+        target.name,
+        typeParameters,
+        heritageClauses,
+        all
+      ),
+      extras: [...extras],
+    };
+  }
+  const isFunction = (s: ts.Statement) => ts.isFunctionDeclaration(s) && s.name?.text === name;
+  if (extras.some(isFunction)) {
+    const assignments = members.map((m) =>
+      f.createExpressionStatement(
+        f.createAssignment(
+          f.createPropertyAccessExpression(f.createIdentifier(name), m.name),
+          m.value
+        )
+      )
+    );
+    return { target, extras: [...extras, ...assignments] };
+  }
+  const value = f.createObjectLiteralExpression(
+    members.map((m) => f.createPropertyAssignment(m.name, m.value)),
+    true
+  );
+  const declaration = f.createVariableDeclaration(name, undefined, undefined, value);
+  const constant = f.createVariableStatement(
+    undefined,
+    f.createVariableDeclarationList([declaration], ts.NodeFlags.Const)
+  );
+  return { target, extras: [constant, ...extras] };
 }
 
 /**
@@ -3645,7 +3661,8 @@ export function tryExpandGenericDerive(
       notes,
       remedy,
       result.functionFields,
-      result.unionProblem
+      result.unionProblem,
+      result.ambiguous
     );
   }
 
@@ -3678,6 +3695,8 @@ export function tryExpandGenericDerive(
   const typeAnnotation = undefined;
 
   const statements: ts.Statement[] = [];
+  // A member of an object or a class shadows nothing, so nothing is hoisted.
+  const isMember = !!node && isInFunctionOrBlock(node);
   const isExported =
     node?.modifiers?.some((m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
   const nsModifiers = isExported
@@ -3739,7 +3758,11 @@ export function tryExpandGenericDerive(
         : visited;
     };
     expr = bindValue(expr) as ts.Expression;
+  }
 
+  if (isMember) {
+    // The caller writes it, with the type's other derives.
+  } else if (hasSelfRef) {
     // Hoist: const _PointEq = { ... Eq.number ... };
     //        namespace Point { export const Eq = _PointEq; }
     const hoistedName = `_${typeName}${deriveName}`;
@@ -3812,6 +3835,7 @@ export function tryExpandGenericDerive(
 
   return {
     statements,
+    member: isMember ? { name: deriveName, value: expr } : undefined,
     registryEntry: {
       typeclassName: deriveName,
       forType: typeName,
@@ -3819,6 +3843,7 @@ export function tryExpandGenericDerive(
       companionPath: `${typeName}.${deriveName}`,
       derived: true,
     },
+    fieldUses: result.fieldUses ?? [],
   };
 }
 

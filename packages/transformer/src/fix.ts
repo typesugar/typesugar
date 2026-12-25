@@ -17,6 +17,7 @@ import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { helpLines } from "@typesugar/core";
 import * as ts from "typescript";
 import { parseErrorCode } from "./explain.js";
 import {
@@ -682,7 +683,7 @@ const messageOf = (error: unknown): string =>
 function describe(d: JsonDiagnostic): string {
   const at = d.start ? `(${d.start.line},${d.start.column})` : "";
   const lines = [`${d.file ?? ""}${at}: ${d.severity} ${d.code ?? ""}: ${d.message}`];
-  if (d.help) lines.push(`  = help: ${d.help}`);
+  if (d.help) lines.push(...helpLines(d.help).map((line) => `  = help: ${line}`));
   for (const f of d.fixes) lines.push(`  = fix to review: ${f.description}`);
   return lines.join("\n");
 }

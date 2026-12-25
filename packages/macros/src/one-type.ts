@@ -280,6 +280,16 @@ export function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type)
   );
 }
 
+/**
+ * Is `b` the generic type of `a` with another argument? Not where the argument
+ * is a type parameter: `@impl Clone<Feature>` names all of `Feature<G>`.
+ */
+export function isOtherUse(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  return (argumentPairs(checker, a, b) ?? []).some(
+    ([x, y]) => !(y.flags & ts.TypeFlags.TypeParameter) && !isOneType(checker, x, y)
+  );
+}
+
 function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
   return (t.flags & ts.TypeFlags.Object) !== 0 && ((t as ts.ObjectType).objectFlags & flag) !== 0;
 }

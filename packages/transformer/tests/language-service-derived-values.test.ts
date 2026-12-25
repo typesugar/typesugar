@@ -6,7 +6,8 @@
  *   (TS2366 "Function lacks ending return statement" as written);
  * - a value import / re-export of a type whose derives make it a value, under
  *   `verbatimModuleSyntax` and `isolatedModules` (TS1484, TS1205);
- * - `typeof Vec.Eq` in a type position (TS2693).
+ * - `typeof Vec.Eq` in a type position (TS2693);
+ * - an `@impl` tag that names a typeclass which the constant's own extends.
  *
  * The plugin checks the expanded program, so it already reported none of
  * these when `typesugar check` did (the CLI filters the unexpanded program's
@@ -140,4 +141,26 @@ export const same = (a: Vec, b: Vec): boolean => Vec.Eq.equals(a, b);
       expect(idxErrors[0]).toMatch(/^TS1205: .*/);
     });
   }
+});
+
+it("a tag for a typeclass that the constant's own extends is right in the editor too", () => {
+  const file = path.join(VDIR, "tags.ts");
+  const proxy = createProject(
+    new Map([
+      [
+        file,
+        `import { summon } from "typesugar";
+import type { Eq, Monoid, Ord, Semigroup } from "@typesugar/std";
+/** @impl Semigroup<number> */
+export const product: Monoid<number> = { empty: () => 1, combine: (a, b) => a * b };
+export const six = summon<Semigroup<number>>().combine(3, 2);
+/** @impl Eq<string> */
+export declare const order: Ord<number>;
+`,
+      ],
+    ])
+  );
+  expect(errors(proxy, file)).toEqual([
+    expect.stringMatching(/^TS9012: .*it says Eq<string>, but the type of order is Ord<number>/),
+  ]);
 });

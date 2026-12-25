@@ -942,7 +942,7 @@ describe("Effect's do-notation instances through the published package", () => {
   it("std's do marker plus an import of @typesugar/effect resolves Effect's FlatMap", () => {
     // `@typesugar/effect` resolves to its built `dist/index.d.ts`, where the
     // bundler puts this package's own HKT `FlatMap` next to the instances: the
-    // `/** @impl */ FlatMap<Effect>` tag must still name std's FlatMap.
+    // `@impl FlatMap<EffectF>` tag must still name std's FlatMap.
     const { code, errors } = expand(`
 import "@typesugar/std/syntax/do";
 import { Effect } from "effect";
@@ -957,5 +957,95 @@ yield: { x + y }
     expect(errors).toEqual([]);
     expect(code).toContain("Effect.flatMap(");
     expect(Effect.runSync(run(code).prog)).toBe(3);
+  });
+});
+
+// ============================================================================
+// PEP-073: seq: and par: over a real Effect, from the package's own marker
+// ============================================================================
+
+describe("seq: and par: over an Effect, with @typesugar/effect/syntax/do", () => {
+  /** What a comprehension became, as one line without the comments. */
+  const constOf = (code: string, name: string): string => {
+    const sf = ts.createSourceFile("out.ts", code, ts.ScriptTarget.Latest, true);
+    const decl = sf.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((s) => [...s.declarationList.declarations])
+      .find((d) => d.name.getText() === name);
+    return ts
+      .createPrinter({ removeComments: true })
+      .printNode(ts.EmitHint.Unspecified, decl!.initializer!, sf)
+      .replace(/\s+/g, " ");
+  };
+
+  it("seq: becomes Effect.flatMap and Effect.map, and stops at the first failure", () => {
+    const { code, errors, warnings } = expand(`
+import "@typesugar/effect/syntax/do";
+import { Effect } from "effect";
+const ran: string[] = [];
+const step = (name: string, n: number) => Effect.sync(() => { ran.push(name); return n; });
+export const ok = seq: {
+  a << step("a", 1);
+  b << step("b", a + 1);
+}
+yield: { a + b }
+export const failed = seq: {
+  x << Effect.fail("no" as const);
+  y << step("after", 1);
+}
+yield: { [x, y] }
+export { ran };
+`);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(constOf(code, "ok")).toMatchInlineSnapshot(
+      `"Effect.flatMap(step("a", 1), a => Effect.map(step("b", a + 1), b => a + b))"`
+    );
+    const m = run(code);
+    expect(Effect.runSync(m.ok)).toBe(3);
+    expect(Effect.runSyncExit(m.failed)).toEqual(Exit.fail("no"));
+    expect(m.ran).toEqual(["a", "b"]);
+  });
+
+  it("par: becomes one Effect.all under Effect.map, and keeps the order and the failure", () => {
+    const { code, errors, warnings } = expand(`
+import "@typesugar/effect/syntax/do";
+import { Effect } from "effect";
+export const ok = par: {
+  a << Effect.succeed(1);
+  b << Effect.succeed("two");
+  c << Effect.sync(() => [3]);
+}
+yield: ({ a, b, c })
+export const failed = par: {
+  x << Effect.succeed(1);
+  y << Effect.fail("no" as const);
+}
+yield: { [x, y] }
+`);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(constOf(code, "ok")).toMatchInlineSnapshot(
+      `"Effect.map(Effect.all([Effect.succeed(1), Effect.succeed("two"), Effect.sync(() => [3])]), ([a, b, c]) => ({ a, b, c }))"`
+    );
+    const m = run(code);
+    expect(Effect.runSync(m.ok)).toEqual({ a: 1, b: "two", c: [3] });
+    expect(Effect.runSyncExit(m.failed)).toEqual(Exit.fail("no"));
+  });
+
+  it("par: finds Effect's ParCombine through std's marker and @typesugar/effect too", () => {
+    const { code, errors } = expand(`
+import "@typesugar/std/syntax/do";
+import { Effect } from "effect";
+import { parCombineEffect } from "@typesugar/effect";
+export const used = parCombineEffect;
+export const both = par: {
+  a << Effect.succeed(1);
+  b << Effect.succeed(2);
+}
+yield: { a + b }
+`);
+    expect(errors).toEqual([]);
+    expect(Effect.runSync(run(code).both)).toBe(3);
   });
 });

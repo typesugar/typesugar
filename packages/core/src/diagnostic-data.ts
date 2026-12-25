@@ -248,6 +248,8 @@ export interface ImportName {
   name: string;
   /** Import it as a type (`import type` / a `type` specifier). */
   typeOnly?: boolean;
+  /** It is the module's default export, which `name` names here (`import name from`). Alone. */
+  isDefault?: boolean;
 }
 
 /**
@@ -277,6 +279,11 @@ export function importEdit(
     for (const decl of ofModule) {
       const clause = decl.importClause;
       const named = clause?.namedBindings;
+      if (names[0].isDefault) {
+        if (!named || clause.isTypeOnly || clause.name) continue;
+        const start = named.getStart(sourceFile);
+        return { file, start, end: start, newText: `${names[0].name}, ` };
+      }
       if (!clause || !named || !ts.isNamedImports(named) || named.elements.length === 0) continue;
       // A value can't be added to `import type { ... }`.
       if (clause.isTypeOnly && names.some((n) => !n.typeOnly)) continue;
@@ -310,8 +317,10 @@ export function importEdit(
       ? undefined
       : f.createImportClause(
           allTypes,
-          undefined,
-          f.createNamedImports(names.map((n) => specifier(n, allTypes)))
+          names[0].isDefault ? f.createIdentifier(names[0].name) : undefined,
+          names[0].isDefault
+            ? undefined
+            : f.createNamedImports(names.map((n) => specifier(n, allTypes)))
         ),
     moduleSpecifierLiteral(sourceFile, module)
   );

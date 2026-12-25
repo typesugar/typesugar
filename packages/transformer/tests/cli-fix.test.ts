@@ -601,6 +601,52 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(read(dir, "src/index.ts")).toContain("import { Some } from");
   });
 
+  it("imports by name the instance that came with another import (TS9053)", async () => {
+    const dir = makeProject({
+      "src/bag.ts":
+        `import type { Eq } from "@typesugar/std";\nexport const one = 1;\n` +
+        `/** @impl */ export const eqBag: Eq<number[]> = {\n` +
+        `  equals: (a, b) => a.length === b.length,\n  notEquals: (a, b) => a.length !== b.length,\n};\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { one } from "./bag.js";\n` +
+        `/** @derive(Eq) */ interface T { bag: number[] }\n` +
+        `console.log(summon<Eq<T>>().equals({ bag: [one] }, { bag: [2] }));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => f.id)])).toEqual([
+      ["TS9053", ["import-instance"]],
+    ]);
+    await cli(dir, "fix", "--code", "TS9053");
+    expect(read(dir, "src/main.ts")).toMatch(
+      /import \{ (one, eqBag|eqBag, one) \} from ".\/bag.js"/
+    );
+    // What it said stays true: 0.5 compared the elements.
+    const after = await cliJson(dir, "check");
+    expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
+  });
+
+  it("imports a default export as one, once for all the fields that use it (TS9053)", async () => {
+    const dir = makeProject({
+      "src/ci.ts":
+        `import type { Eq } from "@typesugar/std";\nexport const one = 1;\n` +
+        `/** @impl */ const ci: Eq<string> = {\n` +
+        `  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),\n  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),\n};\nexport default ci;\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { one } from "./ci.js";\n` +
+        `/** @derive(Eq) */ interface T { a: string; b: string }\n` +
+        `console.log(one, summon<Eq<T>>().equals({ a: "x", b: "y" }, { a: "X", b: "Y" }));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => f.id)])).toEqual([
+      ["TS9053", ["import-instance"]],
+    ]);
+    await cli(dir, "fix", "--code", "TS9053");
+    expect(read(dir, "src/main.ts")).toContain(`import ci, { one } from "./ci.js";`);
+    expect((await cli(dir, "run", "src/main.ts")).stdout).toBe("1 true\n");
+    const after = await cliJson(dir, "check");
+    expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
+  });
+
   it("only offers a name the project knows from elsewhere (TS2304)", async () => {
     const dir = makeProject({
       "src/lib.ts": `export type Box<A> = { value: A };\n`,

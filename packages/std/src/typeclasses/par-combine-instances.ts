@@ -11,6 +11,8 @@
  * @internal
  */
 
+import type { _ArrayTag, _AsyncIterableTag, _IterableTag, _PromiseTag } from "./do-tags.js";
+
 // ============================================================================
 // ParCombine Typeclass
 // ============================================================================
@@ -37,30 +39,11 @@ export interface ParCombine<F> {
 }
 
 // ============================================================================
-// Phantom Tags
-// ============================================================================
-
-interface _PromiseTag {
-  readonly _tag: "Promise";
-}
-
-interface _AsyncIterableTag {
-  readonly _tag: "AsyncIterable";
-}
-
-interface _ArrayTag {
-  readonly _tag: "Array";
-}
-
-interface _IterableTag {
-  readonly _tag: "Iterable";
-}
-
-// ============================================================================
 // Built-in Instances
 // ============================================================================
 
 /**
+ * @impl
  * @do-methods map=then all=all receiver=Promise
  */
 export const parCombinePromise: ParCombine<_PromiseTag> = {
@@ -74,6 +57,7 @@ async function collectAsync<T>(iter: AsyncIterable<T>): Promise<T[]> {
   return result;
 }
 
+/** @impl */
 export const parCombineAsyncIterable: ParCombine<_AsyncIterableTag> = {
   all: (effects) =>
     Promise.all(
@@ -89,11 +73,13 @@ function cartesianProduct(arrays: unknown[][]): unknown[][] {
   );
 }
 
+/** @impl */
 export const parCombineArray: ParCombine<_ArrayTag> = {
   all: (effects) => cartesianProduct(effects as unknown[][]),
   map: (combined, f) => (combined as unknown[][]).map((results) => f(results)),
 };
 
+/** @impl */
 export const parCombineIterable: ParCombine<_IterableTag> = {
   all: (effects) => {
     const arrays = (effects as Iterable<unknown>[]).map((it) => Array.from(it));

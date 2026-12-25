@@ -20,6 +20,7 @@ import {
   type AttributeMacro,
   type MacroContextImpl,
 } from "@typesugar/core";
+import { withDeriveMembers, type DeriveMember } from "@typesugar/macros";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
 import { reportRenamedMacro } from "./retired-names.js";
@@ -85,7 +86,9 @@ export interface AttributeExpansion {
   ranBlock: boolean;
 }
 
-const isTypeDeclaration = (node: ts.Node): boolean =>
+const isTypeDeclaration = (
+  node: ts.Node
+): node is ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration =>
   ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node) || ts.isTypeAliasDeclaration(node);
 
 /**
@@ -112,6 +115,8 @@ export function expandAttributeSources(
   const unhandled: AttributeSource[] = [];
   const expanded: AttributeSource[] = [];
   let transformed = false;
+  // The instances derived for a type in a function.
+  const members: DeriveMember[] = [];
 
   const sorted = sortSourcesByDependency(all, (s) => s.macro?.expandAfter);
   for (const [i, source] of sorted.entries()) {
@@ -132,7 +137,14 @@ export function expandAttributeSources(
       if (macroName === "deriving") {
         reportRenamedMacro(ctx, source.reportAt, "deriving", "derive");
       }
-      const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
+      const derives = expandDeriveDecorator(
+        ctx,
+        verbose,
+        source.decorator,
+        declaration,
+        args,
+        members
+      );
       if (derives) {
         extras.push(...derives);
         // Several @derive sources: functions before namespaces (TS2434).
@@ -190,6 +202,7 @@ export function expandAttributeSources(
       // `@cfgAttr` removed the declaration, and what other macros add to it goes too.
       if (!Array.isArray(result) && ts.isEmptyStatement(result)) {
         extras.length = 0;
+        members.length = 0;
         expanded.push(...sorted.slice(i + 1).filter((s) => s.isDerive || s.macro));
         break;
       }
@@ -209,6 +222,12 @@ export function expandAttributeSources(
       unhandled.push(source);
       transformed = true;
     }
+  }
+
+  if (members.length > 0 && isTypeDeclaration(declaration) && declaration.name) {
+    const written = withDeriveMembers(current, declaration.name.text, members, extras);
+    current = written.target;
+    extras.splice(0, extras.length, ...written.extras);
   }
 
   const ranBlock = !!block && !all.some((s) => s.macro === block.macro && unhandled.includes(s));

@@ -246,9 +246,8 @@ export function hiddenNull(ctx: MacroContext, alias: ts.TypeAliasDeclaration): s
 }
 
 /** Without `strictNullChecks`, a field of any type may be null and its type doesn't say so. */
-export function nullsHidden(ctx: MacroContext): boolean {
+export function nullsHidden({ typeChecker: checker }: Pick<MacroContext, "typeChecker">): boolean {
   // Asked of the checker: what an unset `strict` means depends on TypeScript's version.
-  const checker = ctx.typeChecker;
   return checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
 }
 

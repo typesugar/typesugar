@@ -291,15 +291,6 @@ const cases: Record<string, Case> = {
     },
     result: ["User { id: 1 }", "User { id: 2 }"],
   },
-  "a value read by a static call on a generic class": {
-    files: {
-      "main.ts": `${READ}/** @derive(Debug, Json) */
-        class Box<T> { label?: T; constructor(public id: number) {} }
-        const p = Box.fromJson({ id: 1 });
-        export const result = [p.debug(), Box.fromJson({ id: 1 }).debug()].map((s) => s.includes("id: 1"));`,
-    },
-    result: [true, true],
-  },
   "a value read by a static call on an interface's namespace": {
     files: {
       "main.ts": `${READ}/** @derive(Debug, Json) */

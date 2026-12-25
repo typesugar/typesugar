@@ -58,27 +58,33 @@ export interface Eq<A> {
  * reflexivity law) and `equals(-0, 0)` is true. Use `ordNumber.equals` for a
  * lawful equivalence in which NaN equals itself. `@typesugar/collections`
  * HashSet/HashMap treat NaN as one key regardless (like native Set/Map).
+ *
+ * @impl
  */
 export const eqNumber: Eq<number> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
 };
 
+/** @impl */
 export const eqBigInt: Eq<bigint> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
 };
 
+/** @impl */
 export const eqString: Eq<string> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
 };
 
+/** @impl */
 export const eqBoolean: Eq<boolean> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
 };
 
+/** @impl */
 export const eqDate: Eq<Date> = {
   equals: (a, b) => a.getTime() === b.getTime(),
   notEquals: (a, b) => a.getTime() !== b.getTime(),
@@ -197,7 +203,11 @@ export function eqRecord<V, K extends string | number = string>(E: Eq<V>): Eq<Re
   });
 }
 
-/** Eq for byte arrays: the same length and the same bytes. */
+/**
+ * Eq for byte arrays: the same length and the same bytes.
+ *
+ * @impl
+ */
 export const eqUint8Array: Eq<Uint8Array> = makeEq(
   (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i])
 );
@@ -225,6 +235,8 @@ export interface Hash<A> {
  * `-0` hash alike, and every NaN hashes to one value. Small integers hash to
  * themselves; other values (fractions, large integers, ±Infinity) hash their
  * decimal string, so they don't all collapse to one bucket.
+ *
+ * @impl
  */
 export const hashNumber: Hash<number> = {
   hash: (a) => {
@@ -234,6 +246,7 @@ export const hashNumber: Hash<number> = {
   },
 };
 
+/** @impl */
 export const hashString: Hash<string> = {
   hash: (a) => {
     let h = 5381;
@@ -242,14 +255,17 @@ export const hashString: Hash<string> = {
   },
 };
 
+/** @impl */
 export const hashBoolean: Hash<boolean> = {
   hash: (a) => (a ? 1 : 0),
 };
 
+/** @impl */
 export const hashBigInt: Hash<bigint> = {
   hash: (a) => Number(a & 0x7fffffffn) | 0,
 };
 
+/** @impl */
 export const hashDate: Hash<Date> = {
   hash: (a) => a.getTime() | 0,
 };
@@ -318,7 +334,11 @@ export function hashRecord<V, K extends string | number = string>(H: Hash<V>): H
   };
 }
 
-/** Hash for byte arrays. Goes with `eqUint8Array`. */
+/**
+ * Hash for byte arrays. Goes with `eqUint8Array`.
+ *
+ * @impl
+ */
 export const hashUint8Array: Hash<Uint8Array> = {
   hash: (a) => {
     let h = 0x811c9dc5 | 0;
@@ -384,6 +404,7 @@ const compareNumber = (a: number, b: number): Ordering => {
   const bn = b !== b;
   return an && bn ? EQ_ORD : an ? GT : LT;
 };
+/** @impl */
 export const ordNumber: Ord<number> = {
   equals: (a, b) => compareNumber(a, b) === EQ_ORD,
   notEquals: (a, b) => compareNumber(a, b) !== EQ_ORD,
@@ -394,6 +415,7 @@ export const ordNumber: Ord<number> = {
   greaterThanOrEqual: (a, b) => compareNumber(a, b) !== LT,
 };
 
+/** @impl */
 export const ordBigInt: Ord<bigint> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
@@ -404,6 +426,7 @@ export const ordBigInt: Ord<bigint> = {
   greaterThanOrEqual: (a, b) => a >= b,
 };
 
+/** @impl */
 export const ordString: Ord<string> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
@@ -414,6 +437,7 @@ export const ordString: Ord<string> = {
   greaterThanOrEqual: (a, b) => a >= b,
 };
 
+/** @impl */
 export const ordBoolean: Ord<boolean> = {
   equals: (a, b) => a === b,
   notEquals: (a, b) => a !== b,
@@ -424,7 +448,11 @@ export const ordBoolean: Ord<boolean> = {
   greaterThanOrEqual: (a, b) => a || !b,
 };
 
-/** Ord by time. An invalid date sorts after every other, and equals another invalid one, as NaN does in `ordNumber`. */
+/**
+ * Ord by time. An invalid date sorts after every other, and equals another invalid one, as NaN does in `ordNumber`.
+ *
+ * @impl
+ */
 export const ordDate: Ord<Date> = makeOrd((a, b) => compareNumber(a.getTime(), b.getTime()));
 
 /**
@@ -517,14 +545,17 @@ export interface Semigroup<A> {
   combine(a: A, b: A): A;
 }
 
+/** @impl */
 export const semigroupString: Semigroup<string> = {
   combine: (a, b) => a + b,
 };
 
+/** @impl */
 export const semigroupNumber: Semigroup<number> = {
   combine: (a, b) => a + b,
 };
 
+/** @impl */
 export const semigroupBigInt: Semigroup<bigint> = {
   combine: (a, b) => a + b,
 };
@@ -562,16 +593,19 @@ export interface Monoid<A> extends Semigroup<A> {
   empty(): A;
 }
 
+/** @impl */
 export const monoidString: Monoid<string> = {
   combine: (a, b) => a + b,
   empty: () => "",
 };
 
+/** @impl */
 export const monoidNumber: Monoid<number> = {
   combine: (a, b) => a + b,
   empty: () => 0,
 };
 
+/** @impl */
 export const monoidBigInt: Monoid<bigint> = {
   combine: (a, b) => a + b,
   empty: () => 0n,
@@ -620,6 +654,8 @@ export interface Bounded<A> {
  * Bounds by convention: the safe-integer range, not the true extremes of
  * `number` (which are -Infinity/Infinity; `Number.MAX_VALUE` is the largest
  * finite value). Values outside these bounds exist.
+ *
+ * @impl
  */
 export const boundedNumber: Bounded<number> = {
   minBound: () => Number.MIN_SAFE_INTEGER,
@@ -631,12 +667,15 @@ export const boundedNumber: Bounded<number> = {
  * convention that mirrors `boundedNumber` (±`Number.MAX_SAFE_INTEGER`) so code
  * that needs *some* Bounded<bigint> has one; bigints beyond these "bounds" are
  * valid values and `x <= maxBound()` does not hold for them.
+ *
+ * @impl
  */
 export const boundedBigInt: Bounded<bigint> = {
   minBound: () => BigInt("-9007199254740991"),
   maxBound: () => BigInt("9007199254740991"),
 };
 
+/** @impl */
 export const boundedBoolean: Bounded<boolean> = {
   minBound: () => false,
   maxBound: () => true,
@@ -647,6 +686,8 @@ export const boundedBoolean: Bounded<boolean> = {
  * extended to a larger one. `maxBound` is a convention — 256 copies of U+FFFF,
  * which is greater than every string of up to 256 code units but less than
  * longer strings that start with it.
+ *
+ * @impl
  */
 export const boundedString: Bounded<string> = {
   minBound: () => "",
@@ -669,6 +710,7 @@ export interface Enum<A> {
   fromEnum(a: A): number;
 }
 
+/** @impl */
 export const enumNumber: Enum<number> = {
   succ: (a) => a + 1,
   pred: (a) => a - 1,
@@ -676,6 +718,7 @@ export const enumNumber: Enum<number> = {
   fromEnum: (a) => a,
 };
 
+/** @impl */
 export const enumBoolean: Enum<boolean> = {
   succ: (a) => !a,
   pred: (a) => !a,
@@ -683,6 +726,7 @@ export const enumBoolean: Enum<boolean> = {
   fromEnum: (a) => (a ? 1 : 0),
 };
 
+/** @impl */
 export const enumString: Enum<string> = {
   succ: (a) =>
     a.length === 0 ? "a" : a.slice(0, -1) + String.fromCharCode(a.charCodeAt(a.length - 1) + 1),
@@ -732,6 +776,7 @@ export interface Numeric<A> {
   one(): A;
 }
 
+/** @impl */
 export const numericNumber: Numeric<number> = {
   add: (a, b) => a + b,
   sub: (a, b) => a - b,
@@ -747,6 +792,7 @@ export const numericNumber: Numeric<number> = {
   one: () => 1,
 };
 
+/** @impl */
 export const numericBigInt: Numeric<bigint> = {
   add: (a, b) => a + b,
   sub: (a, b) => a - b,
@@ -789,6 +835,7 @@ export interface Integral<A> {
   toInteger(a: A): bigint;
 }
 
+/** @impl */
 export const integralNumber: Integral<number> = {
   div: (a, b) => Math.floor(a / b),
   mod: (a, b) => {
@@ -806,6 +853,7 @@ export const integralNumber: Integral<number> = {
   toInteger: (a) => BigInt(Math.trunc(a)),
 };
 
+/** @impl */
 export const integralBigInt: Integral<bigint> = {
   div: (a, b) => {
     const d = a / b;
@@ -843,6 +891,7 @@ export interface Fractional<A> {
   fromRational(num: number, den: number): A;
 }
 
+/** @impl */
 export const fractionalNumber: Fractional<number> = {
   div: (a, b) => a / b,
   recip: (a) => 1 / a,
@@ -872,6 +921,7 @@ export interface Floating<A> {
   tanh(a: A): A;
 }
 
+/** @impl */
 export const floatingNumber: Floating<number> = {
   pi: () => Math.PI,
   exp: Math.exp,
@@ -927,14 +977,22 @@ export interface Group<A> {
   invert(a: A): A;
 }
 
-/** Additive group for numbers (identity: 0, operation: +, inverse: negation) */
+/**
+ * Additive group for numbers (identity: 0, operation: +, inverse: negation)
+ *
+ * @impl
+ */
 export const groupNumber: Group<number> = {
   empty: () => 0,
   combine: (a, b) => a + b,
   invert: (a) => -a,
 };
 
-/** Additive group for bigint */
+/**
+ * Additive group for bigint
+ *
+ * @impl
+ */
 export const groupBigInt: Group<bigint> = {
   empty: () => 0n,
   combine: (a, b) => a + b,
@@ -959,22 +1017,27 @@ export interface Clone<A> {
   clone(a: A): A;
 }
 
+/** @impl */
 export const cloneNumber: Clone<number> = {
   clone: (a) => a,
 };
 
+/** @impl */
 export const cloneString: Clone<string> = {
   clone: (a) => a,
 };
 
+/** @impl */
 export const cloneBoolean: Clone<boolean> = {
   clone: (a) => a,
 };
 
+/** @impl */
 export const cloneBigInt: Clone<bigint> = {
   clone: (a) => a,
 };
 
+/** @impl */
 export const cloneDate: Clone<Date> = {
   clone: (a) => new Date(a.getTime()),
 };
@@ -1011,18 +1074,22 @@ export interface Debug<A> {
   debug(a: A): string;
 }
 
+/** @impl */
 export const debugNumber: Debug<number> = {
   debug: (a) => String(a),
 };
 
+/** @impl */
 export const debugString: Debug<string> = {
   debug: (a) => JSON.stringify(a),
 };
 
+/** @impl */
 export const debugBoolean: Debug<boolean> = {
   debug: (a) => String(a),
 };
 
+/** @impl */
 export const debugBigInt: Debug<bigint> = {
   debug: (a) => `${a}n`,
 };
@@ -1030,6 +1097,7 @@ export const debugBigInt: Debug<bigint> = {
 /** toISOString throws for an invalid date. */
 const isoDate = (d: Date): string => (Number.isNaN(d.getTime()) ? "Invalid Date" : d.toISOString());
 
+/** @impl */
 export const debugDate: Debug<Date> = {
   debug: (a) => `Date(${JSON.stringify(isoDate(a))})`,
 };
@@ -1067,34 +1135,42 @@ export interface Show<A> {
   show(a: A): string;
 }
 
+/** @impl */
 export const showString: Show<string> = {
   show: (s) => JSON.stringify(s),
 };
 
+/** @impl */
 export const showNumber: Show<number> = {
   show: (n) => String(n),
 };
 
+/** @impl */
 export const showBoolean: Show<boolean> = {
   show: (b) => String(b),
 };
 
+/** @impl */
 export const showBigInt: Show<bigint> = {
   show: (n) => `${n}n`,
 };
 
+/** @impl */
 export const showUndefined: Show<undefined> = {
   show: () => "undefined",
 };
 
+/** @impl */
 export const showNull: Show<null> = {
   show: () => "null",
 };
 
+/** @impl */
 export const showDate: Show<Date> = {
   show: (d) => `Date(${isoDate(d)})`,
 };
 
+/** @impl */
 export const showSymbol: Show<symbol> = {
   show: (s) => s.toString(),
 };
@@ -1153,26 +1229,31 @@ export interface Json<A> {
   fromJson(json: unknown): A;
 }
 
+/** @impl */
 export const jsonNumber: Json<number> = {
   toJson: (a) => a,
   fromJson: (json) => json as number,
 };
 
+/** @impl */
 export const jsonString: Json<string> = {
   toJson: (a) => a,
   fromJson: (json) => json as string,
 };
 
+/** @impl */
 export const jsonBoolean: Json<boolean> = {
   toJson: (a) => a,
   fromJson: (json) => json as boolean,
 };
 
+/** @impl */
 export const jsonBigInt: Json<bigint> = {
   toJson: (a) => String(a),
   fromJson: (json) => BigInt(json as string),
 };
 
+/** @impl */
 export const jsonDate: Json<Date> = {
   toJson: (a) => a.toISOString(),
   fromJson: (json) => new Date(json as string),

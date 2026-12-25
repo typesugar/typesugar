@@ -47,6 +47,10 @@ location. A diagnostic carries:
 - **Notes** — explain why this happened (such as the resolution trace above)
 - **Help** — tell you what to do
 
+A **warning** means that you should change something. **Information** doesn't: the code is right as it is. `typesugar
+expand` prints it and the editor shows it as a hint (a faint mark that isn't in the list of problems). `build`, `check`,
+`run` and the bundler plugins leave it out. [TS9602](/errors/TS9602) is the one that you can meet.
+
 ## Error Categories
 
 | Range         | Category             | Examples                                                       |
@@ -250,8 +254,9 @@ and `assert:` are fine, and are checked in each step.
 Specialization is an always-on compiler optimization (PEP-053) — there is no
 macro to call for it. When a call passes a known typeclass instance but the
 transformer can't prove the inlining is sound, it falls back to dictionary
-passing (always correct, just not zero-cost) and emits a
-[TS9602](/errors/TS9602) warning:
+passing (always correct, just not zero-cost). Nothing has to change, so a build
+doesn't mention it. `typesugar expand` prints [TS9602](/errors/TS9602), and the
+editor shows it as a hint at the call:
 
 ```typescript
 function processItems<A>(M: Mapper<A>, items: A): A {
@@ -266,7 +271,7 @@ const r = processItems(boxMapper, { v: 1 });
 ```
 
 ```
-warning TS9602: [typesugar] [TS9602] Auto-specialization of processItems skipped — try/catch. Move error handling outside the specialized function
+main.ts(9,11): info: [typesugar] [TS9602] Auto-specialization of processItems skipped — try/catch. Move error handling outside the specialized function
 ```
 
 Common reasons for skipping:
@@ -282,14 +287,11 @@ Common reasons for skipping:
 - **A parameter that would lose its type**: The call is in a labeled block such as `seq:`, and the function has a parameter whose type can't be written at the call, such as `o: { v: A }`: `the copy would have no type for its parameter 'o' in this block`. If the call is hot, move it out of the block.
 - **A name not in scope at the call site**: An instance method's body uses a name the call site can't see (a helper private to the instance's module, or one that module imports and yours doesn't): `the method's body uses 'compareNumber', which is not in scope here`. The call goes through the instance. Export and import the helper, or declare the instance where the call is, if the call is hot.
 
-Opt a call out of specialization entirely with `// @no-specialize` (same line or
-the line above), or keep specialization but silence the warning with
-`// @no-specialize-warn`:
+A call is reported when its parameter takes an instance (`ord: Ord<A>`), so
+`console.log(ordNumber)` isn't.
 
-```typescript
-// @no-specialize-warn
-const r2 = processItems(boxMapper, { v: 2 }); // no warning
-```
+Opt a call out of specialization entirely with `// @no-specialize` (same line or
+the line above).
 
 ## Explaining a Code
 

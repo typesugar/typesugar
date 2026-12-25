@@ -28,7 +28,7 @@ import {
   isProjectSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
-import type { RawSourceMap } from "@typesugar/core";
+import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
@@ -243,7 +243,8 @@ export function emitExpandedDeclarations(params: {
     options,
     createExpandedHost(params.host, params.expanded)
   );
-  return program.emit(
+  const dropped = options.removeComments ? droppedTags(program) : undefined;
+  const result = program.emit(
     undefined,
     (fileName, ...rest) => {
       if (fileName.endsWith(".tsbuildinfo")) return;
@@ -253,6 +254,58 @@ export function emitExpandedDeclarations(params: {
     undefined,
     true
   );
+  return dropped ? { ...result, diagnostics: [...result.diagnostics, dropped] } : result;
+}
+
+/**
+ * TS9013: `removeComments` also drops the comments of the `.d.ts` files, and
+ * with them the `@impl` tags by which another project finds an instance. One
+ * warning for the build, with the number of exported instances. Undefined if
+ * there are none.
+ *
+ * It reads the expanded program, which has the instances that a derive wrote.
+ */
+function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
+  const checker = program.getTypeChecker();
+  const names: string[] = [];
+  const collect = (container: ts.Symbol, file: ts.SourceFile, prefix: string): void => {
+    for (const exported of checker.getExportsOfModule(container)) {
+      // `const eqMoney = ...; export { eqMoney }` exports an alias.
+      const isAlias = (exported.flags & ts.SymbolFlags.Alias) !== 0;
+      const symbol = isAlias ? checker.getAliasedSymbol(exported) : exported;
+      const declarations = symbol.declarations?.filter((d) => d.getSourceFile() === file) ?? [];
+      const isInstance = declarations.some(
+        (d) =>
+          ts.isVariableDeclaration(d) &&
+          ts
+            .getJSDocTags(d.parent.parent)
+            .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag))
+      );
+      if (isInstance) names.push(prefix + exported.name);
+      if (declarations.some(ts.isModuleDeclaration))
+        collect(symbol, file, `${prefix}${exported.name}.`);
+    }
+  };
+  for (const file of program.getSourceFiles()) {
+    const module = isProjectSource(program, file) ? checker.getSymbolAtLocation(file) : undefined;
+    if (module) collect(module, file, "");
+  }
+  if (names.length === 0) return undefined;
+  const count = `${names.length} exported instance${names.length === 1 ? "" : "s"}`;
+  const message = TS9013.messageTemplate.replace("{count}", count).replace("{first}", names[0]);
+  return {
+    file: undefined,
+    start: undefined,
+    length: undefined,
+    messageText:
+      `[typesugar] [TS${TS9013.code}] ${message}\n` +
+      `  = note: A project that installs this package won't find them\n` +
+      `  = help: Turn removeComments off, and let the bundler or minifier remove comments from ` +
+      `the JavaScript`,
+    category: ts.DiagnosticCategory.Warning,
+    code: TS9013.code,
+    source: "typesugar",
+  };
 }
 
 // ---------------------------------------------------------------------------

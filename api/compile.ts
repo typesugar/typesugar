@@ -537,7 +537,8 @@ function compile(code: string, fileName: string, strict: boolean): CompileResult
 
   const entry: CacheEntry = {
     code: result.code,
-    diagnostics: result.diagnostics,
+    // The playground lists problems, and information is none.
+    diagnostics: result.diagnostics.filter((d) => d.severity !== "info"),
     changed: result.changed,
     sourceMap: result.sourceMap ?? undefined,
     checked: result.checked && {

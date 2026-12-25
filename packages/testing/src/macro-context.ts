@@ -155,7 +155,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
         const legacy = richToLegacyDiagnostic(rich);
         if (legacy.severity === "error") {
           errors.push(legacy.message);
-        } else {
+        } else if (legacy.severity === "warning") {
           warnings.push(legacy.message);
         }
         diagnostics.push(legacy);

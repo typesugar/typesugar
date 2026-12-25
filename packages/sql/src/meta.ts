@@ -195,7 +195,11 @@ export function makeMeta<A>(
 // Primitive Meta Instances
 // ============================================================================
 
-/** Meta instance for strings */
+/**
+ * Meta instance for strings
+ *
+ * @impl
+ */
 export const stringMeta: Meta<string> = makeMeta(
   (v) => (typeof v === "string" ? v : v === null ? null : String(v)),
   (v) => v,
@@ -203,7 +207,11 @@ export const stringMeta: Meta<string> = makeMeta(
   ["TEXT", "VARCHAR", "CHAR"]
 );
 
-/** Meta instance for numbers (integers and floats) */
+/**
+ * Meta instance for numbers (integers and floats)
+ *
+ * @impl
+ */
 export const numberMeta: Meta<number> = makeMeta(decodeNumber, (v) => v, "NUMERIC", [
   "INTEGER",
   "INT",
@@ -215,7 +223,11 @@ export const numberMeta: Meta<number> = makeMeta(decodeNumber, (v) => v, "NUMERI
   "DECIMAL",
 ]);
 
-/** Meta instance for integers specifically */
+/**
+ * Meta instance for integers specifically
+ *
+ * @impl
+ */
 export const intMeta: Meta<number> = makeMeta(
   (v) => {
     const n = decodeNumber(v);
@@ -227,7 +239,11 @@ export const intMeta: Meta<number> = makeMeta(
   ["INTEGER", "INT", "BIGINT", "SMALLINT"]
 );
 
-/** Meta instance for bigints */
+/**
+ * Meta instance for bigints
+ *
+ * @impl
+ */
 export const bigintMeta: Meta<bigint> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -240,7 +256,11 @@ export const bigintMeta: Meta<bigint> = makeMeta(
   "BIGINT"
 );
 
-/** Meta instance for booleans */
+/**
+ * Meta instance for booleans
+ *
+ * @impl
+ */
 export const booleanMeta: Meta<boolean> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -253,7 +273,11 @@ export const booleanMeta: Meta<boolean> = makeMeta(
   "BOOLEAN"
 );
 
-/** Meta instance for Date objects */
+/**
+ * Meta instance for Date objects
+ *
+ * @impl
+ */
 export const dateMeta: Meta<Date> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -269,7 +293,11 @@ export const dateMeta: Meta<Date> = makeMeta(
   ["DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ"]
 );
 
-/** Meta instance for date-only (no time component) */
+/**
+ * Meta instance for date-only (no time component)
+ *
+ * @impl
+ */
 export const dateOnlyMeta: Meta<Date> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -285,7 +313,11 @@ export const dateOnlyMeta: Meta<Date> = makeMeta(
   "DATE"
 );
 
-/** Meta instance for UUIDs (as strings) */
+/**
+ * Meta instance for UUIDs (as strings)
+ *
+ * @impl
+ */
 export const uuidMeta: Meta<string> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -300,7 +332,11 @@ export const uuidMeta: Meta<string> = makeMeta(
   "UUID"
 );
 
-/** Meta instance for JSON values */
+/**
+ * Meta instance for JSON values
+ *
+ * @impl
+ */
 export const jsonMeta: Meta<unknown> = makeMeta(
   (v) => {
     if (v === null) return null;
@@ -318,7 +354,11 @@ export const jsonMeta: Meta<unknown> = makeMeta(
   ["JSON", "JSONB"]
 );
 
-/** Meta instance for Buffer/binary data */
+/**
+ * Meta instance for Buffer/binary data
+ *
+ * @impl
+ */
 export const bufferMeta: Meta<Buffer> = makeMeta(
   (v) => {
     if (v === null) return null;

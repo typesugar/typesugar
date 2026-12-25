@@ -58,6 +58,7 @@ import { MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
 import { declaringFileOf } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
+import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import {
   resolveInstance,
   resolveFromTypeclassHome,
@@ -971,7 +972,13 @@ export function transformImplicitsCall(
       undefined,
       declaredTypeSymbol(ctx.typeChecker, concreteTsType)
     );
+    if (derivationResult.ambiguous) {
+      reportAmbiguousField(ctx, callExpr, typeclass, derivationResult.ambiguous);
+      return undefined;
+    }
     if (derivationResult.expression) {
+      const { fieldUses = [] } = derivationResult;
+      reportFieldUses(ctx, callExpr, typeclass, concreteTsType, fieldUses);
       const derived = derivationResult.expression;
       warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, () => {
         const instance = instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);

@@ -479,6 +479,24 @@ describe("webpack", () => {
     ]);
   });
 
+  it("doesn't print information, such as a skipped specialization (TS9602)", () => {
+    const { dir, file } = project({
+      "src/index.ts": `import "typesugar/required";
+import { comptime } from "typesugar";
+import { ordNumber, type Ord } from "@typesugar/std";
+const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);
+export const m = max(comptime(() => 1), 2, ordNumber);
+`,
+    });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const ctx = { error: vi.fn(), warn: vi.fn(), addWatchFile: vi.fn() };
+    hooks.buildStart.call(ctx);
+    const index = file("src/index.ts");
+    const { code } = hooks.transform.call(ctx, fs.readFileSync(index, "utf8"), index);
+    expect(code).toContain("max(1, 2, ordNumber)");
+    expect(ctx.warn).not.toHaveBeenCalled();
+  });
+
   it("a broken tsconfig fails the build, and a watch goes on to the next one", () => {
     const { dir, write, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: 1") });
     const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });

@@ -20,6 +20,7 @@ import {
 
 import {
   resolveAutoSpecFunctionBody,
+  tryAutoSpecialize,
   tryReturnTypeDrivenSpecialize,
 } from "../src/specialization.js";
 
@@ -133,6 +134,27 @@ describe("specialization: a caught checker failure warns, once per call", () => 
         "typesugar skipped return-type-driven specialization of this call: the type checker failed (Error: boom-getTypeAtLocation).",
       ]);
     });
+  });
+
+  it("the reason for an extension's call: a failure doesn't end the file", () => {
+    const code = `interface Eq<A> { eq(a: A, b: A): boolean }
+/** @impl Eq<number> */
+const own: Eq<number> = { eq: (a, b) => a === b };
+[1].allEqual(own);
+`;
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "spec-reason-")), "m.ts");
+    fs.writeFileSync(file, code);
+    try {
+      const program = ts.createProgram([file], { strict: true, types: [] });
+      const sf = program.getSourceFile(file)!;
+      const call = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
+      const warnings = warningsOf(throwingProgram(program, "getTypeAtLocation"), sf, (ctx) => {
+        expect(tryAutoSpecialize(ctx, false, new SpecializationCache(), call)).toBeUndefined();
+      });
+      expect(warnings.join()).toContain("boom-getTypeAtLocation");
+    } finally {
+      fs.rmSync(path.dirname(file), { recursive: true });
+    }
   });
 
   it("resolveAutoSpecFunctionBody tells its caller when the checker fails", () => {

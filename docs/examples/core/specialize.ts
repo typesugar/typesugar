@@ -39,7 +39,7 @@ console.log("join:", joinAll); // "abc"
 
 // If a function body can't be proven safe to inline (loops, try/catch,
 // mutable variables, ...), the call falls back to dictionary passing —
-// always correct, just not zero-cost — and emits a TS9602 warning.
+// always correct, just not zero-cost. `typesugar expand` says why (TS9602).
 // Opt a specific call out entirely with `// @no-specialize`.
 
 // Try: write a Monoid for arrays and specialize flattenAll
