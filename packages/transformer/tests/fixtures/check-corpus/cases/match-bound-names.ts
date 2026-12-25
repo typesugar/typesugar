@@ -4,34 +4,35 @@
 // wildcard `_` is TS2304; a callback on a bound name, or on the value of such a
 // match, has an implicitly `any` parameter (TS7006); a variable that has the
 // bound name is "referenced in its own initializer" (TS7022). None is an error
-// in the code that runs, and the errors marked here are.
+// in the code that runs, and the errors marked here are. (`pixelsWide` resembles
+// no global: only the first ten names in a program get a suggestion.)
 import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/match";
 
 type Block =
   | { kind: "table"; rows: string[][] }
-  | { kind: "link"; url: string; progress: number }
+  | { kind: "link"; url: string; progress: number; pixelsWide: number }
   | { kind: "code"; module: string; test: string };
 
 declare function untyped(callback: unknown): string[];
 
 export const resembling = (b: Block): string =>
   match(b)
-    .case({ kind: "link", url, progress })
-    .then(url + progress.toFixed(1))
+    .case({ kind: "link", url, progress, pixelsWide })
+    .then(url + progress.toFixed(1) + pixelsWide)
     .case({ kind: "code", module, test })
     .then(module + test)
     .case({ kind: "table" })
-    .then(/*!TS2552*/url);
+    .then(`${/*!TS2304*/pixelsWide}`);
 
 export function inSwitch(b: Block): string {
   match: switch (b) {
-    case { kind: "link", url, progress }:
-      return url + progress.toFixed(1);
+    case { kind: "link", url, progress, pixelsWide }:
+      return url + progress.toFixed(1) + pixelsWide;
     case { kind: "code", module, test }:
       return module + test;
     case { kind: "table", rows }:
-      return rows.map((row) => row.join("|")).join("\n") + /*!TS2552*/url;
+      return rows.map((row) => row.join("|")).join("\n") + /*!TS2304*/pixelsWide;
   }
 }
 
