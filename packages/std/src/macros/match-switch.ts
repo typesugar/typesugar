@@ -356,7 +356,8 @@ function checkCoverage(
     );
     return;
   }
-  if (coverage.kind === "complete" && isEnumerable(ctx, scrutinee)) {
+  // `exceptNulls`: the default may be there for a null the types can't show.
+  if (coverage.kind === "complete" && !coverage.exceptNulls && isEnumerable(ctx, scrutinee)) {
     ctx.reportWarning(
       defaultClause,
       "match: unreachable default — the cases already cover every value of the scrutinee's type. " +
@@ -1833,7 +1834,8 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
  *
  * Only when:
  * - the switch has no `default:` and the last case is unguarded;
- * - the cases are proven to cover the type (not merely unanalysed);
+ * - the cases are proven to cover the type (not merely unanalysed, nor only
+ *   if no field is null where the types can't say);
  * - the last case binds no names, or TypeScript narrows the scrutinee in the
  *   `default:` far enough for its reads: as `findCoveringArmIndex` decides,
  *   an extractor matched further (`Ok(Ok(v))`) or a nested object pattern
@@ -1851,7 +1853,7 @@ function lastCaseCanBeDefault(
   const lastClause = clauses.find((c) => c.kind !== "default" && c.clause === last);
   if (!lastClause || lastClause.kind === "wildcard" || lastClause.kind === "default") return false;
   if (lastClause.guard) return false;
-  if (coverage.kind !== "complete" || coverage.unanalysed) return false;
+  if (coverage.kind !== "complete" || coverage.unanalysed || coverage.exceptNulls) return false;
   // A custom extractor's case reads the result its prelude computed
   // (`const _ext = inst.extract(r)`); as the default it would read it for
   // a value the extractor rejected, so it keeps its test. (Coverage doesn't

@@ -502,6 +502,13 @@ function isWellKnown(property: ts.Symbol, name: string): boolean {
   return String(property.escapedName).startsWith(`__@${name}`);
 }
 
+/** What to do about an impure condition, beside marking the function @pure, by where it is. */
+const INSTEAD = {
+  block: "Compute the value in a statement and check it with `assert:`, or mark",
+  call: "Compute the value in a statement before it, or mark",
+  invariant: "Mark",
+} as const;
+
 /**
  * Report every impurity in a condition (or an `@invariant` predicate).
  * Returns whether the condition is pure: only then may the prover use it.
@@ -510,6 +517,7 @@ export function checkConditionPurity(
   program: ts.Program,
   condition: ts.Node,
   onDiagnostic: ContractBlockDiagnostic,
+  place: keyof typeof INSTEAD,
   subject?: Subject
 ): boolean {
   const found = impuritiesIn(condition, checkerResolver(program, condition, subject));
@@ -518,8 +526,8 @@ export function checkConditionPurity(
       isSyntheticNode(node) ? condition : node,
       severity === "error"
         ? `A contract condition must be pure: this one ${what}. Its check disappears when it is ` +
-            `proven or stripped, and its effect would go with it. Compute the value before the ` +
-            `contract, or mark a function that has no effects @pure (from "@typesugar/type-system").`
+            `proven or stripped, and its effect would go with it. ${INSTEAD[place]} a function ` +
+            `that has no effects @pure (from "@typesugar/type-system").`
         : `This contract condition ${what}. A getter can run any code; mark it @pure if it has ` +
             `no effects.`,
       severity
@@ -530,7 +538,7 @@ export function checkConditionPurity(
 
 /** Is `condition` pure? For a condition whose own macro reports it. */
 export function isPureCondition(program: ts.Program, condition: ts.Node): boolean {
-  return checkConditionPurity(program, condition, () => {});
+  return checkConditionPurity(program, condition, () => {}, "call");
 }
 
 /** Report through a macro's context. */

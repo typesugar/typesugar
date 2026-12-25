@@ -334,8 +334,9 @@ export function mapExpandedDiagnostics(
  * the expansion makes checkable: they hide "Cannot find name" for the names
  * a construct binds (a comprehension's steps, a `match:` case's pattern, an
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
- * use of those names is unchecked as written. Matched by rule name, the
- * registry's key.
+ * use of those names is unchecked as written; and RewrittenOperatorResult,
+ * which hides the one error TypeScript gives for a literal or a call
+ * (rewrittenValueRegion). Matched by rule name, the registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -347,6 +348,7 @@ const BLIND_SPOT_RULES = new Set([
   "MatchSwitch",
   "ContractBlock",
   "MacroCallChain",
+  "RewrittenOperatorResult",
 ]);
 
 /** The chain methods of a fluent `match()` (std's match.ts parseArms). */
@@ -452,6 +454,24 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
   return sinks;
 }
 
+/**
+ * What the source check leaves unchecked around a rewritten operator's value
+ * whose error the RewrittenOperatorResult rule hid: the innermost statement
+ * around it, or a class member or a parameter, to leave out the rest of its
+ * class or function. TypeScript reports the one part of a literal, a call, a
+ * JSX element or a template that doesn't fit and stops: `{ amount: a * b }`
+ * with `name` missing is an error on `amount` only, and a wrong later argument
+ * isn't mentioned. A conditional's other branch may have a type that depends
+ * on a rewritten operator too. The next error can be anywhere in the
+ * statement; listing the places it can be let real errors through.
+ */
+function rewrittenValueRegion(node: ts.Node, sf: ts.SourceFile): [number, number] {
+  const around =
+    ts.findAncestor(node, (n) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n)) ??
+    sf;
+  return [around.getStart(sf), around.end];
+}
+
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
 
@@ -492,7 +512,8 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * the constructs where a {@link BLIND_SPOT_RULES} rule hid a diagnostic: the
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
- * outermost fluent `match()` chain around it. The
+ * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
+ * statement around it (rewrittenValueRegion). The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -504,6 +525,12 @@ export function blindSpotRegions(
   for (const { diagnostic: d, rule } of suppressed) {
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
+    if (rule === "RewrittenOperatorResult") {
+      const key = path.resolve(sf.fileName);
+      const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
+      regions.set(key, [...(regions.get(key) ?? []), region]);
+      continue;
+    }
     if (rule === "MacroCallChain") {
       // A fluent chain is an expression: the region is the whole chain, and
       // the places its value is checked against a type (chainSinks). An

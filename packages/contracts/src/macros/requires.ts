@@ -62,7 +62,7 @@ export const requiresMacro = defineExpressionMacro({
 
     // Checked before stripping: a condition with effects changes what the
     // program does when it is stripped.
-    const pure = checkConditionPurity(ctx.program, args[0], reportTo(ctx));
+    const pure = checkConditionPurity(ctx.program, args[0], reportTo(ctx), "call");
     const record = (outcome: ConditionOutcome): void =>
       recordOutcome(ctx, "requires", enclosingOwner(callExpr), args[0], outcome);
 
