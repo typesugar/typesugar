@@ -28,6 +28,8 @@ const some = (node, test) => test(node) || !!ts.forEachChild(node, (c) => some(c
 // 4 the package that declares the typeclass, whichever import brings it, or the module that declares the type. A concrete
 // instance has no parameters.
 const instances = [];
+// Wave 0 alone, for a goals file that says so: no generic instances, and a derive keeps each lookup that 0.5.0 made.
+const isWave0 = /^\/\/ Wave 0:/m.test(sf.text);
 // Values that could be one, without the `@impl` tag: never used, only named in messages.
 const untagged = [];
 const applied = (t) => (isRef(t) && t.symbol && tags(t.symbol.declarations[0], "typeclass").length ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
@@ -346,7 +348,9 @@ const isBeside = (i, arg) => [arg.aliasSymbol, arg.symbol].some((s) => s?.declar
 function find(goal, chain, warn) {
   const { tc, arg } = goal;
   searchHome(tc);
-  const found = [...instances, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !(i.near === 3 && (without === "all" || (without && !isBeside(i, arg))))).map((i) => fits(i, arg)).filter(Boolean);
+  const kept = isWave0 && deriving && usedBefore(goal);
+  if (kept) return { i: kept, isOwn: true, name: kept.name, text: kept.name, scopes: [], isStd: packageOf(kept.origin) === packageOf(tc.declarations[0]), isNew: false };
+  const found = [...instances, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !(isWave0 && i.isFunction) && !(i.near === 3 && (without === "all" || (without && !isBeside(i, arg))))).map((i) => fits(i, arg)).filter(Boolean);
   if (!found.length) {
     const { end } = aliasesOf(arg);
     if (end && instances.some((i) => i.tc === tc && i.arg.aliasSymbol === end)) fail(`${text(arg)} can't be followed to ${end.name}`, chain);
@@ -391,6 +395,7 @@ function taken(goal, chain, warn) {
     parts = arg.types.filter((t) => !isNullish(t));
     if (!parts.every(primitiveOf)) parts = arg.types.some(isNullish) ? [checker.getNonNullableType(arg)] : undefined;
   } else if (checker.isTupleType(arg)) parts = checker.getTypeArguments(arg);
+  else if (isWave0 && checker.isArrayType(arg)) parts = checker.getTypeArguments(arg);
   if (!parts && TAKES_OBJECTS.has(tc.name) && arg.flags & T.Object) {
     if (tc.name !== "Clone") return done("in place", true); // what these write for a class or a function is #312's
     if (checker.getSignaturesOfType(arg, 0).length) return;
@@ -404,7 +409,7 @@ function taken(goal, chain, warn) {
   if (!parts) return;
   const all = parts.map((t) => resolve({ tc, arg: t, below }, chain, warn));
   const own = all.filter((a) => !a.isStd);
-  return done(!own.length ? "in place" : all.length === 1 ? all[0].text : `[${all.map((a) => (a.isStd ? "in place" : a.text)).join(", ")}]`, !own.length, all.flatMap((a) => a.scopes), all.some((a) => a.isNew));
+  return done(!own.length ? "in place" : all.length === 1 ? `${checker.isArrayType(arg) ? "each " : ""}${all[0].text}` : `[${all.map((a) => (a.isStd ? "in place" : a.text)).join(", ")}]`, !own.length, all.flatMap((a) => a.scopes), all.some((a) => a.isNew));
 }
 /** What each field of the derived type is compared with, or the error. A generic type's own parameters are in scope first. */
 function fields(d, tc) {
