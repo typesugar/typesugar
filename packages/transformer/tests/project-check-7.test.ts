@@ -130,6 +130,63 @@ const plain = comptime(() => 5) + list.length; const marked = "here";
     }
   );
 
+  it.each([{}, { inlineSourceMap: true }])(
+    "leaves a string that looks like a source map alone: %j",
+    async (options) => {
+      const line = (data: string) => `//# sourceMappingURL=data:application/json;base64,${data}\n`;
+      const map = Buffer.from(`{"version":3,"sources":["x.ts"],"mappings":"AAAA"}`);
+      const { dir, cli } = make(
+        {
+          "app.ts": `${GUARD}import { comptime } from "typesugar";
+export const n = comptime(() => 5);
+export const valid = \`x();\n${line(map.toString("base64"))}\`;
+export const broken = \`x();\n${line("AAAA")}\`;
+`,
+        },
+        options
+      );
+      expect((await cli("build")).output).toBe("");
+      const js = fs.readFileSync(path.join(dir, "out/app.js"), "utf8");
+      expect(js).toContain(line(map.toString("base64")));
+      expect(js).toContain(line("AAAA"));
+      if (!options.inlineSourceMap) return;
+      const own = js.trimEnd().split("base64,").pop()!;
+      expect(JSON.parse(Buffer.from(own, "base64").toString()).sources).toEqual(["../app.ts"]);
+    }
+  );
+
+  it("reports each error about the options once, and names the project", async () => {
+    const old = make({ "app.ts": "export const a = 1;\n" }, { downlevelIteration: true });
+    const composite = make(
+      { "app.ts": `import { b } from "./b.js";\nexport const a = b;\n` },
+      { composite: true, declaration: true },
+      ["app.ts"]
+    );
+    fs.writeFileSync(path.join(composite.dir, "b.ts"), "export const b = 1;\n");
+    const [removed, unlisted] = await Promise.all([old.cli("check"), composite.cli("check")]);
+    expect(removed.output.match(/error TS\d+/g)).toEqual(["error TS5102"]);
+    expect(unlisted.output).toMatch(/TS6307: .*project '[^']*tsconfig\.json'/);
+  });
+
+  it("watch finds where an import leads after package.json has changed", async () => {
+    const { write, watch } = make({
+      "app.ts": `import { a } from "#a";\nexport const n: number = a;\n`,
+      "one.ts": "export const a = 1;\n",
+      "two.ts": "export const a = `2`;\n",
+    });
+    const leadsTo = (name: string) =>
+      write("package.json", JSON.stringify({ type: "module", imports: { "#a": `./${name}.ts` } }));
+    leadsTo("one");
+    const { cycle, stop } = watch();
+    try {
+      expect(found(await cycle())).toEqual([]);
+      leadsTo("two");
+      expect(found(await cycle())).toEqual(["app.ts(2,14) TS2322"]);
+    } finally {
+      stop();
+    }
+  });
+
   it("watch follows the files and the options of the project", async () => {
     const { write, dir, watch } = make({ "app.ts": "export const a: number = 1;\n" });
     const options = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf8"));
@@ -168,11 +225,11 @@ const plain = comptime(() => 5) + list.length; const marked = "here";
       { jsx: "react-jsx", types: [], declaration: true }
     );
     const [inPlace, twice] = await Promise.all([cli("build"), jsx.cli("build")]);
-    expect(inPlace.output).toMatch(/TS5055/);
+    expect(inPlace.output.match(/TS5055/g)).toHaveLength(1);
     expect(fs.readFileSync(path.join(dir, "j.js"), "utf8")).toBe(js);
     expect(fs.existsSync(path.join(dir, "j.js.map"))).toBe(false);
     expect(fs.existsSync(path.join(dir, "app.js"))).toBe(true);
-    expect(twice.output).toMatch(/TS5056/);
+    expect(twice.output.match(/TS5056: .*?\.(js|d\.ts)'/g)).toHaveLength(2); // one for each output
     expect(fs.existsSync(path.join(jsx.dir, "out"))).toBe(false);
   });
 

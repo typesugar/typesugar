@@ -225,7 +225,11 @@ export class ProgramOf7 implements ExpandedProgram {
         const others = this.ask("checking the expanded program", () =>
           seven.getGlobalDiagnostics()
         );
-        return [...placeless, ...others.map(this.convert)];
+        // Those about the options too, which `getOptionsDiagnostics` has with their places.
+        const options = this.programDiagnostics();
+        const isOption = (d: Sync.Diagnostic) =>
+          options.some((o) => o.code === d.code && o.text === d.text);
+        return [...placeless, ...others.filter((d) => !isOption(d)).map(this.convert)];
       },
       getSyntacticDiagnostics: found("syntactic"),
       getSemanticDiagnostics: found("semantic"),
@@ -339,9 +343,13 @@ export class ProgramOf7 implements ExpandedProgram {
     return outputs.filter(({ fileName }) => !isBlocked(canonical(fileName).replace(/\.map$/, "")));
   }
 
+  private programDiagnostics(): readonly Sync.Diagnostic[] {
+    return this.ask("checking the options", () => this.seven.getProgramDiagnostics());
+  }
+
   private optionsDiagnostics(): ts.Diagnostic[] {
-    const { seven, configFile, api } = this;
-    const found = this.ask("checking the options", () => seven.getProgramDiagnostics());
+    const { configFile, api } = this;
+    const found = this.programDiagnostics();
     const isPlaceless = (d: Sync.Diagnostic) =>
       !d.fileName && d.code >= OPTION_ERRORS.from && d.code <= OPTION_ERRORS.to;
     if (!found.some(isPlaceless)) return found.map(this.convert);
@@ -369,7 +377,7 @@ export class ProgramOf7 implements ExpandedProgram {
       length: file && d.end - d.pos,
       code: d.code,
       category: d.category as number,
-      messageText: chainOf(d),
+      messageText: chainOf(d, this.configFile),
       ...(d.reportsUnnecessary ? { reportsUnnecessary: {} } : {}),
       ...(d.reportsDeprecated ? { reportsDeprecated: {} } : {}),
       ...(d.relatedInformation?.length
@@ -420,10 +428,11 @@ function hasSameFiles(before: ExpandedProgramRequest, now: ExpandedProgramReques
   const [old, A] = [before.program, now.program];
   const isSame = (file: ts.SourceFile) => {
     const was = old.getSourceFile(file.fileName);
+    if (!was) return false;
     // With the same text, it is another file because it is read in another way.
     const isEdited =
-      was && was.text !== file.text && !A.isSourceFileFromExternalLibrary(file) && was !== file;
-    return was === file || isEdited;
+      was.text !== file.text && !A.isSourceFileFromExternalLibrary(file) && was !== file;
+    return (was === file || isEdited) && importsOf(old, was) === importsOf(A, file);
   };
   return (
     old.getCompilerOptions() === A.getCompilerOptions() &&
@@ -431,6 +440,21 @@ function hasSameFiles(before: ExpandedProgramRequest, now: ExpandedProgramReques
     old.getSourceFiles().length === A.getSourceFiles().length &&
     A.getSourceFiles().every(isSame)
   );
+}
+
+/** Where each import of a file leads, to compare. */
+function importsOf(program: ts.Program, file: ts.SourceFile): string {
+  const { forEachResolvedModule } = program as unknown as {
+    forEachResolvedModule(
+      each: (to: ts.ResolvedModuleWithFailedLookupLocations, name: string, mode: unknown) => void,
+      file: ts.SourceFile
+    ): void;
+  };
+  const found: unknown[] = [];
+  forEachResolvedModule(({ resolvedModule }, name, mode) => {
+    found.push([name, mode, resolvedModule?.resolvedFileName]);
+  }, file);
+  return JSON.stringify(found.sort());
 }
 
 /** `text` in place of what is from `start` to `end`. */
@@ -495,14 +519,18 @@ function withoutDirectives(file: ts.SourceFile): string {
   return text;
 }
 
-/** A message with what it goes on to say. */
-function chainOf(d: Sync.Diagnostic): string | ts.DiagnosticMessageChain {
-  if (!d.messageChain?.length) return d.text;
+/** "File … is not listed within the file list of project '…'". */
+const NOT_LISTED = 6307;
+
+/** A message with what it goes on to say. A program that isn't made from `configFile` has no name for it. */
+function chainOf(d: Sync.Diagnostic, configFile: string): string | ts.DiagnosticMessageChain {
+  const text = d.code === NOT_LISTED ? d.text.replace("''", () => `'${configFile}'`) : d.text;
+  if (!d.messageChain?.length) return text;
   const link = (part: Sync.Diagnostic): ts.DiagnosticMessageChain => ({
     messageText: part.text,
     category: part.category as number,
     code: part.code,
     next: part.messageChain?.map(link),
   });
-  return link(d);
+  return { ...link(d), messageText: text };
 }
