@@ -403,6 +403,8 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   use an instance that the resolver found for a type.
  * - `lacking`: the type the last failed field lookup was for (`Date` for a field
  *   `at?: Date[]`). Optional: a store made by an older build lacks it.
+ * - `instanceNames`: what the code of the derivation in progress calls the
+ *   instances that it uses. Optional for the same reason.
  */
 const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   strategies: new Map<string, GenericDerivation>(),
@@ -412,6 +414,7 @@ const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   lambdaDepth: 0,
   passedOver: [] as string[],
   lacking: undefined as ts.Type | undefined,
+  instanceNames: undefined as Set<string> | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -1117,7 +1120,14 @@ function deriveViaGeneric(
   // Generate the derivation code
   const before = deriveState.scopeDependence;
   const beforeStructure = deriveState.structureDependence;
-  const code = generateDerivationCode(strategy, ctx, typeName, meta);
+  const outerInstances = deriveState.instanceNames;
+  const instances = (deriveState.instanceNames = new Set<string>());
+  let code: string | null;
+  try {
+    code = generateDerivationCode(strategy, ctx, typeName, meta);
+  } finally {
+    deriveState.instanceNames = outerInstances;
+  }
   const dependsOnScope = deriveState.scopeDependence !== before;
   // Output that depends on nested types' structure isn't determined by the
   // disk-cache key (top-level field type TEXT): in memory only.
@@ -1141,6 +1151,18 @@ function deriveViaGeneric(
       reason:
         `derived code can't read the field '[${hidden}]': it uses the name '${hidden}' ` +
         `itself. Rename the symbol's constant.`,
+    });
+    return { expression: null, trace };
+  }
+  const hiddenInstance = instances.size > 0 && hiddenName(expression, instances);
+  if (hiddenInstance) {
+    trace.push({
+      step: "code-generation",
+      target: `${typeclassName}<${typeName}>`,
+      result: "rejected",
+      reason:
+        `derived code can't use the instance '${hiddenInstance}': it uses the name ` +
+        `'${hiddenInstance}' itself. Rename the constant.`,
     });
     return { expression: null, trace };
   }
@@ -1197,6 +1219,16 @@ function hiddenSymbolKey(code: ts.Expression): string | undefined {
     return ts.forEachChild(node, (child) => visit(child, inside));
   };
   return visit(code, new Set());
+}
+
+/** One of `names` that `code` declares, as a parameter or a variable. */
+function hiddenName(code: ts.Node, names: ReadonlySet<string>): string | undefined {
+  const isDeclared =
+    (ts.isParameter(code) || ts.isVariableDeclaration(code)) &&
+    ts.isIdentifier(code.name) &&
+    names.has(code.name.text);
+  if (isDeclared) return (code.name as ts.Identifier).text;
+  return ts.forEachChild(code, (child) => hiddenName(child, names));
 }
 
 /**
@@ -1969,7 +2001,9 @@ function printRef(e: ts.Expression): string {
 function refText(ctx: MacroContext, resolved: ResolvedInstance, probe = false): string {
   if (probe) return resolved.localName ?? resolved.exportName;
   deriveState.scopeDependence++;
-  return printRef(buildInstanceReference(ctx, resolved));
+  const text = printRef(buildInstanceReference(ctx, resolved));
+  deriveState.instanceNames?.add(text.split(".")[0]);
+  return text;
 }
 
 /** Code text for {@link ownInstance}'s answer, and the values that it isn't for. */

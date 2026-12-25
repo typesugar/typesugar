@@ -16,7 +16,7 @@
 - TS9053 warns when the instance came with an import made for something else. `typesugar fix` imports it by name.
 - TS9052 is the error for two instances that fit equally well. A derive used to say that there was none.
 - TS9109 warns when a type derives `Eq` and `Hash` and only its `Eq` uses an instance of yours.
-- `Ord`, `Hash` and `Show` now derive for a literal, a brand, an enum and a tuple.
+- `Ord`, `Hash` and `Show` now derive for a literal, a brand and an enum, and for a tuple with an instance of yours.
 
 These are refused, because the instance was wrong:
 
@@ -26,6 +26,7 @@ These are refused, because the instance was wrong:
 
 Also fixed:
 
+- A field whose instance has a name that the derived code uses itself, such as `const a`, is TS9106. The code called the wrong `a` and threw.
 - A derived `Eq` compares the holes of an array: `[, 1]` and `[0, 1]` were equal.
 - A derive or an `@impl` on a type in a function writes no `namespace` there, which `check --strict` refused.
 - `derived<…>()` writes an `/** @impl */` tag in the output and the `.d.ts`.

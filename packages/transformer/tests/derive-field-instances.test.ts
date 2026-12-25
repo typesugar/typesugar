@@ -409,4 +409,25 @@ export const guards = [
     ]);
     expect(exports.guards).toEqual([true, false, false, false, false, false, false]);
   });
+
+  // `a.equals(a.name, b.name)`, where `a` is the value, threw when it ran.
+  it("an instance with a name that the derived code uses is an error", () => {
+    const own = (name: string, type: string) =>
+      `/** @impl */ const ${name}: Eq<${type}> = { equals: () => true, notEquals: () => false };\n`;
+    const errors = (field: string, code: string) =>
+      JSON.stringify(
+        transformErrors(
+          transformAll(
+            main(`import type { Eq } from "@typesugar/std";
+interface Coin { cents: number }
+${code}/** @derive(Eq) */ export interface T { field: ${field} }`)
+          )
+        )
+      );
+    const says = (name: string) =>
+      `derived code can't use the instance '${name}': it uses the name '${name}' itself. Rename the constant.`;
+    expect(errors("string", own("a", "string"))).toContain(says("a"));
+    expect(errors("Coin", own("b", "Coin"))).toContain(says("b"));
+    expect(errors("string[]", own("c", "string"))).toBe("{}");
+  });
 });
