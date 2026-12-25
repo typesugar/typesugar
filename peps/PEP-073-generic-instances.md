@@ -264,13 +264,13 @@ The matching never makes a new type. It takes apart types the program already ha
 
 ## What it breaks, and what it costs
 
-| Change                                                                                     | Who notices                                                                                                                  | Wave |
-| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ---- |
-| The [faults](#faults-found-on-the-way) are fixed                                           | Types whose derived instance ignored an instance in scope ([D6](#decisions)) or read only a container's size                 | 0    |
-| `@derive(Clone)`, `Debug` and `Json` on a generic interface become TS9106, then a function | Code that calls `Box.Clone.clone(x)`; it becomes `Box.Clone(…).clone(x)`                                                     | 0, 4 |
-| An `@impl` tag on a function counts, and TS9053 warns                                      | Third-party functions with a tag that is ignored today; files that get an instance through an import made for something else | 1    |
-| `Debug` and `Json` use instances for `Set` and `Map` fields, and are refused without one   | Code that lost the contents without knowing                                                                                  | 2    |
-| `===` and `<` on containers use the instance, where `eq/ops` or `ord/ops` is active        | Code that compares two arrays or sets by reference ([D4](#decisions))                                                        | 5    |
+| Change                                                                                     | Who notices                                                                                                                                                                                             | Wave |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| The [faults](#faults-found-on-the-way) are fixed                                           | Types whose derived instance ignored an instance in scope ([D6](#decisions)) or read only a container's size. Files where two `Eq<string>` are equally near: a derived `string` field is an error there | 0    |
+| `@derive(Clone)`, `Debug` and `Json` on a generic interface become TS9106, then a function | Code that calls `Box.Clone.clone(x)`; it becomes `Box.Clone(…).clone(x)`                                                                                                                                | 0, 4 |
+| An `@impl` tag on a function counts, and TS9053 warns                                      | Third-party functions with a tag that is ignored today; files that get an instance through an import made for something else                                                                            | 1    |
+| `Debug` and `Json` use instances for `Set` and `Map` fields, and are refused without one   | Code that lost the contents without knowing                                                                                                                                                             | 2    |
+| `===` and `<` on containers use the instance, where `eq/ops` or `ord/ops` is active        | Code that compares two arrays or sets by reference ([D4](#decisions))                                                                                                                                   | 5    |
 
 **Compile time.** Finding instances takes 0.1–2.6% of `typesugar check` on three examples, nearly all of it to read the exports of imported modules. The new work is the signature of each tagged function and the matching: 30 ms for 26 goals in the prototype.
 
