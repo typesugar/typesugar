@@ -1143,16 +1143,20 @@ export function show(c: Cond): string {
         `${ACTIVATE}
 type A = { k: "a"; inner?: { x: number } } | { k: "b" };
 type B = { k: "a"; inner: any } | { k: "b" };
+type E = { k: "a"; e: undefined; s: { x: number } } | { k: "b"; e: { m: string } };
+type V = { k: "a"; e: void | { y: number }; s: { x: number } } | { k: "b" };
 class C { readonly k = "a" as const; inner: { x: number }; }
 class D { readonly k = "b" as const; }
 export function a(v: A) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
 export function b(v: B) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
+export function e(v: E) { match: switch (v) { case { k: "a", e, s: { x } }: return e ?? x; case { k: "b" }: return 0; } }
+export function w(v: V) { match: switch (v) { case { k: "a", e, s: { x } }: return e ?? x; case { k: "b" }: return 0; } }
 export function c(v: C | D) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
 `,
         // strictPropertyInitialization does nothing without strictNullChecks.
         { compilerOptions: { strict: true, strictNullChecks: false } }
       );
-      expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+      expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(5);
     });
   });
 

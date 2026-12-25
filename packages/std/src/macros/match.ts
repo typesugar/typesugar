@@ -1871,10 +1871,10 @@ function objectPatternsCoverMember(
 ): boolean {
   const checker = ctx.typeChecker;
   // Without strictNullChecks the checker drops null from every type (from one
-  // written `| null` too), so a null here is
-  // outside the type as far as anyone can tell: the pattern covers the member,
-  // as TypeScript's own checks have it, and findMissingCases marks the result
-  // `exceptNulls` so that no test is dropped on the strength of it.
+  // written `| null` too), so a null here is outside the type as far as anyone
+  // can tell: the pattern covers the member, as TypeScript's own checks have
+  // it, and findMissingCases marks the result `exceptNulls` so that no test is
+  // dropped on the strength of it.
   const options = ctx.program.getCompilerOptions();
   if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
@@ -1936,6 +1936,10 @@ export function fieldMayBeMissing(
   return !typesShowNull(checker) || fieldTypeAdmitsMissing(checker, prop, t, options);
 }
 
+/** Types that take `undefined` even as they are written without strictNullChecks. */
+const ADMITS_MISSING =
+  ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Void | ts.TypeFlags.Undefined;
+
 /**
  * Does the declaration of a required property `prop` (of type `t`) allow it to
  * be missing at run time? When
@@ -1945,7 +1949,7 @@ export function fieldMayBeMissing(
  * field), when it is declared without an initializer where nothing checks
  * that it is assigned (declarationMayBeUnset), or when it has a setter and no getter (reading it
  * gives `undefined`). Without strictNullChecks `undefined` is assignable to
- * every type, so only a type that takes any value counts there, and
+ * every type, so only a type in ADMITS_MISSING counts there, and
  * strictPropertyInitialization checks nothing. Used by the coverage check
  * (reviews of #121).
  */
@@ -1965,7 +1969,7 @@ function fieldTypeAdmitsMissing(
     decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
   const admitsUndefined = strictNulls
     ? checker.isTypeAssignableTo(checker.getUndefinedType(), t)
-    : (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Void)) !== 0;
+    : (t.isUnion() ? t.types : [t]).some((m) => (m.flags & ADMITS_MISSING) !== 0);
   if (!alwaysSet && admitsUndefined) return true;
   const inForce = strictNulls ? options : { ...options, strictPropertyInitialization: false };
   return decls.some((d) => declarationMayBeUnset(d, inForce));
