@@ -242,9 +242,10 @@ function otherResolutions(
   notLoaded: ReadonlySet<ts.SourceFile>,
   api: Api
 ): ResolutionEntry[] {
+  const modeOf = modesIn7(program);
   const imports = program.getSourceFiles().flatMap((file) =>
     moduleNamesOf(file).map((specifier) => {
-      const mode = program.getModeForUsageLocation(file, specifier);
+      const mode = modeOf(file, specifier);
       return { file, name: specifier.text, mode, target: targetOf(program, file, specifier) };
     })
   );
@@ -269,6 +270,23 @@ function otherResolutions(
     });
   }
   return [...others.values()];
+}
+
+/**
+ * What 7 resolves an import as: with a package's `import` or its `require` conditions. It has no
+ * `node10`, and reads such a project as `bundler`, where, unlike under `node10`, that matters.
+ */
+function modesIn7(
+  program: ts.Program
+): (file: ts.SourceFile, specifier: ts.StringLiteralLike) => ts.ResolutionMode {
+  const options = program.getCompilerOptions();
+  const { Bundler, Classic, Node10 } = ts.ModuleResolutionKind;
+  const { moduleResolution } = options;
+  if (moduleResolution !== Node10 && moduleResolution !== Classic) {
+    return (file, specifier) => program.getModeForUsageLocation(file, specifier);
+  }
+  const options7 = { ...options, moduleResolution: Bundler };
+  return (file, specifier) => ts.getModeForUsageLocation(file, specifier, options7);
 }
 
 /** The file that an import leads typesugar to. */
