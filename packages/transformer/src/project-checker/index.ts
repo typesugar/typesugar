@@ -73,27 +73,25 @@ export function projectProgramMaker(
       ? typescript
       : startApi(typescript, path.dirname(configFile));
   };
-  let api = start();
-  if (typeof api === "string") {
-    warn(`Checking with TypeScript ${ts.version}: the project has ${api}.`);
+  const first = start();
+  if (typeof first === "string") {
+    warn(`Checking with TypeScript ${ts.version}: the project has ${first}.`);
     return undefined;
   }
-  let last: ProgramOf7 | undefined;
+  let last: { readonly made: ProgramOf7; readonly api: Api } | undefined;
   return (request) => {
-    if (last && unansweredByProject(last.program)) {
-      // Its process may have ended.
-      last = undefined;
-      const again = start();
-      if (typeof again !== "string") api = again;
-    }
-    const running = api as Api;
-    const failures = new Failures(running.version, () => stopApi(running), CHECK);
-    const before = last;
+    // Another one if the process has ended.
+    const now = start();
+    const api = typeof now === "string" ? first : now;
+    const before =
+      last?.api === api && !unansweredByProject(last.made.program) ? last.made : undefined;
     last = undefined; // unless this one can be made
+    const failures = new Failures(api.version, () => stopApi(api), CHECK);
     const given = options as OptionsOf7;
-    const made = new ProgramOf7(request, configFile, running, failures, given, before);
+    const made = new ProgramOf7(request, configFile, api, failures, given, before);
     failuresOf.set(made.program, failures);
-    return (last = made);
+    last = { made, api };
+    return made;
   };
 }
 
