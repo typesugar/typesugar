@@ -591,6 +591,14 @@ ${both(body)}`;
       `export const f = (u?: User) => (u!?.chief()!?.isNamed("Bo") ? u.name : 0);`,
     ],
     ["a use of what may be missing", `export const f = (u?: User) => u?.label() + u.name;`],
+    [
+      "a use of what is before a ?. and after a comma",
+      `export const f = (u?: User) => (say("x", 1), u?.boss)?.label(u.name);`,
+    ],
+    [
+      "a value that is never there",
+      `export const f = (u: User | null) => { if (u) return 1; return u?.label(); };`,
+    ],
     ["a comparison that is never true", `export const f = (u?: User) => u?.kind() === "nope";`],
     ["an unawaited promise", `export const f = (u: User) => { if (u.later(1)) return 1; };`],
     [
@@ -629,6 +637,107 @@ export const f = (u?: User, a?: Admin) => (u ??= a)?.same().role;`,
     const [expected] = errorsOf(programOf({ [MAIN]: METHODS + body }, base), MAIN);
     expect(expected).toBe("TS18047 'o.m' is possibly 'null'.");
     expect(expand({ [MAIN]: EXTENSIONS + body }).strictErrors).toContain(expected);
+  });
+
+  /** `self` gives back what it is called on, so the type of the result is that of the value. */
+  const SELVES = (["; self(id?: string): this", ""] as const).map(
+    (self) => `import "typesugar";
+interface El { readonly id: string; readonly parent?: Leaf${self} }
+interface Leaf extends El { readonly next?: El }
+interface Team { readonly id: string; readonly title: string; readonly next?: Admin${self} }
+interface Member { readonly id: string; readonly next?: Team${self} }
+interface Admin extends Member { readonly rank: number }
+interface Step { readonly id: string; readonly first: number; readonly next?: Member${self} }
+declare global { interface ImportMeta { user?: El } }
+const say = <A,>(it: A): A => it;
+const leafOf = (it?: El): Leaf | undefined => it?.parent;
+`
+  );
+  const ORDINARY = SELVES[0];
+  const EXTENDED = `${SELVES[1]}/** @extension */
+function self<A>(it: A, id?: string): A { return it; }
+`;
+
+  /** What is assigned is read again for the call: as the value was, and not as it is by then. */
+  it("the types of values that are assigned", () => {
+    const body = `export function up(e: El | undefined) { while ((e = e!.parent)?.self(e.id)) e.id; return (e = e?.parent)?.self(); }
+export function wide(e: El, w: El | string | undefined) { if ((w = e.parent)?.self(w.id)) return w.id; return (w = e.parent)?.self(); }
+export function untyped(e: El) { let u; u = e; while ((u = u.parent)?.self()) u.next; let m; m = e.parent; return [(m = m?.parent)?.self(), m] as const; }
+export const any = (w: any, e?: Leaf) => (w = e)?.self();
+export const member = (o: { w?: { id: string } }, e?: Leaf) => (o.w = e)?.self(o.w.id);
+export const named = (w: { id: string } | undefined, o: { w?: Leaf }) => (w = o.w)?.self(w.id);
+export const and = (w: { id: string } | undefined, e?: Leaf) => (w &&= e)?.self();
+export const ands = (w: { id: string } | undefined, e?: Leaf) => ((w = e) && e?.next)?.self(w.id);
+export const comma = (w: { id: string } | undefined, e?: Leaf) => (say(1), (w = e))?.self(w.id);
+export function commas(e: Leaf) { let w: El; return (w = e, e.next)?.self(w.id); }
+export function moved(p: Team | Member | undefined, t: Team) { p = t; return (p = p.next, p)?.self(); }
+export function changed(p: Team | Member | undefined, t: Team) { p = t; return (p = p.next)?.self(); }
+export function inside(o: { p?: Team | Member }, t: Team) { o.p = t; return (o.p = o!["p"].next)?.self(); }
+export function twice(p: Team | Member | undefined, t: Team, q?: Admin) { p = t; return (q && (p = p.next))?.self(); }
+export function either(p: Step | Member | undefined, s: Step, q?: Admin) { p = s; return (q || (p = p.next))?.self(); }
+export const or = (w: { id: string } | undefined, e?: Leaf) => ((w = e) ?? e?.next)?.self();
+export function whole(p: Team | Member | undefined, t: Team, q?: Admin) { p = t; return (say(p = p.next) && q)?.self(); }
+export function pattern(p: Team | Member | undefined, t: Team, q?: Admin) { p = t; return (({ next: p } = p) && q)?.self(); }
+export function own(this: { p?: Team | Member }, t: Team) { this.p = t; return (this.p = this.p.next)?.self(); }
+export const others = (o: { w?: { id: string } }, a: { w?: Leaf }) => (o.w = a.w)?.self(o.w.id);
+export const supplied = (w: El | undefined, e: Leaf, q?: Leaf) => { w = e; return (leafOf(w = w.self()) && q?.next)?.self(q.id); };
+export const meta = import.meta.user?.self(import.meta.user.id);
+`;
+    expect(errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN)).toEqual([]);
+    const { checked, ...left } = expand({ [MAIN]: EXTENDED + body });
+    expect(left).toMatchObject(NO_ERRORS);
+    const typesIn = (text: string): string[] => {
+      const program = programOf({ [MAIN]: text }, base);
+      const checker = program.getTypeChecker();
+      const module = checker.getSymbolAtLocation(program.getSourceFile(MAIN)!)!;
+      return checker.getExportsOfModule(module).map((s) => {
+        const type = checker.getTypeOfSymbol(s);
+        const [call] = type.getCallSignatures();
+        return `${s.name}: ${checker.typeToString(call ? call.getReturnType() : type)}`;
+      });
+    };
+    expect(typesIn(checked)).toEqual(typesIn(ORDINARY + body));
+  });
+
+  it("an error: the empty string that a &&= can have", () => {
+    const { strictErrors } = expand({
+      [MAIN]: `${EXTENDED}export const f = (w?: string, n?: "a" | "b"): "a" | "b" | undefined => (w &&= n)?.self();`,
+    });
+    expect(strictErrors).toHaveLength(1);
+    expect(strictErrors[0]).toContain(`TS2322 Type '"" | "a" | "b" | undefined' is not assignable`);
+  });
+
+  it("an error: a missing result, of a property that is optional and never undefined", () => {
+    const { strictErrors } = expand(
+      {
+        [MAIN]: `import "typesugar";
+interface User { readonly name: string; readonly boss?: User }
+/** @extension */
+function friend(self: User): User { return self; }
+/** @extension */
+function label<A>(self: A): string { return String(self); }
+export const f = (u: User): number => u.friend().boss?.label().length;`,
+      },
+      { exactOptionalPropertyTypes: true }
+    );
+    expect(strictErrors).toEqual([
+      "TS2322 Type 'number | undefined' is not assignable to type 'number'.   Type 'undefined' is not assignable to type 'number'.",
+    ]);
+  });
+
+  it.each([
+    [
+      "a member that the value of an assignment doesn't have",
+      `export const f = (t: Team) => { let p: Team | Member | undefined = t; return (p = p.next)?.self().title; };`,
+    ],
+    [
+      "a use of what is after a comma, further back in the chain",
+      `export const f = (e?: El) => (say(1), e?.parent)?.self(e.id)?.self();`,
+    ],
+  ])("an error: %s", (_name, body) => {
+    const expected = errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN);
+    expect(expected).toHaveLength(1);
+    expect(expand({ [MAIN]: EXTENDED + body }).strictErrors).toEqual(expected);
   });
 
   it.each([true, false])("the declarations, with strict: %s", (strict) => {

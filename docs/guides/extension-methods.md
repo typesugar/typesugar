@@ -572,6 +572,9 @@ const text = users.get("ann")?.label(readSuffix()).trim(); // string | undefined
 in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typeclass methods and for
 the methods of [`@opaque` types](#opaque-type-macros-pep-012).
 
+One difference is left: after `users.get((key = "ann"))?.label("!")`, `check --strict` and the editor take `key`
+for a variable that may not have been assigned (TS2454). Assign it on a line of its own.
+
 An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
 value itself isn't run after a `?.` either. Call it as a function:
 

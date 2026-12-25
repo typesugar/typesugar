@@ -120,6 +120,8 @@ export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 
 export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): SugaredType {
   const { expression: receiver } = call.expression;
   const found = linkedFrom(host.checker, call.expression, sugaredType(host, receiver));
+  // `null` after a `?.`: nothing is ever there to call it on.
+  if (found.type && !saysWhatItIs(found.type)) return { unknown: receiver };
   if (!found.type || !mayHaveOwn(host.checker, found, call.expression)) return found;
   return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
 }
@@ -357,7 +359,8 @@ function memberType(
     else if (!(key.flags & ts.TypeFlags.StringLike)) return undefined;
   }
   const property = name === undefined ? undefined : checker.getPropertyOfType(type, name);
-  if (property) return checker.getTypeOfSymbolAtLocation(property, access);
+  // As declared: with `exactOptionalPropertyTypes`, that of one at a place says nothing of a missing one.
+  if (property) return checker.getTypeOfSymbol(property);
   const element =
     checker.getIndexTypeOfType(type, kind) ?? checker.getIndexTypeOfType(type, ts.IndexKind.String);
   // It can be undefined, and there is no asking the checker for that type.
