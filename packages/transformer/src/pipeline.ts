@@ -1337,6 +1337,8 @@ export class TransformationPipeline {
   private checkerInKey: string | undefined;
   private verbose: boolean;
   private transformerConfig: MacroTransformerConfig;
+  /** What of it changes the output. */
+  private configInKey: MacroTransformerConfig;
   private customReadFile: (fileName: string) => string | undefined;
   private fileNames: string[];
   /** Content hash cache for dependency validation */
@@ -1368,6 +1370,8 @@ export class TransformationPipeline {
       trackExpansions: true, // Always track — needed for CodeLens, inlay hints, expand preview
       ...options.transformerConfig,
     };
+    const { verbose: _verbose, ...configInKey } = this.transformerConfig;
+    this.configInKey = configInKey;
     this.customReadFile = options.readFile ?? ts.sys.readFile;
     this.fileNames = fileNames;
 
@@ -2749,13 +2753,12 @@ export class TransformationPipeline {
    * never emitted JS, so a host storing JS must use another kind.
    */
   private currentKey(): string {
-    const { verbose: _verbose, ...transformerConfig } = this.transformerConfig;
     return computeCacheConfigKey({
       compilerOptions: this.compilerOptions,
       settings: typesugarConfig.getAll(),
       kind: "expanded-ts",
       extra: {
-        transformerConfig,
+        transformerConfig: this.configInKey,
         // Undefined, and so not in the key, for TypeScript 6's.
         checker: this.checkerInKey,
       },

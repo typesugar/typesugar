@@ -292,11 +292,11 @@ assert(updatedDeps.has("utils.ts"));
 // TransformCache wraps the dependency graph with content-addressed storage
 const cache = new TransformCache();
 
-// TransformCacheEntry: { result, contentHash, dependencies, dependencyHashes }
+// TransformCacheEntry: a result, and the record of what it rested on
 typeAssert<
   Extends<
     TransformCacheEntry,
-    { result: TransformResult; contentHash: string; dependencies: Set<string> }
+    { result: TransformResult; record: { contentHash: string; dependencies: Record<string, string> } }
   >
 >();
 
