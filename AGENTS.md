@@ -202,6 +202,12 @@ no owner" test is how a suite rots — if it can't be fixed now, it gets an issu
 CI enforces this in the **Lint & Typecheck** job via `pnpm run check:skips`
 (`scripts/check-test-skips.mjs`). Run it locally before pushing.
 
+### Temporary code
+
+A migration warning, a deprecated name or a shim carries a comment with the release it must be gone from:
+`// remove-in 0.7.0: TS9054 and its fix`. The release step fails while code marked for that release is still there, and
+`tests/removals.test.ts` fails on a `@deprecated` without a marker. See `CLAUDE.md`, "Temporary code says when it goes".
+
 ## Playground & Examples
 
 The interactive playground at `/playground` runs the typesugar transformer in-browser via `@typesugar/playground`. Runtime `@typesugar/*` packages are bundled as an IIFE (`packages/playground/dist/runtime.global.js`) and injected into the sandbox iframe, so `import { Some } from "@typesugar/fp"` works at runtime.

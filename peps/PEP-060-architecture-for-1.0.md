@@ -1282,7 +1282,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   other file can find, and warn TS9009 once per (typeclass, type) per file.
   The replacement is a declared instance: `@derive(TC)` on a type you own,
   `export const x = derived<TC<T>>()` for one you don't (Turf case study F10,
-  "option B"). **Removal:** a later release (1.x minor or 2.0, Dean's call)
+  "option B"). **Removal:** a later release (1.x minor or 2.0, Dean's call; the `remove-in`
+  marker on TS9009 says 2.0.0)
   makes `summon` and `implicit()` find-only: the `tryDeriveViaGeneric` steps
   in `summonInstanceExpression` and `transformImplicitsCall` go, a derivable
   type with no instance becomes TS9001 (whose help already suggests
