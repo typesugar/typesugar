@@ -2,89 +2,69 @@
 
 ## typesugar (compile-time macros)
 
-This project uses [typesugar](https://typesugar.org): a **compile-time macro
-system** for TypeScript. Source files are valid TypeScript, but they **must be
-compiled through a typesugar-aware pipeline** for macros to expand. Macros
-expand at build time to plain TypeScript — there is no runtime library doing
-the work, and no runtime cost.
+This project uses [typesugar](https://typesugar.org): macros in the source expand
+to plain TypeScript when the project is built. The source is valid TypeScript, but
+only a build that runs typesugar gives working code.
 
-**Full documentation for LLMs:** <https://typesugar.org/llms.txt> (index) ·
-<https://typesugar.org/llms-full.txt> (entire corpus in one file).
-**Every diagnostic:** `npx typesugar explain TS9001` (offline), or
-<https://typesugar.org/errors/> (one page per code).
+```bash
+npx typesugar check             # type-check (--json: with positions and fixes)
+npx typesugar expand src/x.ts   # the code the macros wrote (--full: the whole file)
+npx typesugar explain TS9001    # what an error code means, offline
+npx typesugar fix               # apply the fixes typesugar is sure of, and report the rest
+npx typesugar doctor            # is the build set up? For a macro that didn't expand
+```
 
-### Setup invariants — do not break these
+Use `typesugar check`, not `tsc --noEmit`: `tsc` reports errors that aren't real on
+macro code. An error says what was tried and, where it can, the code to write. When
+something misbehaves at run time, look at its expansion first. Anything else:
+<https://typesugar.org/llms.txt> (an index; `llms-full.txt` is all of it).
 
-1. **Keep the build plugin wired up.** Either `unplugin-typesugar` in the
-   bundler config (`plugins: [typesugar(), ...]`; for tsup, the config wrapped
-   in `withTypesugar(...)` from `typesugar/tsup`), `typesugar build` in place
-   of a raw `tsc` (or `ts-patch`, if the project patches `tsc`), or
-   `--import typesugar/register` for scripts and tests run directly in Node
-   or tsx. Removing it does not "simplify the build" — it silently
-   stops every macro from expanding, and the code will fail at runtime or emit
-   nonsense. A library's `.d.ts` must come from the expanded program
-   (`withTypesugar` with `dts: true`, or `typesugar build`), not from plain
-   `tsc`.
-2. **Keep the `plugins` entry in `tsconfig.json`.** It powers the editor
-   (`typesugar/language-service`); without it the IDE reports errors on
-   perfectly valid macro code.
-3. **Use `typesugar check`, not bare `tsc --noEmit`,** to type-check this
-   project. Raw `tsc` sees code _before_ macros expand, so it reports
-   artifacts that are not real errors (e.g. `TS1206: Decorators are not valid
-here` on a `@derive`d interface). `typesugar check` filters those.
-4. **Do not "clean up" a macro import that looks unused.** Imports like
-   `derive`, `Eq`, `comptime` are consumed by the transformer, not by the
-   emitted JavaScript; deleting them breaks the build.
-5. **Do not hand-write the code a macro generates** (companion namespaces,
-   `equals`/`clone` methods, schema objects). Regenerate it by running the
-   build; hand-written copies drift and shadow the real thing.
+### Rules
 
-6. **Keep `import "typesugar/required";`, and add it as the first import of a
-   new file that uses typesugar**, unless the file loads another guarded file
-   of the project. The transformer removes it; an error that it can't be
-   resolved means the transformer didn't run on that file, so fix the build,
-   never the import. The build warns (TS9705) where it is missing.
+- Start each new file that uses typesugar with `import "typesugar/required";`. If that
+  import can't be resolved, the build left typesugar out: fix the build, not the import.
+- Keep imports that look unused (`Eq`, `comptime`): macros read them.
+- Don't write by hand what a macro generates (`Point.Eq`, an `equals`, a validator).
+- Keep the build as it is: `typesugar build`, the `typesugar()` bundler plugin or
+  `--import typesugar/register`, never plain `tsc`. The editor needs the `plugins` entry
+  in `tsconfig.json`.
 
-### Macro forms you will see
+### Forms
 
-Write an attribute macro as a **JSDoc tag**, on classes too. Import what you
-derive: `@derive(Eq)` in a file that doesn't import `Eq` is ignored (with a warning).
-A tag passes only literals, directly after its name and at the start of a
-comment line: `/** @cfgAttr("debug") */`. For any other
-argument, use a decorator on a class or class member, or a function call.
+| Form                                  | What it does                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------- |
+| `/** @derive(Eq, Clone) */`           | On a type: makes its instances (`Eq`, `Ord`, `Clone`, `Debug`, `Json`, …). |
+| `/** @impl */ const x: Eq<Point> = …` | A hand-written instance.                                                   |
+| `const x = derived<Eq<Point>>()`      | A derived instance for a type you don't own, at the top level of a module. |
+| `summon<Eq<Point>>()`                 | The instance in scope.                                                     |
+| `comptime(() => …)`                   | Runs at build time; the result is written in as a literal.                 |
+| `match(value).case(…).then(…)`        | Pattern matching; a missing variant is an error.                           |
+| `testCases(test, [[…]])`, `laws(…)`   | In a test file: one test per row, or per law.                              |
 
 ```ts
-import type { Eq, Clone, Debug } from "typesugar";
+import "typesugar/required";
+import type { Eq } from "typesugar"; // what you derive must be imported
+import { eqSet, eqString } from "@typesugar/std";
 
-/** @derive(Eq, Clone, Debug) */
-interface Point {
-  x: number;
-  y: number;
+/** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
+
+/** @derive(Eq) */
+export interface Post {
+  id: number;
+  tags: Set<string>;
 }
+
+Post.Eq.equals(a, b); // the derived instance is on the type's name
+a === b; // the same, in a file with `import "@typesugar/std/syntax/eq/ops";`
 ```
 
-| Form                       | What it does                                                                                   |
-| -------------------------- | ---------------------------------------------------------------------------------------------- |
-| `comptime(expr)`           | Evaluates `expr` at build time; the result is inlined as a literal.                            |
-| `/** @derive(Eq, ...) */`  | Generates typeclass instances for a type (`Eq`, `Ord`, `Clone`, `Debug`, `Json`, `Hash`, ...). |
-| `/** @impl Show<Point> */` | Registers a hand-written instance on a `const`.                                                |
-| `derived<Eq<Point>>()`     | Declares a derived instance once, on a top-level `const`, for a type you don't own.            |
-| `summon<Eq<Point>>()`      | Retrieves an instance at a call site.                                                          |
-| `match(value)...`          | Pattern matching (see below).                                                                  |
-| `/** @typeclass */`        | Declares a new typeclass.                                                                      |
-| `testCases(test, [[…]])`   | In a test file: runs `test` once per list of arguments, each as its own test.                  |
-| `laws(value, laws, {…})`   | In a test file: tests that `value` obeys a set of laws, one test per law.                      |
-
-**Derived instances are reached through the type's companion**, not through a
-global registry:
-
-```ts
-Point.Eq.equals(a, b); // the generated companion
-a === b; //  sugar — the transformer rewrites this to the line above
-summon<Eq<Point>>().equals(a, b); // also valid
-```
-
-**Pattern matching is expression-based** — `.then(value)`, _not_ `.then(fn)`:
+- An instance is found when it is declared in the file or imported into it. There is no
+  global registry.
+- `Eq` needs an instance for a `Set`, `Map` or `Record` field, as above (`eqSet`, `eqMap`,
+  `eqRecord`), and `import { eqDate } from "@typesugar/std"` for a `Date`. Arrays need none.
+- `Ord`, `Show` and `Hash` derive only from fields such as `string`, `number` and `boolean`.
+  For a type with an object or a union of literals in it, write the instance by hand.
+- A tag such as `@derive` goes at the start of a comment line and takes only literals.
 
 ```ts
 import { match } from "@typesugar/std";
@@ -94,54 +74,11 @@ const area = match(shape)
   .then(Math.PI * r ** 2) // an expression, not a callback
   .case({ kind: "square", side: s })
   .then(s ** 2);
-// Missing a variant is a compile error.
 ```
 
-A name in a pattern always binds: `.case(MAX)` matches every value (TS9231 when
-`MAX` is a constant). Compare in a guard, `.case(v).if(v === MAX)`, or write the
-value when the type lists it (`"admin" | "user"`): a guarded arm covers no value.
-
-For arms that need statements (`return`, `break`, loops), use the statement
-form: a `match:` label on a `switch`, activated by
-`import "@typesugar/std/syntax/match"`. Extractor patterns such as
-`.case(Some(v))` work through `Destructure` instances (fp ships them for its
-constructors; `@derive(Destructure)` makes them for your types).
-
-**Instance resolution is scope-based** (imports), not a global registry. If an
-instance lives in another module, it must be imported to be found. For a type
-from a library, declare its instance once in a module of your own
-(`export const cloneFeature = derived<Clone<Feature>>();`) and import that
-module. A TS9009 warning means `summon`/`implicit()` derived an instance in
-place, which is deprecated: declare it that way instead.
-
-### Debugging: what to do when something is wrong
-
-Run these **before** theorizing about a runtime bug — a macro problem is
-almost always visible in the expansion:
-
-```bash
-npx typesugar doctor            # is the pipeline even wired up correctly?
-npx typesugar expand src/x.ts --diff   # what did the macro ACTUALLY generate?
-npx typesugar check --json      # type-check; one JSON document on stdout
-npx typesugar explain TS9001    # what an error code means (offline)
-npx typesugar fix               # apply the fixes typesugar is sure of
-```
-
-`check --json` gives each error's position, notes, help, explanation and
-`fixes` (text edits). Run `fix` first (`--dry-run` shows a diff); it applies the
-fixes marked `preferred` and `safe`, takes back any that add an error, and
-reports what remains. Run the tests afterwards. Review any other fix in `fixes`
-before you apply it.
-
-- **"My macro didn't expand"** → the emitted code still contains
-  `comptime(...)`/`@derive`, or a stub threw at runtime. Check, in order: is
-  the plugin in the bundler config? is the build `typesugar build` rather than a
-  plain `tsc` (or, if the project patches `tsc`, did `ts-patch` run; `doctor`
-  says)? is the macro's package imported? Then `expand --diff` to confirm.
-- **A `TS9xxx` diagnostic** → run `npx typesugar explain TS9001` (any code)
-  rather than guessing. It needs no network. Each code also has a page with a
-  worked example: `https://typesugar.org/errors/TS9001`.
-- **The editor disagrees with the build** → the tsconfig `plugins` entry is
-  missing, or the editor is not using the workspace TypeScript version.
+- A name in a pattern always binds, so `.case(MAX)` matches everything. Compare in a
+  guard, `.case(v).if(v === MAX)`; a guarded arm doesn't count as covering a variant.
+- For arms with statements, `import "@typesugar/std/syntax/match"` and label a switch:
+  `match: switch (shape) { case { kind: "circle", radius }: return radius; }`.
 
 <!-- typesugar:end -->

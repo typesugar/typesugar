@@ -363,10 +363,9 @@ export interface ResolutionTrace {
  *   1. explicit instance lookup — not found
  *   2. auto-derive via Generic:
  *        GenericMeta for Point: { x: number, y: number, color: Color }
- *        field `x`: number has Eq — ok
- *        field `y`: number has Eq — ok
  *        field `color`: Color lacks Eq — FAILED
  * ```
+ * Under an attempt that failed, only the parts that failed too are listed.
  *
  * @param trace - The resolution trace to format
  * @returns Array of lines (without leading "= note:" prefix, caller adds that)
@@ -382,6 +381,11 @@ export function formatResolutionTrace(trace: ResolutionTrace): string[] {
   }
 
   return lines;
+}
+
+/** Did this attempt, or one under it, find nothing? */
+function hasFailure(attempt: ResolutionAttempt): boolean {
+  return attempt.result !== "found" || !!attempt.children?.some(hasFailure);
 }
 
 /**
@@ -403,10 +407,10 @@ function formatAttempt(
     `${indent}${prefix}${attempt.step}: ${attempt.target}${resultIndicator}${reasonSuffix}`
   );
 
-  if (attempt.children && attempt.children.length > 0) {
-    for (const child of attempt.children) {
-      lines.push(...formatAttempt(child, null, depth + 1));
-    }
+  const children = attempt.children ?? [];
+  const failed = children.filter(hasFailure);
+  for (const child of attempt.result !== "found" && failed.length > 0 ? failed : children) {
+    lines.push(...formatAttempt(child, null, depth + 1));
   }
 
   return lines;

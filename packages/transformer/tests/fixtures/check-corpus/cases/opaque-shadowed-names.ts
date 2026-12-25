@@ -27,7 +27,7 @@ export function rename(title: string) {
   return seq: { title << getUser(1); } yield: Box({ name, title });
 }
 export const renamed: Promise<Box<{ name: string; title: User }>> = rename("x");
-export const /*!TS2322@expanded*/renamedWrong: Promise<Box<{ name: string; title: string }>> = rename("x");
+export const /*!TS2322*/renamedWrong: Promise<Box<{ name: string; title: string }>> = rename("x");
 
 // The outer `price` is a `Box<number>`, so its accessor is erased; the pattern's
 // `price` is a plain record, whose `value` is then lost (TS9228).
