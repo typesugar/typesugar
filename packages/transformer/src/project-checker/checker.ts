@@ -41,14 +41,15 @@ type Shape = Partial<ts.TypeChecker> & Internal;
 
 /**
  * The checker of `program`, whose counterpart in 7 is `program7`. `asksAhead`: will it be asked
- * about most of a file, as macros ask, once it is asked about one node?
+ * about most of a file, as macros ask, once it is asked about one node? `before`: the program that
+ * an edit made this one of.
  */
 export function createChecker(
   program: ts.Program,
   api: Api,
   program7: Sync.Program,
   failures: Failures,
-  { asksAhead = true } = {}
+  { asksAhead = true, before }: { asksAhead?: boolean; before?: ts.Program } = {}
 ): ts.TypeChecker {
   const seven = program7.getProject().checker;
   const nodes = new Nodes(program, program7, api.ast, failures);
@@ -67,7 +68,9 @@ export function createChecker(
   const exported = new InTheSameList<Symbol7>(
     "getAliasedSymbol",
     (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
-    questions
+    questions,
+    [],
+    (_, things) => members.add({ sort: "exported", things: defined(things as Symbol7[]) })
   );
   const aliases = new InTheSameList<Symbol7>(
     "getImmediateAliasedSymbol",
@@ -76,10 +79,8 @@ export function createChecker(
     [],
     // An import is often followed to its end, through the files that export it again.
     (_, next) => {
-      const things = (next as (Symbol7 | undefined)[]).filter(
-        (s) => s && isA(s, SymbolFlags.Alias)
-      );
-      aliases.add({ sort: "behind names", things: things as Symbol7[] });
+      const things = defined(next as Symbol7[]).filter((s) => isA(s, SymbolFlags.Alias));
+      aliases.add({ sort: "behind names", things });
     }
   );
   const members = new InTheSameList<Symbol7>(
@@ -87,12 +88,13 @@ export function createChecker(
     (symbols) => seven.getTypeOfSymbol(symbols),
     questions,
     [],
-    // Whoever looks for a method in what a file imports looks in all of it.
+    // Whoever looks for a method in what a file imports looks in all of it, and at its functions.
     (symbols, types) => {
-      const things = (types as Type7[]).filter(
-        (type, i) => isA(symbols[i], SymbolFlags.Alias) && isOf(type, ts.TypeFlags.Object)
-      );
-      properties7.add({ sort: "imported", things });
+      const ofObjects = (has: (symbol: Symbol7) => boolean) =>
+        (types as Type7[]).filter((t, i) => isOf(t, ts.TypeFlags.Object) && has(symbols[i]));
+      const isProperty = (s: Symbol7) => isA(s, SymbolFlags.Property);
+      calls.add({ sort: "of names", things: ofObjects((s) => !isProperty(s)).map(called) });
+      properties7.add({ sort: "imported", things: ofObjects((s) => isA(s, SymbolFlags.Alias)) });
     }
   );
   /** What a type is made of: a macro that looks into the types of some values does so for them all. */
@@ -136,9 +138,15 @@ export function createChecker(
     (symbols, types) => {
       const things = symbols.filter((s) => isA(s, SymbolFlags.Alias));
       for (const list of [exported, aliases, members]) list.add({ sort: "names", things });
+      members.add({ sort: "values", things: symbols.filter((s) => isA(s, SymbolFlags.Variable)) });
       addTypes(types);
-    }
+    },
+    program.getSourceFiles().flatMap((now): (readonly [ts.SourceFile, ts.SourceFile])[] => {
+      const was = before?.getSourceFile(now.fileName);
+      return was && was !== now ? [[was, now]] : [];
+    })
   );
+  const called = (type: Type7) => sevenOf(calledFor(objects.type(type))) as Type7;
   /** For {@link calls}, then the others: a function's properties are rarely asked for. */
   const addTypes = (given: readonly OfOneSort<Type7>[]) => {
     const { Object: ObjectType, Intersection, Union } = ts.TypeFlags;
@@ -162,7 +170,6 @@ export function createChecker(
         return isOf(type, ObjectType | Intersection) && !checker.isTupleType!(objects.type(type));
       }),
     }));
-    const called = (type: Type7) => sevenOf(calledFor(objects.type(type))) as Type7;
     symbolsOfTypes.add(...structured);
     calls.add(...structured.map(({ sort, things }) => ({ sort, things: things.map(called) })));
     const others = structured.map(({ sort, things }) => ({
@@ -474,6 +481,8 @@ export function createChecker(
   const scope = new Scope(program, api, seven, nodes, objects, questions, failures);
   return checker as ts.TypeChecker;
 }
+
+const defined = <T>(things: readonly (T | undefined)[]): T[] => things.flatMap((t) => t ?? []);
 
 /** The names that every object, and every function, has. */
 const FOR_ALL = ["Object", "Function", "CallableFunction", "NewableFunction"];

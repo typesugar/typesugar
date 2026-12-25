@@ -219,7 +219,8 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       }
       kept.opened = { api, as: opened };
       const failures = new Failures(api);
-      const checker = createChecker(program, api, opened.program7, failures);
+      const before = last && ("as" in last ? last.as.program : last.program);
+      const checker = createChecker(program, api, opened.program7, failures, { before });
       failuresOf.set(program, failures);
       registerKeep(program, opened.known.keep);
       registerProgramWithTexts(program, (texts) =>

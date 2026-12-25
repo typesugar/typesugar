@@ -19,6 +19,7 @@ const METHODS = [
   "getTypeAtLocation",
   "getResolvedSignature",
   "getContextualType",
+  "getTypeFromTypeNode",
 ] as const;
 type Ahead = (typeof METHODS)[number];
 const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
@@ -65,7 +66,23 @@ interface Place {
 interface AskedFile {
   readonly places: Map<number, Place>;
   count: number;
+  /** What was asked about the file in the program before an edit. */
+  readonly before: AskedNodes | undefined;
+  /** What is asked about it now. */
+  readonly now: AskedNodes;
 }
+
+type AskedNodes = Record<Ahead, Set<ts.Node>>;
+
+/**
+ * What the last program that worked on a file asked about it. A file that is expanded again after
+ * an edit elsewhere is asked the same again. Like {@link habits}, it only decides what is sent
+ * together.
+ */
+const askedBefore = new WeakMap<ts.SourceFile, AskedNodes>();
+
+/** Questions about a file before those of the last program are asked: another file can ask one. */
+const BEFORE_ASKING_AGAIN = 3;
 
 /**
  * The nodes of a file that stand in the same place (the receiver of a method, the argument of a
@@ -86,8 +103,15 @@ export class InTheSamePlace {
     private readonly found: (
       symbols: readonly Symbol7[],
       types: readonly OfOneSort<Type7>[]
-    ) => void
-  ) {}
+    ) => void,
+    /** The files that an edit changed, with what they were. */
+    edited: readonly (readonly [was: ts.SourceFile, now: ts.SourceFile])[] = []
+  ) {
+    for (const [was, now] of edited) {
+      const before = askedBefore.get(was);
+      if (before && !askedBefore.has(now)) askedBefore.set(now, inNewText(before, was, now));
+    }
+  }
 
   /** `method` is about to be asked about `node`. */
   beforeAsking(method: string, node: ts.Node, node7: Node7): void {
@@ -97,9 +121,14 @@ export class InTheSamePlace {
     const asked = place?.asked[method];
     if (!file || !place || !asked || asked.has(node)) return;
     asked.add(node);
+    file.now[method].add(node);
     file.count += 1;
-    if (file.count === BEFORE_THE_USUAL) this.askTheUsual(file);
-    else if (file.count > BEFORE_THE_USUAL) habitOf(method, place).asked += 1;
+    if (file.before) {
+      if (file.count === BEFORE_ASKING_AGAIN) this.askAgain(node.getSourceFile(), file.before);
+    } else if (file.count === BEFORE_THE_USUAL) {
+      askedBefore.set(node.getSourceFile(), file.now);
+      this.askTheUsual(file);
+    } else if (file.count > BEFORE_THE_USUAL) habitOf(method, place).asked += 1;
     if (!isEnough(asked.size, place.nodes.length) || this.questions.has(method, [node7])) return;
     this.ask({ ...ofEach(() => []), [method]: place.nodes });
   }
@@ -108,9 +137,15 @@ export class InTheSamePlace {
     const file = node.getSourceFile();
     if (!this.files.has(file)) {
       const places = this.isWorkedOn(file) ? placesIn(file) : undefined;
-      this.files.set(file, places && { places, count: 0 });
+      const now = ofEach(() => new Set<ts.Node>());
+      this.files.set(file, places && { places, count: 0, before: askedBefore.get(file), now });
     }
     return this.files.get(file);
+  }
+
+  private askAgain(file: ts.SourceFile, before: AskedNodes): void {
+    askedBefore.set(file, this.files.get(file)!.now);
+    this.ask(ofEach((method) => [...before[method]]));
   }
 
   private askTheUsual({ places }: AskedFile): void {
@@ -151,13 +186,15 @@ export class InTheSamePlace {
     );
     const { getSymbolAtLocation: named, getTypeAtLocation: typed } = unknown;
     const { getResolvedSignature: called, getContextualType: placed } = unknown;
+    const { getTypeFromTypeNode: written } = unknown;
     if (METHODS.every((method) => unknown[method].length === 0)) return;
     const [symbols, types, ...others] = questions.send("the usual questions about a file", () =>
       api.process.batch(
         checker7.getSymbolAtLocation.gen(named),
         checker7.getTypeAtLocation.gen(typed),
         ...called.map((node) => checker7.getResolvedSignature.gen(node as Ast.CallExpression)),
-        ...placed.map((node) => checker7.getContextualType.gen(node as Ast.Expression))
+        ...placed.map((node) => checker7.getContextualType.gen(node as Ast.Expression)),
+        ...written.map((node) => checker7.getTypeFromTypeNode.gen(node as Ast.TypeNode))
       )
     );
     const give = (method: Ahead, answers: readonly unknown[]) =>
@@ -166,6 +203,7 @@ export class InTheSamePlace {
     give("getTypeAtLocation", types as Type7[]);
     give("getResolvedSignature", others);
     give("getContextualType", others.slice(called.length));
+    give("getTypeFromTypeNode", others.slice(called.length + placed.length));
     this.found(
       (symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []),
       this.byPlace(about.getTypeAtLocation)
@@ -177,6 +215,43 @@ export class InTheSamePlace {
 export interface OfOneSort<T> {
   readonly sort: string;
   readonly things: readonly T[];
+}
+
+/** The nodes of `asked` in the file after an edit, but for those in a statement with another text. */
+function inNewText(asked: AskedNodes, was: ts.SourceFile, now: ts.SourceFile): AskedNodes {
+  const same = new Map<ts.Node, ts.Node>();
+  const pair = (a: ts.Node, b: ts.Node): void => {
+    same.set(a, b);
+    const others = childrenOf(b);
+    childrenOf(a).forEach((child, i) => others[i] && pair(child, others[i]));
+  };
+  const textOf = (file: ts.SourceFile, at: number) => {
+    const statement = file.statements[at] as ts.Statement | undefined;
+    return statement && file.text.slice(statement.pos, statement.end);
+  };
+  const all = was.statements.length;
+  const more = now.statements.length - all;
+  let first = 0;
+  while (first < all && textOf(was, first) === textOf(now, first)) first += 1;
+  let last = all;
+  while (
+    last > first &&
+    last + more > first &&
+    textOf(was, last - 1) === textOf(now, last - 1 + more)
+  ) {
+    last -= 1;
+  }
+  was.statements.forEach((statement, i) => {
+    if (i < first) pair(statement, now.statements[i]);
+    else if (i >= last) pair(statement, now.statements[i + more]);
+  });
+  return ofEach((method) => new Set([...asked[method]].flatMap((node) => same.get(node) ?? [])));
+}
+
+function childrenOf(node: ts.Node): ts.Node[] {
+  const children: ts.Node[] = [];
+  ts.forEachChild(node, (child) => void children.push(child));
+  return children;
 }
 
 /** By place, for every program that has the file. */
