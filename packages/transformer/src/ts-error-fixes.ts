@@ -123,7 +123,9 @@ function removedOptionFix(
   if (file?.text !== sourceFile.text) return [];
   const literal = nodeStartingAt(file, option.getStart(sourceFile))?.parent.parent;
   if (!literal || !ts.isObjectLiteralExpression(literal)) return [];
-  const known = program.getTypeChecker().getContextualType(literal)?.getProperties() ?? [];
+  // `options?: PipelineOptions` is a union with `undefined`, which has no properties.
+  const type = program.getTypeChecker().getContextualType(literal);
+  const known = type?.getNonNullableType().getProperties() ?? [];
   const isTheirs = known.some((p) =>
     p.declarations?.some((d) => packageNameOfFile(d.getSourceFile().fileName) === owner)
   );
@@ -168,6 +170,12 @@ function removeOptionEdit(sourceFile: ts.SourceFile, option: ts.PropertyAssignme
   // `{ a, cacheDir: false }` loses the comma before it, `{ cacheDir: false, a }` the one after.
   if (!next && previous) {
     return { file: fileName, start: previous.end, end: comma ? end : option.end, newText: "" };
+  }
+  if (!next) {
+    // `{ cacheDir: false }` becomes `{}`.
+    const inside = { start: option.parent.getStart(sourceFile) + 1, end: option.parent.end - 1 };
+    const others = text.slice(inside.start, start) + text.slice(end, inside.end);
+    if (others.trim() === "") return { file: fileName, ...inside, newText: "" };
   }
   const until = next ? next.getStart(sourceFile) : end;
   return { file: fileName, start: option.getStart(sourceFile), end: until, newText: "" };

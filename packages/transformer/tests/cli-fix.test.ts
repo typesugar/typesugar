@@ -682,7 +682,7 @@ export const two = defineExpressionMacro({ name: "two", module: "app", expand: (
 const count = () => true;
 export const three = defineExpressionMacro({ name: "three", module: "app", cacheable: count(), expand: (_, call) => call });
 `);
-    expect(read(dir, "src/pipeline.ts")).toContain(`createPipeline("tsconfig.json", { })`);
+    expect(read(dir, "src/pipeline.ts")).toContain(`createPipeline("tsconfig.json", {})`);
     expect(read(dir, "src/pipeline.ts")).toContain(`[], { verbose: true })`);
     expect(read(dir, "src/other.ts")).toBe(other);
   });
