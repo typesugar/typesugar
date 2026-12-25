@@ -1870,7 +1870,8 @@ function objectPatternsCoverMember(
   member: ts.Type
 ): boolean {
   const checker = ctx.typeChecker;
-  // Without strictNullChecks no type says it can be null, so a null here is
+  // Without strictNullChecks the checker drops null from every type (from one
+  // written `| null` too), so a null here is
   // outside the type as far as anyone can tell: the pattern covers the member,
   // as TypeScript's own checks have it, and findMissingCases marks the result
   // `exceptNulls` so that no test is dropped on the strength of it.

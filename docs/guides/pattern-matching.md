@@ -692,7 +692,7 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing cases: "blue
 
 Objects in extractors and fields count only through fields the type requires: a field typed `T | undefined` may be missing at run time (a class field with no initializer), so it needs a catch-all. A numeric enum counts as its members, as in TypeScript's own `switch` checks, although any `number` can be assigned to one.
 
-Without `strictNullChecks`, no type says where a `null` can be, so the check can't ask for a case for it. An object pattern on a field then covers its variant, but keeps its test: when the field is `null`, `match()` throws `MatchError` and a `match: switch` takes no case. Add `.else()` or a `default:` where a field can be `null`.
+Without `strictNullChecks`, TypeScript drops `null` and `undefined` from every type, one written `| null` included, so the check can't ask for a case for them. An object pattern on a field then covers its variant, but keeps its test: when the field is `null`, `match()` throws `MatchError` and a `match: switch` takes no case. Add `.else()` or a `default:` where a field can be `null`.
 
 ### The `.else()` Escape Hatch
 
