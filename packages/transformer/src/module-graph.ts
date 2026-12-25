@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { isAlsoGlobal } from "./project-checker/lazy-file.js";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
 
@@ -56,21 +57,23 @@ export function declaresForOthers(file: ts.SourceFile): boolean {
   // The types leave out the mark of a CommonJS file.
   const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node } & ts.SourceFile;
   if (commonJsModuleIndicator || file.fileName.endsWith(".json")) return false;
-  const isPart = (s: ts.Statement): boolean =>
-    ts.isNamespaceExportDeclaration(s) || // `export as namespace Lib`
-    (ts.isModuleDeclaration(s) &&
-      (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0));
-  return !ts.isExternalModule(file) || file.statements.some(isPart);
+  // `declare global` and `declare module`: a program lists them, for the files it has.
+  const { moduleAugmentations = file.statements.filter(isAugmentation) } = file as FileWithModules;
+  return !ts.isExternalModule(file) || moduleAugmentations.length > 0 || isAlsoGlobal(file);
 }
 
-const isInstalled = (file: ts.SourceFile): boolean => file.fileName.includes("node_modules");
+const isAugmentation = (s: ts.Statement): boolean =>
+  ts.isModuleDeclaration(s) &&
+  (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);
+
+const isInstalled = (file: ts.SourceFile): boolean => /[\\/]node_modules[\\/]/.test(file.fileName);
 
 /**
  * The project's files that every file of `program` may rest on: those that
  * declare something for others, and what these import, directly or not.
  */
 export function filesForAll(program: ts.Program): ReadonlySet<ts.SourceFile> {
-  const checker = program.getTypeChecker();
+  const graph = moduleGraphOf(program);
   const found = new Set(
     program
       .getSourceFiles()
@@ -80,10 +83,181 @@ export function filesForAll(program: ts.Program): ReadonlySet<ts.SourceFile> {
   );
   // A set takes in what is added while it is walked.
   for (const file of found) {
-    for (const specifier of moduleSpecifiersIn(file)) {
-      const to = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
-      if (to && !isInstalled(to)) found.add(to);
-    }
+    for (const to of graph.directlyBehind(file)) if (!isInstalled(to)) found.add(to);
   }
   return found;
+}
+
+/** What the types of a program and of a file leave out. */
+type ProgramWithModules = ts.Program & {
+  getResolvedModule(
+    file: ts.SourceFile,
+    name: string,
+    mode: ts.ResolutionMode
+  ): { readonly resolvedModule?: ts.ResolvedModule } | undefined;
+  forEachResolvedTypeReferenceDirective(
+    each: (to: ts.ResolvedTypeReferenceDirectiveWithFailedLookupLocations) => void,
+    file: ts.SourceFile
+  ): void;
+};
+type FileWithModules = ts.SourceFile & {
+  readonly imports?: readonly ts.StringLiteralLike[];
+  readonly moduleAugmentations?: readonly ts.Node[];
+  readonly ambientModuleNames?: readonly string[];
+};
+
+const graphs = new WeakMap<ts.Program, ModuleGraph>();
+
+/** The graph of `program`. It is found from what the program resolved, without a checker. */
+export function moduleGraphOf(program: ts.Program): ModuleGraph {
+  let graph = graphs.get(program);
+  if (!graph) graphs.set(program, (graph = new ModuleGraph(program as ProgramWithModules)));
+  return graph;
+}
+
+/** Which files of a program another one can see: as TypeScript's builder has it. */
+export class ModuleGraph {
+  /** By file, those that add to it with `declare module "./it"`. */
+  private readonly addedTo = new Map<ts.SourceFile, ts.SourceFile[]>();
+  /** By name, the files with a `declare module "name"`; one that has two is there twice. */
+  private readonly ambient = new Map<string, ts.SourceFile[]>();
+  /** The files of a module that is declared more than once: which one counts is for the whole program. */
+  private readonly merged: ReadonlySet<ts.SourceFile>;
+  private readonly direct = new Map<ts.SourceFile, ReadonlySet<ts.SourceFile>>();
+  private readonly all = new Map<ts.SourceFile, ReadonlySet<ts.SourceFile>>();
+
+  /** Without modules, every file sees every other. */
+  private readonly isOpen: boolean;
+
+  constructor(private readonly program: ProgramWithModules) {
+    const { module, outFile } = program.getCompilerOptions();
+    this.isOpen = module === ts.ModuleKind.None || !!outFile;
+    const files = program.getSourceFiles() as readonly FileWithModules[];
+    for (const file of files)
+      for (const name of ambientModulesIn(file)) add(this.ambient, name, file);
+    const isMerged = (declaring: readonly ts.SourceFile[]) => declaring.length > 1;
+    this.merged = new Set([...this.ambient.values()].filter(isMerged).flat());
+    for (const file of files) {
+      for (const name of file.moduleAugmentations ?? []) {
+        if (!ts.isStringLiteral(name)) continue; // `declare global`
+        const to = this.resolved(file, name);
+        if (to) add(this.addedTo, to, file);
+        if (this.ambient.has(name.text)) add(this.ambient, name.text, file);
+      }
+    }
+  }
+
+  /** What `file` names itself: the files of the modules it imports or adds to, and of its references. */
+  directlyBehind(file: ts.SourceFile): ReadonlySet<ts.SourceFile> {
+    let found = this.direct.get(file);
+    if (!found) this.direct.set(file, (found = this.namedBy(file)));
+    return found;
+  }
+
+  /** `file`, and everything that it can see. That is every file, for one that isn't a module. */
+  behind(file: ts.SourceFile): ReadonlySet<ts.SourceFile> {
+    const known = this.all.get(file);
+    if (known) return known;
+    const seesAll = this.isOpen || declaresGlobals(file);
+    const found = new Set(seesAll ? this.program.getSourceFiles() : [file]);
+    if (!seesAll) for (const f of found) this.directlyBehind(f).forEach((to) => found.add(to));
+    this.all.set(file, found);
+    return found;
+  }
+
+  /**
+   * The files that can see one of `changed`, and those. What a file declares for others
+   * ({@link declaresForOthers}) can be seen by every file.
+   * @param others - what a file names in another text than the program's
+   */
+  seeing(
+    changed: Iterable<ts.SourceFile>,
+    others: (file: ts.SourceFile) => readonly ts.SourceFile[] = () => []
+  ): ReadonlySet<ts.SourceFile> {
+    const files = this.program.getSourceFiles();
+    if (this.isOpen) return new Set(files);
+    const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
+    const found = new Set(changed);
+    for (const file of files) {
+      for (const to of [...this.directlyBehind(file), ...others(file)]) add(importers, to, file);
+    }
+    for (const file of found) {
+      if (declaresForOthers(file)) return new Set(files);
+      importers.get(file)?.forEach((f) => found.add(f));
+      // An error about what one of them adds to it can be in either.
+      for (const [to, from] of this.addedTo) if (from.includes(file)) found.add(to);
+    }
+    return found;
+  }
+
+  private namedBy(file: FileWithModules): Set<ts.SourceFile> {
+    const { program } = this;
+    const found = new Set(this.merged);
+    const addFile = (name: string | undefined) => {
+      const to = name === undefined ? undefined : program.getSourceFile(name);
+      if (to) found.add(to);
+    };
+    for (const name of [...(file.imports ?? []), ...(file.moduleAugmentations ?? [])]) {
+      if (!ts.isStringLiteralLike(name)) continue;
+      const to = this.resolved(file, name);
+      for (const f of to ? [to, ...(this.addedTo.get(to) ?? [])] : []) found.add(f);
+      for (const f of this.declaring(name.text)) found.add(f);
+    }
+    for (const { fileName } of file.referencedFiles) {
+      addFile(ts.resolveTripleslashReference(fileName, file.fileName));
+    }
+    program.forEachResolvedTypeReferenceDirective(
+      ({ resolvedTypeReferenceDirective: to }) => addFile(to?.resolvedFileName),
+      file
+    );
+    found.delete(file);
+    return found;
+  }
+
+  private resolved(file: ts.SourceFile, name: ts.StringLiteralLike): ts.SourceFile | undefined {
+    const { program } = this;
+    const mode = program.getModeForUsageLocation(file, name);
+    const to = program.getResolvedModule(file, name.text, mode)?.resolvedModule;
+    return to && program.getSourceFile(to.resolvedFileName);
+  }
+
+  /** The files with a `declare module` for `name`, or for a pattern that it fits (`"*.css"`). */
+  private declaring(name: string): readonly ts.SourceFile[] {
+    const declared = this.ambient.get(name);
+    if (declared) return declared;
+    return [...this.ambient].flatMap(([pattern, files]) => {
+      const star = pattern.indexOf("*");
+      const fits =
+        star >= 0 &&
+        name.length >= pattern.length - 1 &&
+        name.startsWith(pattern.slice(0, star)) &&
+        name.endsWith(pattern.slice(star + 1));
+      return fits ? files : [];
+    });
+  }
+}
+
+function add<K>(map: Map<K, ts.SourceFile[]>, key: K, file: ts.SourceFile): void {
+  const files = map.get(key);
+  if (files) files.push(file);
+  else map.set(key, [file]);
+}
+
+/** The program only keeps the names for declaration files. */
+function ambientModulesIn(file: FileWithModules): readonly string[] {
+  if (file.isDeclarationFile) return file.ambientModuleNames ?? [];
+  if (ts.isExternalModule(file)) return []; // There it adds to a module.
+  return file.statements.flatMap((s) =>
+    ts.isModuleDeclaration(s) && ts.isStringLiteral(s.name) ? s.name.text : []
+  );
+}
+
+/** Does `file` declare something that needs no import? A `declare module "name"` does. */
+function declaresGlobals(file: FileWithModules): boolean {
+  if (file.moduleAugmentations?.some((name) => !ts.isStringLiteral(name))) return true;
+  const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node };
+  if (ts.isExternalModule(file) || commonJsModuleIndicator || file.fileName.endsWith(".json")) {
+    return false;
+  }
+  return !file.statements.every((s) => ts.isModuleDeclaration(s) && ts.isStringLiteral(s.name));
 }

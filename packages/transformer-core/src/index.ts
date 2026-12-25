@@ -118,6 +118,7 @@ export {
   type ExpandedDropReason,
   type ExpandedProgram,
   type ExpandedProgramRequest,
+  type Keep,
   type WrittenText,
   reusableSourceFile,
 } from "./expanded-check.js";

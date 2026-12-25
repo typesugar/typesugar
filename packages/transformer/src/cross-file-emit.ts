@@ -45,7 +45,7 @@ import {
   isLinkedSource,
   isProjectSource,
 } from "@typesugar/core";
-import { declaresForOthers, filesForAll } from "./module-graph.js";
+import { declaresForOthers, filesForAll, moduleGraphOf } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -149,7 +149,7 @@ export class CrossFileEmitter {
    *   anything.
    */
   emit(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     emit: EmitFile,
     mayBeRestored: boolean,
     expand?: (file: ts.SourceFile) => void
@@ -161,14 +161,13 @@ export class CrossFileEmitter {
       return result;
     };
     const first = emitAndNote();
-    const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const writesNoCode = options.noEmit === true || options.emitDeclarationOnly === true;
     const isUnknown = mayBeRestored && !this.last;
     const onlyExpanded = (file: ts.SourceFile): boolean =>
       expand !== undefined && (writesNoCode || isLinkedSource(program, file));
     const results = [first];
-    this.renew(builder, { isAlone: onlyExpanded, isUnknown }, (file) => {
+    this.renew(program, { isAlone: onlyExpanded, isUnknown }, (file) => {
       if (onlyExpanded(file)) expand!(file);
       else results.push(emit(file));
     });
@@ -185,24 +184,23 @@ export class CrossFileEmitter {
    *   made can hold a copy of a function's body, so it rests on any text that the file imports.
    */
   expand(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     expand: (file: ts.SourceFile) => void,
     isExpanded: (file: ts.SourceFile) => boolean
   ): void {
     this.emitted.clear();
-    this.renew(builder, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+    this.renew(program, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
   }
 
   /** Has `again` expand each file that wasn't in this round, and may be out of date. */
   private renew(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     how: Staleness & { readonly isUnknown: boolean },
     again: (file: ts.SourceFile) => void
   ): void {
-    const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
-    const isStale = this.staleness(builder, files, options, how);
+    const isStale = this.staleness(program, files, options, how);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
@@ -222,7 +220,7 @@ export class CrossFileEmitter {
    * The builder doesn't pick a file for which `isAlone`, so an edit makes that one stale too.
    */
   private staleness(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     files: ReadonlyMap<string, ts.SourceFile>,
     options: ts.CompilerOptions,
     { isAlone, isExpanded }: Staleness
@@ -232,19 +230,23 @@ export class CrossFileEmitter {
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
-    const typed = this.otherTypes(changes, files, builder.getProgram().getTypeChecker());
+    const typed = this.otherTypes(changes, files, program.getTypeChecker());
     const isAnywhere =
       changes.isReshaped ||
       [...typed].some((name) =>
         [before.get(name), files.get(name)].some((f) => f && declaresForOthers(f))
       ) ||
-      (typed.size > 0 && [...filesForAll(builder.getProgram())].some((f) => typed.has(f.fileName)));
+      (typed.size > 0 && [...filesForAll(program)].some((f) => typed.has(f.fileName)));
 
+    const graph = moduleGraphOf(program);
     const behind = new Map<string, ReadonlySet<string>>();
     /** Everything `name` imports, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
       let found = behind.get(name);
-      if (!found) behind.set(name, (found = new Set(builder.getAllDependencies(files.get(name)!))));
+      if (!found) {
+        const seen = [...graph.behind(files.get(name)!)];
+        behind.set(name, (found = new Set(seen.map((f) => f.fileName))));
+      }
       return found;
     };
     const erased = new Set(

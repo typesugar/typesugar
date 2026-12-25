@@ -19,10 +19,16 @@ import { converter } from "./diagnostics.js";
 import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
 import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
 import { createLazyFile } from "./lazy-file.js";
-import { openProgram } from "./open.js";
+import { hasSameFiles, type Opened, openProgram } from "./open.js";
 
 /** Programs that have asked for the project's checker, and got it. */
 const failuresOf = new WeakMap<ts.Program, Failures>();
+
+interface UseOptions {
+  /** The project's program before an edit, which can't be asked anything once this one is. */
+  readonly last?: ts.Program;
+  readonly warn?: (message: string) => void;
+}
 
 /**
  * Has `program` give out the checker of its project's TypeScript, when the
@@ -32,7 +38,7 @@ const failuresOf = new WeakMap<ts.Program, Failures>();
  */
 export function useProjectChecker(
   program: ts.Program,
-  warn: (message: string) => void = warnOnce
+  { last, warn = warnOnce }: UseOptions = {}
 ): void {
   const wanted: unknown = config.get("checker");
   if (wanted === undefined || wanted === "built-in") return;
@@ -45,9 +51,11 @@ export function useProjectChecker(
   keys.set(program, checkerKey(program.getCompilerOptions(), wanted));
   const { getTypeChecker, getSemanticDiagnostics } = program;
   let asked: Asked | undefined;
+  const kept: Kept = { before: last && keptOf.get(last) };
+  keptOf.set(program, kept);
   const ask = (): Asked => {
     if (asked) return asked;
-    const opened = open(program);
+    const opened = open(program, kept);
     if (typeof opened !== "string") return (asked = opened);
     keys.delete(program);
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
@@ -57,6 +65,29 @@ export function useProjectChecker(
   program.getTypeChecker = () => ask().getTypeChecker();
   // Of what macros are given, and leave out: the expanded code is checked by another program.
   program.getSemanticDiagnostics = (file, token) => ask().getSemanticDiagnostics(file, token);
+}
+
+/** What its project's TypeScript has open for a program, for the next one to be made from. */
+interface Kept {
+  opened?: { readonly api: Api } & ({ readonly as: Opened } | Refused);
+  /** That of the program before an edit, until this one is opened. */
+  before?: Kept;
+}
+/** Why a program can't be opened. */
+interface Refused {
+  readonly program: ts.Program;
+  readonly why: string;
+}
+const keptOf = new WeakMap<ts.Program, Kept>();
+
+/** The last of the programs before that was opened. It is only given once, as what comes from it ends it. */
+function takeOpened(kept: Kept): Kept["opened"] {
+  const { before } = kept;
+  kept.before = undefined;
+  if (!before) return undefined;
+  const { opened } = before;
+  before.opened = undefined;
+  return opened ?? takeOpened(before);
 }
 
 /** What a program asks of its project's TypeScript. */
@@ -167,7 +198,7 @@ export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string
   return typeof typescript === "string" ? undefined : `TypeScript ${typescript.version}`;
 }
 
-function open(program: ts.Program): Asked | string {
+function open(program: ts.Program, kept: Kept): Asked | string {
   const { configFilePath } = program.getCompilerOptions();
   if (typeof configFilePath !== "string") return "there is no tsconfig.json";
   const configFile = path.resolve(configFilePath);
@@ -178,14 +209,26 @@ function open(program: ts.Program): Asked | string {
   for (let isAgain = false; ; isAgain = true) {
     const api = startApi(typescript, path.dirname(configFile));
     if (typeof api === "string") return `the project has ${api}`;
+    const taken = takeOpened(kept);
+    const last = taken?.api === api ? taken : undefined;
     try {
-      const opened = openProgram(program, configFile, api);
-      if (typeof opened === "string") return `with TypeScript ${api.version}, ${opened}`;
+      const opened = !last
+        ? openProgram(program, configFile, api)
+        : "as" in last
+          ? openProgram(program, configFile, api, isUsable(last.as) ? last.as : undefined)
+          : hasSameFiles(last.program, program)
+            ? last.why
+            : openProgram(program, configFile, api);
+      if (typeof opened === "string") {
+        kept.opened = { api, program, why: opened };
+        return `with TypeScript ${api.version}, ${opened}`;
+      }
+      kept.opened = { api, as: opened };
       const failures = new Failures(api);
       const checker = createChecker(program, api, opened.program7, failures);
       failuresOf.set(program, failures);
       registerProgramWithTexts(program, (texts) =>
-        programWithTexts(program, api, opened.snapshot, texts, failures)
+        programWithTexts(program, api, opened, texts, failures)
       );
       const convert = converter(
         (name) => program.getSourceFile(name),
@@ -193,12 +236,17 @@ function open(program: ts.Program): Asked | string {
       );
       return {
         getTypeChecker: () => checker,
-        getSemanticDiagnostics: (file) =>
-          failures
+        getSemanticDiagnostics: (file) => {
+          const known = file && opened.errors.get(file.fileName);
+          if (known) return known;
+          const found = failures
             .ask("checking a file", () =>
               opened.program7.getSemanticDiagnostics(file && [file.fileName])
             )
-            .map(convert),
+            .map(convert);
+          if (file) opened.errors.set(file.fileName, found);
+          return found;
+        },
       };
     } catch (error) {
       // One that has ended since the last program is replaced.
@@ -207,6 +255,9 @@ function open(program: ts.Program): Asked | string {
     }
   }
 }
+
+/** After a question without an answer, 7's state isn't known. */
+const isUsable = ({ program }: Opened): boolean => !unansweredByProject(program);
 
 const warned = new Set<string>();
 function warnOnce(message: string): void {

@@ -7,7 +7,11 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
-import { isAlsoGlobal } from "./lazy-file.js";
+import {
+  declaresForOthers as isForOthers,
+  type ModuleGraph,
+  moduleGraphOf,
+} from "../module-graph.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
 type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
@@ -17,12 +21,70 @@ export const readDisk = ts.sys.readFile.bind(ts.sys);
 
 /** 7's program, in the snapshot that it was made with. */
 export interface Opened {
+  readonly program: ts.Program;
   readonly program7: Sync.Program;
   readonly snapshot: Sync.Snapshot;
+  /** Snapshots made from it, which end with it. */
+  readonly others: Sync.Snapshot[];
+  /** What it was asked about whole files, by name. */
+  readonly errors: Map<string, readonly ts.Diagnostic[]>;
 }
 
-/** 7's program for the same files; the reason in words if it wouldn't be the same program. */
-export function openProgram(program: ts.Program, configFile: string, api: Api): Opened | string {
+/**
+ * 7's program for the same files; the reason in words if it wouldn't be the same program.
+ * After an edit, it is made by changing `last`, which can't be asked anything after that.
+ */
+export function openProgram(
+  program: ts.Program,
+  configFile: string,
+  api: Api,
+  last?: Opened
+): Opened | string {
+  if (!last) return openAnew(program, configFile, api);
+  const texts = mayBeRewritten(program).flatMap((file): [string, string][] =>
+    last.program.getSourceFile(file.fileName)?.text === file.text
+      ? []
+      : [[file.fileName, file.text]]
+  );
+  const opened =
+    hasSameFiles(last.program, program) &&
+    changed(program, last.snapshot, api.fs.createFileSystemLayer(texts));
+  for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
+  // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
+  if (!opened || otherFiles(opened.program7, program)) return openAnew(program, configFile, api);
+  for (const file of unaffected(last.program, program)) {
+    const errors = last.errors.get(file.fileName);
+    if (errors) opened.errors.set(file.fileName, errors);
+  }
+  return opened;
+}
+
+/** With the same files: those that can't see one that has another text. */
+export function unaffected(
+  before: ts.Program,
+  now: ts.Program,
+  others?: Parameters<ModuleGraph["seeing"]>[1],
+  isOther: (file: ts.SourceFile) => boolean = () => false
+): readonly ts.SourceFile[] {
+  const files = now.getSourceFiles();
+  const was = (file: ts.SourceFile) => before.getSourceFile(file.fileName);
+  const changed = files.filter((file) => was(file) !== file || isOther(file));
+  if (changed.some((file) => isForOthers(was(file) ?? file))) return [];
+  const affected = moduleGraphOf(now).seeing(changed, others);
+  return files.filter((file) => !affected.has(file));
+}
+
+function changed(
+  program: ts.Program,
+  snapshot: Sync.Snapshot,
+  fileSystem: ReturnType<Api["fs"]["createFileSystemLayer"]>
+): Opened {
+  const now = snapshot.update({ fileSystem, ensurePrograms: true });
+  const { program: program7 } = now.getProjects()[0];
+  return { program, program7, snapshot: now, others: [], errors: new Map() };
+}
+
+function openAnew(program: ts.Program, configFile: string, api: Api): Opened | string {
   const { process: server } = api;
   const { options } = server.parseConfigFile(configFile);
   // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.
@@ -34,7 +96,8 @@ export function openProgram(program: ts.Program, configFile: string, api: Api): 
   const open = (moduleResolver?: Sync.ModuleResolver) => {
     const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
     const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
-    return { snapshot, program7: snapshot.operation.createdPrograms[0] as Sync.Program };
+    const program7 = snapshot.operation.createdPrograms[0] as Sync.Program;
+    return { program, snapshot, program7, others: [], errors: new Map() };
   };
 
   let opened = open();
@@ -50,6 +113,20 @@ export function openProgram(program: ts.Program, configFile: string, api: Api): 
     ({ program7 } = opened);
     notLoaded = notLoadedBy(program7, program);
   }
+  const other = otherFiles(program7, program, notLoaded);
+  if (other) return other;
+  const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
+  return left
+    ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
+    : opened;
+}
+
+/** What is another file in 7's program, in words. */
+function otherFiles(
+  program7: Sync.Program,
+  program: ts.Program,
+  notLoaded: ReadonlySet<ts.SourceFile> = notLoadedBy(program7, program)
+): string | undefined {
   const [missing] = notLoaded;
   if (missing) return `it doesn't load ${missing.fileName}`;
   // A `types` entry or `/// <reference types>` can lead it elsewhere. What such a file
@@ -63,11 +140,42 @@ export function openProgram(program: ts.Program, configFile: string, api: Api): 
   const names = new Set(merged.map(([name]) => name));
   const merged7 = names7.map(canonical).filter((name) => names.has(name));
   const moved = merged.find(([name], i) => name !== merged7[i]);
-  if (moved) return `it loads ${moved[1].fileName} in another order`;
-  const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
-  return left
-    ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
-    : opened;
+  return moved && `it loads ${moved[1].fileName} in another order`;
+}
+
+/**
+ * Whether only the texts of the project's own files differ between the two. Otherwise an import can
+ * lead somewhere else, or an installed file, which 7 reads itself, is another.
+ */
+export function hasSameFiles(before: ts.Program, now: ts.Program): boolean {
+  const isSame = (file: ts.SourceFile) => {
+    const was = before.getSourceFile(file.fileName);
+    if (!was) return false;
+    // With the same text, it is another file because it is read in another way.
+    const isEdited = was.text !== file.text && !isInstalled(file.fileName);
+    return (was === file || isEdited) && leadsOf(before, was) === leadsOf(now, file);
+  };
+  return (
+    before.getCompilerOptions() === now.getCompilerOptions() &&
+    before.getRootFileNames().join("\0") === now.getRootFileNames().join("\0") &&
+    before.getSourceFiles().length === now.getSourceFiles().length &&
+    now.getSourceFiles().every(isSame)
+  );
+}
+
+/** Where each import of a file leads, to compare. */
+function leadsOf(program: ts.Program, file: ts.SourceFile): string {
+  const { forEachResolvedModule } = program as unknown as {
+    forEachResolvedModule(
+      each: (to: ts.ResolvedModuleWithFailedLookupLocations, name: string, mode: unknown) => void,
+      file: ts.SourceFile
+    ): void;
+  };
+  const found: unknown[] = [];
+  forEachResolvedModule(({ resolvedModule }, name, mode) => {
+    found.push([name, mode, resolvedModule?.resolvedFileName]);
+  }, file);
+  return JSON.stringify(found.sort());
 }
 
 /** Is it a file of an installed package? A linked package's files have their real path. */
@@ -83,8 +191,7 @@ function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.Source
 
 /** Whether the file declares something that other files can declare too: 7 has library files of its own. */
 const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
-  !program.isSourceFileDefaultLibrary(file) &&
-  (!ts.isExternalModule(file) || augmentationsOf(file).length > 0 || isAlsoGlobal(file));
+  !program.isSourceFileDefaultLibrary(file) && isForOthers(file);
 
 /**
  * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after

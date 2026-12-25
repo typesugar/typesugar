@@ -201,7 +201,14 @@ export interface ExpandedProgram {
   readonly program: ts.Program;
   /** See {@link ErrorsIfOptional}. Default: TypeScript 6 is asked. */
   readonly errorsIfOptional?: ErrorsIfOptional;
+  readonly keep?: Keep;
 }
+
+/**
+ * Gives `find()`, which is about one file and what it can see. Under `watch`, it can be what was
+ * found before an edit that the file can't see. `what` tells apart what is found about a file.
+ */
+export type Keep = <T>(what: string, fileName: string, find: () => T) => T;
 
 /** B's unused-binding codes that policy 5 reads. */
 const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
@@ -455,7 +462,11 @@ export function checkExpandedProgram(
     fileExists: (f: string) => lookup(f) !== undefined || base.fileExists(f),
     readFile,
   });
-  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeProgram)({
+  const {
+    program: B,
+    errorsIfOptional,
+    keep = (_what, _file, find) => find(),
+  } = (params.makeProgram ?? makeProgram)({
     program: A,
     rootNames: params.rootNames ?? A.getRootFileNames(),
     options: copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
@@ -530,6 +541,7 @@ export function checkExpandedProgram(
     erasedReads,
     answered,
     errorsIfOptional,
+    keep,
   });
   raw = [...raw.filter((d) => !answered.has(d)), ...left];
 
@@ -639,7 +651,7 @@ export function checkExpandedProgram(
   const discarded =
     params.checkDiscarded === false
       ? new Map<string, DiscardedSpan[]>()
-      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
+      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier, keep);
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   /**
    * Policy 4 for discarded code: A applied its own directives there, so a
@@ -1432,7 +1444,8 @@ function discardedSpans(
   params: CheckExpandedProgramParams,
   key: (f: string) => string,
   fileMapOf: (k: string, targetText: string) => FileMap | null,
-  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
+  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean,
+  keep: Keep
 ): Map<string, DiscardedSpan[]> {
   const out = new Map<string, DiscardedSpan[]>();
   for (const sf of A.getSourceFiles()) {
@@ -1441,8 +1454,14 @@ function discardedSpans(
     const entry = params.expanded.get(k);
     if (!entry || entry.mapsTo === "written") continue;
     if (params.files && !params.files.has(k)) continue;
+    const found = keep("discarded code", sf.fileName, () => spansIn(sf, k, entry));
+    if (found.length > 0) out.set(k, found);
+  }
+  return out;
+
+  function spansIn(sf: ts.SourceFile, k: string, entry: ExpandedCheckFile): DiscardedSpan[] {
     const fm = fileMapOf(k, sf.text);
-    if (!fm) continue;
+    if (!fm) return [];
     const origins = entry.origins?.() ?? [];
     const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
     const invocationStarts = new Set(origins.map(spanOf));
@@ -1513,7 +1532,6 @@ function discardedSpans(
       n.forEachChild(visit);
     };
     visit(sf);
-    if (spans.length > 0) out.set(k, spans);
+    return spans;
   }
-  return out;
 }

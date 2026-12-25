@@ -1509,7 +1509,7 @@ function watch(options: CliOptions): void {
       }),
     ];
     crossFileEmitter.expand(
-      builder,
+      program,
       (file) => ts.transform(file, transformers, projectOptions).dispose(),
       ({ fileName }) => expandedSources.has(path.resolve(fileName))
     );
@@ -1563,11 +1563,13 @@ function watch(options: CliOptions): void {
   const saySummary = (errors: number): void =>
     console.log(`🧊 Found ${errors} error${errors === 1 ? "" : "s"}. Watching for file changes.`);
 
-  const host = ts.createWatchCompilerHost(
+  const host = ts.createWatchCompilerHost<ts.BuilderProgram>(
     configPath,
     {},
     watchSystem,
-    ts.createEmitAndSemanticDiagnosticsBuilderProgram,
+    makeProgram
+      ? createPlainBuilder
+      : (ts.createEmitAndSemanticDiagnosticsBuilderProgram as ts.CreateProgram<ts.BuilderProgram>),
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
@@ -1655,7 +1657,9 @@ function watch(options: CliOptions): void {
       programOptionsOf.set(opts, programOptions);
     }
     const errors = errorsInProject(configErrors, configPath);
-    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
+    const builder = origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
+    useProjectChecker(builder.getProgram(), { last: oldProgram?.getProgram() });
+    return builder;
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;
@@ -1721,7 +1725,7 @@ function watch(options: CliOptions): void {
       const result = targetSourceFile
         ? emit(targetSourceFile)
         : crossFileEmitter.emit(
-            builderProgram,
+            program,
             emit,
             !!(incremental || composite),
             // --check=expanded expands every file itself.
@@ -1752,6 +1756,23 @@ function watch(options: CliOptions): void {
   console.log("🧊 Starting watch mode...");
   ts.createWatchProgram(host);
 }
+
+/**
+ * TypeScript's builder that keeps nothing between programs. The other ones ask the checker
+ * where each import of each file leads, after every edit.
+ */
+const createPlainBuilder: ts.CreateProgram<ts.BuilderProgram> = (...args) => {
+  const builder = ts.createAbstractBuilder(
+    ...(args as Parameters<typeof ts.createAbstractBuilder>)
+  );
+  // The watcher takes it for a program, and asks whether an output beside its source is a file of it.
+  const getSourceFileByPath = (path: ts.Path) =>
+    (builder.getProgram() as InternalProgram).getSourceFileByPath(path);
+  return Object.assign(builder, { getSourceFileByPath });
+};
+type InternalProgram = ts.Program & {
+  getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
+};
 
 /**
  * A syntax tree as plain JSON for `expand --ast`: each node's kind (and its

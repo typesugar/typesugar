@@ -2491,7 +2491,8 @@ export class TransformationPipeline {
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
       if (this.options.projectChecker) {
-        this.withProjectConfig(() => useProjectChecker(this.program!));
+        const last = this.oldProgram ?? undefined;
+        this.withProjectConfig(() => useProjectChecker(this.program!, { last }));
       }
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
