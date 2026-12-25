@@ -27,6 +27,11 @@ const CASES: Record<string, string> = {
   templates:
     "export type A = `a${string}b${`c${number}`}`; import b from 'b'; type C = `${{ a: 1 }['a']}`;",
   aliases: `import a = N.b; export import c = N.d; declare namespace N { const b: 1, d: 2 }`,
+  require: `import a = require("a"); export import b = require("./b"); import type c = require("c"); import type = require("d"); export = a;`,
+  requireOnly: `import a = require("a"); declare const b: 1;`,
+  requireInScript: `declare module "m" { import a = require("a"); import b = require("./b"); export = a; }`,
+  requireNamespace: `import a = require.b; declare namespace require { const b: 1 }`,
+  requireNothing: `import a = require(""); declare const b: 1;`,
   exportsOnly: `declare const a: 1; export { a };`,
   comments: `/* import "no" */ // export {}\n/** import("no") */ declare const a: 1; /// <reference path="no" />`,
   references: `/// <reference types="node" />\n/// <reference path="./a.d.ts" />\n/// <reference lib="dom" />\ndeclare const a: 1;`,
@@ -94,9 +99,7 @@ describe("a declaration file parsed when it is read", () => {
     expect(names(lazy)).toEqual(names(once));
     // The library's, those of `@types/node`, and the cases.
     expect(names(lazy).length).toBeGreaterThan(100);
-    const read = lazy.getSourceFiles().filter(isParsed);
-    // `import a = require("b")` is read from the syntax tree.
-    expect(read.filter((f) => !/ = require\(/.test(f.text))).toEqual([]);
+    expect(lazy.getSourceFiles().filter(isParsed)).toEqual([]);
     for (const file of lazy.getSourceFiles()) {
       expect({ name: file.fileName, ...facts(file) }).toEqual({
         name: file.fileName,
@@ -151,7 +154,7 @@ describe("a declaration file parsed when it is read", () => {
 
   it.each([
     `import a from "a" with { type: "json" };`,
-    `import a = require("a");`,
+    `import a = require(b);`,
     `export { a`,
     `import a from`,
     `declare const a: 1; }`,

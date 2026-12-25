@@ -311,8 +311,11 @@ class RefinedTypes {
   elementOf(type: ts.Type): ts.Type | undefined {
     const { checker } = this;
     if (isAny(type)) return type;
-    const element = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
-    if (element) return element;
+    // `getIndexTypeOfType` looks in the same list, which `partsOf` reads anyway.
+    const byNumber = checker
+      .getIndexInfosOfType(type)
+      .find(({ keyType }) => keyType.flags & ts.TypeFlags.Number);
+    if (byNumber) return byNumber.type;
     // [Symbol.iterator](): Iterator<T>, IterableIterator<T>, ArrayIterator<T>, ...
     // [Symbol.asyncIterator](): AsyncIterator<T>, AsyncGenerator<T>, ...
     const iterate = checker

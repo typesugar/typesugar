@@ -6,6 +6,7 @@
 
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
+import * as os from "node:os";
 import type * as Ast from "typescript-7/ast";
 import type * as Fs from "typescript-7/fs";
 import type * as Sync from "typescript-7/sync";
@@ -58,7 +59,7 @@ export function startApi(typescript: RunnableTypeScript, folder: string): Api | 
   let process: Sync.API | undefined;
   try {
     fs.accessSync(tsc, fs.constants.X_OK);
-    process = withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
+    process = withSettings(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
     askNothing(process); // One that ends at once is only noticed here.
   } catch (error) {
     process?.close();
@@ -102,17 +103,25 @@ export function stopApis(): void {
 }
 
 /**
- * Starts the process with `GOGC=200`, unless the user has set it: it collects
- * garbage half as often, which costs 27-48 MB and saves about 4% of the CPU of
- * a whole check (PEP-072 D3). The API passes this process's environment on.
+ * Settings of the Go runtime that the process is started with, unless the user has set them.
+ * - `GOGC`: it collects garbage half as often, which costs 27-48 MB and saves about 4% of the CPU
+ *   of a whole check (PEP-072 D3).
+ * - `GOMAXPROCS`: a question keeps one thread busy, and a check four (its `--checkers`). With a
+ *   thread for every core, waking the others took up to half of the process's CPU.
  */
-function withLessCollection<T>(start: () => T): T {
-  if (process.env.GOGC !== undefined) return start();
-  process.env.GOGC = "200";
+const SETTINGS: Readonly<Record<string, string>> = {
+  GOGC: "200",
+  ...(os.availableParallelism() > 4 && { GOMAXPROCS: "4" }),
+};
+
+/** Calls `start` with {@link SETTINGS}. The API passes this process's environment on. */
+function withSettings<T>(start: () => T): T {
+  const added = Object.keys(SETTINGS).filter((name) => process.env[name] === undefined);
+  for (const name of added) process.env[name] = SETTINGS[name];
   try {
     return start();
   } finally {
-    delete process.env.GOGC;
+    for (const name of added) delete process.env[name];
   }
 }
 

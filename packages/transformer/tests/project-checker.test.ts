@@ -999,13 +999,20 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
     expect(code).toBe(0);
   });
 
-  describe("GOGC", () => {
+  describe.each([
+    ["GOGC", "200"],
+    ["GOMAXPROCS", os.availableParallelism() > 4 ? "4" : undefined],
+  ])("%s", (name, usual) => {
     const { spawn: original } = childProcess;
-    const before = process.env.GOGC;
+    const before = process.env[name];
+    const set = (value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
     let started: (string | undefined)[];
     beforeAll(() => {
       childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
-        started.push((args[2]?.env ?? process.env).GOGC);
+        started.push((args[2]?.env ?? process.env)[name]);
         return original(...args);
       }) as typeof spawn;
       syncBuiltinESMExports();
@@ -1013,21 +1020,19 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
     afterAll(() => {
       childProcess.spawn = original;
       syncBuiltinESMExports();
-      if (before === undefined) delete process.env.GOGC;
-      else process.env.GOGC = before;
+      set(before);
     });
 
     it.each([
-      ["is 200 for TypeScript 7's process only", undefined, "200"],
+      ["is typesugar's for TypeScript 7's process only", undefined, usual],
       ["stays what the user has set", "75", "75"],
       ["stays what the user has set, even to nothing", "", ""],
     ])("%s", (_name, own, expected) => {
-      if (own === undefined) delete process.env.GOGC;
-      else process.env.GOGC = own;
+      set(own);
       started = [];
       open({ "main.ts": "export {};\n" });
       expect(started).toEqual([expected]);
-      expect(process.env.GOGC).toBe(own);
+      expect(process.env[name]).toBe(own);
     });
   });
 });

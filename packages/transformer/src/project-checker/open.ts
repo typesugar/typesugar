@@ -97,16 +97,20 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
     return { program, snapshot, program7, others: [], known: new Known() };
   };
 
-  let opened = open();
+  // Under node16, typesugar also finds an import without its extension, as a bundler
+  // would. 7 is told where those lead, and finds the others itself.
+  const told = withoutExtension(program);
+  const openWith = (entries: readonly ResolutionEntry[]) => {
+    const moduleResolutions = { fallback: "resolve" as const, entries: [...entries] };
+    return open(server.createModuleResolver(options, { moduleResolutions }));
+  };
+  let opened = told.length > 0 ? openWith(told) : open();
   let { program7 } = opened;
   let notLoaded = notLoadedBy(program7, program);
   const entries = otherResolutions(program, program7, notLoaded, api);
   if (entries.length > 0) {
-    // Under node16, typesugar also finds an import without its extension, as a bundler
-    // would. 7 is told where those lead, and finds the others itself.
-    const moduleResolutions = { fallback: "resolve" as const, entries };
     opened.snapshot.dispose();
-    opened = open(server.createModuleResolver(options, { moduleResolutions }));
+    opened = openWith([...told, ...entries]);
     ({ program7 } = opened);
     notLoaded = notLoadedBy(program7, program);
   }
@@ -244,7 +248,7 @@ function otherResolutions(
 ): ResolutionEntry[] {
   const modeOf = modesIn7(program);
   const imports = program.getSourceFiles().flatMap((file) =>
-    moduleNamesOf(file).map((specifier) => {
+    moduleNamesOf(file).map((specifier): Lead => {
       const mode = modeOf(file, specifier);
       return { file, name: specifier.text, mode, target: targetOf(program, file, specifier) };
     })
@@ -256,20 +260,47 @@ function otherResolutions(
     )
   ) as readonly (Sync.ResolvedModule | undefined)[];
   const same = new Set(asked.filter(({ target }, i) => answers[i]?.resolvedFileName === target));
-  // Files of one directory share where a name leads.
-  const others = new Map<string, ResolutionEntry>();
-  for (const found of imports) {
-    if (same.has(found)) continue;
-    const { file, name, mode, target } = found;
+  return entriesFor(imports.filter((found) => !same.has(found)));
+}
+
+/** An import, and the file that it leads typesugar to. */
+interface Lead {
+  readonly file: ts.SourceFile;
+  readonly name: string;
+  readonly mode: ts.ResolutionMode;
+  readonly target: string | undefined;
+}
+
+/** To tell 7. Files of one directory share where a name leads. */
+function entriesFor(imports: readonly Lead[]): ResolutionEntry[] {
+  const entries = new Map<string, ResolutionEntry>();
+  for (const { file, name, mode, target } of imports) {
     const containingDirectory = path.posix.dirname(file.fileName);
-    others.set(JSON.stringify([containingDirectory, name, mode]), {
+    entries.set(JSON.stringify([containingDirectory, name, mode]), {
       moduleName: name,
       containingDirectory,
       resolutionMode: mode as number as ResolutionEntry["resolutionMode"],
       result: { resolvedFileName: target },
     });
   }
-  return [...others.values()];
+  return [...entries.values()];
+}
+
+/** The imports of an ES module under node16 that leave out the extension: 7 finds nothing for them. */
+function withoutExtension(program: ts.Program): ResolutionEntry[] {
+  const { moduleResolution = 0 } = program.getCompilerOptions();
+  const { Node16, NodeNext } = ts.ModuleResolutionKind;
+  if (moduleResolution < Node16 || moduleResolution > NodeNext) return [];
+  const imports = program.getSourceFiles().flatMap((file) =>
+    moduleNamesOf(file).flatMap((specifier): Lead[] => {
+      const { text: name } = specifier;
+      if (!ts.isExternalModuleNameRelative(name) || /\.\w+$/.test(name)) return [];
+      const mode = program.getModeForUsageLocation(file, specifier);
+      const target = mode === ts.ModuleKind.ESNext ? targetOf(program, file, specifier) : undefined;
+      return target === undefined ? [] : [{ file, name, mode, target }];
+    })
+  );
+  return entriesFor(imports);
 }
 
 /**

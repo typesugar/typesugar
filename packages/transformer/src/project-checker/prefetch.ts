@@ -34,11 +34,13 @@ export const whereToAsk = (method: string, node: ts.Node): ts.Node =>
 /** Questions about a file before those that are usual for its places are asked. */
 const BEFORE_THE_USUAL = 10;
 
-/** How many of the nodes in a place, over the files so far, a method was asked about. */
+/** How many of the things of one sort, over the files so far, something was asked about. */
 interface Habit {
   asked: number;
   all: number;
 }
+
+const isUsual = ({ asked, all }: Habit): boolean => asked * 2 > all;
 
 /**
  * By method and place, for the whole process: which questions the macros in use ask. It only
@@ -80,8 +82,11 @@ export class InTheSamePlace {
     private readonly nodes: Nodes,
     private readonly questions: Questions,
     private readonly isWorkedOn: (file: ts.SourceFile) => boolean,
-    /** For the symbols that names stand for, which are asked about next. */
-    private readonly found: (symbols: readonly Symbol7[]) => void
+    /** For the symbols that names stand for, and the types of values, which are asked about next. */
+    private readonly found: (
+      symbols: readonly Symbol7[],
+      types: readonly OfOneSort<Type7>[]
+    ) => void
   ) {}
 
   /** `method` is about to be asked about `node`. */
@@ -112,13 +117,28 @@ export class InTheSamePlace {
     const usual = ofEach((method) =>
       [...places.values()].flatMap((place) => {
         const habit = habitOf(method, place);
-        const isUsual = habit.asked * 2 > habit.all;
+        const isWanted = isUsual(habit);
         habit.all += place.nodes.length;
         habit.asked += place.asked[method].size;
-        return isUsual ? place.nodes : [];
+        return isWanted ? place.nodes : [];
       })
     );
     this.ask(usual);
+  }
+
+  /** The types of `nodes`, which have been asked for. */
+  private byPlace(nodes: readonly ts.Node[]): readonly OfOneSort<Type7>[] {
+    const places = new Map<string, Type7[]>();
+    for (const node of nodes) {
+      const node7 = this.nodes.of(node);
+      const type = node7 && this.questions.known<Type7>("getTypeAtLocation", [node7]);
+      if (!type) continue;
+      const sort = String(placeOf(node));
+      const types = places.get(sort);
+      if (types) types.push(type);
+      else places.set(sort, [type]);
+    }
+    return [...places].map(([sort, things]) => ({ sort, things }));
   }
 
   private ask(about: Record<Ahead, readonly ts.Node[]>): void {
@@ -146,8 +166,17 @@ export class InTheSamePlace {
     give("getTypeAtLocation", types as Type7[]);
     give("getResolvedSignature", others);
     give("getContextualType", others.slice(called.length));
-    this.found((symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []));
+    this.found(
+      (symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []),
+      this.byPlace(about.getTypeAtLocation)
+    );
   }
+}
+
+/** Things that are likely to be asked the same, as others of the sort were. */
+export interface OfOneSort<T> {
+  readonly sort: string;
+  readonly things: readonly T[];
 }
 
 /** By place, for every program that has the file. */
@@ -183,32 +212,73 @@ function placeOf(node: ts.Node): number {
   return (node.kind * 1000 + (parent?.kind ?? 0)) * 10 + role;
 }
 
+interface List<T> {
+  /** Those that nothing was asked about yet. */
+  readonly all: readonly T[];
+  readonly habit: Habit;
+  readonly asked: Set<T>;
+}
+
 /**
- * The symbols of a list, the exports of a module or the properties of a type: whoever asks what
- * many of them stand for, or their types, asks it of them all, and a package has hundreds.
+ * Things of one list, such as the exports of a module, the properties of a type or the types of
+ * the arguments in a file: whoever asks something of many of them asks it of them all, and a
+ * package has hundreds. Where that was so for others of the sort, all are asked about at once.
  */
-export class InTheSameList {
-  private readonly listOf = new Map<Symbol7, { readonly all: readonly Symbol7[]; asked: number }>();
+export class InTheSameList<T extends Symbol7 | Type7> {
+  private readonly listOf = new Map<T, List<T>>();
 
   constructor(
-    private readonly method: "getAliasedSymbol" | "getImmediateAliasedSymbol" | "getTypeOfSymbol",
-    private readonly ask: (symbols: readonly Symbol7[]) => readonly unknown[],
-    private readonly questions: Questions
-  ) {}
-
-  add(symbols: readonly Symbol7[]): void {
-    const list = { all: symbols, asked: 0 };
-    for (const symbol of symbols) if (!this.listOf.has(symbol)) this.listOf.set(symbol, list);
+    private readonly method: string,
+    private readonly ask: (all: readonly T[]) => readonly unknown[],
+    private readonly questions: Questions,
+    /** What else the question is about, the same for all. */
+    private readonly rest: readonly unknown[] = []
+  ) {
+    questions.watch(method, ([thing, ...rest]) => {
+      if (rest.every((part, i) => part === this.rest[i])) this.beforeAsking(thing as T);
+    });
   }
 
-  /** `symbol` is about to be asked about. */
-  beforeAsking(symbol: Symbol7): void {
-    const { method, questions } = this;
-    const list = this.listOf.get(symbol);
-    if (!list || questions.has(method, [symbol])) return;
-    if (!isEnough(++list.asked, list.all.length)) return;
-    const others = list.all.filter((s) => !questions.has(method, [s]));
-    const answers = questions.send(method, () => this.ask(others));
-    others.forEach((s, i) => questions.give(method, [s], answers[i]));
+  add(...lists: readonly OfOneSort<T>[]): void {
+    const usual = lists.flatMap(({ sort, things }) => {
+      const all = [...new Set(things)].filter((t) => !this.listOf.has(t) && !this.isKnown(t));
+      if (all.length === 0) return [];
+      const habit = listHabitOf(`${this.method} ${sort}`);
+      const isWanted = isUsual(habit);
+      habit.all += all.length;
+      const list: List<T> = { all, habit, asked: new Set() };
+      for (const thing of all) this.listOf.set(thing, list);
+      return isWanted ? all : [];
+    });
+    this.askAbout(usual);
   }
+
+  private beforeAsking(thing: T): void {
+    const list = this.listOf.get(thing);
+    if (!list || list.asked.has(thing)) return;
+    list.asked.add(thing);
+    list.habit.asked += 1;
+    if (!isEnough(list.asked.size, list.all.length) || this.isKnown(thing)) return;
+    this.askAbout(list.all.filter((other) => !this.isKnown(other)));
+  }
+
+  private isKnown(thing: T): boolean {
+    return this.questions.has(this.method, [thing, ...this.rest]);
+  }
+
+  private askAbout(things: readonly T[]): void {
+    if (things.length === 0) return;
+    const { method, questions, rest } = this;
+    const answers = questions.send(method, () => this.ask(things));
+    things.forEach((thing, i) => questions.give(method, [thing, ...rest], answers[i]));
+  }
+}
+
+/** Those of {@link InTheSameList}, by method and sort, for the whole process as {@link habits} are. */
+const listHabits = new Map<string, Habit>();
+
+function listHabitOf(key: string): Habit {
+  let habit = listHabits.get(key);
+  if (!habit) listHabits.set(key, (habit = { asked: 0, all: 0 }));
+  return habit;
 }

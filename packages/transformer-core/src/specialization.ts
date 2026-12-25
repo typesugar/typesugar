@@ -904,6 +904,7 @@ function resolveDictForIdentifier(
       if (r === "error") return undefined;
       if (r) symbol = r;
     }
+    if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
     const decl = symbol?.declarations?.[0];
     if (decl) {
       const declName = (decl as { name?: ts.Node }).name;
@@ -915,7 +916,7 @@ function resolveDictForIdentifier(
 
   // `console`, `document`: no instance, whatever it is called.
   if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
-  if (symbol && (symbol.declarations?.length ?? 0) > 0) {
+  if (symbol && declaringFiles(symbol).length > 0) {
     const primitive = allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
     if (primitive && isTypesugarPrimitive(ctx, symbol, extractFrom ?? location ?? ctx.sourceFile)) {
       return primitive;
@@ -1681,10 +1682,11 @@ function isDeclarationOnlyTypeclassInstance(
     const files = sym ? declaringFiles(sym) : [];
     if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return false;
     if (isDeclaredOnlyInDefaultLib(sym!)) return false;
-    const decls = sym!.declarations!;
     // Marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts) ...
-    if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
+    const isMarked = (d: ts.Declaration) =>
+      ts.getJSDocTags(d).some((t) => t.tagName.text === "impl");
+    if (files.some((f) => f.text.includes("@impl")) && sym!.declarations!.some(isMarked)) {
       return true;
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).

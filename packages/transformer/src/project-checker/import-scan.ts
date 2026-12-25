@@ -192,8 +192,18 @@ class ModuleScan {
     });
   }
 
+  /** At the `=` of `import a = b.c`, which has nothing, or of `import a = require("x")`. */
   private alias(): void {
-    if (this.next() === SyntaxKind.RequireKeyword) unsure();
+    if (this.next() !== SyntaxKind.RequireKeyword) return;
+    if (this.next() !== SyntaxKind.OpenParenToken) return; // a namespace with that name
+    if (this.next() !== SyntaxKind.StringLiteral) unsure();
+    const { factory } = ts;
+    const literal = this.literal();
+    const reference = factory.createExternalModuleReference(literal);
+    setParents(factory.createImportEqualsDeclaration(undefined, false, "", reference), literal);
+    if (this.next() !== SyntaxKind.CloseParenToken) unsure();
+    this.imported(literal);
+    this.isModule ||= !this.isInDeclared;
   }
 
   /** `export … from "x"`, or anything else that is exported. */

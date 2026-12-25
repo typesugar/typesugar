@@ -13,7 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { InTheSameList, InTheSamePlace, whereToAsk } from "./prefetch.js";
+import { InTheSameList, InTheSamePlace, type OfOneSort, whereToAsk } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -63,26 +63,120 @@ export function createChecker(
     );
 
   const isA = (symbol: Symbol7, flag: ts.SymbolFlags) => ((symbol.flags as number) & flag) !== 0;
-  const exported = new InTheSameList(
+  const exported = new InTheSameList<Symbol7>(
     "getAliasedSymbol",
     (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
     questions
   );
-  const aliases = new InTheSameList(
+  const aliases = new InTheSameList<Symbol7>(
     "getImmediateAliasedSymbol",
     (symbols) => api.process.batch(...symbols.map((s) => seven.getImmediateAliasedSymbol.gen(s))),
     questions
   );
-  const members = new InTheSameList(
+  const members = new InTheSameList<Symbol7>(
     "getTypeOfSymbol",
     (symbols) => seven.getTypeOfSymbol(symbols),
     questions
   );
+  /** What a type is made of: a macro that looks into the types of some values does so for them all. */
+  const unionMembers = new InTheSameList<Type7>(
+    "getTypes",
+    (types) =>
+      api.process.batch(...types.map((t) => (t as unknown as Sync.UnionType).getTypes.gen())),
+    questions
+  );
+  const symbolsOfTypes = new InTheSameList<Type7>(
+    "getSymbol",
+    (types) => api.process.batch(...types.map((t) => t.getSymbol.gen())),
+    questions
+  );
+  const calls = new InTheSameList<Type7>(
+    "getSignaturesOfType",
+    (types) => {
+      const { Call } = api.sync.SignatureKind;
+      return api.process.batch(...types.map((t) => seven.getSignaturesOfType.gen(t, Call)));
+    },
+    questions,
+    [ts.SignatureKind.Call]
+  );
+  const properties7 = new InTheSameList<Type7>(
+    "getPropertiesOfType",
+    (types) => api.process.batch(...types.map((t) => seven.getPropertiesOfType.gen(t))),
+    questions
+  );
+  const indexInfos = new InTheSameList<Type7>(
+    "getIndexInfosOfType",
+    (types) => api.process.batch(...types.map((t) => seven.getIndexInfosOfType.gen(t))),
+    questions
+  );
   const isWorkedOn = (file: ts.SourceFile) => asksAhead && isProjectSource(program, file);
-  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions, isWorkedOn, (symbols) => {
-    const found = [...new Set(symbols)].filter((s) => isA(s, SymbolFlags.Alias));
-    for (const list of [exported, aliases, members]) list.add(found);
-  });
+  const inTheSamePlace = new InTheSamePlace(
+    api,
+    seven,
+    nodes,
+    questions,
+    isWorkedOn,
+    (symbols, types) => {
+      const things = symbols.filter((s) => isA(s, SymbolFlags.Alias));
+      for (const list of [exported, aliases, members]) list.add({ sort: "names", things });
+      addTypes(types);
+    }
+  );
+  /** For {@link calls}, then the others: a function's properties are rarely asked for. */
+  const addTypes = (given: readonly OfOneSort<Type7>[]) => {
+    const { Object: ObjectType, Intersection, Union } = ts.TypeFlags;
+    const isOf = (type: Type7, flags: ts.TypeFlags) => ((type.flags as number) & flags) !== 0;
+    const unions = given.map(({ sort, things }) => ({
+      sort,
+      things: things.filter((type) => isOf(type, Union)),
+    }));
+    unionMembers.add(...unions);
+    const lists = given.map(({ sort, things }, i) => ({
+      sort,
+      things: [
+        ...things,
+        ...unions[i].things.flatMap(
+          (type) => questions.known<readonly Type7[]>("getTypes", [type]) ?? []
+        ),
+      ],
+    }));
+    const structured = lists.map(({ sort, things }) => ({
+      sort,
+      things: [...new Set(things)].filter((type) => {
+        return isOf(type, ObjectType | Intersection) && !checker.isTupleType!(objects.type(type));
+      }),
+    }));
+    const called = (type: Type7) => sevenOf(calledFor(objects.type(type))) as Type7;
+    symbolsOfTypes.add(...structured);
+    calls.add(...structured.map(({ sort, things }) => ({ sort, things: things.map(called) })));
+    const others = structured.map(({ sort, things }) => ({
+      sort,
+      things: things.filter(
+        (type) =>
+          !questions.known<readonly Signature7[]>("getSignaturesOfType", [
+            called(type),
+            ts.SignatureKind.Call,
+          ])?.length
+      ),
+    }));
+    indexInfos.add(...others);
+    const withData = others.map(({ sort, things }) => ({
+      sort,
+      things: things.filter((type) => !checker.isArrayType!(objects.type(type))),
+    }));
+    properties7.add(...withData);
+    const lists7 = withData.map(({ sort, things }) => ({
+      sort,
+      things: things.flatMap(
+        (type) => questions.known<readonly Symbol7[]>("getPropertiesOfType", [type]) ?? []
+      ),
+    }));
+    members.add(...lists7.map(({ sort, things }) => ({ sort, things: data(things) })));
+  };
+  /** The properties whose types are asked for: a method is no data. */
+  const data = (symbols: readonly Symbol7[]) => symbols.filter((s) => !isA(s, SymbolFlags.Method));
+  /** An interface has signatures for every type argument, or for none: it is asked first. */
+  const calledFor = (type: ts.Type): ts.Type => (type as ts.TypeReference).target ?? type;
   const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
   /** A question about a node; undefined for a node that 7 can't know. */
@@ -174,17 +268,14 @@ export function createChecker(
     },
     getTypeOfSymbol(symbol) {
       if (isLocalSymbol(symbol)) return errorType();
-      members.beforeAsking(sevenOf(symbol));
       return objects.type(of("getTypeOfSymbol", symbol))!;
     },
     getDeclaredTypeOfSymbol: (symbol) =>
       isLocalSymbol(symbol) ? errorType() : objects.type(of("getDeclaredTypeOfSymbol", symbol))!,
     getAliasedSymbol(symbol) {
-      exported.beforeAsking(sevenOf(symbol));
       return objects.symbol(of("getAliasedSymbol", symbol));
     },
     getImmediateAliasedSymbol(symbol) {
-      aliases.beforeAsking(sevenOf(symbol));
       return objects.symbol(of("getImmediateAliasedSymbol", symbol));
     },
     getExportSymbolOfSymbol: symbolOf(
@@ -193,7 +284,7 @@ export function createChecker(
     getMergedSymbol: symbolOf("getMergedSymbol") as ts.TypeChecker["getMergedSymbol"],
     getExportsOfModule(symbol) {
       const symbols = of<readonly Symbol7[]>("getExportsOfModule", symbol);
-      exported.add(symbols.filter((s) => isA(s, SymbolFlags.Alias)));
+      exported.add({ sort: "exports", things: symbols.filter((s) => isA(s, SymbolFlags.Alias)) });
       return objects.symbols(symbols);
     },
     tryGetMemberInModuleExports: (name, symbol) =>
@@ -208,7 +299,7 @@ export function createChecker(
     // Of a type
     getPropertiesOfType(type) {
       const symbols = of<readonly Symbol7[]>("getPropertiesOfType", type);
-      members.add(symbols.filter((s) => !isA(s, SymbolFlags.Method)));
+      members.add({ sort: "properties", things: data(symbols) });
       return objects.symbols(symbols);
     },
     getPropertyOfType: (type, name) => properties.named(type, name),
@@ -220,17 +311,18 @@ export function createChecker(
       objects.type(of("getTypeOfPropertyOfType", type, name)),
     getAugmentedPropertiesOfType: (type) => type.getApparentProperties(),
     getSignaturesOfType(type, kind) {
-      // An interface has signatures for every type argument, or for none.
-      const { target } = type as ts.TypeReference;
-      if (target && target !== type && checker.getSignaturesOfType!(target, kind).length === 0) {
+      const target = calledFor(type);
+      if (target !== type && checker.getSignaturesOfType!(target, kind).length === 0) {
         return [];
       }
       return of<readonly Signature7[]>("getSignaturesOfType", type, kind).map(
         (signature) => objects.signature(signature)!
       );
     },
-    getIndexInfosOfType: (type) =>
-      of<readonly Sync.IndexInfo[]>("getIndexInfosOfType", type).map((info) => indexInfo(info)!),
+    getIndexInfosOfType(type) {
+      const infos = of<readonly Sync.IndexInfo[]>("getIndexInfosOfType", type);
+      return infos.map((info) => indexInfo(info)!);
+    },
     getIndexInfoOfType: (type, kind) => indexInfo(of("getIndexInfoOfType", type, kind)),
     getIndexTypeOfType: (type, kind) => objects.type(of("getIndexTypeOfType", type, kind)),
     getBaseTypes: (type) => objects.types(of("getBaseTypes", type)) as ts.BaseType[],
