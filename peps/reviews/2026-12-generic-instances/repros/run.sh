@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs everything here in a scratch directory, up to five programs at a time. Give it a node_modules with typesugar 0.5.0,
-# @typesugar/fp and TypeScript:  ./run.sh <path to node_modules> [number of a case, or: goals, output, strict, time]
+# @typesugar/fp and TypeScript:  ./run.sh <path to node_modules> [number of a case, or: goals, output, strict, comments, time]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); modules=$(cd "$1" && pwd -P); only=${2:-}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; cp -R "$here"/. "$work"; cd "$work"; ln -s "$modules" node_modules
@@ -44,5 +44,15 @@ if wants strict; then
   # Moved out of $work, where Node would find the full node_modules above it.
   other=$(mktemp -d); trap 'rm -rf "$work" "$other" "${store:-}" "${project:-}"' EXIT; cp -R alone/. "$other"
   (cd "$other"; node "$modules/typesugar/dist/cli.js" check 2>&1 | sed "s|$(pwd -P)/||g") || true
+fi
+if wants comments; then
+  mkdir -p rc/library/src rc/project; cp remove-comments/library.ts rc/library/src/; cp remove-comments/project.ts rc/project/main.ts
+  echo "{ \"compilerOptions\": { $options, \"noEmit\": true }, \"files\": [\"project/main.ts\"] }" > rc/tsconfig.json
+  for removed in false true; do
+    echo "######## a library built with removeComments: $removed, and a project that uses it"
+    echo "{ \"compilerOptions\": { $options, \"removeComments\": $removed, \"rootDir\": \"src\", \"outDir\": \"dist\" }, \"files\": [\"src/library.ts\"] }" > rc/library/tsconfig.json
+    node_modules/.bin/typesugar build -p rc/library/tsconfig.json; cat rc/library/dist/library.d.ts
+    { node_modules/.bin/typesugar check -p rc/tsconfig.json; node_modules/.bin/typesugar expand -p rc/tsconfig.json rc/project/main.ts; } 2>&1 | sed "s|$(pwd -P)/||g" || true
+  done
 fi
 if wants time; then echo "######## run-time"; node run-time.mjs; fi

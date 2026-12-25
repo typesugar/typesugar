@@ -1,6 +1,7 @@
 // Counts the instances that have no `@impl` tag, by their declarations: a constant whose type annotation is a typeclass
 // applied to one type (0.5.0 uses it as an instance), and a generic function that takes only instances and returns one for
-// more than a bare `A`. `differs`: the long tag names another type than the annotation, to be read by eye.
+// more than a bare `A`. `differs`: a long tag that doesn't agree with the annotation (agrees.mjs).
+// With `--long`, every long tag on a constant is listed too, with what is written beside it.
 //   node untagged.mjs <typesugar repo> [--list] <label>=<directory or file>...
 // A typeclass is an interface with a `@typeclass` tag, or one in a package's `typeclasses` directory, resolved through the
 // checker: never a name. In a .md file, each TypeScript code block is a file of its own.
@@ -8,9 +9,10 @@
 import ts from "typescript";
 import path from "node:path";
 import fs from "node:fs";
+import { agreement } from "./agrees.mjs";
 const [repo, ...rest] = process.argv.slice(2);
-const list = rest.includes("--list"), root = path.resolve(repo);
-const groups = rest.filter((a) => a !== "--list").map((a) => [a.slice(0, a.indexOf("=")), path.resolve(root, a.slice(a.indexOf("=") + 1))]);
+const list = rest.includes("--list"), long = rest.includes("--long"), root = path.resolve(repo);
+const groups = rest.filter((a) => !a.startsWith("--")).map((a) => [a.slice(0, a.indexOf("=")), path.resolve(root, a.slice(a.indexOf("=") + 1))]);
 const SKIP = /\/(node_modules|dist|\.git|\.vitepress\/(cache|dist)|sandbox)\//;
 const walk = (p) => (SKIP.test(p + "/") ? [] : fs.statSync(p).isDirectory() ? fs.readdirSync(p).flatMap((e) => walk(path.join(p, e))) : /\.(tsx?|mts|cts|md)$/.test(p) ? [p] : []);
 const virtual = new Map(), groupOf = new Map(), lineOf = new Map();
@@ -43,6 +45,7 @@ const program = ts.createProgram([...groupOf.keys()], options, host), checker = 
 const tags = (d, name) => ts.getJSDocTags(d).filter((t) => t.tagName.text === name);
 const unalias = (s) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
 const isTypeclass = (s) => !!s?.declarations?.some((d) => ts.isInterfaceDeclaration(d) && (tags(d, "typeclass").length || (d.typeParameters?.length && /\/packages\/\w+\/src\/typeclasses\//.test(d.getSourceFile().fileName))));
+const agrees = agreement(program, checker, isTypeclass);
 // For a code block that names a typeclass without importing it.
 const shipped = new Map();
 for (const p of ["std", "fp"]) {
@@ -76,8 +79,9 @@ for (const [file, label] of groupOf) {
       if (tag) n.tagged++;
       else if (isDerived(node)) n.derived++;
       else if (tc) say(depth ? "in a block" : "constants", node, `${node.name.text}: ${node.type.getText().replace(/\s+/g, " ")}`);
-      const plain = (x) => x?.replace(/import\([^)]*\)\.|[\s"'()]/g, ""), long = tag && plain(ts.getTextOfJSDocComment(tag.comment));
-      if (long && tc && long !== plain(node.type.getText())) say("differs", node, `${node.name.text}: ${node.type.getText()} is tagged ${long}`);
+      const said = tag && ts.getTextOfJSDocComment(tag.comment)?.trim(), written = node.type?.getText().replace(/\s+/g, " ");
+      if (said && long && !/["'(]/.test(said.replace(/import\([^)]*\)/g, ""))) console.log(`long  ${path.relative(root, file)}  ${node.name.text}  ${said}  ${written ? `: ${written}  ${agrees(said, node.type, statement) ? "agrees" : "DIFFERS"}` : "nothing written"}`);
+      if (said && written && !agrees(said, node.type, statement)) say("differs", node, `${node.name.text}: ${written} is tagged ${said}`);
     } else if (ts.isFunctionDeclaration(node) && node.name && node.body && applied(node.type) && node.typeParameters?.length && !node.typeParameters.some((p) => p.name.text === node.type.typeArguments[0].getText()) && node.parameters.every((p) => applied(p.type))) {
       if (tags(node, "impl").length) n.tagged++; else say("functions", node, `${node.name.text}: ${node.type.getText().replace(/\s+/g, " ")}`);
     }

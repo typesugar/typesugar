@@ -2,7 +2,7 @@
 
 Evidence for [PEP-073](../../PEP-073-generic-instances.md). Run on 25 December 2026 with the published typesugar 0.5.0 and TypeScript 5.9.3, on Node 22. `main` was 31 commits ahead of 0.5.0, with about six changed lines in the code that finds instances.
 
-`repros/run.sh <path to node_modules>` runs everything here; add a case's number, or `goals`, `output`, `strict` or `time`, to run only that part. All of it takes about a minute.
+`repros/run.sh <path to node_modules>` runs everything here; add a case's number, or `goals`, `output`, `strict`, `comments` or `time`, to run only that part. All of it takes about a minute.
 
 ## Programs (`repros/cases/`)
 
@@ -96,17 +96,21 @@ Each goes through `typesugar check` and `typesugar expand`.
 | `70-tag-neutral`                    | A tag changes nothing for `Date`, `number`, an imported type or do-notation. For `string[]` it adds a warning about a companion, and for a type of the same file a companion                                                                                                                          |
 | `71-parameters`                     | `===` in a generic function uses an `Eq<A>` parameter, or an untagged `Eq<A>` constant in the function. For a concrete type it uses neither, even with a tag                                                                                                                                          |
 | `72-tagged-method`                  | `u.equals(v)` and `u.show()` give TS2339, whether the instance has a tag or not                                                                                                                                                                                                                       |
+| `73-used-untagged`                  | With untagged constants in the file, `summon` uses `caseless` although `eqString` is imported by name, `eqMine` although `Money` derives `Eq` (so do `===` and a derived field), and an `Eq<number>` for an enum                                                                                      |
+| `73b-used-covering`                 | An untagged `Eq<Vec>` serves another type with the same fields, before a tagged instance that is imported for a third. An untagged `Eq<Money>` serves a derived `Money[]`. An `Eq<string>` doesn't serve an enum of strings                                                                           |
+| `74-type-constructor`               | A long tag `FlatMap<Real>` beside the annotation `FlatMap<RealF>`, `FlatMap<_RealTag>` or, with the tag `FlatMap<RealF>`, `FlatMap<RealF>`: do-notation finds all three                                                                                                                               |
+| `75-bare-no-type`                   | A bare tag on a constant without an annotation is an error without a code (TS9999): "@impl needs the typeclass and type"                                                                                                                                                                              |
 
 `repros/strict-install/` is a project that can import only `typesugar`, as with pnpm. `summon<Eq<Date>>()` gives TS9001 there, and in a project where `@typesugar/std` resolves it works (`25-date-home`).
 
 ## Prototype
 
-`match.mjs` finds concrete and generic instances in the four places, matches them to goals through TypeScript's checker, chooses, and prints the expression, and the function it belongs in if that isn't the module. It does the same for each field of a derived type, and prints which instances a derived generic type takes. std's functions don't have the tag yet, so their names are given on the command line, and the untagged constants of typesugar's own packages count as tagged. The expected answer is beside each goal in the `goals-*.ts` files. **All 135 goals and 63 derived types match**, and twelve declarations are refused.
+`match.mjs` finds concrete and generic instances in the four places, matches them to goals through TypeScript's checker, chooses, and prints the expression, and the function it belongs in if that isn't the module. It does the same for each field of a derived type, and prints which instances a derived generic type takes. std's functions don't have the tag yet, so their names are given on the command line, and the untagged constants of typesugar's own packages count as tagged. The expected answer is beside each goal in the `goals-*.ts` files. **All 149 goals and 65 derived types match**, and 15 declarations are refused.
 
 | Goals                                        | What they cover                                                                                                                                                                                                                               |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `std`, `other`                               | std's containers and narrower primitives; fp's `Option` and `Either`, tuples, derived companions, types local to a function                                                                                                                   |
-| `refused`                                    | Ten declarations that must give TS9012, three of them because of what is written beside the tag, and types with no end                                                                                                                        |
+| `refused`                                    | Eleven declarations that must give TS9012, four of them because of what is written beside the tag, and types with no end                                                                                                                      |
 | `aliases`                                    | An alias of a generic alias, also as a field, optional or `\| null`; one that can't be followed; two more refused declarations, for `A \| null` and `A \| undefined`                                                                          |
 | `nearest`, `order`, `covers`                 | The best match before the nearest; two that overlap; a winner that lacks a requirement; the type's own before one that covers it                                                                                                              |
 | `scanned`, `named`, `own`, `routes`          | An instance that comes with an import made for something else, the same one imported by name, a file with instances of its own, and one instance that arrives through two imports                                                             |
@@ -115,6 +119,8 @@ Each goes through `typesugar check` and `typesugar expand`.
 | `derived`, `settled`, `lists`                | Primitive, array and tuple fields in a file with its own `Eq<string>`, with TS9109 for a `Hash` that doesn't agree; the same with a `Hash` that does; instances for fields that came with other imports                                       |
 | `apart`                                      | Types inside a container that nothing fits; classes, functions and promises there                                                                                                                                                             |
 | `untagged`, `beside`                         | Values without a tag: named where nothing is found, a misspelt tag and an installed package included; TS9054 where 0.5.0 used one; silent beside an instance of the same file                                                                 |
+| `changed`                                    | TS9054 where an untagged constant of the file gave way to a named import, to a derived `Money.Eq`, or to one that covers the type                                                                                                             |
+| `constructors`                               | A long tag on a type constructor agrees with a type function through its `_`; two that don't agree are refused                                                                                                                                |
 | `used`                                       | Which type parameters count as used: unused, inherited, overridden, passed to another type, recursive, private                                                                                                                                |
 
 Other programs there:
@@ -152,10 +158,29 @@ node untagged.mjs <repo> --list std=packages/std/src guides=docs
 - **Left untagged**, because they are only passed: `stdFlatMapArray` and three others like it in std, `LogWriterMonoid` and `idApplicative` in fp, `numberMonoid` in `graph`. fp's six inside functions are what `getEq` and the like return.
 - **std's 75** include 20 whose interface has no `@typeclass`: eight for `Bounded`, `Enum` and `Floating`, eight for `FlatMap` and four for `ParCombine`.
 - **The guides' three**: `docs/guides/typeclasses.md:275` gets the tag. `docs/guides/graph.md:151` and `:156` are passed.
-- **Two long tags don't have the annotation's text**: `flatMapEffect` and `parCombineEffect` are tagged `FlatMap<Effect>` and annotated `FlatMap<_EffectTag>`, the same type constructor. In the guides, `docs/errors/TS9004.md:45` differs on purpose.
+- **Long tags** (`--long` lists them; `agrees.mjs` compares them, by what the checker says each name declares). The packages, examples and templates have 70. The guides have one that disagrees, on purpose: `docs/errors/TS9004.md:45`.
+
+| Annotation beside a long tag                       | Of the 70 |                                                                                                                                                                                      |
+| -------------------------------------------------- | --------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The same typeclass and type                        |        32 | Agree                                                                                                                                                                                |
+| None                                               |        16 | Nothing to compare                                                                                                                                                                   |
+| A type that isn't a typeclass applied to something |        20 | 19 in fp (`OptionMonad`, `MonadOf<ListF>`) and `NativeSchema` in `validate`. fp writes them out because `Monad<OptionF>` reaches TypeScript's limit on recursion. Nothing to compare |
+| `FlatMap<_EffectTag>`, `ParCombine<_EffectTag>`    |         2 | Disagree. In that file `Effect` is a module of the `effect` package, not a type, so no reference from `_EffectTag` can match it. With `EffectF` in both places they agree            |
+
 - **Not counted**: about 100 more in the strings of code that tests compile, found by searching the text.
 
 **Pages that say an annotation is enough**, to change in Wave 1: `docs/guides/typeclasses.md:79` and `:274`, `docs/guides/specialize.md:63`, `docs/guides/do-notation.md:504` and `:576`, and `docs/errors/TS9107.md:25`, whose text comes from `packages/core/src/diagnostics.ts:786`.
+
+## A library built with `removeComments`
+
+`repros/remove-comments/` is a library with a derived `Money.Eq`, a tagged `eqItem` and a `derived` constant `eqLot`, and a project that uses it. `run.sh <path> comments` builds it both ways on 0.5.0:
+
+|                                           | `removeComments: false`                               | `removeComments: true`      |
+| ----------------------------------------- | ----------------------------------------------------- | --------------------------- |
+| The `.d.ts`                               | Has `@derive`, and `@impl` on `Money.Eq` and `eqItem` | Has neither                 |
+| `summon<Eq<Item>>()`, `summon<Eq<Lot>>()` | Found, by the annotation                              | The same                    |
+| `summon<Eq<Money>>()`                     | `Money.Eq`                                            | Derives a copy, with TS9009 |
+| A derived field of type `Money`           | `Money.Eq`                                            | TS9106, "Money lacks Eq"    |
 
 ## What the operator change affects
 

@@ -4,6 +4,7 @@
 // A goal is a member of an interface called Goals, or a type with a @derive. `// => text` after it is the answer it must give.
 import ts from "typescript";
 import path from "node:path";
+import { agreement } from "./agrees.mjs";
 const [file, ...heads] = process.argv.slice(2);
 const TAGGED = new Set(heads); // stands in for the @impl tag, which std's functions don't have yet
 const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, skipLibCheck: true, noEmit: true, types: [] };
@@ -35,23 +36,11 @@ const mentions = (t, p) => t === p || (t.aliasTypeArguments ?? []).some((a) => m
 /** The type parameter's constraint as written: `getBaseConstraintOfType` gives `unknown` for `B extends A`. */
 const constraintNode = (p) => p.symbol.declarations.find(ts.isTypeParameterDeclaration)?.constraint;
 const names = (node, p) => some(node, (n) => ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === p.symbol);
-/** The `@impl` tag of a declaration. A bare one reads the written type. A long one has to name that same type: compared name
- * by name, each resolved where the instance is declared. */
+const agrees = agreement(program, checker, (s) => !!s?.declarations && tags(s.declarations[0], "typeclass").length > 0);
+/** The `@impl` tag of a declaration. A bare one reads the written type. A long one has to name that same type. */
 function tagOf(d, written) {
   const tag = tags(d, "impl")[0], long = tag && ts.getTextOfJSDocComment(tag.comment)?.trim();
-  if (!long) return { tag };
-  const said = ts.createSourceFile("tag.ts", `type X = ${long}`, 9, true).statements[0].type;
-  const agrees = (a, b) => {
-    while (ts.isParenthesizedTypeNode(a)) a = a.type;
-    while (ts.isParenthesizedTypeNode(b)) b = b.type;
-    if (ts.isTypeReferenceNode(a) && ts.isTypeReferenceNode(b)) {
-      const [x, y] = [a.typeArguments ?? [], b.typeArguments ?? []];
-      return unalias(checker.resolveName(a.typeName.getText(), written, S.Type | S.Alias, false)) === unalias(checker.getSymbolAtLocation(b.typeName)) && x.length === y.length && x.every((n, i) => agrees(n, y[i]));
-    }
-    const [x, y] = [a, b].map((n) => { const all = []; ts.forEachChild(n, (c) => void all.push(c)); return all; });
-    return a.kind === b.kind && x.length === y.length && (x.length ? x.every((n, i) => agrees(n, y[i])) : a.getText() === b.getText());
-  };
-  return { tag, wrong: agrees(said, written) ? undefined : long };
+  return { tag, wrong: long && !agrees(long, written, written) ? long : undefined };
 }
 /** A tag on the declaration that is one slip away from `@impl`: `@imp`, `@Impl`, `@ipml`. */
 function misspelt(d) {
@@ -91,6 +80,7 @@ function scan(sym, near, module) {
     const refuse = (fault) => near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
     const at = (head) => ({ ...head, near: near === 3 && from.home && from.home === packageOf(head.tc.declarations[0]) ? 4 : near });
     const written = d.type ?? (ts.isVariableDeclaration(d) && isDerivedCall(d) ? d.initializer.typeArguments?.[0] : undefined);
+    if (ts.isVariableDeclaration(d) && !written && tags(d, "impl").some((t) => !t.comment)) refuse("nothing beside the tag says for which type");
     if (ts.isVariableDeclaration(d) && written) {
       const head = applied(checker.getTypeFromTypeNode(written));
       const { tag, wrong } = tagOf(d, written);
@@ -310,23 +300,31 @@ function resolve(goal, chain, warn) {
   if (chain.some((c) => c.arg === arg && c.tc === tc)) fail("the type contains itself", [...chain, goal]);
   if (chain.length >= LIMIT) fail(`still growing after ${LIMIT} levels`, chain.slice(0, 2));
   const answer = find(goal, [...chain, goal], warn);
-  // An upgrade check: 0.5.0 used an untagged constant here, and now something that the file didn't ask for by name is used.
+  // An upgrade check: 0.5.0 used an instance here, and the answer is now another.
   const was = !without && !goal.below && usedBefore(goal);
-  if (was && !(answer.i?.near <= 2)) warn(`TS9054 0.5.0 used ${was.name}`);
+  if (was && !(answer.i?.origin === was.origin && answer.i.member === was.member)) warn(`TS9054 0.5.0 used ${was.name}`);
   known.set(key, (known.get(key) ?? new Map()).set(arg, answer));
   return answer;
 }
-/** The untagged constant that 0.5.0 used for a goal: the only one for exactly this type in the file, or else among the imports. */
+/** What 0.5.0 used for a goal, tag or no tag, or undefined if it found none or said "Ambiguous". First an instance for the
+ * type itself, then one that covers it: a type that each value can pass to and from, so an enum of numbers and `number`,
+ * but not a brand. Each time in the file, then the imported names, then the other exports. `summon` also looked in the
+ * typeclass's package, which a derive didn't. */
 function usedBefore({ tc, arg }) {
   if (deriving && (primitiveOf(arg) || checker.isArrayType(arg) || checker.isTupleType(arg))) return; // compared in place
-  const all = [...instances, ...untagged, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !i.params.length && !i.isFunction && fits(i, arg)?.isOwn);
-  const level = (i) => (i.came === 1 || (!i.came && i.near === 1) ? 1 : i.came === 4 ? 3 : 2);
-  const nearest = all.filter((i) => level(i) === Math.min(...all.map(level)));
-  return new Set(nearest.map((i) => i.origin)).size === 1 && untagged.includes(nearest[0]) ? nearest[0] : undefined;
+  const all = [...instances, ...untagged, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !i.params.length && !i.isFunction && !(i.member && i.near === 4));
+  const level = (i) => i.came ?? i.near;
+  for (const own of [true, false]) {
+    const fit = all.filter((i) => { const f = fits(i, arg); return f && f.isOwn === own && (own || isBoth(i.arg, arg)) && !(deriving && level(i) === 4); });
+    if (!fit.length) continue;
+    const nearest = fit.filter((i) => level(i) === Math.min(...fit.map(level)));
+    return nearest.every((i) => i.origin === nearest[0].origin) ? nearest[0] : undefined;
+  }
 }
 /** What a "no instance" message adds: the values of the right type that have no tag, or a misspelt one. */
 function withoutTag({ tc, arg }) {
-  const all = untagged.filter((i, n) => i.tc === tc && fits(i, arg)?.isOwn && untagged.findIndex((o) => o.origin === i.origin) === n);
+  const serves = (i) => { const f = fits(i, arg); return f && (f.isOwn || isBoth(i.arg, arg)); };
+  const all = untagged.filter((i, n) => i.tc === tc && serves(i) && untagged.findIndex((o) => o.origin === i.origin) === n);
   return all.map((i) => ` | ${misspelt(i.origin) ? `@${misspelt(i.origin)}` : "no @impl"} on ${i.name}${i.home ? ` in ${i.home}` : ""}`).join("");
 }
 /** Whether the module that exports the instance declares the type too, so that an import of the type brings it. */

@@ -305,13 +305,13 @@
           wave: "Wave 1 (L)",
           today:
             'On a function it is ignored with a warning: "not supported on a function declaration". <code>eqSet</code> is a plain function that people call by hand. On a constant it is optional: the type annotation is enough.',
-          prop: "The bare tag makes either one an instance, and reads the type that is written: the annotation, or the return type. On a function that is the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A long tag, <code>@impl Eq&lt;Point&gt;</code>, has to agree. A derive and <code>derived</code> need no tag.",
+          prop: "The bare tag makes either one an instance, and reads the type that is written: the annotation, or the return type. On a function that is the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A long tag, <code>@impl Eq&lt;Point&gt;</code>, has to agree with a typeclass annotation, by what the names declare. A derive and <code>derived</code> need no tag.",
           inputs:
             "<code>/** @impl */ export function eqSet&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;Set&lt;A&gt;&gt;</code>",
           outputs: "A head and its requirements, or TS9012.",
           decisions: `D1: the tag. D8: no tag, no automatic use, and the short tag on functions too.`,
           checks:
-            "Twelve declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
+            "15 declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
         },
         {
           id: "untagged",
@@ -328,7 +328,7 @@
           inputs: `A typed constant, a function that returns an instance, or a library's constant from before the tag was needed.`,
           outputs: `Nothing by itself. A note in "no instance" messages.`,
           decisions: `D8. An <code>Eq&lt;A&gt;</code> parameter of a generic function needs no tag: this PEP's proposal.`,
-          checks: `TS9054 warns, for one release, where 0.5.0 used such a constant and something else is found now. It is silent beside a tagged or derived instance in the same file. The packages have 78 such constants; 71 get the tag before the rule changes.`,
+          checks: `TS9054 warns, for one release, wherever 0.5.0 used such a constant and the answer is now another, one imported by name included. Declaring the one you want in the file ends it. The packages have 78 such constants; 71 get the tag before the rule changes. A library built with <code>removeComments</code> loses its tags: TS9013 warns its author.`,
         },
         {
           id: "generic",
@@ -363,7 +363,7 @@
           inputs: "One head and the goal.",
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
-          checks: `The prototype gives the expected answer on 135 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
+          checks: `The prototype gives the expected answer on 149 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
         },
         {
           id: "choose",

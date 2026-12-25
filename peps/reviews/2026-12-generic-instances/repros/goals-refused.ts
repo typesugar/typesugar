@@ -22,4 +22,5 @@ interface Goals {
 // A long tag has to name the written type, and the type has to be written.
 /** @impl Eq<Set<A>> */ declare function eqOther<A>(E: Eq<A>): Eq<A[]>;
 /** @impl Eq<string> */ export declare const eqWrong: Eq<number>;
+/** @impl */ export const eqNothing = { equals: () => true, notEquals: () => false };
 /** @impl */ export function eqNoType<A>(E: Eq<A>) { return E; }
