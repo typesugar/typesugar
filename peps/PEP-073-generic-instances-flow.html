@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-073 generic instances: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-073: from <code>Eq&lt;Set&lt;string&gt;&gt;</code> to emitted code</h1>
+      <p>
+        How typesugar finds, chooses and builds the instance a type needs. Click a box to compare
+        today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, unchanged</span
+        ><span style="background: var(--w2)">New in Wave 1</span
+        ><span style="background: var(--w3)">Changed in Wave 1</span
+        ><span style="background: var(--w5)">Errors</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 660"
+        role="img"
+        aria-label="Flow from a goal such as Eq of Set of string, through concrete instances, generic instances, matching, choosing and requirements, to one shared constant in the output, with errors on the right"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "goal",
+          x: 310,
+          y: 20,
+          w: 260,
+          h: 54,
+          fill: "--today",
+          title: "Goal: Eq<Set<string>>",
+          tag: "a derive, summon, implicit() or ===",
+          wave: "Input",
+          today:
+            "<code>@derive(Eq)</code> asks for one for each field; <code>summon</code> and <code>= implicit()</code> ask for the type written. The goal fails: TS9106 or TS9001. On <code>===</code> nothing is said, and references are compared.",
+          prop: "The same goals, and they succeed. <code>===</code> on containers follows in Wave 5, after a release that warns.",
+          inputs: "<code>tags: Set&lt;string&gt;</code> in a type with <code>@derive(Eq)</code>.",
+          outputs: "A typeclass and a type, both from the checker.",
+          decisions: "D4: <code>===</code> on containers.",
+          checks:
+            "A derived field, <code>summon</code> and <code>implicit()</code> give the same instance for the same type.",
+        },
+        {
+          id: "concrete",
+          x: 40,
+          y: 110,
+          w: 240,
+          h: 54,
+          fill: "--today",
+          title: "Concrete instance in scope?",
+          tag: "file, then imports, then their exports",
+          wave: "Today, unchanged",
+          today:
+            "Looks in the file, then at names it imports, then at every export of the modules it imports. An instance written for exactly <code>Set&lt;string&gt;</code> is found.",
+          prop: "The same, and first. A generic instance is used only when this finds nothing.",
+          inputs: "The goal.",
+          outputs: "The instance's name, or nothing.",
+          decisions:
+            "D2: derives also look in the typeclass's own package, last, as <code>summon</code> does.",
+          checks: "Programs that resolve today give the same output.",
+        },
+        {
+          id: "declare",
+          x: 600,
+          y: 110,
+          w: 240,
+          h: 54,
+          fill: "--w2",
+          title: "@impl on a function",
+          tag: "std tags eqSet, eqMap, …",
+          wave: "Wave 1 (L)",
+          today:
+            'The tag is ignored with a warning: "not supported on a function declaration". <code>eqSet</code> is a plain function that people call by hand.',
+          prop: "The tag makes it a generic instance. Its return type gives the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A function without the tag is never used.",
+          inputs:
+            "<code>/** @impl Eq&lt;Set&lt;A&gt;&gt; */ export function eqSet&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;Set&lt;A&gt;&gt;</code>",
+          outputs: "A head and its requirements, or TS9012.",
+          decisions: "D1: the tag, or any function with the right signature.",
+          checks:
+            "Each kind of function the PEP refuses gives TS9012: <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and three others.",
+        },
+        {
+          id: "generic",
+          x: 310,
+          y: 200,
+          w: 260,
+          h: 54,
+          fill: "--w2",
+          title: "Generic instances in scope",
+          tag: "same places, same order",
+          wave: "Wave 1 (L)",
+          today: 'Functions are skipped: "an instance is a value: a variable".',
+          prop: "The scan that reads a module's exports also keeps the tagged functions. The places and their order are the same as for concrete instances.",
+          inputs: "Exports of the imported modules; the file's own declarations.",
+          outputs:
+            "<code>eqArray</code>, <code>eqSet</code>, <code>eqMap</code>, <code>eqRecord</code> and others, each with how near it is.",
+          decisions: "None.",
+          checks:
+            "<code>typesugar check</code> uses at most 2% more CPU. Finding instances takes 0.1–2.6% of it today.",
+        },
+        {
+          id: "match",
+          x: 310,
+          y: 290,
+          w: 260,
+          h: 54,
+          fill: "--w2",
+          title: "Match the head to the goal",
+          tag: "Set<A> against Set<string>: A = string",
+          wave: "Wave 1 (L)",
+          today: "No such step. A type is compared whole, with one instance's type.",
+          prop: "Walks both types together through the checker. The same <code>Set</code> symbol on both sides, so <code>A</code> is <code>string</code>. Aliases, tuples and <code>Record</code> match by what they are, never by their printed names.",
+          inputs: "One head and the goal.",
+          outputs: "What each type parameter stands for, or no match.",
+          decisions: "None.",
+          checks:
+            "The prototype gives the expected answer on 34 goals. It makes no new types, so it can run on TypeScript 7.1's checker.",
+        },
+        {
+          id: "choose",
+          x: 310,
+          y: 380,
+          w: 260,
+          h: 54,
+          fill: "--w2",
+          title: "Choose one",
+          tag: "nearest; two equally near is an error",
+          wave: "Wave 1 (L)",
+          today:
+            'Two concrete instances: <code>summon</code> says "Ambiguous", with no code of its own. A derive says "lacks Eq".',
+          prop: "The nearest generic instance. Two that are equally near give TS9052, even if one is more specific. So does the file's own generic instance beside an imported concrete one.",
+          inputs: "The instances that match.",
+          outputs: "One instance, or TS9052.",
+          decisions: "D3: an error, or the more specific one.",
+          checks:
+            "<code>Eq&lt;Box&lt;A&gt;&gt;</code> and <code>Eq&lt;Box&lt;Set&lt;A&gt;&gt;&gt;</code> on <code>Box&lt;Set&lt;number&gt;&gt;</code> is an error that names both.",
+        },
+        {
+          id: "needs",
+          x: 40,
+          y: 490,
+          w: 240,
+          h: 54,
+          fill: "--w2",
+          title: "Requirements",
+          tag: "Eq<A> with A = string: Eq<string>",
+          wave: "Wave 1 (L)",
+          today: "The user passes them by hand: <code>eqSet(eqString)</code>.",
+          prop: "Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived.",
+          inputs: "The requirements, with the type parameters filled in.",
+          outputs: "An instance for each.",
+          decisions: "None.",
+          checks:
+            "Each step looks at a part of the type before, so it ends. A recursive alias is caught when a goal repeats, or at 32 levels.",
+        },
+        {
+          id: "build",
+          x: 310,
+          y: 490,
+          w: 260,
+          h: 54,
+          fill: "--w3",
+          title: "Build one constant",
+          tag: "eqSet_eqString = eqSet(eqString)",
+          wave: "Wave 1 (L)",
+          today:
+            "The user writes <code>const eqTags: Eq&lt;Set&lt;string&gt;&gt; = eqSet(eqString)</code> for each type, and gets two warnings.",
+          prop: "One <code>/*#__PURE__*/</code> constant for each distinct instance in the module, after the last declaration it uses. It isn't exported.",
+          inputs: "The instance and its requirements.",
+          outputs: "A constant, shared by every use in the file.",
+          decisions: "None.",
+          checks:
+            "<code>eqSet(Tree.Eq)</code> comes after <code>Tree</code>, so the module loads. Two <code>Set&lt;string&gt;</code> fields share one constant.",
+        },
+        {
+          id: "out",
+          x: 310,
+          y: 590,
+          w: 260,
+          h: 54,
+          fill: "--today",
+          title: "Emitted code",
+          tag: "eqSet_eqString.equals(a.tags, b.tags)",
+          wave: "Output",
+          today: "With a hand-written instance: <code>eqTags.equals(a.tags, b.tags)</code>.",
+          prop: "The same call on the constant. No lookup at run time. The <code>.d.ts</code> shows <code>Product.Eq</code> as today.",
+          inputs: "The constant.",
+          outputs: "Plain JavaScript and a <code>.d.ts</code>.",
+          decisions: "None.",
+          checks:
+            "<code>emitted.ts</code> in the evidence type-checks under <code>--strict</code> and gives the right answers.",
+        },
+        {
+          id: "error",
+          x: 600,
+          y: 400,
+          w: 240,
+          h: 54,
+          fill: "--w5",
+          title: "No instance",
+          tag: "TS9001, TS9106, with the chain",
+          wave: "Wave 1 (L)",
+          today: '"Set<string> lacks Eq", with no way out.',
+          prop: "For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add.",
+          inputs: "The goals from the first to the one that failed.",
+          outputs: "An error, with a fix where one is safe.",
+          decisions: "None.",
+          checks: "The message names the element's type, not the container.",
+        },
+        {
+          id: "fix",
+          x: 600,
+          y: 500,
+          w: 240,
+          h: 54,
+          fill: "--w3",
+          title: "typesugar fix",
+          tag: "adds the import, or @derive",
+          wave: "Wave 1 (L)",
+          today:
+            "Imports <code>eqDate</code> for a direct <code>Date</code> field, or adds <code>@derive(Eq)</code> to a direct field's type.",
+          prop: "Does the same for the instance at the end of the chain. It doesn't choose between two (TS9052).",
+          inputs: "The error's fix.",
+          outputs: "A changed source file.",
+          decisions: "None.",
+          checks:
+            "After the fix, <code>typesugar check</code> passes on the <code>Money</code> example.",
+        },
+      ];
+      const E = [
+        ["goal", "concrete"],
+        ["concrete", "generic", "none"],
+        ["declare", "generic"],
+        ["generic", "match"],
+        ["match", "choose", "fits"],
+        ["choose", "needs", "if it has any"],
+        ["choose", "build", "all found"],
+        ["build", "out"],
+        ["error", "fix"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M570,317 H720 V396");
+      label(590, 311, "no match");
+      side("M40,517 H18 V137 H36", true);
+      label(26, 330, "each is a new goal");
+      side("M840,527 H858 V47 H574", true);
+      label(700, 41, "after the fix");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+    <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+    <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+    <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("match");
+    </script>
+  </body>
+</html>
