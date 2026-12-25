@@ -198,7 +198,9 @@ class RefinedTypes {
         (held =
           this.oneOf(type) ??
           (levels > 0 && !this.isOnlyLibrary(type)
-            ? firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
+            ? type.isUnion()
+              ? firstOf(type.types, (member) => this.heldBy(member, levels))
+              : firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
             : undefined));
       const isSome = this.saidOnceOf(type, `holds a refined type ${levels} deep`, () => !!find());
       known.set(type, isSome ? (held ?? find()) : undefined);
@@ -331,10 +333,12 @@ class RefinedTypes {
     let holds = this.holdsAny.get(type);
     if (holds === undefined) {
       const find = () =>
-        membersOf(type).some(isAny) ||
+        isAny(type) ||
         firstOf(this.partsOf(type), (part) => membersOf(part.type).some(isAny) || undefined) ===
           true;
-      holds = this.saidOnceOf(type, "may hold any", find);
+      holds = type.isUnion()
+        ? type.types.some((member) => this.mayHoldAny(member))
+        : this.saidOnceOf(type, "may hold any", find);
       this.holdsAny.set(type, holds);
     }
     return holds;
@@ -345,7 +349,8 @@ class RefinedTypes {
    * is refined, or frozen: that is a claim about the value too.
    */
   private oneOf(type: ts.Type): ts.Type | undefined {
-    const isRefined = (t: ts.Type) => refinedBrandOf(t) !== undefined || isFrozenType(t);
+    const isRefined = (t: ts.Type) =>
+      this.saidOnceOf(t, "is refined", () => refinedBrandOf(t) !== undefined || isFrozenType(t));
     return firstOf(membersOf(type), (member) => {
       if (isRefined(member)) return member;
       if (!(member.flags & BOUNDED)) return undefined;
