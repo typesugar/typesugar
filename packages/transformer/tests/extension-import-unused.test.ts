@@ -93,6 +93,12 @@ console.log([1, 2, 3].chunk(2).count());
       "src/one.ts": `import { count } from "./ext.js";
 console.log([1, 2, 3].count());
 `,
+      // Called on part of an extension call's result, or on one declared here.
+      "src/part.ts": `import { chunk, count } from "./ext.js";
+/** @extension */
+function dropFirst<T>(self: readonly T[]): T[] { return self.slice(1); }
+console.log([1, 2, 3].chunk(2)[0].count(), [1, 2, 3].dropFirst().slice(1).count());
+`,
       // One used as a method, one not used at all: TS6133 on the second only.
       "src/some.ts": `import { chunk, sortBy } from "./ext.js";
 console.log([1, 2, 3].chunk(2).length);
@@ -111,7 +117,7 @@ console.log(1);
     ["check", () => check],
     ["build", () => build],
   ])("%s: no unused-import error for bindings the expansion calls", (_, out) => {
-    expect(out()).not.toMatch(/\/(all|one)\.ts\(\d+,\d+\): error TS6(133|192)/);
+    expect(out()).not.toMatch(/\/(all|one|part)\.ts\(\d+,\d+\): error TS6(133|192)/);
     expect(out()).not.toMatch(/'chunk' is declared but/);
   });
 
@@ -123,7 +129,8 @@ console.log(1);
     expect(out()).toMatch(/none\.ts\(1,\d+\): error TS6133: 'count' is declared but/);
   });
 
-  it("the built file runs", () => {
+  it("the built files run", () => {
     expect(node(dir, [path.join(dir, "out", "all.js")]).output.trim()).toBe("2");
+    expect(node(dir, [path.join(dir, "out", "part.js")]).output.trim()).toBe("2 1");
   });
 });

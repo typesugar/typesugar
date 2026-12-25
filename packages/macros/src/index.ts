@@ -314,7 +314,9 @@ export {
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
-  extensionCallReturnType,
+  extensionCallSignatures,
+  hasOwnMethod,
+  isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
   importClauseBindings,
@@ -325,6 +327,17 @@ export {
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
+export { sameExtensionTarget } from "./extension-target.js";
+export { isRead, type KnownType, type Value } from "./call-result.js";
+export {
+  isMadeWithSugar,
+  sugaredReceiverType,
+  sugaredType,
+  type MethodCall,
+  type RewrittenCall,
+  type SugaredType,
+  type SugaredTypeHost,
+} from "./sugared-types.js";
 export { isDefaultLibMember } from "./default-lib-member.js";
 export {
   getOpMapForTypeclass,
