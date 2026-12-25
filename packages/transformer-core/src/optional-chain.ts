@@ -608,39 +608,29 @@ export class TransformedChains {
       return type && this.referenceTo(e, start, type);
     }
     if (ts.isOptionalChain(e)) return this.narrowingIn(e, start);
-    if (!ts.isBinaryExpression(e) || !isLogical(e)) return undefined;
+    // Once something in it is assigned, the rest of it may be of other types.
+    if (!ts.isBinaryExpression(e) || !isLogical(e) || assigns(e)) return undefined;
     const left = this.conditionOf(e.left, start);
     const right = this.conditionOf(e.right, start);
+    // Of `a || b`, either can be the one that is there.
     const isAnd = e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
-    if (!isAnd && !(left && right && this.isOr(left, e.right, start.typeOf))) return undefined;
+    if (!isAnd && !(left && right)) return undefined;
     const [a, b] = [left ?? this.whole(e.left, start), right ?? this.whole(e.right, start)];
     return (
       a &&
       b && {
         text: () => f.createBinaryExpression(a.text(), e.operatorToken.kind, b.text()),
         types: [...a.types, ...b.types],
-        parts: isAnd ? [...a.parts, ...b.parts] : a.parts,
+        parts: [],
       }
     );
-  }
-
-  /**
-   * Is `a || right`, or `a ?? right`, the same when it is written once more? `right` may not have
-   * been run, so what it assigns is assigned again, not read. And it goes by `a` being missing:
-   * by `w` in `(w = u) ?? u?.boss`, and not by `u`.
-   */
-  private isOr(a: Condition, right: ts.Expression, typeOf: TypeOf): boolean {
-    const isLeft = (part: ts.BinaryExpression): boolean =>
-      isComma(part) || this.sideToRead(part, typeOf) === "left";
-    return a.parts.every(isLeft) && this.isSteady(right, typeOf);
   }
 
   /** The part `e` of the value, written once more. */
   private whole(e: ts.Expression, start: CheckedStart): Condition | undefined {
     const visited = this.parts.get(e)?.visited;
     const type = start.typeOf(e);
-    if (!visited || !type || !this.isSteady(e, start.typeOf)) return undefined;
-    return { text: () => visited, types: [type], parts: [] };
+    return visited && type && { text: () => visited, types: [type], parts: [] };
   }
 
   /**
@@ -651,7 +641,7 @@ export class TransformedChains {
     const parts: ts.BinaryExpression[] = [];
     let first = firstIn(e);
     for (; first && isComma(first); first = firstIn(first.right)) parts.push(first);
-    if (first && !this.sideToRead(first, start.typeOf)) return undefined;
+    if (first && !this.readAgain(first)) return undefined;
     if (first) parts.push(first);
     return { text: () => this.known(e, start), types: [type], parts };
   }
@@ -679,63 +669,71 @@ export class TransformedChains {
   }
 
   /**
-   * The side of the assignment `e` that is of its value's type when it is read after it: the
-   * variable, or else what is assigned. Undefined if neither is.
+   * How the value of the assignment `e` is written again: as the variable or property, if that is
+   * declared with the value's types, or else as the assignment, `w = u!`, if its right side reads
+   * nothing that it assigns. Undefined if neither will do: TypeScript can have narrowed what is
+   * read to another type by then.
    */
-  private sideToRead(e: ts.BinaryExpression, typeOf: TypeOf): "left" | "right" | undefined {
-    const { value, read } = this.assignedTypes(e, typeOf);
-    if (isSame(read, value)) return "left";
-    return isSame(this.partsOf(typeOf(e.right)), value) && this.isSteady(e, typeOf)
-      ? "right"
-      : undefined;
+  private readAgain(e: ts.BinaryExpression): "variable" | "assignment" | undefined {
+    const { typeChecker: checker } = this.ctx;
+    const type = this.checkedType(e);
+    const isPlain = e.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    const isSteady = !assigns(e.right);
+    const symbol = checker.getSymbolAtLocation(e.left);
+    if (symbol && (isSteady || ts.isIdentifier(e.left))) {
+      // Of an accessor, what `get` returns.
+      const declared = this.partsOf(checker.getTypeOfSymbol(symbol));
+      // `w ??= u` can leave `w` as it was: narrowed to a part of a union.
+      const isAll = isPlain || declared.length === 1;
+      if (isAll && isSame(declared, this.partsOf(type))) return "variable";
+    }
+    // One error is enough for a wrong assignment.
+    const isRight = type && checker.isTypeAssignableTo(type, checker.getTypeAtLocation(e.left));
+    if (!isPlain || !isSteady || !isRight) return undefined;
+    const isUnchanged =
+      !mentions(e.right, startOf(e.left)) || this.isReadAsDeclared(e.left, e.right);
+    return isUnchanged ? "assignment" : undefined;
   }
 
   /**
-   * Does `e` have the same types when it is run again? Not if it reads what it assigns, by another
-   * type than that has afterwards: `p.next` in `p = p.next`, once `p` is what it was.
+   * Is all that `n` reads of the variable `w` of its declared type, as `w.parent` is in
+   * `w = w.parent`? Then it is after an assignment to `w` too, if the type of `w` is no union.
    */
-  private isSteady(e: ts.Expression, typeOf: TypeOf): boolean {
-    const assignments: ts.BinaryExpression[] = [];
-    const reads: ts.Node[] = [];
-    const collect = (n: ts.Node): void => {
-      const { parent } = n;
-      const isName = ts.isPropertyAccessExpression(parent) && parent.name === n;
-      const isGiven =
-        isAssignment(parent) &&
-        parent.left === n &&
-        parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-      if (isAssignment(n)) assignments.push(n);
-      if ((isAccess(n) || ts.isIdentifier(n)) && !isName && !isGiven) reads.push(n);
-      ts.forEachChild(n, collect);
-    };
-    collect(e);
-    return assignments.every((a) => {
-      if (!ts.isIdentifier(a.left) && !isAccess(a.left)) return false;
-      const { read } = this.assignedTypes(a, typeOf);
-      const typesAt = (n: ts.Node): readonly ts.Type[] =>
-        this.partsOf(this.ctx.typeChecker.getTypeAtLocation(n));
-      return reads.every((n) => !isSamePlace(n, a.left) || isSame(typesAt(n), read));
-    });
-  }
-
-  /** The types of the value of the assignment `e`, and those that its variable has after it. */
-  private assignedTypes(
-    e: ts.BinaryExpression,
-    typeOf: TypeOf
-  ): { readonly value: readonly ts.Type[]; readonly read: readonly ts.Type[] } {
+  private isReadAsDeclared(w: ts.Expression, n: ts.Node): boolean {
     const { typeChecker: checker } = this.ctx;
-    const isPlain = e.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-    const value = this.partsOf(isPlain ? typeOf(e.right) : this.checkedType(e));
-    // Of an accessor, what `get` returns.
-    const symbol = checker.getSymbolAtLocation(e.left);
-    const type = symbol ? checker.getTypeOfSymbol(symbol) : checker.getTypeAtLocation(e.left);
-    // `let u;` is of the type that it was last given.
-    const isUndeclared = type.flags & ts.TypeFlags.Any && type !== checker.getAnyType();
-    if (isUndeclared) return { value, read: value };
-    const declared = this.partsOf(type);
-    const isRead = (t: ts.Type): boolean =>
-      value.some((part) => checker.isTypeAssignableTo(part, t));
-    return { value, read: declared.filter(isRead) };
+    const symbol = checker.getSymbolAtLocation(w);
+    const declared = symbol ? this.partsOf(checker.getTypeOfSymbol(symbol)) : [];
+    if (!ts.isIdentifier(w) || declared.length !== 1) return false;
+    /** So are the members read of `e`: `e.parent` isn't after `if (e.parent)`. */
+    const hasDeclared = (e: ts.Expression): boolean => {
+      const { parent } = e;
+      if (isSameValue(e)) return hasDeclared(parent as ts.Expression);
+      if (!isAccess(parent) || parent.expression !== e) return true;
+      const member = checker.getSymbolAtLocation(parent);
+      const [type, all] = [
+        checker.getTypeAtLocation(parent),
+        member && checker.getTypeOfSymbol(member),
+      ];
+      const isWhole =
+        !!all &&
+        isSame(this.partsOf(type), this.partsOf(all)) &&
+        this.isNullable(type) === this.isNullable(all);
+      return isWhole && hasDeclared(parent);
+    };
+    const isUnchanged = (child: ts.Node): boolean => {
+      const { parent } = child;
+      const isOther = ts.isPropertyAccessExpression(parent) && parent.name === child;
+      if (!ts.isIdentifier(child) || child.text !== w.text || isOther) {
+        return !ts.forEachChild(child, (c) => !isUnchanged(c));
+      }
+      // By then it is there. That is the same for `w!` and for `w?.parent`, but not for `f(w)`.
+      const type = checker.getTypeAtLocation(child);
+      const isTested =
+        ts.isNonNullExpression(parent) || (isLink(parent) && parent.expression === child);
+      if (!isTested && this.isNullable(type)) return false;
+      return isSame(this.partsOf(type), declared) && hasDeclared(child);
+    };
+    return isUnchanged(n);
   }
 
   /** The types that a value of `type` can have if it is there. */
@@ -780,8 +778,8 @@ export class TransformedChains {
         return preserveSourceMap(f.createComma(left, this.known(e.right, start)), e);
       }
       if (isStart && made) return made;
-      const side = by && this.sideToRead(e, by.typeOf);
-      return side === "right" && made ? made.right : this.known(e.left);
+      if (!made || !by || this.readAgain(e) === "variable") return this.known(e.left);
+      return f.createAssignment(made.left, f.createNonNullExpression(made.right));
     }
     if (!isAccess(e)) return preserveSourceMap(cloneOf(e), e);
     const type = this.checkedType(e.expression);
@@ -1008,23 +1006,42 @@ function isSame(a: readonly ts.Type[], b: readonly ts.Type[]): boolean {
   return a.length === b.length && a.every((type) => b.includes(type));
 }
 
-/**
- * Do `a` and `b` read the same variable or member: `o.last`, `o!.last` and `o["last"]`? By name:
- * another variable of the name, in a function in between, only makes for the careful answer.
- */
-function isSamePlace(a: ts.Node, b: ts.Node): boolean {
-  const bare = (n: ts.Node): ts.Node =>
-    ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) ? bare(n.expression) : n;
-  const [x, y] = [bare(a), bare(b)];
-  const nameOf = (n: ts.PropertyAccessExpression | ts.ElementAccessExpression): string => {
-    if (ts.isPropertyAccessExpression(n)) return n.name.text;
-    const { argumentExpression: key } = n;
-    return ts.isStringLiteralLike(key) ? key.text : `[${key.getText()}]`;
-  };
-  if (isAccess(x) && isAccess(y)) {
-    return nameOf(x) === nameOf(y) && isSamePlace(x.expression, y.expression);
+/** Is anything assigned in `n`? */
+function assigns(n: ts.Node): boolean {
+  return isAssignment(n) || (ts.forEachChild(n, assigns) ?? false);
+}
+
+/** `o` in `o.last` and `o[k]!.last`, `this` in `this.last` */
+function startOf(e: ts.Expression): ts.Expression {
+  while (isLink(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
+    e = e.expression;
   }
-  return ts.isIdentifier(x) && ts.isIdentifier(y) ? x.text === y.text : isThis(x) && isThis(y);
+  return e;
+}
+
+/**
+ * Is the variable (or `this`) `start` read anywhere in `n`? By its name: another variable of that
+ * name, in a function in `n`, only makes for the careful answer.
+ */
+function mentions(n: ts.Node, start: ts.Expression): boolean {
+  if (
+    ts.isIdentifier(n) ? ts.isIdentifier(start) && n.text === start.text : n.kind === start.kind
+  ) {
+    return true;
+  }
+  const isIn = (child: ts.Node): boolean =>
+    !(ts.isPropertyAccessExpression(n) && n.name === child) && mentions(child, start);
+  return ts.forEachChild(n, isIn) ?? false;
+}
+
+/** Does `e` stand for all that it is in: `(e)`, `e!`, `(b, e)`? */
+function isSameValue(e: ts.Expression): boolean {
+  const { parent } = e;
+  return (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    (ts.isBinaryExpression(parent) && isComma(parent) && parent.right === e)
+  );
 }
 
 function isThis(n: ts.Node): boolean {

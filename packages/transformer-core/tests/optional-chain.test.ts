@@ -284,12 +284,12 @@ const CASES: Record<string, string> = {
     if ((v = user("Gus", it))?.boss?.chief()?.label(v.boss.name)) seen.push(v.name);
     return seen;`,
   "an assignment that changes its own argument": `
-    const find = (name: string): User | undefined => say("find", it && user(name, it));
-    let who: string | User | undefined = "Ann";
+    const find = (by: { name: string }): User | undefined => say("find", it && user(by.name, it));
+    let who: { name: string } | undefined = { name: "Ann" };
     return (who = find(who))?.isNamed("Ann") ? who.name : who;`,
   "an assignment to something wider": `
     const by: Record<string, unknown> = {};
-    const o = { v: it, get u(): string { return "u"; }, set u(x: string | User | undefined) { this.v = x as User; } };
+    const o = { v: it, get u(): string { return "u"; }, set u(x: User | undefined) { this.v = x!; } };
     return [(o.u = it)?.label(), (by["a"] = it)?.label(), (by[say("key", "b")] = say("b", it))?.chief()?.label(), by["b"] === it];`,
   "an assignment that is made or not": `
     let u = none; let v = it;
@@ -320,10 +320,10 @@ const CASES: Record<string, string> = {
     ];`,
   "an assignment in a condition": `
     const a = it?.boss; let u: User | undefined; let v: User | undefined;
-    const seen: unknown[] = [((u = it) && a)?.label(u.name), (a && (v = say("v", it)))?.label(a.name + v.name)];
-    seen.push((it && (v = say<User | undefined>("v", it))?.boss)?.label(v.name));
+    const seen: unknown[] = [((u = it) && a)?.label(String(u?.name)), (a && (v = say("v", it)))?.label(String(v?.name))];
+    seen.push((it && (v = say<User | undefined>("v", it))?.boss)?.label(String(v?.name)));
     seen.push((none ?? (v = say("v", it)))?.label(), v?.name, (say("w", 1), say("x", 2), v = a)?.label(v.name));
-    if ((it && (none || (v = it)))?.label(it.name)) seen.push(it.name);
+    if ((it && (none || (v = it)))?.label("!")) seen.push(it?.name);
     return seen;`,
   "a chain that is awaited": `return (await it?.friend())?.label(await it?.later(1));`,
   "a ! on a member before it": `
@@ -583,6 +583,14 @@ ${both(body)}`;
       `export const f = (find: () => User | undefined, u?: User) => (u?.boss ?? find())?.label(u.name);`,
     ],
     [
+      "a wrong assignment",
+      `export const f = (u?: User) => { let w: string; return (w = u)?.label(); };`,
+    ],
+    [
+      "a wrong assignment in a condition",
+      `export const f = (u?: User, v?: User) => { let w: User; return (v || (w = u))?.label(); };`,
+    ],
+    [
       "a wrong assignment in a condition that narrows nothing",
       `export const f = (find: () => User | undefined, u?: User) => { let w: User; return (((w = u) && u) || find())?.label(); };`,
     ],
@@ -613,15 +621,6 @@ ${both(body)}`;
     expect(strictErrors.map((e) => e.replace(/ .*/, ""))).toEqual([expected[0].replace(/ .*/, "")]);
   });
 
-  it("an error: a wrong assignment in a condition", () => {
-    const body = `export const f = (u?: User, v?: User) => { let w: User; return (v || (w = u))?.label(); };`;
-    const [expected] = errorsOf(programOf({ [MAIN]: METHODS + body }, base), MAIN);
-    const { strictErrors } = expand({ [MAIN]: EXTENSIONS + body });
-    // The checked text has the condition twice. The two errors are at one place, so one is printed.
-    expect(strictErrors).toHaveLength(2);
-    expect(new Set(strictErrors)).toEqual(new Set([expected]));
-  });
-
   it("an error: a member that only one side of a ??= has", () => {
     const { strictErrors } = expand({
       [MAIN]: `${EXTENSIONS}interface Admin extends User { readonly role: string }
@@ -648,9 +647,14 @@ interface Team { readonly id: string; readonly title: string; readonly next?: Ad
 interface Member { readonly id: string; readonly next?: Team${self} }
 interface Admin extends Member { readonly rank: number }
 interface Step { readonly id: string; readonly first: number; readonly next?: Member${self} }
+interface Box<A> extends Leaf { readonly of: A; readonly root: Leaf }
+declare const boxOf: <A>(of: A) => Box<A> | undefined;
 declare global { interface ImportMeta { user?: El } }
 const say = <A,>(it: A): A => it;
 const leafOf = (it?: El): Leaf | undefined => it?.parent;
+const isLeaf = (it: El): it is Leaf => "next" in it;
+interface A { w?: Leaf; readonly a: 1 }
+interface B { w?: El; readonly b: 1 }
 `
   );
   const ORDINARY = SELVES[0];
@@ -662,12 +666,13 @@ function self<A>(it: A, id?: string): A { return it; }
   it("the types of values that are assigned", () => {
     const body = `export function up(e: El | undefined) { while ((e = e!.parent)?.self(e.id)) e.id; return (e = e?.parent)?.self(); }
 export function wide(e: El, w: El | string | undefined) { if ((w = e.parent)?.self(w.id)) return w.id; return (w = e.parent)?.self(); }
-export function untyped(e: El) { let u; u = e; while ((u = u.parent)?.self()) u.next; let m; m = e.parent; return [(m = m?.parent)?.self(), m] as const; }
+export function untyped(e: El) { let u; u = e; const t = (u = u.parent)?.self(); let m; m = e.parent; return [t, (m = m?.parent)?.self(), m] as const; }
 export const any = (w: any, e?: Leaf) => (w = e)?.self();
 export const member = (o: { w?: { id: string } }, e?: Leaf) => (o.w = e)?.self(o.w.id);
 export const named = (w: { id: string } | undefined, o: { w?: Leaf }) => (w = o.w)?.self(w.id);
 export const and = (w: { id: string } | undefined, e?: Leaf) => (w &&= e)?.self();
-export const ands = (w: { id: string } | undefined, e?: Leaf) => ((w = e) && e?.next)?.self(w.id);
+export function filled(p: Team | Member | undefined, m?: Member) { if (!p) return (p ??= m)?.self(); }
+export const ands = (w: { id: string } | undefined, e?: Leaf) => ((w = e) && e?.next)?.self(w?.id);
 export const comma = (w: { id: string } | undefined, e?: Leaf) => (say(1), (w = e))?.self(w.id);
 export function commas(e: Leaf) { let w: El; return (w = e, e.next)?.self(w.id); }
 export function moved(p: Team | Member | undefined, t: Team) { p = t; return (p = p.next, p)?.self(); }
@@ -680,7 +685,26 @@ export function whole(p: Team | Member | undefined, t: Team, q?: Admin) { p = t;
 export function pattern(p: Team | Member | undefined, t: Team, q?: Admin) { p = t; return (({ next: p } = p) && q)?.self(); }
 export function own(this: { p?: Team | Member }, t: Team) { this.p = t; return (this.p = this.p.next)?.self(); }
 export const others = (o: { w?: { id: string } }, a: { w?: Leaf }) => (o.w = a.w)?.self(o.w.id);
-export const supplied = (w: El | undefined, e: Leaf, q?: Leaf) => { w = e; return (leafOf(w = w.self()) && q?.next)?.self(q.id); };
+export const supplied = (w: El | undefined, e: Leaf, q?: Leaf) => { w = e; return (leafOf(w = w.self()) && q?.next)?.self(q?.id); };
+export function keyed(r: Record<string, Team | Member | undefined>, t: Team) { const k = "a"; r.a = t; return (r[k] = r.a.next)?.self(); }
+export function numbered(ps: (Team | Member | undefined)[], t: Team) { ps[0] = t; return (ps["0"] = ps[0].next)?.self(); }
+export function boxed(e: El | undefined) { if (e?.parent) return (e = boxOf(e!.parent))?.self(); }
+export function boxes(e: El | undefined) { if (e?.parent) return (e = boxOf((say(1), e).parent))?.self(); }
+export function inner(b: Box<unknown> | undefined) { if (b?.root.next) return (b = boxOf(b.root.next))?.self(); }
+export function leaf(e: Leaf | undefined) { if (e && (!e.next || isLeaf(e.next))) return (e = boxOf(e.next))?.self(); }
+export function guarded(e: El | undefined) { if (e && isLeaf(e)) return (e = boxOf(e))?.self(); }
+export const missing = (e: El | undefined) => (e = boxOf(e))?.self();
+export const parents = (parent: El | undefined) => (parent = parent?.parent)?.self(parent.id);
+export const union = (w: El | Team | undefined, o: { w?: Leaf }) => (w = o.w)?.self(w.id);
+export const cached = (e: El | undefined, f?: El) => (e ??= f)?.self(e.id);
+export const nested = (w: Leaf | undefined, v: El | undefined, e?: Leaf) => (w = (v = e))?.self(w.id);
+export function chained(w: { id: string } | undefined, p: Team | Member | undefined, t: Team) { p = t; return (w = (p = p.next))?.self(); }
+export function holder(o: A | B, a: A, b: B, e?: Leaf) { o = a; return (o.w = (o = b, e))?.self(); }
+export function copied(to: (Team | Member | undefined)[], from: (Member | undefined)[]) { for (let i = 0; i < 3; i++) (to[i] = from[i])?.self().next?.title; }
+export const at = (to: Record<string, Team | Member | undefined>, k: { id: string }, m?: Member) => (to[k.id] = m)?.self();
+export function tested(p: Step | Member | undefined, m: Member, s?: Step) { p = m; return (p.next && (p = s))?.self(); }
+export const other = (e: Leaf | undefined, es: Leaf[]) => (e = es.find((o) => o !== e))?.self(e.id);
+export function after(e: { id: string } | undefined, o: { w?: Leaf }) { if (o.w?.next && "next" in o.w.next) return (e = o.w)?.next?.self(e.id); }
 export const meta = import.meta.user?.self(import.meta.user.id);
 `;
     expect(errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN)).toEqual([]);
@@ -697,6 +721,36 @@ export const meta = import.meta.user?.self(import.meta.user.id);
       });
     };
     expect(typesIn(checked)).toEqual(typesIn(ORDINARY + body));
+  });
+
+  it("the type that the variable gives to what is assigned", () => {
+    const { strictErrors } = expand({
+      [MAIN]: `${EXTENDED}type Tags = ("a" | "b")[] | undefined;
+export const f = (w: string | Tags, isOn: boolean): Tags => { const tags = (w = isOn ? ["a"] : undefined)?.self(); return tags; };`,
+    });
+    expect(strictErrors).toEqual([]);
+  });
+
+  /** The value is written once then, and what it narrows and assigns isn't known afterwards. */
+  it.each([
+    [
+      "in a condition",
+      `export const f = (w: El | undefined, e?: Leaf) => ((w = e) && e?.next)?.self(w.id);`,
+      "TS18048 'w' is possibly 'undefined'.",
+    ],
+    [
+      "of a part of a union that is read for it",
+      `export const f = (p: Team | Member | undefined) => { while ((p = p?.next)?.self()) p.id; };`,
+      "TS18048 'p' is possibly 'undefined'.",
+    ],
+    [
+      "inside a value that isn't narrowed",
+      `export const f = (es: Map<string, El>) => { let k: string; es.get((k = "a"))?.self(); return k; };`,
+      "TS2454 Variable 'k' is used before being assigned.",
+    ],
+  ])("a false error that is left: a use after an assignment %s", (_name, body, error) => {
+    expect(errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN)).toEqual([]);
+    expect(expand({ [MAIN]: EXTENDED + body }).strictErrors).toEqual([error]);
   });
 
   it("an error: the empty string that a &&= can have", () => {
@@ -729,6 +783,10 @@ export const f = (u: User): number => u.friend().boss?.label().length;`,
     [
       "a member that the value of an assignment doesn't have",
       `export const f = (t: Team) => { let p: Team | Member | undefined = t; return (p = p.next)?.self().title; };`,
+    ],
+    [
+      "a member that the value of an assignment to a key doesn't have",
+      `export const f = (r: Record<string, Team | Member | undefined>, t: Team) => { const k = "a"; r.a = t; return (r[k] = r.a.next)?.self().title; };`,
     ],
     [
       "a use of what is after a comma, further back in the chain",
