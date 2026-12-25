@@ -108,11 +108,12 @@ export {
   createPipeline,
   transformCode,
   restoreBlankLines,
-  formatExpansions,
   type TransformResult,
   type TransformDiagnostic,
   type PipelineOptions,
 } from "./pipeline.js";
+
+export { formatExpansions } from "./expansion-view.js";
 
 export {
   VirtualCompilerHost,
