@@ -819,8 +819,9 @@ myEq(eqNumber, 1, 2);
     // Use a manually-registered instance so the declaration-keyed registry finds it,
     // but the function body itself cannot be resolved.
     const src = `
-declare const externFn: (dict: { eq(a: number, b: number): boolean }, a: number) => boolean;
-declare const __test_eq_TS9602: any;
+interface HasEq { eq(a: number, b: number): boolean }
+declare const externFn: (dict: HasEq, a: number) => boolean;
+declare const __test_eq_TS9602: HasEq;
 externFn(__test_eq_TS9602, 1);
 `;
     const { program, sourceFile } = createProgramFromSource(src);

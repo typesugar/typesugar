@@ -1956,27 +1956,53 @@ function isMarkedNoSpecialize(node: ts.Node): boolean {
  * and `Object.hasOwn(ordNumber, key)` don't: there was nothing to specialize, so
  * TS9602 would only be noise.
  *
- * A parameter takes an instance when its declared type has members. The argument
- * is assignable to it, so they are the instance's own, and the callee can call
- * them; `any`, `unknown`, `object` and an unconstrained `T` have none. The type is
- * the declaration's, through the checker, and not compared by name.
+ * A parameter takes an instance when its declared type, or a part of a union, has
+ * members and the instance has them all: the callee can call those. `any`,
+ * `unknown`, `object` and an unconstrained `T` have none, and the instance has
+ * none of the array's in `T | T[]`. It needn't be a typeclass's type, as an
+ * instance needn't be either.
  */
 function takesInstance(ctx: MacroContextImpl, call: ts.Node, indices: readonly number[]): boolean {
   if (isSyntheticNode(call) || !ts.isCallExpression(call)) return true;
   try {
     const checker = ctx.typeChecker;
-    const parameters = checker.getResolvedSignature(call)?.getParameters();
-    if (!parameters) return true;
+    const signature = checker.getResolvedSignature(call);
+    if (!signature) return true;
+    // `xs.sortedBy(ordNumber)`, an extension's call as written, has no signature.
+    if (!signature.declaration) return isMissingMember(checker, call.expression);
+    const parameters = signature.getParameters();
     return indices.some((index) => {
-      const declaration = parameters[index]?.valueDeclaration;
-      if (!declaration || !ts.isParameter(declaration) || declaration.dotDotDotToken) return false;
-      const type = checker.getNonNullableType(checker.getTypeAtLocation(declaration));
-      return checker.getPropertiesOfType(type).length > 0;
+      const argument = call.arguments[index];
+      // `= implicit()` filled the parameter in.
+      if (!argument) return true;
+      const declaration = (parameters[index] ?? parameters.at(-1))?.valueDeclaration;
+      if (!declaration || !ts.isParameter(declaration)) return false;
+      const instance = checker.getTypeAtLocation(argument);
+      const isInstance = (type: ts.Type): boolean => {
+        if (type.isUnion()) return type.types.some(isInstance);
+        const members = checker.getPropertiesOfType(type);
+        return (
+          members.length > 0 && members.every((m) => checker.getPropertyOfType(instance, m.name))
+        );
+      };
+      const type = checker.getTypeAtLocation(declaration);
+      // `...ords: Ord<A>[]` takes one each time.
+      const each = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      return isInstance(declaration.dotDotDotToken && each ? each : type);
     });
   } catch (error) {
     warnCheckerFailure(ctx, call, "auto-specialization (the parameters of a call)", error);
     return true;
   }
+}
+
+/** Is `callee` `value.name`, where the type of `value` is known and has no `name`? */
+function isMissingMember(checker: ts.TypeChecker, callee: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const receiver = checker.getTypeAtLocation(callee.expression);
+  return (
+    !(receiver.flags & ts.TypeFlags.Any) && !checker.getPropertyOfType(receiver, callee.name.text)
+  );
 }
 
 export function tryAutoSpecialize(
@@ -2111,7 +2137,11 @@ export function tryAutoSpecialize(
           ? `the function is imported, and only a function declared in the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
-          : `function body not resolvable. ` +
+          : ts.isCallExpression(markerNode) &&
+              isMissingMember(ctx.typeChecker, markerNode.expression)
+            ? `a call written as a method isn't specialized. For a hot path, call the function: ` +
+              `${fnName}(…).`
+            : `function body not resolvable. ` +
               `Declare it as a const arrow function or named function so its body can be resolved.`
       );
     }

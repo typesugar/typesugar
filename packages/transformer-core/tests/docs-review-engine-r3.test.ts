@@ -541,8 +541,11 @@ describe("auto-specialization of a .d.ts-only instance says why it was skipped",
     ["any", "declare function log(...xs: any[]): void;", "log(prettyNum);"],
     ["unknown", "declare function log(x: unknown): void;", "log(prettyNum);"],
     ["T", "declare function log<T>(x: T): void;", "log(prettyNum);"],
-    ["object", "", "Object.hasOwn(prettyNum, 'pretty');"],
+    ["object", "", "Object.keys(prettyNum);"],
     ["optional", "declare function log(x?: unknown): void;", "log(prettyNum);"],
+    ["T | PromiseLike<T>", "", "Promise.resolve(prettyNum);"],
+    ["T or an array", "declare function log<T>(x: T | T[]): void;", "log(prettyNum);"],
+    ["a member of any", "declare const x: any;", "x.log(prettyNum);"],
     ["T, with a body", "function log<T>(x: T): void { for (;;) x; }", "log(prettyNum);"],
     [
       "T, with a body and an instance in source",
@@ -558,9 +561,40 @@ describe("auto-specialization of a .d.ts-only instance says why it was skipped",
     ["optional", "(P?: Pretty<number>) => string"],
     ["one method of it", "(P: { pretty(a: number): string }) => string"],
     ["a constrained T", "<P extends Pretty<number>>(p: P) => string"],
+    ["an instance or a function", "(p: Pretty<number> | ((a: number) => string)) => string"],
+    ["an instance or a string", "(p: string | Pretty<number>) => string"],
+    ["any number of them", "(...ps: Pretty<number>[]) => string"],
   ])("reports a parameter that takes one: %s", (_, type) => {
     const code = `import { prettyNum, type Pretty } from "fakeinst";\ndeclare const f: ${type};\nf(prettyNum);`;
     expect(ts9602(transform(code, FAKE_INST))).toHaveLength(1);
+  });
+
+  it("reports an extension method's call", () => {
+    const code = `import { prettyNum, type Pretty } from "fakeinst";
+/** @extension */
+function show<A>(xs: A[], P: Pretty<A>): string { return xs.map((x) => P.pretty(x)).join(); }
+export const s = [1].show(prettyNum);`;
+    const result = transform(code, FAKE_INST);
+    expect(result.code).toContain("show([1], prettyNum)");
+    expect(ts9602(result).map((d) => code.slice(d.start, d.start + d.length))).toEqual([
+      "[1].show(prettyNum)",
+    ]);
+  });
+
+  it("says that a method call isn't specialized, when the instance is in source", () => {
+    const code = `import type { Pretty } from "fakeinst";
+/** @impl Pretty<number> */
+const own: Pretty<number> = { pretty: (a) => String(a) };
+/** @extension */
+function show<A>(xs: A[], P: Pretty<A>): string { return xs.map((x) => P.pretty(x)).join(); }
+export const s = [1].show(own);
+export const t = show([1], own);`;
+    const result = transform(code, FAKE_INST);
+    expect(result.code).toContain("show([1], own)");
+    expect(result.code).toMatch(/t = __\w*show\w*\(\[1\]\)/);
+    expect(ts9602(result).map((d) => d.message)).toEqual([
+      expect.stringMatching(/a call written as a method isn't specialized/),
+    ]);
   });
 });
 

@@ -72,7 +72,7 @@ describe.skipIf(!hasBuild).concurrent("inlining that the user asked for", () => 
     async () => {
       const { cli } = project("asked", {
         "main.ts": `import "typesugar/required";
-import { forward } from "@typesugar/macros";
+import { forward } from "typesugar";
 import { specializeSchema } from "@typesugar/effect";
 interface Store { get(id: string): string; get(id: number): string }
 declare const store: Store;
