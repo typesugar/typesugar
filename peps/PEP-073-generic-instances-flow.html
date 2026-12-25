@@ -291,7 +291,7 @@
           inputs: `A field's type, or a type inside it, that no instance fits.`,
           outputs: `A goal for each part, or a comparison in place. Inside a container, a function that builds the instance.`,
           decisions: `D7: a type inside a container is taken apart as a field of that type is.`,
-          checks: `<code>[string, number, boolean, string]</code> in a file with its own <code>Eq&lt;string&gt;</code> uses it for the first and last elements.`,
+          checks: `<code>[string, number, boolean, string]</code> in a file with its own <code>Eq&lt;string&gt;</code> uses it for the first and last elements. TS9054 says so for one release. A class inside a <code>Set</code> is copied by reference, with a warning, as today.`,
         },
         {
           id: "declare",
@@ -300,18 +300,35 @@
           w: 240,
           h: 54,
           fill: "--w2",
-          title: "@impl on a function",
-          tag: "std tags eqSet, eqMap, …",
+          title: "The @impl tag",
+          tag: "on a constant or a function",
           wave: "Wave 1 (L)",
           today:
-            'The tag is ignored with a warning: "not supported on a function declaration". <code>eqSet</code> is a plain function that people call by hand.',
-          prop: "The tag makes it a generic instance. Its return type gives the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A function without the tag is never used.",
+            'On a function it is ignored with a warning: "not supported on a function declaration". <code>eqSet</code> is a plain function that people call by hand. On a constant it is optional: the type annotation is enough.',
+          prop: "The bare tag makes either one an instance, and reads the type that is written: the annotation, or the return type. On a function that is the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A long tag, <code>@impl Eq&lt;Point&gt;</code>, has to agree. A derive and <code>derived</code> need no tag.",
           inputs:
-            "<code>/** @impl Eq&lt;Set&lt;A&gt;&gt; */ export function eqSet&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;Set&lt;A&gt;&gt;</code>",
+            "<code>/** @impl */ export function eqSet&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;Set&lt;A&gt;&gt;</code>",
           outputs: "A head and its requirements, or TS9012.",
-          decisions: `D1: the tag.`,
+          decisions: `D1: the tag. D8: no tag, no automatic use, and the short tag on functions too.`,
           checks:
-            "Nine declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
+            "Twelve declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
+        },
+        {
+          id: "untagged",
+          x: 600,
+          y: 205,
+          w: 240,
+          h: 54,
+          fill: "--w2",
+          title: "A value without the tag",
+          tag: "never used by itself",
+          wave: "Wave 1 (L)",
+          today: `A constant annotated <code>Eq&lt;Item&gt;</code> is an instance, tag or no tag. Two for one type are "Ambiguous".`,
+          prop: `An ordinary value. Call it, pass it, build from it, or make it the default: <code>/** @impl */ const itemEq: Eq&lt;Item&gt; = byName</code>. Where nothing is found, the message names it.`,
+          inputs: `A typed constant, a function that returns an instance, or a library's constant from before the tag was needed.`,
+          outputs: `Nothing by itself. A note in "no instance" messages.`,
+          decisions: `D8. An <code>Eq&lt;A&gt;</code> parameter of a generic function needs no tag: this PEP's proposal.`,
+          checks: `TS9054 warns, for one release, where 0.5.0 used such a constant and something else is found now. It is silent beside a tagged or derived instance in the same file. The packages have 78 such constants; 71 get the tag before the rule changes.`,
         },
         {
           id: "generic",
@@ -346,7 +363,7 @@
           inputs: "One head and the goal.",
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
-          checks: `The prototype gives the expected answer on 116 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
+          checks: `The prototype gives the expected answer on 135 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
         },
         {
           id: "choose",
@@ -400,7 +417,7 @@
           inputs: "The instance and its requirements.",
           outputs: "One variable, shared by every use.",
           decisions: "None.",
-          checks: `Files that import each other work whichever loads first. A constant throws there, and <code>let</code> throws if the other file calls a function of this one while loading. Filling on first use costs the same at run time as a constant, within the noise.`,
+          checks: `Files that import each other work whichever loads first. A constant throws there, and <code>let</code> throws if the other file calls a function of this one while loading. To compare two sets: 104 ns filled on first use, 105 ns with a constant.`,
         },
         {
           id: "out",
@@ -431,7 +448,7 @@
           tag: "TS9001, TS9106, with the chain",
           wave: "Wave 1 (L)",
           today: '"Set&lt;string&gt; lacks Eq", with no way out.',
-          prop: `For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add.`,
+          prop: `For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add. A value of the right type without the tag is named, and so is a misspelt tag such as <code>@imp</code>.`,
           inputs: "The goals from the first to the one that failed.",
           outputs: "An error, with a fix where one is safe.",
           decisions: "None.",
@@ -445,11 +462,11 @@
           h: 54,
           fill: "--w3",
           title: "typesugar fix",
-          tag: "adds the import, or @derive",
+          tag: "adds the tag, import or @derive",
           wave: "Wave 1 (L)",
           today:
             "Imports <code>eqDate</code> for a direct <code>Date</code> field, or adds <code>@derive(Eq)</code> to a direct field's type.",
-          prop: "Does the same for the instance at the end of the chain. It doesn't choose between two (TS9052).",
+          prop: "Does the same for the instance at the end of the chain. Adds the bare tag if one value of the right type lacks it. It doesn't choose between two, and doesn't edit packages.",
           inputs: "The error's fix.",
           outputs: "A changed source file.",
           decisions: "None.",
@@ -506,6 +523,8 @@
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
       side("M570,317 H720 V396");
       label(590, 311, "no match");
+      side("M790,259 V396", true);
+      label(796, 330, "is named");
       side("M40,517 H18 V38 H306", true);
       label(26, 420, "each is a new goal");
       side("M310,317 H284");

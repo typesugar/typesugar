@@ -19,3 +19,7 @@ interface Goals {
   c: Eq<Wide<string>>; // => still growing after 32 levels: Eq<Wide<string>> needs Eq<Wide<string[]>>
   d: Eq<Set<Json>>; // => no instance: Eq<Set<Json>> needs Eq<Json>
 }
+// A long tag has to name the written type, and the type has to be written.
+/** @impl Eq<Set<A>> */ declare function eqOther<A>(E: Eq<A>): Eq<A[]>;
+/** @impl Eq<string> */ export declare const eqWrong: Eq<number>;
+/** @impl */ export function eqNoType<A>(E: Eq<A>) { return E; }

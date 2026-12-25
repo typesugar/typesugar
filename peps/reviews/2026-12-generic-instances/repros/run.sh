@@ -30,10 +30,11 @@ if wants goals; then
 fi
 if wants output; then
   echo "######## The proposed output, type-checked with --strict, then run; and two files that import each other"
-  node_modules/.bin/tsc --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --rootDir . --outDir out emitted.ts literal.ts $(find cycle -name '*.ts')
+  node_modules/.bin/tsc --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --rootDir . --outDir out emitted.ts literal.ts $(find cycle -name '*.ts' -o -name '*.cts')
   cp cycle/run.mjs out/cycle/; node out/emitted.js
   for kind in eager first-use; do for end in a b; do echo -n "$kind, "; node out/cycle/run.mjs "./$kind" $end; done; done
   for kind in const let var; do echo "called before the module runs, $kind: $(node "out/cycle/hoisted/$kind/tags.js" 2>&1 | grep -E '^(true|false|[A-Za-z]*Error)')"; done
+  echo "a part that isn't ready, ES module: $(node out/cycle/commonjs/esm/start.js)"; echo "the same, CommonJS: $(node out/cycle/commonjs/start.cjs)"
   for kind in constant first-use; do echo "through a barrel, $kind: $(node "out/cycle/barrel/$kind/main.js" 2>&1 | grep -E '^(true|false|[A-Za-z]*Error)')"; done
 fi
 if wants strict; then

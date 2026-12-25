@@ -1,4 +1,4 @@
 import type { Eq } from "@typesugar/std";
 export const helper = 1;
-export declare const eqBag: Eq<string[]>;
-export declare const eqPair: Eq<[string, number]>;
+/** @impl */ export declare const eqBag: Eq<string[]>;
+/** @impl */ export declare const eqPair: Eq<[string, number]>;

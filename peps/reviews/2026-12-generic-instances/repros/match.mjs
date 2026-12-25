@@ -28,11 +28,47 @@ const some = (node, test) => test(node) || !!ts.forEachChild(node, (c) => some(c
 // 4 the package that declares the typeclass, whichever import brings it, or the module that declares the type. A concrete
 // instance has no parameters.
 const instances = [];
+// Values that could be one, without the `@impl` tag: never used, only named in messages.
+const untagged = [];
 const applied = (t) => (isRef(t) && t.symbol && tags(t.symbol.declarations[0], "typeclass").length ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
 const mentions = (t, p) => t === p || (t.aliasTypeArguments ?? []).some((a) => mentions(a, p)) || (isRef(t) && checker.getTypeArguments(t).some((a) => a !== t && mentions(a, p)));
 /** The type parameter's constraint as written: `getBaseConstraintOfType` gives `unknown` for `B extends A`. */
 const constraintNode = (p) => p.symbol.declarations.find(ts.isTypeParameterDeclaration)?.constraint;
 const names = (node, p) => some(node, (n) => ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === p.symbol);
+/** The `@impl` tag of a declaration. A bare one reads the written type. A long one has to name that same type: compared name
+ * by name, each resolved where the instance is declared. */
+function tagOf(d, written) {
+  const tag = tags(d, "impl")[0], long = tag && ts.getTextOfJSDocComment(tag.comment)?.trim();
+  if (!long) return { tag };
+  const said = ts.createSourceFile("tag.ts", `type X = ${long}`, 9, true).statements[0].type;
+  const agrees = (a, b) => {
+    while (ts.isParenthesizedTypeNode(a)) a = a.type;
+    while (ts.isParenthesizedTypeNode(b)) b = b.type;
+    if (ts.isTypeReferenceNode(a) && ts.isTypeReferenceNode(b)) {
+      const [x, y] = [a.typeArguments ?? [], b.typeArguments ?? []];
+      return unalias(checker.resolveName(a.typeName.getText(), written, S.Type | S.Alias, false)) === unalias(checker.getSymbolAtLocation(b.typeName)) && x.length === y.length && x.every((n, i) => agrees(n, y[i]));
+    }
+    const [x, y] = [a, b].map((n) => { const all = []; ts.forEachChild(n, (c) => void all.push(c)); return all; });
+    return a.kind === b.kind && x.length === y.length && (x.length ? x.every((n, i) => agrees(n, y[i])) : a.getText() === b.getText());
+  };
+  return { tag, wrong: agrees(said, written) ? undefined : long };
+}
+/** A tag on the declaration that is one slip away from `@impl`: `@imp`, `@Impl`, `@ipml`. */
+function misspelt(d) {
+  const isNear = (name) => {
+    const a = name.toLowerCase(), b = "impl";
+    if (a === b) return name !== b;
+    let i = 0, j = 0;
+    while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++;
+    while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
+    const [x, y] = [a.slice(i, a.length - j), b.slice(i, b.length - j)];
+    return x.length + y.length === 1 || (x.length === 1 && y.length === 1) || (x.length === 2 && x === y[1] + y[0]);
+  };
+  return ts.getJSDocTags(d).map((t) => t.tagName.text).find(isNear);
+}
+/** typesugar's own published constants have no tag yet, as its functions don't: they count as tagged. */
+const isOurs = (d) => packageOf(d)?.startsWith("@typesugar/");
+const isDerivedCall = (d) => !!d.initializer && ts.isCallExpression(d.initializer) && unalias(checker.getSymbolAtLocation(d.initializer.expression))?.name === "derived";
 function declarationFault(head, params, needs) {
   if (!head) return "it doesn't return a typeclass applied to a type";
   if (params.includes(head.arg)) return `${text(head.arg)} alone would fit every type`;
@@ -51,19 +87,26 @@ function declarationFault(head, params, needs) {
 }
 function scan(sym, near, module) {
   for (const d of unalias(sym).declarations ?? []) {
-    const from = { name: sym.name, module, home: packageOf(d), origin: d };
+    const from = { name: sym.name, module, home: packageOf(d), origin: d, came: near };
+    const refuse = (fault) => near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
     const at = (head) => ({ ...head, near: near === 3 && from.home && from.home === packageOf(head.tc.declarations[0]) ? 4 : near });
-    if (ts.isVariableDeclaration(d) && d.type) {
-      const head = applied(checker.getTypeFromTypeNode(d.type));
-      if (head) instances.push({ ...from, ...at(head), params: [], needs: [] });
-    } else if (ts.isFunctionDeclaration(d) && (TAGGED.has(sym.name) || tags(d, "impl").length)) {
+    const written = d.type ?? (ts.isVariableDeclaration(d) && isDerivedCall(d) ? d.initializer.typeArguments?.[0] : undefined);
+    if (ts.isVariableDeclaration(d) && written) {
+      const head = applied(checker.getTypeFromTypeNode(written));
+      const { tag, wrong } = tagOf(d, written);
+      if (head && wrong) refuse(`the tag says ${wrong}, the annotation ${written.getText()}`);
+      else if (head) (tag || isOurs(d) || isDerivedCall(d) ? instances : untagged).push({ ...from, ...at(head), params: [], needs: [] });
+    } else if (ts.isFunctionDeclaration(d)) {
+      const isTagged = TAGGED.has(sym.name) || tags(d, "impl").length > 0;
+      if (!d.type) { if (isTagged) refuse("it has no written return type"); continue; }
+      const { wrong } = tagOf(d, d.type);
       const signature = checker.getSignatureFromDeclaration(d);
       const head = applied(checker.getReturnTypeOfSignature(signature));
       const params = signature.getTypeParameters() ?? [];
       const needs = signature.getParameters().map((p) => applied(checker.getTypeOfSymbol(p)));
-      const fault = declarationFault(head, params, needs);
-      if (fault) near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
-      else instances.push({ ...from, params, needs, ...at(head), isFunction: true });
+      const fault = wrong ? `the tag says ${wrong}, the return type is ${d.type.getText()}` : declarationFault(head, params, needs);
+      if (fault) isTagged && refuse(fault);
+      else (isTagged ? instances : untagged).push({ ...from, params, needs, ...at(head), isFunction: true });
     }
   }
 }
@@ -226,8 +269,8 @@ function onlyTakes(tc) {
 }
 
 // ---- resolution. An answer has its text, whether all of it comes from packages, and the scopes its parts are declared in
-class Failure extends Error { constructor(why, chain) { super(`${why}: ${chain.map(show).join(" needs ")}`); this.why = why; this.depth = chain.length; } }
-const fail = (why, chain) => { throw new Failure(why, chain); };
+class Failure extends Error { constructor(why, chain, note = "") { super(`${why}: ${chain.map(show).join(" needs ")}${note}`); this.why = why; this.depth = chain.length; } }
+const fail = (why, chain, note) => { throw new Failure(why, chain, note); };
 const LIMIT = 32;
 let known = new Map(), without, steps = 0;
 const scopeOf = (d) => { for (let n = d.parent; n; n = n.parent) if (ts.isBlock(n) || ts.isSourceFile(n)) return n; };
@@ -267,8 +310,24 @@ function resolve(goal, chain, warn) {
   if (chain.some((c) => c.arg === arg && c.tc === tc)) fail("the type contains itself", [...chain, goal]);
   if (chain.length >= LIMIT) fail(`still growing after ${LIMIT} levels`, chain.slice(0, 2));
   const answer = find(goal, [...chain, goal], warn);
+  // An upgrade check: 0.5.0 used an untagged constant here, and now something that the file didn't ask for by name is used.
+  const was = !without && !goal.below && usedBefore(goal);
+  if (was && !(answer.i?.near <= 2)) warn(`TS9054 0.5.0 used ${was.name}`);
   known.set(key, (known.get(key) ?? new Map()).set(arg, answer));
   return answer;
+}
+/** The untagged constant that 0.5.0 used for a goal: the only one for exactly this type in the file, or else among the imports. */
+function usedBefore({ tc, arg }) {
+  if (deriving && (primitiveOf(arg) || checker.isArrayType(arg) || checker.isTupleType(arg))) return; // compared in place
+  const all = [...instances, ...untagged, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !i.params.length && !i.isFunction && fits(i, arg)?.isOwn);
+  const level = (i) => (i.came === 1 || (!i.came && i.near === 1) ? 1 : i.came === 4 ? 3 : 2);
+  const nearest = all.filter((i) => level(i) === Math.min(...all.map(level)));
+  return new Set(nearest.map((i) => i.origin)).size === 1 && untagged.includes(nearest[0]) ? nearest[0] : undefined;
+}
+/** What a "no instance" message adds: the values of the right type that have no tag, or a misspelt one. */
+function withoutTag({ tc, arg }) {
+  const all = untagged.filter((i, n) => i.tc === tc && fits(i, arg)?.isOwn && untagged.findIndex((o) => o.origin === i.origin) === n);
+  return all.map((i) => ` | ${misspelt(i.origin) ? `@${misspelt(i.origin)}` : "no @impl"} on ${i.name}${i.home ? ` in ${i.home}` : ""}`).join("");
 }
 /** Whether the module that exports the instance declares the type too, so that an import of the type brings it. */
 const isBeside = (i, arg) => [arg.aliasSymbol, arg.symbol].some((s) => s?.declarations?.some((d) => d.getSourceFile() === i.origin.getSourceFile()));
@@ -279,10 +338,11 @@ function find(goal, chain, warn) {
   if (!found.length) {
     const { end } = aliasesOf(arg);
     if (end && instances.some((i) => i.tc === tc && i.arg.aliasSymbol === end)) fail(`${text(arg)} can't be followed to ${end.name}`, chain);
-    return taken(goal, chain, warn) ?? fail("no instance", chain);
+    return taken(goal, chain, warn) ?? fail("no instance", chain, withoutTag(goal));
   }
   const { i, bound, isOwn } = choose(found, chain);
-  const args = i.needs.map((n) => resolve({ tc: n.tc, arg: bound.get(n.arg) ?? n.arg, below: true }, chain, warn));
+  const isStd = i.home === packageOf(tc.declarations[0]), inPlace = deriving && isStd && checker.isArrayType(arg);
+  const args = i.needs.map((n) => resolve({ tc: n.tc, arg: bound.get(n.arg) ?? n.arg, below: !inPlace || goal.below }, chain, warn));
   // Nobody asked for it by name. A warning, if the answer would be another without what comes in that way. For one that
   // comes with the type, only if that other is for the type too: `eqColor` may quietly beat an `Eq<number>`.
   if (!without && i.near === 3) {
@@ -296,7 +356,8 @@ function find(goal, chain, warn) {
   return {
     i, isOwn, name: i.name, text: i.isFunction ? `${i.name}(${args.map((a) => a.text).join(", ")})` : i.name,
     scopes: [...(i.scope ? [i.scope] : []), ...args.flatMap((a) => a.scopes)],
-    isStd: i.home === packageOf(tc.declarations[0]) && args.every((a) => a.isStd),
+    isStd: isStd && args.every((a) => a.isStd),
+    isNew: (!isStd && i.near !== 3 && ignored(tc, arg)) || ((inPlace || TAKES_OBJECTS.has(tc.name)) && args.some((a) => a.isNew)),
   };
 }
 
@@ -304,19 +365,34 @@ function find(goal, chain, warn) {
 // a union of primitives, a tuple, and for Clone, Debug and Json an object.
 const TAKES_OBJECTS = new Set(["Clone", "Debug", "Json"]); // on 0.5.0
 let deriving = false;
+/** Whether 0.5.0's derive handled a field of this type itself, whatever instance was in scope. */
+const ignored = (tc, arg) => !!primitiveOf(arg) || checker.isArrayType(arg) || checker.isTupleType(arg) || tc.name === "Json" || tc.name === "Debug";
+const isOfLib = (t) => t.symbol?.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+/** An object with fields of its own: not a class, a function, or a type of TypeScript's lib such as `Promise`. */
+const isPlain = (t) => !!(t.flags & T.Object) && !(t.symbol?.flags & S.Class) && !isOfLib(t) && !checker.getSignaturesOfType(t, 0).length;
 function taken(goal, chain, warn) {
   if (!deriving) return;
-  const { tc, arg, below } = goal, done = (text, isStd, scopes = []) => ({ name: "the derive's own way", text, scopes, isStd });
+  const { tc, arg, below } = goal, done = (text, isStd, scopes = [], isNew = false) => ({ name: "the derive's own way", text, scopes, isStd, isNew });
   if (primitiveOf(arg)) return done("in place", true);
   let parts;
   if (arg.isUnion()) {
     parts = arg.types.filter((t) => !isNullish(t));
     if (!parts.every(primitiveOf)) parts = arg.types.some(isNullish) ? [checker.getNonNullableType(arg)] : undefined;
   } else if (checker.isTupleType(arg)) parts = checker.getTypeArguments(arg);
-  if (!parts) return arg.flags & T.Object && TAKES_OBJECTS.has(tc.name) ? done("in place", true) : undefined;
+  if (!parts && TAKES_OBJECTS.has(tc.name) && arg.flags & T.Object) {
+    if (tc.name !== "Clone") return done("in place", true); // what these write for a class or a function is #312's
+    if (checker.getSignaturesOfType(arg, 0).length) return;
+    if (!isPlain(arg)) { warn(`${text(arg)} is copied by reference`); return done("in place", true); }
+    // Its fields are looked at too. One that comes up again while it is, is a part of itself.
+    known.set(tc, (known.get(tc) ?? new Map()).set(arg, done("in place", true)));
+    const fields = checker.getPropertiesOfType(arg).map((q) => [q.name, resolve({ tc, arg: checker.getNonNullableType(checker.getTypeOfSymbol(q)), below }, chain, warn)]);
+    const own = fields.filter(([, a]) => !a.isStd);
+    return done(own.length ? `{ ${own.map(([name, a]) => `${name}: ${a.text}`).join(", ")} }` : "in place", !own.length, own.flatMap(([, a]) => a.scopes), own.some(([, a]) => a.isNew));
+  }
+  if (!parts) return;
   const all = parts.map((t) => resolve({ tc, arg: t, below }, chain, warn));
   const own = all.filter((a) => !a.isStd);
-  return done(!own.length ? "in place" : all.length === 1 ? all[0].text : `[${all.map((a) => (a.isStd ? "in place" : a.text)).join(", ")}]`, !own.length, all.flatMap((a) => a.scopes));
+  return done(!own.length ? "in place" : all.length === 1 ? all[0].text : `[${all.map((a) => (a.isStd ? "in place" : a.text)).join(", ")}]`, !own.length, all.flatMap((a) => a.scopes), all.some((a) => a.isNew));
 }
 /** What each field of the derived type is compared with, or the error. A generic type's own parameters are in scope first. */
 function fields(d, tc) {
@@ -339,6 +415,8 @@ function fields(d, tc) {
       const again = a.text.match(new RegExp(`\\b${symbol.name}\\.${tc.name}\\((.*?)\\)+`));
       if (again && again[1].replace(/^.*\(/, "") !== again[1]) throw new Failure(`${p.name} needs another ${symbol.name}.${tc.name} at each level`, [{ tc, arg: optional }]);
     }
+    const changed = params.length ? [] : [...answers].filter(([, a]) => a.isNew).map(([name]) => name);
+    if (changed.length) told.add(`TS9054 ${changed.join(", ")}`);
     return { text: [params.length ? `(${own.map((o) => o.name).join(", ")}) => ` : "", said.join(", ") || "nothing", ...[...told].map((w) => ` | ${w}`)].join(""), answers };
   } catch (e) { if (!(e instanceof Failure)) throw e; return { text: e.message, answers }; } finally { known = new Map(); deriving = false; instances.splice(instances.length - own.length); }
 }
