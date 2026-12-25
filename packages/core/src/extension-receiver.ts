@@ -25,12 +25,17 @@ import * as ts from "typescript";
  * every generic extension (`arr.head()`, `arr.chunk(2)`) was silently left
  * un-rewritten. For a generic signature, fall back to matching against the
  * parameter type with its type parameters erased to their constraints.
+ *
+ * With `isOpen`, `receiverType` is a type that was recovered with the type
+ * parameters of a call left in it (`B[]`), and the question is whether it could
+ * be passed if they were known: `B[]` could be a `number[]`.
  */
 export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
-  location: ts.Node
+  location: ts.Node,
+  isOpen = false
 ): boolean {
   const params = sig.getParameters();
   if (params.length === 0) return false;
@@ -41,9 +46,17 @@ export function receiverMatchesFirstParam(
   if (decl && ts.isParameter(decl) && decl.dotDotDotToken) return false;
   const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
-  const typeParams = sig.getTypeParameters();
-  if (!typeParams || typeParams.length === 0) return false;
-  return matchesErased(checker, receiverType, paramType, new Set<ts.Type>(typeParams), 0);
+  const typeParams = sig.getTypeParameters() ?? [];
+  if (typeParams.length === 0 && !isOpen) return false;
+  return matchesErased(checker, receiverType, paramType, new Set<ts.Type>(typeParams), isOpen, 0);
+}
+
+/**
+ * Can a value of `type` be one of `other`, for some types of the type
+ * parameters that are left in either (`number[]` and `B[]`)?
+ */
+export function fitsWhenInferred(checker: ts.TypeChecker, type: ts.Type, other: ts.Type): boolean {
+  return matchesErased(checker, type, other, { has: () => true }, true, 0);
 }
 
 /**
@@ -107,6 +120,47 @@ export function eraseGenericReturnType(
   return type;
 }
 
+/**
+ * What the type parameters of a signature stand for in a call that passes a
+ * value of `arg` for a parameter of the type `param`, as far as the form of
+ * `param` shows it: `[A, User]` for `readonly A[]`, given a `User[]`. The
+ * public checker API can't be asked for that.
+ */
+export function inferredFrom(
+  checker: ts.TypeChecker,
+  param: ts.Type,
+  arg: ts.Type,
+  depth = 0
+): Array<[parameter: ts.Type, type: ts.Type]> {
+  if (depth > 8 || param === arg) return [];
+  if (param.flags & ts.TypeFlags.TypeParameter) return [[param, arg]];
+  const next = (p: ts.Type | undefined, a: ts.Type | undefined) =>
+    p && a ? inferredFrom(checker, p, a, depth + 1) : [];
+  if (param.isUnionOrIntersection()) return param.types.flatMap((part) => next(part, arg));
+  if (isReferenceType(param) && isReferenceType(arg) && param.target === arg.target) {
+    const args = checker.getTypeArguments(arg);
+    return checker.getTypeArguments(param).flatMap((p, i) => next(p, args[i]));
+  }
+  if (checker.isArrayType(param) || checker.isTupleType(param)) {
+    return next(
+      checker.getIndexTypeOfType(param, ts.IndexKind.Number),
+      checker.getIndexTypeOfType(arg, ts.IndexKind.Number)
+    );
+  }
+  if (!(param.flags & ts.TypeFlags.Object)) return [];
+  const returned = (type: ts.Type): ts.Type | undefined => {
+    const [sig] = type.getCallSignatures();
+    return sig && checker.getReturnTypeOfSignature(sig);
+  };
+  return [
+    ...next(returned(param), returned(arg)),
+    ...param.getProperties().flatMap((property) => {
+      const own = checker.getPropertyOfType(arg, property.name);
+      return own ? next(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own)) : [];
+    }),
+  ];
+}
+
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
   return (
     (type.flags & ts.TypeFlags.Object) !== 0 &&
@@ -119,12 +173,17 @@ function matchesErased(
   checker: ts.TypeChecker,
   recv: ts.Type,
   param: ts.Type,
-  typeParams: ReadonlySet<ts.Type>,
+  typeParams: Pick<ReadonlySet<ts.Type>, "has">,
+  isOpen: boolean,
   depth: number
 ): boolean {
   if (depth > 8) return false;
   if (checker.isTypeAssignableTo(recv, param)) return true;
-  const next = (r: ts.Type, p: ts.Type) => matchesErased(checker, r, p, typeParams, depth + 1);
+  // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
+  const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
+  if (isOpen && recv.flags & open) return true;
+  const next = (r: ts.Type, p: ts.Type) =>
+    matchesErased(checker, r, p, typeParams, isOpen, depth + 1);
 
   if (param.flags & ts.TypeFlags.TypeParameter) {
     if (!typeParams.has(param)) return false;

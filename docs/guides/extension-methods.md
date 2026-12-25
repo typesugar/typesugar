@@ -471,8 +471,20 @@ extension that needs `number[]` after a call whose result is known only as an ar
 transformer reports an error instead of leaving a call that would fail at run time. Where it can't
 tell the type at all, it leaves the call, since the value may have a method of that name:
 `names.first()?.trim()` calls the value's own method. It warns when an extension of that name is
-in scope. That is the case for one element of a generic result (`users.sortBy(byScore)[0]`), a
-destructured variable or a loop variable. Call that step as a function, or annotate a variable:
+in scope. That is the case for:
+
+- one element of a generic result (`users.sortBy(byScore)[0]`)
+- a destructured variable, a loop variable, or one that is given a value of another type later
+- the parameter of a function passed to an extension call: `users.mapAll((u) => u.name.shout())`
+
+A result made from the receiver (`withId<A>(self: A): A & { id: number }`) has the receiver's methods,
+so a method that the receiver has is never replaced by an extension either.
+
+When two extensions have the name, and which one is meant depends on the part of the type that isn't
+known, the call is an error that names both: a `total(self: number[])` declared in the file and an
+imported `total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`.
+
+In each case, call that step as a function, or annotate a variable:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);

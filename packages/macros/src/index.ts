@@ -309,7 +309,7 @@ export {
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
-  extensionCallReturnType,
+  extensionCallResult,
   extensionImportUses,
   chooseExtensionMatch,
   importClauseBindings,
@@ -321,8 +321,11 @@ export {
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
 export {
+  isMadeWithSugar,
+  sugaredReceiverType,
   sugaredType,
   type MethodCall,
+  type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
 } from "./sugared-types.js";

@@ -35,6 +35,52 @@ const team = (name: string): Team =>
   ({ name, people: [{ name: "ann", age: 3 }], byId: { x: { age: 4 } }, pair: ["p", 5] });
 export function toTeam(self: string): Team { return team(self); }
 export function load(self: string): Promise<Team> { return Promise.resolve(team(self)); }
+
+/** \`label\` is a method of an Item, and an extension of what has an id. */
+export interface HasId { id: number }
+export class Item implements HasId {
+  constructor(readonly id: number) {}
+  label(): string { return "own " + this.id; }
+}
+export function label(self: HasId): string { return "extension " + self.id; }
+export function byId<A extends HasId>(self: readonly A[], id: number): A | undefined {
+  return self.find((a) => a.id === id);
+}
+export function loadFirst<A>(self: readonly A[]): Promise<A> { return Promise.resolve(self[0]); }
+export function boxed<A>(self: readonly A[]): { first?: A } { return { first: self[0] }; }
+export function mergeAll<A extends object, B extends object>(self: readonly A[], b: B): A & B {
+  return Object.assign(self[0], b);
+}
+export function freezeFirst<A extends HasId>(self: readonly A[]): Readonly<A> { return self[0]; }
+type Element<T> = T extends readonly (infer E)[] ? E : HasId;
+export function elementOf<A extends readonly HasId[]>(self: A): Element<A> { return self[0] as Element<A>; }
+export class Holder<T> {
+  constructor(readonly value: T) {}
+  pluck<K extends keyof T>(key: K): T[K][] { return [this.value[key]]; }
+  only(): T extends { item: infer I extends HasId } ? I : HasId { return (this.value as any).item; }
+  frozen(): Readonly<T> { return this.value; }
+}
+export class Name {
+  constructor(readonly text: string) {}
+  add(more: string): this { return new Name(this.text + more) as this; }
+}
+export function toName(self: string): Name { return new Name(self); }
+export function held<A>(self: readonly A[]): Holder<{ item: A }> { return new Holder({ item: self[0] }); }
+export function pick(v: unknown): any { return (v as unknown[])[0]; }
+export function mapValues<T extends object, V>(self: T, f: (v: T[keyof T]) => V): { [K in keyof T]: V } {
+  return Object.fromEntries(Object.entries(self).map(([k, v]) => [k, f(v)])) as { [K in keyof T]: V };
+}
+export function without<T extends object, K extends keyof T>(self: T, key: K): Omit<T, K> {
+  const { [key]: _, ...rest } = self;
+  return rest;
+}
+export function namesOf<T extends object>(self: T): string[] { return Object.keys(self); }
+export function withTag<A extends object>(self: A, tag: string): A & { tag: string } {
+  return Object.assign(self, { tag });
+}
+export function tagOf(self: { tag: string }): string { return self.tag; }
+export function same<A>(self: A): A[] { return [self]; }
+export function total<A>(self: readonly A[]): string { return "of " + self.length; }
 `;
 
 /** A published package with an `@opaque` type, and what its functions do. */
@@ -162,6 +208,23 @@ log(["ab"].mapAll(String).count());`);
     expect(logged).toEqual([value, value]);
   });
 
+  it.each([
+    [`u.mapValues(inc).namesOf()`, ["a", "b"]],
+    [`u.mapValues(inc).mapValues(inc).without("a")`, { b: 4 }],
+    [`u.without("a").withTag("t").tagOf()`, "t"],
+    [`u.withTag("t").withTag("s").tagOf().shout()`, "S!"],
+    [`[1, 2].firstOf().same()`, [1]],
+    [`"a".toName().add("b").add("c").text.shout()`, "ABC!"],
+  ])("an object with fields of the type it was made from: %s", (expr, value) => {
+    const { logged, diagnostics } = run(
+      `import { mapValues, without, namesOf, withTag, tagOf, same, toName } from "./ext";
+const u = { a: 1, b: 2 };
+log(${expr});`
+    );
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([value]);
+  });
+
   it("the value of a promise", () => {
     const { code, diagnostics } = run(
       `export async function f() { const t = await "a".load(); return [t.name.shout(), (await "b".load()).name.shout()]; }`
@@ -225,6 +288,100 @@ describe("a receiver whose type can't be told", () => {
     expect(run(body).diagnostics).toEqual([warning(name, method)]);
   });
 
+  describe("keeps a method of its own, though an extension has the name", () => {
+    const ITEMS = `
+import { label, byId, loadFirst, boxed, mergeAll, freezeFirst, elementOf, held, withTag, pick, Item } from "./ext";
+const items = [new Item(1)];
+const same = (i: Item) => i;
+`;
+    it.each([
+      `items.firstOf()!`,
+      `items.byId(1)!`,
+      `items.mapAll(same).at(0)!`,
+      `items.mapAll(same).find((i: Item) => i.id === 1)!`,
+      `items.held().pluck("item")[0]`,
+      `items.held().value.item`,
+      `items.held().only()`,
+      `items.held().frozen().item`,
+      `items.boxed().first!`,
+      `items.mergeAll({ n: 1 })`,
+      `items.freezeFirst()`,
+      `items.elementOf()`,
+      `new Item(1).withTag("t")`,
+      `items.freezeFirst().withTag("t")`,
+      `items.held().withTag("t").value.item`,
+    ])("%s", (expr) => {
+      const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
+      expect(logged).toEqual(["own 1"]);
+      expect(diagnostics).toEqual([warning(it_, "label")]);
+    });
+
+    it("a promise's value", () => {
+      const { code, diagnostics } = run(
+        `${ITEMS}export const f = async () => (await items.loadFirst()).label();`
+      );
+      expect(code).toContain("(await loadFirst(items)).label()");
+      expect(diagnostics).toEqual([warning(it_, "label")]);
+    });
+
+    it("a value declared any, without a warning", () => {
+      const { logged, diagnostics } = run(`${ITEMS}log(pick(items).label());`);
+      expect(logged).toEqual(["own 1"]);
+      expect(diagnostics).toEqual([]);
+    });
+  });
+
+  it.each([
+    [`let v = "a".toTeam().name; v = { shout: () => "own" };`, "own"],
+    [`let v = "a".toTeam().name; ({ v } = { v: { shout: () => "own" } });`, "own"],
+    [`let v = "a".toTeam().name; for (v of [{ shout: () => "own" }]);`, "own"],
+  ])("a variable that is given another kind of value: %s", (body, value) => {
+    const { logged, diagnostics } = run(`${body}\nlog(v.shout());`);
+    expect(logged).toEqual([value]);
+    expect(diagnostics).toEqual([warning("'v'", "shout")]);
+  });
+
+  it.each([
+    [`let v = [1].mapAll(inc); v = v.mapAll(inc); v = v.filter((n: number) => n > 0);`, [4]],
+    [`let v = [1].mapAll(inc); if (v.length > 5) v = null; else v = [5];`, [6]],
+  ])("a variable that is given the same kind of value has its type: %s", (body, value) => {
+    const { logged, diagnostics } = run(`${body}\nlog(v.mapAll(inc));`);
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([value]);
+  });
+
+  it("a number that is counted up has its type", () => {
+    const { logged, diagnostics } = run(
+      `let n = "a".toTeam().people[0].age; n++; n += 2; n *= 2; log(n.twice());`
+    );
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([24]);
+  });
+
+  it.each([
+    [`const v = ["a"].mapAll((s) => s.shout());`, "'s'"],
+    [`const v = [{ name: "a" }].mapAll(function ({ name }) { return name.shout(); });`, "'name'"],
+    [`const v = ["a"].mapAll(String).map((s) => s.shout());`, "'s'"],
+    [`const v = ["a"].mapAll((s) => { const [first] = [s]; return first.shout(); });`, "'first'"],
+  ])("the parameter of a function that an extension call takes: %s", (body, name) => {
+    expect(run(`export const f = () => { ${body} };`).diagnostics).toEqual([
+      warning(name, "shout"),
+    ]);
+  });
+
+  it.each([
+    [
+      `class C { v = "a".toTeam().people.reduce((s: string) => s, ""); f() { return this.v.shout(); } }`,
+    ],
+    [`const o = { v: [1].firstOf()! }; const f = () => o.v.twice();`],
+    [`function made() { return [1].firstOf()!; } const f = () => made().twice();`],
+    [`const id = <T>(t: T) => t; const f = () => id([1].firstOf()!).twice();`],
+  ])("what sugar made, kept in a property or returned: %s", (body) => {
+    expect(run(body).diagnostics).toEqual([
+      expect.stringMatching(/^warning: .*can't tell the type/),
+    ]);
+  });
+
   it("an element that can be undefined is one, and with a `!` it is not", () => {
     const options = { noUncheckedIndexedAccess: true };
     expect(
@@ -238,19 +395,57 @@ describe("a receiver whose type can't be told", () => {
   it.each([
     ["a method of its own", `log([1, 2].mapAll(inc)[0].toFixed(1));`, "2.0"],
     ["a declared any", `const v: any = { twice: () => 1 }; log(v.twice());`, 1],
-    [
-      "a value of an unresolved module",
-      `// @ts-ignore\nimport * as gone from "./gone";\nexport const f = () => gone.list().mapAll(inc);\nlog(1);`,
-      1,
-    ],
   ])("is no warning for %s", (_, body, value) => {
-    const source = body.includes("./gone") ? undefined : run(body);
-    if (source) {
-      expect(source.diagnostics).toEqual([]);
-      expect(source.logged).toEqual([value]);
-    } else {
-      expect(transform(HEAD + body).diagnostics).toEqual([]);
-    }
+    const { logged, diagnostics } = run(body);
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([value]);
+  });
+
+  it.each([
+    `gone.list().mapAll(inc)`,
+    `list().mapAll(inc)`,
+    `new List().items.mapAll(inc)`,
+    `(await list()).mapAll(inc)`,
+    `kept.mapAll(inc)`,
+    `kept.items[0].mapAll(inc)`,
+    `list((x) => x.mapAll(inc))`,
+    `(kept ?? []).mapAll(inc)`,
+    `undeclared.mapAll(inc)`,
+  ])("is no warning for what an unresolved module gave: %s", (expr) => {
+    const source = `
+// @ts-ignore
+import * as gone from "./gone";
+// @ts-ignore
+import { list, List } from "./gone";
+const kept = list();
+export const f = async () => ${expr};`;
+    expect(transform(HEAD + source).diagnostics).toEqual([]);
+  });
+
+  describe("two extensions of one name, by what its elements are", () => {
+    const NUMS = `
+import { total } from "./ext";
+/** @extension */
+const Nums = { total(self: number[]): number { return self.reduce((a, b) => a + b, 0); } };
+`;
+    it("is an error where that can't be told", () => {
+      const { diagnostics } = run(
+        `${NUMS}log([1, 2].mapAll(inc).filter((n: number) => n > 0).total());`
+      );
+      expect(diagnostics).toEqual([
+        expect.stringMatching(
+          /^error: Ambiguous extension method 'total': typesugar can't tell all of the type of the value it is called on \('B\[\]'\).*\n {2}- total\n {2}- Nums\.total\n/
+        ),
+      ]);
+    });
+
+    it("is none where it can", () => {
+      const { logged, diagnostics } = run(
+        `${NUMS}const ns: number[] = [1, 2].mapAll(inc);\nlog(ns.total());\nlog("a".toTeam().people.total());`
+      );
+      expect(diagnostics).toEqual([]);
+      expect(logged).toEqual([5, "of 1"]);
+    });
   });
 
   it("a method that the result surely lacks is still an error", () => {

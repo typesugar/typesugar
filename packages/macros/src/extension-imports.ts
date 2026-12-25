@@ -53,6 +53,8 @@ import * as ts from "typescript";
 import {
   acceptsArgumentCount,
   eraseGenericReturnType,
+  inferredFrom,
+  mappedTypeSource,
   isJSDocTagAtLineStart,
   isSyntheticNode,
   receiverMatchesFirstParam,
@@ -71,7 +73,10 @@ import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import {
   isMethodCall,
+  isUninferred,
+  sugaredReceiverType,
   sugaredType,
+  type RewrittenCall,
   type MethodCall,
   type SugaredTypeHost,
 } from "./sugared-types.js";
@@ -90,6 +95,11 @@ export interface ExtensionImportEnv {
   sourceFile: ts.SourceFile;
   /** A degraded checker failure, made visible (CLAUDE.md). */
   warn(node: ts.Node, message: string): void;
+  /**
+   * Also match an extension that would accept the receiver if the type
+   * parameters left in its type were known (`receiverMatchesFirstParam`).
+   */
+  isReceiverOpen?: boolean;
 }
 
 export interface ImportedExtensionMatch {
@@ -129,7 +139,8 @@ export function findImportedExtensionMatches(
         methodName,
         receiverType,
         env.program,
-        argumentCount
+        argumentCount,
+        env.isReceiverOpen
       );
       if (!ext) return;
       if (hasNativeMethod) return;
@@ -370,28 +381,27 @@ export function extensionImportUses(
     );
   const inScope = (call: MethodCall, m: ImportedExtensionMatch) =>
     isImportExtensionInScopeAt(checker, call.expression, m.ext);
-  /** The type of `call` as the rewrite has it: this file's own extensions come first. */
-  const rewrittenCallType = (call: MethodCall, receiverType: ts.Type): ts.Type | undefined => {
+  /** `call` as the rewrite has it: this file's own extensions come first. */
+  const rewrittenCall = (call: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
     const local = chooseExtensionMatch(localMatchesFor(call, receiverType)).match;
     const imported = local ? undefined : chooseExtensionMatch(matchesFor(call, receiverType)).match;
     if (imported && !inScope(call, imported)) return undefined;
     const ext = (local ?? imported)?.ext;
     const provider = local?.declaration.name ?? imported?.ident;
     if (!ext || !provider) return undefined;
-    return extensionCallReturnType(
+    return extensionCallResult(
       checker,
-      provider,
+      call,
       ext,
       checker.getTypeOfSymbolAtLocation(checker.getSymbolAtLocation(provider)!, provider),
-      receiverType,
-      rewrittenArgumentCount(call)
+      receiverType
     );
   };
   const host: SugaredTypeHost = {
     checker,
     options: env.program?.getCompilerOptions(),
     warn: env.warn,
-    rewrittenCallType,
+    rewrittenCall,
     found: new Map(),
   };
   /**
@@ -410,7 +420,7 @@ export function extensionImportUses(
    */
   const receiverOf = (call: MethodCall): { type: ts.Type; isKnown: boolean } | undefined => {
     const receiver = call.expression.expression;
-    const { type, unknown } = sugaredType(host, receiver);
+    const { type, unknown } = sugaredReceiverType(host, call);
     if (type) return { type, isKnown: true };
     if (!isMethodCall(unknown)) return undefined;
     const on = sugaredType(host, unknown.expression.expression).type;
@@ -524,43 +534,81 @@ export function inactiveExtensionImportTags(
  * return type keeps the signature's own type parameters (`Effect<B, E>`),
  * which is still enough to pick the next extension (its first-parameter
  * match treats type parameters as wildcards); a bare type-parameter return
- * (`A`) is not, nor is `any`/`never`. Only signatures taking `argumentCount`
- * arguments (the receiver plus the call's own; any number with a spread
+ * (`A`) is not, nor is `any`/`never`. Only signatures taking the call's
+ * arguments (the receiver plus its own; any number with a spread
  * argument) count, and a mapped or
  * deferred return type over the signature's type parameters is erased to
- * their constraints (`eraseGenericReturnType`; remeda case study F6).
+ * their constraints (`eraseGenericReturnType`; remeda case study F6). Where
+ * that leaves something out, `madeFrom` has the types the value was made from.
  * Shared by the rewrite's chain
- * recovery (transformer-core `extensionCallType`) and
+ * recovery (transformer-core `rewrittenExtensionCall`) and
  * {@link extensionImportUses}, so both pick the same overload.
  */
-export function extensionCallReturnType(
+export function extensionCallResult(
   checker: ts.TypeChecker,
-  location: ts.Node,
+  call: MethodCall,
   ext: StandaloneExtensionInfo,
   calleeValueType: ts.Type,
-  receiverType: ts.Type,
-  argumentCount: number | undefined
-): ts.Type | undefined {
+  receiverType: ts.Type
+): RewrittenCall {
   let fnType = calleeValueType;
   if (ext.qualifier !== undefined) {
     const prop = fnType.getProperty(ext.methodName);
-    if (!prop) return undefined;
-    fnType = checker.getTypeOfSymbolAtLocation(prop, location);
+    if (!prop) return {};
+    fnType = checker.getTypeOfSymbolAtLocation(prop, call);
   }
+  const argumentCount = rewrittenArgumentCount(call);
   const sigs = fnType
     .getCallSignatures()
     .filter(
       (sig) =>
         (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-        receiverMatchesFirstParam(checker, receiverType, sig, location)
+        receiverMatchesFirstParam(checker, receiverType, sig, call)
     );
   const sig = sigs.find((x) => !x.getTypeParameters()?.length) ?? sigs[0];
-  if (!sig) return undefined;
-  const ret = eraseGenericReturnType(checker, checker.getReturnTypeOfSignature(sig));
-  if (!ret || ret.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
-    return undefined;
+  if (!sig) return {};
+  const returned = checker.getReturnTypeOfSignature(sig);
+  const type = eraseGenericReturnType(checker, returned);
+  if (!type || type.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
+    return {};
   }
-  return ret;
+  const isArray = checker.isArrayType(type) || checker.isTupleType(type);
+  if (isArray || !isUninferred(checker, returned)) return { type };
+  const passed = argumentCount === undefined ? [] : call.arguments;
+  const types = [receiverType, ...passed.map((arg) => checker.getTypeAtLocation(arg))];
+  const inferred = sig
+    .getParameters()
+    .slice(0, types.length)
+    .flatMap((param, i) =>
+      inferredFrom(checker, checker.getTypeOfSymbolAtLocation(param, call), types[i])
+    );
+  return { type, madeFrom: madeFrom(checker, returned, inferred) };
+}
+
+/** The types that a value of the type `returned` has the members of, but for what `returned` shows. */
+function madeFrom(
+  checker: ts.TypeChecker,
+  returned: ts.Type,
+  inferred: ReadonlyArray<readonly [parameter: ts.Type, type: ts.Type]>
+): ts.Type[] {
+  if (returned.isUnionOrIntersection()) {
+    return returned.types.flatMap((part) => madeFrom(checker, part, inferred));
+  }
+  if (returned.flags & ts.TypeFlags.TypeParameter) {
+    return inferred.filter(([parameter]) => parameter === returned).map(([, type]) => type);
+  }
+  const source = mappedTypeSource(returned);
+  if (source) return madeFrom(checker, source, inferred);
+  if (source === undefined && !isUninferred(checker, returned)) return [];
+  // `First<T>`, `T["user"]`: it can be any of them, or an element of one. Not an array itself:
+  // a type that is always one is not erased.
+  const elementOf = (type: ts.Type): ts.Type => {
+    const known = checker.getApparentType(type);
+    return checker.isArrayType(known) || checker.isTupleType(known)
+      ? elementOf(checker.getIndexTypeOfType(known, ts.IndexKind.Number)!)
+      : type;
+  };
+  return inferred.map(([, type]) => elementOf(type));
 }
 
 /**
@@ -896,7 +944,8 @@ export function findLocalExtensionMatches(
         methodName,
         receiverType,
         env.program,
-        argumentCount
+        argumentCount,
+        env.isReceiverOpen
       );
       if (!ext) continue;
       if (ext.qualifier !== undefined && (hasNativeMember || isFunctionValue(d, checker))) continue;
@@ -957,7 +1006,8 @@ export function checkImportedSymbolForExtension(
   methodName: string,
   receiverType: ts.Type,
   program?: ts.Program,
-  argumentCount?: number
+  argumentCount?: number,
+  isReceiverOpen?: boolean
 ): StandaloneExtensionInfo | undefined {
   const symbol = typeChecker.getSymbolAtLocation(ident);
   if (!symbol) return undefined;
@@ -965,7 +1015,7 @@ export function checkImportedSymbolForExtension(
   const identType = typeChecker.getTypeOfSymbolAtLocation(symbol, ident);
   const fits = (sig: ts.Signature) =>
     (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-    receiverMatchesFirstParam(typeChecker, receiverType, sig, ident);
+    receiverMatchesFirstParam(typeChecker, receiverType, sig, ident, isReceiverOpen);
 
   if (ident.text === methodName) {
     for (const sig of identType.getCallSignatures()) {
