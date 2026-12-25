@@ -1,0 +1,32 @@
+---
+"@typesugar/core": minor
+"@typesugar/macros": minor
+"@typesugar/math": patch
+"@typesugar/transformer": minor
+"@typesugar/transformer-core": minor
+"unplugin-typesugar": minor
+"typesugar": minor
+---
+
+**A derive uses the instance in scope for a field that is a primitive, a literal, an enum, a brand, an array or a tuple.** With an `/** @impl */` `Eq<string>` that ignores case, `@derive(Eq)` on `{ name: string }` ignores case too, and so do the elements of a `string[]`. It used to write `a.name === b.name`, whatever was in scope. This goes for every typeclass:
+
+- **With a `Json<string>` of your own, a derived `Json` writes other JSON than before.** What an earlier version stored may not be read back.
+- The warning TS9054 names each type whose code changes. It is in this release only, so don't skip the release when you upgrade.
+- An instance without a tag isn't used for these fields. Without a tagged one, the code is as before.
+- TS9053 warns when the instance came with an import made for something else. `typesugar fix` imports it by name.
+- TS9052 is the error for two instances that fit equally well. A derive used to say that there was none.
+- TS9109 warns when a type derives `Eq` and `Hash` and only its `Eq` uses an instance of yours.
+- `Ord`, `Hash` and `Show` now derive for a literal, a brand, an enum and a tuple.
+
+These are refused, because the instance was wrong:
+
+- `@derive` on a type with a built-in underneath, such as `interface Tags extends Set<string>` (TS9106). `Eq` compared the sizes, and `Clone` gave `{}`. Make the set a field.
+- `@derive(Clone)`, `Debug` and `Json` on a generic type (TS9106), as `Eq` mostly was. Declare an instance for one use of it: `derived<Clone<Box<number>>>()`.
+- An `@impl` tag that names another type or typeclass than the constant has (TS9012).
+
+Also fixed:
+
+- A derived `Eq` compares the holes of an array: `[, 1]` and `[0, 1]` were equal.
+- A derive or an `@impl` on a type in a function writes no `namespace` there, which `check --strict` refused.
+- `derived<…>()` writes an `/** @impl */` tag in the output and the `.d.ts`.
+- TS9013 warns when a build's `removeComments` drops the tags from its `.d.ts` files. Projects that install the package need them.

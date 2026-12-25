@@ -264,8 +264,9 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    who import that module, or an index that re-exports it: their `===`, `summon`,
    `= implicit()` and method syntax use it. A `@derive` companion is declared as a member
    of the type's namespace with an `/** @impl import("@typesugar/std").Eq<Point> */` tag
-   (`Point.Eq`), so the declarations must come from typesugar (the table above), not
-   plain `tsc`. A hand-written `@impl` tag names its typeclass by declaration, and
+   (`Point.Eq`), and a `derived<…>()` constant gets an `/** @impl */` tag, so the
+   declarations must come from typesugar (the table above), not plain `tsc`. Leave
+   `removeComments` off, because it removes the tags too ([TS9013](/errors/TS9013)). A hand-written `@impl` tag names its typeclass by declaration, and
    declaration emit drops an import that only the tag uses: write
    `@impl import("<module>").TC<T>` in a library, or use the typeclass elsewhere in the
    file so its import stays. Re-export
