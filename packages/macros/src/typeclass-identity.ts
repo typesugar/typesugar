@@ -128,7 +128,7 @@ export function resolveTypeclassNameAt(
     // tag's file the way the program resolves its imports, then its export.
     // A library's `.d.ts` names a typeclass this way, because declaration
     // emit drops an import that only a JSDoc tag uses.
-    const file = program && resolveModuleInProgram(program, imported[1], location.getSourceFile());
+    const file = program && moduleNamedIn(name, location, program);
     rest = imported[2].split(".");
     if (file) {
       const head = rest.shift()!;
@@ -165,6 +165,18 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/** The file of the module in `import("module").Name`, for a name written at `location`. */
+export function moduleNamedIn(
+  name: string,
+  location: ts.Node,
+  program: ts.Program
+): ts.SourceFile | undefined {
+  const [, module] = IMPORT_TYPE_NAME.exec(name) ?? [];
+  return module && !isSyntheticNode(location)
+    ? resolveModuleInProgram(program, module, location.getSourceFile())
+    : undefined;
 }
 
 /**
