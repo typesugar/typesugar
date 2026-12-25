@@ -91,7 +91,26 @@ import {
   nearInstanceAdvice,
   resolveInstance,
   scanWarnings,
+  type ResolvedInstance,
 } from "./instance-resolver.js";
+import {
+  hasOwnInstances,
+  inField,
+  inPlaceOnly,
+  isAmbiguousField,
+  nameOf,
+  ownInstance,
+  ownKinds,
+  recordFound,
+  settleTie,
+  UndecidableField,
+  usesOwn,
+  withFieldUses,
+  type AmbiguousField,
+  type FieldUse,
+  type OwnInstance,
+  type OwnLookup,
+} from "./field-instances.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
 import {
   sameTypeclassRef,
@@ -178,6 +197,10 @@ export interface DerivationResult {
   failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
   builtin?: boolean;
+  /** When derivation failed because two instances fit a field equally well: reported as TS9052. */
+  ambiguous?: AmbiguousField;
+  /** The instances that the fields use. None are listed when the instance comes from a cache. */
+  fieldUses?: readonly FieldUse[];
 }
 
 // ============================================================================
@@ -272,6 +295,13 @@ export interface GenericDerivation {
    * `number[]`, a type with an instance in scope). @internal
    */
   probeField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+
+  /**
+   * As `probeField`, for a field that has an instance of its own somewhere in
+   * it ({@link usesOwn}): for a strategy that builds other fields by the text of
+   * their type alone. @internal
+   */
+  probeOwnField?(ctx: MacroContext, fieldType: ts.Type): boolean;
 
   /**
    * The sum derivation compares each variant's fields inline, so the field
@@ -478,7 +508,7 @@ export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): bo
  * shape changes, so persisted derivations from an older version (e.g. an
  * `Ord` instance with only `compare`) are never served again.
  */
-const DERIVATION_OUTPUT_FORMAT = 8;
+const DERIVATION_OUTPUT_FORMAT = 9;
 
 interface DerivationCaches {
   /** Keyed by the type's symbol, or by the concrete type when one was given. */
@@ -616,22 +646,35 @@ export function tryDeriveViaGeneric(
 ): DerivationResult {
   const outer = derivingTypeclass;
   const outerPassedOver = deriveState.passedOver;
-  derivingTypeclass = typeclassRefOf(typeclass);
+  const ref = typeclassRefOf(typeclass);
+  derivingTypeclass = ref;
   deriveState.passedOver = [];
+  const trace: ResolutionAttempt[] = [];
+  const derive = (): DerivationResult => {
+    try {
+      return deriveViaGeneric(ctx, ref, typeName, node, concreteType, knownSymbol, trace);
+    } catch (e) {
+      const ambiguous = isAmbiguousField(e) ? e : undefined;
+      if (!ambiguous && !isDerivationRefused(e)) throw e;
+      trace.push({
+        step: "code-generation",
+        target: `${ref.name}<${typeName}>`,
+        result: "rejected",
+        reason: isDerivationRefused(e)
+          ? e.reason
+          : `for the field \`${ambiguous!.field}\`, ${ambiguous!.message}`,
+      });
+      return { expression: null, trace, ambiguous };
+    }
+  };
   try {
-    const result = deriveViaGeneric(
-      ctx,
-      derivingTypeclass,
-      typeName,
-      node,
-      concreteType,
-      knownSymbol
-    );
-    if (!result.expression) {
+    const { result, uses } = withFieldUses(derive);
+    if (result.expression) result.fieldUses = uses;
+    else {
       for (const reason of new Set(deriveState.passedOver)) {
         result.trace.push({
           step: "explicit-instance",
-          target: derivingTypeclass.name,
+          target: ref.name,
           result: "not-found",
           reason,
         });
@@ -671,7 +714,11 @@ export function tryDeriveForFix(
       derivingTypeclass = ref;
       deriveState.passedOver = [];
       try {
-        return fieldInstanceRef(ctx, fieldTypeclass, type, true, true);
+        return fieldInstanceRef(ctx, fieldTypeclass, type, { probe: true, exact: true });
+      } catch (e) {
+        // There is one: the derive says which two.
+        if (isAmbiguousField(e)) return nameOf(e.candidates[0]);
+        throw e;
       } finally {
         derivingTypeclass = outer;
         deriveState.passedOver = outerPassedOver;
@@ -705,10 +752,11 @@ function deriveViaGeneric(
   typeName: string,
   node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration | undefined,
   concreteType: ts.Type | undefined,
-  knownSymbol: ts.Symbol | undefined
+  knownSymbol: ts.Symbol | undefined,
+  /** Filled in here, also when this throws. */
+  trace: ResolutionAttempt[]
 ): DerivationResult {
   const typeclassName = typeclass.name;
-  const trace: ResolutionAttempt[] = [];
 
   // Step 1: Check for derivation strategy, by the typeclass's declaration
   const strategy = getGenericDerivation(typeclass);
@@ -928,11 +976,19 @@ function deriveViaGeneric(
     let lacking = fieldTsType;
     if (!hasInstance && fieldTsType && strategy.probeField) {
       deriveState.lacking = undefined;
-      hasInstance = strategy.probeField(ctx, fieldTsType);
+      hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType));
       lacking = deriveState.lacking ?? fieldTsType;
       // Name the instance the field goes through, when it is one from scope.
-      const ref = hasInstance ? fieldInstanceRef(ctx, tc, fieldTsType, true) : undefined;
+      const ref = hasInstance && fieldInstanceRef(ctx, tc, fieldTsType, { probe: true });
       if (ref) via = ` (instance ${ref})`;
+    }
+    if (!hasInstance && fieldTsType && strategy.probeOwnField) {
+      hasInstance = inField(
+        fieldName,
+        () =>
+          usesOwn(ctx, fieldTypeclassRef(tc), fieldTsType) &&
+          strategy.probeOwnField!(ctx, fieldTsType)
+      );
     }
     genericMetaAttempt.children!.push({
       step: "field-check",
@@ -980,7 +1036,7 @@ function deriveViaGeneric(
     let allFieldsOk = true;
     types.variantTypes.forEach((vt, vi) => {
       const passedOver = deriveState.passedOver.length;
-      if (fieldInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
+      if (variantInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
       const variant = meta.variants?.[vi]?.typeName;
       const missing = variantFields(ctx, vt, meta.discriminant!).filter(
         (f) => !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, variant)
@@ -1000,7 +1056,9 @@ function deriveViaGeneric(
 
   // L2: disk cache keyed by structure PLUS the type's name and declaring
   // file (the generated code embeds the type name, e.g. `Point(...)`).
-  const diskCache = ownBuiltins.has(strategy) ? ctx.expansionCache : undefined;
+  // Nor does the key say which instances are in scope for primitives and arrays.
+  const diskCache =
+    ownBuiltins.has(strategy) && !hasOwnInstances(ctx, typeclass) ? ctx.expansionCache : undefined;
   const declFile = typeSymbol?.declarations?.[0]?.getSourceFile().fileName ?? "";
   const diskKey = diskCache
     ? diskCache.computeStructuralKey(
@@ -1044,19 +1102,7 @@ function deriveViaGeneric(
   // Generate the derivation code
   const before = deriveState.scopeDependence;
   const beforeStructure = deriveState.structureDependence;
-  let code: string | null;
-  try {
-    code = generateDerivationCode(strategy, ctx, typeName, meta);
-  } catch (e) {
-    if (!isDerivationRefused(e)) throw e;
-    trace.push({
-      step: "code-generation",
-      target: `${typeclassName}<${typeName}>`,
-      result: "rejected",
-      reason: e.reason,
-    });
-    return { expression: null, trace };
-  }
+  const code = generateDerivationCode(strategy, ctx, typeName, meta);
   const dependsOnScope = deriveState.scopeDependence !== before;
   // Output that depends on nested types' structure isn't determined by the
   // disk-cache key (top-level field type TEXT): in memory only.
@@ -1240,16 +1286,17 @@ function dataProperties(
 }
 
 /** The fields {@link dataProperties} leaves out because their values are functions. */
-function functionProperties(
-  ctx: MacroContext,
-  type: ts.Type
-): Array<Pick<DataProperty, "name" | "type">> {
+function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
   return type
     .getProperties()
     .filter(
       (p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p) && !unnamedProperty(p)
     )
-    .map((p) => ({ name: p.name, type: ctx.typeChecker.getTypeOfSymbol(p) }))
+    .map((p) => ({
+      name: p.name,
+      type: ctx.typeChecker.getTypeOfSymbol(p),
+      optional: (p.flags & ts.SymbolFlags.Optional) !== 0,
+    }))
     .filter((p) => p.type.getCallSignatures().length > 0);
 }
 
@@ -1258,10 +1305,7 @@ function functionProperties(
  * strategy that `rejectsFunctionFields`, each has an instance of its own by
  * the time the code is generated.
  */
-function unlistedFunctions(
-  ctx: MacroContext,
-  meta: GenericMeta
-): Array<Pick<DataProperty, "name" | "type">> {
+function unlistedFunctions(ctx: MacroContext, meta: GenericMeta): DataProperty[] {
   const types = mirrorTypes.get(meta);
   return types ? functionProperties(ctx, types.self) : [];
 }
@@ -1467,7 +1511,7 @@ function hasVariantInstance(
 ): boolean {
   return (
     strategy.fieldTypeclass !== null &&
-    fieldInstanceRef(ctx, strategy.fieldTypeclass, variant, true) !== undefined
+    variantInstanceRef(ctx, strategy.fieldTypeclass, variant, true) !== undefined
   );
 }
 
@@ -1820,27 +1864,40 @@ function fieldInstanceRef(
   ctx: MacroContext,
   tc: TypeclassKey,
   t: ts.Type,
-  /** Only check availability: no import is injected, scope use not recorded. */
-  probe = false,
-  /** Look up `t` as written, `null`/`undefined` included (default: its non-nullish part). */
-  exact = false
+  {
+    probe = false,
+    exact = false,
+    inPlace = exact,
+  }: {
+    /** Only check availability: no import is injected, scope use not recorded. */
+    probe?: boolean;
+    /** Look up `t` as written, `null`/`undefined` included (default: its non-nullish part). */
+    exact?: boolean;
+    /** Whether the derive can do without the instance, and handle the value in place. */
+    inPlace?: boolean;
+  } = {}
 ): string | undefined {
   const checker = ctx.typeChecker;
+  const ref = fieldTypeclassRef(tc);
   const base = exact ? t : splitNullable(ctx, t).base;
   const companion = (): string | undefined => {
-    const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
+    const derive = declaresDerive(ctx, base, ref);
     const symbol = base.aliasSymbol ?? base.symbol;
     const name = derive && symbol && valueNameOf(ctx, symbol);
     if (!name || !IDENT_RE.test(name)) return undefined;
     if (!probe) deriveState.scopeDependence++;
     return `${name}.${derive.member}`;
   };
+  const use = (resolved: ResolvedInstance): string => {
+    if (!probe) recordFound(ctx, ref, base, resolved, inPlace);
+    return refText(ctx, resolved, probe);
+  };
   try {
-    const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
+    const r = resolveInstance(ctx, ref, base);
     if (!r) {
       const own = companion();
       if (own) return own;
-      for (const why of findNearInstances(ctx, fieldTypeclassRef(tc), base)) {
+      for (const why of findNearInstances(ctx, ref, base)) {
         deriveState.passedOver.push(`${why}. ${nearInstanceAdvice(ctx, tc.name, base)}`);
       }
       if (!exact) deriveState.lacking = base;
@@ -1854,11 +1911,14 @@ function fieldInstanceRef(
         const own = companion();
         if (own) return own;
       }
-      if (probe) return r.localName ?? r.exportName;
-      deriveState.scopeDependence++;
-      return printRef(buildInstanceReference(ctx, r));
+      return use(r);
     }
+    const own = companion();
+    if (own) return own;
+    const settled = settleTie(ctx, ref, base, r.candidates, inPlace);
+    return settled && use(settled);
   } catch (e) {
+    if (isAmbiguousField(e)) throw e;
     ctx.reportWarning(
       ctx.sourceFile,
       `derive: instance lookup for ${tc.name}<${checker.typeToString(base)}> failed ` +
@@ -1866,6 +1926,16 @@ function fieldInstanceRef(
     );
   }
   return companion();
+}
+
+/** {@link fieldInstanceRef} for a member of a union, whose fields are handled in place without one. */
+function variantInstanceRef(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  variant: ts.Type,
+  probe = false
+): string | undefined {
+  return fieldInstanceRef(ctx, tc, variant, { probe, inPlace: true });
 }
 
 function printRef(e: ts.Expression): string {
@@ -1876,34 +1946,123 @@ function printRef(e: ts.Expression): string {
     .printNode(ts.EmitHint.Expression, e, ts.createSourceFile("", "", ts.ScriptTarget.Latest));
 }
 
+/** Code text for a resolved instance; with `probe`, only its name: nothing is imported. */
+function refText(ctx: MacroContext, resolved: ResolvedInstance, probe = false): string {
+  if (probe) return resolved.localName ?? resolved.exportName;
+  deriveState.scopeDependence++;
+  return printRef(buildInstanceReference(ctx, resolved));
+}
+
+/** Code text for {@link ownInstance}'s answer, and the values that it isn't for. */
+function ownRef(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  t: ts.Type,
+  options: OwnLookup = {}
+): { ref: string; besides: OwnInstance["besides"] } | undefined {
+  const own = ownInstance(ctx, fieldTypeclassRef(tc), t, options);
+  if (!own) return undefined;
+  // Without `strictNullChecks`, the type doesn't say that a value may be null.
+  const besides = nullsHidden(ctx) ? "null and undefined" : own.besides;
+  return { ref: refText(ctx, own.resolved, options.probe), besides };
+}
+
+/** {@link ownKinds}, each with the code text for its instance. */
+function ownKindRefs(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  t: ts.Type,
+  options: OwnLookup = {}
+): { kind: string; ref: string }[] {
+  return ownKinds(ctx, fieldTypeclassRef(tc), t, options).map(({ kind, resolved }) => ({
+    kind,
+    ref: refText(ctx, resolved, options.probe),
+  }));
+}
+
 /**
- * Equality expression for two field values `x`/`y` of type `t` — inlined
- * `===` for primitives, element-wise for arrays, an in-scope Eq instance
- * otherwise; nullable values are guarded. Returns null when no Eq is
- * available.
+ * The code for the element at `index` of an array or tuple `t`, or of a union
+ * of them whose elements are all of one type: `codeOf` by the element's type.
+ * Null if `codeOf` can't write one of them.
+ */
+function elementCode(
+  ctx: MacroContext,
+  t: ts.Type,
+  index: string,
+  length: string,
+  codeOf: (element: ts.Type) => string | null
+): string | null {
+  const [first, ...more] = arrayLikeElementTypes(ctx, t) ?? [];
+  if (more.length === 0) return codeOf(first);
+  if (!ctx.typeChecker.isTupleType(t)) {
+    throw new UndecidableField(
+      `it can be any of ${ctx.typeChecker.typeToString(t)}, whose elements have instances of ` +
+        `their own that differ. Declare an instance for the whole type`
+    );
+  }
+  const elements = ctx.typeChecker.getTypeArguments(t as ts.TypeReference);
+  const codes = elements.map(codeOf);
+  if (codes.includes(null)) return null;
+  if (new Set(codes).size === 1) return codes[0];
+  const { elementFlags } = (t as ts.TupleTypeReference).target;
+  const rest = elementFlags.findIndex((f) => f & ts.ElementFlags.Variable);
+  // Those before the rest element by their index, those after it from the end.
+  const last = rest < 0 ? codes.length - 1 : rest;
+  const tests = codes.map((_, i) =>
+    i < last ? `${index} === ${i}` : `${index} === ${length} - ${codes.length - i}`
+  );
+  const others = codes.flatMap((code, i) => (i === last ? [] : [`${tests[i]} ? ${code} : `]));
+  return `(${others.join("")}${codes[last]})`;
+}
+
+/**
+ * Equality expression for two field values `x`/`y` of type `t` — an Eq that is
+ * in scope for the type ({@link ownInstance} for one compared in place),
+ * inlined `===` for primitives, element-wise for arrays; nullable values are
+ * guarded. Returns null when no Eq is available.
  */
 function eqExpr(
   ctx: MacroContext,
   t: ts.Type,
   x: string,
   y: string,
-  /** Only check that a comparison can be built: no import injected. */
-  probe = false
+  /** `probe`: only check that a comparison can be built: no import injected. */
+  options: Omit<OwnLookup, "inPlace"> = {}
 ): string | null {
+  const { probe = false } = options;
   const { base, nullable } = splitNullable(ctx, t);
-  if (isPrimitiveLike(t)) return `${x} === ${y}`;
+  const own = ownRef(ctx, STD_EQ, t, {
+    ...options,
+    inPlace: () => inPlaceOnly(() => eqExpr(ctx, t, x, y, { probe: true }) !== null),
+  });
+  if (own) {
+    const call = `${own.ref}.equals(${x}, ${y})`;
+    if (own.besides === "nothing") return call;
+    const isNot = own.besides === "undefined" ? "!== undefined" : "!= null";
+    return `(${x} === ${y} || (${x} ${isNot} && ${y} ${isNot} && ${call}))`;
+  }
+  if (isPrimitiveLike(t)) {
+    const kinds = ownKindRefs(ctx, STD_EQ, t, { probe });
+    return kinds.reduceRight(
+      (rest, { kind, ref }) =>
+        `(typeof ${x} === "${kind}" && typeof ${y} === "${kind}" ? ` +
+        `${ref}.equals(${x} as any, ${y} as any) : ${rest})`,
+      `${x} === ${y}`
+    );
+  }
   // An instance for the type as written, null included (`Eq<GeoJsonProperties>`
   // for `{ [k: string]: any } | null`), compares it whole.
   if (nullable && !arrayLikeElementTypes(ctx, base)) {
-    const exact = fieldInstanceRef(ctx, STD_EQ, t, probe, true);
+    const exact = fieldInstanceRef(ctx, STD_EQ, t, { probe, exact: true });
     if (exact) return `${exact}.equals(${x}, ${y})`;
   }
   let inner: string | null;
   const elems = arrayLikeElementTypes(ctx, base);
   if (elems) {
     // Arrays, tuples, and unions of them (GeoJSON's BBox): same length, and
-    // equal element by element. Elements of several types are all compared
-    // by one expression, so they must all be primitive.
+    // equal element by element, with `findIndex`, because `every` skips the
+    // holes of an array. Elements of several types are all primitive: only
+    // those with an instance of their own are told apart, by their index.
     const elem = elems.length === 1 ? elems[0] : undefined;
     // Inside the callback, TypeScript no longer narrows a nullable `y` by the
     // `!= null` guard around it.
@@ -1911,21 +2070,25 @@ function eqExpr(
     const d = deriveState.lambdaDepth++;
     try {
       const e = elem
-        ? eqExpr(ctx, elem, `__e${d}`, yi, probe)
-        : elems.every(isPrimitiveLike)
-          ? `__e${d} === ${yi}`
-          : null;
+        ? eqExpr(ctx, elem, `__e${d}`, yi, { probe })
+        : !elems.every(isPrimitiveLike)
+          ? null
+          : elems.some((el) => usesOwn(ctx, fieldTypeclassRef(STD_EQ), el))
+            ? elementCode(ctx, base, `__i${d}`, `${x}.length`, (el) =>
+                eqExpr(ctx, el, `(__e${d} as any)`, `(${yi} as any)`, { probe })
+              )
+            : `__e${d} === ${yi}`;
       inner =
         e === null
           ? null
-          : `(${x}.length === ${y}.length && ${x}.every((__e${d}, __i${d}) => ${e}))`;
+          : `(${x}.length === ${y}.length && ${x}.findIndex((__e${d}, __i${d}) => !(${e})) === -1)`;
     } finally {
       deriveState.lambdaDepth--;
     }
   } else if (isPrimitiveLike(base)) {
     inner = `${x} === ${y}`;
   } else {
-    const ref = fieldInstanceRef(ctx, STD_EQ, base, probe);
+    const ref = fieldInstanceRef(ctx, STD_EQ, base, { probe });
     inner = ref ? `${ref}.equals(${x}, ${y})` : null;
   }
   if (inner === null) return null;
@@ -1983,7 +2146,7 @@ function eqExprFromText(ft: string, x: string, y: string): string | null {
     try {
       const e = eqExprFromText(m[1].trim(), `__e${d}`, `${y}[__i${d}]`);
       if (e === null) return null;
-      const inner = `(${x}.length === ${y}.length && ${x}.every((__e${d}, __i${d}) => ${e}))`;
+      const inner = `(${x}.length === ${y}.length && ${x}.findIndex((__e${d}, __i${d}) => !(${e})) === -1)`;
       return stripped === ft.trim()
         ? inner
         : `(${x} === ${y} || (${x} != null && ${y} != null && ${inner}))`;
@@ -2004,7 +2167,10 @@ function fieldEq(
 ): string | null {
   const x = access("a", name);
   const y = access("b", name);
-  if (types) return eqExpr(ctx, types[i], x, y);
+  if (types) {
+    const optional = mirrorTypes.get(meta)?.optional[i];
+    return inField(name, () => eqExpr(ctx, types[i], x, y, { optional }));
+  }
   return eqExprFromText(meta.fieldTypes![i], x, y);
 }
 
@@ -2050,7 +2216,7 @@ function combineExpr(
   else if (base.flags & ts.TypeFlags.BooleanLike) inner = `(${x} && ${y})`;
   else if (arrayElementType(ctx, base)) inner = `[...${x}, ...${y}]`;
   else {
-    const ref = fieldInstanceRef(ctx, tc, base, probe);
+    const ref = fieldInstanceRef(ctx, tc, base, { probe });
     inner = ref ? `${ref}.combine(${x}, ${y})` : null;
   }
   if (inner === null) return null;
@@ -2077,7 +2243,7 @@ function emptyExpr(ctx: MacroContext, t: ts.Type, probe = false): string | null 
   if (base.flags & ts.TypeFlags.StringLike) return '""';
   if (base.flags & ts.TypeFlags.BooleanLike) return "true";
   if (arrayElementType(ctx, base)) return "[]";
-  const ref = fieldInstanceRef(ctx, STD_MONOID, base, probe);
+  const ref = fieldInstanceRef(ctx, STD_MONOID, base, { probe });
   return ref ? `${ref}.empty()` : null;
 }
 
@@ -2170,7 +2336,7 @@ registerBuiltinDerivation("Eq", {
   fieldTypeclass: STD_EQ,
   rejectsFunctionFields: true,
   handles: { product: ["named-symbol"], variant: ["named-symbol"] },
-  probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", true) !== null,
+  probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", { probe: true }) !== null,
   probesSumFields: true,
 
   hasFieldInstance: makePrimitiveChecker(
@@ -2188,7 +2354,10 @@ registerBuiltinDerivation("Eq", {
       checks.push(c);
     }
     for (const f of [...unlistedFunctions(ctx, meta), ...unlistedSymbols(ctx, meta)]) {
-      const c = eqExpr(ctx, f.type, accessField("a", f), accessField("b", f));
+      const { optional } = f;
+      const c = inField(f.name, () =>
+        eqExpr(ctx, f.type, accessField("a", f), accessField("b", f), { optional })
+      );
       if (c === null) return null;
       checks.push(c);
     }
@@ -2209,7 +2378,7 @@ registerBuiltinDerivation("Eq", {
       const vt = variantTypes[vi];
       // An Eq instance for the variant type in scope wins; otherwise compare
       // the variant's fields inline (no per-variant companion is generated).
-      const ref = fieldInstanceRef(ctx, STD_EQ, vt);
+      const ref = variantInstanceRef(ctx, STD_EQ, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.equals(a as any, b as any);`);
         continue;
@@ -2218,7 +2387,10 @@ registerBuiltinDerivation("Eq", {
       // comparison is type-checked (and array callbacks are typed).
       const checks: string[] = [];
       for (const f of [...variantFields(ctx, vt, disc), ...functionProperties(ctx, vt)]) {
-        const c = eqExpr(ctx, f.type, accessField("__a", f), accessField("__b", f));
+        const { optional } = f;
+        const c = inField(f.name, () =>
+          eqExpr(ctx, f.type, accessField("__a", f), accessField("__b", f), { optional })
+        );
         if (c === null) return null;
         checks.push(c);
       }
@@ -2280,7 +2452,7 @@ registerBuiltinDerivation("Ord", {
     for (let vi = 0; vi < meta.variants.length; vi++) {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
-      const ref = fieldInstanceRef(ctx, STD_ORD, vt);
+      const ref = variantInstanceRef(ctx, STD_ORD, vt);
       if (ref) {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.compare(a as any, b as any)`);
         continue;
@@ -2351,7 +2523,7 @@ registerBuiltinDerivation("Hash", {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
       const seed = vi * 2654435761;
-      const ref = fieldInstanceRef(ctx, STD_HASH, vt);
+      const ref = variantInstanceRef(ctx, STD_HASH, vt);
       if (ref) {
         cases.push(
           `case ${JSON.stringify(v.tag)}: return (${seed} ^ ${ref}.hash(a as any)) >>> 0;`

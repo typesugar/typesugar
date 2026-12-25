@@ -119,13 +119,13 @@ describe("derived<TC<T>>() in an instances file, used from another file", () => 
         "export const eqPoint: Eq<Point> = { equals: (a: Point, b: Point): boolean =>"
       );
       expect(inst).toContain(
-        "a.coordinates.length === b.coordinates.length && a.coordinates.every("
+        "a.coordinates.length === b.coordinates.length && a.coordinates.findIndex("
       );
 
       // The using file references the instances; nothing is derived there.
       const out = t.code["use.ts"];
       expect(out).not.toContain("cloneGeometry");
-      expect(out).not.toContain(".every(");
+      expect(out).not.toContain(".findIndex(");
       expect(out).toMatch(/import \{[^}]*\bcloneFeature\b[^}]*\} from "\.\/geo-instances"/);
       expect(out).toContain("export const viaSummon = cloneFeature.clone(sample);");
       expect(out).toContain("export const viaImplicit = dup(sample, cloneFeature);");
