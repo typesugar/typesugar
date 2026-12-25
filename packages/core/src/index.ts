@@ -497,6 +497,7 @@ export {
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
+export { keepFor, registerKeep, type Keep } from "./kept.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)

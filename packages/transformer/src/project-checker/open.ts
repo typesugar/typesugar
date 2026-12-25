@@ -7,6 +7,7 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
+import { Known } from "./known.js";
 import {
   declaresForOthers as isForOthers,
   type ModuleGraph,
@@ -26,8 +27,7 @@ export interface Opened {
   readonly snapshot: Sync.Snapshot;
   /** Snapshots made from it, which end with it. */
   readonly others: Sync.Snapshot[];
-  /** What it was asked about whole files, by name. */
-  readonly errors: Map<string, readonly ts.Diagnostic[]>;
+  readonly known: Known;
 }
 
 /**
@@ -52,10 +52,7 @@ export function openProgram(
   for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
   if (!opened || otherFiles(opened.program7, program)) return openAnew(program, configFile, api);
-  for (const file of unaffected(last.program, program)) {
-    const errors = last.errors.get(file.fileName);
-    if (errors) opened.errors.set(file.fileName, errors);
-  }
+  opened.known.takeFrom(last.known, unaffected(last.program, program));
   return opened;
 }
 
@@ -81,7 +78,7 @@ function changed(
 ): Opened {
   const now = snapshot.update({ fileSystem, ensurePrograms: true });
   const { program: program7 } = now.getProjects()[0];
-  return { program, program7, snapshot: now, others: [], errors: new Map() };
+  return { program, program7, snapshot: now, others: [], known: new Known() };
 }
 
 function openAnew(program: ts.Program, configFile: string, api: Api): Opened | string {
@@ -97,7 +94,7 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
     const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
     const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
     const program7 = snapshot.operation.createdPrograms[0] as Sync.Program;
-    return { program, snapshot, program7, others: [], errors: new Map() };
+    return { program, snapshot, program7, others: [], known: new Known() };
   };
 
   let opened = open();

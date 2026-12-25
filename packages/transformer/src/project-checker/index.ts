@@ -7,7 +7,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { config, registerProgramWithTexts } from "@typesugar/core";
+import { config, registerKeep, registerProgramWithTexts } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
 import { type Api, messageOf, startApi, stopIfEnded } from "./api.js";
@@ -227,6 +227,7 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       const failures = new Failures(api);
       const checker = createChecker(program, api, opened.program7, failures);
       failuresOf.set(program, failures);
+      registerKeep(program, opened.known.keep);
       registerProgramWithTexts(program, (texts) =>
         programWithTexts(program, api, opened, texts, failures)
       );
@@ -237,15 +238,10 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       return {
         getTypeChecker: () => checker,
         getSemanticDiagnostics: (file) => {
-          const known = file && opened.errors.get(file.fileName);
-          if (known) return known;
-          const found = failures
-            .ask("checking a file", () =>
-              opened.program7.getSemanticDiagnostics(file && [file.fileName])
-            )
-            .map(convert);
-          if (file) opened.errors.set(file.fileName, found);
-          return found;
+          const names = file && [file.fileName];
+          const ask = () => opened.program7.getSemanticDiagnostics(names);
+          const find = () => failures.ask("checking a file", ask).map(convert);
+          return file ? opened.known.keep("errors", file.fileName, find) : find();
         },
       };
     } catch (error) {

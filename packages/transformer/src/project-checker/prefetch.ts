@@ -39,19 +39,58 @@ export function prefetch(
   );
   give("getResolvedSignature", called, signatures);
 
-  const aliases = [...new Set(symbols)].filter(
-    (symbol): symbol is Symbol7 =>
-      !!symbol &&
-      ((symbol.flags as number) & ts.SymbolFlags.Alias) !== 0 &&
-      !questions.has("getAliasedSymbol", [symbol])
+  const isKnown = (symbol: Symbol7) => questions.has("getAliasedSymbol", [symbol]);
+  askAliases(
+    [...new Set(symbols)].filter((s): s is Symbol7 => !!s && isAlias(s) && !isKnown(s)),
+    api,
+    checker7,
+    questions
   );
-  const targets = questions.send("getAliasedSymbol", () =>
-    api.process.batch(...aliases.map((symbol) => checker7.getAliasedSymbol.gen(symbol)))
-  );
-  give("getAliasedSymbol", aliases, targets);
 
   function give(method: string, about: readonly (Node7 | Symbol7)[], answers: readonly unknown[]) {
     about.forEach((of, i) => questions.give(method, [of], answers[i]));
+  }
+}
+
+const isAlias = (symbol: Symbol7): boolean =>
+  ((symbol.flags as number) & ts.SymbolFlags.Alias) !== 0;
+
+function askAliases(
+  aliases: readonly Symbol7[],
+  api: Api,
+  checker7: Sync.Checker,
+  questions: Questions
+): void {
+  const targets = questions.send("getAliasedSymbol", () =>
+    api.process.batch(...aliases.map((symbol) => checker7.getAliasedSymbol.gen(symbol)))
+  );
+  aliases.forEach((symbol, i) => questions.give("getAliasedSymbol", [symbol], targets[i]));
+}
+
+/**
+ * What the exports of a module stand for: whoever looks at a second one looks at them all
+ * (the scan for instances), and a package has hundreds.
+ */
+export class Exported {
+  private readonly listOf = new Map<Symbol7, { readonly all: readonly Symbol7[]; asked: number }>();
+
+  constructor(
+    private readonly api: Api,
+    private readonly checker7: Sync.Checker,
+    private readonly questions: Questions
+  ) {}
+
+  add(symbols: readonly Symbol7[]): void {
+    const list = { all: symbols.filter(isAlias), asked: 0 };
+    for (const symbol of list.all) if (!this.listOf.has(symbol)) this.listOf.set(symbol, list);
+  }
+
+  /** `symbol` is about to be asked for what it stands for. */
+  beforeAsking(symbol: Symbol7): void {
+    const list = this.listOf.get(symbol);
+    if (!list || this.questions.has("getAliasedSymbol", [symbol]) || ++list.asked !== 2) return;
+    const others = list.all.filter((s) => !this.questions.has("getAliasedSymbol", [s]));
+    askAliases(others, this.api, this.checker7, this.questions);
   }
 }
 

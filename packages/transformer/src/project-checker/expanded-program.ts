@@ -12,12 +12,12 @@ import type {
   ErrorsIfOptional,
   ExpandedProgram,
   ExpandedProgramRequest,
-  Keep,
 } from "@typesugar/transformer-core";
 import type { Api, Sync } from "./api.js";
 import { createChecker } from "./checker.js";
 import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
+import { Known } from "./known.js";
 import { declaresForOthers, moduleSpecifiersIn } from "../module-graph.js";
 import { canonical, hasSameFiles, isInstalled, readDisk, unaffected } from "./open.js";
 
@@ -54,8 +54,7 @@ export class ProgramOf7 implements ExpandedProgram {
   private readonly files = new Map<string, ts.SourceFile | undefined>();
   private readonly snapshot: Sync.Snapshot;
   private readonly seven: Sync.Program;
-  /** By file: what was found before an edit that the file can't see, and what is found now. */
-  private readonly known = new Map<string, Map<string, unknown>>();
+  private readonly known = new Known();
   private diagnostics: Record<"syntactic" | "semantic", ByFile> | undefined;
   private hasPlaceless = false;
   private readonly variants: Partial<Record<"optional" | "erased", Variant>>;
@@ -126,12 +125,7 @@ export class ProgramOf7 implements ExpandedProgram {
     last?.snapshot.dispose();
   }
 
-  readonly keep: Keep = (what, fileName, find) => {
-    let known = this.known.get(fileName);
-    if (!known) this.known.set(fileName, (known = new Map()));
-    if (!known.has(what)) known.set(what, find());
-    return known.get(what) as ReturnType<typeof find>;
-  };
+  readonly keep = this.known.keep;
 
   private keepFrom(last: ProgramOf7): void {
     const { request } = this;
@@ -150,10 +144,7 @@ export class ProgramOf7 implements ExpandedProgram {
     const changed = request.program.getSourceFiles().filter(isOther);
     if (changed.flatMap(texts).some((file) => file && declaresForOthers(file))) return;
     const same = unaffected(last.request.program, request.program, this.addedImports, isOther);
-    for (const { fileName } of same) {
-      const known = last.known.get(fileName);
-      if (known) this.known.set(fileName, known);
-    }
+    this.known.takeFrom(last.known, same);
   }
 
   /** What the macros' output for a file of A imports, and the file doesn't. */
@@ -346,7 +337,7 @@ export class ProgramOf7 implements ExpandedProgram {
       ask: (files?: readonly string[]) => readonly Sync.Diagnostic[]
     ): ByFile => {
       const files: ByFile = new Map();
-      const others = this.names.filter((name) => !this.known.get(name)?.has(what));
+      const others = this.names.filter((name) => !this.known.has(what, name));
       const isAll = others.length === this.names.length;
       const asked = () => (others.length === 0 ? [] : ask(isAll ? undefined : others));
       for (const d of this.ask("checking the expanded program", asked).map(this.convert)) {
@@ -498,10 +489,10 @@ export class ProgramOf7 implements ExpandedProgram {
     const what = "errors if optional";
     const isSame =
       this.optional?.length === members.length && members.every((m, i) => m === this.optional![i]);
-    if (!isSame) for (const known of this.known.values()) known.delete(what);
+    if (!isSame) this.known.forget(what);
     this.optional = members;
     const names = files.map((file) => file.fileName);
-    const others = names.filter((name) => !this.known.get(name)?.has(what));
+    const others = names.filter((name) => !this.known.has(what, name));
     const optional = { ...this.options, strictNullChecks: false };
     const C = others.length > 0 ? this.variant("optional", texts, optional) : undefined;
     const found = C

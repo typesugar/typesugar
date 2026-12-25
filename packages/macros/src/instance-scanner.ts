@@ -25,6 +25,7 @@ import {
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
+  keepFor,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -246,12 +247,14 @@ export class InstanceScanner {
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
 
+  private failures = 0;
   private checkerFailed = (
     node: ts.Node,
     error: unknown,
     what: string,
     kind: "checker" | "unresolved" = "checker"
   ): void => {
+    this.failures++;
     const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
@@ -380,8 +383,13 @@ export class InstanceScanner {
       return [];
     }
 
+    // The names that nothing was found for: after an edit elsewhere, they aren't looked at again.
+    const others = keepFor(program)("exports without instances", resolvedPath, () => new Set());
     for (const sym of exports) {
+      if (others.has(sym.escapedName)) continue;
+      const failures = this.failures;
       const instances = this.scanExport(typeChecker, sym, resolvedPath);
+      if (instances.length === 0 && this.failures === failures) others.add(sym.escapedName);
       results.push(...instances);
     }
 

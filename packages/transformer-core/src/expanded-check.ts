@@ -52,6 +52,7 @@ import {
   isOwnSourceFile,
   isSyntheticNode,
   isUnchecked,
+  type Keep,
   lineCoveredBy,
   parseAsWritten,
   usedDirectivesIn,
@@ -201,14 +202,9 @@ export interface ExpandedProgram {
   readonly program: ts.Program;
   /** See {@link ErrorsIfOptional}. Default: TypeScript 6 is asked. */
   readonly errorsIfOptional?: ErrorsIfOptional;
+  /** For what is found about one of its files. */
   readonly keep?: Keep;
 }
-
-/**
- * Gives `find()`, which is about one file and what it can see. Under `watch`, it can be what was
- * found before an edit that the file can't see. `what` tells apart what is found about a file.
- */
-export type Keep = <T>(what: string, fileName: string, find: () => T) => T;
 
 /** B's unused-binding codes that policy 5 reads. */
 const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);

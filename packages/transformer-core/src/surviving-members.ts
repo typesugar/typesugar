@@ -28,6 +28,7 @@ import {
   type DiagnosticDescriptor,
   type ErasedReads,
   type HasMember,
+  type Keep,
   type TypeRewriteEntry,
   askMember,
   findErasedReads,
@@ -37,7 +38,6 @@ import {
   valueAccessorOf,
   isProjectSource,
 } from "@typesugar/core";
-import type { Keep } from "./expanded-check.js";
 import { type ErrorsIfOptional, structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 

@@ -13,7 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { prefetch } from "./prefetch.js";
+import { Exported, prefetch } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -62,6 +62,7 @@ export function createChecker(
       (seven[method] as unknown as (...of: unknown[]) => T)(...about)
     );
 
+  const exported = new Exported(api, seven, questions);
   const asked = new Set<ts.SourceFile>();
   /** 7's node, after the usual questions about a file that macros see for the first time. */
   const counterpart = (node: ts.Node | undefined): Node7 | undefined => {
@@ -165,13 +166,20 @@ export function createChecker(
       isLocalSymbol(symbol) ? errorType() : objects.type(of("getTypeOfSymbol", symbol))!,
     getDeclaredTypeOfSymbol: (symbol) =>
       isLocalSymbol(symbol) ? errorType() : objects.type(of("getDeclaredTypeOfSymbol", symbol))!,
-    getAliasedSymbol: symbolOf("getAliasedSymbol") as ts.TypeChecker["getAliasedSymbol"],
+    getAliasedSymbol(symbol) {
+      exported.beforeAsking(sevenOf(symbol));
+      return objects.symbol(of("getAliasedSymbol", symbol));
+    },
     getImmediateAliasedSymbol: symbolOf("getImmediateAliasedSymbol"),
     getExportSymbolOfSymbol: symbolOf(
       "getExportSymbolOfSymbol"
     ) as ts.TypeChecker["getExportSymbolOfSymbol"],
     getMergedSymbol: symbolOf("getMergedSymbol") as ts.TypeChecker["getMergedSymbol"],
-    getExportsOfModule: (symbol) => objects.symbols(of("getExportsOfModule", symbol)),
+    getExportsOfModule(symbol) {
+      const symbols = of<readonly Symbol7[]>("getExportsOfModule", symbol);
+      exported.add(symbols);
+      return objects.symbols(symbols);
+    },
     tryGetMemberInModuleExports: (name, symbol) =>
       objects.symbol(of("getMemberInModuleExports", symbol, name)),
     getFullyQualifiedName: (symbol) => of("getFullyQualifiedName", symbol),
