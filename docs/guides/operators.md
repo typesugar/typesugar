@@ -28,8 +28,9 @@ import with `import type` stays a type-only dependency. TypeScript checks the
 source as written, where `a * b` on two objects is an error (TS2362/TS2363, or TS2365
 for `+` and comparisons) whose result it types as `number`. `typesugar check` and
 `typesugar build` drop those errors where the operator is rewritten, and the TS2345 /
-TS2322 of passing or assigning its value where the instance type is expected
-(`rationalToString(product)`). The other arguments of that call are still checked
+TS2322 of its value where the instance type is expected: an argument
+(`rationalToString(product)`), a `return`, a field (`{ total: a * b }`), an arrow body
+(`(x: Rational): Rational => x * x`). The other arguments of that call are still checked
 (`g(a * b, 5)` with a `string` parameter is an error at `5`). A rewritten value used
 as a number is an error, as it is in the compiled code: `(a * b).toFixed(2)` (TS2339),
 `const n: number = a * b` (TS2322), `Math.sqrt(a * b)` (TS2345), and `a * b > 0` when
@@ -38,7 +39,8 @@ overloads: with `f(x: number): string` and `f(x: Rational): Rational`, `f(a * b)
 the `Rational` one (no error, nor for `const r: Rational = f(a * b)`), and only a
 call no overload takes as rewritten is an error (TS2769). Other uses of `const product = a * b` are still
 typed `number` by TypeScript (`product.num` is an error in the editor): annotate it,
-`const product: Rational = a * b`.
+`const product: Rational = a * b`. So is the result of a callback with no return type,
+and `[a, b].map((x) => x * x)` is an error: write `(x): Rational => x * x`.
 
 The activation modules are
 `@typesugar/std/syntax/<typeclass>/ops` for `eq` (`===`, `!==`, `==`, `!=`), `ord`, `semigroup`,

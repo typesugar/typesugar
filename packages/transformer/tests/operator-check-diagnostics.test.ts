@@ -78,6 +78,7 @@ describe.skipIf(!hasBuild)("typesugar check: rewritten *, /, - and their results
   let args: string;
   let numeric: string;
   let overloads: string;
+  let places: string;
 
   beforeAll(() => {
     good = makeProject({
@@ -136,6 +137,47 @@ export const ok3 = \`\${rationalToString(a * b)}\`;
 console.log(a * b, String(a + b));
 `,
     });
+    // Everywhere a value can go, not only a const, a `return` and an argument.
+    places = makeProject({
+      "src/fits.ts": `${HEADER}
+interface Line { amount: Rational; note?: string; nested?: { share: Rational } }
+declare function take(l: Line): void;
+declare function each(rs: Rational[]): void;
+declare function lazy(f: () => Rational): void;
+export const field: Line = { amount: a * b, nested: { share: a / b } };
+export function returned(): Line { return { amount: a - b }; }
+export const arrow = (x: Rational): Rational => x * x;
+export const toObject = (x: Rational): Line => ({ amount: (x * x) });
+export const typed: (x: Rational) => Rational = (x) => x * x;
+export const later = async (x: Rational): Promise<Rational> => x * x;
+export const list: Rational[] = [a * b, a];
+export const pair: [Rational, string] = [a * b, "x"];
+export const either: Rational = a === b ? a * b : a;
+export const oneOf = (x: Rational): Rational => (x === a ? a : x * x);
+export class Total { sum: Rational = a * b; add(x: Rational = a * b): Rational { return x; } }
+const amount = a * b;
+export const short: Line = { amount };
+export function* all(): Generator<Rational> { yield a * b; }
+export let assigned: Line;
+assigned = { amount: a * b };
+take({ amount: a * b });
+each([a * b]);
+lazy(() => a * b);
+export const squares: Rational[] = [a, b].map((x): Rational => x * x);
+`,
+      "src/wrong.ts": `${HEADER}
+interface Row { name: string; amount: Rational; count: number }
+export const r1: Row = { name: a * b, amount: 5, count: 1 };
+export const r2: Row = { name: "x", amount: a * b, count: a * b };
+export const f1 = (x: Rational): string => x * x;
+export const f2 = (x: Rational): number => x * x;
+export const l1: string[] = [a * b];
+export const c1: Rational = a === b ? a * b : "no";
+export const f3 = (): Rational => 5;
+const count = a * b;
+export const o1: { count: string } = { count };
+`,
+    });
     // With overloads, the contextual type is the overload TypeScript chose for
     // the `number` it sees; another may take the rewritten Rational (review 7).
     overloads = makeProject({
@@ -159,7 +201,7 @@ console.log(rationalToString(s3), s4);
   });
 
   afterAll(() => {
-    for (const d of [good, bad, args, numeric, overloads]) {
+    for (const d of [good, bad, args, numeric, overloads, places]) {
       if (d) fs.rmSync(d, { recursive: true, force: true });
     }
   });
@@ -208,6 +250,22 @@ console.log(rationalToString(s3), s4);
     expect(r.output).toMatch(/numeric\.ts\(13,11\): error TS2345: Argument of type 'Rational'/);
     expect(r.output).toMatch(/rewritten by typesugar/);
     expect(errors, r.output).toHaveLength(6);
+  });
+
+  it("a field, an arrow body, an element: an error only where the result doesn't fit", () => {
+    const { output } = check(places);
+    const errors = [...output.matchAll(/(\w+\.ts\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
+    expect(errors, output).toEqual([
+      "wrong.ts(9,26): error TS2322",
+      "wrong.ts(9,39): error TS2322",
+      "wrong.ts(10,59): error TS2322",
+      "wrong.ts(11,44): error TS2322",
+      "wrong.ts(12,44): error TS2322",
+      "wrong.ts(13,30): error TS2322",
+      "wrong.ts(14,14): error TS2322",
+      "wrong.ts(15,35): error TS2322",
+      "wrong.ts(17,40): error TS2322",
+    ]);
   });
 
   it("an overloaded callee: an error only when no overload takes the rewritten value", () => {
