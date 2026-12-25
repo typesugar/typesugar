@@ -627,6 +627,7 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
       return;
     }
+    if (isLiteral(inner)) return;
     const type = checker.getTypeAtLocation(node);
     if (!types.mayHoldAny(type)) return;
     const wanted = expected ?? checker.getContextualType(node);
@@ -818,7 +819,8 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
   };
 
   /** `structuredClone(v)` and `Object.assign({}, v)`. */
-  const copyingCall = (call: ts.CallExpression): void => {
+  const copyingCall = (call: ts.CallExpression, called: string | undefined): void => {
+    if (!called || !COPIERS.has(called)) return;
     const by = copierOf(ctx.program, call);
     if (by === "structuredClone") copied(call, by);
     // It returns its target, and what the others hold is still what it was.
@@ -891,9 +893,10 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       for (const arg of node.arguments ?? []) flows(arg);
       spread(node);
       if (ts.isCallExpression(node)) {
+        const called = functionCalled(checker, node);
         passedOn(node);
-        copyingCall(node);
-        freezing(node);
+        copyingCall(node, called);
+        if (called === undefined || FREEZERS.has(called)) freezing(node);
       }
     } else if (
       ts.isVariableDeclaration(node) ||
@@ -1164,15 +1167,41 @@ function withoutCasts(node: ts.Expression): ts.Expression {
   }
 }
 
+/** What has a type of its own that isn't any, and holds none: text, a number, a function. */
+const isLiteral = (node: ts.Expression): boolean =>
+  ts.isLiteralExpression(node) ||
+  ts.isTemplateExpression(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isArrowFunction(node) ||
+  ts.isTypeOfExpression(node) ||
+  ts.isPrefixUnaryExpression(node) ||
+  node.kind === ts.SyntaxKind.TrueKeyword ||
+  node.kind === ts.SyntaxKind.FalseKeyword ||
+  node.kind === ts.SyntaxKind.NullKeyword;
+
+/**
+ * The name of the function that `call` calls, where it is declared; undefined when it may be one of
+ * several. Which of its signatures a call has is a question of its own for every call, and only a
+ * few functions are of interest here. A function has one name of its own, whatever it is
+ * called by; what it is is then read from the signature's declaration.
+ */
+function functionCalled(checker: ts.TypeChecker, call: ts.CallExpression): string | undefined {
+  const type = checker.getTypeAtLocation(call.expression);
+  return type.isUnionOrIntersection() || type.flags & BOUNDED
+    ? undefined
+    : (type.symbol?.name ?? "");
+}
+
+/** By {@link functionCalled}: what {@link copierOf} and {@link freezerOf} tell apart further. */
+const COPIERS: ReadonlySet<string> = new Set(["assign", "structuredClone"]);
+const FREEZERS: ReadonlySet<string> = new Set(["freeze", "frozen"]);
+
 /** The standard function that `call` runs, if it is one that copies a value and keeps its type. */
 function copierOf(
   program: ts.Program,
   call: ts.CallExpression
 ): "Object.assign" | "structuredClone" | undefined {
   const checker = program.getTypeChecker();
-  // The name first: the library's declarations are only parsed when they are read (PEP-072).
-  const { symbol } = checker.getTypeAtLocation(call.expression);
-  if (!/^(assign|structuredClone)$/.test(symbol?.name ?? "")) return undefined;
   const called = checker.getResolvedSignature(call)?.declaration;
   if (!called || ts.isJSDocSignature(called)) return undefined;
   const { fileName } = called.getSourceFile();
@@ -1381,15 +1410,24 @@ const RECORDED: ReadonlySet<string> = new Set([
 function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void {
   const typeOf = (call: ts.Node) =>
     ctx.typeChecker.typeToString(ctx.typeChecker.getTypeAtLocation(call), call);
-  if (ts.isCallExpression(node) && isUncheckedVecFrom(ctx.typeChecker, node)) {
-    record(ctx, "Vec.from", node.expression, typeOf(node));
+  if (ts.isCallExpression(node)) {
+    if (isUncheckedVecFrom(ctx.typeChecker, node)) {
+      record(ctx, "Vec.from", node.expression, typeOf(node));
+    }
+    return;
   }
-  const name = uses.at(node);
-  if (!name) return;
+  if (ts.isSourceFile(node)) return;
   const { parent } = node;
   const called = ts.isCallExpression(parent) && parent.expression === node;
+  // `x.f(…)`, where the function has another name, isn't one of them.
+  const own = called ? functionCalled(ctx.typeChecker, parent) : undefined;
+  if (own !== undefined && !RECORDED.has(own)) return;
+  const name = uses.at(node);
+  if (!name) return;
   record(ctx, name, node, called ? typeOf(parent) : undefined);
 }
+
+const VEC_FROM = "vecFrom";
 
 /**
  * Does `call` run the deprecated `Vec.from<T, N>(array)`, which has no length to
@@ -1397,12 +1435,13 @@ function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void
  * callee is called: `Vec["from"]`, `const { from } = Vec`.
  */
 function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
+  if ((functionCalled(checker, call) ?? VEC_FROM) !== VEC_FROM) return false;
   const called = checker.getResolvedSignature(call);
   const signature = called && isOurs(called) ? called.declaration : undefined;
   return (
     signature !== undefined &&
     ts.isFunctionDeclaration(signature) &&
-    signature.name?.text === "vecFrom" &&
+    signature.name?.text === VEC_FROM &&
     signature.parameters.length === 1 &&
     signature.typeParameters?.length === 2
   );

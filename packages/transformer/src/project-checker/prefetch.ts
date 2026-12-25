@@ -3,8 +3,10 @@
  */
 
 import * as ts from "typescript";
+import { getOrCreateWeak } from "@typesugar/core";
 import type { Api, Ast, Node7, Symbol7, Sync, Type7 } from "./api.js";
 import type { Nodes } from "./nodes.js";
+import { placeOfSymbol } from "./one-place.js";
 import type { Questions } from "./questions.js";
 
 /** Whoever asks about more than one in so many asks about most of them. */
@@ -24,6 +26,10 @@ const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
 
 const isAhead = (method: string): method is Ahead =>
   (METHODS as readonly string[]).includes(method);
+
+/** The node to ask about for the answer about `node`. */
+export const whereToAsk = (method: string, node: ts.Node): ts.Node =>
+  method === "getSymbolAtLocation" ? placeOfSymbol(node) : node;
 
 /** Questions about a file before those that are usual for its places are asked. */
 const BEFORE_THE_USUAL = 10;
@@ -50,7 +56,7 @@ function habitOf(method: Ahead, place: Place): Habit {
 /** The nodes of one file that stand in the same place. */
 interface Place {
   readonly number: number;
-  readonly nodes: ts.Node[];
+  readonly nodes: readonly ts.Node[];
   readonly asked: Record<Ahead, Set<ts.Node>>;
 }
 
@@ -118,7 +124,7 @@ export class InTheSamePlace {
   private ask(about: Record<Ahead, readonly ts.Node[]>): void {
     const { api, checker7, questions } = this;
     const unknown = ofEach((method) =>
-      about[method].flatMap((node) => {
+      [...new Set(about[method].map((node) => whereToAsk(method, node)))].flatMap((node) => {
         const node7 = this.nodes.of(node);
         return node7 && !questions.has(method, [node7]) ? [node7] : [];
       })
@@ -144,13 +150,24 @@ export class InTheSamePlace {
   }
 }
 
-function placesIn(file: ts.SourceFile): Map<number, Place> {
-  const places = new Map<number, Place>();
+/** By place, for every program that has the file. */
+const nodesOfFiles = new WeakMap<ts.SourceFile, ReadonlyMap<number, readonly ts.Node[]>>();
+
+const placesIn = (file: ts.SourceFile): Map<number, Place> =>
+  new Map(
+    [...getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))].map(([number, nodes]) => [
+      number,
+      { number, nodes, asked: ofEach(() => new Set()) },
+    ])
+  );
+
+function nodesByPlace(file: ts.SourceFile): ReadonlyMap<number, readonly ts.Node[]> {
+  const places = new Map<number, ts.Node[]>();
   const visit = (node: ts.Node): void => {
     const number = placeOf(node);
-    const place = places.get(number);
-    if (place) place.nodes.push(node);
-    else places.set(number, { number, nodes: [node], asked: ofEach(() => new Set()) });
+    const nodes = places.get(number);
+    if (nodes) nodes.push(node);
+    else places.set(number, [node]);
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(file, visit);

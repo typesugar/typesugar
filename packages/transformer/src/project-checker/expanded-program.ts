@@ -582,7 +582,7 @@ const NEEDS: ReadonlyMap<string, (file: ts.SourceFile) => boolean> = new Map([
 ]);
 
 function hasUsing(file: ts.SourceFile): boolean {
-  if (!file.text.includes("using")) return false;
+  if (!/\busing\s+[\w$]+\s*[:=]/.test(file.text)) return false;
   let isFound = false;
   forEachDescendant(file, (node) => {
     // `await using` has this flag too.

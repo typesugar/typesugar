@@ -69,6 +69,20 @@ const BUILTIN_METHOD_RECEIVER_NAMES: ReadonlySet<string> = new Set([
   "AsyncGenerator",
 ]);
 
+/** The typeclasses that declare `methodName` and whose method syntax the file has activated. */
+export function activatedCandidates(
+  ctx: MacroContextImpl,
+  methodName: string
+): ReturnType<typeof getMethodCandidates> {
+  const { fileName } = ctx.sourceFile;
+  const activated = globalResolutionScope.getActivatedMethodSyntax(fileName);
+  const defined = globalResolutionScope.getDefinedTypeclasses(fileName);
+  if (activated.size === 0 && defined.size === 0) return [];
+  const typeclasses =
+    defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
+  return getMethodCandidates(ctx.program, typeclasses, methodName);
+}
+
 /**
  * Is `type` one of the built-in container types above? The name only counts
  * for a symbol of the global scope, so a user module's own `Generator` is not
@@ -158,18 +172,9 @@ export function tryResolveTypeclassMethod(
   // instance, whatever is activated and whatever members `x` has.
   const isExtend = isExtendFallbackCall(node);
 
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForMethods =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activatedForMethods.size === 0 && !isExtend) return undefined;
-
   const candidates = isExtend
     ? getTypeclassesDeclaringMethod(ctx.program, methodName)
-    : getMethodCandidates(ctx.program, activatedForMethods, methodName);
+    : activatedCandidates(ctx, methodName);
   if (candidates.length === 0) return undefined;
 
   // A call receiver that is itself an expression-macro invocation
@@ -360,21 +365,15 @@ export function inferMethodSugarCallType(
   if (!receiverType || !ctx.isTypeReliable(receiverType)) return undefined;
   if (receiverType.getProperty(methodName)) return undefined;
 
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activated =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activated.size === 0) return undefined;
+  const candidates = activatedCandidates(ctx, methodName);
+  if (candidates.length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType).filter(
     (view) => !isBuiltinMethodReceiver(view.type)
   );
   let found: TypeclassRef | undefined;
   let result: ts.Type | undefined;
-  for (const { typeclass } of getMethodCandidates(ctx.program, activated, methodName)) {
+  for (const { typeclass } of candidates) {
     const view = views.find((v) => hasInstance(ctx, v.type, typeclass));
     if (!view) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite

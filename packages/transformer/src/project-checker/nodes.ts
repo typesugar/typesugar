@@ -23,13 +23,21 @@ const HERITAGE: Record<number, string> = {
   [ts.SyntaxKind.PropertyAccessExpression]: "QualifiedName",
 };
 
+/** The counterparts of the nodes of one file, as far as they were looked for. */
+interface Pairs {
+  readonly file7: Node7;
+  readonly to7: Map<ts.Node, Node7>;
+  readonly to6: Map<Node7, ts.Node>;
+}
+
+/** For the whole process: after an edit, both programs have most files as they were. */
+const pairsOfFiles = new WeakMap<ts.SourceFile, Pairs>();
+
 export class Nodes {
-  private readonly to7 = new Map<ts.Node, Node7>();
-  private readonly to6 = new Map<Node7, ts.Node>();
   private readonly kinds6 = new Map<number, ts.SyntaxKind>();
   private readonly kinds7 = new Map<ts.SyntaxKind, number>();
   private readonly heritage = new Map<ts.SyntaxKind, number>();
-  private readonly files = new Map<ts.SourceFile, Node7>();
+  private readonly files = new Map<ts.SourceFile, Pairs>();
 
   constructor(
     private readonly program: ts.Program,
@@ -73,9 +81,9 @@ export class Nodes {
   of(from: ts.Node | undefined): Node7 | undefined {
     const node = from && ts.getParseTreeNode(from);
     if (!node) return undefined;
-    const known = this.to7.get(node);
-    if (known) return known;
     const file = node.getSourceFile() as ts.SourceFile | undefined; // none in a tree that isn't a file's
+    const known = file && this.files.get(file)?.to7.get(node);
+    if (known) return known;
     if (!file || (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file)) {
       const at = file ? ` at ${placeOf(file, node.pos)}` : "";
       throw this.failures.record(
@@ -86,13 +94,14 @@ export class Nodes {
     if (ts.isOmittedExpression(node)) return undefined;
 
     // Down from the nearest ancestor that is known.
+    const pairs = this.file(file);
     const path: ts.Node[] = [];
     let at: ts.Node = node;
-    for (; at !== file && !this.to7.has(at); at = at.parent) path.push(at);
-    let found: Node7 | undefined = at === file ? this.file(file) : this.to7.get(at);
+    for (; !pairs.to7.has(at); at = at.parent) path.push(at);
+    let found = pairs.to7.get(at);
     for (let i = path.length - 1; found && i >= 0; i--) {
-      this.pairChildren(path[i].parent, found);
-      found = this.to7.get(path[i]);
+      this.pairChildren(pairs, path[i].parent, found);
+      found = pairs.to7.get(path[i]);
     }
     if (found) return found;
     throw this.failures.record(
@@ -106,18 +115,21 @@ export class Nodes {
     const node7 = this.failures.ask("reading a declaration", () => handle.resolve());
     if (!node7)
       throw this.failures.record(`it names a node of ${handle.path} that it doesn't have`);
-    const known = this.to6.get(node7);
-    if (known) return known;
     const file = this.fileOf(handle);
-    this.file(file);
+    const { to6, to7 } = this.file(file);
+    const known = to6.get(node7);
+    if (known) return known;
 
     const path: Node7[] = [];
     let at: Node7 = node7;
-    for (; at && !this.to6.has(at); at = at.parent) path.push(at);
-    let found = at && this.to6.get(at);
+    for (; at && !to6.has(at); at = at.parent) path.push(at);
+    let found = at && to6.get(at);
     for (let i = path.length - 1; found && i >= 0; i--) {
       const child = this.childLike(found, path[i]);
-      if (child) this.pair(child, path[i]);
+      if (child) {
+        to6.set(path[i], child);
+        to7.set(child, path[i]);
+      }
       found = child;
     }
     if (found) return found;
@@ -144,25 +156,27 @@ export class Nodes {
   }
 
   /** The counterpart of a file, whose text has to be the same. */
-  private file(file: ts.SourceFile): Node7 {
+  private file(file: ts.SourceFile): Pairs {
     const known = this.files.get(file);
     if (known) return known;
     const file7 = this.failures.ask("reading a file", () =>
       this.program7.getSourceFile(file.fileName)
     );
     if (!file7) throw this.failures.record(`it didn't load ${file.fileName}`);
+    const before = pairsOfFiles.get(file);
+    if (before?.file7 === file7) {
+      this.files.set(file, before);
+      return before;
+    }
     // A declaration file comes from the disk for both; reading its text here costs more
     // than matching it does.
     const isSame = file.isDeclarationFile ? file7.end === file.end : file7.text === file.text;
     if (!isSame) throw this.failures.record(`it read another text of ${file.fileName}`);
-    this.files.set(file, file7);
-    this.pair(file, file7);
-    return file7;
-  }
-
-  private pair(node: ts.Node, node7: Node7): void {
-    this.to7.set(node, node7);
-    this.to6.set(node7, node);
+    const to7 = new Map<ts.Node, Node7>([[file, file7]]);
+    const pairs = { file7, to7, to6: new Map<Node7, ts.Node>([[file7, file]]) };
+    this.files.set(file, pairs);
+    pairsOfFiles.set(file, pairs);
+    return pairs;
   }
 
   private isPair(node: ts.Node, node7: Node7): boolean {
@@ -174,7 +188,11 @@ export class Nodes {
   }
 
   /** Pairs all the children at once: a file's nodes are mostly asked about together. */
-  private pairChildren(parent: ts.Node, parent7: Node7): void {
+  private pairChildren({ to7, to6 }: Pairs, parent: ts.Node, parent7: Node7): void {
+    const pair = (node: ts.Node, node7: Node7): void => {
+      to7.set(node, node7);
+      to6.set(node7, node);
+    };
     const children7: Node7[] = [];
     parent7.forEachChild((child) => void children7.push(child));
     const docs7 = (parent7 as { jsDoc?: readonly Node7[] }).jsDoc;
@@ -185,12 +203,12 @@ export class Nodes {
       const same = children7[next];
       if (same && this.isPair(child, same)) {
         next++;
-        this.pair(child, same);
+        pair(child, same);
         continue;
       }
       const index = children7.findIndex((child7) => this.isPair(child, child7));
       if (index < 0) continue;
-      this.pair(child, children7[index]);
+      pair(child, children7[index]);
       next = index + 1;
     }
   }

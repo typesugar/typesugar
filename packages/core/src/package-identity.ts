@@ -107,10 +107,14 @@ export function declaredExportOf(
   }
 }
 
-/** {@link declaredExportOf}, for a symbol the checker has already found. */
+/**
+ * {@link declaredExportOf}, for a symbol the checker has already found. Whoever looks for some
+ * exports says which with `isWanted`: what isn't one needn't be looked for in its file's exports.
+ */
 export function declaredExportOfSymbol(
   checker: ts.TypeChecker,
-  found: ts.Symbol
+  found: ts.Symbol,
+  isWanted?: (module: string, name: string) => boolean
 ): { module: string; name: string } | undefined {
   let symbol = found;
   while (symbol.flags & ts.SymbolFlags.Alias) {
@@ -122,7 +126,7 @@ export function declaredExportOfSymbol(
   // A script exports nothing.
   if (!file || !ts.isExternalModule(file)) return undefined;
   const module = packageNameOfFile(file.fileName);
-  if (!module) return undefined;
+  if (!module || isWanted?.(module, symbol.name) === false) return undefined;
   // Only what its file exports is part of a package's identity: a local
   // function that happens to share an export's name (in the same package)
   // is not that export.

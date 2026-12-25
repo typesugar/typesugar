@@ -27,6 +27,7 @@ import {
   getInstanceName,
   rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
+  mayBeInstance,
   collectMethodFreeNames,
   collectMethodLocalBindings,
   forEachMethodFreeReference,
@@ -856,6 +857,7 @@ function resolveDictForIdentifier(
   let extractFrom: ts.Expression | undefined;
 
   if (!isSyntheticNode(ident) && ident.parent) {
+    if (!mayBeInstance(ident)) return undefined;
     try {
       symbol = ctx.typeChecker.getSymbolAtLocation(ident);
     } catch (error) {
@@ -1994,7 +1996,7 @@ export function tryAutoSpecialize(
     // and the spread may pass the caller's own.
     if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
-    if (!argName) continue;
+    if (!argName || (ts.isIdentifier(arg) && !mayBeInstance(arg))) continue;
 
     let methods = tryExtractInstanceFromSource(ctx, arg);
 

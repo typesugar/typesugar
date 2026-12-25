@@ -22,6 +22,8 @@ import {
   cloneNodeDeep,
   declarationsWithCode,
   extractTypeArgumentsContent,
+  bindingOf,
+  isMadeAtRunTime,
   isSyntheticNode,
 } from "@typesugar/core";
 import {
@@ -874,6 +876,28 @@ function propertyIsValueOf(
 }
 
 /**
+ * Could `expression` name an instance whose methods can be read, which is a variable with an
+ * object literal? Read from the code as written: most of what a call is given is a parameter or
+ * what another call returned, and the type checker needn't be asked about it.
+ */
+export function mayBeInstance(expression: ts.Expression, depth = MAX_RESOLUTION_DEPTH): boolean {
+  const named = unwrapExpression(expression);
+  if (depth <= 0) return true;
+  if (ts.isObjectLiteralExpression(named)) return true;
+  // Only a factory without parameters can be read (resolveInstanceObjectLiteral).
+  if (ts.isCallExpression(named)) return named.arguments.length === 0;
+  if (ts.isPropertyAccessExpression(named)) return !isMadeAtRunTime(named);
+  if (!ts.isIdentifier(named)) return false;
+  const binding = bindingOf(named);
+  if (!binding || ts.isImportSpecifier(binding) || ts.isImportClause(binding)) return true;
+  return (
+    ts.isVariableDeclaration(binding) &&
+    !!binding.initializer &&
+    mayBeInstance(binding.initializer, depth - 1)
+  );
+}
+
+/**
  * Try to extract instance methods from source for auto-specialization.
  *
  * Accepts instances that are `@impl`-annotated OR carry a
@@ -887,7 +911,7 @@ export function tryExtractInstanceFromSource(
   argExpr: ts.Expression
 ): DictMethodMap | undefined {
   const argName = getInstanceName(argExpr);
-  if (!argName) return undefined;
+  if (!argName || !mayBeInstance(argExpr)) return undefined;
 
   try {
     const checker = ctx.typeChecker;

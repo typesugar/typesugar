@@ -32,6 +32,7 @@ import {
   chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
+  mayImportExtension,
   extensionCallReturnType,
   isExtendFallbackCall,
 } from "@typesugar/macros";
@@ -51,6 +52,7 @@ import {
   TS9001,
   globalResolutionScope,
   isInOptedOutScope,
+  bindingOf,
   isSyntheticNode,
   preserveSourceMap,
   getProgramTypeRewrites,
@@ -79,7 +81,7 @@ import { moduleSpecifierFor } from "./module-specifier.js";
 import { generatedScopesOf } from "./generated-scope.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
-import { inferMethodSugarCallType } from "./method-sugar.js";
+import { activatedCandidates, inferMethodSugarCallType } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -304,6 +306,9 @@ export function tryRewriteExtensionMethod(
   const guarded = checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node);
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
+  const env = { checker: ctx.typeChecker, program: ctx.program };
+  const mayBeLocal = mayHaveLocalExtension(ctx.sourceFile, methodName, env);
+  if (!mayBeLocal && !mayImportExtension(ctx.sourceFile, methodName, env)) return undefined;
 
   let receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
 
@@ -318,11 +323,7 @@ export function tryRewriteExtensionMethod(
   }
 
   if (!ctx.isTypeReliable(receiverType)) {
-    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, {
-      checker: ctx.typeChecker,
-      program: ctx.program,
-    });
-    if (couldBeExtension) {
+    if (mayBeLocal) {
       ctx.reportWarning(
         node,
         `typesugar skipped extension method '${methodName}' rewrite because the receiver type could not be resolved. Fix upstream type errors first.`
@@ -444,6 +445,7 @@ export function reportUnrewrittenSugaredReceiverCall(
 ): void {
   if (isSyntheticNode(node) || !ts.isPropertyAccessExpression(node.expression)) return;
   const receiver = node.expression.expression;
+  if (!mayBeSugar(ctx, receiver)) return;
   const methodName = node.expression.name.text;
   const checker = ctx.typeChecker;
   try {
@@ -460,6 +462,30 @@ export function reportUnrewrittenSugaredReceiverCall(
       `would fail at run time. Call it as a function (${methodName}(receiver, ...)) or give the ` +
       `receiver a type annotation.`
   );
+}
+
+/**
+ * Could {@link inferSugaredExpressionType} find a type for `expression` that the checker hasn't?
+ * Read from the code as written, without asking for a type.
+ */
+function mayBeSugar(ctx: MacroContextImpl, expression: ts.Expression, depth = 0): boolean {
+  if (depth > 32 || isSyntheticNode(expression)) return false;
+  if (ts.isParenthesizedExpression(expression)) {
+    return mayBeSugar(ctx, expression.expression, depth + 1);
+  }
+  if (ts.isCallExpression(expression)) {
+    if (!ts.isPropertyAccessExpression(expression.expression)) return false;
+    const method = expression.expression.name.text;
+    const env = { checker: ctx.typeChecker, program: ctx.program };
+    return (
+      mayImportExtension(ctx.sourceFile, method, env) || activatedCandidates(ctx, method).length > 0
+    );
+  }
+  if (!ts.isIdentifier(expression)) return false;
+  const binding = bindingOf(expression);
+  if (!binding) return true;
+  if (!ts.isVariableDeclaration(binding) || binding.type || !binding.initializer) return false;
+  return mayBeSugar(ctx, binding.initializer, depth + 1);
 }
 
 /**

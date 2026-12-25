@@ -38,6 +38,7 @@ import {
   isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
+  isMadeAtRunTime,
   isSyntheticNode,
   labeledStatementsIn,
   preserveSourceMap,
@@ -2321,6 +2322,7 @@ class MacroTransformer {
    * receiver the checker can't see keep the name-based resolution.
    */
   private isMissingMemberOfValue(access: ts.PropertyAccessExpression): boolean {
+    if (isMadeAtRunTime(access)) return true;
     if (isSyntheticNode(access) || !isNodeInProgram(this.ctx.program, access)) return false;
     const checker = this.ctx.typeChecker;
     try {

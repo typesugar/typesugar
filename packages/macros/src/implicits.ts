@@ -84,7 +84,7 @@ import {
   type WantedArgument,
 } from "./type-arguments.js";
 import { BindingTypes } from "./binding-types.js";
-import { reportUnfilledDefaults } from "./unfilled-implicits.js";
+import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
@@ -743,6 +743,7 @@ export function transformImplicitsCall(
   let decl: ts.SignatureDeclaration | undefined;
   let resolvedSig: ts.Signature | undefined;
   try {
+    if (!hasImplicitDefaults(ctx)) return undefined;
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
     // A declaration file has no defaults: only `f.call(…)` can lead to one that has.

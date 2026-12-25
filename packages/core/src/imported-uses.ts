@@ -115,9 +115,10 @@ export class ImportedUses {
   private exportOf(symbol: ts.Symbol | undefined): string | undefined {
     if (!symbol) return undefined;
     if (!this.found.has(symbol)) {
-      const target = declaredExportOfSymbol(this.checker, this.heldBy(symbol));
-      const isOne = target?.module === this.module && this.exports.has(target.name);
-      this.found.set(symbol, isOne ? target.name : undefined);
+      const isWanted = (module: string, name: string) =>
+        module === this.module && this.exports.has(name);
+      const target = declaredExportOfSymbol(this.checker, this.heldBy(symbol), isWanted);
+      this.found.set(symbol, target?.name);
     }
     return this.found.get(symbol);
   }

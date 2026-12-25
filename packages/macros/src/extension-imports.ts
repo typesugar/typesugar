@@ -53,6 +53,7 @@ import * as ts from "typescript";
 import {
   acceptsArgumentCount,
   eraseGenericReturnType,
+  getOrCreateWeak,
   isJSDocTagAtLineStart,
   isSyntheticNode,
   receiverMatchesFirstParam,
@@ -96,6 +97,76 @@ export interface ImportedExtensionMatch {
   /** What the call runs, for de-duplication ({@link extensionTarget}). */
   target: ExtensionTarget | undefined;
 }
+
+/** Per program and file: which methods {@link mayImportExtension} found an import for. */
+const importedMethods = new WeakMap<ts.Program, WeakMap<ts.SourceFile, Map<string, boolean>>>();
+
+/**
+ * Could an import of the file provide `methodName` for some receiver? Where none could, the
+ * receiver's type needn't be asked. {@link findImportedExtensionMatches} decides for one receiver.
+ */
+export function mayImportExtension(
+  sourceFile: ts.SourceFile,
+  methodName: string,
+  { checker, program }: Pick<ExtensionImportEnv, "checker"> & { readonly program: ts.Program }
+): boolean {
+  const byFile = getOrCreateWeak(importedMethods, program, () => new WeakMap());
+  const byName = getOrCreateWeak(byFile, sourceFile, () => new Map<string, boolean>());
+  let may = byName.get(methodName);
+  if (may === undefined) {
+    may = providersIn(sourceFile).some(({ ident, optedIn }) => {
+      if (ident.text === methodName) return true;
+      try {
+        if (!optedIn && !isVariable(checker, ident)) return false;
+        const symbol = checker.getSymbolAtLocation(ident);
+        const member = symbol && checker.getTypeOfSymbol(symbol).getProperty(methodName);
+        return !!member && !isDefaultLibMember(member, program);
+      } catch {
+        // "Maybe": findImportedExtensionMatches asks again, and warns if it fails.
+        return true;
+      }
+    });
+    byName.set(methodName, may);
+  }
+  return may;
+}
+
+/** An import that can provide extensions. */
+interface ExtensionProvider {
+  readonly ident: ts.Identifier;
+  readonly importSource: string;
+  readonly optedIn: boolean;
+}
+
+const providers = new WeakMap<ts.SourceFile, readonly ExtensionProvider[]>();
+
+/** The names a file's imports give a value, in order. */
+const providersIn = (sourceFile: ts.SourceFile): readonly ExtensionProvider[] =>
+  getOrCreateWeak(providers, sourceFile, () =>
+    sourceFile.statements.filter(ts.isImportDeclaration).flatMap((stmt) => {
+      const clause = stmt.importClause;
+      // A type-only binding is erased from the emit, so a call through it
+      // would throw at run time: never a provider, tag or not.
+      if (!clause || clause.isTypeOnly) return [];
+      const importSource = ts.isStringLiteral(stmt.moduleSpecifier)
+        ? stmt.moduleSpecifier.text
+        : "unknown";
+      const tagged = hasExtensionImportTag(stmt);
+      const { namedBindings, name } = clause;
+      const found: ExtensionProvider[] = [];
+      if (namedBindings && ts.isNamedImports(namedBindings)) {
+        for (const spec of namedBindings.elements) {
+          if (!spec.isTypeOnly) found.push({ ident: spec.name, importSource, optedIn: tagged });
+        }
+      }
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) {
+        // `import * as X` is itself the opt-in.
+        found.push({ ident: namedBindings.name, importSource, optedIn: true });
+      }
+      if (name) found.push({ ident: name, importSource, optedIn: tagged });
+      return found;
+    })
+  );
 
 /**
  * Every import of `env.sourceFile` that provides `methodName` for
@@ -161,27 +232,8 @@ export function findImportedExtensionMatches(
     matches.push({ ext, importSource, ident, target });
   };
 
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt)) continue;
-    const clause = stmt.importClause;
-    if (!clause) continue;
-    const importSource = ts.isStringLiteral(stmt.moduleSpecifier)
-      ? stmt.moduleSpecifier.text
-      : "unknown";
-    // A type-only binding is erased from the emit, so a call through it
-    // would throw at run time: never a provider, tag or not.
-    if (clause.isTypeOnly) continue;
-    const tagged = hasExtensionImportTag(stmt);
-    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-      for (const spec of clause.namedBindings.elements) {
-        if (!spec.isTypeOnly) consider(spec.name, importSource, tagged);
-      }
-    }
-    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
-      // `import * as X` is itself the opt-in.
-      consider(clause.namedBindings.name, importSource, true);
-    }
-    if (clause.name) consider(clause.name, importSource, tagged);
+  for (const { ident, importSource, optedIn } of providersIn(sourceFile)) {
+    consider(ident, importSource, optedIn);
   }
   return matches;
 }

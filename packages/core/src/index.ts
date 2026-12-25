@@ -498,6 +498,7 @@ export {
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
+export { bindingOf, isMadeAtRunTime, type Binding } from "./bindings.js";
 export { keepFor, registerKeep, type Keep } from "./kept.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the

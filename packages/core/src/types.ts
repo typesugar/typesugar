@@ -854,6 +854,9 @@ export interface MacroRegistry {
    */
   getCandidates(name: string, kind: MacroDefinition["kind"]): readonly MacroDefinition[];
 
+  /** Is any macro of `kind` registered? */
+  hasKind(kind: MacroDefinition["kind"]): boolean;
+
   /** Get all registered macros */
   getAll(): MacroDefinition[];
 }

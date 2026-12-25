@@ -13,7 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { InTheSameList, InTheSamePlace } from "./prefetch.js";
+import { InTheSameList, InTheSamePlace, whereToAsk } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -87,9 +87,10 @@ export function createChecker(
 
   /** A question about a node; undefined for a node that 7 can't know. */
   const at = <T>(method: Method, node: ts.Node): T | undefined => {
-    const node7 = counterpart(node);
+    const written = ts.getParseTreeNode(node);
+    const node7 = written && counterpart(whereToAsk(method, written));
     if (!node7) return undefined;
-    inTheSamePlace.beforeAsking(method, ts.getParseTreeNode(node)!, node7);
+    inTheSamePlace.beforeAsking(method, written, node7);
     return ask<T>(method, node7);
   };
   const typeAt = (method: Method, node: ts.Node) => objects.type(at<Type7>(method, node));
