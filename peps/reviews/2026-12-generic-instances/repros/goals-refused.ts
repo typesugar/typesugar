@@ -1,11 +1,21 @@
-import { type Eq, eqSet, eqNumber, eqString } from "@typesugar/std";
-type Loop = Map<string, Loop>;
-type Grow<A> = Set<Grow<A[]>>;
-type Json = string | Json[];
+// Declarations that can't be generic instances (each prints TS9012), and types that have no end.
+import type { Eq } from "@typesugar/std";
+interface Box<T> { value: T }
+interface Row<K, V> { k: K; v: V }
 /** @impl Eq<A> */ export declare function eqAny<A>(): Eq<A>;
 /** @impl Eq<A> */ export declare function eqReverse<A>(E: Eq<A>): Eq<A>;
 /** @impl Eq<Box<A>> */ export declare function eqBoxBy<A>(E: (a: A, b: A) => boolean): Eq<Box<A>>;
 /** @impl Eq<Box<A>> */ export declare function eqBoxOther<A, B>(E: Eq<B>): Eq<Box<A>>;
 /** @impl Eq<Box<A>> */ export declare function eqBoxOfSet<A>(E: Eq<Set<A>>): Eq<Box<A>>;
-interface Box<T> { value: T }
-interface Goals { a: Eq<Loop>; b: Eq<Grow<string>>; c: Eq<Set<Json>> }
+/** @impl Eq<{ v: A }> */ export declare function eqShape<A>(E: Eq<A>): Eq<{ v: A }>;
+/** @impl Eq<Row<K, V>> */ export declare function eqRow<K extends string, V extends Record<K, number>>(): Eq<Row<K, V>>;
+type Loop = Map<string, Loop>;
+type Grow<A> = Set<Grow<A[]>>;
+type Wide<A> = Map<Wide<A[]>, Wide<A[]>>;
+type Json = string | Json[];
+interface Goals {
+  a: Eq<Loop>; // => the type contains itself: Eq<Loop> needs Eq<Loop>
+  b: Eq<Grow<string>>; // => still growing after 32 levels: Eq<Grow<string>> needs Eq<Grow<string[]>>
+  c: Eq<Wide<string>>; // => still growing after 32 levels: Eq<Wide<string>> needs Eq<Wide<string[]>>
+  d: Eq<Set<Json>>; // => no instance: Eq<Set<Json>> needs Eq<Json>
+}

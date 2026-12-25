@@ -1,97 +1,197 @@
-// Prototype of the matching step: finds tagged generic instance functions among the exports of the modules a file
-// imports, matches their heads to a goal through the checker, and builds the dictionary expression.
+// Prototype of PEP-073's matching. Finds concrete and generic instances in a file and in the modules it imports,
+// matches them to goals through the checker, and prints the expression to emit, or the error.
+//   node match.mjs <goals file> [name of an exported function to treat as tagged]...
+// A goal is a member of an interface called Goals. `// => text` after it is the answer it must give.
 import ts from "typescript";
 import path from "node:path";
 const [file, ...heads] = process.argv.slice(2);
 const TAGGED = new Set(heads); // stands in for the @impl tag, which std's functions don't have yet
-const cfg = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, skipLibCheck: true, noEmit: true, types: [] };
-const program = ts.createProgram([path.resolve(file)], cfg);
+const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, skipLibCheck: true, noEmit: true, types: [] };
+const program = ts.createProgram([path.resolve(file)], options);
 let calls = 0;
 const checker = new Proxy(program.getTypeChecker(), { get: (c, k) => (...a) => (calls++, c[k](...a)) });
 const sf = program.getSourceFile(path.resolve(file));
-const unalias = (s) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
-const isRef = (t) => !!(t.flags & ts.TypeFlags.Object) && !!(t.objectFlags & ts.ObjectFlags.Reference);
+const { TypeFlags: T, ObjectFlags: O, SymbolFlags: S } = ts;
+const unalias = (s) => (s && s.flags & S.Alias ? checker.getAliasedSymbol(s) : s);
+const isRef = (t) => !!(t.flags & T.Object) && !!(t.objectFlags & O.Reference);
 const text = (t) => checker.typeToString(t);
-// ---- candidates
+const tags = (d, name) => ts.getJSDocTags(d).filter((t) => t.tagName.text === name);
+const show = ({ tc, arg }) => `${tc.name}<${text(arg)}>`;
+const isPackage = (d) => d.getSourceFile().fileName.includes("/node_modules/");
+const some = (node, test) => test(node) || !!ts.forEachChild(node, (c) => some(c, test) || undefined);
+
+// ---- instances in scope: the file is near 1, a name it imports 2, another export of a module it imports 3
 const instances = [], generics = [];
-const typeclassApplied = (t) => (isRef(t) && t.symbol && ts.getJSDocTags(t.symbol.declarations[0]).some((x) => x.tagName.text === "typeclass") ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
+const applied = (t) => (isRef(t) && t.symbol && tags(t.symbol.declarations[0], "typeclass").length ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
 const mentions = (t, p) => t === p || (t.aliasTypeArguments ?? []).some((a) => mentions(a, p)) || (isRef(t) && checker.getTypeArguments(t).some((a) => a !== t && mentions(a, p)));
+/** The type parameter's constraint as written: `getBaseConstraintOfType` gives `unknown` for `B extends A`. */
+const constraintNode = (p) => p.symbol.declarations.find(ts.isTypeParameterDeclaration)?.constraint;
+const names = (node, p) => some(node, (n) => ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === p.symbol);
 function declarationFault(head, params, needs) {
   if (!head) return "it doesn't return a typeclass applied to a type";
   if (params.includes(head.arg)) return `${text(head.arg)} alone would fit every type`;
+  if (!head.arg.aliasTypeArguments && !isRef(head.arg)) return `${text(head.arg)} has no name of its own`;
   for (const n of needs) {
     if (!n) return "a parameter isn't a typeclass instance";
-    if (!params.includes(n.arg)) return `it needs ${n.tc.name}<${text(n.arg)}>, which isn't for one of its own type parameters`;
-    if (!mentions(head.arg, n.arg)) return `nothing in ${text(head.arg)} says what ${text(n.arg)} is`;
+    if (!params.includes(n.arg)) return `it needs ${show(n)}, which isn't for one of its own type parameters`;
+  }
+  for (const p of params) {
+    if (!mentions(head.arg, p)) return `nothing in ${text(head.arg)} says what ${text(p)} is`;
+    const limit = constraintNode(p);
+    if (limit && !params.includes(checker.getTypeFromTypeNode(limit)) && params.some((q) => names(limit, q))) return `the constraint ${limit.getText()} is made from another type parameter`;
   }
 }
-function scan(sym, stage) {
-  const target = unalias(sym);
-  for (const d of target.declarations ?? []) {
+function scan(sym, near, module) {
+  for (const d of unalias(sym).declarations ?? []) {
+    const from = { name: sym.name, near, module, isPackage: isPackage(d) };
     if (ts.isVariableDeclaration(d) && d.type) {
-      const head = typeclassApplied(checker.getTypeFromTypeNode(d.type));
-      if (head) instances.push({ name: sym.name, stage, ...head });
-    } else if (ts.isFunctionDeclaration(d) && (TAGGED.has(sym.name) || ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
-      const sig = checker.getSignatureFromDeclaration(d);
-      const head = typeclassApplied(checker.getReturnTypeOfSignature(sig));
-      const params = (sig.getTypeParameters() ?? []);
-      const needs = sig.getParameters().map((p) => typeclassApplied(checker.getTypeOfSymbol(p)));
-      const wrong = declarationFault(head, params, needs);
-      if (wrong) console.log(`${sym.name}: not an instance: ${wrong}`);
-      else generics.push({ name: sym.name, stage, params, needs, ...head });
+      const head = applied(checker.getTypeFromTypeNode(d.type));
+      if (head) instances.push({ ...from, ...head });
+    } else if (ts.isFunctionDeclaration(d) && (TAGGED.has(sym.name) || tags(d, "impl").length)) {
+      const signature = checker.getSignatureFromDeclaration(d);
+      const head = applied(checker.getReturnTypeOfSignature(signature));
+      const params = signature.getTypeParameters() ?? [];
+      const needs = signature.getParameters().map((p) => applied(checker.getTypeOfSymbol(p)));
+      const fault = declarationFault(head, params, needs);
+      if (fault) console.log(`TS9012 ${sym.name}: ${fault}`);
+      else generics.push({ ...from, params, needs, ...head });
     }
   }
 }
-for (const s of checker.getSymbolsInScope(sf.endOfFileToken, ts.SymbolFlags.Value)) if (s.declarations?.some((d) => d.getSourceFile() === sf && !ts.isImportSpecifier(d))) scan(s, 1);
+for (const s of checker.getSymbolsInScope(sf.endOfFileToken, S.Value)) if (s.declarations?.some((d) => d.getSourceFile() === sf && !ts.isImportSpecifier(d))) scan(s, 1, sf);
 for (const st of sf.statements) if (ts.isImportDeclaration(st)) {
   const m = checker.getSymbolAtLocation(st.moduleSpecifier);
-  if (m) for (const e of checker.getExportsOfModule(m)) scan(e, 2);
+  const bindings = st.importClause?.namedBindings;
+  const named = new Set(bindings && ts.isNamedImports(bindings) ? bindings.elements.map((e) => (e.propertyName ?? e.name).text) : []);
+  if (m) for (const e of checker.getExportsOfModule(m)) scan(e, named.has(e.name) ? 2 : 3, m);
 }
+
 // ---- one-way matching of a head to a goal
+const isSameTuple = (a, b) => checker.isTupleType(a) && checker.isTupleType(b) && a.target.readonly === b.target.readonly && a.target.elementFlags.length === b.target.elementFlags.length && a.target.elementFlags.every((f, i) => f === b.target.elementFlags[i]);
 function match(head, goal, params, bound) {
   if (params.includes(head)) {
-    const had = bound.get(head);
-    if (had) return had === goal;
-    const limit = checker.getBaseConstraintOfType(head);
-    if (limit && !(limit.flags & ts.TypeFlags.Unknown) && !checker.isTypeAssignableTo(goal, limit)) return false;
+    if (bound.has(head)) return bound.get(head) === goal;
     bound.set(head, goal);
     return true;
   }
   if (head === goal) return true;
   const all = (a, b) => a.length === b.length && a.every((h, i) => match(h, b[i], params, bound));
   if (head.aliasSymbol && head.aliasSymbol === goal.aliasSymbol) return all(head.aliasTypeArguments ?? [], goal.aliasTypeArguments ?? []);
-  if (isRef(head) && isRef(goal) && head.target === goal.target) return all(checker.getTypeArguments(head), checker.getTypeArguments(goal));
+  if (isRef(head) && isRef(goal) && (head.target === goal.target || isSameTuple(head, goal))) return all(checker.getTypeArguments(head), checker.getTypeArguments(goal));
   // An index signature is what `Record<K, V>` means when K is string or number.
-  if (!(head.objectFlags & ts.ObjectFlags.Mapped) || head.aliasTypeArguments?.length !== 2) return false;
-  const g = checker.getIndexInfosOfType(goal);
-  if (g.length === 1 && goal.getProperties().length === 0)
-    return match(head.aliasTypeArguments[0], g[0].keyType, params, bound) && match(head.aliasTypeArguments[1], g[0].type, params, bound);
-  return false;
+  if (!(head.objectFlags & O.Mapped) || head.aliasTypeArguments?.length !== 2) return false;
+  const index = checker.getIndexInfosOfType(goal);
+  return index.length === 1 && goal.getProperties().length === 0 && all(head.aliasTypeArguments, [index[0].keyType, index[0].type]);
 }
-const scanned = calls;
-let steps = 0;
-function resolve({ tc, arg }, chain = []) {
-  steps++;
-  if (chain.some((c) => c.arg === arg && c.tc === tc)) return fail([...chain, { tc, arg }], "the type contains itself");
-  if (chain.length >= LIMIT) return `!! ${LIMIT} levels deep, starting at ${chain[0].tc.name}<${text(chain[0].arg)}>`;
-  const own = instances.filter((i) => i.tc === tc && (i.arg === arg || (checker.isTypeAssignableTo(i.arg, arg) && checker.isTypeAssignableTo(arg, i.arg))));
-  const here = [...chain, { tc, arg }];
-  if (own.length) { const s = Math.min(...own.map((i) => i.stage)); const best = own.filter((i) => i.stage === s); return best.length === 1 ? best[0].name : fail(here, `ambiguous: ${best.map((b) => b.name)}`); }
-  const fits = generics.flatMap((g) => { const bound = new Map(); return g.tc === tc && match(g.arg, arg, g.params, bound) ? [{ g, bound }] : []; });
-  if (!fits.length) return fail(here, "no instance");
-  const s = Math.min(...fits.map((f) => f.g.stage)), best = fits.filter((f) => f.g.stage === s);
-  if (best.length > 1) return fail(here, `ambiguous: ${best.map((b) => b.g.name)}`);
-  const { g, bound } = best[0];
-  const inst = (t) => bound.get(t) ?? t; // needs are bare parameters in this prototype
-  const args = g.needs.map((n) => resolve({ tc: n.tc, arg: inst(n.arg) }, here));
-  return `${g.name}(${args.join(", ")})`;
+function fits(g, goal) {
+  const bound = new Map();
+  if (g.tc !== goal.tc || !match(g.arg, goal.arg, g.params, bound)) return;
+  for (const p of g.params) {
+    const node = constraintNode(p);
+    if (!node) continue;
+    const limit = checker.getTypeFromTypeNode(node);
+    if (!checker.isTypeAssignableTo(bound.get(p), bound.get(limit) ?? limit)) return;
+  }
+  return { g, bound };
 }
-const fail = (chain, why) => `!! ${why}: ${chain.map((c) => `${c.tc.name}<${text(c.arg)}>`).join(" needs ")}`;
+
+// ---- types whose values are all of one primitive: literals, enums, brands, template strings
+const PRIMITIVES = [[T.StringLike, T.String], [T.NumberLike, T.Number], [T.BooleanLike, T.Boolean], [T.BigIntLike, T.BigInt]];
+function primitiveOf(t) {
+  if (t.isIntersection()) return t.types.map(primitiveOf).find(Boolean);
+  if (t.isUnion() && !(t.flags & T.Boolean)) { const all = new Set(t.types.map(primitiveOf)); return all.size === 1 ? [...all][0] : undefined; }
+  return PRIMITIVES.find(([like]) => t.flags & like)?.[1];
+}
+/** Whether every member of the typeclass only takes an `A`: none returns one, holds one or is given a function of one. */
+function onlyTakes(tc) {
+  const d = tc.declarations.find(ts.isInterfaceDeclaration);
+  const a = checker.getSymbolAtLocation(d.typeParameters[0].name);
+  const has = (n) => !!n && some(n, (x) => ts.isIdentifier(x) && checker.getSymbolAtLocation(x) === a);
+  return d.members.every((m) => {
+    const f = ts.isMethodSignature(m) ? m : m.type && ts.isFunctionTypeNode(m.type) ? m.type : undefined;
+    return f ? !has(f.type) && f.parameters.every((p) => !p.type || !ts.isFunctionTypeNode(p.type) || !has(p.type)) : !has(m.type);
+  });
+}
+
+// ---- resolution. An answer has its text, whether all of it comes from packages, and the scopes its parts are declared in
+class Failure extends Error {}
+const fail = (why, chain) => { throw new Failure(`${why}: ${chain.map(show).join(" needs ")}`); };
 const LIMIT = 32;
-const start = process.hrtime.bigint(); let goals = 0;
-for (const st of sf.statements) if (ts.isInterfaceDeclaration(st) && st.name.text === "Goals") for (const m of st.members) {
-  const goal = typeclassApplied(checker.getTypeFromTypeNode(m.type)); goals++;
-  console.log(m.type.getText().padEnd(48), resolve(goal));
+const known = new Map();
+let steps = 0;
+const scopeOf = (d) => { for (let n = d.parent; n; n = n.parent) if (ts.isBlock(n) || ts.isSourceFile(n)) return n; };
+function nearest(found, chain) {
+  const best = found.filter((f) => (f.g ?? f).near === Math.min(...found.map((x) => (x.g ?? x).near)));
+  if (best.length > 1) fail(`TS9052 ${best.map((b) => (b.g ?? b).name).join(" and ")} both fit`, chain);
+  return best[0];
 }
-const ms = (Number(process.hrtime.bigint() - start) / 1e6).toFixed(1);
-console.log(`${goals} goals, ${steps} steps, ${instances.length} instances, ${generics.length} generic; matching: ${ms} ms, ${calls - scanned} checker calls; scan: ${scanned} calls`);
+function resolve(goal, chain, warn) {
+  const { tc, arg } = goal;
+  const again = known.get(tc)?.get(arg);
+  if (again) return again;
+  steps++;
+  if (chain.some((c) => c.arg === arg && c.tc === tc)) fail("the type contains itself", [...chain, goal]);
+  if (chain.length >= LIMIT) fail(`still growing after ${LIMIT} levels`, chain.slice(0, 2));
+  const answer = find(goal, [...chain, goal], warn);
+  known.set(tc, (known.get(tc) ?? new Map()).set(arg, answer));
+  return answer;
+}
+function call(name, needs, own, chain, warn) {
+  const args = needs.map((n) => resolve(n, chain, warn));
+  return { text: `${name}(${args.map((a) => a.text).join(", ")})`, isPackage: own.isPackage && args.every((a) => a.isPackage), scopes: [...own.scopes, ...args.flatMap((a) => a.scopes)], isBuilt: true };
+}
+function find(goal, chain, warn) {
+  const { tc, arg } = goal;
+  const isOne = (t) => t === arg || (checker.isTypeAssignableTo(t, arg) && checker.isTypeAssignableTo(arg, t));
+  const concrete = instances.filter((i) => i.tc === tc && isOne(i.arg));
+  const generic = generics.map((g) => fits(g, goal)).filter(Boolean);
+  if (concrete.length) {
+    const c = nearest(concrete, chain);
+    const own = generic.find((f) => f.g.near === 1 && c.near > 1);
+    if (own) fail(`TS9052 ${own.g.name} and ${c.name} both fit`, chain);
+    const other = generic.find((f) => f.g.module !== c.module);
+    if (c.near === 3 && other) warn(`TS9053 ${c.name} is used, not ${other.g.name}`);
+    return { text: c.name, isPackage: c.isPackage, scopes: [] };
+  }
+  // The companion a derive makes, found from the type's declaration: one requirement for each type parameter, in order.
+  const symbol = arg.aliasSymbol ?? arg.symbol;
+  for (const d of symbol?.declarations ?? []) for (const tag of tags(d, "derive")) for (const name of ts.getTextOfJSDocComment(tag.comment)?.match(/\w+/g) ?? []) {
+    if (unalias(checker.resolveName(name, d, S.Type | S.Alias, false)) !== tc) continue;
+    const own = { isPackage: isPackage(d), scopes: [scopeOf(d)] };
+    const args = arg.aliasSymbol ? (arg.aliasTypeArguments ?? []) : isRef(arg) ? checker.getTypeArguments(arg).slice(0, d.typeParameters?.length ?? 0) : [];
+    return args.length ? call(`${symbol.name}.${tc.name}`, args.map((a) => ({ tc, arg: a })), own, chain, warn) : { text: `${symbol.name}.${tc.name}`, ...own };
+  }
+  if (generic.length) {
+    const { g, bound } = nearest(generic, chain);
+    return call(g.name, g.needs.map((n) => ({ tc: n.tc, arg: bound.get(n.arg) })), { isPackage: g.isPackage, scopes: [] }, chain, warn);
+  }
+  const primitive = primitiveOf(arg);
+  if (primitive && !(arg.flags & primitive) && onlyTakes(tc)) {
+    const same = instances.filter((i) => i.tc === tc && i.arg.flags & primitive);
+    if (same.length) { const i = nearest(same, chain); return { text: i.name, isPackage: i.isPackage, scopes: [] }; }
+  }
+  fail("no instance", chain);
+}
+
+// ---- the goals
+const goals = [];
+some(sf, (n) => { if (ts.isInterfaceDeclaration(n) && n.name.text === "Goals") goals.push(...n.members); return false; });
+const scanned = calls, start = process.hrtime.bigint();
+let wrong = 0;
+for (const m of goals) {
+  const warnings = [];
+  let answer;
+  try {
+    const a = resolve(applied(checker.getTypeFromTypeNode(m.type)), [], (w) => warnings.push(w));
+    const inner = a.scopes.filter((s) => !ts.isSourceFile(s)).sort((x, y) => y.pos - x.pos)[0];
+    answer = a.text + (a.isBuilt ? (a.isPackage ? " | constant" : ` | first use${inner ? `, in ${inner.parent.name.text}()` : ""}`) : "");
+  } catch (e) { if (!(e instanceof Failure)) throw e; answer = e.message; }
+  answer = [answer, ...warnings].join(" | ");
+  const want = sf.text.slice(m.end, sf.text.indexOf("\n", m.end)).split("// => ")[1];
+  const ok = want === undefined || want.trim() === answer;
+  if (!ok) wrong++;
+  console.log(ok ? "ok   " : "WRONG", m.type.getText().padEnd(44), answer, ok ? "" : `\n      expected ${want}`);
+}
+const ms = (Number(process.hrtime.bigint() - start) / 1e6).toFixed(0);
+console.log(`${goals.length} goals, ${wrong} wrong, ${steps} steps; matching: ${ms} ms, ${calls - scanned} checker calls; reading instances: ${scanned} calls`);
+process.exitCode = wrong ? 1 : 0;

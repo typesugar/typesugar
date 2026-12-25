@@ -270,10 +270,11 @@
           wave: "Input",
           today:
             "<code>@derive(Eq)</code> asks for one for each field; <code>summon</code> and <code>= implicit()</code> ask for the type written. The goal fails: TS9106 or TS9001. On <code>===</code> nothing is said, and references are compared.",
-          prop: "The same goals, and they succeed. <code>===</code> on containers follows in Wave 5, after a release that warns.",
+          prop: "The same goals, and they succeed. A derive asks for <code>string</code> and <code>string[]</code> fields too, and still compares in place when it finds std's own instance. <code>===</code> on containers follows in Wave 5, after a release that warns.",
           inputs: "<code>tags: Set&lt;string&gt;</code> in a type with <code>@derive(Eq)</code>.",
           outputs: "A typeclass and a type, both from the checker.",
-          decisions: "D4: <code>===</code> on containers.",
+          decisions:
+            "D4: <code>===</code> on containers. D6: a file's own <code>Eq&lt;string&gt;</code> in derived fields.",
           checks:
             "A derived field, <code>summon</code> and <code>implicit()</code> give the same instance for the same type.",
         },
@@ -289,12 +290,13 @@
           wave: "Today, unchanged",
           today:
             "Looks in the file, then at names it imports, then at every export of the modules it imports. An instance written for exactly <code>Set&lt;string&gt;</code> is found.",
-          prop: "The same, and first. A generic instance is used only when this finds nothing.",
+          prop: "The same, and first. A generic instance is used only when this finds nothing. If the one found is only among the exports of a module imported for something else, and a generic one fits, TS9053 warns.",
           inputs: "The goal.",
-          outputs: "The instance's name, or nothing.",
+          outputs: "The instance's name, with or without a warning, or nothing.",
           decisions:
             "D2: derives also look in the typeclass's own package, last, as <code>summon</code> does.",
-          checks: "Programs that resolve today give the same output.",
+          checks:
+            "Programs that resolve today give the same output. With only <code>typesugar</code> installed, std's instances are found through <code>typesugar/instances</code>.",
         },
         {
           id: "declare",
@@ -314,7 +316,7 @@
           outputs: "A head and its requirements, or TS9012.",
           decisions: "D1: the tag, or any function with the right signature.",
           checks:
-            "Each kind of function the PEP refuses gives TS9012: <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and three others.",
+            "Seven declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
         },
         {
           id: "generic",
@@ -333,7 +335,7 @@
             "<code>eqArray</code>, <code>eqSet</code>, <code>eqMap</code>, <code>eqRecord</code> and others, each with how near it is.",
           decisions: "None.",
           checks:
-            "<code>typesugar check</code> uses at most 2% more CPU. Finding instances takes 0.1–2.6% of it today.",
+            "<code>typesugar check</code> asks the type checker at most 10% more questions: 11,344 today on <code>fp-domain</code>.",
         },
         {
           id: "match",
@@ -346,12 +348,12 @@
           tag: "Set<A> against Set<string>: A = string",
           wave: "Wave 1 (L)",
           today: "No such step. A type is compared whole, with one instance's type.",
-          prop: "Walks both types together through the checker. The same <code>Set</code> symbol on both sides, so <code>A</code> is <code>string</code>. Aliases, tuples and <code>Record</code> match by what they are, never by their printed names.",
+          prop: "Walks both types together through the checker. The same <code>Set</code> symbol on both sides, so <code>A</code> is <code>string</code>. Aliases, <code>Record</code> and tuples (whatever their labels) match by what they are, never by their printed names.",
           inputs: "One head and the goal.",
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
           checks:
-            "The prototype gives the expected answer on 34 goals. It makes no new types, so it can run on TypeScript 7.1's checker.",
+            "The prototype gives the expected answer on 55 goals. It makes no new types, so it can run on TypeScript 7.1's checker.",
         },
         {
           id: "choose",
@@ -370,7 +372,7 @@
           outputs: "One instance, or TS9052.",
           decisions: "D3: an error, or the more specific one.",
           checks:
-            "<code>Eq&lt;Box&lt;A&gt;&gt;</code> and <code>Eq&lt;Box&lt;Set&lt;A&gt;&gt;&gt;</code> on <code>Box&lt;Set&lt;number&gt;&gt;</code> is an error that names both.",
+            "<code>Eq&lt;Box&lt;A&gt;&gt;</code> and <code>Eq&lt;Box&lt;Set&lt;A&gt;&gt;&gt;</code> on <code>Box&lt;Set&lt;number&gt;&gt;</code> is an error that names both. Declaring that one instance in the file settles it.",
         },
         {
           id: "needs",
@@ -383,12 +385,12 @@
           tag: "Eq<A> with A = string: Eq<string>",
           wave: "Wave 1 (L)",
           today: "The user passes them by hand: <code>eqSet(eqString)</code>.",
-          prop: "Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived.",
+          prop: 'Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>, and so does <code>Eq&lt;"s" | "m"&gt;</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived.',
           inputs: "The requirements, with the type parameters filled in.",
           outputs: "An instance for each.",
           decisions: "None.",
           checks:
-            "Each step looks at a part of the type before, so it ends. A recursive alias is caught when a goal repeats, or at 32 levels.",
+            "Each requirement is about a part of the type before. A recursive alias is caught when a goal repeats, or at 32 levels. The first failure stops the search.",
         },
         {
           id: "build",
@@ -397,17 +399,17 @@
           w: 260,
           h: 54,
           fill: "--w3",
-          title: "Build one constant",
-          tag: "eqSet_eqString = eqSet(eqString)",
+          title: "Emit one variable",
+          tag: "a constant, or filled on first use",
           wave: "Wave 1 (L)",
           today:
             "The user writes <code>const eqTags: Eq&lt;Set&lt;string&gt;&gt; = eqSet(eqString)</code> for each type, and gets two warnings.",
-          prop: "One <code>/*#__PURE__*/</code> constant for each distinct instance in the module, after the last declaration it uses. It isn't exported.",
+          prop: "From packages only: a <code>/*#__PURE__*/</code> constant after the imports. From anything in the project: <code>let eqSet_B</code>, filled on first use as <code>(eqSet_B ??= eqSet(B.Eq))</code>, in the innermost block that declares what it uses. Neither is exported.",
           inputs: "The instance and its requirements.",
-          outputs: "A constant, shared by every use in the file.",
+          outputs: "One variable, shared by every use.",
           decisions: "None.",
           checks:
-            "<code>eqSet(Tree.Eq)</code> comes after <code>Tree</code>, so the module loads. Two <code>Set&lt;string&gt;</code> fields share one constant.",
+            "Two files whose types hold sets of each other load from either end. With constants, both ends throw. The two forms cost the same at run time, within the noise.",
         },
         {
           id: "out",
@@ -420,8 +422,8 @@
           tag: "eqSet_eqString.equals(a.tags, b.tags)",
           wave: "Output",
           today: "With a hand-written instance: <code>eqTags.equals(a.tags, b.tags)</code>.",
-          prop: "The same call on the constant. No lookup at run time. The <code>.d.ts</code> shows <code>Product.Eq</code> as today.",
-          inputs: "The constant.",
+          prop: "The same call on the variable. No lookup at run time. The <code>.d.ts</code> shows <code>Product.Eq</code> as today.",
+          inputs: "The variable.",
           outputs: "Plain JavaScript and a <code>.d.ts</code>.",
           decisions: "None.",
           checks:
