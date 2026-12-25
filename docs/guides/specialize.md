@@ -4,8 +4,8 @@ Compile-time specialization eliminates typeclass dictionary passing from
 generic functions — similar to GHC's `SPECIALIZE` pragma or Rust's
 monomorphization, but **always on and fully automatic** (PEP-053). There is no
 macro to call, no annotation to add, and no package to install: any call that
-passes a known typeclass instance is specialized by the transformer, with the
-instance's method bodies inlined directly at the call site.
+passes a known typeclass instance is specialized by the transformer: it calls a
+copy of the function that has the instance's method bodies written in.
 
 ## How It Works
 
@@ -33,10 +33,10 @@ sortWith([3, 1, 2], numberOrd);
 
 // Compiles to (dictionary gone, comparator inlined):
 __typesugar___sortWith_number_0__([3, 1, 2]);
-// where the hoisted function, at the top of the module, is:
-// const __typesugar___sortWith_number_0__ = /*#__PURE__*/ items => {
+// where the copy, at the top of the module, is:
+// function __typesugar___sortWith_number_0__(items: number[]): number[] {
 //   return items.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-// };
+// }
 ```
 
 The transformer:
@@ -45,10 +45,12 @@ The transformer:
    knows (see below).
 2. Resolves the called function's body.
 3. Rewrites the body, replacing every `dict.method(...)` call with the
-   instance's actual implementation, and removes the dictionary parameter.
-4. Hoists the specialized function to module scope (with a `/*#__PURE__*/`
-   annotation for tree-shaking) and **deduplicates**: every call site pairing
-   the same function with the same instances reuses one hoisted definition.
+   instance's actual implementation, and removes the dictionary parameter. The
+   types of the call take the place of the function's type parameters, in its
+   body too: `const kept: A[]` becomes `const kept: number[]`.
+4. Puts the copy at the top of the module, as a function declaration. **Every
+   call in the file with the same function, instances and types shares it**, also
+   a call inside another function.
 
 Multiple dictionaries work the same way — `sortAndShow(items, ordNumber,
 showNumber)` specializes on both at once.
@@ -60,29 +62,41 @@ same way as the `num.add(a, b)` it stands for.
 
 ### Which instances are recognized
 
-- Instances with an `/** @impl */` tag, whose
-  object-literal bodies the transformer can read from source. A constant that you pass by hand needs no
-  tag, only its type (`const x: Functor<F> = { ... }`): the tag is for the ones that typesugar
+- Your project's instances: with an `/** @impl */` tag, or passed by hand with only
+  a type (`const x: Functor<F> = { ... }`), whose object-literal bodies the
+  transformer can read from source. The tag is for the ones that typesugar
   [finds by itself](./typeclasses.md#which-instance). This includes
   instances imported from other modules (renamed imports too), identifier
   aliases (`const stdFlatMapArray = flatMapArray`), zero-arg factory instances
   (`eitherFunctor<E>()`), members that reference other instances
   (`map: optionFunctor.map`, shorthand `{ map }`), and companion paths
   (`Point.Numeric`).
-- An instance the compiler only sees as a declaration, because it comes from
-  a package's compiled `.d.ts`, is **not** specialized: the declaration has
-  no method bodies to inline. That covers the instances `@typesugar/std`,
+- **A package's instance is passed, not copied**, whether the package ships
+  `.d.ts` files or its `.ts` source, and whether it is installed or linked in a
+  monorepo. Its code stays in the package, so a new version, a patch or a mock of
+  the package takes effect. That covers the instances `@typesugar/std`,
   `@typesugar/fp` and `@typesugar/effect` ship (`ordNumber`, `eqString`,
   `optionFunctor`, ...) and a library's `@derive` companions (`Point.Eq`).
-  The call keeps dictionary passing, which is correct
-  ([how to see such calls](#when-specialization-is-skipped)). A call that makes an instance from others
-  (`const eqTags = eqSet(eqString)`) isn't reported outside a function: it runs once, when the module loads. For a hot path, declare the instance in your own source
-  (`/** @impl Ord<number> */ const numberOrd = { ... }`, or
-  `derived<Eq<Point>>()` for a type you don't own).
+  A method called directly stays a call too: `eqPoint.equals(a, b)`.
+  A package is a folder with its own named `package.json`. The one exception is
+  `@typesugar/macros`' instances for primitives: `eqNumber.equals(a, b)` becomes
+  `a === b`.
+
+**For a hot function that is used with several types, declare the instance in
+your own source**, and the call is copied:
+
+```typescript
+/** @impl Ord<number> */
+const numberOrd: Ord<number> = { compare: (a, b) => (a < b ? -1 : a > b ? 1 : 0) };
+```
+
+An instance made with `derived<Eq<Point>>()` is passed, so write its methods out.
+Elsewhere, passing the instance costs little: a function that is only ever used
+with one type runs about as fast either way.
 
 One safety rule for cross-module instances: a method body is inlined only
-where every name it uses resolves, at your call site, to the same declaration
-it does in the instance's module. A body that references its own module's
+where every name it uses resolves, at your call site (for a copy: at the top of
+your module), to the same declaration it does in the instance's module. A body that references its own module's
 local helpers or imports is not inlined (the identifiers wouldn't exist at
 your call site): that call goes through the instance, which is always
 correct, just not zero-cost, and TS9602 names the identifier
@@ -215,7 +229,7 @@ function getUser(id: string, T: Traced<UserSvc> = implicit()): string {
 
 getUser("1");
 // Compiles to:
-const __typesugar___getUser_UserSvc_0__ = (id: string) => {
+function __typesugar___getUser_UserSvc_0__(id: string): string {
   {
     const __typesugar_t0_0__ = performance.now();
     try {
@@ -224,7 +238,7 @@ const __typesugar___getUser_UserSvc_0__ = (id: string) => {
       console.log("getUser", performance.now() - __typesugar_t0_0__);
     }
   }
-};
+}
 __typesugar___getUser_UserSvc_0__("1");
 ```
 
@@ -287,22 +301,31 @@ A call falls back when the function body:
   specialized, move that part into a function of its own and call it from the
   body.
 
-and when an instance method's body uses a name that isn't in scope at the call
-site (see [Which instances are recognized](#which-instances-are-recognized)).
+and when a copy at the top of the module would mean something else, or can't be
+written there:
+
+- the function, or an instance's method, uses a name that isn't in scope there, or
+  is something else there: a variable, helper or type declared inside a function,
+  a private member of a `namespace`, or a name of the instance's own module (see
+  [Which instances are recognized](#which-instances-are-recognized));
+- the function can be given another value later: it is declared with `let`, or
+  something assigns to it. A `const` can't;
+- the function has overloads, or a declared type that is a type guard or has type
+  parameters of its own (`const same: Same = (x, y, E) => …`). Annotate the function
+  itself instead;
+- the function asks which type a value has (`typeof x === "string"`, `x instanceof Date`),
+  or uses a type computed from its type parameter that differs for the call's type.
 
 A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
 when `= implicit()` fills it in) falls back too, and isn't reported.
 
-Under a label (`seq: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back
-when the function has a parameter whose type the copy can't be given, such as
-`o: { v: A }`. `a: A` and `xs: A[]` are fine.
-
 So does a call to an extension that is written as a method, `xs.sortedBy(numberOrd)`. For a hot path,
 declare the function in the same file and call it: `sortedBy(xs, numberOrd)`.
 
-So does a call whose instance is only a declaration (from a
-package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)).
-It isn't reported when it makes an instance itself (`eqSet(eqString)`) outside a function.
+So does a call that passes a package's instance (see
+[Which instances are recognized](#which-instances-are-recognized)). It isn't
+reported when it makes an instance itself (`const eqTags = eqSet(eqString)`)
+outside a function: it runs once, when the module loads.
 
 Result-returning functions get one extra trick: **return-type-driven
 specialization** rewrites `ok()`/`err()` constructors when a function returning
@@ -352,12 +375,21 @@ The file/function/line-level [opt-out directives](/guides/opt-out)
 (`"use no typesugar"`, `// @ts-no-typesugar`) also disable specialization
 along with everything else.
 
+### Mocks and spies
+
+Code that is copied can't be replaced while the program runs. After
+`vi.spyOn(numberOrd, "compare")`, a specialized call still runs the original
+`compare`, and so does a direct `numberOrd.compare(a, b)` whose body was written in.
+In a test that replaces a method, put `// @no-specialize` on the call, or pass an
+instance that the test makes itself. A package's instance is never copied, so a
+mock of it works.
+
 ## Verifying Zero Cost
 
 Check the compiled output — the [playground](https://typesugar.org/playground)
 shows it side by side, and [Zero-Cost, Seen](/guides/zero-cost) walks through
-real examples. The hoisted `__typesugar___<fn>_<Brand>_<n>__` constants with `/*#__PURE__*/`
-annotations are the specializations; grep your build output for the original
+real examples. The `__typesugar___<fn>_<Brand>_<n>__` functions at the top of the module
+are the specializations; grep your build output for the original
 dictionary parameter to confirm it's gone.
 
 ## Learn More

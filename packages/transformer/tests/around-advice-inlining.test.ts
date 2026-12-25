@@ -43,7 +43,7 @@ function transform(code: string, fileName: string) {
 
 /** The hoisted specialization's text (everything up to the first `/** @typeclass`). */
 function specialization(code: string): string {
-  const m = /const __typesugar___\w+__ = [\s\S]*?\n};/.exec(code);
+  const m = /(async )?function __typesugar___\w+__\([\s\S]*?\n}/.exec(code);
   expect(m, "expected a hoisted specialization").not.toBeNull();
   return m![0];
 }

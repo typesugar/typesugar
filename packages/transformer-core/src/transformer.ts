@@ -929,8 +929,9 @@ class MacroTransformer {
     const newStatements: ts.Statement[] = [];
     let modified = false;
 
-    const prevSpecCache = this.specCache;
-    this.specCache = new SpecializationCache();
+    // One for the module: a copy made for a call inside a function goes to the
+    // top of it too, so the function doesn't make it again each time it runs.
+    if (ts.isSourceFile(node)) this.specCache = new SpecializationCache();
 
     // Track a pending `const x = seq` declaration that should be merged
     // with the following `seq: { ... } yield: { ... }` labeled block macro.
@@ -1365,10 +1366,11 @@ class MacroTransformer {
     const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
-    const onceDeclared = this.onceDeclarations(node, [
-      ...collapsed,
-      ...this.specCache.getHoistedDeclarations(),
-    ]);
+    // A specialized copy goes to the top of the module, so it can only use what is declared there.
+    const onceDeclared = this.onceDeclarations(
+      node,
+      ts.isSourceFile(node) ? [...collapsed, ...this.specCache.getHoistedDeclarations()] : collapsed
+    );
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(
           this.ctx.factory,
@@ -1444,37 +1446,30 @@ class MacroTransformer {
             );
           }
           if (hoistedDecls.length > 0) {
-            console.log(`[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to local scope`);
+            console.log(
+              `[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to the top of the module`
+            );
           }
         }
 
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
-    } else {
-      const hoistedDecls = [...onceDeclared, ...this.specCache.getHoistedDeclarations()];
-      if (hoistedDecls.length > 0) {
-        // Keep a function body's own "use strict" prologue first.
-        let prologueEnd = 0;
-        while (
-          prologueEnd < cleanedStatements.length &&
-          isDirectiveStatement(cleanedStatements[prologueEnd])
-        ) {
-          prologueEnd++;
-        }
-        cleanedStatements = [
-          ...cleanedStatements.slice(0, prologueEnd),
-          ...hoistedDecls,
-          ...cleanedStatements.slice(prologueEnd),
-        ];
-
-        if (this.verbose) {
-          console.log(`[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to local scope`);
-        }
+    } else if (onceDeclared.length > 0) {
+      // Keep a function body's own "use strict" prologue first.
+      let prologueEnd = 0;
+      while (
+        prologueEnd < cleanedStatements.length &&
+        isDirectiveStatement(cleanedStatements[prologueEnd])
+      ) {
+        prologueEnd++;
       }
+      cleanedStatements = [
+        ...cleanedStatements.slice(0, prologueEnd),
+        ...onceDeclared,
+        ...cleanedStatements.slice(prologueEnd),
+      ];
     }
-
-    this.specCache = prevSpecCache;
 
     if (ts.isSourceFile(node)) {
       cleanedStatements = eliminateDeadDerivedInstancesFn(

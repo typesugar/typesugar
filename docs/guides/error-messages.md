@@ -276,15 +276,16 @@ main.ts(9,11): info: [typesugar] [TS9602] Auto-specialization of processItems sk
 Common reasons for skipping:
 
 - **Function body not resolvable**: Can't find the function definition (for example, it comes from a compiled package). Use `const fn = ...` or named `function` in your own code.
-- **Instance only visible as a declaration**: The instance comes from a package's compiled `.d.ts` (`ordNumber` from `@typesugar/std`, a library's `Point.Eq`), whether you pass it or `= implicit()` fills it in, so there are no method bodies to inline. Declare the instance in your own source if the call is hot.
+- **A package's instance**: The instance comes from a package (`ordNumber` from `@typesugar/std`, a library's `Point.Eq`), whether you pass it or `= implicit()` fills it in. A package's code stays in the package. Declare the instance in your own source if the call is hot.
 - **Early return**: Multiple returns prevent inlining, unless they form a chain of guard clauses (`if (…) return …;`), which becomes a ternary.
 - **try/catch**: Error handling blocks inlining. Handle errors at a higher level.
 - **Loops**: Iteration prevents inlining. Use Array methods or recursive helpers.
 - **Mutable variables**: `let` bindings prevent inlining. Use `const` or fold/reduce patterns.
 - **Propagated `= implicit()` call**: The body calls another `= implicit()` function without passing the instance, so the instance would be dropped from that inner call. Pass the instance through explicitly if you want the inner call inlined too.
 - **Syntax typesugar rewrites**: The body has a labeled block (`requires:`), a macro call, an extension method, a method of an `@opaque` or `@adt` type (`Option`'s `map`), or an operator that has an instance (`p === q` with `Eq`'s operators imported). They are rewritten in the function itself, not in a copy of it. If the call is hot, move that part into a function of its own and call it from the body.
-- **A parameter that would lose its type**: The call is in a labeled block such as `seq:`, and the function has a parameter whose type can't be written at the call, such as `o: { v: A }`: `the copy would have no type for its parameter 'o' in this block`. If the call is hot, move it out of the block.
-- **A name not in scope at the call site**: An instance method's body uses a name the call site can't see (a helper private to the instance's module, or one that module imports and yours doesn't): `the method's body uses 'compareNumber', which is not in scope here`. The call goes through the instance. Export and import the helper, or declare the instance where the call is, if the call is hot.
+- **A function that can change**: It is declared with `let`, or something assigns to it: `'has' can be given another function later (a const can't)`. Declare it as a `const` or a `function`.
+- **Types a copy can't have**: The function has overloads, or a type at the call is declared inside a function: `the type 'Local' can't be written at the top of the module, where a copy goes`. Move the type out of the function. The same goes for a function that asks which type a value has (`typeof x === "string"`), and one whose declared type is generic (`const same: Same = …`): write the types on the function itself.
+- **A name that a copy can't use**: The copy goes to the top of the module. The function, or an instance's method, uses a name that isn't in scope there, or is something else there: a variable of the function around it, a helper private to the instance's module, or one that module imports and yours doesn't. Export and import the helper, or declare the instance where the call is, if the call is hot.
 
 A call is reported when its parameter takes an instance (`ord: Ord<A>`), so
 `console.log(ordNumber)` isn't.

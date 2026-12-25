@@ -883,9 +883,8 @@ externFn(__test_eq_TS9602, 1);
     tryAutoSpecialize(ctx, false, cache, call);
 
     const decl = cache.getHoistedDeclarations()[0];
-    const decls = decl.declarationList.declarations;
-    expect(decls).toHaveLength(1);
-    const name = (decls[0].name as ts.Identifier).text;
+    expect(ts.isFunctionDeclaration(decl)).toBe(true);
+    const name = (decl as ts.FunctionDeclaration).name!.text;
     expect(name).toContain("__myEq_");
     expect(name).toContain("number");
   });
