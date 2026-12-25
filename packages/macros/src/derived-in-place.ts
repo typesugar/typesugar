@@ -9,7 +9,7 @@
 
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { TS9009 } from "@typesugar/core";
+import { topLevelNames, TS9009 } from "@typesugar/core";
 
 /** The (typeclass, type) pairs already warned about, per file transform (its context). */
 const derivedInPlaceWarned = new WeakMap<object, Set<string>>();
@@ -25,6 +25,16 @@ export function suggestedInstanceName(typeclassName: string, typeName: string): 
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join("");
   return typeclassName.charAt(0).toLowerCase() + typeclassName.slice(1) + stem;
+}
+
+/** {@link suggestedInstanceName}, or `myEqString` where the file has that name already. */
+export function freeInstanceName(
+  { sourceFile }: Pick<MacroContext, "sourceFile">,
+  typeclassName: string,
+  typeName: string
+): string {
+  const name = suggestedInstanceName(typeclassName, typeName);
+  return topLevelNames(sourceFile).has(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
 }
 
 /**
@@ -148,6 +158,55 @@ export function isBuiltinObjectType(program: ts.Program, type: ts.Type, depth = 
       )
     )
   );
+}
+
+/**
+ * The built-in under a type: one of its bases, or a member of its intersection,
+ * that TypeScript's lib declares and that has a method (`Set<string>` for
+ * `interface Tags extends Set<string> {}`). What it holds is only reachable
+ * through its methods, so a type's fields don't say it, and no instance can be
+ * built from them. `Error` has no method there: an error's fields are its own.
+ *
+ * Read from the declarations, by where they are, not by their names. Not for a
+ * union: ask it of each member.
+ */
+export function builtinUnder(program: ts.Program, type: ts.Type, depth = 0): ts.Type | undefined {
+  const checker = program.getTypeChecker();
+  if (checker.isTupleType(type)) return type;
+  const isInLib = type.symbol?.declarations?.some(
+    (d) => ts.isInterfaceDeclaration(d) && program.isSourceFileDefaultLibrary(d.getSourceFile())
+  );
+  if (isInLib && type.getProperties().some((p) => p.flags & ts.SymbolFlags.Method)) return type;
+  if (depth > 20 || !(type.flags & ts.TypeFlags.StructuredType)) return undefined;
+  const under = (t: ts.Type): ts.Type | undefined => builtinUnder(program, t, depth + 1);
+  if (type.isIntersection()) return type.types.map(under).find((t) => t !== undefined);
+  const { objectFlags } = type as ts.ObjectType;
+  if (objectFlags & ts.ObjectFlags.Mapped) {
+    // `Pick<DOMRect, "x" | "y">` keeps no method, so nothing is out of a derive's reach.
+    const source = keepsMethod(checker, type) ? mappedTypeSource(checker, type) : undefined;
+    return source && under(source);
+  }
+  const declared =
+    objectFlags & ts.ObjectFlags.Reference ? (type as ts.TypeReference).target : type;
+  if (!declared.isClassOrInterface()) return undefined;
+  return checker
+    .getBaseTypes(declared)
+    .map(under)
+    .find((t) => t !== undefined);
+}
+
+/** Does the mapped type `type` still have one of the methods of the type it maps? */
+function keepsMethod(checker: ts.TypeChecker, type: ts.Type): boolean {
+  // The checker calls each property of a mapped type a property. One that was
+  // a method may have another type: `{ [K in keyof T]: boolean }`.
+  const isMethod = (d: ts.Declaration) => ts.isMethodSignature(d) || ts.isMethodDeclaration(d);
+  return type
+    .getProperties()
+    .some(
+      (p) =>
+        p.declarations?.some(isMethod) &&
+        checker.getNonNullableType(checker.getTypeOfSymbol(p)).getCallSignatures().length > 0
+    );
 }
 
 /**

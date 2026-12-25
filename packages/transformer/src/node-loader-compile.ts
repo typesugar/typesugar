@@ -105,6 +105,7 @@ export function createLoaderCompiler(options: LoaderCompilerOptions = {}): Loade
 
     const errors: string[] = [];
     for (const d of result.diagnostics) {
+      if (d.severity === "info") continue;
       const { line, column } = lineColumn(result.original, d.start);
       // Macro diagnostics from the pipeline already carry the prefix.
       const message = d.message.startsWith("[typesugar]") ? d.message : `[typesugar] ${d.message}`;

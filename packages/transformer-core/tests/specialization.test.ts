@@ -774,7 +774,7 @@ myEq(eqNumber, 1, 2);
     expect(cache.size).toBe(0);
   });
 
-  it("`// @no-specialize-warn` suppresses warnings only — specialization still happens", () => {
+  it("`@no-specialize-warn` is not `@no-specialize`: the call is specialized", () => {
     const src = `
 /** @impl Eq<number> */
 const eqNumber = { eq: (a: number, b: number) => a === b };
@@ -788,8 +788,6 @@ const myEq = <T>(dict: { eq: (a: T, b: T) => boolean }, a: T, b: T) => dict.eq(a
     const call = findAllCalls(sourceFile).find(
       (c) => ts.isIdentifier(c.expression) && c.expression.text === "myEq"
     )!;
-    // Must NOT bail like plain @no-specialize — the substring collision bug
-    // (fixed) used to make -warn disable specialization entirely.
     expect(tryAutoSpecialize(ctx, false, cache, call)).toBeDefined();
     expect(cache.size).toBe(1);
   });
@@ -816,31 +814,12 @@ myEq(eqNumber, 1, 2);
     expect(cache.size).toBe(1);
   });
 
-  it("honors `// @no-specialize-warn` on the preceding comment line (suppress only)", () => {
-    const src = `
-/** @impl Eq<number> */
-const eqNumber = { eq: (a: number, b: number) => a === b };
-const myEq = <T>(dict: { eq: (a: T, b: T) => boolean }, a: T, b: T) => dict.eq(a, b);
-// @no-specialize-warn
-myEq(eqNumber, 1, 2);
-`;
-    const { program, sourceFile } = createProgramFromSource(src);
-    const ctx = createMacroContext(program, sourceFile, sharedTransformContext);
-    const cache = new SpecializationCache();
-
-    const call = findAllCalls(sourceFile).find(
-      (c) => ts.isIdentifier(c.expression) && c.expression.text === "myEq"
-    )!;
-    expect(tryAutoSpecialize(ctx, false, cache, call)).toBeDefined();
-    expect(cache.size).toBe(1);
-  });
-
   it("emits [TS9602] diagnostic when the function body cannot be resolved", () => {
     // Call an imported (unresolvable) function with a registered instance arg.
     // Use a manually-registered instance so the declaration-keyed registry finds it,
     // but the function body itself cannot be resolved.
     const src = `
-declare const externFn: (dict: any, a: number) => boolean;
+declare const externFn: (dict: { eq(a: number, b: number): boolean }, a: number) => boolean;
 declare const __test_eq_TS9602: any;
 externFn(__test_eq_TS9602, 1);
 `;
@@ -1177,7 +1156,7 @@ const o: Option<number> = parse("1");`;
     expect(warnings[0]).toMatch(
       /TS9602.*calls pad\(\) without its = implicit\(\) argument.*keeps returning a MyResult/
     );
-    const quiet = specialize(code("s.length", "// @no-specialize-warn"), "parse");
+    const quiet = specialize(code("s.length", "// @no-specialize"), "parse");
     expect([quiet.result, quiet.warnings]).toEqual([undefined, []]);
     expect(specialize(code("s.length, 1"), "parse").result).toBeDefined();
   });

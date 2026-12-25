@@ -224,7 +224,7 @@ console.log(JSON.stringify(flatMapEither.orElse({ left: "e" }, () => ({ right: 1
       });
       const check = cli(dir, "check", "--strict");
       // (`orElse` uses the module-private `isRight`: the call isn't inlined,
-      // and says so with a TS9602 warning.)
+      // and says so with TS9602.)
       expect(check.out).not.toMatch(/error/);
       expect(check.status).toBe(0);
     }

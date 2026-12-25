@@ -410,7 +410,7 @@ const readLate: Record<string, Case> = {
     source: `import { log } from "./other.js";
       interface Mapper<F> { map<A, B>(xs: A[], f: (a: A) => B): B[] }
       /** @impl Mapper<Array> */
-      const arr: Mapper<unknown> = { map: (xs, f) => { log("map"); return xs.map(f); } };
+      const arr: Mapper<any> = { map: (xs, f) => { log("map"); return xs.map(f); } };
       const state = { items: [1, 2] };
       export const result = arr.map(state.items, (n) => n + 1);`,
     other: LOG,

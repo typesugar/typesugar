@@ -103,12 +103,14 @@ export function transform(code: string, options: BrowserTransformOptions = {}): 
     });
 
     const finalSourceMap = result.sourceMap;
+    // The playground lists problems, and information is none.
+    const diagnostics = result.diagnostics.filter((d) => d.severity !== "info");
 
     const cacheEntry = {
       code: result.code,
       sourceMap: finalSourceMap ? JSON.stringify(finalSourceMap) : null,
       changed: result.changed,
-      diagnostics: result.diagnostics,
+      diagnostics,
     };
     cache.set(fileName, contentHash, cacheEntry);
 
@@ -117,7 +119,7 @@ export function transform(code: string, options: BrowserTransformOptions = {}): 
       code: result.code,
       sourceMap: finalSourceMap,
       changed: result.changed,
-      diagnostics: result.diagnostics,
+      diagnostics,
       preprocessed: false,
     };
   } catch (e) {

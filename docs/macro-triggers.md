@@ -455,7 +455,11 @@ When the transformer sees a call where an argument resolves to a registered inst
 - The instance's and the function's source must be visible to the compiler. An
   instance imported from a published package's compiled `.d.ts` (for example
   `optionFunctor` from `@typesugar/fp`'s dist) has no body to inline, so the call is
-  left as a normal dictionary call, without a warning.
+  left as a normal dictionary call.
+
+A call that can't be specialized is not a problem to fix, so a build doesn't
+mention it. `typesugar expand` and the editor say why
+([TS9602](/errors/TS9602)).
 
 **Opt-out:** Add `// @no-specialize` comment before the call to skip inlining.
 

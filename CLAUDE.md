@@ -309,6 +309,30 @@ Before adding one, look for the form that does the job today: extend it, or reti
 same change. An alias "for convenience" is a second spelling. PEP-070's first table lists the
 forms that are kept and the ones on their way out; new code, docs and examples use the kept ones.
 
+## Temporary code says when it goes
+
+A warning that helps people over one release, a deprecated name, a shim for an old form: each carries a comment that
+names the release it must be gone from.
+
+```ts
+// remove-in 0.7.0: TS9054, the lookup of 0.5.0's answer behind it, and its fix
+```
+
+- Write the version where the code goes: the minor release after the one it ships in, unless the PEP says otherwise.
+  In Markdown, use an HTML comment.
+- One marker is enough where the text names something that `git grep` finds the rest by, such as the diagnostic's code.
+  Otherwise mark each part.
+- `remove-in never: <why>` is for a `@deprecated` that isn't on its way out.
+
+`pnpm run version` fails when the version it makes reaches a marker, so no release pull request is opened or updated
+until the code is gone. Moving a marker to a later version is allowed; say why in that pull request.
+`node scripts/check-removals.mjs` lists them all.
+
+`tests/removals.test.ts` fails on a marker that is due in the version released already, on a `@deprecated` without a
+marker, and on a diagnostic that calls itself deprecated, or speaks of a later release or "typesugar 0.x", when no
+marker names its code. It reads a diagnostic's message and explanation, not the notes and help added where it is
+reported.
+
 ## Calling the type checker on macro-generated nodes
 
 A synthesized AST node (`pos`/`end` of `-1`, never part of the `Program`

@@ -194,6 +194,16 @@ function referencedNames(statements: readonly ts.Statement[]): (name: string) =>
   return (name) => names.has(name);
 }
 
+function withoutParentheses(node: ts.Expression | undefined): ts.Expression | undefined {
+  return node && ts.isParenthesizedExpression(node) ? withoutParentheses(node.expression) : node;
+}
+
+/** Was `call`, whose place in the output has `output`, expanded? If not, an error was reported. */
+function isExpanded(call: ts.CallExpression, output: ts.Expression | undefined): boolean {
+  const out = withoutParentheses(output);
+  return !!out && out !== call && !(ts.isCallExpression(out) && out.expression === call.expression);
+}
+
 class MacroTransformer {
   private additionalStatements: ts.Statement[] = [];
 
@@ -745,6 +755,7 @@ class MacroTransformer {
 
     enterLink(this.ctx, node);
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    if (ts.isVariableStatement(node)) this.tagDerivedInstance(node, visited);
     return finishErasure(this.ctx, node, visited);
   }
 
@@ -1911,7 +1922,7 @@ class MacroTransformer {
       // Memoise UNCHANGED arguments too: visiting one already ran its
       // rewrites (and reported their diagnostics), so the normal descent must
       // reuse the result rather than visit it again — `log(f(xs, ordX))`
-      // reported f's TS9602 skip warning twice (docs review C#27).
+      // reported f's TS9602 twice (docs review C#27).
       this.preVisitedArgs.set(a, v);
       if (v !== a) changed = true;
       return v;
@@ -1967,6 +1978,16 @@ class MacroTransformer {
   // Expression macro expansion (kept here due to cache interaction)
   // ---------------------------------------------------------------------------
 
+  /** Is `node` a call of typesugar's `derived`? */
+  private isDerivedCall(node: ts.Expression | undefined): node is ts.CallExpression & {
+    expression: ts.Identifier;
+  } {
+    if (!node || !ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return false;
+    if (isSyntheticNode(node)) return false;
+    const macro = this.resolveMacroFromSymbol(node.expression, node.expression.text, "expression");
+    return macro?.name === "derived" && macro.module === "@typesugar/typeclass";
+  }
+
   /**
    * `const x = derived<TC<T>>()` (no annotation): visit the declaration, and
    * when the call was expanded, annotate it with the call's type argument
@@ -1976,25 +1997,11 @@ class MacroTransformer {
   private tryAnnotateDerivedInstance(
     node: ts.VariableDeclaration
   ): ts.VariableDeclaration | undefined {
-    let init = node.initializer!;
-    while (ts.isParenthesizedExpression(init)) init = init.expression;
-    if (
-      !ts.isCallExpression(init) ||
-      !ts.isIdentifier(init.expression) ||
-      init.typeArguments?.length !== 1 ||
-      isSyntheticNode(init)
-    ) {
-      return undefined;
-    }
-    const macro = this.resolveMacroFromSymbol(init.expression, init.expression.text, "expression");
-    if (macro?.name !== "derived" || macro.module !== "@typesugar/typeclass") return undefined;
+    const init = withoutParentheses(node.initializer);
+    if (!this.isDerivedCall(init) || init.typeArguments?.length !== 1) return undefined;
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
-    let out = visited.initializer;
-    while (out && ts.isParenthesizedExpression(out)) out = out.expression;
     // Not expanded (an error was reported): leave the declaration as written.
-    if (!out || out === init || (ts.isCallExpression(out) && out.expression === init.expression)) {
-      return visited;
-    }
+    if (!isExpanded(init, visited.initializer)) return visited;
     return this.ctx.factory.updateVariableDeclaration(
       visited,
       visited.name,
@@ -2002,6 +2009,47 @@ class MacroTransformer {
       init.typeArguments[0],
       visited.initializer
     );
+  }
+
+  /**
+   * `visited`, the output of a statement with a `derived` call, with an
+   * `@impl` tag: only the tag says in a library's `.d.ts` that the constant is
+   * an instance (PEP-073). TypeScript reads the last comment block before a
+   * declaration, so the tag goes into the constant's own doc comment, if it
+   * has one.
+   */
+  private tagDerivedInstance(node: ts.VariableStatement, visited: ts.Node): void {
+    const isDerived = node.declarationList.declarations.some((declaration, i) => {
+      const init = withoutParentheses(declaration.initializer);
+      return (
+        this.isDerivedCall(init) &&
+        ts.isVariableStatement(visited) &&
+        isExpanded(init, visited.declarationList.declarations[i]?.initializer)
+      );
+    });
+    const hasTag = () =>
+      ts.getJSDocTags(node).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
+    if (!isDerived || visited === node || hasTag()) return;
+    const { text } = this.ctx.sourceFile;
+    const comments = ts.getLeadingCommentRanges(text, node.pos) ?? [];
+    const last = comments.at(-1);
+    if (!last || !text.startsWith("/**", last.pos)) {
+      ts.addSyntheticLeadingComment(
+        visited,
+        ts.SyntaxKind.MultiLineCommentTrivia,
+        "* @impl ",
+        true
+      );
+      return;
+    }
+    // The comments are copied, as one that is in the source can't be changed.
+    ts.setEmitFlags(visited, ts.EmitFlags.NoLeadingComments);
+    for (const comment of comments) {
+      const isBlock = comment.kind === ts.SyntaxKind.MultiLineCommentTrivia;
+      let body = text.slice(comment.pos + 2, isBlock ? comment.end - 2 : comment.end);
+      if (comment === last) body = `${body.trimEnd()}\n * @impl\n `;
+      ts.addSyntheticLeadingComment(visited, comment.kind, body, comment.hasTrailingNewLine);
+    }
   }
 
   private tryExpandExpressionMacro(node: ts.CallExpression): ts.Expression | undefined {

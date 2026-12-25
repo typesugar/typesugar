@@ -170,8 +170,10 @@ export interface MacroTransformerConfig {
   cacheDir?: string | false;
 
   /**
-   * Called with every macro diagnostic (error or warning) the transformer
-   * reports, as a fully-formed `ts.Diagnostic`.
+   * Called with every macro error and warning the transformer reports, as a
+   * fully-formed `ts.Diagnostic`. Information (a macro diagnostic of severity
+   * `info`, a `ts.DiagnosticCategory.Suggestion` here) asks for no change, so a
+   * build isn't told: `ts.transform()` callers get it in `result.diagnostics`.
    *
    * This is the diagnostics side channel: TypeScript DISCARDS diagnostics a
    * `before` transformer pushes via `context.addDiagnostic` during
@@ -471,6 +473,8 @@ export function macroTransformerFactory(
   if (tsPatchExtras?.ts) assertSupportedTypeScript(tsPatchExtras.ts, "ts-patch");
   assertProgramOfSupportedTypeScript(program);
   const reportDiagnostic = (diag: ts.Diagnostic): void => {
+    // See `MacroTransformerConfig.onDiagnostic`. `tsc` would fail on it too.
+    if (diag.category === ts.DiagnosticCategory.Suggestion) return;
     state?.recordDiagnostic(diag);
     config?.onDiagnostic?.(diag);
     tsPatchExtras?.addDiagnostic(diag);
@@ -687,8 +691,7 @@ export function macroTransformerFactory(
           start,
           length,
           messageText: `[typesugar] ${diag.message}`,
-          category:
-            diag.severity === "error" ? ts.DiagnosticCategory.Error : ts.DiagnosticCategory.Warning,
+          category: categoryOf(diag.severity),
           code: errorCode,
           source: "typesugar",
         };
@@ -708,7 +711,7 @@ export function macroTransformerFactory(
         reportDiagnostic(tsDiag);
 
         if (verbose) {
-          const prefix = diag.severity === "error" ? "ERROR" : "WARNING";
+          const prefix = diag.severity.toUpperCase();
           const loc = diag.node
             ? ` at ${sourceFile.fileName}:${sourceFile.getLineAndCharacterOfPosition(start).line + 1}`
             : "";
@@ -726,6 +729,16 @@ export function macroTransformerFactory(
   };
 }
 
+function categoryOf(severity: TransformDiagnostic["severity"]): ts.DiagnosticCategory {
+  const { Error, Warning, Suggestion } = ts.DiagnosticCategory;
+  return severity === "error" ? Error : severity === "info" ? Suggestion : Warning;
+}
+
+function severityOf(category: ts.DiagnosticCategory): TransformDiagnostic["severity"] {
+  const { Error, Suggestion } = ts.DiagnosticCategory;
+  return category === Error ? "error" : category === Suggestion ? "info" : "warning";
+}
+
 /**
  * Diagnostic from macro expansion
  */
@@ -734,7 +747,11 @@ export interface TransformDiagnostic {
   start: number;
   length: number;
   message: string;
-  severity: "error" | "warning";
+  /**
+   * `info` asks for no change: `typesugar expand` prints it and the editor shows
+   * it as a hint. A build, a check, a run and a bundler leave it out.
+   */
+  severity: "error" | "warning" | "info";
   /** typesugar error code (9001-9999), extracted from message [TS9XXX] prefix */
   code?: number;
   /** Optional code fix suggestion (replacement text) */
@@ -847,6 +864,7 @@ export interface PipelineOptions {
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";
+  // remove-in 1.0.0: preserveBlankLines
   /**
    * Preserve original formatting in the output.
    *
@@ -1315,6 +1333,7 @@ export function transpileExpanded(
 ): {
   outputText: string;
   sourceMapText?: string;
+  // remove-in 1.0.0: fixMap
   /**
    * @deprecated Always null. The legacy companion-const regex rewrite this
    * described (`const X: Record<string, any> = {}` → `var X = {}`) was
@@ -2670,10 +2689,7 @@ export class TransformationPipeline {
             start: d.start ?? 0,
             length: d.length ?? 0,
             message,
-            severity:
-              d.category === ts.DiagnosticCategory.Error
-                ? ("error" as const)
-                : ("warning" as const),
+            severity: severityOf(d.category),
             code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
             data: diagnosticDataOf(d),
           };
@@ -2702,8 +2718,7 @@ export class TransformationPipeline {
           start: d.start ?? 0,
           length: d.length ?? 0,
           message,
-          severity:
-            d.category === ts.DiagnosticCategory.Error ? ("error" as const) : ("warning" as const),
+          severity: severityOf(d.category),
           code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
           data: diagnosticDataOf(d),
         };
@@ -3516,6 +3531,7 @@ function typecheckOutput(
     }));
 }
 
+// remove-in 1.0.0: restoreBlankLines
 /**
  * Restore blank lines that TypeScript's printer strips.
  *

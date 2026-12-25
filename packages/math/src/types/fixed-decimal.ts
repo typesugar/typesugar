@@ -440,13 +440,18 @@ export function fixedOrd<N extends number>(): Ord<FixedDecimal<N>> {
   return makeOrd(fixedCompare);
 }
 
-/**
- * Pre-configured instances for common scales.
- */
-export const fixedNumeric2 = fixedNumeric(2);
-export const fixedNumeric4 = fixedNumeric(4);
-export const fixedNumeric6 = fixedNumeric(6);
-export const fixedNumeric8 = fixedNumeric(8);
+// Instances for common scales.
 
-export const fixedIntegral2 = fixedIntegral(2);
-export const fixedIntegral4 = fixedIntegral(4);
+/** @impl */
+export const fixedNumeric2: Numeric<FixedDecimal<2>> = fixedNumeric(2);
+/** @impl */
+export const fixedNumeric4: Numeric<FixedDecimal<4>> = fixedNumeric(4);
+/** @impl */
+export const fixedNumeric6: Numeric<FixedDecimal<6>> = fixedNumeric(6);
+/** @impl */
+export const fixedNumeric8: Numeric<FixedDecimal<8>> = fixedNumeric(8);
+
+/** @impl */
+export const fixedIntegral2: Integral<FixedDecimal<2>> = fixedIntegral(2);
+/** @impl */
+export const fixedIntegral4: Integral<FixedDecimal<4>> = fixedIntegral(4);

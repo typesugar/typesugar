@@ -666,7 +666,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         `${file}:${at(d).line}:${at(d).column + 1}: ${text(d)}`;
 
       for (const d of result.diagnostics) {
-        if (d.severity === "error") continue;
+        if (d.severity !== "warning") continue;
         // unplugin's webpack context keeps only the message.
         const message = isWebpack ? located(d) : text(d);
         this?.warn?.({ id: file, message, loc: at(d), plugin: "typesugar" });

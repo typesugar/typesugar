@@ -23,10 +23,11 @@
 import { Effect } from "effect";
 import type { Context, Layer, Scope } from "effect";
 // std's do-notation typeclasses: the instances below are THEIR instances, by
-// declaration (PEP-060 item 13). Without this import the `@impl FlatMap<Effect>`
+// declaration (PEP-060 item 13). Without this import the `@impl FlatMap<EffectF>`
 // tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
 // (instances.ts), and std's `seq:`/`par:` would not find these instances.
 import type { FlatMap, ParCombine } from "@typesugar/std";
+import type { EffectF } from "./hkt.js";
 
 // ============================================================================
 // Runtime Placeholders (replaced by the macros at compile time)
@@ -278,9 +279,11 @@ export {
 // Effect FlatMap Instance (for @typesugar/std do-notation)
 // ============================================================================
 
+// remove-in 1.0.0: _EffectTag
 /**
- * Phantom brand for Effect's do-notation instances (the `_BrandTag` convention
- * std's own instances use: `FlatMap<_PromiseTag>`).
+ * What the two instances below were annotated with.
+ *
+ * @deprecated Use {@link EffectF}.
  */
 export interface _EffectTag {
   readonly _tag: "Effect";
@@ -307,11 +310,11 @@ export interface _EffectTag {
  * Static-call emission (`Effect.flatMap(fa, f)`, not `fa.flatMap(f)`)
  * preserves E (error) and R (requirements) type inference.
  *
- * @impl FlatMap<Effect>
+ * @impl FlatMap<EffectF>
  * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
  * @do-instance-module @typesugar/effect/syntax/do
  */
-export const flatMapEffect: FlatMap<_EffectTag> = {
+export const flatMapEffect: FlatMap<EffectF> = {
   map: <A, B>(fa: unknown, f: (a: A) => B): unknown => {
     return Effect.map(fa as Effect.Effect<A>, f);
   },
@@ -328,11 +331,11 @@ export const flatMapEffect: FlatMap<_EffectTag> = {
  * applicative chain and emitted `.map(...).ap(...)` calls Effect doesn't
  * have.)
  *
- * @impl ParCombine<Effect>
+ * @impl ParCombine<EffectF>
  * @do-methods map=map all=all style=static receiver=Effect
  * @do-instance-module @typesugar/effect/syntax/do
  */
-export const parCombineEffect: ParCombine<_EffectTag> = {
+export const parCombineEffect: ParCombine<EffectF> = {
   all: (effects: readonly unknown[]): unknown => {
     return Effect.all(effects as Effect.Effect<unknown>[]);
   },

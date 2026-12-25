@@ -617,7 +617,8 @@ function init(modules: { typescript: typeof ts }) {
      * Convert pipeline TransformDiagnostics to ts.Diagnostic[] for a given file.
      * The pipeline already maps their positions back to ORIGINAL-source
      * coordinates (through the HKT / comprehension rewrites), the same space
-     * the mapped TS diagnostics are reported in.
+     * the mapped TS diagnostics are reported in. Information (`info`) becomes
+     * a suggestion, which `getSuggestionDiagnostics` answers with.
      */
     function convertMacroDiagnostics(
       transformDiags: TransformDiagnostic[],
@@ -666,7 +667,9 @@ function init(modules: { typescript: typeof ts }) {
           category:
             diag.severity === "error"
               ? tsModule.DiagnosticCategory.Error
-              : tsModule.DiagnosticCategory.Warning,
+              : diag.severity === "info"
+                ? tsModule.DiagnosticCategory.Suggestion
+                : tsModule.DiagnosticCategory.Warning,
           code,
           source: "typesugar",
         });
@@ -1086,7 +1089,7 @@ function init(modules: { typescript: typeof ts }) {
       expandWith,
       macrosFailed: (fileName) =>
         getPipeline().shouldTransform(path.normalize(fileName)) &&
-        getTransformResult(fileName)?.diagnostics.length !== 0,
+        getTransformResult(fileName)?.diagnostics.every((d) => d.severity === "info") !== true,
       hasExpandedFile: () => info.project.getFileNames().some((f) => expandedResult(f) !== null),
       toSourceSpan,
       toExpandedSpan: toTransformedRange,
@@ -1281,7 +1284,9 @@ function init(modules: { typescript: typeof ts }) {
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];
-      const macroDiags = convertMacroDiagnostics(rawDiags, normalizedFileName);
+      const macroDiags = convertMacroDiagnostics(rawDiags, normalizedFileName).filter(
+        (d) => d.category !== tsModule.DiagnosticCategory.Suggestion
+      );
       const combined = [...mapped, ...macroDiags];
 
       if (combined.length > 0 || suppressionFiltered.length < diagnostics.length) {
@@ -1321,7 +1326,15 @@ function init(modules: { typescript: typeof ts }) {
         suppressionFiltered = diagnostics;
       }
 
-      return mapDiagnostics(suppressionFiltered, fileName, false);
+      // What macros report as information. The transform is the one the
+      // semantic diagnostics read, from the cache.
+      const normalizedFileName = path.normalize(fileName);
+      const macroDiags = getTransformResult(normalizedFileName)?.diagnostics ?? [];
+      const information = convertMacroDiagnostics(macroDiags, normalizedFileName).filter(
+        (d) => d.category === tsModule.DiagnosticCategory.Suggestion
+      ) as ts.DiagnosticWithLocation[];
+
+      return [...mapDiagnostics(suppressionFiltered, fileName, false), ...information];
     };
 
     // ---------------------------------------------------------------------------

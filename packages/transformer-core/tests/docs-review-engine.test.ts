@@ -497,10 +497,10 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
       ].join("\n"),
       { fileName: "/virtual/impl-no-args.ts" }
     );
-    expect(count(result, /@impl needs the typeclass and type/)).toBe(1);
+    expect(count(result, /TS9012.*it names no instance/)).toBe(1);
     // ...and suggests the JSDoc form, not a decorator (invalid on a const).
-    const message = result.diagnostics.find((d) => /@impl needs/.test(d.message))!.message;
-    expect(message).toContain("/** @impl Typeclass<Type> */");
+    const message = result.diagnostics.find((d) => /TS9012/.test(d.message))!.message;
+    expect(message).toContain("/** @impl Eq<Money> */");
     expect(message).not.toContain('@impl("');
   });
 
@@ -537,7 +537,7 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
     expect(count(result, /already provided by 'eqPoint'/)).toBe(1);
   });
 
-  it("a skipped auto-specialization nested in another call warns once (TS9602)", () => {
+  it("a skipped auto-specialization nested in another call is reported once (TS9602)", () => {
     const result = transformCode(
       [
         `declare const out: { log(v: unknown): void };`,

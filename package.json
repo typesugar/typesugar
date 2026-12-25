@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "bench": "CI= vitest run tests/benchmark.test.ts tests/benchmark-e2e.test.ts",
     "check:skips": "node scripts/check-test-skips.mjs",
+    "check:removals": "node scripts/check-removals.mjs",
     "check:runtime-purity": "node scripts/check-runtime-purity.mjs",
     "clean": "pnpm -r clean && rm -rf node_modules",
     "typecheck": "pnpm -r --filter '!typesugar-example-*' typecheck",
@@ -23,7 +24,7 @@
     "docs:preview": "vitepress preview docs",
     "deploy:site": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
     "changeset": "changeset",
-    "version": "changeset version && node scripts/check-version-ranges.mjs --write",
+    "version": "changeset version && node scripts/check-version-ranges.mjs --write && node scripts/check-removals.mjs",
     "release": "pnpm build && changeset publish"
   },
   "keywords": [
