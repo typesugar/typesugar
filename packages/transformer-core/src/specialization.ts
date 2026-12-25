@@ -15,8 +15,6 @@ import {
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
-  classifyInlineFailureDetailed,
-  getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
   getResultAlgebras,
@@ -65,45 +63,10 @@ import {
   isDeclaredInside,
   typeArgumentFor,
   typesOfCopy,
+  initializerTypeInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
-
-// ---------------------------------------------------------------------------
-// Void return type detection
-// ---------------------------------------------------------------------------
-
-/**
- * Check if a function has a void return type.
- * Used to suppress "no return statement" warnings for void functions,
- * since that's expected behavior.
- */
-function isVoidReturnType(
-  typeChecker: ts.TypeChecker,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
-): boolean {
-  // Check explicit return type annotation
-  if (fn.type) {
-    if (fn.type.kind === ts.SyntaxKind.VoidKeyword) {
-      return true;
-    }
-  }
-
-  // Infer from type checker
-  try {
-    const signature = typeChecker.getSignatureFromDeclaration(fn);
-    if (signature) {
-      const returnType = typeChecker.getReturnTypeOfSignature(signature);
-      return !!(returnType.flags & ts.TypeFlags.Void);
-    }
-  } catch {
-    // Not a degrading fallback: this only decides whether the TS9602 for a
-    // body with no return statement is shown (the call is not specialized
-    // either way), and a failure shows it.
-  }
-
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Source-based instance extraction
@@ -1147,6 +1110,8 @@ export function rewriteDictCallsForAutoSpec(
   }
 
   const factory = ctx.factory;
+  /** How many calls have an instance's code in their place so far. */
+  let inlinedCalls = 0;
 
   /** A call's arguments with their dictionary calls and operators rewritten. */
   function visitArguments(args: readonly ts.Expression[]): ts.Expression[] {
@@ -1180,12 +1145,40 @@ export function rewriteDictCallsForAutoSpec(
     // the call's when it was declared in terms of its type parameters.
     const reexpressed =
       inlined && reexpressInlinedTypes(ctx, inlined, method, location, site)?.expr;
+    if (reexpressed) inlinedCalls++;
     return reexpressed ? preserveSourceMap(reexpressed, site) : undefined;
+  }
+
+  /** `let r = M.empty()`, with the type `r` has in the source. */
+  function visitInitialized(n: ts.VariableDeclaration): ts.Node {
+    const before = inlinedCalls;
+    const visited = ts.visitEachChild(n, visit, ctx.transformContext);
+    if (inlinedCalls === before || !typeArguments || !visited.initializer) return visited;
+    const type = initializerTypeInCopy(
+      ctx,
+      n as typeof n & { initializer: ts.Expression },
+      typeArguments
+    );
+    if (!type) return visited;
+    const { initializer } = visited;
+    const operand = ts.isLeftHandSideExpression(initializer)
+      ? initializer
+      : factory.createParenthesizedExpression(initializer);
+    return factory.updateVariableDeclaration(
+      visited,
+      visited.name,
+      visited.exclamationToken,
+      visited.type,
+      factory.createAsExpression(operand, type)
+    );
   }
 
   function visit(n: ts.Node): ts.Node {
     const type = typeArgumentFor(ctx.typeChecker, n, typeArguments);
     if (type) return type;
+    if (ts.isVariableDeclaration(n) && n.initializer && !n.type && !isSyntheticNode(n)) {
+      return visitInitialized(n);
+    }
     if (ts.isReturnStatement(n)) {
       const block = inlineReturnedCall(n);
       if (block) return block;
@@ -2023,20 +2016,6 @@ export function tryAutoSpecialize(
   const notCopied = whyNotCopied(ctx, fnBody, node.expression);
   if (notCopied) return skipped(notCopied);
 
-  const body = ts.isFunctionDeclaration(fnBody) ? fnBody.body : fnBody.body;
-  if (body && ts.isBlock(body)) {
-    const classification = classifyInlineFailureDetailed(body);
-    if (classification.reason && !classification.canFlatten) {
-      // Nothing for void functions - "no return statement" is expected for them
-      const isVoidFunction = isVoidReturnType(ctx.typeChecker, fnBody);
-      if (!(classification.reason === "no return statement" && isVoidFunction) && !isQuiet()) {
-        const help = getInlineFailureHelp(classification.reason);
-        skippedSpecialization(ctx, node, fnName, `${classification.reason}. ${help}`);
-      }
-      return undefined;
-    }
-  }
-
   if (verbose) {
     console.log(
       `[typesugar] Auto-specializing call to ${fnName} with instance: ${instanceArgs.map((a) => a.name).join(", ")}`
@@ -2106,14 +2085,7 @@ export function tryAutoSpecialize(
       // Type arguments are dropped: the copy has no type parameters.
       return ctx.factory.createCallExpression(hoistedIdent, undefined, remainingArgs);
     } else {
-      if (!isQuiet()) {
-        skippedSpecialization(
-          ctx,
-          node,
-          fnName,
-          `inlining returned no result; falling back to dictionary passing.`
-        );
-      }
+      return skipped("the body needs the instance itself, not only its methods' code");
     }
   } catch (error) {
     if (!isQuiet()) {

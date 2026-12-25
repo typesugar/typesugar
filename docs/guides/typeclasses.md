@@ -426,8 +426,8 @@ double(p, numericPoint);
 
 Both the instance name (`numericPoint`) and companion-path access
 (`Point.Numeric`) specialize.
-If the transformer can't prove the inlining is sound (e.g. the function body
-has a loop or try/catch), it falls back to dictionary passing — always
+If the transformer can't prove the inlining is sound (e.g. the function passes
+the instance on to another function), it falls back to dictionary passing — always
 correct, just not zero-cost. `typesugar expand` and a hint in the editor say why
 ([TS9602](/errors/TS9602)). Opt a call out entirely with `// @no-specialize`. See the
 [Specialization Guide](/guides/specialize) for details.

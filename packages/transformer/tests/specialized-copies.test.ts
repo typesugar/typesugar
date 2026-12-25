@@ -1,6 +1,6 @@
 /**
  * What a specialized copy of a function may be made of, where it goes, and
- * which types it has (PEP-074, Wave 1). Each case is transformed, checked by
+ * which types it has (PEP-074). Each case is transformed, checked by
  * TypeScript in its expanded form, and run.
  */
 import { afterAll, describe, expect, it } from "vitest";
@@ -591,5 +591,157 @@ ${CONTAINS}export const r = contains([1], 1, mine);
 export const same = mine.equals(1, 2);`
     );
     expect(r.code).not.toContain("===");
+  });
+});
+
+/** The same program, with every call keeping its instance. */
+function unspecialized(source: string): string {
+  return source.replace(/^export const \w+ = /gm, "// @no-specialize\n$&");
+}
+
+describe("any body is copied", () => {
+  const LOG = "export const log: unknown[] = [];\n";
+  it.each([
+    [
+      "for…of with a return in it",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): A | undefined { for (const y of xs) { if (E.equals(y, x)) return y; } return undefined; }`,
+      "f([1, 2], 2, eqId)",
+    ],
+    [
+      "for with a closure over its variable",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): boolean[] { const fs: (() => boolean)[] = []; for (let i = 0; i < xs.length; i++) fs.push(() => E.equals(xs[i], x)); return fs.map((g) => g()); }`,
+      "f([1, 2], 2, eqId)",
+    ],
+    [
+      "for…in",
+      `function f<A>(xs: Record<string, A>, x: A, E: Eq<A>): string[] { const r: string[] = []; for (const k in xs) if (E.equals(xs[k], x)) r.push(k); return r; }`,
+      "f({ a: 1, b: 2 }, 2, eqId)",
+    ],
+    [
+      "while, with an effect in the condition",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): number { let i = 0; while (i < 9 && !E.equals(xs[i++], x)) log.push(i); return i; }`,
+      "f([1, 2], 2, eqId)",
+    ],
+    [
+      "do…while",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): number { let i = 0; do { i++; } while (E.equals(xs[i], x)); return i; }`,
+      "f([1, 1, 2], 1, eqId)",
+    ],
+    [
+      "labels, break and continue",
+      `function f<A>(xs: A[][], x: A, E: Eq<A>): number { let n = 0; rows: for (const ys of xs) for (const y of ys) { if (E.equals(y, x)) continue rows; if (++n > 3) break rows; } return n; }`,
+      "f([[1, 2], [3]], 1, eqId)",
+    ],
+    [
+      "switch",
+      `function f<A>(y: A, x: A, E: Eq<A>): string { switch (E.equals(y, x)) { case true: return "same"; default: { let s = "other"; s += "!"; return s; } } }`,
+      "f(1, 2, eqId)",
+    ],
+    [
+      "try, catch and finally",
+      `function f<A>(get: () => A, x: A, E: Eq<A>): string { try { return E.equals(get(), x) ? "same" : "other"; } catch (e) { return String(e); } finally { log.push("done"); } }`,
+      "f((): number => { throw 1; }, 2, eqId)",
+    ],
+    [
+      "throw",
+      `function f<A>(y: A, x: A, E: Eq<A>): A { if (!E.equals(y, x)) throw new Error("other"); return y; }`,
+      "f(2, 2, eqId)",
+    ],
+    [
+      "let and var",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): number { var n = 0; let i = 0; for (; i < xs.length; i++) if (E.equals(xs[i], x)) n += i; return n; }`,
+      "f([1, 2, 2], 2, eqId)",
+    ],
+    [
+      "early returns that aren't guards",
+      `function f<A>(y: A, x: A, E: Eq<A>): string { if (E.equals(y, x)) { log.push("in"); return "same"; } log.push("out"); return "other"; }`,
+      "f(1, 2, eqId)",
+    ],
+    [
+      "no return",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): void { xs.forEach((y) => { log.push(E.equals(y, x)); }); }`,
+      "f([1, 2], 2, eqId)",
+    ],
+    [
+      "async, with for await",
+      `async function f<A>(xs: Promise<A>[], x: A, E: Eq<A>): Promise<number> { let n = 0; for await (const y of xs) if (E.equals(y, x)) n++; return n; }`,
+      "await f([Promise.resolve(2)], 2, eqId)",
+    ],
+    [
+      "a class and a type of its own",
+      `function f<A>(xs: A[], x: A, E: Eq<A>): number { type P = { v: A }; class Box { constructor(readonly v: A) {} } let n = 0; for (const y of xs) { const p: P = new Box(y); if (E.equals(p.v, x)) n++; } return n; }`,
+      "f([1, 2], 2, eqId)",
+    ],
+  ])("%s", async (_, declaration, call) => {
+    const source = `${LOG}${declaration}\nexport const result = ${call.replace("await ", "")};`;
+    const r = expand(source);
+    expect(r.hints).toBe("");
+    expect(copies(r.code)).toHaveLength(1);
+    expect(passes(r.code)).toBe(false);
+    const plain = expand(unspecialized(source));
+    expect(copies(plain.code)).toEqual([]);
+    expect(await r.exports.result).toEqual(await plain.exports.result);
+    expect(r.exports.log).toEqual(plain.exports.log);
+  });
+
+  it("not one that gives its instance parameter another value, or passes it on", () => {
+    const r = expand(`function flips<A>(xs: A[], E: Eq<A>): boolean {
+  let r = true;
+  for (const x of xs) { r = E.equals(x, x); E = { equals: () => false }; }
+  return r;
+}
+function deep<A>(xs: A[], n: number, E: Eq<A>): boolean {
+  for (let i = 0; i < n; i++) if (!deep(xs, i, E)) return false;
+  return E.equals(xs[0], xs[0]);
+}
+export const all = [flips([1, 2], eqId), deep([1], 2, eqId)];`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toMatch(/flips skipped — the body needs the instance itself/);
+    expect(r.hints).toMatch(/deep skipped — the body needs the instance itself/);
+    expect(r.exports.all).toEqual([false, true]);
+  });
+});
+
+describe("a variable of a copy has the type it has in the source", () => {
+  const MONOID = `/** @typeclass */
+interface Mon<A> { empty(): A; combine(a: A, b: A): A }
+type Shape = { kind: "none" } | { kind: "one"; n: number };
+type Light = "red" | "green";
+/** @impl Mon<Shape> */
+const monShape: Mon<Shape> = { empty: () => ({ kind: "none" }), combine: (a, b) => (b.kind === "one" ? b : a) };
+/** @impl Mon<Light> */
+const monLight: Mon<Light> = { empty: () => "red", combine: (a, b) => (a === "green" ? a : b) };
+/** @impl Mon<number[]> */
+const monList: Mon<number[]> = { empty: () => [], combine: (a, b) => [...a, ...b] };
+/** @impl Mon<number | null> */
+const monNull: Mon<number | null> = { empty: () => null, combine: (a, b) => a ?? b };
+`;
+  // Without it, `let r = { kind: "none" }` has the type `{ kind: string }`.
+  it.each([
+    ["let", `let r = M.empty(); for (const x of xs) r = M.combine(r, x); return r;`],
+    ["const", `const r = M.empty(); return xs.length > 0 ? M.combine(xs[0], r) : r;`],
+    [
+      "an array",
+      `const rs = [M.empty()]; for (const x of xs) rs.push(M.combine(rs[0], x)); return rs[rs.length - 1];`,
+    ],
+    [
+      "a pattern",
+      `let [r, n] = [M.empty(), 0]; for (const x of xs) { r = M.combine(r, x); n++; } return r;`,
+    ],
+    [
+      "a function",
+      `const get = () => M.empty(); let r = get(); for (const x of xs) r = M.combine(r, x); return r;`,
+    ],
+  ])("%s", (_, body) => {
+    const r = expand(`${MONOID}
+function fold<A>(xs: A[], M: Mon<A>): A { ${body} }
+export const all = [
+  fold<Shape>([{ kind: "one", n: 1 }], monShape),
+  fold<Light>(["green"], monLight),
+  fold([[1]], monList),
+  fold<number | null>([2], monNull),
+];`);
+    expect(copies(r.code)).toHaveLength(4);
+    expect(r.exports.all).toEqual([{ kind: "one", n: 1 }, "green", [1], 2]);
   });
 });

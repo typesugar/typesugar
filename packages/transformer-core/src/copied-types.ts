@@ -391,3 +391,37 @@ export function typeArgumentFor(
   const type = symbol && types.get(symbol);
   return type && cloneNodeDeep(type);
 }
+
+/**
+ * The type that the variables of `declaration` get from its initializer, as a
+ * copy writes it. `let r = M.empty()` has the type `A`, but with the instance's
+ * code in place `let r = { kind: "none" }` would get `{ kind: string }`.
+ * Undefined when it can't be written at the top of the module.
+ */
+export function initializerTypeInCopy(
+  ctx: MacroContext,
+  declaration: ts.VariableDeclaration & { initializer: ts.Expression },
+  typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
+): ts.TypeNode | undefined {
+  const { typeChecker: checker, program } = ctx;
+  // A variable's type is the wide one: `number` for `let n = 0`.
+  const type = checker.getTypeAtLocation(
+    ts.isIdentifier(declaration.name) ? declaration.name : declaration.initializer
+  );
+  const source = declaration.getSourceFile();
+  const node = typeToPortableTypeNode(program, checker, source, type, declaration);
+  if (!node) return undefined;
+  const visit = (n: ts.Node): ts.Node => {
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments) {
+      // TypeScript 6 prints a type parameter without its symbol, and only a name that means it here.
+      const symbol =
+        symbolOfPrintedName(n.typeName) ??
+        checker.resolveName(n.typeName.text, declaration, ts.SymbolFlags.Type, false);
+      const atCall = symbol && typeArguments.get(symbol);
+      if (atCall) return cloneNodeDeep(atCall);
+    }
+    return ts.visitEachChild(n, visit, undefined);
+  };
+  const written = visit(node) as ts.TypeNode;
+  return isTypeNodeNameableAt(checker, written, ctx.sourceFile) ? written : undefined;
+}
