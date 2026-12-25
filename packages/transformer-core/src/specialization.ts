@@ -1957,10 +1957,10 @@ function isMarkedNoSpecialize(node: ts.Node): boolean {
  * TS9602 would only be noise.
  *
  * A parameter takes an instance when its declared type, or a part of a union, has
- * members and the instance has them all: the callee can call those. `any`,
- * `unknown`, `object` and an unconstrained `T` have none, and the instance has
- * none of the array's in `T | T[]`. It needn't be a typeclass's type, as an
- * instance needn't be either.
+ * members and the instance has them, all but optional ones: the callee can call
+ * those. `any`, `unknown`, `object` and an unconstrained `T` have none, and the
+ * instance has none of the array's in `T | T[]`. It needn't be a typeclass's type,
+ * as an instance needn't be either.
  */
 function takesInstance(ctx: MacroContextImpl, call: ts.Node, indices: readonly number[]): boolean {
   if (isSyntheticNode(call) || !ts.isCallExpression(call)) return true;
@@ -1978,11 +1978,16 @@ function takesInstance(ctx: MacroContextImpl, call: ts.Node, indices: readonly n
       const declaration = (parameters[index] ?? parameters.at(-1))?.valueDeclaration;
       if (!declaration || !ts.isParameter(declaration)) return false;
       const instance = checker.getTypeAtLocation(argument);
-      const isInstance = (type: ts.Type): boolean => {
+      const has = (m: ts.Symbol) =>
+        (instance.flags & ts.TypeFlags.Any) !== 0 ||
+        checker.getPropertyOfType(instance, m.name) !== undefined;
+      const isInstance = (declared: ts.Type): boolean => {
+        const type = checker.getBaseConstraintOfType(declared) ?? declared;
         if (type.isUnion()) return type.types.some(isInstance);
         const members = checker.getPropertiesOfType(type);
         return (
-          members.length > 0 && members.every((m) => checker.getPropertyOfType(instance, m.name))
+          members.some(has) &&
+          members.every((m) => has(m) || (m.flags & ts.SymbolFlags.Optional) !== 0)
         );
       };
       const type = checker.getTypeAtLocation(declaration);
@@ -2003,6 +2008,15 @@ function isMissingMember(checker: ts.TypeChecker, callee: ts.Expression): boolea
   return (
     !(receiver.flags & ts.TypeFlags.Any) && !checker.getPropertyOfType(receiver, callee.name.text)
   );
+}
+
+/** Is `call` written `value.name(…)` for an extension `name`? Only words a reason, so a checker failure is a no. */
+function isWrittenAsMethod(checker: ts.TypeChecker, call: ts.Node): boolean {
+  try {
+    return ts.isCallExpression(call) && isMissingMember(checker, call.expression);
+  } catch {
+    return false;
+  }
 }
 
 export function tryAutoSpecialize(
@@ -2137,10 +2151,9 @@ export function tryAutoSpecialize(
           ? `the function is imported, and only a function declared in the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
-          : ts.isCallExpression(markerNode) &&
-              isMissingMember(ctx.typeChecker, markerNode.expression)
-            ? `a call written as a method isn't specialized. For a hot path, call the function: ` +
-              `${fnName}(…).`
+          : isWrittenAsMethod(ctx.typeChecker, markerNode)
+            ? `a call written as a method isn't specialized. For a hot path, declare the ` +
+              `function in this file and call it: ${fnName}(…).`
             : `function body not resolvable. ` +
               `Declare it as a const arrow function or named function so its body can be resolved.`
       );

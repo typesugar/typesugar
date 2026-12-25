@@ -564,8 +564,18 @@ describe("auto-specialization of a .d.ts-only instance says why it was skipped",
     ["an instance or a function", "(p: Pretty<number> | ((a: number) => string)) => string"],
     ["an instance or a string", "(p: string | Pretty<number>) => string"],
     ["any number of them", "(...ps: Pretty<number>[]) => string"],
+    ["a T constrained to a union", "<P extends Pretty<number> | (() => void)>(p: P) => string"],
+    [
+      "one with an optional member",
+      "(p: Pretty<number> & { all?(xs: number[]): string }) => string",
+    ],
   ])("reports a parameter that takes one: %s", (_, type) => {
     const code = `import { prettyNum, type Pretty } from "fakeinst";\ndeclare const f: ${type};\nf(prettyNum);`;
+    expect(ts9602(transform(code, FAKE_INST))).toHaveLength(1);
+  });
+
+  it("reports an instance that is cast to any", () => {
+    const code = SRC("prettyNum as any");
     expect(ts9602(transform(code, FAKE_INST))).toHaveLength(1);
   });
 

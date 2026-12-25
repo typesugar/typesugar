@@ -296,8 +296,8 @@ Under a label (`seq: { … }`, and also an ordinary one such as `outer:` on a lo
 when the function has a parameter whose type the copy can't be given, such as
 `o: { v: A }`. `a: A` and `xs: A[]` are fine.
 
-So does a call that is written as a method, `xs.sortedBy(ordNumber)`. For a hot path, call
-the function: `sortedBy(xs, ordNumber)`.
+So does a call to an extension that is written as a method, `xs.sortedBy(numberOrd)`. For a hot path,
+declare the function in the same file and call it: `sortedBy(xs, numberOrd)`.
 
 So does a call whose instance is only a declaration (from a
 package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)).
