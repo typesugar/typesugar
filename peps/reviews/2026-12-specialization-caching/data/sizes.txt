@@ -1,0 +1,6 @@
+PROTO= shared.ts: 450 B minified, 236 B gzipped, 0 copies
+PROTO= loops.ts: 1491 B minified, 708 B gzipped, 0 copies
+PROTO=1 shared.ts: 870 B minified, 273 B gzipped, 6 copies
+PROTO=1 loops.ts: 2351 B minified, 930 B gzipped, 11 copies
+PROTO=2 shared.ts: 588 B minified, 276 B gzipped, 2 copies
+PROTO=2 loops.ts: 2270 B minified, 914 B gzipped, 10 copies
