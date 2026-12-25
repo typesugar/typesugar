@@ -468,21 +468,48 @@ an awaited promise, or what a method of its own returns.
 
 If the next call in the chain then matches neither a member nor an extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
-transformer reports an error instead of leaving a call that would fail at run time. Where it can't
-tell the type at all, it leaves the call, since the value may have a method of that name:
-`names.first()?.trim()` calls the value's own method. It warns when an extension of that name is
-in scope. That is the case for:
+transformer reports an error instead of leaving a call that would fail at run time.
 
-- one element of a generic result (`users.sortBy(byScore)[0]`)
-- a destructured variable, a loop variable, or one that is given a value of another type later
+**A value keeps its own methods.** The value may be what the call was given: the receiver, one of its
+elements or properties, or what a callback returns. When that has a method of the extension's name,
+the call stays as written, with a warning.
+
+```typescript
+import { clone, first } from "remeda";
+
+class Money {
+  constructor(readonly amount: number) {}
+  clone() {
+    return new Money(this.amount);
+  }
+}
+
+[new Money(5)].first()!.clone(); // Money's own clone, with a warning
+```
+
+A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
+though `chart` has a field `values`. Nor is a method of a class once `Omit` or `Pick` made another
+object of its fields.
+
+**Where the type can't be told,** the call stays as written too, with a warning when an extension of
+that name is in scope:
+
+- one element of a generic result: `[1, 2].mapAll(inc)[0]`
+- a destructured variable or a loop variable
 - the parameter of a function passed to an extension call: `users.mapAll((u) => u.name.shout())`
+- a value that another file exports without a type annotation: `export const team = "a".toTeam()`
 
-A result made from the receiver (`withId<A>(self: A): A & { id: number }`) has the receiver's methods,
-so a method that the receiver has is never replaced by an extension either.
+There is no warning for a class field that is only set in the constructor, or for what a generator
+yields. Annotate these.
 
-When two extensions have the name, and which one is meant depends on the part of the type that isn't
-known, the call is an error that names both: a `total(self: number[])` declared in the file and an
-imported `total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`.
+**A variable** has the type of its first value, also when it is given another of that kind later
+(`st = { ...st, name }`, `n = n + 1`). Given another kind of value, it could be either: a method of the
+other value is its own.
+
+**Two extensions of one name** can both fit, and which one is meant can depend on the part of the type
+that isn't known: a `total(self: number[])` declared in the file and an imported
+`total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`. typesugar calls the one that
+fits what is known (here the import), and warns, naming both.
 
 In each case, call that step as a function, or annotate a variable:
 

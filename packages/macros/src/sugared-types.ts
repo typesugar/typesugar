@@ -12,9 +12,9 @@
  * The type is what the rewrite goes by, so it has to be right: where it can't
  * be told, the value may have the method itself, and replacing that by an
  * extension would run another function without a word. So nothing is read from
- * a value declared `any`, and a type parameter that a call was made with
- * (`T | undefined`, `T[K]`), which the public checker API can't infer, is
- * unknown.
+ * a value declared `any`; one that a call made of its type parameters keeps
+ * what it could be (`KnownType.couldBe`, call-result.ts) for as long as it is the
+ * value itself, and a part of it is unknown.
  *
  * Only nodes of the program reach the checker (CLAUDE.md), and what is read are
  * declarations as written, no registry.
@@ -27,14 +27,21 @@ import {
   eraseGenericReturnType,
   fitsWhenInferred,
   forEachDescendant,
-  hasUnknownKeys,
   isConstVariable,
   isErrorType,
+  isPrimitive,
   isSyntheticNode,
   skipWrappers,
 } from "@typesugar/core";
+import {
+  isArray,
+  isDeclaredAny,
+  isUninferred,
+  resultOfCall,
+  type KnownType,
+} from "./call-result.js";
 // Circular with extension-imports.ts; the binding is only used at call time.
-import { isGlobalAugmentationStub } from "./extension-imports.js";
+import { hasOwnMethod, isClassMethod } from "./extension-imports.js";
 
 /** A call of a member: `receiver.method(...)`. */
 export type MethodCall = ts.CallExpression & { readonly expression: ts.PropertyAccessExpression };
@@ -46,28 +53,34 @@ export interface SugaredTypeHost {
   rewrittenCall(call: MethodCall, receiverType: ts.Type): RewrittenCall | undefined;
   /** A checker failure, made visible (CLAUDE.md). */
   warn(node: ts.Node, message: string): void;
-  /** Types found of expressions and variables, for as long as the host says they hold. */
-  found: Map<ts.Node, KnownType>;
+  /** What was found, for as long as the host says it holds. */
+  found: FoundTypes;
 }
 
-/** The type of a value, and with type parameters left in it, what it was made from. */
-interface KnownType {
-  type: ts.Type;
-  /**
-   * What those stand for. A `User` that `withId<A>(self: A): A & { id: number }`
-   * was called on is in it, and all members of `User` are members of the value.
-   */
-  madeFrom?: readonly ts.Type[];
+/** Types found of expressions and variables. */
+export interface FoundTypes {
+  readonly types: Map<ts.Node, SugaredType>;
+  /** The same, with each variable taken for what it starts with. */
+  readonly initial: Map<ts.Node, SugaredType>;
 }
 
-/** What a call that is rewritten returns: nothing when that can't be told. */
-export type RewrittenCall = Partial<KnownType>;
+export const noFoundTypes = (): FoundTypes => ({ types: new Map(), initial: new Map() });
+
+/** What a call is rewritten to: neither a signature nor a type when that can't be told. */
+export interface RewrittenCall {
+  /** That of the function it calls, for a call with these arguments. */
+  signature?: ts.Signature;
+  /** What it returns, when no signature says it. */
+  type?: ts.Type;
+  /** Is the function one of the file's own, not an import's? */
+  isLocal?: boolean;
+}
 
 /** An expression's type, or the innermost part of it that has none. */
 export type SugaredType =
   | (KnownType & { unknown?: undefined; isAny?: undefined })
   /** `isAny`: what the part reads or calls is declared to be `any`. */
-  | { type?: undefined; madeFrom?: undefined; unknown: ts.Expression; isAny?: boolean };
+  | (Partial<Record<keyof KnownType, undefined>> & { unknown: ts.Expression; isAny?: boolean });
 
 /** Steps from an expression to what it is built on; more is a variable built on itself. */
 const MAX_STEPS = 500;
@@ -81,27 +94,27 @@ function saysWhatItIs(type: ts.Type): boolean {
   return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
 }
 
-/**
- * Is a value of `type` one of a type parameter's, or a part of one? The value
- * can then have any method. `T[]` is an array, whatever `T` is.
- */
-export function isUninferred(checker: ts.TypeChecker, type: ts.Type): boolean {
-  return type.isUnionOrIntersection()
-    ? type.types.some((part) => isUninferred(checker, part))
-    : (type.flags & ts.TypeFlags.InstantiableNonPrimitive) !== 0 || hasUnknownKeys(checker, type);
+export function sugaredType(host: SugaredTypeHost, expr: ts.Expression): SugaredType {
+  return typeIn(host, host.found.types, expr, 0);
 }
 
-export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 0): SugaredType {
+/** {@link sugaredType}, by what is in `found`: `host.found.types` or `host.found.initial`. */
+function typeIn(
+  host: SugaredTypeHost,
+  found: Map<ts.Node, SugaredType>,
+  expr: ts.Expression,
+  steps: number
+): SugaredType {
   if (steps > MAX_STEPS || isSyntheticNode(expr)) return { unknown: expr };
-  const known = host.found.get(expr);
+  const known = found.get(expr);
   if (known) return known;
   try {
     const type = host.checker.getTypeAtLocation(expr);
-    if (saysWhatItIs(type)) return { type };
+    if (saysWhatItIs(type)) return { type, isDirect: true };
     // Declared `any`: no error, so no sugar either.
-    if (type.flags & ts.TypeFlags.Any && !isErrorType(type)) return { unknown: expr };
-    const result = typeOfParts(host, expr, (part) => sugaredType(host, part, steps + 1));
-    if (result.type) host.found.set(expr, result);
+    if (isDeclaredAny(type)) return { unknown: expr };
+    const result = typeOfParts(host, found, expr, (part) => typeIn(host, found, part, steps + 1));
+    if (result.type) found.set(expr, result);
     return result;
   } catch (error) {
     host.warn(expr, `typesugar could not find out the type of this expression (${error}).`);
@@ -112,7 +125,7 @@ export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 
 /**
  * {@link sugaredType} of what `call` is called on, for a call that an extension
  * may be meant by. Unknown as well when the value may have the method itself,
- * as something it was made from has.
+ * as something it could be has.
  */
 export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): SugaredType {
   const { expression: receiver, name } = call.expression;
@@ -120,45 +133,64 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
   return found.type && mayHaveOwn(host.checker, found, name.text) ? { unknown: receiver } : found;
 }
 
+/**
+ * Does something that `value` could be have a method that its type doesn't show? What it could be
+ * isn't always all known: then the answer is yes, but for a value that is made by imported
+ * extensions alone, whose type programs rely on.
+ */
 function mayHaveOwn(checker: ts.TypeChecker, value: KnownType, name: string): boolean {
-  const has = (type: ts.Type): boolean => {
-    if (type.isUnion()) return type.types.some(has);
-    const own = checker.getPropertyOfType(checker.getApparentType(type), name);
-    return own !== undefined && !isGlobalAugmentationStub(own);
-  };
-  return !has(value.type) && (value.madeFrom ?? []).some(has);
+  const has = (type: ts.Type, isCopy = false): boolean =>
+    (type.flags & ts.TypeFlags.Any) !== 0 ||
+    (type.isUnion()
+      ? type.types.some((part) => has(part, isCopy))
+      : hasOwnMethod(checker, type, name) && !(isCopy && isClassMethod(checker, type, name)));
+  if (has(value.type)) return false;
+  return (
+    (value.isOpen === true && !value.isDirect) ||
+    (value.couldBe ?? []).some((type) => has(type, value.copies?.has(type)))
+  );
 }
 
 function typeOfParts(
   host: SugaredTypeHost,
+  found: Map<ts.Node, SugaredType>,
   expr: ts.Expression,
   typeOf: (part: ts.Expression) => SugaredType
 ): SugaredType {
   const { checker } = host;
-  /** `expr`'s type by that of `part`, which it is built on. */
-  const from = (part: ts.Expression, step: (type: ts.Type) => ts.Type | undefined): SugaredType => {
-    const inner = typeOf(part);
-    return inner.type ? known(step(inner.type)) : inner;
-  };
-  const known = (type: ts.Type | undefined): SugaredType => {
-    if (!type) return { unknown: expr };
-    if (saysWhatItIs(type) && !isUninferred(checker, type)) return { type };
-    return { unknown: expr, isAny: (type.flags & ts.TypeFlags.Any) !== 0 && !isErrorType(type) };
+  /** `expr`, a part of `value`, or what a method of it returned, when that has the type `type`. */
+  const partOf = (value: KnownType, type: ts.Type | undefined): SugaredType => {
+    if (!type || value.isOpen) return { unknown: expr };
+    if (!saysWhatItIs(type) || isUninferred(checker, type)) {
+      return { unknown: expr, isAny: isDeclaredAny(type) };
+    }
+    const { standsFor = new Map() } = value;
+    if (!value.couldBe || isPrimitive(type)) return { type, standsFor };
+    // `value` is at least what its type says, and so is a part of it. That says enough of an
+    // array; any other object may have more methods.
+    return isArray(checker, type)
+      ? { type, standsFor, couldBe: [], hasOpenElements: true }
+      : { unknown: expr };
   };
 
-  if (ts.isParenthesizedExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return typeOf(expr.expression);
-  }
-  if (ts.isNonNullExpression(expr)) {
-    return from(expr.expression, (type) => checker.getNonNullableType(type));
+  if (ts.isParenthesizedExpression(expr)) return typeOf(expr.expression);
+  if (ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr)) {
+    const value = typeOf(expr.expression);
+    if (!value.type) return value;
+    if (value.isOpen) return { unknown: expr };
+    const type = ts.isNonNullExpression(expr) ? checker.getNonNullableType(value.type) : value.type;
+    return saysWhatItIs(type) ? { ...value, type, isDirect: false } : { unknown: expr };
   }
   if (ts.isAwaitExpression(expr)) {
-    return from(expr.expression, (type) => checker.getAwaitedType(type));
+    const value = typeOf(expr.expression);
+    if (!value.type) return value;
+    return value.couldBe ? { unknown: expr } : partOf(value, checker.getAwaitedType(value.type));
   }
   // `a?.b.c()`: whether it is undefined is up to the whole chain.
   if (expr.flags & ts.NodeFlags.OptionalChain) return { unknown: expr };
   if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
-    return from(expr.expression, (type) => memberType(host, expr, type));
+    const value = typeOf(expr.expression);
+    return value.type ? partOf(value, memberType(host, expr, value.type)) : value;
   }
   if (isMethodCall(expr)) {
     const receiver = typeOf(expr.expression.expression);
@@ -168,17 +200,22 @@ function typeOfParts(
     // called (std's `step(range, n)` for a Range, whose `step` is a number).
     const rewritten = host.rewrittenCall(expr, receiver.type);
     if (rewritten) {
-      const { type } = rewritten;
+      const { signature, type } = rewritten;
+      const isDirect = receiver.isDirect && !rewritten.isLocal;
+      if (signature) {
+        const result = resultOfCall(checker, expr, signature, receiver, typeOf);
+        return result.type ? { ...result, isDirect } : result;
+      }
       if (!type) return { unknown: expr };
       // `p.clone()` is what `p` is.
-      const madeFrom = rewritten.madeFrom ?? (type === receiver.type ? [] : undefined);
-      return madeFrom ? { type, madeFrom: [...madeFrom, ...(receiver.madeFrom ?? [])] } : { type };
+      return type === receiver.type ? { ...receiver, isDirect } : { type, isDirect };
     }
     const method = memberType(host, expr.expression, receiver.type);
-    return known(method && returnTypeOf(checker, expr, method));
+    return partOf(receiver, method && returnTypeOf(checker, expr, method));
   }
   if (ts.isCallExpression(expr)) {
-    return from(expr.expression, (type) => returnTypeOf(checker, expr, type));
+    const callee = typeOf(expr.expression);
+    return callee.type ? partOf(callee, returnTypeOf(checker, expr, callee.type)) : callee;
   }
   if (ts.isIdentifier(expr)) {
     const symbol = checker.getSymbolAtLocation(expr);
@@ -193,43 +230,128 @@ function typeOfParts(
       decl.getSourceFile() === expr.getSourceFile()
     ) {
       const first = typeOf(decl.initializer);
-      return first.type && !keepsType(host, decl, first) ? { unknown: expr } : first;
+      if (!first.type || isConstVariable(decl) || found === host.found.initial) return first;
+      let result = found.get(decl);
+      if (!result) found.set(decl, (result = afterAssignments(host, decl, first)));
+      return result;
     }
   }
   return { unknown: expr };
 }
 
-/** Is the value of the variable `decl` one like the `first` after each assignment to it? */
-function keepsType(host: SugaredTypeHost, decl: ts.VariableDeclaration, first: KnownType): boolean {
-  if (isConstVariable(decl) || host.found.has(decl)) return true;
+/**
+ * What the variable `decl`, which starts as `first`, can be after each
+ * assignment to it.
+ *
+ * A value of another kind is one more thing that it could be. When what is
+ * assigned has no type (`st = { ...st, name }`, `j = JSON.parse(s)`), it depends
+ * on what `first` is. A variable set from an extension call itself keeps that
+ * type: it is by far the likeliest, and programs rely on it. For any other
+ * (`let name = "a".toTeam().name`) the type is unknown: the calls on it stay as
+ * written, with a warning.
+ *
+ * What is assigned is read with each variable taken for what it starts with
+ * (`FoundTypes.initial`), so no answer waits for that of another variable.
+ */
+function afterAssignments(
+  host: SugaredTypeHost,
+  decl: ts.VariableDeclaration,
+  first: KnownType
+): SugaredType {
   const { checker } = host;
   const kind = checker.getBaseTypeOfLiteralType(first.type);
-  // As if it were: `r = r.step(2)` is of that type if `r` is.
-  const found = new Map(host.found).set(decl, first);
-  const fits = (value: ts.Expression): boolean => {
-    const assigned = sugaredType({ ...host, found }, value).type;
-    if (!assigned || assigned.flags & ts.TypeFlags.Unknown) return false;
-    // A call on `null` or `undefined` fails, whatever becomes of it.
-    return fitsWhenInferred(checker, checker.getNonNullableType(assigned), kind);
-  };
+  const isString = (kind.flags & ts.TypeFlags.StringLike) !== 0;
   const isNumeric = (kind.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike)) !== 0;
-  const keeps = assignmentsTo(checker, decl).every(({ target, by }) => {
-    if (ts.isPrefixUnaryExpression(by) || ts.isPostfixUnaryExpression(by)) return isNumeric;
-    if (!ts.isBinaryExpression(by) || skipWrappers(by.left) !== target) return false;
-    switch (by.operatorToken.kind) {
-      case ts.SyntaxKind.EqualsToken:
-      case ts.SyntaxKind.BarBarEqualsToken:
-      case ts.SyntaxKind.AmpersandAmpersandEqualsToken:
-      case ts.SyntaxKind.QuestionQuestionEqualsToken:
-        return fits(by.right);
-      case ts.SyntaxKind.PlusEqualsToken:
-        return (kind.flags & ts.TypeFlags.StringLike) !== 0 || (isNumeric && fits(by.right));
-      default:
-        return isNumeric;
+  const couldBe = new Set(first.couldBe);
+  const copies = new Set(first.copies);
+  let isUnsure = false;
+  let { hasOpenElements } = first;
+
+  const fits = (type: ts.Type): boolean =>
+    // A call on `null` or `undefined` fails, whatever becomes of it.
+    fitsWhenInferred(checker, checker.getNonNullableType(type), kind);
+  const typeOf = (value: ts.Expression) => typeIn(host, host.found.initial, value, 0);
+  const isFitting = (value: ts.Expression): boolean => {
+    const { type } = typeOf(value);
+    return type !== undefined && !(type.flags & ts.TypeFlags.Unknown) && fits(type);
+  };
+  const assign = (value: ts.Expression): void => {
+    const assigned = typeOf(value);
+    if (assigned.type && !(assigned.type.flags & ts.TypeFlags.Unknown)) {
+      assigned.couldBe?.forEach((type) => couldBe.add(type));
+      assigned.copies?.forEach((type) => copies.add(type));
+      if (assigned.isOpen) isUnsure = true;
+      hasOpenElements ||= assigned.hasOpenElements;
+      if (fits(assigned.type)) {
+        // It can have more methods than `first` shows.
+        if (assigned.type !== kind && !isPrimitive(assigned.type)) couldBe.add(assigned.type);
+        return;
+      }
+      couldBe.add(assigned.type);
+      isUnsure = true;
+      return;
     }
-  });
-  if (keeps) host.found.set(decl, first);
-  return keeps;
+    const parts = alternatives(value);
+    if (parts) return parts.forEach(assign);
+    // `n + 1`, `text + more`
+    const isSum =
+      ts.isBinaryExpression(value) &&
+      value.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      ((isNumeric && isFitting(value.left) && isFitting(value.right)) ||
+        (isString && (isFitting(value.left) || isFitting(value.right))));
+    if (!isSum) isUnsure = true;
+  };
+
+  for (const { target, by } of assignmentsTo(checker, decl)) {
+    const kindOf = ts.isBinaryExpression(by) ? by.operatorToken.kind : undefined;
+    if (ts.isBinaryExpression(by) && skipWrappers(by.left) === target) {
+      if (kindOf === ts.SyntaxKind.PlusEqualsToken) {
+        if (!isString && !(isNumeric && isFitting(by.right))) isUnsure = true;
+        continue;
+      }
+      if (kindOf !== undefined && ASSIGNS_ITS_RIGHT.has(kindOf)) {
+        assign(by.right);
+        continue;
+      }
+      // `n *= 2`
+      if (!isNumeric) isUnsure = true;
+    } else if (!isNumeric || !(ts.isPrefixUnaryExpression(by) || ts.isPostfixUnaryExpression(by))) {
+      // Not `n++`: a destructuring or a loop.
+      isUnsure = true;
+    }
+  }
+  if (isUnsure && !first.isDirect) return { unknown: decl.name as ts.Identifier };
+  return {
+    ...first,
+    couldBe: first.couldBe || couldBe.size > 0 ? [...couldBe] : undefined,
+    copies,
+    isOpen: first.isOpen || isUnsure,
+    hasOpenElements,
+  };
+}
+
+const ASSIGNS_ITS_RIGHT: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
+/** The expressions one of which gives `value` its value: `a` and `b` in `c ? a : b` and `a || b`. */
+function alternatives(value: ts.Expression): ts.Expression[] | undefined {
+  if (ts.isParenthesizedExpression(value)) return [value.expression];
+  if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse];
+  if (!ts.isBinaryExpression(value)) return undefined;
+  switch (value.operatorToken.kind) {
+    case ts.SyntaxKind.BarBarToken:
+    case ts.SyntaxKind.AmpersandAmpersandToken:
+    case ts.SyntaxKind.QuestionQuestionToken:
+      return [value.left, value.right];
+    case ts.SyntaxKind.CommaToken:
+      return [value.right];
+    default:
+      return undefined;
+  }
 }
 
 /** What the variable `decl` is given another value by. */
@@ -350,8 +472,8 @@ function lacksTypeGuard(
  * call whose receiver the checker does have a type for)? It is then what such a
  * call returned, or a part of it, or a parameter of a function that one was
  * given (`users.mapAll((u) => u.name)`), directly or through a variable, a
- * property or a function that has no type annotation. Not when it is declared
- * `any`, comes from an untyped module, or has an error of the user's in it.
+ * property or a function that has no type annotation, here or in another file.
+ * Not when it is declared `any`, comes from an untyped module, or has an error of the user's in it.
  */
 export function isMadeWithSugar(
   checker: ts.TypeChecker,
@@ -384,6 +506,10 @@ export function isMadeWithSugar(
     if (ts.isBinaryExpression(node)) return isMade(node.left) || isMade(node.right);
     if (ts.isConditionalExpression(node)) return isMade(node.whenTrue) || isMade(node.whenFalse);
     if (ts.isArrayLiteralExpression(node)) return node.elements.some(isMade);
+    // `{ ..."a".toTeam() }.name`; what a property is given is looked at where the property is read.
+    if (ts.isObjectLiteralExpression(node)) {
+      return node.properties.some((p) => ts.isSpreadAssignment(p) && isMade(p.expression));
+    }
     return ts.isFunctionLike(node) && !node.type && returnedBy(node).some(isMade);
   };
   const isSugar = (call: MethodCall): boolean => {
@@ -399,7 +525,10 @@ export function isMadeWithSugar(
         .every((sig) => !(checker.getReturnTypeOfSignature(sig).flags & ts.TypeFlags.Any))) &&
     (call.arguments ?? []).some(isMade);
   const isDeclaredWithSugar = (name: ts.MemberName): boolean => {
-    let decl: ts.Node | undefined = checker.getSymbolAtLocation(name)?.valueDeclaration;
+    const symbol = checker.getSymbolAtLocation(name);
+    const isImport = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+    let decl: ts.Node | undefined = (isImport ? checker.getAliasedSymbol(symbol) : symbol)
+      ?.valueDeclaration;
     if (decl && ts.isShorthandPropertyAssignment(decl)) {
       decl = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
     }
@@ -410,14 +539,23 @@ export function isMadeWithSugar(
     if (ts.isVariableDeclaration(decl)) {
       const loop = decl.parent.parent;
       const from = ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
-      return !decl.type && isMade(from);
+      if (decl.type) return false;
+      return (
+        isMade(from) ||
+        // `let t; t = "a".toTeam();`
+        assignmentsTo(checker, decl).some(({ by }) => ts.isBinaryExpression(by) && isMade(by.right))
+      );
     }
     if (!ts.isParameter(decl)) return isMade(decl);
     if (decl.type) return false;
     const call = callThatTakes(decl.parent);
     return (
       isMade(decl.initializer) ||
-      (!!call && ((isMethodCall(call) && isSugar(call)) || isMade(call.expression)))
+      (!!call &&
+        ((isMethodCall(call) && isSugar(call)) ||
+          isMade(call.expression) ||
+          // `run("a".toTeam(), (t) => t.name)`, where `t` is not declared `any`
+          (isErrorType(checker.getTypeAtLocation(name)) && takesOne(call))))
     );
   };
   return isMade(expr);

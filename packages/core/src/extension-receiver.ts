@@ -26,16 +26,17 @@ import * as ts from "typescript";
  * un-rewritten. For a generic signature, fall back to matching against the
  * parameter type with its type parameters erased to their constraints.
  *
- * With `isOpen`, `receiverType` is a type that was recovered with the type
+ * With `standsFor`, `receiverType` is a type that was recovered with the type
  * parameters of a call left in it (`B[]`), and the question is whether it could
- * be passed if they were known: `B[]` could be a `number[]`.
+ * be passed if they were known: `B[]` could be a `number[]`, unless `B` is known
+ * to stand for something else.
  */
 export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
   location: ts.Node,
-  isOpen = false
+  standsFor?: TypeArguments
 ): boolean {
   const params = sig.getParameters();
   if (params.length === 0) return false;
@@ -47,16 +48,26 @@ export function receiverMatchesFirstParam(
   const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
   const typeParams = sig.getTypeParameters() ?? [];
-  if (typeParams.length === 0 && !isOpen) return false;
-  return matchesErased(checker, receiverType, paramType, new Set<ts.Type>(typeParams), isOpen, 0);
+  if (typeParams.length === 0 && !standsFor) return false;
+  return matchesErased(
+    checker,
+    receiverType,
+    paramType,
+    new Set<ts.Type>(typeParams),
+    standsFor,
+    0
+  );
 }
+
+/** What type parameters stand for; one that isn't in it can be anything. */
+export type TypeArguments = ReadonlyMap<ts.Type, readonly ts.Type[]>;
 
 /**
  * Can a value of `type` be one of `other`, for some types of the type
  * parameters that are left in either (`number[]` and `B[]`)?
  */
 export function fitsWhenInferred(checker: ts.TypeChecker, type: ts.Type, other: ts.Type): boolean {
-  return matchesErased(checker, type, other, { has: () => true }, true, 0);
+  return matchesErased(checker, type, other, { has: () => true }, new Map(), 0);
 }
 
 /**
@@ -148,12 +159,12 @@ export function inferredFrom(
     );
   }
   if (!(param.flags & ts.TypeFlags.Object)) return [];
-  const returned = (type: ts.Type): ts.Type | undefined => {
-    const [sig] = type.getCallSignatures();
-    return sig && checker.getReturnTypeOfSignature(sig);
-  };
+  const returned = ([sig]: readonly ts.Signature[]): ts.Type | undefined =>
+    sig && checker.getReturnTypeOfSignature(sig);
   return [
-    ...next(returned(param), returned(arg)),
+    ...next(returned(param.getCallSignatures()), returned(arg.getCallSignatures())),
+    // `make: new (n: number) => T`, given a class.
+    ...next(returned(param.getConstructSignatures()), returned(arg.getConstructSignatures())),
     ...param.getProperties().flatMap((property) => {
       const own = checker.getPropertyOfType(arg, property.name);
       return own ? next(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own)) : [];
@@ -174,16 +185,19 @@ function matchesErased(
   recv: ts.Type,
   param: ts.Type,
   typeParams: Pick<ReadonlySet<ts.Type>, "has">,
-  isOpen: boolean,
+  /** For the ones left in `recv`; without it, they are only what they extend. */
+  standsFor: TypeArguments | undefined,
   depth: number
 ): boolean {
   if (depth > 8) return false;
   if (checker.isTypeAssignableTo(recv, param)) return true;
   // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
   const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
-  if (isOpen && recv.flags & open) return true;
   const next = (r: ts.Type, p: ts.Type) =>
-    matchesErased(checker, r, p, typeParams, isOpen, depth + 1);
+    matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
+  if (standsFor && recv.flags & open) {
+    return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
+  }
 
   if (param.flags & ts.TypeFlags.TypeParameter) {
     if (!typeParams.has(param)) return false;

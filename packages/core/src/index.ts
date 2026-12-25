@@ -303,6 +303,7 @@ export {
   assignmentTargets,
   isConstVariable,
   isOwnTarget,
+  isPrimitive,
   isStructuredClone,
   skipWrappers,
 } from "./assignment-targets.js";
@@ -369,6 +370,7 @@ export {
   fitsWhenInferred,
   inferredFrom,
   rewrittenArgumentCount,
+  type TypeArguments,
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,

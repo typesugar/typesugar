@@ -83,6 +83,56 @@ export function same<A>(self: A): A[] { return [self]; }
 export function total<A>(self: readonly A[]): string { return "of " + self.length; }
 `;
 
+/**
+ * Extensions whose types show in different ways what the value is made of. A `Tagged` has a
+ * method `tagOf` of its own, and `tagOf` is an extension of any value.
+ */
+const MADE = `
+export interface HasId { id: number }
+export class Tagged { id = 9; tagOf(): string { return "own"; } }
+export function tagOf<T>(self: T): string { return "extension"; }
+export function decode<T>(self: string): T & HasId { return new Tagged() as unknown as T & HasId; }
+export function prop<T extends object, K extends keyof T>(self: T, k: K): T[K] { return self[k]; }
+export function mapOne<A, B>(self: A, f: (a: A) => B): B & HasId { return f(self) as B & HasId; }
+export function resolveBy<T>(self: string, make: { new (): T }): T & HasId { return new make() as T & HasId; }
+type First<T extends readonly unknown[]> = T extends readonly [infer F, ...unknown[]] ? F : T[number] | undefined;
+export function head<T extends readonly object[]>(self: T): First<T> { return self[0] as First<T>; }
+type Few<T extends readonly object[]> = { [K in keyof T]: T[K] };
+export function sortBy<T extends readonly object[]>(self: T, f: (a: T[number]) => number): Few<T> {
+  return [...self].sort((a, b) => f(a) - f(b)) as unknown as Few<T>;
+}
+export function omit<T extends object, K extends keyof T>(self: T, keys: readonly K[]): Omit<T, K> {
+  const all: any = { ...self };
+  for (const k of keys) delete all[k];
+  return all;
+}
+type Groups<K extends string, T> = string extends K ? Record<K, T[]> : { [P in K]?: T[] };
+export function groupBy<T, K extends string>(self: readonly T[], f: (a: T) => K): Groups<K, T> {
+  const all: any = {};
+  for (const a of self) (all[f(a)] ??= []).push(a);
+  return all;
+}
+export function values<T extends object>(self: T): unknown[] { return Object.values(self); }
+export function withTag<A extends object>(self: A, tag: string): A & { tag: string } {
+  return Object.assign(self, { tag });
+}
+export function firstTagged<A extends object>(self: readonly A[], tag: string): A & { tag: string } {
+  return Object.assign(self[0], { tag });
+}
+export function chunk<T extends readonly unknown[]>(self: T, n: number): T[number][][] { return [[...self]]; }
+export function info(self: { tag: string }): string { return "by tag"; }
+export function total<A>(self: readonly A[]): string { return "of " + self.length; }
+export function parse(self: string): any { return JSON.parse(self); }
+`;
+
+/** Another file of the program that uses the extensions of ext.ts. */
+const TEAMS = `
+import { toTeam } from "./ext";
+export const team = "a".toTeam();
+export const makeTeam = () => "a".toTeam();
+export class Repo { team = "a".toTeam(); find() { return "a".toTeam(); } }
+`;
+
 /** A published package with an `@opaque` type, and what its functions do. */
 const OPT = `
 /** @opaque A | null */
@@ -102,6 +152,8 @@ const OPT_RUNTIME = {
 
 const FILES: Record<string, string> = {
   "ext.ts": EXT,
+  "made.ts": MADE,
+  "teams.ts": TEAMS,
   "node_modules/opt/package.json": JSON.stringify({ name: "opt", types: "index.d.ts" }),
   "node_modules/opt/index.d.ts": OPT,
 };
@@ -136,7 +188,7 @@ function load(code: string, args: Record<string, unknown> = {}): Record<string, 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exported = {};
-  const require = (m: string) => (m === "opt" ? OPT_RUNTIME : load(EXT));
+  const require = (m: string) => (m === "opt" ? OPT_RUNTIME : load(m === "./made" ? MADE : EXT));
   new Function("exports", "require", ...Object.keys(args), js)(
     exported,
     require,
@@ -331,6 +383,80 @@ const same = (i: Item) => i;
     });
   });
 
+  describe("whatever its type is made of", () => {
+    const MADE_HEAD = `
+import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, groupBy, values, withTag, firstTagged, chunk, parse } from "./made";
+`;
+    it.each([
+      // An element, also of an object of which the type says no more than `object`.
+      `[new Tagged()].head()!`,
+      `[{ owner: new Tagged() }].head()!.owner`,
+      `[new Tagged()].sortBy((t) => t.id).head()!`,
+      `[new Tagged()].sortBy((t) => t.id).firstTagged("t")`,
+      `[new Tagged()].sortBy((t) => t.id).slice(0).firstTagged("t")`,
+      `[new Tagged()].chunk(2)[0].firstOf()!`,
+      `({ owner: new Tagged() }).omit(["id" as never]).owner`,
+      // A property by its key, a function's result, a type argument that is written, a class.
+      `({ item: new Tagged() }).prop("item")`,
+      `({ item: new Tagged() }).mapOne((h) => h.item)`,
+      `({ item: new Tagged() }).mapOne((h: { item: Tagged }) => h.item)`,
+      `"x".decode<Tagged>()`,
+      `"x".resolveBy(Tagged)`,
+    ])("the value's own method runs, with a warning: %s", (expr) => {
+      const { logged, diagnostics } = run(`${MADE_HEAD}log(${expr}.tagOf());`);
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([warning(it_, "tagOf")]);
+    });
+
+    it("also from a variable that is given it later", () => {
+      const { logged, diagnostics } = run(
+        `${MADE_HEAD}let v = [{ id: 1 }].head()!;\nv = new Tagged();\nlog(v.tagOf());`
+      );
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([warning("'v'", "tagOf")]);
+    });
+
+    it("also from a variable", () => {
+      const { logged, diagnostics } = run(
+        `${MADE_HEAD}const f = [new Tagged()].head();\nlog(f!.tagOf());`
+      );
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([warning(it_, "tagOf")]);
+    });
+
+    it.each([
+      // Another object than what it is made from.
+      [`[new Tagged()].groupBy((t) => "k").tagOf()`, "extension"],
+      [`[new Tagged()].sortBy((t) => t.id).tagOf()`, "extension"],
+      // An object with some of its fields, which has no method of its class.
+      [`new Tagged().omit(["id"]).tagOf()`, "extension"],
+      [`new Tagged().withTag("t").omit(["id"]).tagOf()`, "extension"],
+      // Values that have no such method.
+      [`({ id: 1 }).mapOne((h) => h).tagOf()`, "extension"],
+      [`({ item: { id: 1 } }).mapOne((h) => h.item).tagOf()`, "extension"],
+      [`({ id: 1 }).withTag("t").tagOf()`, "extension"],
+      [`({ item: 5 }).mapOne((h: { item: number }) => h.item).tagOf()`, "extension"],
+      [`"x".decode<{ a: 1 }>().tagOf()`, "extension"],
+      // A field of the name is no method.
+      [`({ tagOf: 3 }).withTag("t").tagOf()`, "extension"],
+      [`({ id: 1, values: [1, 2] }).omit(["id"]).values()`, [[1, 2]]],
+      [`[{ by: "ann", values: 1 }].groupBy((o) => o.by).values()`, [[{ by: "ann", values: 1 }]]],
+      [`[new Map([["a", 1]])].groupBy((m) => "k").values().length`, 1],
+    ])("the extension runs, without a warning: %s", (expr, value) => {
+      const { logged, diagnostics } = run(`${MADE_HEAD}log(${expr});`);
+      expect(logged).toEqual([value]);
+      expect(diagnostics).toEqual([]);
+    });
+
+    it("an extension that returns `any` is no warning", () => {
+      const { logged, diagnostics } = run(
+        `${MADE_HEAD}log("[1]".parse().values().next().value);\nconst v = "[2]".parse();\nlog(v.values().next().value);`
+      );
+      expect(logged).toEqual([1, 2]);
+      expect(diagnostics).toEqual([]);
+    });
+  });
+
   it.each([
     [`let v = "a".toTeam().name; v = { shout: () => "own" };`, "own"],
     [`let v = "a".toTeam().name; ({ v } = { v: { shout: () => "own" } });`, "own"],
@@ -349,6 +475,40 @@ const same = (i: Item) => i;
     expect(diagnostics).toEqual([]);
     expect(logged).toEqual([value]);
   });
+
+  it.each([
+    [`let v = "a".toTeam(); v = { ...v, name: "z" };`, `v.nameOf()`, "z"],
+    [`let v = "a".toTeam(), w = "b".toTeam(); [v, w] = [w, v];`, `v.nameOf()`, "b"],
+    [`let v = "a".toTeam(); const make = () => "q".toTeam(); v = make();`, `v.nameOf()`, "q"],
+    [`let v = "a".toTeam(); const o = { t: "b".toTeam() }; v = o.t;`, `v.nameOf()`, "b"],
+    [`let v = "a".toTeam(); v = JSON.parse(JSON.stringify(v));`, `v.nameOf()`, "a"],
+    [`let v = "a".toTeam(); for (const c of [v]) v = c;`, `v.nameOf()`, "a"],
+    [`let v = "ab".shout(); v = v || "none";`, `v.shout()`, "AB!!"],
+    [`let v = [1].mapAll(inc); v = v.length > 5 ? [] : v;`, `v.mapAll(inc)`, [3]],
+    [`let v = 2.0.twice(); v = v + 1;`, `v.twice()`, 10],
+    [`let v = "a".toTeam().name; v += "b"; v = v + "c"; v = v || "none";`, `v.shout()`, "ABC!"],
+  ])("a variable has the type of its first value: %s", (body, expr, value) => {
+    const { logged, diagnostics } = run(`
+/** @extension */
+function nameOf(self: { name: string; people: unknown[] }): string { return self.name; }
+${body}
+log(${expr});`);
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([value]);
+  });
+
+  it("variables that are made of each other take no longer", () => {
+    const all = Array.from({ length: 40 }, (_, i) => i);
+    const { logged, diagnostics } = run(
+      [
+        ...all.map((i) => `let v${i} = [${i}].mapAll(inc);`),
+        ...all.flatMap((i) => all.filter((j) => j > i).map((j) => `v${i} = v${j}.mapAll(inc);`)),
+        `log(v0.mapAll(inc).length);`,
+      ].join("\n")
+    );
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([1]);
+  }, 10_000);
 
   it("a number that is counted up has its type", () => {
     const { logged, diagnostics } = run(
@@ -376,7 +536,16 @@ const same = (i: Item) => i;
     [`const o = { v: [1].firstOf()! }; const f = () => o.v.twice();`],
     [`function made() { return [1].firstOf()!; } const f = () => made().twice();`],
     [`const id = <T>(t: T) => t; const f = () => id([1].firstOf()!).twice();`],
-  ])("what sugar made, kept in a property or returned: %s", (body) => {
+    [`import { team } from "./teams"; const f = () => team.name.shout();`],
+    [`import { makeTeam as m } from "./teams"; const f = () => m().name.shout();`],
+    [`import { Repo } from "./teams"; const f = () => new Repo().find().name.shout();`],
+    [`import * as all from "./teams"; const f = () => all.team.name.shout();`],
+    [`let t; t = "a".toTeam(); const f = () => t.name.shout();`],
+    [`const o = { ..."a".toTeam() }; const f = () => o.name.shout();`],
+    [
+      `const on = <T, R>(t: T, f: (t: T) => R) => f(t); const f = () => on("a".toTeam(), (t) => t.name.shout());`,
+    ],
+  ])("what sugar made, kept in a property, returned or made elsewhere: %s", (body) => {
     expect(run(body).diagnostics).toEqual([
       expect.stringMatching(/^warning: .*can't tell the type/),
     ]);
@@ -428,15 +597,39 @@ import { total } from "./ext";
 /** @extension */
 const Nums = { total(self: number[]): number { return self.reduce((a, b) => a + b, 0); } };
 `;
-    it("is an error where that can't be told", () => {
-      const { diagnostics } = run(
+    it("calls one and warns where that can't be told", () => {
+      const { logged, diagnostics } = run(
         `${NUMS}log([1, 2].mapAll(inc).filter((n: number) => n > 0).total());`
       );
+      expect(logged).toEqual(["of 2"]);
       expect(diagnostics).toEqual([
         expect.stringMatching(
-          /^error: Ambiguous extension method 'total': typesugar can't tell all of the type of the value it is called on \('B\[\]'\).*\n {2}- total\n {2}- Nums\.total\n/
+          /^warning: Ambiguous extension method 'total': typesugar calls 'total', but it can't tell all of the type of the value \('B\[\]'\), and 'Nums\.total' may be/
         ),
       ]);
+    });
+
+    it("warns too when the value has more than its type says", () => {
+      const { logged, diagnostics } = run(`
+import { withTag, info } from "./made";
+/** @extension */
+const Ids = { info(self: { id: number }): string { return "by id"; } };
+log({ id: 1 }.withTag("t").info());
+log({ q: 1 }.withTag("t").info());`);
+      expect(logged).toEqual(["by tag", "by tag"]);
+      expect(diagnostics).toEqual([
+        expect.stringMatching(
+          /^warning: Ambiguous extension method 'info': typesugar calls 'info'/
+        ),
+      ]);
+    });
+
+    it("is none where the elements are known from the receiver", () => {
+      const { logged, diagnostics } = run(`
+import { sortBy } from "./made";
+${NUMS}log([{ age: 1 }].sortBy((u) => u.age).total());`);
+      expect(diagnostics).toEqual([]);
+      expect(logged).toEqual(["of 1"]);
     });
 
     it("is none where it can", () => {
