@@ -405,7 +405,8 @@ export const later = tagNum.later(7, say(8));
     const found = program.getSemanticDiagnostics(program.getSourceFile("main.ts"));
     expect(found.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\\n"))).toEqual([]);
     expect(exportLine(code, "plain")).toBe("export const plain = true;");
-    expect(code).not.toContain("tagNum.");
+    // Nothing takes `say(2)`, but it must run: the method is called.
+    expect(exportLine(code, "called")).toBe("export const called = tagNum.is(say(1), say(2));");
   });
 
   it("still has every argument evaluated, once and in order", async () => {
