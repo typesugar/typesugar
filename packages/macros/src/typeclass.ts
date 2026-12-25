@@ -1707,7 +1707,13 @@ export const implAttribute = defineAttributeMacro({
     // A multi-parameter typeclass (`@impl Destructure<typeof Some, Option<A>, A>`)
     // has no single type to hang a companion on; the instance is found by its
     // own resolver (std match-extractors.ts), so there is nothing to warn about.
-    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName)) {
+    // Nor is there one for an instance in a function: a namespace isn't allowed
+    // there (TS1235), and it would hide the type's own value (`new Point()`).
+    const isLocal =
+      ts.isVariableDeclaration(target) &&
+      ts.isVariableStatement(target.parent?.parent ?? target) &&
+      isInFunctionOrBlock(target.parent.parent);
+    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName) && !isLocal) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
       const key = `${typeName}.${companionName}`;

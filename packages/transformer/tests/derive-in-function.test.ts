@@ -113,6 +113,20 @@ export function f(x: number) {
     for (const tc of ALL) expect(code).toContain(`static readonly ${tc} = `);
   });
 
+  it("writes no namespace for an @impl in a function either", () => {
+    const code = transform(`class Point { constructor(readonly x: number) {} }
+export function f(x: number) {
+  /** @impl */
+  const eqPoint: Eq<Point> = {
+    equals: (a, b) => a.x === b.x,
+    notEquals: (a, b) => a.x !== b.x,
+  };
+  return eqPoint.equals(new Point(1), new Point(x));
+}`);
+    expect(code).not.toContain("namespace");
+    expect([runMain(code).f(1), runMain(code).f(2)]).toEqual([true, false]);
+  });
+
   it("keeps the namespace at the top level and in a namespace", () => {
     const code = transform(`/** @derive(Eq) */
 export interface Top { n: number }
