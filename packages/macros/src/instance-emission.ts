@@ -42,7 +42,7 @@ export interface UseSite {
 /** The expression for `found`, to emit at `site`. */
 export function buildFound(ctx: MacroContext, found: Found, site: UseSite): ts.Expression {
   const { resolved } = found.instance;
-  if (!resolved.generic) return reference(ctx, found, site.at);
+  if (!resolved.generic) return reference(ctx, found, site);
   const made = makerCall(ctx, found, site);
   const container = containerOf(ctx, found, site);
   const annotation = container && instanceTypeNode(ctx, found.sought, container);
@@ -76,7 +76,13 @@ export function buildFound(ctx: MacroContext, found: Found, site: UseSite): ts.E
   );
 }
 
-function reference(ctx: MacroContext, { instance }: Found, at: ts.Node | undefined): ts.Expression {
+function reference(
+  ctx: MacroContext,
+  { instance }: Found,
+  { at: call, within }: UseSite
+): ts.Expression {
+  // At the top of the file nothing hides a name of the file.
+  const at = call ?? (within?.parent && !ts.isSourceFile(within.parent) ? within : undefined);
   return at
     ? buildInstanceReferenceAt(ctx, instance.resolved, at)
     : buildInstanceReference(ctx, instance.resolved);
@@ -87,9 +93,9 @@ function makerCall(ctx: MacroContext, found: Found, site: UseSite): ts.Expressio
   const parts = found.needs.map((need) => {
     if (isTakenApart(need)) return apartCall(ctx, need, site);
     const { generic } = need.instance.resolved;
-    return generic ? makerCall(ctx, need, site) : reference(ctx, need, site.at);
+    return generic ? makerCall(ctx, need, site) : reference(ctx, need, site);
   });
-  return ctx.factory.createCallExpression(reference(ctx, found, site.at), undefined, parts);
+  return ctx.factory.createCallExpression(reference(ctx, found, site), undefined, parts);
 }
 
 /** `eq_string_or_null()`: a function that makes what a derive does for a type that nothing fits. */

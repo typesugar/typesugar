@@ -730,7 +730,7 @@ export class FileBindingCache {
       );
       return undefined;
     }
-    if (!moduleSymbol) return undefined;
+    if (!moduleSymbol) return this.referenceCompanion(checker, sourceFile, name, at, warn);
 
     // At a parse-tree location the checker says what the bare name means
     // there. A use site with no parse-tree node (a call a macro built from
@@ -739,7 +739,8 @@ export class FileBindingCache {
     const parsed = at ? ts.getParseTreeNode(at) : undefined;
     if (parsed && !isSyntheticNode(parsed)) {
       try {
-        if (checker.resolveName(name, parsed, meaning, false) === moduleSymbol) {
+        const isSame = checker.resolveName(name, parsed, meaning, false) === moduleSymbol;
+        if (isSame && !this.isTypeHidden(checker, sourceFile, name, parsed)) {
           return ts.factory.createIdentifier(name);
         }
       } catch (error) {
@@ -771,6 +772,50 @@ export class FileBindingCache {
       }
     }
     return this.aliasModuleBinding(moduleSymbol, at);
+  }
+
+  /**
+   * {@link referenceModuleBinding} for a type of the file, whose companion this
+   * pass writes: no value has its name in the source. The bare name means the
+   * companion, except where a parameter, a local or the companion of another
+   * type hides it.
+   */
+  private referenceCompanion(
+    checker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    name: string,
+    at: ts.Node | undefined,
+    warn: (node: ts.Node, message: string) => void
+  ): ts.Identifier | undefined {
+    const parsed = at && ts.getParseTreeNode(at);
+    if (!parsed || isSyntheticNode(parsed)) return undefined;
+    try {
+      const type = checker.resolveName(name, sourceFile, ts.SymbolFlags.Type, false);
+      if (!type?.declarations?.some((d) => d.parent === sourceFile)) return undefined;
+      const isHidden =
+        !!checker.resolveName(name, parsed, ts.SymbolFlags.Value, false) ||
+        this.isTypeHidden(checker, sourceFile, name, parsed);
+      return isHidden ? this.aliasModuleBinding(type, parsed) : undefined;
+    } catch (error) {
+      warn(parsed, `typesugar could not check what '${name}' means here (${error}).`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Does `name` mean one type at the top of the file, and another, of a block,
+   * at `at`? The other can get a companion, which no source shows.
+   */
+  private isTypeHidden(
+    checker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    name: string,
+    at: ts.Node
+  ): boolean {
+    const [own, here] = [sourceFile, at].map((from) =>
+      checker.resolveName(name, from, ts.SymbolFlags.Type, false)
+    );
+    return own !== here && !!here?.declarations?.some((d) => !ts.isTypeParameterDeclaration(d));
   }
 
   /** The module-scope binding a {@link aliasModuleBinding} alias stands for, if `name` is one. */

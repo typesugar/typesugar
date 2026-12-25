@@ -424,7 +424,9 @@ class MacroTransformer {
       }
       let index = -1;
       statements.forEach((s, i) => {
-        if (declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
+        // The namespace that a derive writes for a type declares the name too.
+        const isCompanion = ts.isModuleDeclaration(s) && s.name.text === symbol.name;
+        if (isCompanion || declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
       });
       if (index < 0) {
         this.ctx.reportError(
