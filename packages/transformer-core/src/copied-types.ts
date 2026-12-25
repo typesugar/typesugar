@@ -418,15 +418,19 @@ function isTypeOfContext(checker: ts.TypeChecker, e: ts.Expression, type: ts.Typ
   }
   const { parent } = at;
   if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
-    const declared = ts.findAncestor(parent, ts.isFunctionLike)?.type;
-    return !!declared && checker.getTypeFromTypeNode(declared) === type;
+    const fn = ts.findAncestor(parent, ts.isFunctionLike);
+    if (fn?.type) return checker.getTypeFromTypeNode(fn.type) === type;
+    // A callback: `xs.reduce((a, b) => M.combine(a, b))`.
+    return !!fn && isArgumentOfPlainCall(checker, fn) && checker.getContextualType(e) === type;
   }
-  if (ts.isCallExpression(parent) && parent.expression !== at) {
-    // A generic function's parameter takes its type from the argument.
-    const callee = checker.getResolvedSignature(parent)?.declaration;
-    return !!callee && !callee.typeParameters?.length && checker.getContextualType(e) === type;
-  }
-  return false;
+  return isArgumentOfPlainCall(checker, at) && checker.getContextualType(e) === type;
+}
+
+/** Is `n` passed to a function that isn't generic? A generic one takes its type from the argument. */
+function isArgumentOfPlainCall(checker: ts.TypeChecker, n: ts.Node): boolean {
+  if (!ts.isCallExpression(n.parent) || n.parent.expression === n) return false;
+  const callee = checker.getResolvedSignature(n.parent)?.declaration;
+  return !!callee && !callee.typeParameters?.length;
 }
 
 /**
