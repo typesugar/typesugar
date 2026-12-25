@@ -487,6 +487,38 @@ export interface User { id: Id; name: string }
     });
   });
 
+  it("asks about the values of shorthand properties together", () => {
+    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = { text, id };`);
+    const { program, checker, failures, file } = open({
+      "main.ts": `
+declare const text: string | undefined; declare const id: any;
+${uses.join("\n")}
+export const narrowed = text ? { text } : 0;
+export const none = { missing };
+`,
+    });
+    const ask = vi.spyOn(failures, "ask");
+    const typesBy = (by: ts.TypeChecker): string[] => {
+      const types: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isShorthandPropertyAssignment(node)) {
+          const value = by.getShorthandAssignmentValueSymbol(node);
+          const type = value && by.getTypeOfSymbolAtLocation(value, node.name);
+          types.push(`${node.name.text}: ${type ? by.typeToString(type) : "nothing"}`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return types;
+    };
+    const types = typesBy(checker);
+    const about = ask.mock.calls.filter(([what]) => /AtLocation|Shorthand|a file/.test(what));
+    expect(types).toEqual(typesBy(program.getTypeChecker()));
+    expect(types.slice(-3)).toEqual(["id: any", "text: string | undefined", "missing: nothing"]);
+    expect(types).toHaveLength(82);
+    expect(about.length).toBeLessThan(40);
+  });
+
   it("sees what an edit makes global: a script's names, and those of a `declare global`", () => {
     const using = "export const shared: Shared = { id: 1 };\n";
     const versions = [

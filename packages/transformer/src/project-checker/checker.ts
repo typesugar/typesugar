@@ -295,6 +295,10 @@ export function createChecker(
     // Of a symbol
     getTypeOfSymbolAtLocation(symbol, node) {
       const node7 = counterpart(node);
+      const written = ts.getParseTreeNode(node)?.parent;
+      if (node7 && written && ts.isShorthandPropertyAssignment(written)) {
+        inTheSamePlace.beforeTypeOfValue(written);
+      }
       return node7 ? objects.type(of("getTypeOfSymbolAtLocation", symbol, node7))! : errorType();
     },
     getTypeOfSymbol(symbol) {

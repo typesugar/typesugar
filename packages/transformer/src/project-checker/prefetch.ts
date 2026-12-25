@@ -20,6 +20,7 @@ const METHODS = [
   "getResolvedSignature",
   "getContextualType",
   "getTypeFromTypeNode",
+  "getShorthandAssignmentValueSymbol",
 ] as const;
 type Ahead = (typeof METHODS)[number];
 const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
@@ -61,6 +62,8 @@ interface Place {
   readonly number: number;
   readonly nodes: readonly ts.Node[];
   readonly asked: Record<Ahead, Set<ts.Node>>;
+  /** The shorthand properties whose value's type was asked for. */
+  readonly typed: Set<ts.Node>;
 }
 
 interface AskedFile {
@@ -133,6 +136,29 @@ export class InTheSamePlace {
     this.ask({ ...ofEach(() => []), [method]: place.nodes });
   }
 
+  /** The type of the value in `{ x }` is about to be asked for: `x` is the name of `property`. */
+  beforeTypeOfValue(property: ts.ShorthandPropertyAssignment): void {
+    const place = this.fileOf(property)?.places.get(placeOf(property));
+    if (!place || place.typed.has(property)) return;
+    place.typed.add(property);
+    if (!isEnough(place.typed.size, place.nodes.length)) return;
+    const { api, checker7, questions } = this;
+    const values = place.nodes.flatMap((node): [Symbol7, Node7][] => {
+      const node7 = this.nodes.of(node);
+      const name7 = this.nodes.of((node as ts.ShorthandPropertyAssignment).name);
+      const value = node7 && questions.known<Symbol7>("getShorthandAssignmentValueSymbol", [node7]);
+      if (!value || !name7) return [];
+      return questions.has("getTypeOfSymbolAtLocation", [value, name7]) ? [] : [[value, name7]];
+    });
+    if (values.length === 0) return;
+    const types = questions.send("getTypeOfSymbolAtLocation", () =>
+      api.process.batch(
+        ...values.map(([value, name]) => checker7.getTypeOfSymbolAtLocation.gen(value, name))
+      )
+    );
+    values.forEach((about, i) => questions.give("getTypeOfSymbolAtLocation", about, types[i]));
+  }
+
   private fileOf(node: ts.Node): AskedFile | undefined {
     const file = node.getSourceFile();
     if (!this.files.has(file)) {
@@ -186,7 +212,7 @@ export class InTheSamePlace {
     );
     const { getSymbolAtLocation: named, getTypeAtLocation: typed } = unknown;
     const { getResolvedSignature: called, getContextualType: placed } = unknown;
-    const { getTypeFromTypeNode: written } = unknown;
+    const { getTypeFromTypeNode: written, getShorthandAssignmentValueSymbol: values } = unknown;
     if (METHODS.every((method) => unknown[method].length === 0)) return;
     const [symbols, types, ...others] = questions.send("the usual questions about a file", () =>
       api.process.batch(
@@ -194,7 +220,8 @@ export class InTheSamePlace {
         checker7.getTypeAtLocation.gen(typed),
         ...called.map((node) => checker7.getResolvedSignature.gen(node as Ast.CallExpression)),
         ...placed.map((node) => checker7.getContextualType.gen(node as Ast.Expression)),
-        ...written.map((node) => checker7.getTypeFromTypeNode.gen(node as Ast.TypeNode))
+        ...written.map((node) => checker7.getTypeFromTypeNode.gen(node as Ast.TypeNode)),
+        ...values.map((node) => checker7.getShorthandAssignmentValueSymbol.gen(node))
       )
     );
     const give = (method: Ahead, answers: readonly unknown[]) =>
@@ -204,6 +231,7 @@ export class InTheSamePlace {
     give("getResolvedSignature", others);
     give("getContextualType", others.slice(called.length));
     give("getTypeFromTypeNode", others.slice(called.length + placed.length));
+    give("getShorthandAssignmentValueSymbol", others.slice(others.length - values.length));
     this.found(
       (symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []),
       this.byPlace(about.getTypeAtLocation)
@@ -261,7 +289,7 @@ const placesIn = (file: ts.SourceFile): Map<number, Place> =>
   new Map(
     [...getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))].map(([number, nodes]) => [
       number,
-      { number, nodes, asked: ofEach(() => new Set()) },
+      { number, nodes, asked: ofEach(() => new Set()), typed: new Set() },
     ])
   );
 
