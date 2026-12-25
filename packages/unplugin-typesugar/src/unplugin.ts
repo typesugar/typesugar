@@ -655,6 +655,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       const result = view.pipeline.transform(file);
       if (isWebpack) {
         for (const macroFile of result.macroFiles ?? []) watch(this, macroFile);
+        for (const missing of view.pipeline.missingFilesOf(file)) watch(this, missing);
         if (result.restsOnMoreThanFiles) neverKeep(this);
       }
 

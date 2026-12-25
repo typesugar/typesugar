@@ -286,6 +286,7 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
         dependencies: {},
         imports: [],
         forAll: "",
+        installed: "",
         answers: [],
         notCacheable: [],
       },
@@ -300,7 +301,7 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
         key,
         hashOf: () => undefined,
         leadsTo: () => null,
-        project: () => ({ forAll: "", texts: "" }),
+        project: () => ({ forAll: "", installed: "", texts: "" }),
         answer: () => "",
       });
     expect(get("k")?.code).toBe("code");

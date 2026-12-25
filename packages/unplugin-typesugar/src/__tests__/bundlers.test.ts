@@ -556,7 +556,10 @@ export const x = ${call};
         error: vi.fn(),
         warn: vi.fn(),
         addWatchFile: vi.fn(),
-        getNativeBuildContext: () => ({ framework: "webpack", loaderContext: { cacheable } }),
+        getNativeBuildContext: () => ({
+          framework: "webpack",
+          loaderContext: { cacheable, addMissingDependency: vi.fn() },
+        }),
       };
       hooks.buildStart.call(ctx);
       const index = file("src/index.ts");
@@ -569,6 +572,29 @@ export const x = ${call};
       );
     }
   );
+
+  it("a file that would take the place of an imported one is watched", () => {
+    const { dir, file } = project({
+      "src/index.ts": NAMES.replace("version, type User", "type User")
+        .replace("./user.ts", "./user.js")
+        .replace("export { version };", ""),
+      "src/user.d.ts": "export interface User { id: number }\n",
+    });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const addMissingDependency = vi.fn();
+    const loaderContext = { cacheable: vi.fn(), addMissingDependency };
+    const ctx = {
+      error: vi.fn(),
+      warn: vi.fn(),
+      addWatchFile: vi.fn(),
+      getNativeBuildContext: () => ({ framework: "webpack", loaderContext }),
+    };
+    hooks.buildStart.call(ctx);
+    const index = file("src/index.ts");
+    hooks.transform.call(ctx, fs.readFileSync(index, "utf8"), index);
+    // TypeScript would take it before `user.d.ts`; webpack has never looked for it.
+    expect(addMissingDependency).toHaveBeenCalledWith(file("src/user.ts"));
+  });
 
   it("the filesystem cache's version depends on the plugin options", () => {
     const version = (options: TypesugarPluginOptions, cache: Record<string, unknown>) => {

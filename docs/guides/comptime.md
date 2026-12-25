@@ -62,7 +62,7 @@ The following capabilities are blocked by default but can be explicitly enabled:
 - **Network requests** — Planned, not available yet (there is no network access at all today)
 
 `new Date()` and `Date.now()` need no permission, so a `comptime` value can include the build time.
-A file with such a value is [never taken from the cache](../PERFORMANCE.md#files-that-are-never-kept).
+A file with such a value is [expanded again on every run](../PERFORMANCE.md#files-that-arent-kept-between-runs).
 
 ### Not Supported
 

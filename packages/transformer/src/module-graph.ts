@@ -51,6 +51,21 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
   return isImport ? node.arguments[0] : undefined;
 }
 
+/**
+ * The module that TypeScript imports for the JSX in `file`, unwritten: `react/jsx-runtime`.
+ * Undefined for a file without, or one whose JSX calls a function that is in scope.
+ */
+export function jsxRuntimeOf(file: ts.SourceFile, options: ts.CompilerOptions): string | undefined {
+  const isDev = options.jsx === ts.JsxEmit.ReactJSXDev;
+  if (!/\.[jt]sx$/.test(file.fileName) || !(isDev || options.jsx === ts.JsxEmit.ReactJSX)) {
+    return undefined;
+  }
+  // A comment at the top of the file names another one.
+  const top = file.text.slice(0, file.statements[0]?.getStart(file) ?? file.text.length);
+  const [, own] = /@jsxImportSource\s+(\S+)/i.exec(top) ?? [];
+  return `${own ?? options.jsxImportSource ?? "react"}/${isDev ? "jsx-dev-runtime" : "jsx-runtime"}`;
+}
+
 /** Does `file` declare something for files that don't import it: globals, or a part of another module? */
 export function declaresForOthers(file: ts.SourceFile): boolean {
   // The types leave out the mark of a CommonJS file.

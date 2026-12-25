@@ -36,9 +36,9 @@ A result is out of date when
 - the typesugar config, a `TYPESUGAR_*` variable, the compiler options, typesugar's or Node's
   version, the platform, the time zone or the locale differs.
 
-The last two apply to every file, so the first build after an install expands everything again.
+The last three apply to every file, so the first build after an install expands everything again.
 
-### Files that are never kept
+### Files that aren't kept between runs
 
 Some values can't be compared, because they differ each time:
 
@@ -48,7 +48,9 @@ const BUILT = comptime(() => new Date().toISOString());
 
 A file is expanded again on every run if its macros read the time or a random number, write to
 the console, a file or a folder, or run into `comptime`'s time limit. The other files are still
-kept. `new Date("2020-01-01")` doesn't read the time, so its file is kept. With `--verbose`, typesugar
+kept. During one run the file keeps its value until it, or something it rests on, changes: Vite's
+browser and server builds get the same `BUILT`. `new Date("2020-01-01")` doesn't read the time, so
+its file is kept. With `--verbose`, typesugar
 says which files it didn't keep, and why.
 
 Expanding even one file means that TypeScript reads the whole program, which is most of the work in

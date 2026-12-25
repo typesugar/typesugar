@@ -150,6 +150,7 @@ const record = (contentHash: string, more: Partial<ResultRecord> = {}): ResultRe
   dependencies: {},
   imports: [],
   forAll: "globals",
+  installed: "lists",
   answers: [],
   notCacheable: [],
   ...more,
@@ -182,7 +183,7 @@ describe("TransformCache", () => {
         hashOf: (dep) => (dep === "dep.ts" ? "dephash" : undefined),
         leadsTo: (file, specifier) =>
           file === "test.ts" && specifier === "./dep" ? "dep.ts" : null,
-        project: () => ({ forAll: "globals", texts: "texts" }),
+        project: () => ({ forAll: "globals", installed: "lists", texts: "texts" }),
         answer: () => "answer",
         ...change,
       });
@@ -206,9 +207,11 @@ describe("TransformCache", () => {
       expect(holds({ leadsTo: () => "dep/index.ts" })).toBe(false);
       expect(holds({ leadsTo: () => null })).toBe(false);
       expect(holds({ answer: () => "different" })).toBe(false);
-      expect(holds({ project: () => ({ forAll: "more", texts: "texts" }) })).toBe(false);
+      const others = { forAll: "globals", installed: "lists", texts: "texts" };
+      expect(holds({ project: () => ({ ...others, forAll: "more" }) })).toBe(false);
+      expect(holds({ project: () => ({ ...others, installed: "more" }) })).toBe(false);
       // Another text of some file matters only to what looked at all of them.
-      const edited = { project: () => ({ forAll: "globals", texts: "different" }) };
+      const edited = { project: () => ({ ...others, texts: "different" }) };
       expect(holds(edited)).toBe(true);
       cache.setTransformed("test.ts", {
         ...entry,

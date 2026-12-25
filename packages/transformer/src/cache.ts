@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
 
-export { computeCacheConfigKey, getTypesugarVersion, installedPackages } from "./result-record.js";
+export { computeCacheConfigKey, getTypesugarVersion } from "./result-record.js";
 
 /** xxhash API - initialized lazily */
 let xxhashApi: XXHashAPI | null = null;

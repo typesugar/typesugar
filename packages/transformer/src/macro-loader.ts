@@ -27,6 +27,7 @@ import {
   answerNow,
 } from "@typesugar/core";
 import { useEngineTypeScript } from "./macro-typescript.js";
+import { installListsOf } from "./result-record.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -898,7 +899,7 @@ const importsOfModule = new Map<string, readonly string[]>();
 /** The entry files of the macro packages, with what loaded each. */
 const entries = new Map<string, NodeRequire>();
 
-/** The files of linked macro packages, and of the project's own macros. */
+/** The files of linked macro packages and of the project's own macros, and the lists of what they had installed. */
 export function linkedMacroFiles(): ReadonlyMap<string, string> {
   noteLoadedFiles();
   return new Map([...loadedFiles].filter((e): e is [string, string] => e[1] !== undefined));
@@ -922,6 +923,8 @@ function noteLoadedFiles(): void {
     if (!loadedFiles.has(file)) {
       loadedFiles.set(file, isInstalled ? undefined : answerNow("bytes", file));
       if (!isInstalled) importsOfModule.set(file, importedBy(file));
+      // Another version of an installed one is an install: its package manager's list says so.
+      else for (const list of installListsOf(file)) loadedFiles.set(list, answerNow("bytes", list));
     }
     const children = (req.cache?.[file]?.children ?? []).map((child) => child.filename);
     for (const next of [...children, ...(importsOfModule.get(file) ?? [])]) {

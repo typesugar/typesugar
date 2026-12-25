@@ -11,7 +11,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import type * as ts from "typescript";
+import * as ts from "typescript";
 import { answerNow, hashFileOnDisk, type Question, type RecordedAnswer } from "@typesugar/core";
 
 /** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
@@ -37,6 +37,8 @@ export function leadToTheSame(imports: readonly ResolvedImport[], leadsTo: Leads
 export interface ProjectState {
   /** What they declare or bring in for files that don't import it. */
   readonly forAll: string;
+  /** What is installed for them, and how their packages say that they are read. */
+  readonly installed: string;
   /** The text of every one of them. */
   readonly texts: string;
 }
@@ -53,11 +55,13 @@ export interface ResultRecord {
   readonly imports: readonly ResolvedImport[];
   /** {@link ProjectState.forAll} */
   readonly forAll: string;
+  /** {@link ProjectState.installed} */
+  readonly installed: string;
   /** {@link ProjectState.texts}, if a macro looked at every file of the project. */
   readonly projectTexts?: string;
   /** What macros asked apart from files. */
   readonly answers: readonly RecordedAnswer[];
-  /** What was read that can't be asked again: the result isn't used a second time. */
+  /** What was read that can't be asked again: the result isn't used in another process. */
   readonly notCacheable: readonly string[];
 }
 
@@ -82,8 +86,8 @@ export function stillHolds(record: ResultRecord, contentHash: string, now: Curre
     if (now.hashOf(file, stored) !== stored) return false;
   }
   if (!leadToTheSame(record.imports, now.leadsTo)) return false;
-  const { forAll, texts } = now.project();
-  if (record.forAll !== forAll) return false;
+  const { forAll, installed, texts } = now.project();
+  if (record.forAll !== forAll || record.installed !== installed) return false;
   if (record.projectTexts !== undefined && record.projectTexts !== texts) return false;
   return record.answers.every(([question, name, answer]) => now.answer(question, name) === answer);
 }
@@ -162,15 +166,30 @@ export function getTypesugarVersion(): string {
   return version;
 }
 
-/** JSON.stringify with sorted object keys (stable across key order); a function by its source. */
+/**
+ * `value` as text, the same for the same value whatever the order of its keys: a function
+ * by its source, and an object that was met before by its number, so a cycle ends.
+ */
 export function stableStringify(value: unknown): string {
-  if (typeof value === "function" || value instanceof RegExp) return JSON.stringify(String(value));
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.keys(value as Record<string, unknown>)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`);
-  return `{${entries.join(",")}}`;
+  const seen = new Map<object, number>();
+  const write = (v: unknown): string => {
+    if (typeof v === "bigint") return `${v}n`;
+    if (typeof v === "function" || typeof v === "symbol") return JSON.stringify(String(v));
+    if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
+    const known = seen.get(v);
+    if (known !== undefined) return `#${known}`;
+    seen.set(v, seen.size);
+    if (Array.isArray(v)) return `[${v.map(write).join(",")}]`;
+    if (v instanceof RegExp) return JSON.stringify(String(v));
+    if (v instanceof Date) return `Date(${v.getTime()})`;
+    if (v instanceof Map) return `Map(${[...v].map(write).join(",")})`;
+    if (v instanceof Set) return `Set(${[...v].map(write).join(",")})`;
+    const entries = Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${write((v as Record<string, unknown>)[k])}`);
+    return `{${entries.join(",")}}`;
+  };
+  return write(value);
 }
 
 export function shortHash(text: string): string {
@@ -187,7 +206,7 @@ function environment(): unknown {
     .filter(([name]) => name.startsWith("TYPESUGAR_") && !NOT_ABOUT_OUTPUT.has(name))
     .sort(([a], [b]) => (a < b ? -1 : 1));
   const { platform, arch, version } = process;
-  return { platform, arch, node: version, timeZone, locale, variables };
+  return { platform, arch, node: version, typescript: ts.version, timeZone, locale, variables };
 }
 
 /**
@@ -202,8 +221,6 @@ export function computeCacheConfigKey(parts: {
   cfgConfig?: unknown;
   /** The project's whole typesugar config. */
   settings?: unknown;
-  /** {@link installedPackages} */
-  installed?: string;
   kind?: string;
   extra?: unknown;
 }): string {
@@ -218,7 +235,6 @@ export function computeCacheConfigKey(parts: {
       compilerOptions,
       cfgConfig: parts.cfgConfig ?? null,
       settings: parts.settings ?? null,
-      installed: parts.installed ?? null,
       kind: parts.kind ?? "expanded-ts",
       extra: parts.extra ?? null,
     })
@@ -242,21 +258,38 @@ const INSTALLED_LISTS = [
   ".pnp.cjs",
 ];
 
+/** The lists in `folder` of what is installed in its `node_modules`. */
+function installListsIn(folder: string): string[] {
+  return INSTALLED_LISTS.map((list) => path.join(folder, list)).filter((f) => fs.existsSync(f));
+}
+
 /**
- * The hash of what is installed for `folder`, by the package manager's own list, or
- * undefined where there is none (Bun, or packages put there by hand). Those of the
- * folders above count too, since an import can lead there.
+ * The lists that have the installed package that `file` is in. None if it was installed
+ * without one (Bun, or by hand).
  */
-export function installedPackages(folder: string): string | undefined {
+export function installListsOf(file: string): string[] {
+  const folders = [...file.matchAll(/[\\/]node_modules(?=[\\/])/g)].map((m) =>
+    file.slice(0, m.index)
+  );
+  return folders.flatMap((folder) => installListsIn(folder || path.sep));
+}
+
+/**
+ * What the package managers and the `package.json` files say about `folders` and all the
+ * folders above them, since an import can lead there.
+ */
+export function installedFor(folders: Iterable<string>): string[] {
   const found: string[] = [];
-  for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
-    for (const list of INSTALLED_LISTS) {
-      const hash = hashFileOnDisk(path.join(dir, list));
-      if (hash !== undefined) found.push(`${path.join(dir, list)} ${hash}`);
+  const seen = new Set<string>();
+  for (const folder of folders) {
+    for (let dir = path.resolve(folder); !seen.has(dir); dir = path.dirname(dir)) {
+      seen.add(dir);
+      for (const list of installListsIn(dir)) found.push(`${list} ${hashFileOnDisk(list)}`);
+      const said = packageIn(dir);
+      if (said !== undefined) found.push(`${dir} ${stableStringify(said)}`);
     }
-    if (dir === path.dirname(dir)) break;
   }
-  return found.length > 0 ? shortHash(found.join("\n")) : undefined;
+  return found;
 }
 
 /** Is `file` in a folder named `node_modules`? */
@@ -269,16 +302,13 @@ export function manifestOf(file: string | null): string | undefined {
   return folder && path.join(folder, "package.json");
 }
 
-/** What the nearest `package.json` above `folder` says about how its files are read. */
-export function packageOf(folder: string): unknown {
-  for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
-    try {
-      const text = fs.readFileSync(path.join(dir, "package.json"), "utf-8");
-      const { name, type, imports, exports } = JSON.parse(text) as Record<string, unknown>;
-      return { name, type, imports, exports };
-    } catch {
-      // None here, or an unreadable one, which says nothing.
-    }
-    if (dir === path.dirname(dir)) return null;
+/** What the `package.json` in `folder` says about how the files there are read and found. */
+function packageIn(folder: string): unknown {
+  try {
+    const text = fs.readFileSync(path.join(folder, "package.json"), "utf-8");
+    const { name, type, imports, exports } = JSON.parse(text) as Record<string, unknown>;
+    return { name, type, imports, exports };
+  } catch {
+    return undefined; // None here, or an unreadable one, which says nothing.
   }
 }

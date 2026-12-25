@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
+import { stableStringify } from "../src/result-record.js";
 import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -120,6 +121,52 @@ describe("the project's files", () => {
     const p = project(GLOBAL, { typeRoots: ["types"], types: ["*"] });
     p.write("types/first/index.d.ts", "interface Other { c: number }");
     expectNoticed(p, () => p.write("types/more/index.d.ts", MORE));
+  });
+
+  it("a new package there whose `package.json` names its types", () => {
+    const p = project(GLOBAL, { typeRoots: ["types"], types: ["*"] });
+    p.write("types/first/index.d.ts", "interface Other { c: number }");
+    expectNoticed(p, () => {
+      p.write("types/more/package.json", { name: "more", types: "more.d.ts" });
+      p.write("types/more/more.d.ts", MORE);
+    });
+  });
+
+  it("the `package.json` of a folder, which says how its files are read", () => {
+    const p = project({
+      "src/main.ts": eqOf("Base", `import type { Base } from "./inner/use.js";\n`),
+      "src/inner/package.json": `{ "type": "module" }`,
+      "src/inner/use.ts": `export type { Base } from "dual";\n`,
+      "node_modules/dual/es.d.ts": ONE,
+      "node_modules/dual/cjs.d.cts": TWO,
+    });
+    const exports = {
+      import: { types: "./es.d.ts", default: "./es.js" },
+      require: { types: "./cjs.d.cts", default: "./cjs.cjs" },
+    };
+    p.write("node_modules/dual/package.json", { name: "dual", version: "1.0.0", exports });
+    expectNoticed(p, () => p.write("src/inner/package.json", { type: "commonjs" }));
+  });
+
+  it("the types of JSX, which no import names", () => {
+    const jsx = (props: string): string =>
+      `export namespace JSX { interface IntrinsicElements { box: { ${props} } } }\n` +
+      `export declare const jsx: any, jsxs: any, Fragment: any;\n`;
+    const p = project(
+      {
+        "src/main.ts": eqOf("Box", `import type { Box } from "./box.jsx";\n`),
+        "src/box.tsx":
+          `export const drawn = <box a={1} />;\n` +
+          `type Runtime = typeof import("#ui/jsx-runtime");\n` +
+          `export type Box = JSX.IntrinsicElements["box"];\n` +
+          `import type { JSX } from "#ui/jsx-runtime";\nexport type { Runtime };\n`,
+        "ui/jsx-runtime.d.ts": jsx("a: number"),
+      },
+      { jsx: "react-jsx", jsxImportSource: "#ui" }
+    );
+    const imports = { "#ui/jsx-runtime": { types: "./ui/jsx-runtime.d.ts", default: "./x.js" } };
+    p.write("package.json", { name: "app", type: "module", imports });
+    expectNoticed(p, () => p.write("ui/jsx-runtime.d.ts", jsx("a: number; b: number")));
   });
 
   it("any file, for a macro that lists the modules", () => {
@@ -241,13 +288,17 @@ describe("what can't be asked again isn't kept", () => {
     expect(p.expand()).toEqual({ ...before, isHit: true });
   });
 
-  it("in memory either", () => {
+  it("but one process has one value, until the file changes", () => {
     const p = project({ "src/main.ts": comptimeOf("{}", "Math.random()") });
     const main = path.join(p.dir, "src/main.ts");
     const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    // Vite asks twice for a server-rendered app: for the browser and for the server.
     const [first, second] = [pipeline.transform(main), pipeline.transform(main)];
-    expect(second.code).not.toBe(first.code);
+    expect(second.code).toBe(first.code);
     expect(second.restsOnMoreThanFiles).toBe(true);
+    p.write("src/main.ts", comptimeOf("{}", "Math.random() "));
+    pipeline.invalidate(main);
+    expect(pipeline.transform(main).code).not.toBe(first.code);
   });
 
   it("the other files of the project are", () => {
@@ -269,6 +320,31 @@ describe("settings", () => {
     const p = project({ "src/main.ts": WHEN });
     p.write(".typesugarrc.json", { features: { x: false } });
     expectNoticed(p, () => p.write(".typesugarrc.json", { features: { x: true } }));
+  });
+
+  it("any value in the config file", () => {
+    const p = project({ "src/main.ts": WHEN });
+    p.write(
+      "typesugar.config.mjs",
+      `const own = { limit: 1n, at: new Map([["a", new Date(1)]]) };\nown.self = own;\n` +
+        `export default { features: { x: true }, own };\n`
+    );
+    const before = p.expand(false);
+    expect(before.errors).toEqual([]);
+    expect(p.expand()).toEqual(before);
+    expect(p.expand()).toEqual({ ...before, isHit: true });
+    // Node loads a config file once, so what a change to it does to the key is checked directly.
+    const own = (limit: bigint, at: unknown) => {
+      const value: Record<string, unknown> = { limit, at };
+      value.self = value;
+      return stableStringify(value);
+    };
+    const map = (n: number) => new Map([["a", new Date(n)]]);
+    expect(own(1n, map(1))).toBe(own(1n, map(1)));
+    expect(own(1n, map(1))).not.toBe(own(2n, map(1)));
+    expect(own(1n, map(1))).not.toBe(own(1n, map(2)));
+    expect(own(1n, new Set([1]))).not.toBe(own(1n, new Set([2])));
+    expect(own(1n, /a/)).not.toBe(own(1n, /b/));
   });
 
   it("a TYPESUGAR_* variable", () => {
@@ -332,32 +408,38 @@ describe("installed packages", () => {
     expectNoticed(p, () => install(tarball(p.dir, "deep", "1.0.1", TWO)));
   });
 
+  /** Put there without a list, as Bun does. The folder above has one, of other packages. */
+  const put = (p: Project, name: string, version: string, dts: string, folder = "node_modules") => {
+    p.write(`${folder}/${name}/package.json`, { name, version, types: "i.d.ts" });
+    p.write(`${folder}/${name}/i.d.ts`, dts);
+  };
+
   it("without a list: a new version of any package the program has", () => {
     const p = project(uses("dep"));
+    put(p, "dep", "1.0.0", `export * from "deep";\n`);
+    put(p, "deep", "1.0.0", ONE);
+    expectNoticed(p, () => put(p, "deep", "1.0.1", TWO));
+  });
+
+  it("without a list: a new package that every file gets", () => {
+    const p = project(GLOBAL, { types: ["*"] });
+    put(p, "first", "1.0.0", "interface Other { c: number }", "node_modules/@types");
+    expectNoticed(p, () => put(p, "more", "1.0.0", MORE, "node_modules/@types"));
+  });
+
+  it("of a linked package", () => {
+    const p = project(uses("lib"));
     const install = (version: string, deep: string): void => {
-      p.write("node_modules/dep/package.json", { name: "dep", version: "1.0.0", types: "i.d.ts" });
-      p.write("node_modules/dep/i.d.ts", `export * from "deep";\n`);
-      p.write("node_modules/deep/package.json", { name: "deep", version, types: "i.d.ts" });
-      p.write("node_modules/deep/i.d.ts", deep);
+      put(p, "deep", version, deep, "../lib/node_modules");
+      const packages = { "node_modules/deep": { version } };
+      p.write("../lib/node_modules/.package-lock.json", { packages });
     };
-    // The folder above has this repo's packages, and pnpm's list of them.
-    const links = path.join(p.dir, "node_modules");
-    fs.mkdirSync(links);
-    for (const name of ["typesugar", "@typesugar"]) {
-      fs.symlinkSync(path.join(root, "node_modules", name), path.join(links, name));
-    }
+    p.write("../lib/package.json", { name: "lib", version: "1.0.0", types: "index.d.ts" });
+    p.write("../lib/index.d.ts", `export * from "deep";\n`);
     install("1.0.0", ONE);
-    const above = path.join(root, "node_modules");
-    fs.renameSync(above, `${above}-away`);
-    try {
-      for (const name of ["typesugar", "@typesugar"]) {
-        fs.unlinkSync(path.join(links, name));
-        fs.symlinkSync(fs.realpathSync(path.join(`${above}-away`, name)), path.join(links, name));
-      }
-      expectNoticed(p, () => install("1.0.1", TWO));
-    } finally {
-      fs.renameSync(`${above}-away`, above);
-    }
+    fs.mkdirSync(path.join(p.dir, "node_modules"), { recursive: true });
+    fs.symlinkSync(path.join(p.dir, "../lib"), path.join(p.dir, "node_modules/lib"));
+    expectNoticed(p, () => install("1.0.1", TWO));
   });
 });
 
@@ -369,7 +451,7 @@ describe.runIf(hasBuild).concurrent("across processes", { timeout: CLI_TIMEOUT }
     `exports.__typesugar_macros__ = [{ kind: "expression", name: "answer", module: "sib-macros", ` +
     `description: "", expand: (ctx) => ctx.factory.createNumericLiteral(answer) }];\n`;
 
-  it("a file that a linked macro package loads", async () => {
+  it("a file that a linked macro package loads, and a package it has installed", async () => {
     const { dir, write, cli } = cliProject("linked", {
       "a.ts":
         `import "typesugar/required";\nimport { answer } from "sib-macros";\n` +
@@ -387,7 +469,14 @@ describe.runIf(hasBuild).concurrent("across processes", { timeout: CLI_TIMEOUT }
     put("index.d.ts", "export declare function answer(): number;\n");
     put("index.js", "export const answer = () => 0;\n");
     put("macros.cjs", macros);
-    put("answer.cjs", "exports.answer = 1;\n");
+    put("answer.cjs", `exports.answer = require("num");\n`);
+    const install = (version: string, value: number): void => {
+      fs.mkdirSync(path.join(sibling, "node_modules/num"), { recursive: true });
+      put("node_modules/num/package.json", JSON.stringify({ name: "num", version }));
+      put("node_modules/num/index.js", `module.exports = ${value};\n`);
+      put("node_modules/.package-lock.json", JSON.stringify({ num: version }));
+    };
+    install("1.0.0", 1);
     fs.mkdirSync(path.join(dir, "node_modules"));
     fs.symlinkSync(sibling, path.join(dir, "node_modules/sib-macros"));
     write(
@@ -399,7 +488,9 @@ describe.runIf(hasBuild).concurrent("across processes", { timeout: CLI_TIMEOUT }
     const again = await run();
     expect(again).toContain("got 1");
     expect(again).toContain("Disk cache hit");
-    put("answer.cjs", "exports.answer = 2;\n");
+    install("1.0.1", 2);
     expect(await run()).toContain("got 2");
+    put("answer.cjs", "exports.answer = 3;\n");
+    expect(await run()).toContain("got 3");
   });
 });
