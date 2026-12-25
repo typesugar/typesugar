@@ -150,7 +150,8 @@ describe("the SHIPPED ai/ assets", () => {
     expect(block).toContain("typesugar expand");
     expect(block).toContain("typesugar doctor");
     expect(block).toContain("llms.txt");
-    expect(block).toContain("typesugar.org/errors/");
+    expect(block).toContain("typesugar explain");
+    expect(block).toContain("@typesugar/std/syntax/eq/ops");
   });
 
   it("ships a Claude Code skill with valid frontmatter", () => {
