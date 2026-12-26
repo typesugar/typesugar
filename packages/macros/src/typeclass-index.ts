@@ -25,8 +25,6 @@
 import * as ts from "typescript";
 import {
   followTypeclassSymbol,
-  isJSDocTagAtLineStart,
-  mayHaveTag,
   sameTypeclassRef,
   typeclassModuleOf,
   type TypeclassRef,
@@ -104,9 +102,7 @@ const SEED_MODULE = "@typesugar/std";
 
 /** Does this declaration carry a `@typeclass` JSDoc tag? */
 function hasTypeclassTag(node: ts.Node): boolean {
-  return ts
-    .getJSDocTags(node)
-    .some((tag) => tag.tagName.text === "typeclass" && isJSDocTagAtLineStart(tag));
+  return ts.getJSDocTags(node).some((tag) => tag.tagName.text === "typeclass");
 }
 
 /** Read a single `@typeclass` interface declaration into a {@link TypeclassOpInfo}. */
@@ -209,7 +205,9 @@ function buildIndex(program: ts.Program): TypeclassIndex {
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
     // Most files (all of @types, most of node_modules) carry no @typeclass tag:
     // skip the per-statement JSDoc walks, and the parse of a declaration file.
-    if (!mayHaveTag(sourceFile, "@typeclass")) continue;
+    // `@typeclass` in backticks is none: TypeScript reads a tag only after a space or a `*`.
+    const { text } = sourceFile;
+    if (!text.includes("@typeclass") || !/(?:^|[\s*])@typeclass/m.test(text)) continue;
 
     for (const stmt of sourceFile.statements) {
       if (!ts.isInterfaceDeclaration(stmt)) continue;

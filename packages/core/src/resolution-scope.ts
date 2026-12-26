@@ -81,7 +81,7 @@ export interface FileResolutionScope {
   fileName: string;
   /** The resolution mode for this file */
   mode: ResolutionMode;
-  /** Typeclasses defined in this file (via @typeclass) — always in scope */
+  /** Typeclasses defined in this file (with `@typeclass`) — always in scope */
   definedTypeclasses: TypeclassRefSet;
   /** Whether this file has a "use no typesugar" directive */
   optedOut: boolean;

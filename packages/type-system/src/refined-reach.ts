@@ -151,9 +151,12 @@ function isExportedAgain(file: ts.SourceFile, specifier: ts.StringLiteralLike): 
 /** By file: the names that it exports, or gives another name to, though it declares them elsewhere. */
 const exportedAgain = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
 
-/** An `export` before a declaration that it belongs to, or before a `*`. */
+/** What follows an `export` of a declaration that it belongs to, or of a `*`. */
 const OF_DECLARATION =
-  /^[ \t]+(declare|const|let|var|function|class|abstract|interface|enum|namespace|module)[ \t]|^[ \t]+type[ \t]+[\w$]+[ \t]*[<=]|^[ \t]*\*/;
+  /[ \t]+(?:declare|const|let|var|function|class|abstract|interface|enum|namespace|module)[ \t]|[ \t]+type[ \t]+[\w$]+[ \t]*[<=]|[ \t]*\*/y;
+/** What follows the `import` of `import x = A.B`, or may. */
+const OF_ALIAS = /\s*(?:type\s+)?[^\s{}*"',;()=/]*\s*[=/]/y;
+const OF_NAMES = /\s*(?:type\s*)?\{/y;
 
 /**
  * What `Parts.exported` has of a declaration file, read from its text: the names in every
@@ -163,23 +166,34 @@ const OF_DECLARATION =
 function readExportedAgain(text: string): ReadonlySet<string> | undefined {
   const found = new Set<string>();
   const words = /\b(?:export|import)\b/g;
+  /** Where `what` ends, if the word is followed by it. */
+  const after = (what: RegExp): number | undefined => {
+    what.lastIndex = words.lastIndex;
+    return what.test(text) ? what.lastIndex : undefined;
+  };
   let scanner: ts.Scanner | undefined;
+  let line = 0;
+  let lineEnd = text.indexOf("\n");
   for (let word = words.exec(text); word; word = words.exec(text)) {
-    const { index } = word;
-    if (isInCommentLine(text.slice(text.lastIndexOf("\n", index) + 1, index))) continue;
-    const rest = text.slice(words.lastIndex, words.lastIndex + 200);
+    while (lineEnd >= 0 && lineEnd < word.index) {
+      line = lineEnd + 1;
+      lineEnd = text.indexOf("\n", line);
+    }
+    const before = text.slice(line, word.index);
+    if (isInCommentLine(before)) continue;
     if (word[0] === "import") {
       // `import x = A.B` gives something else a name. The others don't export.
-      if (/^\s*(?:type\s+)?[^\s{}*"',;()=/]*\s*[=/]/.test(rest)) return undefined;
+      if (after(OF_ALIAS)) return undefined;
       continue;
     }
-    if (OF_DECLARATION.test(rest)) continue;
-    const open = /^\s*(?:type\s*)?\{/.exec(rest);
-    if (!open) return undefined;
+    if (after(OF_DECLARATION)) continue;
+    const start = after(OF_NAMES);
+    // Where no statement can start, it is in a string or a comment.
+    if (!start || !/(?:^|[;{}]|\*\/)\s*$/.test(before.slice(-100))) return undefined;
     scanner ??= ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true);
-    scanner.setText(text, words.lastIndex + open[0].length);
+    scanner.setText(text, start);
     for (let token = scanner.scan(); token !== ts.SyntaxKind.CloseBraceToken; ) {
-      if (token === ts.SyntaxKind.EndOfFileToken) return undefined;
+      if (token === ts.SyntaxKind.EndOfFileToken || scanner.isUnterminated()) return undefined;
       if (scanner.isIdentifier() || scanner.isReservedWord()) found.add(scanner.getTokenValue());
       token = scanner.scan();
     }

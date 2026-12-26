@@ -254,13 +254,14 @@ describe("multiple @op tags per method", () => {
     expect(same.operatorSymbols).toEqual(["===", "=="]);
   });
 
-  it("the typeclass index has no interface whose comment only speaks of the tag", () => {
-    const { program: prog } = program(
-      `/** @typeclass */ export interface Real<A> { real(a: A): A }\n` +
-        SOURCE.replace("/** @typeclass */", "/** What a @typeclass interface has. */")
-    );
-    expect(getOpMapForTypeclass(prog, "Real")?.def).toBeDefined();
-    expect(getOpMapForTypeclass(prog, "Same")).toBeUndefined();
+  it.each([
+    ["/** @typeclass */", true],
+    ["/** Equality. @typeclass */", true],
+    ["/**\n * ```Same<A>``` compares.\n * @typeclass\n */", true],
+    ["/** What a `@typeclass` has. */", false],
+  ])("the typeclass index reads the interface below %j: %s", (comment, isRead) => {
+    const { program: prog } = program(SOURCE.replace("/** @typeclass */", comment));
+    expect(getOpMapForTypeclass(prog, "Same")?.def !== undefined).toBe(isRead);
   });
 
   it("operator candidates resolve both spellings to the same method", () => {

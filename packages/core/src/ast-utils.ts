@@ -793,10 +793,11 @@ function findsTag(text: string, tag: string): boolean {
 
 /**
  * Is what comes after `before`, the start of its line, in a comment that the line starts in or goes
- * on with? Of a declaration file only: in other code, a `*` there can be a product.
+ * on with? Of a declaration file only: in other code, a `*` there can be a product. (That of
+ * `import * as x` can start a line in both.)
  */
 export function isInCommentLine(before: string): boolean {
-  return /^\s*(\*|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
+  return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
 }
 
 /**

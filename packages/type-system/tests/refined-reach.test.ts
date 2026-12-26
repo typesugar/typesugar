@@ -233,6 +233,10 @@ declare module "./index" { interface Extra { positive: Positive } }`,
     [`/**\n * To export it.\n */ export { Extra }; import { Extra } from "./own";`],
     [`export * from "./own";`],
     [`export type { Extra } from "./own";`],
+    [`import { Extra } from "./own"; /** We export { it's here */ export { Extra }; export { m };`],
+    [`import { Extra } from "./own"; type S = "export {"; export { Extra }; export { m };`],
+    [`import { Extra } from "./own"; import\n  * as all from "./more"; export { Extra };`],
+    [`import * as own from "./own"; import${" ".repeat(300)}E = own.Extra; export { E };`],
   ])("gives one by what is added to a declaration file that does: %s", (text) => {
     const files = {
       "own.ts": `export interface Extra {} export declare function take(extra: Extra): void;`,
@@ -248,7 +252,9 @@ declare module "./index" { interface Extra { positive: Positive } }`,
     const files = {
       "own.ts": `export interface Extra {}`,
       "index.d.ts": `import { Extra } from "./own";
-/** To export { Extra } would be another thing. */
+/**
+ * To export { Extra } would be another thing.
+ */
 export declare const extra: Extra;
 export interface Kind<A> { readonly of: A }
 /**

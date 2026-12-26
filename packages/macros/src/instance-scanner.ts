@@ -57,7 +57,10 @@ interface VariablePlace {
 function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
   if (symbol.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.ValueModule)) return false;
   const mayDerive = (file: ts.SourceFile) =>
-    !file.isDeclarationFile || mayHaveTag(file, "@derive") || mayHaveTag(file, "@deriving");
+    !file.isDeclarationFile ||
+    mayHaveTag(file, "@derive") ||
+    mayHaveTag(file, "@deriving") ||
+    /^[ \t]*@/m.test(file.text); // A decorator, in one written by hand.
   return !declaringFiles(symbol).some(mayDerive);
 }
 
