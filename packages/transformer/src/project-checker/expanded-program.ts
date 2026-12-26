@@ -125,7 +125,7 @@ export class ProgramOf7 implements ExpandedProgram {
       if (changed.length === 0) break;
       const incomplete = snapshot;
       snapshot = this.changed(incomplete, changed);
-      incomplete.dispose();
+      this.release(incomplete);
     }
     this.snapshot = snapshot;
     this.seven = snapshot.getProjects()[0].program;
@@ -134,7 +134,7 @@ export class ProgramOf7 implements ExpandedProgram {
     this.variants = isReshaped ? {} : last.variants;
     if (isReshaped) last?.disposeVariants();
     if (last && !isReshaped) this.keepFrom(last);
-    last?.snapshot.dispose();
+    if (last) this.release(last.snapshot);
   }
 
   readonly keep = this.known.keep;
@@ -288,6 +288,11 @@ export class ProgramOf7 implements ExpandedProgram {
     return this.failures.ask(what, question);
   }
 
+  /** After a failure there may be no process left to tell, and what failed is what the user is to read. */
+  private release(snapshot: Sync.Snapshot): void {
+    if (!this.failures.first) this.ask("letting go of a program", () => snapshot.dispose());
+  }
+
   private readOptions(): OptionsOf7 {
     const { options } = this.ask("reading the options", () =>
       this.api.process.parseConfigFile(this.configFile)
@@ -358,7 +363,7 @@ export class ProgramOf7 implements ExpandedProgram {
       changed,
       before ? undefined : options
     );
-    before?.snapshot.dispose();
+    if (before) this.release(before.snapshot);
     this.variants[kind] = { snapshot, served };
     return snapshot.getProjects()[0].program;
   }
@@ -587,7 +592,7 @@ export class ProgramOf7 implements ExpandedProgram {
         )
       );
     } finally {
-      snapshot.dispose();
+      this.release(snapshot);
     }
   }
 

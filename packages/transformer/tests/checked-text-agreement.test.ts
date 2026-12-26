@@ -392,6 +392,37 @@ export const generic = <A>(o: Option<A>, c: Cents): Comparable<Cents> => (void o
   const point = { ...p, x: 1 };
   return [{ ...[TS9230]c }, { a: 1, ...[TS9230]o }, rest, v, others, point.y, point.[TS9228]norm()];
 }`,
+  "an erased value given on by a function": `${USES}import { compose, pipe } from "typesugar";
+declare function give<A, B>(a: A, f: (a: A) => B): B;
+const show = (m: Amount) => m.value, own = (c: Cents) => c.value, same = <T,>(x: T): T => x;
+export const wrong = (c: Cents) => [
+  pipe([TS9230]Cents(2), show), pipe([TS9230]c, (x: Amount) => x.value), pipe(1, [TS9230]Cents, show),
+  give([TS9230]c, show), pipe(c, [TS9230]amount), compose(show, [TS9230]Cents)(1),
+  on("x", [TS9230]c, show), pipe([TS9230]c, maybe), give([TS9230]c, (...all: Amount[]) => all.length),
+];
+declare function on<A>(e: "x", a: A, f: (a: A) => unknown): 1;
+declare function on<A>(e: "y", a: A, f: (a: A) => unknown): 2;
+const maybe = (x?: number | Amount) => x;
+function text(x: Cents): string;
+function text(x: Amount): string;
+function text(x: Cents | Amount): string { return String(x); }
+declare const print: (x: Cents | Amount) => void;
+export const overloaded = (c: Cents) => [pipe(c, text), give(c, text), on("x", c, text), give(c, print)];
+function shown(x: Amount): string; function shown(x: string): string;
+function shown(x: unknown): string { return String(x); }
+function further(x: Amount): string; function further(x: Amount, y?: string): string;
+function further(x: unknown): string { return String(x); }
+const each = (f: (c: Cents) => string) => f; class Till { constructor(readonly at: Amount) {} }
+declare function listing<T extends readonly Amount[]>(xs: T): void; declare function row(x: { price: Amount } | { price: Amount; note?: string }): void;
+export const several = (c: Cents, cs: Cents[]) => {
+  each([TS9230]shown); each([TS9230]further); each(text); cs.forEach([TS9230]shown); listing([TS9230]cs);
+  const line = { price: c }, make: new (x: Cents) => Till = [TS9230]Till;
+  row([TS9230]line); each((x: { value?: number } | string) => ""); each(<T,>(x: T) => ""); return make;
+};
+export const right = (c: Cents) => [
+  pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
+  pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),
+];`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };

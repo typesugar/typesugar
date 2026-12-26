@@ -20,6 +20,7 @@ import {
 } from "./position-mapper.js";
 import type { CheckedText, TransformDiagnostic, TransformResult } from "./types.js";
 import {
+  createCodePrinter,
   MacroContextImpl,
   globalExpansionTracker,
   HygieneContext,
@@ -303,7 +304,7 @@ export function transformCode(
     const changed =
       expansionCount > 0 ||
       transformedCode !==
-        ts.createPrinter({ newLine: ts.NewLineKind.LineFeed }).printFile(sourceFile);
+        createCodePrinter({ newLine: ts.NewLineKind.LineFeed }).printFile(sourceFile);
     // The map comes from the printer that produced `transformedCode` — never from
     // `ExpansionTracker.generateSourceMap`, which describes `generateExpandedCode()`
     // text (original with only call sites replaced), not printer output.
@@ -384,7 +385,7 @@ function printWithSourceMap(
   originalCode: string,
   fileName: string
 ): { code: string; map: RawSourceMap | null; warning?: string } {
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
   const its = ts as unknown as InternalTs;
   const writeFile = (printer as unknown as InternalPrinter).writeFile;
   if (

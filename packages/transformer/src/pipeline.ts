@@ -16,6 +16,7 @@ import {
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
+  createCodePrinter,
   createMacroContext,
   HygieneContext,
   type ExpansionRecord,
@@ -45,6 +46,7 @@ import {
   acceptsError,
   type ErasedReads,
   withKeptForms,
+  typeScriptParentheses,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -1270,7 +1272,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
-    transformers: { before: [bareWriteTargets()] },
+    transformers: { before: [bareWriteTargets()], after: [typeScriptParentheses()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,
@@ -2673,7 +2675,7 @@ export class TransformationPipeline {
       // change (companion objects, implicit resolution, extension rewrites,
       // constructor erasure) was silently lost. The AST printer + blank line
       // restoration is correct by default with no opt-in tracking required.
-      const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+      const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
       const transformed = printer.printFile(transformedSourceFile);
 
       // Generate source map by walking the transformed AST.

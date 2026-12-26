@@ -663,18 +663,19 @@ describe("declarations around generated code", () => {
     expect(code).toContain(`["width", "height"]`);
     expect(code).toMatch(/namespace Money \{/);
     expect(code).toMatch(/namespace Rect \{/);
-    expect(code).toMatch(/sum = new V\(ax\.x \+ bx\.x/);
+    // The call an operator became: its body is only in the JavaScript.
+    expect(code).toContain("sum = semiV.combine(ax, bx)");
   });
 
   it.each<[string, boolean]>([
     ["multi(s", true],
     ["n = Number", true],
     ["after = ", true],
+    ["x: number", true],
     // Generated code mentions these.
     ["Money {", true],
     ["showNumber: ", false],
     ["cents: ", false],
-    ["x: number", false],
   ])(
     "the references of the name at %s are plain TypeScript's, and it can be renamed: %s",
     (name, isRenamed) => {
@@ -1469,41 +1470,41 @@ describe("a rename in an expanded file changes what plain TypeScript's does, or 
   /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
   const REFUSALS: Record<string, string> = {
     "the shared fixture": "16 of 44",
-    "declarations around generated code": "73 of 167",
+    "declarations around generated code": "65 of 167",
     "a derived class in two files": "14 of 64",
-    "a method that numbers have too": "54 of 110",
+    "a method that numbers have too": "36 of 110",
     "patterns that bind names": "22 of 28",
-    "a name in strings and comments too": "40 of 74",
-    "export follows": "36 of 68",
-    "const follows": "36 of 70",
-    "a function": "40 of 82",
-    "a local named as a member": "56 of 84",
-    "names on one line": "36 of 74",
-    "a shorthand after an operator": "46 of 92",
-    "a value beside a shorthand": "38 of 70",
-    "exports after an operator": "40 of 70",
-    "a property that a shorthand declares": "46 of 86",
-    "names outside ASCII": "40 of 74",
-    "aliases in two files": "52 of 110",
-    "an alias of a derived type": "36 of 80",
-    "a property that an operator's untyped result has": "50 of 106",
+    "a name in strings and comments too": "38 of 74",
+    "export follows": "28 of 68",
+    "const follows": "28 of 70",
+    "a function": "32 of 82",
+    "a local named as a member": "48 of 84",
+    "names on one line": "28 of 74",
+    "a shorthand after an operator": "38 of 92",
+    "a value beside a shorthand": "30 of 70",
+    "exports after an operator": "32 of 70",
+    "a property that a shorthand declares": "36 of 86",
+    "names outside ASCII": "32 of 74",
+    "aliases in two files": "44 of 110",
+    "an alias of a derived type": "28 of 80",
+    "a property that an operator's untyped result has": "54 of 106",
     "a derived class or its field, and a typeclass that @derive names": "12 of 38",
-    "a typeclass that an @impl tag names": "36 of 66",
-    "an operand, although a comment has the name": "36 of 70",
-    "an operand in a file with a syntax error": "36 of 70",
-    "an operand in a block with a label": "48 of 90",
-    "a member whose object a macro computes": "42 of 86",
-    "a key beside an operator": "66 of 110",
-    "a literal typed by a macro's result": "40 of 74",
+    "a typeclass that an @impl tag names": "28 of 66",
+    "an operand, although a comment has the name": "28 of 70",
+    "an operand in a file with a syntax error": "28 of 70",
+    "an operand in a block with a label": "40 of 90",
+    "a member whose object a macro computes": "40 of 86",
+    "a key beside an operator": "64 of 110",
+    "a literal typed by a macro's result": "44 of 74",
     "a name that a let: block binds": "16 of 22",
     "a name outside a let: block that binds the same one": "14 of 20",
     "a name that a let: expression binds": "14 of 20",
     "the key of a match pattern": "18 of 24",
     "a name that a match pattern binds, or one like it outside": "32 of 38",
     names: "6 of 16",
-    both: "36 of 68",
-    add: "36 of 70",
-    cell: "36 of 68",
+    both: "28 of 68",
+    add: "28 of 70",
+    cell: "28 of 68",
   };
   const FIXTURES: [name: string, main: string, use?: string][] = [
     ["the shared fixture", SOURCE],

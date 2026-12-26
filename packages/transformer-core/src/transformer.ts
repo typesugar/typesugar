@@ -26,6 +26,9 @@ import {
 } from "@typesugar/macros";
 
 import {
+  createCodePrinter,
+  eraseTo,
+  isCheckedAsWritten,
   tagParts,
   decoratorMacro,
   MacroContextImpl,
@@ -96,6 +99,7 @@ import {
 import {
   tryAutoSpecialize as tryAutoSpecializeFn,
   tryReturnTypeDrivenSpecialize as tryReturnTypeDrivenSpecializeFn,
+  isAloneAt,
   tryInlineDerivedInstanceCall as tryInlineDerivedInstanceCallFn,
   eliminateDeadDerivedInstances as eliminateDeadDerivedInstancesFn,
   type StatementTemps,
@@ -260,6 +264,9 @@ class MacroTransformer {
    */
   private preVisitedArgs = new Map<ts.Node, ts.Node>();
 
+  /** Does the type check read a macro's call where the JavaScript has its expansion (`checkAsWritten`)? */
+  private keepsMacroCalls = false;
+
   constructor(
     private ctx: MacroContextImpl,
     private verbose: boolean,
@@ -268,7 +275,7 @@ class MacroTransformer {
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
-      const printer = ts.createPrinter();
+      const printer = createCodePrinter({});
       return printer.printNode(ts.EmitHint.Unspecified, node, this.ctx.sourceFile);
     } catch {
       return undefined;
@@ -1307,7 +1314,8 @@ class MacroTransformer {
           this.verbose,
           this.appliedTagNames,
           (decl, macros) =>
-            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros)
+            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros),
+          this.keepsMacroCalls || this.inlinedInstanceNames.size > 0
         )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
@@ -2069,9 +2077,7 @@ class MacroTransformer {
       if (result === node) {
         return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
       }
-      const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
-
-      return preserveSourceMap(visited, node);
+      return this.visitExpansion(result, node, node);
     } catch (error) {
       this.ctx.reportError(node, `Macro expansion failed: ${error}`);
       return createMacroErrorExpr(
@@ -2079,6 +2085,41 @@ class MacroTransformer {
         `typesugar: expansion of '${macroName}' failed: ${error}`
       );
     }
+  }
+
+  /**
+   * What the macro call `call` expanded to, with the macros in it expanded too. `source` is
+   * where the code came from: `call`, or the extension call it was rewritten from.
+   */
+  private visitExpansion(
+    expansion: ts.Expression,
+    call: ts.CallExpression,
+    source: ts.CallExpression
+  ): ts.Expression {
+    const visit = this.visit.bind(this);
+    if (!isCheckedAsWritten(expansion)) {
+      return preserveSourceMap(ts.visitNode(expansion, visit) as ts.Expression, source);
+    }
+    // The call and the expansion have the same arguments, each visited once.
+    const args = call.arguments.map((a) => {
+      const visited = ts.visitNode(a, visit) as ts.Expression;
+      this.preVisitedArgs.set(a, visited);
+      return visited;
+    });
+    const value = ts.visitNode(expansion, visit) as ts.Expression;
+    this.forgetPreVisitedArgs(call);
+    this.keepsMacroCalls = true;
+    const { factory } = this.ctx;
+    const written = preserveSourceMap(
+      factory.updateCallExpression(call, call.expression, call.typeArguments, args),
+      source
+    );
+    return preserveSourceMap(
+      eraseTo(factory, preserveSourceMap(value, source), () => written, {
+        isAlone: isAloneAt(source),
+      }),
+      source
+    );
   }
 
   /**
@@ -2143,8 +2184,7 @@ class MacroTransformer {
           );
         }
       }
-      const visited = ts.visitNode(expanded, this.visit.bind(this)) as ts.Expression;
-      return preserveSourceMap(visited, original);
+      return this.visitExpansion(expanded, result, original);
     } catch (error) {
       this.ctx.reportError(original, `Macro expansion failed: ${error}`);
       return createMacroErrorExpr(

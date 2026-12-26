@@ -13,8 +13,7 @@ export const numericV: Numeric<V> = {
 declare const a: V, b: V;
 declare function make(o: { k: V }): V;
 
-// Both report this, at different places: the default check on the property.
-export const nested: V = /*!TS2322@expanded*/a + make({ /*!TS2322@source*/k: 5 });
+export const nested: V = a + make({ /*!TS2322*/k: 5 });
 // Hidden: the opted-out operator is not rewritten.
 /** @derive(Semigroup) */
 export interface P { x: string }

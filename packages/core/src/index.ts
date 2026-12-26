@@ -290,6 +290,7 @@ export {
   parseDeriveList,
   type JsValueContext,
 } from "./ast-utils.js";
+export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
@@ -539,7 +540,10 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  checkAsWritten,
+  isCheckedAsWritten,
   recordJavaScriptOnly,
+  eraseStatement,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,

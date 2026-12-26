@@ -20,6 +20,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import {
+  createCodePrinter,
   config,
   filterDiagnostics,
   getDiagnosticSuppressionRules,
@@ -119,7 +120,7 @@ export function captureExpandedSource(
   /** With the text for another TypeScript to write the JavaScript from. */
   options: { javaScript?: boolean } = {}
 ): ts.TransformerFactory<ts.SourceFile> {
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
     if (sourceFile === original) return sourceFile;

@@ -10,7 +10,7 @@ import * as ts from "typescript";
 import { config, registerKeep, registerProgramWithTexts } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
-import { type Api, messageOf, startApi, stopIfEnded } from "./api.js";
+import { type Api, messageOf, startApi, stopApi, stopIfEnded } from "./api.js";
 export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
 export { ProjectCheckerError } from "./failure.js";
 import { programWithTexts } from "./changed-program.js";
@@ -242,8 +242,10 @@ function open(program: ts.Program, kept: Kept): Asked | string {
         },
       };
     } catch (error) {
+      // With no stack left an answer can be unread: it can't be asked whether it has ended.
+      if (error instanceof RangeError) stopApi(api);
       // One that has ended since the last program is replaced.
-      if (stopIfEnded(api) && !isAgain) continue;
+      else if (stopIfEnded(api) && !isAgain) continue;
       return `TypeScript ${api.version} can't open the project (${messageOf(error)})`;
     }
   }

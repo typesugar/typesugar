@@ -99,6 +99,29 @@ describe("unplugin in esbuild mode", () => {
     expect(code).toContain("console.log");
   });
 
+  it("keeps the parentheses that esbuild needs, as it reads the JavaScript as TypeScript", async () => {
+    const esbuild = await import("esbuild");
+    const typesugarPlugin = await import("unplugin-typesugar/esbuild");
+    const [entry, tsconfig] = ["less.ts", "tsconfig.json"].map((f) => path.join(fixtureDir, f));
+    fs.writeFileSync(
+      entry,
+      `import { pipe } from "typesugar";
+const count = (...xs: unknown[]) => xs.length;
+export const less = (n: number, m: number) => count((n < m) as boolean, m > (pipe(n, String), 1));
+`
+    );
+    const { outputFiles } = await esbuild.build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      logLevel: "silent",
+      plugins: [typesugarPlugin.default({ tsconfig })],
+    });
+    expect(outputFiles[0].text).toMatch(/count\(n < m, m > /);
+  });
+
   it("produces correct runtime output with @derive", async () => {
     const esbuild = await import("esbuild");
     const typesugarPlugin = await import("unplugin-typesugar/esbuild");

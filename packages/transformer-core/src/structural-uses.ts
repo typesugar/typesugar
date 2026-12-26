@@ -126,7 +126,33 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
     return isLost ? found.type : undefined;
   };
   const confirmed = (n: ts.Node, member: string): ErasedType | undefined =>
-    confirm(checker, n, member, (t) => lostFrom(t, member));
+    confirm(checker, n, member, (t) => lostFrom(t, member)) ?? besideOf(n, member)?.type;
+  /**
+   * `pipe(cents, show)`: the call infers its `A` from `cents` in B, and from the parameter of `show`
+   * in C, where `cents` is the error. B's types show it at `show`, which is given a `(a: Cents) => …`.
+   * `by` is the type of `show`.
+   */
+  const besideOf = (n: ts.Node, member: string): { type: ErasedType; by: ts.Type } | undefined => {
+    const { parent } = n;
+    if (!parent || !(ts.isCallExpression(parent) || ts.isNewExpression(parent))) return undefined;
+    const others = parent.arguments?.filter((a) => a !== n) ?? [];
+    if (!parent.arguments || others.length === parent.arguments.length) return undefined;
+    const within = new Set<ErasedType>();
+    forEachTypeReached(checker, [checker.getTypeAtLocation(n)], (t) => {
+      const type = t.isUnion() ? undefined : lostFrom(t, member);
+      if (type) within.add(type);
+      return false;
+    });
+    if (within.size === 0) return undefined;
+    for (const other of others) {
+      const by = checker.getTypeAtLocation(other);
+      const given = by.getCallSignatures().length > 0 && checker.getContextualType(other);
+      if (!given) continue;
+      const type = compareTypes(checker, member, (t) => lostFrom(t, member)).compare(by, given);
+      if (type && within.has(type)) return { type, by };
+    }
+    return undefined;
+  };
 
   const names = new Set([...owners.keys()].map(memberName));
   const uses: StructuralUse[] = [];
@@ -144,11 +170,14 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
     const node = nodeOver(file, d.start, d.start + (d.length ?? 0));
     if (isTypeOnly(node)) continue;
     for (const member of reason ? [reason.member] : names) {
-      const at = valueOf(node, (n) => confirmed(n, member) !== undefined);
+      const at = valueOf(node, (n) => confirmed(n, member) !== undefined, !reason);
       const [start, end] = [at.getStart(file), at.end];
       const type = isKnown(start, end) ? undefined : confirmed(at, member);
       // Without a reason, it is what the overload that B takes asks for.
-      const given = !reason && ts.isExpression(at) ? checker.getContextualType(at) : undefined;
+      const given = reason
+        ? undefined
+        : (besideOf(at, member)?.by ??
+          (ts.isExpression(at) ? checker.getContextualType(at) : undefined));
       const targetText = reason?.target ?? (given && checker.typeToString(given));
       if (!type || targetText === undefined) continue;
       uses.push({ fileName: file.fileName, start, end, member, type, targetText });
@@ -187,75 +216,162 @@ function confirm(
   });
   if (!found || !given) return found;
 
+  const comparison = compareTypes(checker, member, lostFrom);
+  const lost = comparison.compare(type, given);
+  if (lost || !comparison.isWhole()) return lost ?? found;
+  const declared = declaredFor(checker, n);
+  return declared && comparison.compare(declared.type, declared.parameter);
+}
+
+/**
+ * Follows the type of a value and the one it is given to side by side, for a place where one is
+ * erased and the other requires `member`. A union that it is given to, and an overloaded function
+ * that is given, have to have none that can take the value.
+ */
+function compareTypes(
+  checker: ts.TypeChecker,
+  member: string,
+  lostFrom: (t: ts.Type) => ErasedType | undefined
+) {
+  type Found = ErasedType | undefined;
   let isWhole = true;
-  let meets: ErasedType | undefined;
   let budget = REACH;
-  const seen = new Map<ts.Type, Set<ts.Type>>();
+  /** What was found for a pair of types; nothing yet for one that is being compared. */
+  const known = new Map<ts.Type, Map<ts.Type, Found>>();
+  /** The pairs for which nothing was found, in the order they were begun. */
+  const without: [ts.Type, ts.Type][] = [];
   const requires = (t: ts.Type): boolean => {
     const property = checker.getPropertyOfType(t, member);
     return property !== undefined && !(property.flags & ts.SymbolFlags.Optional);
   };
-  const compare = (a: ts.Type, b: ts.Type): void => {
-    if (meets || seen.get(a)?.has(b)) return;
-    seen.set(a, (seen.get(a) ?? new Set()).add(b));
+  const first = <T>(all: Iterable<T>, find: (one: T) => Found): Found => {
+    for (const one of all) {
+      const found = find(one);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  /** What is found for the first of `ways`, if something is for each. */
+  const inEach = <T>(ways: readonly T[], find: (way: T) => Found): Found => {
+    let found: Found;
+    for (const way of ways) {
+      const inThis = find(way);
+      if (!inThis) return undefined;
+      found ??= inThis;
+    }
+    return found;
+  };
+  /** The type of parameter `i`; of a rest parameter, of one it stands for. */
+  const parameterOf = (parameters: readonly ts.Symbol[], i: number): ts.Type | undefined => {
+    const parameter = parameters[Math.min(i, parameters.length - 1)];
+    if (!parameter) return undefined;
+    const type = checker.getTypeOfSymbol(parameter);
+    if (i < parameters.length - 1 || !isRest(parameter)) return parameters[i] && type;
+    return checker.getIndexTypeOfType(type, ts.IndexKind.Number) ?? type;
+  };
+  const mayTake = (value: ts.Type, target: ts.Type): boolean =>
+    ((value.flags | target.flags) & ts.TypeFlags.Instantiable) !== 0 ||
+    checker.isTypeAssignableTo(value, target);
+  /** Could `x`, an overload of a function, be the one that is called as `y`? */
+  const mayServe = (x: ts.Signature, y: ts.Signature): boolean => {
+    if (x.typeParameters || y.typeParameters) return true;
+    const [xs, ys] = [x.getParameters(), y.getParameters()];
+    if (!ys.some(isRest) && xs.slice(ys.length).some((p) => !isOmittable(p))) return false;
+    const result = y.getReturnType();
+    return (
+      ((result.flags & ts.TypeFlags.Void) !== 0 || mayTake(x.getReturnType(), result)) &&
+      ys.every((_, i) => {
+        const [taken, value] = [parameterOf(xs, i), parameterOf(ys, i)];
+        return !taken || !value || mayTake(value, taken);
+      })
+    );
+  };
+  const compareSignatures = (x: ts.Signature, y: ts.Signature): Found => {
+    const [xs, ys] = [x.getParameters(), y.getParameters()];
+    // A rest parameter stands for several.
+    if (x.typeParameters || y.typeParameters || [...xs, ...ys].some(isRest)) isWhole = false;
+    return (
+      compare(x.getReturnType(), y.getReturnType()) ??
+      first(ys.keys(), (i) => {
+        const [taken, value] = [parameterOf(xs, i), parameterOf(ys, i)];
+        return taken && value && compare(value, taken);
+      })
+    );
+  };
+  const compare = (a: ts.Type, b: ts.Type): Found => {
+    let ofA = known.get(a);
+    if (ofA?.has(b)) return ofA.get(b);
+    if (!ofA) known.set(a, (ofA = new Map()));
+    ofA.set(b, undefined);
+    const begun = without.push([a, b]) - 1;
+    const found = compareParts(a, b);
+    if (found) {
+      // Those begun since may have been compared as if this one had nothing.
+      for (const [x, y] of without.splice(begun)) known.get(x)!.delete(y);
+      ofA.set(b, found);
+    }
+    return found;
+  };
+  const compareParts = (a: ts.Type, b: ts.Type): Found => {
     if (budget-- <= 0) {
       isWhole = false;
-      return;
+      return undefined;
     }
     if ((a.flags | b.flags) & ts.TypeFlags.Instantiable) {
       isWhole = false;
       // A conditional type's constraint has the branches that aren't taken, too.
-      if ((a.flags | b.flags) & ts.TypeFlags.Conditional) return;
+      if ((a.flags | b.flags) & ts.TypeFlags.Conditional) return undefined;
       const [x, y] = [a, b].map((t) =>
         t.flags & ts.TypeFlags.Instantiable ? checker.getBaseConstraintOfType(t) : t
       );
-      if (x && y && (x !== a || y !== b)) compare(x, y);
-      return;
+      return x && y && (x !== a || y !== b) ? compare(x, y) : undefined;
     }
-    if (a.isUnion()) return a.types.forEach((t) => compare(t, b));
-    if (b.isUnion()) return b.types.forEach((t) => compare(a, t));
+    if (a.isUnion()) return first(a.types, (t) => compare(t, b));
+    if (b.isUnion()) {
+      const taking = b.types.filter((t) => checker.isTypeAssignableTo(a, t));
+      return inEach(taking.length > 0 ? taking : b.types, (t) => compare(a, t));
+    }
     const structured = ts.TypeFlags.Object | ts.TypeFlags.Intersection;
-    if (!(a.flags & structured) || !(b.flags & structured)) return;
+    if (!(a.flags & structured) || !(b.flags & structured)) return undefined;
     const [lostA, lostB] = [lostFrom(a), lostFrom(b)];
-    if (lostA && (!lostB || isAllRequired(b)) && requires(b)) meets = lostA;
-    if (lostB && (!lostA || isAllRequired(a)) && requires(a)) meets = lostB;
-    if (meets) return;
+    if (lostB && (!lostA || isAllRequired(a)) && requires(a)) return lostB;
+    if (lostA && (!lostB || isAllRequired(b)) && requires(b)) return lostA;
     if (isReference(a) && isReference(b) && a.target === b.target) {
       const others = checker.getTypeArguments(b);
-      checker.getTypeArguments(a).forEach((t, i) => others[i] && compare(t, others[i]));
-      return;
+      return first(
+        checker.getTypeArguments(a).entries(),
+        ([i, t]) => others[i] && compare(t, others[i])
+      );
     }
     const properties = new Map(checker.getPropertiesOfType(a).map((p) => [p.escapedName, p]));
-    for (const p of checker.getPropertiesOfType(b)) {
+    const inProperty = first(checker.getPropertiesOfType(b), (p) => {
       const other = properties.get(p.escapedName);
-      if (other) compare(checker.getTypeOfSymbol(other), checker.getTypeOfSymbol(p));
-    }
+      return other && compare(checker.getTypeOfSymbol(other), checker.getTypeOfSymbol(p));
+    });
+    if (inProperty) return inProperty;
     for (const kind of [ts.IndexKind.String, ts.IndexKind.Number]) {
       const [x, y] = [checker.getIndexTypeOfType(a, kind), checker.getIndexTypeOfType(b, kind)];
-      if (x && y) compare(x, y);
-      // `{ a: cents }` for a `Record<string, Amount>`.
-      else if (y) properties.forEach((p) => compare(checker.getTypeOfSymbol(p), y));
+      if (!y) continue;
+      const found = x
+        ? compare(x, y)
+        : // `{ a: cents }` for a `Record<string, Amount>`.
+          first(properties.values(), (p) => compare(checker.getTypeOfSymbol(p), y));
+      if (found) return found;
     }
-    for (const kind of [ts.SignatureKind.Call, ts.SignatureKind.Construct]) {
-      for (const x of checker.getSignaturesOfType(a, kind)) {
-        for (const y of checker.getSignaturesOfType(b, kind)) {
-          compare(x.getReturnType(), y.getReturnType());
-          if (x.typeParameters || y.typeParameters) isWhole = false;
-          const [xs, ys] = [x.getParameters(), y.getParameters()];
-          // A rest parameter stands for several.
-          if ([...xs, ...ys].some(isRest)) isWhole = false;
-          xs.forEach(
-            (p, i) => ys[i] && compare(checker.getTypeOfSymbol(p), checker.getTypeOfSymbol(ys[i]))
-          );
-        }
-      }
-    }
+    return first([ts.SignatureKind.Call, ts.SignatureKind.Construct], (kind) => {
+      const own = checker.getSignaturesOfType(a, kind);
+      return first(checker.getSignaturesOfType(b, kind), (y) => {
+        const serving = own.length > 1 ? own.filter((x) => mayServe(x, y)) : own;
+        return inEach(serving.length > 0 ? serving : own, (x) => compareSignatures(x, y));
+      });
+    });
   };
-  compare(type, given);
-  if (meets || !isWhole) return meets ?? found;
-  const declared = declaredFor(checker, n);
-  if (declared) compare(declared.type, declared.parameter);
-  return meets;
+  return {
+    /** The erased type at such a place in `a`, a value's type, and `b`, that it is given to. */
+    compare,
+    /** Was everything followed to the end? */
+    isWhole: (): boolean => isWhole,
+  };
 }
 
 /**
@@ -314,6 +430,13 @@ function isAllRequired(t: ts.Type): boolean {
 function isRest(parameter: ts.Symbol): boolean {
   const declaration = parameter.valueDeclaration;
   return !declaration || (ts.isParameter(declaration) && declaration.dotDotDotToken !== undefined);
+}
+
+/** Can a call leave out this parameter? */
+function isOmittable(parameter: ts.Symbol): boolean {
+  const declaration = parameter.valueDeclaration;
+  if (isRest(parameter) || !declaration || !ts.isParameter(declaration)) return true;
+  return declaration.questionToken !== undefined || declaration.initializer !== undefined;
 }
 
 /** The name of an interface's member, or "" (for one under a symbol). */
@@ -406,10 +529,17 @@ function nodeOver(
 
 /**
  * TypeScript puts some of these errors at what is given the value. The value,
- * or the first argument with one (`has`) for an error on a whole call:
+ * or the first argument with one (`has`) for an error on a whole call. Where no overload fits
+ * (`isCall`), TypeScript 7.1 puts it at the first argument that the last overload doesn't take.
  */
-function valueOf(node: ts.Node, has: (n: ts.Expression) => boolean): ts.Node {
-  let value = givenValue(node, has);
+function valueOf(node: ts.Node, has: (n: ts.Expression) => boolean, isCall = false): ts.Node {
+  const { parent } = node;
+  const isArgument =
+    isCall &&
+    parent &&
+    (ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
+    parent.expression !== node;
+  let value = (isArgument && parent.arguments?.find(has)) || givenValue(node, has);
   for (;;) {
     if (ts.isParenthesizedExpression(value)) value = value.expression;
     else if (

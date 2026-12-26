@@ -596,7 +596,8 @@ function init(modules: { typescript: typeof ts }) {
       return (fileName) => {
         try {
           setComptimeEvaluationEnabled(comptimeEnabled());
-          return trial.transform(path.normalize(fileName)).code;
+          // The text that the editor's program has, to compare with it.
+          return editorView(trial.transform(path.normalize(fileName))).code;
         } catch (error) {
           log(`Could not expand ${path.basename(fileName)} with a new name: ${error}`);
           return null;
