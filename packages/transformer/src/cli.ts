@@ -46,7 +46,7 @@ import {
   serializeDiagnostic,
   writeDiagnosticSets,
 } from "./diagnostic-sets.js";
-import { initHasher, makeCacheFolder } from "./cache.js";
+import { initHasher, keepOutOfGit, removeUnusedFiles } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
@@ -1891,78 +1891,77 @@ async function run(options: CliOptions): Promise<void> {
 
   const fileDir = path.dirname(filePath);
   const hash = crypto.createHash("md5").update(filePath).digest("hex").slice(0, 8);
-  const tempInputFile = path.join(fileDir, `.typesugar-${hash}-input.mjs`);
   // Write bundled output inside the project tree (not os.tmpdir()) so that
   // Node's ESM resolution can find `typescript` in the project's node_modules.
   const cacheDir = path.join(fileDir, ".typesugar-cache");
-  makeCacheFolder(cacheDir);
-  const tempFile = path.join(cacheDir, `run-${hash}.mjs`);
-
-  // Write transpiled JavaScript to temp file next to original (for import resolution)
-  fs.writeFileSync(tempInputFile, jsCode);
-
+  fs.mkdirSync(cacheDir, { recursive: true });
   try {
-    // Create an esbuild plugin to preprocess TypeScript files
-    const preprocessPlugin = {
-      name: "typesugar-preprocess",
-      setup(build: {
-        onLoad: (
-          opts: { filter: RegExp },
-          cb: (args: { path: string }) => Promise<{ contents: string; loader: "js" | "jsx" }>
-        ) => void;
-      }) {
-        // Match .ts, .tsx, .mts, .cts files — preprocess HKT syntax then transpile to JS
-        // so esbuild doesn't choke on namespaces/const enums
-        build.onLoad({ filter: /\.[cm]?tsx?$/ }, async (args: { path: string }) => {
-          const isTsx = args.path.endsWith(".tsx");
-          let code: string;
-          if (pipeline.shouldTransform(args.path)) {
-            // User module: full macro expansion, diagnostics reported.
-            code = expandForRun(args.path);
-          } else {
-            // node_modules / .d.ts: HKT syntax only, as before.
-            const source = await fs.promises.readFile(args.path, "utf-8");
-            code = hasHKTPatterns(source)
-              ? rewriteHKTTypeReferences(source, args.path).code
-              : source;
-          }
-          return {
-            contents: toJs(args.path, code),
-            loader: isTsx ? ("jsx" as const) : ("js" as const),
-          };
-        });
-      },
-    };
-
-    // Bundle with esbuild (resolves all imports relative to source location)
-    await esbuild.build({
-      entryPoints: [tempInputFile],
-      bundle: true,
-      format: "esm",
-      platform: "node",
-      // The bundle runs on this Node (engines: >=20), so target it: es2020
-      // rejected top-level await, which an ESM entry may use.
-      target: "node20",
-      // A bundled CommonJS module's require() of a Node builtin goes through
-      // esbuild's __require shim, which throws "Dynamic require of 'path' is
-      // not supported" in an ESM bundle unless a `require` is in scope.
-      banner: {
-        js: 'import { createRequire as __typesugarCreateRequire } from "node:module";\nconst require = __typesugarCreateRequire(import.meta.url);',
-      },
-      outfile: tempFile,
-      logLevel: options.verbose ? "info" : "silent",
-      absWorkingDir: fileDir,
-      plugins: [preprocessPlugin],
-      external: ["typescript"],
-    });
-  } finally {
-    // Clean up input file
-    try {
-      fs.unlinkSync(tempInputFile);
-    } catch {
-      // Ignore cleanup errors
-    }
+    keepOutOfGit(cacheDir);
+  } catch {
+    // The bundle is removed after the run in any case.
   }
+  // A run that is killed leaves its bundle. Each run has its own: the same script can run twice.
+  removeUnusedFiles(cacheDir, /^run-[0-9a-f]{8}(-[0-9a-f-]+)?\.mjs$/);
+  const tempFile = path.join(cacheDir, `run-${hash}-${crypto.randomUUID()}.mjs`);
+
+  // Create an esbuild plugin to preprocess TypeScript files
+  const preprocessPlugin = {
+    name: "typesugar-preprocess",
+    setup(build: {
+      onLoad: (
+        opts: { filter: RegExp },
+        cb: (args: { path: string }) => Promise<{ contents: string; loader: "js" | "jsx" }>
+      ) => void;
+    }) {
+      // Match .ts, .tsx, .mts, .cts files — preprocess HKT syntax then transpile to JS
+      // so esbuild doesn't choke on namespaces/const enums
+      build.onLoad({ filter: /\.[cm]?tsx?$/ }, async (args: { path: string }) => {
+        const isTsx = args.path.endsWith(".tsx");
+        let code: string;
+        if (pipeline.shouldTransform(args.path)) {
+          // User module: full macro expansion, diagnostics reported.
+          code = expandForRun(args.path);
+        } else {
+          // node_modules / .d.ts: HKT syntax only, as before.
+          const source = await fs.promises.readFile(args.path, "utf-8");
+          code = hasHKTPatterns(source) ? rewriteHKTTypeReferences(source, args.path).code : source;
+        }
+        return {
+          contents: toJs(args.path, code),
+          loader: isTsx ? ("jsx" as const) : ("js" as const),
+        };
+      });
+    },
+  };
+
+  // Bundle with esbuild (resolves all imports relative to source location)
+  await esbuild.build({
+    // Not a file: a run that is killed would leave it beside the source. The name makes it an
+    // ES module, whatever the package says.
+    stdin: {
+      contents: jsCode,
+      resolveDir: fileDir,
+      sourcefile: path.join(fileDir, `.typesugar-${hash}-input.mjs`),
+      loader: "js",
+    },
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    // The bundle runs on this Node (engines: >=20), so target it: es2020
+    // rejected top-level await, which an ESM entry may use.
+    target: "node20",
+    // A bundled CommonJS module's require() of a Node builtin goes through
+    // esbuild's __require shim, which throws "Dynamic require of 'path' is
+    // not supported" in an ESM bundle unless a `require` is in scope.
+    banner: {
+      js: 'import { createRequire as __typesugarCreateRequire } from "node:module";\nconst require = __typesugarCreateRequire(import.meta.url);',
+    },
+    outfile: tempFile,
+    logLevel: options.verbose ? "info" : "silent",
+    absWorkingDir: fileDir,
+    plugins: [preprocessPlugin],
+    external: ["typescript"],
+  });
 
   // Save caches for next run
   pipeline.cleanup();

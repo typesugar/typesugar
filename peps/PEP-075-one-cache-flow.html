@@ -268,8 +268,8 @@
           tag: "run, a bundler, or a dev server",
           wave: "Input",
           today:
-            "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
-          prop: "The same. Whether <code>run</code> looks without being asked is a question for when Wave 2 has been in a release.",
+            "<code>typesugar run</code>, unless with <code>--no-cache</code>, and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
+          prop: "The same. Before Wave 3, <code>run</code> looked only with <code>--cache</code>.",
           inputs: "A path and its text.",
           outputs: "A lookup.",
           decisions: "D3: <code>run</code> uses it by default. D4: the others never do.",

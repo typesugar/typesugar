@@ -138,14 +138,18 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 ```
 .typesugar-cache/
 ├── .gitignore                 # Keeps the folder out of git and npm packages
+├── run-<hash>.mjs             # The program that `typesugar run` runs, while it does
 └── transforms/
-    ├── files.json             # What each file of the project says to all the others
-    └── <hash>.json            # A file's expansion, and what it rested on
+    ├── files.entry            # What each file of the project says to all the others
+    └── <hash>.entry           # A file's expansion, and what it rested on
 ```
 
 Each source file has one entry, which the next one replaces. An entry that no run has used for 30 days,
 such as that of a deleted file, goes when a run writes another. Runs at the same time can share the
-folder. A run that can't write to it goes on without it.
+folder. A run that can't write to it, or finds a damaged entry, goes on without.
+
+A folder that you name with `--cache` or `diskCache` gets a `.gitignore` too, unless it has other
+files in it. Then ignore the entries yourself: they can hold a secret that `comptime` read.
 
 ### In CI
 

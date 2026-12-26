@@ -48,6 +48,45 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     expect(output).toContain(HIT);
   });
 
+  it("is out of git again after CI restored only the entries", async () => {
+    const { cli, dir } = project("restored", { "src.ts": FILES["a.ts"] });
+    fs.mkdirSync(path.join(dir, "src"));
+    fs.renameSync(path.join(dir, "src.ts"), path.join(dir, "src/a.ts"));
+    await cli("run", "src/a.ts");
+    const ignore = path.join(dir, ".typesugar-cache/.gitignore");
+    fs.rmSync(ignore);
+    expect((await cli("run", "src/a.ts", "--verbose")).output).toContain(HIT);
+    expect(fs.existsSync(ignore)).toBe(true);
+  });
+
+  it("is replaced where it is damaged", async () => {
+    const { cli, dir } = project("damaged", FILES);
+    await cli("run", "a.ts");
+    for (const name of fs.readdirSync(kept(dir))) {
+      const file = path.join(kept(dir), name);
+      const [, json] = fs.readFileSync(file, "utf-8").split("\n");
+      fs.writeFileSync(file, `0123456789abcdef\n${json.replace(/"(imports|libraries)"/g, '"x"')}`);
+    }
+    const again = (await cli("run", "a.ts", "--verbose")).output;
+    expect(again).toContain("got 2");
+    expect(again).not.toContain(HIT);
+    expect((await cli("run", "a.ts", "--verbose")).output).toContain(HIT);
+  });
+
+  it("has room for one script that runs several times at once", async () => {
+    const { cli, dir } = project("same", FILES);
+    const runs = await Promise.all([1, 2, 3].map(() => cli("run", "a.ts")));
+    for (const { output } of runs) expect(output).toBe("got 2\n");
+    // Nothing is left beside the source, and no bundle.
+    expect(fs.readdirSync(dir).filter((f) => f.startsWith(".typesugar"))).toEqual([
+      ".typesugar-cache",
+    ]);
+    expect(fs.readdirSync(path.join(dir, ".typesugar-cache")).sort()).toEqual([
+      ".gitignore",
+      "transforms",
+    ]);
+  });
+
   it("has every file after runs at the same time", async () => {
     const names = ["b.ts", "c.ts", "d.ts"];
     const { cli } = project(
@@ -149,13 +188,27 @@ it("keeps no part of an entry when the disk is full", () => {
   expect(fs.readdirSync(path.join(dir, "cache"))).toHaveLength(2); // `.gitignore` too
 });
 
+it("keeps a folder out of git that has only entries, and leaves the user's own alone", () => {
+  const { dir } = project("ignored", {});
+  const isIgnored = (name: string, holds: string[]) => {
+    const folder = path.join(dir, name);
+    fs.mkdirSync(folder);
+    for (const file of holds) fs.writeFileSync(path.join(folder, file), "");
+    new DiskTransformCache(folder).set("/a.ts", made);
+    return fs.existsSync(path.join(folder, ".gitignore"));
+  };
+  expect(isIgnored("empty", [])).toBe(true);
+  expect(isIgnored("entries", ["0123456789abcdef.entry", "files.entry"])).toBe(true);
+  expect(isIgnored("own", ["data.json"])).toBe(false);
+});
+
 it("drops an entry that no run has used for 30 days, and no file that isn't its own", () => {
   const { dir } = project("unused", {});
   const folder = path.join(dir, "cache");
   const cache = new DiskTransformCache(folder);
   cache.set("/used.ts", made);
   cache.set("/gone.ts", made);
-  const killed = "0123456789abcdef.json.42.tmp";
+  const killed = "0123456789abcdef.entry.42.tmp";
   for (const name of ["data.json", killed]) fs.writeFileSync(path.join(folder, name), "{}");
   const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
   for (const name of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, name), old, old);
