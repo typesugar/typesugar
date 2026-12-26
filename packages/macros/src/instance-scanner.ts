@@ -863,14 +863,11 @@ export class InstanceScanner {
     const program = this.scanProgram;
     const written = splitTopLevelTypeArgs(tag.forTypeString);
     const known = tag.tagArguments ?? written.map(() => undefined);
-    if (!symbol || !program || known.every(Boolean)) return undefined;
+    if (!symbol || !program) return undefined;
     try {
-      const uses = typeParameterUses(
-        checker,
-        { name, symbol },
-        checker.getTypeAtLocation(decl),
-        undefined
-      );
+      const uses = known.every(Boolean)
+        ? []
+        : typeParameterUses(checker, { name, symbol }, checker.getTypeAtLocation(decl), undefined);
       const all = written.map((arg, i) => {
         const seen = known[i] ? [] : (uses[i]?.seen.flatMap((use) => use.type ?? []) ?? []);
         const types = seen.filter((type) => !(type.flags & ts.TypeFlags.Any));
