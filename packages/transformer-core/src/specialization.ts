@@ -1597,7 +1597,7 @@ function moduleExport(
     moduleSymbol = file && ctx.typeChecker.getSymbolAtLocation(file);
   }
   if (!moduleSymbol) return undefined;
-  return ctx.typeChecker.getExportsOfModule(moduleSymbol).find((s) => s.name === name);
+  return ctx.typeChecker.tryGetMemberInModuleExports(name, moduleSymbol);
 }
 
 const symbolIds = new WeakMap<ts.Symbol, number>();

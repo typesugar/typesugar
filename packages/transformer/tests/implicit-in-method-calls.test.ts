@@ -1359,6 +1359,92 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
     ]);
   });
 
+  it("check leaves to typesugar what a method after `extend()` is", async () => {
+    const lib = `import "typesugar/required";
+import { implicit, type Eq, type Show } from "typesugar";
+/** @derive(Show, Eq) */
+export interface Point { x: number }
+export const point: Point = { x: 1 };
+/** @typeclass */
+export interface Label<A> { label(a: A): string }
+/** @impl Label<Point> */
+export const labelPoint: Label<Point> = { label: (p) => "p" + p.x };
+export function label(self: Point): number { return self.x; }
+export function show(self: Point): number { return self.x; }
+export function pad(self: number): string { return "0" + self; }
+export function told(self: number, S: Show<number> = implicit()): string { return S.show(self); }
+export function orElse<A>(self: A | undefined, other: A): A { return self ?? other; }
+export function shout(self: string): string { return self + "!"; }
+export function loud(self: string): string { return self + "?"; }
+`;
+    const main = `import "typesugar/required";
+import { extend } from "typesugar";
+import { label, labelPoint, loud, orElse, point, shout, show } from "./lib.js";
+const maybe = [point].at(1);
+const title = extend(maybe).orElse(point);
+console.log(extend(point).show(), extend(point).equals(title), extend(extend("a").shout()).shout().shout());
+// They are the methods of the instances, not the functions of those names.
+const shown = extend(point).show();
+console.log(shown.toUpperCase(), extend(point).label().loud(), label(point), show(point));
+`;
+    const wrong = `import "typesugar/required";
+import { extend } from "typesugar";
+import { label, pad, point, show, told } from "./lib.js";
+export const functions = [pad(label(point)), told(show(point))];
+export const labels = [extend(point).label().pad(), extend(point).label().told()];
+export const shown = [extend(point).show().pad(), extend(point).show().told()];
+`;
+    const options = { noUnusedLocals: true };
+    const { cli } = project("extend", { "lib.ts": lib, "main.ts": main }, { options });
+    for (const command of ["check", "build"]) expect((await cli(command)).output).toBe("");
+    const said = "Point(x = 1) true a!!!\nPOINT(X = 1) p1? 1 1\n";
+    expect((await cli("run", "main.ts")).stdout).toBe(said);
+    const other = project("extend-wrong", { "lib.ts": lib, "main.ts": wrong }, { options });
+    const { output } = await other.cli("check");
+    expect(found(output)).toEqual([
+      "main.ts(5,24) TS9999",
+      "main.ts(5,53) TS9999",
+      "main.ts(6,23) TS9999",
+      "main.ts(6,51) TS9999",
+    ]);
+  });
+
+  it("so is a method after `extend()` above the `@derive` of the value's type", async () => {
+    const lib = `export function show(self: { n: number }): number { return self.n; }
+export function pad(self: number): string { return "0" + self; }
+`;
+    const using = (method: string) => `import "typesugar/required";
+import { extend, type Show } from "typesugar";
+import { pad, show } from "./lib.js";
+const calls = (a: Above) => extend(a).show().${method}();
+const reads = () => shown.${method}();
+/** @derive(Show) */
+interface Above { n: number }
+const above: Above = { n: 1 };
+const shown = extend(above).show();
+const inFunction = () => {
+  const reads = () => shown.${method}();
+  /** @derive(Show) */
+  interface Inside { n: number; isIn: boolean }
+  const inside: Inside = { n: 2, isIn: true };
+  const shown = extend(inside).show();
+  return reads();
+};
+console.log(calls(above), reads(), inFunction(), above.show().pad());
+`;
+    // The instance's method gives a string. The function `show` gives a number.
+    const right = project("extend-above", { "lib.ts": lib, "main.ts": using("toUpperCase") });
+    for (const command of ["check", "build"]) expect((await right.cli(command)).output).toBe("");
+    const said = "ABOVE(N = 1) ABOVE(N = 1) INSIDE(N = 2, ISIN = TRUE) 01\n";
+    expect((await right.cli("run", "main.ts")).stdout).toBe(said);
+    const wrong = project("extend-above-wrong", { "lib.ts": lib, "main.ts": using("pad") });
+    expect(found((await wrong.cli("check")).output)).toEqual([
+      "main.ts(11,23) TS9999",
+      "main.ts(4,29) TS9999",
+      "main.ts(5,21) TS9999",
+    ]);
+  });
+
   it("a call on what a label gives is an error that says what to write", async () => {
     const own = `import { type Either } from "@typesugar/fp";
 export function plus(self: number, n: number): number { return self + n; }
@@ -1391,6 +1477,57 @@ export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1)
     const advised = [...output.matchAll(/typesugar didn't call the extension '(\w+)' here/g)];
     const names = advised.map(([, name]) => name);
     expect(names.sort()).toEqual(["plus", "plus", "plus", "plus", "toArray", "told"]);
+  });
+
+  it("so is one that TypeScript accepts, as the extension is declared on the type too", async () => {
+    // `isEven` is for a string, and `isOver` doesn't take the argument that the method takes.
+    const own = `export const isEven = (self: string): boolean => self.length % 2 === 0;
+export const isOver = (self: number): boolean => self > 0;
+export const print = (text: string): void => console.log(text);
+export const by = (n: number): number => { "use no typesugar extensions"; return n.clamp(0, 9); };
+`;
+    const polyfill = `declare global { interface Number { isEven(): boolean; isOver(n: number): boolean } }
+Object.assign(Number.prototype, {
+  isEven(this: number) { return this % 2 === 0; },
+  isOver(this: number, n: number) { return this > n; },
+});
+export {};
+`;
+    const main = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { clamp } from "@typesugar/std";
+import { isEven, isOver, print } from "./own.js";
+import "./polyfill.js";
+const list = seq: { a << [1, 2] } yield: { a };
+export const fine = [clamp(list.length, 0, 1), (list.length as number).clamp(0, 1), list.length.isEven(), list.length.isOver(1)];
+export const wrong = [
+  list.length.clamp(0, 1),
+  list.map((a) => a.clamp(0, 1)),
+  (list.length.clamp)(0, 1),
+  list.at(0)?.clamp(0, 1),
+  list.length.isOver(),
+];
+export const said = list.at(0).clamp(0, 1);
+print(list.length.clamp(0, 1));
+void [isEven, isOver];
+`;
+    const { cli } = project("std", { "own.ts": own, "polyfill.ts": polyfill, "main.ts": main });
+    const { output } = await cli("check");
+    const left = [
+      "main.ts(10,21) TS2339",
+      "main.ts(11,16) TS2339",
+      "main.ts(12,15) TS2339",
+      "main.ts(13,15) TS2339",
+      "main.ts(15,21) TS2532",
+      "main.ts(16,19) TS2339",
+      "main.ts(9,15) TS2339",
+    ];
+    expect(found(output)).toEqual(left);
+    expect(output).toContain("typesugar didn't call the extension 'clamp' here");
+    // And what is wrong with the calls besides.
+    const strict = found((await cli("check", "--strict")).output);
+    const besides = ["main.ts(13,15) TS2554", "main.ts(16,7) TS2345"];
+    expect(strict).toEqual([...left, ...besides].sort());
   });
 
   it("a method of the value's own on what a label gives isn't taken for an extension", async () => {

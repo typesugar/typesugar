@@ -188,8 +188,9 @@ globalRegistry.register(
 );
 ```
 
-`args` is the same list as `callExpr.arguments`. (For a `chainable` macro, `callExpr` is the
-outermost call of the chain and `args` are the root call's arguments.)
+`args` is the same list as `callExpr.arguments`. A `chainable` macro also takes method calls that are
+chained on its own: with `true` all of them (`match(x).case(p).then(r)`), with `"first"` the first
+(`extend(x).show()`). `callExpr` is then the last call it takes, and `args` are the arguments of its own.
 
 By default the macros inside the arguments (`summon<…>()`, extension methods, operators) expand
 after your macro, on the expression it returns. That works while the arguments come back

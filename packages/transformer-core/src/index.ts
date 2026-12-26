@@ -122,6 +122,7 @@ export {
   reusableSourceFile,
 } from "./expanded-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
+export { leftAsMethod, NO_SURE_VALUE, type LeftAsMethod } from "./left-method-calls.js";
 export type { ErrorsIfOptional } from "./structural-uses.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 

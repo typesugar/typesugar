@@ -338,7 +338,7 @@ export function resolveMarkerTypeclass(
   at: ts.Node,
   name: string
 ): TypeclassRef | undefined {
-  const exported = checker.getExportsOfModule(moduleSymbol).find((e) => e.name === name);
+  const exported = checker.tryGetMemberInModuleExports(name, moduleSymbol);
   const sym =
     exported ?? checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   const ref = typeclassRefOfSymbol(checker, sym);
