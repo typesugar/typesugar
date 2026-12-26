@@ -15,7 +15,11 @@ So a `.d.ts` now says the type that your editor shows: `export const max = compt
 `42`, and `includeJson("./data.json")` without a type argument is `unknown`. Ask for the narrower type where you want
 it: `comptime(() => 42 as const)`, `includeJson<Data>("./data.json")`.
 
-`checkAsWritten` takes the arguments that an expansion leaves out, and what the check reads for each.
+The value that `cfg` or `config.when` leaves out is checked too, with the macros in it expanded: an error in it is
+reported, and a name used only there counts as used. Its `comptime` calls don't run.
+
+For macro authors: `checkAsWritten` takes the arguments that an expansion leaves out: `plain` TypeScript, and `unused`
+code, whose macros are expanded for the check. While they are, `ctx.isOnlyChecked` is true.
 
 With TypeScript 7.1, an error that it finds while it reads `tsconfig.json`, such as `target: "ES3"` or a removed option,
 fails `check` and `build`. It was dropped. The cache of `typesugar run` tells the project's TypeScript 7.1 from TypeScript 6,

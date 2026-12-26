@@ -18,6 +18,8 @@ const logger = cfg(
 logger.log("Application started");
 ```
 
+The value you don't get isn't in the output, but it is still type-checked, so a mistake in it is an error whatever the condition is. Its `comptime()` calls don't run.
+
 ### @cfgAttr
 
 ```typescript

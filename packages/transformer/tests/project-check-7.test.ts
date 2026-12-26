@@ -222,6 +222,23 @@ export const twice: Twice<number> = { of: (a) => a * 2 };
     expect(js).not.toContain(`from "typesugar"`);
   });
 
+  it("sees that the code cfg leaves out uses a name", async () => {
+    const text = `${GUARD}import { cfg } from "typesugar";
+import { log } from "./log.js";
+class Service {
+  private name = "a";
+  start(): void { cfg("nope", log(this.name), undefined); }
+}
+new Service().start();
+const unused = cfg("nope", 1, 2);
+`;
+    const { cli } = make(
+      { "app.ts": text, "log.ts": `export const log = (text: string) => void text;\n` },
+      { noUnusedLocals: true }
+    );
+    expect(found((await cli("check")).output)).toEqual(["app.ts(9,7) TS6133"]);
+  });
+
   it("places an error about code without a name in it", async () => {
     const text = `${GUARD}import { comptime } from "typesugar";
 export const one = comptime(() => 1);
@@ -481,11 +498,13 @@ export const broken = \`x();\n${line("AAAA")}\`;
     [{ importsNotUsedAsValues: "error" }, "TS5023"],
     [{ target: "ES3" }, "TS6046"],
     [{ module: "None" }, "TS6046"],
-  ])("fails on %o, which only TypeScript 6 has", async (options, code) => {
+    [{ paths: { a: "b" } }, "TS5063"],
+  ])("fails on %o, with the error that tsc has", async (options, code) => {
     const { cli } = make({ "app.ts": "export const a = 1;\n" }, options);
     const [checked, built] = await Promise.all([cli("check"), cli("build")]);
     for (const { output, failed } of [checked, built]) {
       expect(output.match(/error TS\d+/g)).toEqual([`error ${code}`]);
+      expect(output).toMatch(/tsconfig\.json\(\d+,\d+\)/);
       expect(failed).toBe(true);
     }
   });
