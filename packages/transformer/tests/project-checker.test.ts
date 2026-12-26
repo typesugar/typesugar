@@ -317,6 +317,22 @@ interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }
 `;
 
+  /** The types of links after a `?.`, and what may be missing. */
+  const CHAINS = `import "typesugar";
+import type { Option } from "@typesugar/fp";
+interface User { readonly name: string; boss?: User }
+/** @extension */
+function label(self: User, mark = "!"): string { return self.name + mark; }
+/** @extension */
+function firstOf<T>(self: readonly T[]): T | undefined { return self[0]; }
+export const found = (us: Map<string, User>) => us.get("a")?.label("?").trim();
+export const deep = (u?: User) => u?.boss?.label().length ?? 0;
+export const kept = (o?: { m: User | null; n: User }) => [o?.m?.label(), o?.n.label()];
+export const first = (us?: User[]) => us?.firstOf()?.boss?.label();
+export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => "none");
+export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -333,6 +349,7 @@ interface B { t: U }
         "spreads.ts": SPREADS,
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
+        "chains.ts": CHAINS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,

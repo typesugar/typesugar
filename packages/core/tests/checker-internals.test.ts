@@ -15,6 +15,7 @@ import {
   isErrorType,
   isMissingMarker,
   isShortCircuitUndefined,
+  linkedType,
   hasUnknownKeys,
   mappedTypeConstraint,
   symbolOfPrintedName,
@@ -33,6 +34,8 @@ const SOURCE = `
   const constant = { a: 1 } as const;
   declare const maybe: { inner: { value: undefined } } | undefined;
   const chain = maybe?.inner.value;
+  declare const boxed: { user: User | null } | undefined;
+  const name = boxed?.user.name;
   type Marker = intrinsic;
   declare const marker: Marker;
   declare const optional: { gone?: string };
@@ -94,6 +97,12 @@ describe("what the checker's public API doesn't tell", () => {
     expect(parts.some((t) => isShortCircuitUndefined(checker, t))).toBe(true);
     expect(isShortCircuitUndefined(checker, checker.getUndefinedType())).toBe(false);
     expect(isShortCircuitUndefined(checker, typeOf("written"))).toBe(false);
+  });
+
+  it("takes a short circuit's undefined out of a type, and leaves a declared null in", () => {
+    const link = find(ts.isPropertyAccessExpression, "boxed?.user.name");
+    const user = checker.getTypeAtLocation(link.expression);
+    expect(checker.typeToString(linkedType(checker, link, user))).toBe("User | null");
   });
 
   it("tells an absent property from one that is undefined", () => {
