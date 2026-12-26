@@ -17,6 +17,7 @@
 
 import * as ts from "typescript";
 import {
+  importModeOf,
   isLinkedSource,
   isProjectSource,
   isSyntheticNode,
@@ -98,7 +99,7 @@ function resolveSpecifier(
     // from the file name and its package.json, as the program would, rather
     // than resolve an ESM file's imports with CommonJS conditions.
     const mode =
-      from.impliedNodeFormat ??
+      importModeOf(from, options) ??
       ts.getImpliedNodeFormatForFile(
         from.fileName as ts.Path,
         cache.getPackageJsonInfoCache(),
