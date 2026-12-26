@@ -26,6 +26,7 @@ import {
 } from "@typesugar/macros";
 
 import {
+  createCodePrinter,
   tagParts,
   decoratorMacro,
   MacroContextImpl,
@@ -268,7 +269,7 @@ class MacroTransformer {
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
-      const printer = ts.createPrinter();
+      const printer = createCodePrinter({});
       return printer.printNode(ts.EmitHint.Unspecified, node, this.ctx.sourceFile);
     } catch {
       return undefined;
