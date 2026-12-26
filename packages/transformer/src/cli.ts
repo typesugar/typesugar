@@ -33,7 +33,7 @@ import {
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
 import { bindGeneratedNames } from "./bind-names.js";
-import { keepMacroReferencedImports } from "./keep-imports.js";
+import { keepMacroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
   captureMacroReferencedImports,
@@ -572,7 +572,7 @@ function expandLinkedSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   expandedSources: Map<string, ExpandedCheckFile>,
-  macroReferenced: Map<string, ReadonlySet<string>>
+  macroReferenced: Map<string, ReferencedImports>
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
@@ -915,7 +915,7 @@ function build(options: CliOptions): void {
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Import bindings only the expansion references, whose unused-import
   // diagnostics are dropped (unused-import-diagnostics.ts).
-  const macroReferenced = new Map<string, ReadonlySet<string>>();
+  const macroReferenced = new Map<string, ReferencedImports>();
   if (noEmit || declarationOnly) {
     // `check`: program.emit() is a no-op under noEmit, so the macro
     // transformer would never run and macro errors would go unreported.
@@ -1274,7 +1274,7 @@ function watch(options: CliOptions): void {
   // changed, as last emitted -- the builder re-emits only affected files.
   let suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
-  const macroReferenced = new Map<string, ReadonlySet<string>>();
+  const macroReferenced = new Map<string, ReferencedImports>();
   let printedTs: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Keeps what the macros reported in a file until it is expanded again.

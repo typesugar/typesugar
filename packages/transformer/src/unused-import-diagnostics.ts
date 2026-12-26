@@ -13,7 +13,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { macroReferencedImports } from "./keep-imports.js";
+import { macroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 
 /** "'X' is declared but its value is never read." */
 const DECLARED_NEVER_READ = 6133;
@@ -29,7 +29,7 @@ const DECLARED_NEVER_USED = 6196;
  */
 export function captureMacroReferencedImports(
   program: ts.Program,
-  referenced: Map<string, ReadonlySet<string>>
+  referenced: Map<string, ReferencedImports>
 ): ts.TransformerFactory<ts.SourceFile> {
   return () => (sourceFile) => {
     const key = path.resolve(sourceFile.fileName);
@@ -54,7 +54,7 @@ export function captureMacroReferencedImports(
  */
 export function withoutMacroReferencedImports(
   diagnostics: readonly ts.Diagnostic[],
-  referenced: ReadonlyMap<string, ReadonlySet<string>>
+  referenced: ReadonlyMap<string, ReferencedImports>
 ): ts.Diagnostic[] {
   if (referenced.size === 0) return [...diagnostics];
   const out: ts.Diagnostic[] = [];
@@ -70,12 +70,17 @@ export function withoutMacroReferencedImports(
       out.push(d);
       continue;
     }
-    const bindings = importBindingsAt(d.file!, d.start, d.code === ALL_IMPORTS_UNUSED);
+    const bindings = importBindingsAt(
+      d.file!,
+      d.file!.statements,
+      d.start,
+      d.code === ALL_IMPORTS_UNUSED
+    );
     if (!bindings) {
       out.push(d);
       continue;
     }
-    const unused = bindings.filter((b) => !names.has(b.text));
+    const unused = bindings.filter((b) => !names.has(b.text) && !names.has(b));
     if (unused.length === bindings.length) out.push(d);
     else if (d.code === ALL_IMPORTS_UNUSED) {
       for (const b of unused) out.push(declaredNeverRead(d, b));
@@ -91,11 +96,17 @@ export function withoutMacroReferencedImports(
  */
 function importBindingsAt(
   file: ts.SourceFile,
+  statements: readonly ts.Statement[],
   start: number,
   wholeDeclaration: boolean
 ): ts.Identifier[] | undefined {
-  for (const stmt of file.statements) {
+  for (const stmt of statements) {
     if (start < stmt.getStart(file) || start >= stmt.end) continue;
+    if (ts.isModuleDeclaration(stmt)) {
+      const { body } = stmt;
+      const inside = !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
+      return importBindingsAt(file, inside as readonly ts.Statement[], start, wholeDeclaration);
+    }
     if (ts.isImportEqualsDeclaration(stmt)) return [stmt.name];
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
     const clause = stmt.importClause;

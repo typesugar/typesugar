@@ -537,11 +537,20 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  * too: `typeof Point.Eq`), where the type derives the typeclass that follows it?
  */
 function isInCompanionAccess(checker: ts.TypeChecker, id: ts.Identifier): boolean {
-  let first: ts.Node = isMemberName(id) ? id.parent : id;
-  while (ts.isPropertyAccessExpression(first)) first = first.expression;
-  while (ts.isQualifiedName(first)) first = first.left;
-  if (!ts.isIdentifier(first)) return false;
-  let symbol = declaredSymbolOf(checker, first);
+  const first = firstName(isMemberName(id) ? id.parent : id);
+  if (!first) return false;
+  // Beside `export default class Shop`, the checker has the types of `namespace Shop` apart.
+  return (
+    leadsToCompanion(checker, first, declaredSymbolOf(checker, first)) ||
+    leadsToCompanion(checker, first, symbolInScope(checker, first, ts.SymbolFlags.Namespace))
+  );
+}
+
+function leadsToCompanion(
+  checker: ts.TypeChecker,
+  first: ts.Identifier,
+  symbol: ts.Symbol | undefined
+): boolean {
   let whole: ts.Node = first;
   while (symbol) {
     const access = whole.parent;
@@ -549,11 +558,13 @@ function isInCompanionAccess(checker: ts.TypeChecker, id: ts.Identifier): boolea
     if (ts.isPropertyAccessExpression(access) && access.expression === whole) name = access.name;
     else if (ts.isQualifiedName(access) && access.left === whole) name = access.right;
     // `export default Shop.Item`, which has them all.
-    else return ts.isExportAssignment(access) && isDerivedValueSymbol(checker, symbol);
+    else return ts.isExportAssignment(access) && isDerivedValueName(checker, whole);
     if (symbol.declarations?.some((d) => deriveNamesOf(checker, d).includes(name.text)))
       return true;
     if (!(symbol.flags & ts.SymbolFlags.Namespace)) return false;
     symbol = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
+    const alias = symbol?.declarations?.find(ts.isImportEqualsDeclaration);
+    if (alias && !hasValue(checker, alias)) return false;
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     whole = access;
   }
@@ -620,11 +631,13 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
         if (!spec || !isImportOrExport(spec)) return false;
         if (isSyntheticNode(spec) || ("isTypeOnly" in spec && spec.isTypeOnly)) return false;
         try {
-          const symbol = ts.isExportSpecifier(spec)
-            ? checker.getExportSpecifierLocalTargetSymbol(spec)
-            : checker.getSymbolAtLocation(
-                ts.isExportAssignment(spec) ? spec.expression : spec.name
-              );
+          if (!ts.isExportSpecifier(spec)) {
+            return isDerivedValueName(
+              checker,
+              ts.isExportAssignment(spec) ? spec.expression : spec.name
+            );
+          }
+          const symbol = checker.getExportSpecifierLocalTargetSymbol(spec);
           return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
         } catch (e) {
           reportCheckerFailure("DerivedDeclarationReference", e);
@@ -753,17 +766,17 @@ function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclarati
  * a value is right? Decided by identity: the declarations of the symbol the
  * checker resolves, never a name. Only a declaration in source counts: in a
  * `.d.ts` the companion is declared, so the symbol is a value already, and a
- * symbol that is a value already (a class) needs nothing. A namespace that
- * holds only types is one if it exports such a type.
+ * symbol that is a value already (a class) needs nothing. Nor is it one through
+ * an `import type` or `export type`. A namespace that holds only types is one if
+ * it exports such a type.
  */
 export function isDerivedValueSymbol(
   checker: ts.TypeChecker,
   symbol: ts.Symbol,
   seen = new Set<ts.Symbol>()
 ): boolean {
-  let target = symbol;
-  if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
-  if (target.flags & ts.SymbolFlags.Value || seen.has(target)) return false;
+  const target = valueTargetOf(checker, symbol);
+  if (!target || target.flags & ts.SymbolFlags.Value || seen.has(target)) return false;
   seen.add(target);
   const written = target.declarations?.filter((d) => !d.getSourceFile().isDeclarationFile) ?? [];
   if (written.some((d) => isDerivableDeclaration(d) && ownNameIsDerivedValue(checker, d))) {
@@ -775,6 +788,58 @@ export function isDerivedValueSymbol(
       .getExportsOfModule(target)
       .some((exported) => isDerivedValueSymbol(checker, exported, seen))
   );
+}
+
+/** What `symbol` is an alias for, if a value could come through every import and export between. */
+function valueTargetOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol | undefined {
+  const seen = new Set<ts.Symbol>();
+  let target: ts.Symbol | undefined = symbol;
+  while (target && target.flags & ts.SymbolFlags.Alias) {
+    if (seen.has(target) || target.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) {
+      return undefined;
+    }
+    seen.add(target);
+    const alias = target.declarations?.find(ts.isImportEqualsDeclaration);
+    if (alias && !hasValue(checker, alias)) return undefined;
+    target = checker.getImmediateAliasedSymbol(target);
+  }
+  return target;
+}
+
+/** Can `import Item = Shop.Item` read a value where it stands? */
+function hasValue(checker: ts.TypeChecker, alias: ts.ImportEqualsDeclaration): boolean {
+  const { moduleReference: from } = alias;
+  if (ts.isExternalModuleReference(from)) return true;
+  if (!isInValue(checker, from)) return false;
+  // An alias of the file is moved below `namespace Shop`. One in a namespace stays above it.
+  if (ts.isSourceFile(alias.parent)) return true;
+  const first = firstName(from);
+  const declarations = (first && symbolNamedBy(checker, first)?.declarations) ?? [];
+  return !declarations.some((d) => ts.isSourceFile(d.parent) && isBelow(d, alias));
+}
+
+function isBelow(node: ts.Node, other: ts.Node): boolean {
+  return node.getSourceFile() === other.getSourceFile() && node.pos > other.pos;
+}
+
+/** {@link isDerivedValueSymbol} for what a name means: `Point`, or `Shop.Item`. */
+export function isDerivedValueName(checker: ts.TypeChecker, name: ts.Node): boolean {
+  const symbol = checker.getSymbolAtLocation(name);
+  return !!symbol && isDerivedValueSymbol(checker, symbol) && isInValue(checker, name);
+}
+
+/** Could the `Shop` of `Shop.Item` be a value? Not after `import type { Shop }`. */
+function isInValue(checker: ts.TypeChecker, name: ts.Node): boolean {
+  const first = firstName(name);
+  const symbol = first && symbolNamedBy(checker, first);
+  return symbol !== undefined && valueTargetOf(checker, symbol) !== undefined;
+}
+
+/** `Shop`, of `Shop.Item`. */
+function firstName(name: ts.Node): ts.Identifier | undefined {
+  while (ts.isPropertyAccessExpression(name)) name = name.expression;
+  while (ts.isQualifiedName(name)) name = name.left;
+  return ts.isIdentifier(name) ? name : undefined;
 }
 
 /**
@@ -803,18 +868,28 @@ export function generatedValueNames(
 }
 
 /**
- * The symbol an identifier in a value position names, following an import
- * alias. A type-only name (an interface used as `Point.Eq`, TS2693) has no
+ * The symbol an identifier in a value position names: an import's own symbol,
+ * not what it is an alias for. A type-only name (an interface used as `Point.Eq`, TS2693) has no
  * value meaning, so it is looked up among the TYPE symbols in scope at that
  * identifier: name resolution of the identifier itself (syntax), not a type
  * compared by name.
  */
+function symbolNamedBy(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
+  const { Type, Alias, Namespace } = ts.SymbolFlags;
+  return checker.getSymbolAtLocation(id) ?? symbolInScope(checker, id, Type | Alias | Namespace);
+}
+
+function symbolInScope(
+  checker: ts.TypeChecker,
+  id: ts.Identifier,
+  meaning: ts.SymbolFlags
+): ts.Symbol | undefined {
+  return checker.getSymbolsInScope(id, meaning).find((s) => s.name === id.text);
+}
+
+/** {@link symbolNamedBy}, following an import alias. */
 function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
-  let symbol =
-    checker.getSymbolAtLocation(id) ??
-    checker
-      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias | ts.SymbolFlags.Namespace)
-      .find((s) => s.name === id.text);
+  let symbol = symbolNamedBy(checker, id);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   // The file's own symbol of `export namespace Shop` has none of its flags.
   return symbol && checker.getExportSymbolOfSymbol(symbol);

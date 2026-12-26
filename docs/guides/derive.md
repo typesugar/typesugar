@@ -665,6 +665,8 @@ export interface Cart {
 
 `summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in one that imports `Shop`. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance.
 
+`import Item = Shop.Item;` gives the type and its companion a shorter name. Inside `Shop`, `Item` is the companion, so don't give a constant or function of the file the same name.
+
 ## Default Exports
 
 A derived type can be the default export of its file, and has its companion where it is imported:
@@ -682,7 +684,7 @@ import Money from "./money.js";
 Money.Eq.equals({ cents: 1 }, { cents: 1 }); // true
 ```
 
-`export default Money;` after the declaration does the same, and so does `export = Money` in CommonJS. In the output, the default export is a statement of its own, `export { Money as default };`, because TypeScript doesn't merge a namespace with a declaration that is the default export.
+`export default Money;` on a line of its own does the same, and so does `export = Money` in CommonJS. In the output, the default export is a statement of its own, `export { Money as default };`, because TypeScript doesn't merge a namespace with a declaration that is the default export.
 
 ## See Expanded Code
 

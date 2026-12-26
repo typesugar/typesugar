@@ -114,7 +114,7 @@ import {
   type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
-import { separateDefaultExports } from "./default-exports.js";
+import { withCompanionExports } from "./companion-exports.js";
 import { reportDecoratorForms } from "./retired-decorators.js";
 
 import {
@@ -1474,7 +1474,11 @@ class MacroTransformer {
         this.inlinedInstanceNames,
         this.verbose
       );
-      cleanedStatements = separateDefaultExports(this.ctx.factory, cleanedStatements);
+      cleanedStatements = withCompanionExports(
+        this.ctx.factory,
+        this.ctx.typeChecker,
+        cleanedStatements
+      );
     }
 
     // PEP-064: an `@extension` tag on an import that no rewrite in this file

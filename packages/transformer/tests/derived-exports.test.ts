@@ -249,6 +249,239 @@ const NAMESPACES_SAY = {
   same: [true, true, false],
 };
 
+/** Exports of such types, and aliases of them. */
+const ALIASES: Record<string, string> = {
+  "shop.ts": `import type { Eq } from "typesugar";
+// It holds only types.
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  // An alias that is exported, one of an alias, and one in a namespace.
+  "alias.ts": `import { Shop } from "./shop.js";
+export import Item = Shop.Item;
+export import Again = Shop;
+import Hidden = Shop.Item;
+export { Hidden as Seen };
+export namespace Use {
+  import Mine = Shop.Item;
+  import OnlyType = Shop.Item;
+  export import Pub = Shop.Item;
+  export const isOne = (a: OnlyType) => Mine.Eq.equals(a, { n: 1 });
+}
+`,
+  "member.ts": `import { Shop } from "./shop.js";
+export default Shop.Item;
+`,
+  // The namespace is further down.
+  "early.ts": `import type { Eq } from "typesugar";
+export default Later.Item;
+export import Same = Later.Item;
+import Whole = Later;
+export import Sale = Whole.Sale;
+export namespace Later {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+export namespace Later {
+  /** @derive(Eq) */
+  export interface Sale { n: number }
+}
+`,
+  "const-enum.ts": `import type { Eq } from "typesugar";
+export namespace Kinds {
+  export const enum Kind { A = 1 }
+  /** @derive(Eq) */
+  export interface Item { kind: Kind }
+}
+export const isKind = Kinds.Item.Eq.equals({ kind: Kinds.Kind.A }, { kind: 1 });
+`,
+  "merged.ts": `import type { Eq } from "typesugar";
+export default interface Merged { a: number }
+/** @derive(Eq) */
+export default interface Merged { b: number }
+`,
+  // A value and a namespace of types are one name, which is the default export.
+  "beside.ts": `import type { Eq } from "typesugar";
+export default function beside() { return beside.Item.Eq.equals({ n: 1 }, { n: 1 }); }
+namespace beside {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  "beside-class.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export default class Beside { a: boolean = Beside.Item.Eq.equals({ n: 1 }, { n: 2 }); }
+export default interface Beside { b?: number }
+namespace Beside {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  "named.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+interface Named { n: number }
+export { Named as "a name" };
+`,
+  "main.ts": `import { Item, Again, Seen, Use } from "./alias.js";
+import Default, { Same, Sale } from "./early.js";
+import Member from "./member.js";
+import { isKind } from "./const-enum.js";
+import Merged from "./merged.js";
+import beside from "./beside.js";
+import Beside from "./beside-class.js";
+import { "a name" as Named } from "./named.js";
+const [a, b] = [{ n: 1 }, { n: 2 }];
+console.log(JSON.stringify({
+  alias: [Item.Eq.equals(a, a), Again.Item.Eq.equals(a, b), Seen.Eq.equals(a, a), Use.Pub.Eq.equals(a, b), Use.isOne(a), Use.isOne(b)],
+  early: [Default.Eq.equals(a, a), Same.Eq.equals(a, b), Sale.Eq.equals(a, a)],
+  member: Member.Eq.equals(a, a),
+  isKind,
+  merged: [Merged.Eq.equals({ a: 1, b: 1 }, { a: 1, b: 1 }), Merged.Eq.equals({ a: 1, b: 1 }, { a: 2, b: 1 })],
+  beside: [beside(), new Beside().a, Beside.Eq.equals(new Beside(), new Beside())],
+  named: Named.Eq.equals(a, b),
+}));
+`,
+};
+const ALIASES_SAY = {
+  alias: [true, false, true, false, true, false],
+  early: [true, false, true],
+  member: true,
+  isKind: true,
+  merged: [true, false],
+  beside: [true, false, true],
+  named: false,
+};
+
+/** What TypeScript has only a type for, or another value (it stays so), and what depends on it. */
+const PLAIN: Record<string, string> = {
+  "types.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Vec { v: number }
+export interface Point { x: number }
+export namespace Types { export interface Item { n: number } }
+`,
+  "type-import.ts": `import type { Vec } from "./types.js";
+export default Vec;
+`,
+  "type-specifier.ts": `import { type Vec } from "./types.js";
+export default Vec;
+`,
+  "point.ts": `import { Point } from "./types.js";
+export default Point;
+`,
+  "again.ts": `import { Point } from "./types.js";
+export { Point };
+`,
+  "alias.ts": `import { Types } from "./types.js";
+import Item = Types.Item;
+export default Item;
+`,
+  // Its error, which is TypeScript's own, is all that is wrong with it.
+  "type-alias.ts": `import type { Mixed } from "./kinds.js";
+// @ts-expect-error TS1380
+import Item = Mixed.Item;
+export default Item;
+`,
+  "own-alias.ts": `namespace Own { export interface Item { n: number } }
+import Item = Own.Item;
+export default Item;
+`,
+  // The alias would read `Below` before it is there.
+  "above.ts": `import type { Eq } from "typesugar";
+namespace Above { export import Item = Below.Item; }
+namespace Below {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+const above: Above.Item = { n: 1 };
+export const isSame = Below.Item.Eq.equals(above, { n: 1 });
+`,
+  "declared.ts": `import type { Eq } from "typesugar";
+export declare namespace Declared {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  // TypeScript writes the values of a `const enum` in place, and nothing of the enum.
+  "kinds.ts": `import type { Eq } from "typesugar";
+export const enum Kind { A = 1 }
+export namespace Kinds { export const enum Kind { B = 2 } }
+export namespace Mixed {
+  export const enum Kind { C = 3 }
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  "kind.ts": `import { Kind, Kinds } from "./kinds.js";
+import K = Kinds.Kind;
+export const kinds = [Kind.A, K.B];
+`,
+  // The parameter has the name of the import, which is only a type.
+  "shadow.ts": `import { Point } from "./types.js";
+export const read = (Point: any): number => Point.at.x;
+export const seven: Point = { x: 7 };
+`,
+  // Here the namespace has a value that TypeScript doesn't know.
+  "mixed.ts": `import { Mixed } from "./kinds.js";
+import M = Mixed;
+export const mixed = [Mixed.Kind.C, Mixed.Item.Eq.equals({ n: 1 }, { n: 1 }), M.Item.Eq.equals({ n: 1 }, { n: 2 })];
+`,
+  // A constructor that a derive makes, exported above it.
+  "made.ts": `import type { Destructure } from "@typesugar/std";
+export default Made;
+/** @derive(Destructure) */
+interface Made { x: number }
+`,
+  // Values with the names of what a derive declares in another block.
+  "outer.ts": `import type { Eq } from "typesugar";
+import { one as Price } from "./values.js";
+const Item = 5;
+function Sale(n: number) { return n + 1; }
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+  /** @derive(Eq) */
+  export interface Price { n: number }
+  /** @derive(Eq) */
+  export interface Sale { n: number }
+}
+namespace Shop {
+  export const values = [Item, Price, Sale(3), { Item }.Item];
+}
+export const outer = [...Shop.values, Shop.Item.Eq.equals({ n: 1 }, { n: 1 })];
+`,
+  "values.ts": `export const one = 1;
+`,
+  "main.ts": `import * as typeImport from "./type-import.js";
+import * as typeSpecifier from "./type-specifier.js";
+import * as point from "./point.js";
+import * as again from "./again.js";
+import * as alias from "./alias.js";
+import * as typeAlias from "./type-alias.js";
+import * as ownAlias from "./own-alias.js";
+import * as declared from "./declared.js";
+import { outer } from "./outer.js";
+import { isSame } from "./above.js";
+import { kinds } from "./kind.js";
+import { mixed } from "./mixed.js";
+import { read, seven } from "./shadow.js";
+import * as made from "./made.js";
+const exported = [typeImport, typeSpecifier, point, again, alias, typeAlias, ownAlias, declared].flatMap(Object.keys);
+console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer, isSame, kinds, mixed, shadow: read({ at: seven }), made: typeof Reflect.get(made, "default") }));
+`,
+};
+const PLAIN_SAY = {
+  exported: [],
+  outer: [5, 1, 4, 5, true],
+  isSame: true,
+  kinds: [1, 2],
+  mixed: [3, true, false],
+  shadow: 7,
+  made: "function",
+};
+
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -359,6 +592,20 @@ console.log(JSON.stringify([Basket.Eq.equals(basket(1, 1), basket(1, 1)), Basket
     expect(cli(consumer, "build")).toBe("");
     expect(run(consumer)).toEqual(NAMESPACES_SAY.far);
   });
+
+  it("aliases and other exports of such types", { timeout: 60_000 }, () => {
+    const dir = makeProject(ALIASES, options);
+    expect(cli(dir, "check")).toBe("");
+    expect(cli(dir, "check", "--strict")).toBe("");
+    expect(cli(dir, "build")).toBe("");
+    expect(run(dir)).toEqual(ALIASES_SAY);
+    const built = (name: string) => fs.readFileSync(path.join(dir, "out", name), "utf-8");
+    expect(built("shop.js").match(/It holds only types/g)).toHaveLength(1);
+    // TypeScript keeps every alias under this option.
+    if (!options.verbatimModuleSyntax) expect(built("alias.js")).not.toContain("OnlyType");
+    // The text that the other hosts compile.
+    expect(JSON.parse(cli(dir, "run", "src/main.ts"))).toEqual(ALIASES_SAY);
+  });
 });
 
 describe.skipIf(!fs.existsSync(cliPath))("what is exported", () => {
@@ -426,6 +673,62 @@ console.log(JSON.stringify([all.Item.Eq === Shop.Item.Eq, all.Back.Deep.Eq === S
     expect(run(dir)).toEqual([true, true, true]);
   });
 
+  it.each(["module", "commonjs"])(
+    "%s: what TypeScript has a type for stays one",
+    (type) => {
+      const dir = makeProject(PLAIN, { type });
+      expect(cli(dir, "check")).toBe("");
+      expect(cli(dir, "build")).toBe("");
+      expect(run(dir)).toEqual(PLAIN_SAY);
+    },
+    60_000
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ["no option", {}],
+    ["preserveConstEnums", { preserveConstEnums: true }],
+    ["isolatedModules", { isolatedModules: true }],
+    ["CommonJS", { type: "commonjs" }],
+  ])(
+    "the import of a `const enum` is TypeScript's own, with %s",
+    (_, options) => {
+      const files = {
+        "kinds.ts": `export const enum Kind { A = 1 }
+export const one = 1;
+`,
+        "named.ts": `import { Kind } from "./kinds.js";
+export const named = Kind.A;
+`,
+        "beside.ts": `import { Kind, one } from "./kinds.js";
+export const beside = Kind.A + one;
+`,
+        "whole.ts": `import * as kinds from "./kinds.js";
+export const whole = kinds.Kind.A;
+`,
+        "main.ts": `import { named } from "./named.js";
+import { beside } from "./beside.js";
+import { whole } from "./whole.js";
+console.log(JSON.stringify([named, beside, whole]));
+`,
+      };
+      const dir = makeProject(files, options);
+      expect(cli(dir, "build")).toBe("");
+      expect(run(dir)).toEqual([1, 2, 1]);
+      const { config } = ts.readConfigFile(path.join(dir, "tsconfig.json"), ts.sys.readFile);
+      const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir);
+      const js = (name: string) => fs.readFileSync(path.join(dir, "out", name), "utf-8");
+      const own: Record<string, string> = {};
+      ts.createProgram(parsed.fileNames, parsed.options).emit(undefined, (file, text) => {
+        own[path.basename(file)] = text;
+      });
+      for (const name of ["named.js", "beside.js", "whole.js"]) expect(js(name)).toBe(own[name]);
+      // The import stays where there is an enum at run time.
+      expect(js("named.js").includes("./kinds.js")).toBe("isolatedModules" in options);
+      expect(js("beside.js")).toContain("./kinds.js");
+    },
+    60_000
+  );
+
   it("a type that no derive makes a value stays a type", { timeout: 60_000 }, () => {
     const files = {
       "plain.ts": `export default interface Plain { x: number }
@@ -449,24 +752,37 @@ export namespace Shop {
 }
 export const errors = [Shop.Plain, Shop.Item.Ord, Shop.None];
 export const none = Shop.Item.Eq.none;
+namespace Above { export import Item = Below.Item; }
+namespace Below {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+export const tooEarly = Above.Item.Eq;
 `,
       // The default export isn't exported by its name too.
       "money.ts": DEFAULTS["inline.ts"],
       "wrong2.ts": `import { Inline } from "./money.js";
 export const isSame = Inline.Eq.equals({ x: 1 }, { x: 1 });
 `,
+      "wrong3.ts": `import type { Shop } from "./wrong.js";
+export default Shop.Item;
+export const item: Shop.Item = { n: 1 };
+`,
     };
     const dir = makeProject(files, {});
     const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts\(\d+,\d+\): error TS\d+)/gm)];
     expect(said.map((m) => m[1]).sort()).toEqual([
+      "wrong.ts(14,31): error TS2339",
       "wrong.ts(7,24): error TS2708",
       "wrong.ts(7,36): error TS2708",
       "wrong.ts(7,51): error TS2708",
       "wrong2.ts(1,10): error TS2614",
+      "wrong3.ts(2,16): error TS2708",
     ]);
     // What follows an instance is checked with the expanded text.
     expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
-    for (const name of ["wrong.ts", "wrong2.ts"]) fs.rmSync(path.join(dir, "src", name));
+    for (const name of ["wrong.ts", "wrong2.ts", "wrong3.ts"])
+      fs.rmSync(path.join(dir, "src", name));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });
@@ -494,9 +810,21 @@ export namespace Shop {
 export interface Price { p: number }
 export const eq = summon<Eq<Shop.Mine["price"]>>();
 `;
-    const said = cli(makeProject({ "main.ts": text }, {}), "check");
+    const dir = makeProject({ "main.ts": text }, { noUnusedLocals: false });
+    const said = cli(dir, "check");
     expect(said).toContain("main.ts(9,19): error TS9001");
     expect(said).toContain('No instance found for `Eq<Shop.Mine["price"]>`');
+
+    // From the declarations, where TypeScript writes what a namespace doesn't export.
+    fs.writeFileSync(path.join(dir, "src", "main.ts"), text.replace(/export const eq .*/, ""));
+    expect(cli(dir, "build")).toBe("");
+    const user = `import { summon, type Eq } from "typesugar";
+import type { Shop } from "../lib/main.js";
+export const eq = summon<Eq<Shop.Mine["price"]>>();
+`;
+    const consumer = makeProject({ "user.ts": user }, {});
+    fs.cpSync(path.join(dir, "out"), path.join(consumer, "lib"), { recursive: true });
+    expect(cli(consumer, "check")).toContain("user.ts(3,19): error TS9001");
   }, 60_000);
 
   it("TypeScript's error for a namespace of your own beside a default export stays", () => {

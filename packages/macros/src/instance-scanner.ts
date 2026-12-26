@@ -695,7 +695,7 @@ export class InstanceScanner {
    * a library's `.d.ts` says what they are, and those of the types and the
    * namespaces in it (`Shop.Item.Eq`). Only members a consumer can
    * reach: exported ones, or every member of an ambient (`declare`)
-   * namespace, as in a `.d.ts`.
+   * namespace, as in a `.d.ts`, unless an `export {}` in it says otherwise.
    */
   private scanNamespaceMembers(
     typeChecker: ts.TypeChecker,
@@ -711,8 +711,9 @@ export class InstanceScanner {
     }
     if (!body || !ts.isModuleBlock(body)) return [];
     const ambient =
-      decl.getSourceFile().isDeclarationFile ||
-      (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
+      (decl.getSourceFile().isDeclarationFile ||
+        (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0) &&
+      !body.statements.some((s) => ts.isExportDeclaration(s) || ts.isExportAssignment(s));
     const results: ScannedInstance[] = [];
     for (const stmt of body.statements) {
       const isType = isTypeDeclaration(stmt);

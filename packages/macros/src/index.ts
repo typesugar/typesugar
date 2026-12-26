@@ -453,6 +453,7 @@ export {
   createLabelImportRule,
   createExtensionImportRule,
   generatedValueNames,
+  isDerivedValueName,
   isDerivedValueSymbol,
   comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";
