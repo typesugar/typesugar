@@ -37,6 +37,7 @@ it.each([
   ["a constant after a line comment", inGlobal("[ // it's\n NAME](): boolean")],
   ["a constant with another alphabet", inGlobal("[ÑAME](): boolean")],
   ["a constant's property in brackets", inGlobal(`[Names["big"]](): boolean`)],
+  ["a property in brackets before a comment", inGlobal(`[Names["big"] /* x */](): boolean`)],
   ["an escape in a string", inGlobal(`"is\\x42ig"(): boolean`)],
   [
     "a constant, in a declared module",
