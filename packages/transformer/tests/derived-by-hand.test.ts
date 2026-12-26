@@ -511,6 +511,7 @@ export const ignored = Version(1) < Version(2);
 export const own = Version(1) === Version(2); // @ts-no-typesugar operators
 const beta: Version & { beta: true } = { n: 1, beta: true };
 export const isBeta = /*!TS2365*/Version(1) === beta;
+export const madeBeta = (v: Version) => /*!TS2365*/Object.assign(Version(1), { beta: true }) === v;
 /** @derive(Eq, Destructure) */
 export type Payment = { kind: "Cash"; amount: number } | { kind: "Free" };
 // No instance is for the type of one variant.
@@ -552,6 +553,7 @@ const all = [1, 2].map(W);
 export const five = /*!TS2365*/all[0] + 5;
 export const few = all.filter((v) => /*!TS2365*/v < 2);
 export const same = /*!TS2367*/W(1) === 5;
+export const sum = (w: W) => /*!TS2365*/W(1) === w + w;
 export const own = /*!TS2365*/all[0] + all[1]; // @ts-no-typesugar operators
 /** @derive(Destructure) */
 export interface Two { n: number }
@@ -573,6 +575,32 @@ export interface Sum { n: number }
 export const negSum: Neg<Sum> = { neg: (a) => ({ n: -a.n }) };
 export const less = [1].map(Sum).map((v) => /*!TS2736*/-v);
 export const typed = (v: Sum) => -v;
+/** @impl Neg<number> */
+export const negNumber: Neg<number> = { neg: (a) => 0 - a };
+export const ofNumber = -Sum(1).n;
+`,
+  // These places have no name for the type.
+  "far.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+function typed() {
+  /** @derive(Eq) */
+  interface Local { n: number }
+  const one: Local = { n: 1 };
+  return one;
+}
+export const same = typed() /*!TS9001*/=== typed();
+function made() {
+  /** @derive(Eq, Destructure) */
+  interface Local { n: number }
+  return Local(1);
+}
+export const sameMade = /*!TS2365*/made() === made();
+function ofUnion() {
+  /** @derive(Eq) */
+  type Local = { kind: "a"; n: number } | { kind: "b" };
+  return {} as Parameters<typeof Local.Eq.equals>[0];
+}
+export const sameOfUnion = /*!TS2365*/ofUnion() === ofUnion();
 `,
   // An `Option` has no methods at run time.
   "opaque.ts": `import type { Destructure } from "@typesugar/std";
@@ -758,6 +786,13 @@ ${OPERATORS}export const above = () => a < b;
 export namespace Shop {
   /** @derive(Eq, Ord, Semigroup) */
   export interface Item { price: number }
+  export const isSame = (Shop: Item, other: Item) => Shop === other;
+}
+export namespace Till {
+  /** @derive(Eq) */
+  interface Coin { cents: number }
+  const one: Coin = { cents: 5 }, other: Coin = { cents: 5 };
+  export const same = one === other;
 }
 /** @derive(Eq) */
 interface Item { name: string }
@@ -768,9 +803,48 @@ function inFunction(): boolean[] {
   const card: Pay = { kind: "card", no: 1 }, cash: Pay = { kind: "cash" };
   return [card === cash, card !== cash];
 }
-console.log(JSON.stringify([a === b, above(), a + b, c === d, inFunction()]));
+function withPayBelow(): boolean {
+  const same = (one: Pay, other: Pay) => one === other;
+  /** @derive(Eq) */
+  interface Pay { cents: number }
+  return same({ cents: 5 }, { cents: 5 });
+}
+const inOwn = [Shop.isSame(a, { ...a }), Till.same];
+console.log(JSON.stringify([a === b, above(), a + b, c === d, inFunction(), withPayBelow(), inOwn]));
 `,
-    prints: [false, true, { price: 3 }, true, [false, true]],
+    prints: [false, true, { price: 3 }, true, [false, true], true, [true, true]],
+  },
+  "unary.ts": {
+    text: `/** @typeclass */
+export interface Neg<A> {
+  /** @op - */
+  neg(a: A): A;
+}
+interface Sum { n: number }
+/** @impl Neg<Sum> */
+const negSum: Neg<Sum> = {
+  neg: (a) => {
+    const n = -a.n;
+    return { n };
+  },
+};
+const less = (negSum: number, sum: Sum) => [negSum, -sum];
+console.log(JSON.stringify(less(1, { n: 2 })));
+`,
+    prints: [1, { n: -2 }],
+  },
+  // No typeclass has an instance for `C`, and a `number` has JavaScript's own.
+  "own-operators.ts": {
+    text: `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+/** @impl Eq<number> */
+export const parity: Eq<number> = { equals: (a, b) => a % 2 === b % 2, notEquals: (a, b) => a % 2 !== b % 2 };
+/** @derive(Destructure) */
+export interface C { n: number }
+const c = C(1);
+console.log(JSON.stringify([c === c, c === C(1), c.n === 1, 3 === c.n]));
+`,
+    prints: [true, false, true, false],
   },
   // As the advice on `V(1) + V(2)` says.
   "operator-annotated.ts": {
@@ -852,10 +926,11 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
-      ...Array(14).fill(about("instance's method for this operator:")),
+      ...Array(18).fill(about("instance's method for this operator:")),
     ]);
     expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
     expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
+    expect(output).toContain(`Operator '===' cannot be applied to types 'W' and 'W'.`);
     expect(output).toContain(
       `Operator '===' cannot be applied to types 'Version' and 'Version & { beta: true; }'.`
     );

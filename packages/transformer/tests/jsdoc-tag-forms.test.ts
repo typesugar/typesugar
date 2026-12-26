@@ -49,11 +49,20 @@ for (const [name, takesTagArguments] of [
 afterAll(() => setCfgConfig({}));
 
 /** A program of one file, `source`, with nothing that it imports. */
-function programOf(source: string) {
+/** The program of `source`, and of `item` as the module `./item`. */
+function programOf(source: string, item?: string) {
   const fileName = "/virtual/used.ts";
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  const other = "/virtual/item.ts";
   const host = ts.createCompilerHost({});
-  host.getSourceFile = (name) => (name === fileName ? file : undefined);
+  host.directoryExists = () => true;
+  host.fileExists = (name) => name === fileName || (name === other && item !== undefined);
+  host.getSourceFile = (name) =>
+    name === fileName
+      ? file
+      : name === other && item !== undefined
+        ? ts.createSourceFile(other, item, ts.ScriptTarget.Latest, true)
+        : undefined;
   const program = ts.createProgram([fileName], { noLib: true, types: [] }, host);
   return { file, checker: program.getTypeChecker() };
 }
@@ -231,6 +240,20 @@ describe("an import that only a class member's tag uses", () => {
     const [{ name }] = (bindings as ts.NamedImports).elements;
     expect(isImportUsedByJSDocTag(name, checker)).toBe(used);
   });
+
+  // A typeclass, or a derive macro.
+  it.each(["export type Item = 1;", "export const Item = 1;"])(
+    "counts as used by a derive's list: %s",
+    (item) => {
+      const { file, checker } = programOf(
+        `import { Item } from "./item";\n/** @derive(Item) */\ninterface P { n: number }\n`,
+        item
+      );
+      const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
+      const [{ name }] = (bindings as ts.NamedImports).elements;
+      expect(isImportUsedByJSDocTag(name, checker)).toBe(true);
+    }
+  );
 });
 
 describe("a tag's argument that is not a literal", () => {

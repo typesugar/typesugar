@@ -1129,7 +1129,7 @@ export class InstanceScanner {
         if (isTypeDeclaration(node)) results.push(...this.deriveCompanionsOf(typeChecker, node));
         ts.forEachChild(node, visit);
       };
-      // `@derive`, `@deriving`, and `@d` with `import { derive as d }`.
+      // Every form of the tag and the decorator has it, one with another name in its import.
       if (sourceFile.text.includes("deriv")) visit(sourceFile);
       cache.set(cacheKey, results);
       return results;

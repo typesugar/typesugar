@@ -100,7 +100,7 @@ export function leftOperators(
     // Of `a + b + c`, the inner one says it.
     const parts: ts.Node[] = isBinary
       ? [skipWrappers(operation.left), skipWrappers(operation.right)]
-      : [skipWrappers(operation.operand)];
+      : [];
     if (left.some((l) => parts.includes(l.operation))) return [];
     const operator = isBinary ? operation.operatorToken.kind : operation.operator;
     const types = operands.map((type) => `'${nameOf(type)}'`).join(" and ");

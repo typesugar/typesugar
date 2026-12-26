@@ -36,7 +36,6 @@ import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
   firstUnresolvedTagReport,
   followTypeclassSymbol,
-  instanceTypeclassRef,
   isSameTypeclass,
   typeclassCacheKey,
   typeclassKeyName,
@@ -972,31 +971,25 @@ function resolveFromLocalScope(
   // Also check instances synthesized during THIS transform pass (e.g. a
   // `@derive(Eq)` companion) — invisible to the scan above, since that reads
   // the pre-transform source text and the companion doesn't exist there yet.
-  const canRead = (inst: ScannedInstance): boolean =>
-    !useSite || isReadable(ctx, { ...inst, source: "local-scope" }, useSite);
-  const synthesized = scanner.getSynthesized(ctx.program, sourceFile.fileName).filter(canRead);
+  const synthesized = scanner.getSynthesized(ctx.program, sourceFile.fileName);
   // And, for a use site, the companions this file's `@derive` annotations
   // will generate, so a use ABOVE the declaration (visited before the derive
   // expands) finds `P.Eq` as a use below it does. One already synthesized is
-  // the same instance: not added twice.
+  // the same instance, which `pickResult` tells by its origin.
   const annotated = useSite
     ? scanner
         .scanDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
         .filter(
           (inst) =>
             isSameTypeclass(inst, ref) &&
-            !synthesized.some(
-              (s) => s.origin === inst.origin && isSameTypeclass(s, instanceTypeclassRef(inst))
-            ) &&
-            canRead(inst) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
         )
     : [];
-  const candidates =
-    synthesized.length > 0 || annotated.length > 0
-      ? [...scanned, ...synthesized, ...annotated]
-      : scanned;
+  const companions = [...synthesized, ...annotated].filter(
+    (inst) => !useSite || isReadable(ctx, { ...inst, source: "local-scope" }, useSite)
+  );
+  const candidates = companions.length > 0 ? [...scanned, ...companions] : scanned;
   const matches = filterMatches(
     typeChecker,
     candidates,
