@@ -530,6 +530,8 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  checkAsWritten,
+  isCheckedAsWritten,
   recordJavaScriptOnly,
   eraseStatement,
   findErasedReads,

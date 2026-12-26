@@ -2779,7 +2779,7 @@ export function tryInlineDerivedInstanceCall(
 }
 
 /** Is `e` all there is of an initializer, an argument, an element or what is returned? */
-function isAloneAt(e: ts.Node | undefined): boolean {
+export function isAloneAt(e: ts.Node | undefined): boolean {
   const { parent } = e ?? {};
   if (!parent) return false;
   if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== e;
