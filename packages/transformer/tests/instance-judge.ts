@@ -220,6 +220,35 @@ const isInferred = ({ goal, isDeclared }: Case): boolean => goal in LITERALS && 
 const isGiven = ({ goal, to = "", isDeclared }: Case): boolean =>
   EMPTY.has(to) && !(goal in LITERALS) && !isDeclared;
 
+/**
+ * Where else the second type of a `Make` can come from. Nobody gives an empty value here, so
+ * a `null` is wanted as if it were written in a `summon`. `declare` is the text of a function
+ * for the second type `to`, and `call` that of a constant for it.
+ */
+const ORIGINS = {
+  byDefault: {
+    declare: (to: string) =>
+      `function fall<A, B = ${to}>(value: A, instance: Make<A, B> = implicit()) { return instance; }`,
+    call: (_: string, value: string) => `export const byDefault = fall(${value});`,
+  },
+  byResult: {
+    declare: () =>
+      `function gives<A, B>(value: A, instance: Make<A, B> = implicit()): B { return null!; }`,
+    call: (to: string, value: string) => `export const byResult: ${to} = gives(${value});`,
+  },
+  byCallback: {
+    declare: () =>
+      `function tell<A, B>(value: A, f: (b: B) => void, instance: Make<A, B> = implicit()) { return instance; }`,
+    call: (to: string, value: string) =>
+      `export const byCallback = tell(${value}, (b: ${to}) => {});`,
+  },
+} as const;
+type Origin = keyof typeof ORIGINS;
+const ORIGIN_NAMES = Object.keys(ORIGINS) as Origin[];
+/** Has the program a call for each of {@link ORIGINS}? */
+const hasOrigins = ({ goal, to, isDeclared }: Case): boolean =>
+  to !== undefined && !(goal in LITERALS) && !isDeclared;
+
 /** What std declares beside `Eq` and `Clone`, of what fits a goal. */
 const home = (tc: string): Record<string, Shape> => ({
   [`${tc}String`]: { head: "string" },
@@ -961,7 +990,7 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
         `/** @impl */ export declare const ${name}_${tc}: ${applied(tc, HEAD_OF[name])};\n`;
     }
   }
-  type Use = "summoned" | "implied" | "inferred" | "given" | "Derived" | "Optional";
+  type Use = "summoned" | "implied" | "inferred" | "given" | Origin | "Derived" | "Optional";
   const expected = new Map<string, Partial<Record<Use, string>>>();
   cases.forEach((c, n) => {
     const main = `case${n}.ts`;
@@ -992,6 +1021,9 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
             implied: summoned,
             ...(isInferred(c) ? { inferred } : {}),
             ...(isGiven(c) ? { given: verdictOf(judge, c, placed, true) } : {}),
+            ...(hasOrigins(c)
+              ? Object.fromEntries(ORIGIN_NAMES.map((origin) => [origin, summoned]))
+              : {}),
             ...derived,
           }),
     });
@@ -1045,7 +1077,7 @@ function plain(answer: string): string {
     answer
       .replace(/ns_\w+?\.(?=\w)/g, "")
       // What a call was given: `take(null! as Money, forMoney)`.
-      .replace(/^(?:take|give)\(null! as .*, ([\w.]+)\)/, "$1")
+      .replace(/^(?:take|give|fall|gives|tell)\(null! as .*, ([\w.]+)\)/, "$1")
       .replace(/(\w)_as\b/g, "$1")
       .replace(/__(\w+?)_ts\d+__/g, "$1")
       .replace(/; }/g, " }")
@@ -1184,6 +1216,12 @@ function programOf(c: Case, n: number) {
       : [asked, `export const summoned = summon<${type}>();`, `export const implied = asked();`]),
     ...(isInferred(c) ? [take, `export const inferred = take(null! as ${goal});`] : []),
     ...(isGiven(c) ? [give, `export const given = give(null! as ${goal}, ${c.to});`] : []),
+    ...(hasOrigins(c)
+      ? ORIGIN_NAMES.flatMap((origin) => {
+          const { declare, call } = ORIGINS[origin];
+          return [declare(c.to!), call(c.to!, `null! as ${goal}`)];
+        })
+      : []),
     ...(derives
       ? [
           `/** @derive(${tc}) */ interface Derived { f: ${goal} }`,
