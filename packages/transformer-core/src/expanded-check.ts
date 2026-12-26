@@ -47,6 +47,7 @@
 
 import * as ts from "typescript";
 import {
+  TS9228,
   UNUSED_EXPECT_ERROR,
   commentDirectives,
   isImportUsedByJSDocTag,
@@ -118,6 +119,11 @@ export interface CheckExpandedProgramParams {
   readonly written?: (key: string) => WrittenText | undefined;
   /** Macro diagnostics, positioned in A's text: reported (mapped) and read by policy 3. */
   readonly macroDiagnostics?: readonly ts.Diagnostic[];
+  /**
+   * Where, in a file as written, the macros reported a member that wasn't erased (TS9228), when
+   * that isn't in {@link macroDiagnostics}: the check finds it again.
+   */
+  readonly reportedMembers?: (key: string) => readonly number[] | undefined;
   /**
    * Where, in the text as written, the directives of a file are that accepted
    * a macro's error. Default: what the expansion recorded on A's SourceFile. A
@@ -1004,6 +1010,24 @@ export function checkExpandedProgram(
     fromA.push(atWritten(d, aFile, d.start!, d.length ?? 0));
   }
 
+  const isReported = (d: ts.Diagnostic): boolean =>
+    d.code === TS9228.code &&
+    d.file !== undefined &&
+    (params.reportedMembers?.(key(d.file.fileName))?.includes(d.start!) ||
+      fromA.some((m) => {
+        return (
+          m.code === d.code &&
+          m.start === d.start &&
+          m.file &&
+          key(m.file.fileName) === key(d.file!.fileName)
+        );
+      }));
+  const kept = mapped.filter((d) => {
+    if (!isReported(d)) return true;
+    dropped.push({ diagnostic: d, reason: "duplicate" });
+    return false;
+  });
+
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
   for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
@@ -1021,7 +1045,7 @@ export function checkExpandedProgram(
     }
   }
 
-  const diagnostics = collapseDuplicates([...fromA, ...mapped, ...unusedDirectives], dropped);
+  const diagnostics = collapseDuplicates([...fromA, ...kept, ...unusedDirectives], dropped);
   const unaccounted = raw.filter((d) => !accounted.has(d));
   return { program: B, diagnostics, generated, dropped, unaccounted };
 
