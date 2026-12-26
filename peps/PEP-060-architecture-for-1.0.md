@@ -728,6 +728,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      `plus(o?.total, m)`, which runs `plus` on `undefined` when `o` is, with nothing reported.
      The rewrite has to test the receiver once and skip the rest of the chain with it. Not new
      in W2.
+     _Done (2026-12-26):_ the rewrite does that, for extensions and typeclass methods too. A
+     missing value that is the same as an erased one (`Option<A> | null`) is TS9233.
 
      _Bug to fix before 1.0 (M): a macro-bound name is resolved through A._ A reads
      `price.value` inside `match(line).case({ price })` as the outer `price`'s accessor and erases

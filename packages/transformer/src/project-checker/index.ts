@@ -225,8 +225,8 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       const checker = createChecker(program, api, opened.program7, failures, { before });
       failuresOf.set(program, failures);
       registerKeep(program, opened.known.keep);
-      registerProgramWithTexts(program, (texts) =>
-        programWithTexts(program, api, opened, texts, failures)
+      registerProgramWithTexts(program, (texts, changed) =>
+        programWithTexts(program, api, opened, texts, changed, failures)
       );
       const convert = converter(
         (name) => program.getSourceFile(name),

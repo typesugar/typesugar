@@ -6,7 +6,8 @@
  * through it and types what it gives. Two things need more than that:
  *
  * - an optional chain: `b?.value.k` is `b?.k`, whose `?.` is on another link
- *   (`finishChainHead`), and `b?.value` isn't `null` for a `null` `b`;
+ *   (`finishChainHead`), or a test of `b` where the value can be `null` too
+ *   (optional-chain.ts), and `b?.value` isn't `null` for a `null` `b`;
  * - a write: `b.value = 1` assigns `b`, so `b` has to be assignable
  *   (`keptWriteTarget`).
  *
@@ -29,14 +30,21 @@ import {
   forEachTypeWithin,
   getMemberRewrites,
   getTypeRewriteForType,
+  type ChainLink as Link,
   isErased,
+  isLink,
   isShortCircuitUndefined,
+  linkedType,
+  nextLink,
   parenthesizedErasure,
   preserveSourceMap,
+  questionOf,
   skipErasures,
+  skipNonNull,
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
 import { generatedScopesOf } from "./generated-scope.js";
+import { chainsOf } from "./optional-chain.js";
 import { isReadonlyTarget, isUncheckedModuleExport } from "./readonly-target.js";
 import { isInDefiningModule, isProgramNode, programTypeRewrites } from "./rewriting.js";
 
@@ -49,6 +57,8 @@ interface AccessorErasure {
   readonly accessor: AccessorRewrite;
   /** Is the receiver's type, or a part of it, an intersection: a brand, or what a guard narrowed it to? */
   readonly isNarrowed: boolean;
+  /** Has the `?.` before the member to be written as a test (optional-chain.ts)? */
+  readonly needsTest?: boolean;
 }
 
 /**
@@ -97,12 +107,7 @@ function decide(
   const checker = ctx.typeChecker;
   const name = node.name.text;
   try {
-    let type = checker.getTypeAtLocation(node.expression);
-    // Inside an optional chain the receiver's type includes the `undefined`
-    // of a short circuit, which never reaches this link; with its own `?.`,
-    // neither does a real `null` or `undefined`.
-    if (node.questionDotToken) type = checker.getNonNullableType(type);
-    else if (node.flags & ts.NodeFlags.OptionalChain) type = withoutShortCircuit(checker, type);
+    const type = linkedType(checker, node, checker.getTypeAtLocation(node.expression));
     if (!ctx.isTypeReliable(type)) return undefined;
     const found = erasureOfType(ctx, type, name);
     if (!found) return undefined;
@@ -111,15 +116,13 @@ function decide(
     if (found.accessor.kind === "custom") return found.accessor.value ? found : undefined;
     // `b?.value.k` becomes `b?.k`, which would turn a `null` value's error
     // into `undefined`.
-    if (node.questionDotToken && continues(node) && !ts.isNonNullExpression(node.parent)) {
-      const value = checker.getTypeAtLocation(node);
-      const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
-      if (
-        constituents(value).some((t) => t.flags & nullish && !isShortCircuitUndefined(checker, t))
-      ) {
-        return undefined;
-      }
-    }
+    const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
+    const needsTest =
+      node.questionDotToken !== undefined &&
+      continues(node) &&
+      constituents(checker.getTypeAtLocation(node)).some(
+        (t) => t.flags & nullish && !isShortCircuitUndefined(checker, t)
+      );
     // `Box(o.n).value = 1` writes to a value nothing else has, not to `o.n`.
     if (isWriteTarget(node)) {
       if (!isReference(node.expression)) return undefined;
@@ -128,7 +131,7 @@ function decide(
     }
     if (isDeleted(node)) return undefined;
     if (isJsxTagName(node) && !canBeJsxTagName(node.expression)) return undefined;
-    return found;
+    return needsTest ? { ...found, needsTest } : found;
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -193,74 +196,12 @@ function canBeJsxTagName(e: ts.Expression): boolean {
 // Optional chains, as the source has them
 // ---------------------------------------------------------------------------
 
-type Link = ts.PropertyAccessExpression | ts.ElementAccessExpression | ts.CallExpression;
-
-function isLink(n: ts.Node): n is Link {
-  return (
-    ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isCallExpression(n)
-  );
-}
-
-/** The link that continues `n`'s optional chain without a `?.` of its own (`.k` in `o?.b.k`). */
-function nextLink(n: ts.Node): Link | undefined {
-  let child = n;
-  while (
-    child.parent &&
-    ts.isNonNullExpression(child.parent) &&
-    child.parent.expression === child
-  ) {
-    child = child.parent;
-  }
-  const parent = child.parent;
-  return parent &&
-    isLink(parent) &&
-    parent.expression === child &&
-    parent.flags & ts.NodeFlags.OptionalChain &&
-    !parent.questionDotToken
-    ? parent
-    : undefined;
-}
-
 function continues(n: ts.Node): boolean {
   return nextLink(n) !== undefined;
 }
 
-/**
- * The chain links whose parts are being visited where they stand. An
- * extension call's rewrite takes the receiver out of its chain
- * (`o?.b.value.m()` → `m(o?.b.value)`), and there the receiver ends it. Keyed
- * by program too: a watch rebuild reuses the nodes of an unchanged file, and
- * the extension may have come or gone with another one.
- */
-const visitedInPlace = new WeakMap<ts.Program, WeakSet<ts.Node>>();
-
-/** Called before `node`'s children are visited as its children. */
-export function enterLink(ctx: MacroContextImpl, node: ts.Node): void {
-  if (!isLink(node) || !(node.flags & ts.NodeFlags.OptionalChain)) return;
-  let links = visitedInPlace.get(ctx.program);
-  if (!links) visitedInPlace.set(ctx.program, (links = new WeakSet()));
-  links.add(node);
-}
-
-function continuesInPlace(ctx: MacroContextImpl, n: ts.Node): boolean {
-  const next = nextLink(n);
-  return next !== undefined && visitedInPlace.get(ctx.program)?.has(next) === true;
-}
-
 function constituents(type: ts.Type): readonly ts.Type[] {
   return type.isUnion() ? type.types : [type];
-}
-
-/** `type` without a short circuit's `undefined`; a real `null`/`undefined` stays. */
-function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
-  const parts = constituents(type);
-  if (!parts.some((t) => isShortCircuitUndefined(checker, t))) return type;
-  const real = parts.some(
-    (t) =>
-      t.flags & ts.TypeFlags.Null ||
-      (t.flags & ts.TypeFlags.Undefined && !isShortCircuitUndefined(checker, t))
-  );
-  return real ? type : checker.getNonNullableType(type);
 }
 
 // ---------------------------------------------------------------------------
@@ -281,14 +222,14 @@ export function tryEraseOpaqueAccessor(
   if (!erasure) return undefined;
   const { entry, accessor } = erasure;
   const f = ctx.factory;
-  const read = (receiver: ts.Expression): ts.Expression =>
-    f.updatePropertyAccessExpression(node, receiver, node.name);
 
   if (verbose) {
     const to = accessor.kind === "custom" ? accessor.value : "receiver";
     console.log(`[typesugar] Accessor erasure: ${entry.typeName}.${node.name.text} -> ${to}`);
   }
-  enterLink(ctx, node);
+  if (erasure.needsTest) chainsOf(ctx).cutAt(node);
+  const read = (receiver: ts.Expression): ts.Expression =>
+    f.updatePropertyAccessExpression(node, receiver, node.name);
   // What a macro made of such code has its type outside it too:
   // `const z = match(l).case({ b }).then(b)`.
   const isUnsure = erasure.isNarrowed || generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
@@ -305,7 +246,7 @@ export function tryEraseOpaqueAccessor(
   } else if (isWriteTarget(node)) {
     const written = (r: ts.Expression) => read(keptWriteTarget(ctx, node.expression, r));
     erased = eraseTo(f, receiver, written, asRead);
-  } else if (!continuesInPlace(ctx, node) && shortCircuitsOnNull(ctx, node)) {
+  } else if (!continues(node) && shortCircuitsOnNull(ctx, node)) {
     // `b?.value` is `undefined` for a `null` b.
     erased = eraseTo(
       f,
@@ -369,23 +310,38 @@ function isOfMacroBoundName(ctx: MacroContextImpl, receiver: ts.Expression): boo
   return generatedScopesOf(ctx).binds(e, ctx.typeChecker.getSymbolAtLocation(e));
 }
 
-/** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */
+/**
+ * `b?.value` where `b` can be `null`: `b` alone would give `null`, not
+ * `undefined`. Where the value can be `null` too, nothing tells the two apart.
+ */
 function shortCircuitsOnNull(ctx: MacroContextImpl, node: ts.PropertyAccessExpression): boolean {
+  const checker = ctx.typeChecker;
+  const isNull = (type: ts.Type): boolean =>
+    constituents(type).some((t) => t.flags & ts.TypeFlags.Null);
   let n: ts.Expression = node;
   while (ts.isPropertyAccessExpression(n) && accessorErasureOf(ctx, n)) {
     if (n.questionDotToken) {
-      const isNull = (e: ts.Expression): boolean =>
-        constituents(ctx.typeChecker.getTypeAtLocation(e)).some((t) => t.flags & ts.TypeFlags.Null);
-      return isNull(n.expression) && !isNull(node);
+      const type = checker.getTypeAtLocation(n.expression);
+      if (chainsOf(ctx).isCut(n) || !isNull(type)) return false;
+      if (!isNull(checker.getTypeAtLocation(node))) return true;
+      if (!isSameForNullish(node)) chainsOf(ctx).reportSameValue(n, type, "null");
+      return false;
     }
     n = skipNonNull(n.expression);
   }
   return false;
 }
 
-function skipNonNull(e: ts.Expression): ts.Expression {
-  while (ts.isNonNullExpression(e)) e = e.expression;
-  return e;
+/** Does what `e` is used for take `null` and `undefined` as the same: `e?.k`, `e ?? k`? */
+function isSameForNullish(e: ts.Node): boolean {
+  while (isCast(e.parent)) e = e.parent;
+  const { parent } = e;
+  if (isLink(parent)) return parent.expression === e && parent.questionDotToken !== undefined;
+  return (
+    ts.isBinaryExpression(parent) &&
+    parent.left === e &&
+    parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+  );
 }
 
 function isCast(
@@ -483,6 +439,8 @@ export function finishExponent(
  */
 function finishChainHead(ctx: MacroContextImpl, node: Link, visited: Link): ts.Expression {
   if (!(node.flags & ts.NodeFlags.OptionalChain) || node.questionDotToken) return visited;
+  // Written as a test: nothing is left of the `?.`.
+  if (chainsOf(ctx).isCut(questionOf(node.expression))) return visited;
   let e: ts.Expression = skipNonNull(node.expression);
   // `x?.w.b.value()`: the chain ends in `(0, x?.w.b)`, so the call needs one too.
   const isDetached =

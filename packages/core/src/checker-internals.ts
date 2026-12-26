@@ -26,12 +26,34 @@ export function booleanLiteralValue(type: ts.Type): boolean | undefined {
   return type.flags & ts.TypeFlags.BooleanLiteral ? intrinsicNameOf(type) === "true" : undefined;
 }
 
+/** Do types say where a value can be `null` or `undefined`? */
+export function hasStrictNullChecks(checker: ts.TypeChecker): boolean {
+  const type = checker.getUndefinedType();
+  return checker.getNonNullableType(type) !== type;
+}
+
 /**
  * Is `type` the `undefined` a short-circuited optional chain gives until the
  * chain ends? The checker keeps it apart from the one that is declared.
  */
 export function isShortCircuitUndefined(checker: ts.TypeChecker, type: ts.Type): boolean {
   return isOtherUndefined(checker, type, "optional");
+}
+
+/**
+ * `type` without the `undefined` a short-circuited optional chain gives, for a
+ * link further on in the chain. A `null` or `undefined` that is declared stays.
+ */
+export function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
+  const { getNonOptionalType } = checker as { getNonOptionalType?(type: ts.Type): ts.Type };
+  if (getNonOptionalType) return getNonOptionalType(type);
+  // TypeScript 7 has no type to give for `User | null` with it taken out: an extension of
+  // that isn't found after a `?.` further back, and the call is an error.
+  const parts = type.isUnion() ? type.types : [type];
+  const nullish = parts.filter((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
+  return nullish.length > 0 && nullish.every((t) => isShortCircuitUndefined(checker, t))
+    ? checker.getNonNullableType(type)
+    : type;
 }
 
 /**

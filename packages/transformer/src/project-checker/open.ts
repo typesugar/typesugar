@@ -28,6 +28,11 @@ export interface Opened {
   /** Snapshots made from it, which end with it. */
   readonly others: Sync.Snapshot[];
   readonly known: Known;
+  /** What it was made with, to make it again with other options. */
+  readonly made: Pick<
+    Sync.CreateSnapshotProgramParams,
+    "rootFiles" | "compilerOptions" | "options"
+  >;
 }
 
 /**
@@ -48,7 +53,7 @@ export function openProgram(
   );
   const opened =
     hasSameFiles(last.program, program) &&
-    changed(program, last.snapshot, api.fs.createFileSystemLayer(texts));
+    changed(program, last, api.fs.createFileSystemLayer(texts));
   for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
   const mayHaveOthers = !hasSameReferences(last.program, program);
@@ -106,12 +111,12 @@ export function unaffected(
 
 function changed(
   program: ts.Program,
-  snapshot: Sync.Snapshot,
+  { snapshot, made }: Opened,
   fileSystem: ReturnType<Api["fs"]["createFileSystemLayer"]>
 ): Opened {
   const now = snapshot.update({ fileSystem, ensurePrograms: true });
   const { program: program7 } = now.getProjects()[0];
-  return { program, program7, snapshot: now, others: [], known: new Known() };
+  return { program, program7, snapshot: now, others: [], known: new Known(), made };
 }
 
 function openAnew(program: ts.Program, configFile: string, api: Api): Opened | string {
@@ -124,10 +129,10 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
   const fileSystem = api.fs.createFileSystemLayer(rewritten);
   const rootFiles = rootsWithRuntime(program);
   const open = (moduleResolver?: Sync.ModuleResolver) => {
-    const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
-    const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
+    const made = { rootFiles, compilerOptions: options, options: { moduleResolver } };
+    const snapshot = server.createSnapshot({ createPrograms: [made], fileSystem });
     const program7 = snapshot.operation.createdPrograms[0] as Sync.Program;
-    return { program, snapshot, program7, others: [], known: new Known() };
+    return { program, snapshot, program7, others: [], known: new Known(), made };
   };
 
   // Under node16, typesugar also finds an import without its extension, as a bundler

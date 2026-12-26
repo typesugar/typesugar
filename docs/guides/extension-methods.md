@@ -555,6 +555,53 @@ sorted.sum(); // → sum(sorted)
 An import used only through method syntax is used: `typesugar check` and `typesugar build`
 don't report it under `noUnusedLocals`.
 
+## Optional Chaining
+
+`?.` before an extension call means what it means before an ordinary method. When the value is
+missing, nothing after the `?.` runs, the arguments included, and the whole chain is `undefined`:
+
+```typescript
+/** @extension */
+export const label = (u: User, suffix: string): string => u.name + suffix;
+
+const text = users.get("ann")?.label(readSuffix()).trim(); // string | undefined
+// → (_it = users.get("ann")) == null ? undefined : label(_it, readSuffix()).trim()
+```
+
+`users.get("ann")` runs once. TypeScript narrows by the result, as it does for a method:
+in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typeclass methods and for
+the methods of [`@opaque` types](#opaque-type-macros-pep-012).
+
+One difference is left, in `check --strict` and the editor. When the value before the `?.` isn't just a name or a
+property, what it assigns, tests or asserts isn't known in the call's arguments or after the call:
+
+```typescript
+(user = users.get("ann"))?.label(user.name); // TS18048: 'user' is possibly 'undefined'
+
+user = users.get("ann"); // on a line of its own
+user?.label(user.name); // no error
+```
+
+The same goes for `users.get((key = "ann"))?.label(key)`, `(user && other)?.label(user.name)` and a call in parentheses
+that has a `?.` itself. Such an error is a false one: the program runs as it does with a method. The wider type can also
+hide an error there, such as TS2367 for a comparison that is never true (`key === "bob"` after that call). `check` and
+`build` report it.
+
+An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
+value itself isn't run after a `?.` either. Call it as a function:
+
+```typescript
+/** @extension */
+export const nameOr = (u: User | undefined, other: string): string => u?.name ?? other;
+
+user?.nameOr("nobody"); // undefined when there is no user
+nameOr(user, "nobody"); // "nobody"
+```
+
+Where the test can't be written, the call is an error ([TS9233](../errors/TS9233.md)): a missing value that
+is the same as one that is there (an `Option<User> | null`, whose `None` is `null`), or a method called through
+parentheses around the chain. typesugar knows the first from the types, so `strictNullChecks` has to be on.
+
 ## When to Use `extend()`
 
 `extend(value).method(args)` is rarely needed. It calls `method` on `value` through a typeclass

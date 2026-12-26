@@ -203,6 +203,6 @@ void dbl;`;
     emit(programOf(before, {}, cache));
     const rebuilt = emit(programOf(after, {}, cache))["use.js"];
     expect(rebuilt).toBe(emit(programOf(after, {}))["use.js"]);
-    expect(rebuilt).toMatch(/\(b \?\? undefined\)/);
+    expect(rebuilt).toMatch(/b == null \? undefined : /);
   });
 });

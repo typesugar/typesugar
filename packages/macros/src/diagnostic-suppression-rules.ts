@@ -31,6 +31,7 @@ import {
   isDiagnosticSuppressionAuditEnabled,
   isErrorType,
   isSyntheticNode,
+  linkedType,
   rewrittenArgumentCount,
   globalResolutionScope,
   ResolutionScopeTracker,
@@ -163,7 +164,7 @@ function isRewrittenMethodCall(
   const receiver = propAccess.expression;
   let receiverType: ts.Type;
   try {
-    receiverType = checker.getTypeAtLocation(receiver);
+    receiverType = linkedType(checker, propAccess, checker.getTypeAtLocation(receiver));
   } catch (e) {
     if (isDiagnosticSuppressionAuditEnabled()) {
       console.error(`[DiagnosticSuppression] ExtensionMethodCall: ${e}`);

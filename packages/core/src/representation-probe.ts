@@ -26,7 +26,7 @@
  */
 
 import * as ts from "typescript";
-import { isErrorType } from "./checker-internals.js";
+import { hasStrictNullChecks, isErrorType } from "./checker-internals.js";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
 import { hostOfProgram } from "./typeclass-ref.js";
@@ -136,6 +136,34 @@ export function askMember(
   });
 }
 
+/** `null` or `undefined`, or the index of a type parameter that says whether it can be either. */
+export type NullishPart = "null" | "undefined" | number;
+
+/**
+ * Which of `null` and `undefined` a value of `opaque` can be at run time.
+ * Undefined when that can't be told. Without `strictNullChecks` no type says it,
+ * so this asks a P that has it.
+ */
+export function askNullish(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration,
+  tag: string
+): readonly NullishPart[] | undefined {
+  const question = (probe: Probe): readonly NullishPart[] | undefined => {
+    const type = probe.declaredType(opaque);
+    const whole = type && probe.representationOf(type);
+    if (!whole || isErrorType(whole)) return undefined;
+    const parameters = (type as ts.InterfaceType).typeParameters ?? [];
+    return probe.partsOf(whole, parameters).flatMap((t): NullishPart[] => {
+      const parameter = parameters.indexOf(t as ts.TypeParameter);
+      if (parameter >= 0) return [parameter];
+      if (t.flags & ts.TypeFlags.Null) return ["null"];
+      return t.flags & ts.TypeFlags.Undefined ? ["undefined"] : [];
+    });
+  };
+  return ask(program, opaque, tag, question, !hasStrictNullChecks(program.getTypeChecker()));
+}
+
 /** The one value the declared type of a constant allows, if it is `null` or `undefined`. */
 export function askOnlyValue(
   program: ts.Program,
@@ -206,7 +234,10 @@ function isNullish(type: ts.Type): boolean {
 
 type Representations = ReadonlyMap<ts.InterfaceDeclaration, string>;
 
-const probes = new WeakMap<ts.Program, { tags: Representations; probe: Probe | undefined }>();
+type Probes = WeakMap<ts.Program, { tags: Representations; probe: Probe | undefined }>;
+const ownProbes: Probes = new WeakMap();
+/** Those with `strictNullChecks`, of programs without it. */
+const strictProbes: Probes = new WeakMap();
 
 /**
  * `question`'s answer; undefined, with a warning, when TypeScript fails on it.
@@ -216,15 +247,17 @@ function ask<T>(
   program: ts.Program,
   opaque: ts.InterfaceDeclaration | ts.TypeAliasDeclaration,
   tag: string,
-  question: (probe: Probe) => T | undefined
+  question: (probe: Probe) => T | undefined,
+  madeStrict = false
 ): T | undefined {
+  const probes = madeStrict ? strictProbes : ownProbes;
   try {
     let made = probes.get(program);
     if (!made || (ts.isInterfaceDeclaration(opaque) && !made.tags.has(opaque))) {
       const tags = new Map(made?.tags ?? declaredRepresentations(program));
       if (ts.isInterfaceDeclaration(opaque) && !tags.has(opaque)) tags.set(opaque, tag);
       probes.set(program, (made = { tags, probe: undefined }));
-      made.probe = new Probe(program, tags);
+      made.probe = new Probe(program, tags, madeStrict ? { strictNullChecks: true } : {});
     }
     // One that couldn't be made was reported then.
     return made.probe && question(made.probe);
@@ -243,9 +276,9 @@ class Probe {
   private readonly P: ts.Program;
   private readonly added: Insertions;
 
-  constructor(program: ts.Program, tags: Representations) {
+  constructor(program: ts.Program, tags: Representations, options: Parameters<MakeProgram>[1]) {
     this.added = insertionsOf(tags);
-    this.P = programWithInsertions(program, this.added);
+    this.P = programWithInsertions(program, this.added, options);
     this.checker = this.P.getTypeChecker();
   }
 
@@ -388,26 +421,34 @@ interface MadeSourceFile extends ts.SourceFile {
   packageJsonScope?: unknown;
 }
 
-type MakeProgram = (texts: ReadonlyMap<string, string>) => ts.Program;
+type MakeProgram = (
+  texts: ReadonlyMap<string, string>,
+  changed: Pick<ts.CompilerOptions, "strictNullChecks">
+) => ts.Program;
 const makers = new WeakMap<ts.Program, MakeProgram>();
 
 /**
- * Has `make` make the programs with other texts of some of `program`'s files, by name: for a
- * program whose checker isn't this copy of TypeScript's.
+ * Has `make` make the programs with other texts of some of `program`'s files, by name, and
+ * with `changed` options: for a program whose checker isn't this copy of TypeScript's.
  */
 export function registerProgramWithTexts(program: ts.Program, make: MakeProgram): void {
   makers.set(program, make);
 }
 
 /**
- * A program of `A`'s files, options and resolutions, with text added to some
+ * A program of `A`'s files, options (but for `changed`) and resolutions, with text added to some
  * files. Those are parsed for it, one with nothing added too (`[]`), so that its
  * nodes and symbols are this program's own. The others are A's.
  */
-export function programWithInsertions(A: ts.Program, added: Insertions): ts.Program {
+export function programWithInsertions(
+  A: ts.Program,
+  added: Insertions,
+  changed: Parameters<MakeProgram>[1] = {}
+): ts.Program {
   const make = makers.get(A);
   if (make) {
-    return make(new Map([...added].map(([file, list]) => [file.fileName, withText(file, list)])));
+    const texts = [...added].map(([file, list]) => [file.fileName, withText(file, list)] as const);
+    return make(new Map(texts), changed);
   }
   const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
@@ -463,7 +504,7 @@ export function programWithInsertions(A: ts.Program, added: Insertions): ts.Prog
   try {
     return ts.createProgram({
       rootNames: A.getRootFileNames(),
-      options: A.getCompilerOptions(),
+      options: { ...A.getCompilerOptions(), ...changed },
       projectReferences: A.getProjectReferences(),
       host,
       oldProgram: isOwn ? A : undefined,

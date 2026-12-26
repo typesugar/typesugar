@@ -361,7 +361,36 @@ export const arr: Positive[] = new Arr(3);
 export const v = Vec.from<number, 3>([1, 2, 3]);
 `;
 
-  it.concurrent.each<[string, () => Record<string, string>, number]>([
+  /** The types of links after a `?.`, and what may be missing. */
+  const CHAINS = `import "typesugar";
+import type { Option } from "@typesugar/fp";
+interface User { readonly name: string; boss?: User }
+/** @extension */
+function label(self: User, mark = "!"): string { return self.name + mark; }
+/** @extension */
+function firstOf<T>(self: readonly T[]): T | undefined { return self[0]; }
+export const found = (us: Map<string, User>) => us.get("a")?.label("?").trim();
+export const deep = (u?: User) => u?.boss?.label().length ?? 0;
+export const kept = (o?: { m: User | null; n: User }) => [o?.m?.label(), o?.n.label()];
+export const first = (us?: User[]) => us?.firstOf()?.boss?.label();
+export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => "none");
+export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
+`;
+
+  /** What a type's tag names can be `null`: without `strictNullChecks`, that has to be asked with it. */
+  const HELD = `import "typesugar";
+type Nullable<A> = A | null;
+/** @opaque Nullable<A> */
+export interface Held<A> { get(other: A): A }
+export function get<A>(h: Held<A>, other: A): A { const v: any = h; return v === null ? other : v; }
+`;
+  const USES_HELD = `import "typesugar/required";
+import type { Held } from "./held.js";
+export const either = (h: Held<{ n: number }> | undefined) => h?.get({ n: 9 }).n;
+export const both = (h: Held<{ n: number }> | null) => h?.get({ n: 9 }).n;
+`;
+
+  it.concurrent.each<[string, () => Record<string, string>, number, object?]>([
     [
       "the check corpus",
       () => filesOf("packages/transformer/tests/fixtures/check-corpus/cases"),
@@ -378,6 +407,7 @@ export const v = Vec.from<number, 3>([1, 2, 3]);
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
         "errors.ts": ERRORS,
+        "chains.ts": CHAINS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,
@@ -393,14 +423,21 @@ export const eqLater = derived<Eq<Later>>();
       }),
       8,
     ],
-  ])("%s", async (_name, files, atLeast) => {
-    const dir = makeProject(files());
+    [
+      "a project without strictNullChecks",
+      () => ({ "chains.ts": CHAINS, "held.ts": HELD, "uses-held.ts": USES_HELD }),
+      1,
+      { strict: false },
+    ],
+  ])("%s", async (_name, files, atLeast, options) => {
+    const dir = makeProject(files(), options);
     const [six, seven] = await Promise.all([built(dir, "built-in"), built(dir, "project")]);
     expect(Object.keys(six).filter((f) => f.startsWith("expanded")).length).toBeGreaterThan(
       atLeast
     );
     expect(Object.keys(six).some((f) => f.endsWith(".js.map"))).toBe(true);
     expect(six.output).not.toContain("RangeError");
+    if ("held.js" in six) expect(six["uses-held.js"]).toContain("h === undefined ?");
     // One file at a time: the difference is then readable.
     for (const file of new Set([...Object.keys(six), ...Object.keys(seven)])) {
       // TypeScript 6 prints a type's part as written, with its position: the `=` after the type
