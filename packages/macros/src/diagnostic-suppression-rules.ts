@@ -940,10 +940,19 @@ function isAboveTarget(
   return declarations.every((d) => d.getSourceFile() === file && d.pos > alias.pos);
 }
 
-/** `import type`, `export type { … }`, or what comes through an `export type *`. */
+/** `import type`, `export type { … }`, or what is read from one or comes through an `export type *`. */
 function isTypeOnlyAlias(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
   return !!alias.declarations?.some((d) => {
     if (ts.isTypeOnlyImportOrExportDeclaration(d)) return true;
+    if (ts.isImportEqualsDeclaration(d)) {
+      let from = d.moduleReference;
+      while (ts.isQualifiedName(from)) {
+        from = from.left;
+        const symbol = checker.getSymbolAtLocation(from);
+        if (symbol && !valueTargetOf(checker, symbol, false)) return true;
+      }
+      return false;
+    }
     if (!ts.isImportSpecifier(d) && !ts.isExportSpecifier(d)) return false;
     const { moduleSpecifier } = ts.isImportSpecifier(d) ? d.parent.parent.parent : d.parent.parent;
     const module = moduleSpecifier && checker.getSymbolAtLocation(moduleSpecifier);

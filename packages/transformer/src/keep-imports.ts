@@ -108,9 +108,8 @@ function expandedValueReferences(
   // `import Item = Shop.Item` needs `Shop` if `Item` is needed.
   for (const { name, moduleReference: from } of aliases.reverse()) {
     if (!names.has(name.text) || ts.isExternalModuleReference(from)) continue;
-    let first = from;
-    while (ts.isQualifiedName(first)) first = first.left;
-    if (importNames.has(first.text)) names.add(first.text);
+    const { text: first } = firstName(from);
+    if (importNames.has(first)) names.add(first);
   }
   return names;
 }
@@ -168,7 +167,17 @@ function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefine
 
 /** `import Circle = Shop.Circle`, a constructor that a derive makes: TypeScript keeps it, not `Shop`. */
 function isAliasOfUnknown(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
-  return !checker.getAliasedSymbol(alias).declarations;
+  const made = alias.declarations?.find(ts.isImportEqualsDeclaration);
+  if (!made || ts.isExternalModuleReference(made.moduleReference)) return false;
+  if (checker.getAliasedSymbol(alias).declarations) return false;
+  const from = checker.getSymbolAtLocation(firstName(made.moduleReference));
+  return !!from && !from.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration);
+}
+
+/** The `Shop` of `Shop.Item.Eq`. */
+function firstName(name: ts.EntityName): ts.Identifier {
+  while (ts.isQualifiedName(name)) name = name.left;
+  return name;
 }
 
 export function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
