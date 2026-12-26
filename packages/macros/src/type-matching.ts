@@ -376,7 +376,9 @@ export function hasParameter(checker: ts.TypeChecker, t: ts.Type, param: ts.Type
 
 /** How many of a reference's type arguments its declaration has: a class or interface can carry its `this` as one more. */
 function arity(t: ts.TypeReference): number {
-  return t.target.typeParameters?.length ?? 0;
+  // TypeScript 7 gives a tuple's target no type parameters.
+  const { elementFlags, typeParameters } = t.target as Partial<ts.TupleType>;
+  return (elementFlags ?? typeParameters)?.length ?? 0;
 }
 
 function isSameTuple(checker: ts.TypeChecker, a: ts.TypeReference, b: ts.TypeReference): boolean {

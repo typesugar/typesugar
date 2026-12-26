@@ -360,6 +360,13 @@ const encoded = <A, B>(a: A, other: B, C: Codec<A, B> = implicit()): B => C.to(a
 /** @derive(Eq, Clone, Json) */
 export interface Cart { items: Map<string, Set<Money>>; color?: Color; tags: string[]; note: string | null; rates: Rates }
 /** @derive(Clone) */ export interface Hook { n: number; run?: (() => void) | null }
+/** @derive(Clone) */ export interface Event { at: Date; bytes: Uint8Array; span: [Date, Set<number>] }
+/** @impl */ export function eqLabelled<A, B>(a: Eq<A>, b: Eq<B>): Eq<[label: A, of: B, n: number]> {
+  return { equals: (x, y) => a.equals(x[0], y[0]) && b.equals(x[1], y[1]), notEquals: () => false };
+}
+export const pair = summon<Eq<[Set<string>, number]>>();
+export const row = summon<Eq<readonly [string, Money[]]>>();
+export const labelled = summon<Eq<[string, Money, number]>>();
 export const outcome = summon<Eq<Outcome>>();
 export const deep = summon<Eq<ReadonlyMap<Color, readonly Money[]>>>();
 export const box = summon<Eq<Box<"a" | "b">>>();
