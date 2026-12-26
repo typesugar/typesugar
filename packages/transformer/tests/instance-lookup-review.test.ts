@@ -535,7 +535,9 @@ class Coin { constructor(readonly n: number) {} }
     "[TS9054] `two` is now copied by cloneMaybe. typesugar 0.5 used cloneCoin"
   );
   // Not `const cloneCoinNull: Clone<Coin | null> = cloneCoin`, which would throw for null.
-  expect(said).toContain("= help: To use cloneCoin, remove the @impl tag from cloneMaybe");
+  expect(said).toContain(
+    "= help: To use cloneCoin, remove the @impl tag from cloneMaybe"
+  );
   expect(said).not.toContain("declare:");
   expect(code).toContain("one: cloneMaybe.clone(a.one)");
   expect(code).toContain("two: cloneMaybe.clone(");
@@ -959,5 +961,63 @@ ${FN.replace("TYPE", type)}
     ["Fn | null", "f: Fn"],
   ])("but not one for %s, for { %s }", (type, field) => {
     expect(cloneOf(type, field).said).toContain("Clone<Fn> — no instance in scope");
+  });
+});
+
+describe("a type that someone wrote as that of an empty value", () => {
+  const HANDLERS = `import { implicit, summon } from "typesugar";
+export interface Dog { bark: string }
+/** @typeclass */ export interface Handler<In, Out> { run(a: In): Out }
+/** @typeclass */ export interface Cell<In, Out> { key(a: In): string; value: Out }
+/** @typeclass */ export interface Later<In, Out> { run(a: In): Promise<Out> }
+/** @typeclass */ export interface Sink<In, Out> { put(a: In, b: Out): string }
+/** @impl */ export const text: Handler<Dog, string> = { run: (a) => a.bark };
+/** @impl */ export const list: Handler<string, string[]> = { run: () => ["x"] };
+/** @impl */ export const cell: Cell<Dog, string> = { key: (a) => a.bark, value: "x" };
+/** @impl */ export const later: Later<Dog, string> = { run: async (a) => a.bark };
+/** @impl */ export const sink: Sink<Dog, string> = { put: (a, b) => a.bark + b };
+export function call<A, B>(a: A, b: B, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function one<A>(a: A, H: Handler<A, null> = implicit()): null { return H.run(a); }
+export class Late { run(H: Handler<Dog, undefined> = implicit()) { return H.run({ bark: "" }); } }
+declare const dog: Dog;
+`;
+  const use = (expression: string) =>
+    mainOf({ "main.ts": `${HANDLERS}export const r = ${expression};\n` });
+
+  // The first is the smallest: it used `text`, so a `null` was a string.
+  it.each([
+    ["summon<Handler<Dog, null>>()", "Handler<Dog, null>"],
+    ["summon<Handler<Dog, undefined>>()", "Handler<Dog, undefined>"],
+    ["summon<Handler<Dog, never>>()", "Handler<Dog, never>"],
+    ["summon<Handler<string, []>>()", "Handler<string, []>"],
+    ["summon<Handler<string, never[]>>()", "Handler<string, never[]>"],
+    ["summon<Handler<string, null[]>>()", "Handler<string, null[]>"],
+    ["call<Dog, null>(dog, null)", "Handler<Dog, null>"],
+    ["one(dog)", "Handler<Dog, null>"],
+    ["new Late().run()", "Handler<Dog, undefined>"],
+  ])("has no instance for another type: %s", (expression, type) => {
+    expect(use(expression).said).toContain(`[TS9001] No instance found for \`${type}\``);
+  });
+
+  it.each([
+    ["summon<Handler<Dog, string | null>>()", "const r = text;"],
+    ["call(dog, null)", "return a.bark;"],
+    ['call("a", [])', 'return ["x"];'],
+  ])("but one that gives it serves, and so does one for a value: %s", (expression, output) => {
+    const { said, code } = use(expression);
+    expect(said).not.toContain("error");
+    expect(code).toContain(output);
+  });
+
+  it("as for void, where TypeScript takes it", () => {
+    const { said, code } = use("summon<Handler<Dog, void>>()");
+    expect(said).toBe("");
+    expect(code).toContain("const r = text;");
+  });
+
+  it.each(["Cell", "Later", "Sink"])("and not where it doesn't: %s", (tc) => {
+    expect(use(`summon<${tc}<Dog, void>>()`).said).toContain(
+      `[TS9001] No instance found for \`${tc}<Dog, void>\``
+    );
   });
 });

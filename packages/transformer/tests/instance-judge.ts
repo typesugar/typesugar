@@ -52,6 +52,7 @@ interface Taker<A> { take(a: A): void }
 /** @typeclass */ export interface Both<A> extends Source<A> { put(a: A): void }
 /** @typeclass */ export interface Near<A> extends Taker<A> { near(a: A, b: A): boolean }
 /** @typeclass */ export interface Conv<A, B = number> { to(a: A): B; from(b: B): A }
+/** @typeclass */ export interface Make<A, B = number> { make(a: A): B }
 `;
 /** Modules that declare a type and the instance for it, side by side. */
 const BESIDE: Record<string, string> = {
@@ -215,6 +216,10 @@ const record = {
 /** Has the program a call that infers the goal? */
 const isInferred = ({ goal, isDeclared }: Case): boolean => goal in LITERALS && !isDeclared;
 
+/** Has the program a call that is given an empty value for what a `Make` gives? */
+const isGiven = ({ goal, to = "", isDeclared }: Case): boolean =>
+  EMPTY.has(to) && !(goal in LITERALS) && !isDeclared;
+
 /** What std declares beside `Eq` and `Clone`, of what fits a goal. */
 const home = (tc: string): Record<string, Shape> => ({
   [`${tc}String`]: { head: "string" },
@@ -240,15 +245,20 @@ const home = (tc: string): Record<string, Shape> => ({
     : {}),
 });
 
-export const TYPECLASSES = ["Eq", "Clone", "Feed", "Both", "Near", "Conv"] as const;
+export const TYPECLASSES = ["Eq", "Clone", "Feed", "Both", "Near", "Conv", "Make"] as const;
 export type Typeclass = (typeof TYPECLASSES)[number];
 /** The typeclasses that a type can derive here. */
 const DERIVES: readonly string[] = ["Eq", "Clone"];
+/** The typeclasses that are applied to two types. */
+const OF_TWO: ReadonlySet<Typeclass> = new Set(["Conv", "Make"]);
 /** `Eq<Money>`. The programs ask for a `Conv` to a number. */
 const applied = (tc: Typeclass, type: string, to = "number"): string =>
-  tc === "Conv" ? `Conv<${type}, ${to}>` : `${tc}<${type}>`;
+  OF_TWO.has(tc) ? `${tc}<${type}, ${to}>` : `${tc}<${type}>`;
+/** What the programs ask a `Make` to give. A call can infer the last two from an empty value. */
+const GIVEN = ["number", "void", "null", "undefined"] as const;
+const EMPTY: ReadonlySet<string> = new Set(["null", "undefined"]);
 /** Whose methods take an `A` and never give one back, so that `Eq<string>` serves an enum of strings too. */
-const ONLY_TAKES: ReadonlySet<Typeclass> = new Set(["Eq", "Near"]);
+const ONLY_TAKES: ReadonlySet<Typeclass> = new Set(["Eq", "Near", "Make"]);
 const HOME: Record<Typeclass, Record<string, Shape>> = {
   Eq: home("eq"),
   Clone: home("clone"),
@@ -256,6 +266,7 @@ const HOME: Record<Typeclass, Record<string, Shape>> = {
   Both: {},
   Near: {},
   Conv: {},
+  Make: {},
 };
 
 // ============================================================================
@@ -450,6 +461,8 @@ export interface Placed {
   readonly place: 1 | 2 | 3 | 4;
   /** Its module declares the type that it is for. */
   readonly isBesideItsType?: boolean;
+  /** What a `Make` gives. */
+  readonly to?: string;
 }
 
 interface Part {
@@ -586,6 +599,32 @@ export class Judge {
     return { goal, by, isOwn: own.length > 0, needs };
   }
 
+  /**
+   * The instance of `Make` for `goal` that gives a `to`. With two types, one is better if it is at
+   * least as good for each and better for one.
+   */
+  findMaker(goal: string, to: string, all: readonly Placed[], isInferred: boolean): Verdict {
+    // A method that gives a number can stand for one that gives nothing. What gives a number
+    // doesn't give a null, but serves a call that was only given one, as `parseOr("a b", [])` is.
+    const serves = to === "void" || (isInferred && EMPTY.has(to));
+    const fitting = all.filter((i) => this.fits(goal, i.shape, "Make") && (i.to === to || serves));
+    const isBetterFor = (a: Placed, b: Placed): boolean => {
+      const [x, y] = [a, b].map((i) => this.fits(goal, i.shape, "Make") === "own");
+      return x !== y ? x : this.beats(a.shape, b.shape, goal, "Make");
+    };
+    const isBetter = (a: Placed, b: Placed): boolean => {
+      if (isBetterFor(b, a) || (b.to === to && a.to !== to)) return false;
+      return isBetterFor(a, b) || (a.to === to && b.to !== to);
+    };
+    const best = fitting.filter((a) => !fitting.some((b) => isBetter(b, a)));
+    const nearest = best.filter((a) => a.place === Math.min(...best.map((b) => b.place)));
+    const what = applied("Make", goal, to);
+    if (nearest.length === 0) return { failed: `no ${what}` };
+    const ids = [...new Set(nearest.map((n) => n.id))].sort();
+    if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${what}` };
+    return { goal, by: nearest[0], isOwn: true, needs: [] };
+  }
+
   private needsOf(shape: string): readonly string[] {
     return this.shapes[shape].needs ?? names(this.shapes[shape]);
   }
@@ -593,7 +632,7 @@ export class Judge {
   /** TS9053: the parts that would be others without what came with an import made for something else. */
   surprises(part: Part, tc: Typeclass, all: readonly Placed[], inDerive = false): string[] {
     // What is found by two types says nothing of how it came.
-    if (tc === "Conv") return [];
+    if (OF_TWO.has(tc)) return [];
     const rest = part.needs.flatMap((n) => this.surprises(n, tc, all, inDerive));
     if (part.by.place !== 3) return rest;
     // One that comes with its type is expected. It only surprises if it beats another for that very type.
@@ -825,7 +864,11 @@ export interface Case {
     readonly placement: string;
     /** For a `Conv` to something else than what is asked for. */
     readonly toOther?: boolean;
+    /** What a `Make` gives. */
+    readonly to?: string;
   }[];
+  /** What a `Make` has to give. */
+  readonly to?: string;
   /** An instance of the typeclass's package that the file imports by name. */
   readonly named?: string;
   /** The type is asked for by an alias of the typeclass, or without what is the default. */
@@ -854,21 +897,26 @@ export function casesFor(judge: Judge, count: number, seed: number): Case[] {
     const goal = pick(GOALS);
     const typeclass = pick(next(4) > 0 ? TYPECLASSES.slice(0, 2) : TYPECLASSES.slice(2));
     const key = `${typeclass}<${goal}>`;
-    const isWhole = (shape: string): boolean => typeclass !== "Conv" || !SHAPES[shape].params;
+    const isWhole = (shape: string): boolean => !OF_TWO.has(typeclass) || !SHAPES[shape].params;
     const all = Object.keys(SHAPES).filter(isWhole);
     const shapes = concerned.get(key) ?? all.filter((s) => judge.concerns(goal, s, typeclass));
     concerned.set(key, shapes);
     const own = Object.keys(HOME[typeclass]).filter((s) => judge.concerns(goal, s, typeclass));
+    const isMaker = typeclass === "Make";
+    // Without `strict`, a null is of every type.
+    const to = isMaker ? pick(judge.options.strict ? GIVEN : GIVEN.slice(0, 1)) : undefined;
     // One in four may have nothing to do with the goal, to see that it isn't used.
     const instances = Array.from({ length: 1 + next(3) }, (_, i) => ({
       shape: pick(shapes.length > 0 && next(4) > 0 ? shapes : all),
       placement: pick(Object.keys(PLACEMENTS)),
       // No order is said for those of two types, so there is at most one to find.
       toOther: typeclass === "Conv" && (i > 0 || next(3) === 0),
+      to: isMaker ? pick([to!, "number", "boolean"]) : undefined,
     }));
     return {
       goal,
       typeclass,
+      to,
       instances,
       named: own.length > 0 && next(8) === 0 ? pick(own) : undefined,
       isDeclared: next(4) === 0,
@@ -901,7 +949,7 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
         `/** @impl */ export declare const ${name}_${tc}: ${applied(tc, HEAD_OF[name])};\n`;
     }
   }
-  type Use = "summoned" | "implied" | "inferred" | "Derived" | "Optional";
+  type Use = "summoned" | "implied" | "inferred" | "given" | "Derived" | "Optional";
   const expected = new Map<string, Partial<Record<Use, string>>>();
   cases.forEach((c, n) => {
     const main = `case${n}.ts`;
@@ -912,10 +960,10 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
     // A call infers `"a"` for `show("a")`, so `implicit()` asks again for `string` if nothing is for `"a"`.
     const base = LITERALS[c.goal];
     const inferred =
-      base && summoned === `no ${applied(c.typeclass, c.goal)}`
+      base && summoned === `no ${applied(c.typeclass, c.goal, c.to)}`
         ? verdictOf(judge, { ...c, goal: base }, placed).replace(
-            applied(c.typeclass, base),
-            applied(c.typeclass, c.goal)
+            applied(c.typeclass, base, c.to),
+            applied(c.typeclass, c.goal, c.to)
           )
         : summoned;
     const derived = DERIVES.includes(c.typeclass)
@@ -928,7 +976,12 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
       summoned,
       ...(c.isDeclared
         ? {}
-        : { implied: summoned, ...(isInferred(c) ? { inferred } : {}), ...derived }),
+        : {
+            implied: summoned,
+            ...(isInferred(c) ? { inferred } : {}),
+            ...(isGiven(c) ? { given: verdictOf(judge, c, placed, true) } : {}),
+            ...derived,
+          }),
     });
   });
   const mains = [...expected.keys()];
@@ -944,14 +997,14 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
     return (Object.keys(verdicts) as Use[]).flatMap((use) => {
       const isDerived = use === "Derived" || use === "Optional";
       const { failed, more, raw } = saidOf(one, use, isDerived ? "interface" : "const");
-      const { goal, typeclass } = cases[n];
+      const { goal, typeclass, to } = cases[n];
       if (isDerived && NOT_JUDGED.test(goal)) return [];
       const made = isDerived
         ? usesOf(use, typeclass, ["f"]).replace(/^f: /, "")
         : (output.get(use) ?? "nothing");
       // Deriving a copy, with TS9009, is what a use does when it finds no instance. What it says is of the copy.
       const isCopy = made.startsWith("({");
-      const found = failed ?? (isCopy ? `no ${applied(typeclass, goal)}` : made);
+      const found = failed ?? (isCopy ? `no ${applied(typeclass, goal, to)}` : made);
       const said = plain([found, ...(isCopy ? [] : more.sort())].join(" | "));
       // Without `strictNullChecks` TypeScript prints `string` for `string | null`.
       const text = (t: string): string =>
@@ -980,7 +1033,7 @@ function plain(answer: string): string {
     answer
       .replace(/ns_\w+?\.(?=\w)/g, "")
       // What a call was given: `take(null! as Money, forMoney)`.
-      .replace(/^take\(null! as .*, ([\w.]+)\)/, "$1")
+      .replace(/^(?:take|give)\(null! as .*, ([\w.]+)\)/, "$1")
       .replace(/(\w)_as\b/g, "$1")
       .replace(/__(\w+?)_ts\d+__/g, "$1")
       .replace(/; }/g, " }")
@@ -1004,8 +1057,13 @@ function plain(answer: string): string {
   );
 }
 
-function verdictOf(judge: Judge, { goal, typeclass: tc }: Case, placed: readonly Placed[]): string {
-  const found = judge.find(goal, tc, placed);
+function verdictOf(
+  judge: Judge,
+  { goal, typeclass: tc, to }: Case,
+  placed: readonly Placed[],
+  isInferred = false
+): string {
+  const found = to ? judge.findMaker(goal, to, placed, isInferred) : judge.find(goal, tc, placed);
   if ("failed" in found) return found.failed;
   const isGeneric = (shape: string): boolean =>
     !!({ ...SHAPES, ...HOME[tc] }[shape] as Shape | undefined)?.params;
@@ -1047,6 +1105,7 @@ function programOf(c: Case, n: number) {
       shape: name,
       place: 3,
       isBesideItsType: true,
+      to: "number",
     });
   }
   const isTillAsked = /\bTill\b/.test(goal);
@@ -1067,10 +1126,10 @@ function programOf(c: Case, n: number) {
       place: name === "Purse" && namesTill ? 2 : place,
     });
   }
-  c.instances.forEach(({ shape, placement, toOther }, i) => {
+  c.instances.forEach(({ shape, placement, toOther, to: gives }, i) => {
     const id = `${shape}_${n}_${i}`;
     const of = SHAPES[shape].head;
-    const to = toOther ? "boolean" : "number";
+    const to = gives ?? (toOther ? "boolean" : "number");
     const { place, write } = PLACEMENTS[placement];
     const untagged = declarationOf(SHAPES[shape], tc, id, to);
     const isLong = (n + i) % 3 === 0 && !of.includes("any");
@@ -1085,11 +1144,11 @@ function programOf(c: Case, n: number) {
     if (made.imports) imports.push(made.imports);
     if (made.above) above.push(made.above);
     if (made.below) below.push(made.below);
-    if (place && !toOther) placed.push({ id, shape, place });
+    if (place && !toOther) placed.push({ id, shape, place, to: gives });
   });
   // `Flipped<number, Money>` and `Conv<Money>` for a `Conv<Money, number>`.
   const type = !c.isAliased
-    ? applied(tc, goal)
+    ? applied(tc, goal, c.to)
     : tc !== "Conv"
       ? "Applied<boolean>"
       : n % 2 > 0
@@ -1097,9 +1156,10 @@ function programOf(c: Case, n: number) {
         : `Conv<${goal}>`;
   const alias = type.startsWith("Flipped")
     ? "type Flipped<B, A> = Conv<A, B>;"
-    : `type Applied<A> = ${applied(tc, goal)};`;
+    : `type Applied<A> = ${applied(tc, goal, c.to)};`;
   const asked = `function asked(instance: ${type} = implicit()): ${type} { return instance; }`;
-  const take = `function take<A>(value: A, instance: ${applied(tc, "A")} = implicit()) { return instance; }`;
+  const take = `function take<A>(value: A, instance: ${applied(tc, "A", c.to)} = implicit()) { return instance; }`;
+  const give = `function give<A, B>(value: A, other: B, instance: Make<A, B> = implicit()) { return instance; }`;
   const text = [
     `import { derive, implicit, summon } from "typesugar";`,
     HEAD.trimEnd(),
@@ -1111,6 +1171,7 @@ function programOf(c: Case, n: number) {
       ? [`/** @impl */ export const summoned: ${type} = summon<${type}>();`]
       : [asked, `export const summoned = summon<${type}>();`, `export const implied = asked();`]),
     ...(isInferred(c) ? [take, `export const inferred = take(null! as ${goal});`] : []),
+    ...(isGiven(c) ? [give, `export const given = give(null! as ${goal}, ${c.to});`] : []),
     ...(derives
       ? [
           `/** @derive(${tc}) */ interface Derived { f: ${goal} }`,
