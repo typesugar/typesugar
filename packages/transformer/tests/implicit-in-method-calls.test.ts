@@ -1359,6 +1359,28 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
     ]);
   });
 
+  it("check leaves to typesugar what a method after `extend()` is", async () => {
+    const lib = `import "typesugar/required";
+import { type Eq, type Show } from "typesugar";
+/** @derive(Show, Eq) */
+export interface Point { x: number }
+export const point: Point = { x: 1 };
+export function orElse<A>(self: A | undefined, other: A): A { return self ?? other; }
+export function shout(self: string): string { return self + "!"; }
+`;
+    const main = `import "typesugar/required";
+import { extend } from "typesugar";
+import { orElse, point, shout } from "./lib.js";
+const maybe = [point].at(1);
+const title = extend(maybe).orElse(point);
+console.log(extend(point).show(), extend(point).equals(title), extend(extend("a").shout()).shout().shout());
+`;
+    const options = { noUnusedLocals: true };
+    const { cli } = project("extend", { "lib.ts": lib, "main.ts": main }, { options });
+    for (const command of ["check", "build"]) expect((await cli(command)).output).toBe("");
+    expect((await cli("run", "main.ts")).stdout).toBe("Point(x = 1) true a!!!\n");
+  });
+
   it("a call on what a label gives is an error that says what to write", async () => {
     const own = `import { type Either } from "@typesugar/fp";
 export function plus(self: number, n: number): number { return self + n; }

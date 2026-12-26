@@ -30,6 +30,7 @@ import {
   isPrimitive,
   isSyntheticNode,
   linkedType,
+  packageNameOfSourceFile,
   skipWrappers,
   type ChainLink,
 } from "@typesugar/core";
@@ -95,16 +96,63 @@ function saysWhatItIs(type: ts.Type): boolean {
   return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
 }
 
+/**
+ * `x`, if `expr` is a call `extend(x)` of typesugar's `extend`: its methods are called on `x`.
+ * TypeScript has `any` for what they return, as only typesugar knows which they are.
+ */
+function extendedValue(checker: ts.TypeChecker, expr: ts.Expression): ts.Expression | undefined {
+  if (!ts.isCallExpression(expr) || expr.arguments.length !== 1) return undefined;
+  const { expression: callee } = expr;
+  let symbol = checker.getSymbolAtLocation(callee);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const decl = symbol?.valueDeclaration;
+  const isExtend =
+    decl &&
+    ts.isFunctionDeclaration(decl) &&
+    decl.name?.text === "extend" &&
+    packageNameOfSourceFile(decl.getSourceFile()) === "@typesugar/macros";
+  return isExtend ? expr.arguments[0] : undefined;
+}
+
+/** Is `expr`, which TypeScript has `any` for, what a method of `extend(x)` returned, or a part of it? */
+function isMadeOfExtended(checker: ts.TypeChecker, expr: ts.Expression): boolean {
+  const seen = new Set<ts.Node>();
+  for (let e: ts.Expression | undefined = expr; e && !seen.has(e); ) {
+    seen.add(e);
+    if (extendedValue(checker, e)) return true;
+    if (
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e) ||
+      ts.isCallExpression(e) ||
+      ts.isAwaitExpression(e) ||
+      ts.isNonNullExpression(e) ||
+      ts.isParenthesizedExpression(e) ||
+      ts.isSatisfiesExpression(e)
+    ) {
+      e = e.expression;
+      continue;
+    }
+    const decl: ts.Declaration | undefined = ts.isIdentifier(e)
+      ? checker.getSymbolAtLocation(e)?.valueDeclaration
+      : undefined;
+    e = decl && ts.isVariableDeclaration(decl) && !decl.type ? decl.initializer : undefined;
+  }
+  return false;
+}
+
 export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 0): SugaredType {
   const { found } = host;
   if (steps > MAX_STEPS || isSyntheticNode(expr)) return { unknown: expr };
   const known = found.get(expr);
   if (known) return known;
   try {
-    const type = host.checker.getTypeAtLocation(expr);
+    const { checker } = host;
+    const extended = extendedValue(checker, expr);
+    if (extended) return sugaredType(host, extended, steps + 1);
+    const type = checker.getTypeAtLocation(expr);
     if (saysWhatItIs(type)) return { type, isDirect: true };
     // Declared `any`: no error, so no sugar either.
-    if (isDeclaredAny(type)) return { unknown: expr };
+    if (isDeclaredAny(type) && !isMadeOfExtended(checker, expr)) return { unknown: expr };
     const result = typeOfParts(host, expr, (part) => sugaredType(host, part, steps + 1));
     if (result.type) found.set(expr, result);
     return result;
@@ -494,6 +542,7 @@ export function isMadeWithSugar(
     return ts.isFunctionLike(node) && !node.type && returnedBy(node).some(isMade);
   };
   const isSugar = (call: MethodCall): boolean => {
+    if (extendedValue(checker, call.expression.expression)) return true;
     const type = checker.getTypeAtLocation(call.expression.expression);
     const linked = linkedType(checker, call.expression, type);
     return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, linked);

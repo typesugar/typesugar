@@ -206,7 +206,7 @@ export function derived<T>(): T {
  * extend("hello").capitalize();     // → StringExt.capitalize("hello")
  * ```
  */
-export function extend<T>(_value: T): T {
+export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any> {
   throw new Error("extend() must be processed by the typesugar transformer at compile time");
 }
 
