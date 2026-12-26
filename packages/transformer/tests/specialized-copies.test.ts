@@ -866,6 +866,134 @@ export const all = f([1, 2], tc);`);
   });
 });
 
+describe("the check of a copy accepts what the source may do", () => {
+  const POINT = `interface Pt { x: number }
+/** @typeclass */
+interface Guard<A> { is(v: unknown): v is A; pick(v: unknown, not: string): v is A; show(a: A): string }
+/** @impl Guard<Pt> */
+const guard: Guard<Pt> = {
+  is: (v): v is Pt => !!v && Object.keys(v as object).includes("x"),
+  pick: (v, not): v is Pt => not !== v && Object.keys(v as object).includes("x"),
+  show: (a) => "x" + a.x.toFixed(),
+};
+const pt: Pt = { x: 1 };
+`;
+  it.each([
+    ["if", `const r: A[] = []; for (const x of xs) if (M.is(x)) r.push(x); return r;`, [{ x: 1 }]],
+    ["filter", `return xs.filter((x) => M.is(x)).concat([]) as A[];`, [{ x: 1 }]],
+    [
+      "a guard with another argument",
+      `const r: A[] = []; for (const x of xs.slice(1)) if (M.pick(x, "no")) r.push(x); return r;`,
+      [{ x: 1 }],
+    ],
+    ["not", `for (const x of xs) { if (!M.is(x)) continue; return [x]; } return [];`, [{ x: 1 }]],
+  ])("a type guard narrows: %s", (_, body, expected) => {
+    const r = expand(`${POINT}
+function points<A>(xs: unknown[], one: A, M: Guard<A>): A[] { ${body} }
+export const all = points([null, "a", pt], pt, guard);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toEqual(expected);
+  });
+
+  it("a type guard narrows to a type that only the instance names", () => {
+    const r = expand(`${POINT}
+function shown<A>(x: unknown, M: Guard<A>): string { return M.is(x) ? M.show(x) : "none"; }
+export const all = [shown(pt, guard), shown("a", guard)];`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toEqual(["x1", "none"]);
+  });
+
+  it.each([
+    ["string", `(v) => typeof v === "string"`, `typeof x === "string"`, `"a"`, ["a"]],
+    ["string", `(v): v is string => typeof v === "string"`, `typeof x === "string"`, `"a"`, ["a"]],
+    [
+      "RegExp",
+      `(v): v is RegExp => { return v instanceof RegExp; }`,
+      `x instanceof RegExp`,
+      `/a/`,
+      [/a/],
+    ],
+  ])(
+    "a type guard whose code narrows by itself is that code: %s, %s",
+    (type, is, code, x, expected) => {
+      const r = expand(`/** @typeclass */
+interface Guard<A> { is(v: unknown): v is A }
+/** @impl Guard<${type}> */
+const guard: Guard<${type}> = { is: ${is} };
+function those<A>(xs: unknown[], M: Guard<A>): A[] {
+  const r: A[] = [];
+  for (const x of xs) if (M.is(x)) r.push(x);
+  return r;
+}
+export const all = those([1, ${x}], guard);`);
+      expect(r.code).toContain(`if (${code})`);
+      expect(r.exports.all).toEqual(expected);
+    }
+  );
+
+  it.each([
+    ["a constant", `const l = M.level(x); if (l === 1) return "one"; return "" + l;`, "0"],
+    ["the call itself", `return M.level(x) === 1 ? "one" : "other";`, "other"],
+    ["a string", `const s = M.name(x); if (s === "str") return s; return s;`, "num"],
+    ["a switch", `switch (M.name(x)) { case "str": return "s"; default: return "d"; }`, "d"],
+    ["a choice", `const s = M.sign(x); if (s === 2) return "two"; return "" + s;`, "1"],
+    [
+      "a boolean",
+      `let b = M.yes(x); if (b === false) return "no"; b = false; return "" + b;`,
+      "false",
+    ],
+    [
+      "what a function in it returns",
+      `const s = (b: boolean) => { if (b) return M.level(x); return 2; }; if (s(true) === 1) return "one"; return "" + s(false);`,
+      "2",
+    ],
+  ])("a literal is compared with another one: %s", (_, body, expected) => {
+    const r = expand(`/** @typeclass */
+interface Info<A> { level(a: A): number; name(a: A): string; sign(a: A): number; yes(a: A): boolean }
+/** @impl Info<number> */
+const info: Info<number> = { level: () => 0, name: () => "num", sign: (a) => (a > 0 ? 1 : -1), yes: () => true };
+function f<A>(x: A, M: Info<A>): string { ${body} }
+export const all = f(1, info);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toBe(expected);
+  });
+
+  it("no type is written where a literal's own doesn't matter", () => {
+    const r = expand(`/** @typeclass */
+interface Sum<A> { empty(): A; add(a: A, b: A): A }
+/** @impl Sum<number> */
+const sum: Sum<number> = { empty: () => 0, add: (a, b) => a + b };
+function total<A>(xs: A[], M: Sum<A>): A {
+  let r = M.empty();
+  for (const x of xs) r = M.add(r, x);
+  return r;
+}
+export const all = total([1, 2], sum);`);
+    expect(r.code).toContain("let r = 0;");
+    expect(r.exports.all).toBe(3);
+  });
+
+  it.each([
+    ["a type", `type Shape = { z: A };`, "{ z: xs[0] }"],
+    ["a type parameter", `const id = <Shape,>(s: Shape, a: A): Shape => s;`, "{ z: xs[0] }"],
+  ])("%s with the name of the call's type: no copy, and TS9602 says so", (_, declares, value) => {
+    const r = expand(`interface Shape { n: number }
+/** @typeclass */
+interface Same<A> { equals(a: A, b: A): boolean }
+/** @impl Same<Shape> */
+const same: Same<Shape> = { equals: (a, b) => a.n === b.n };
+function f<A>(xs: A[], E: Same<A>): [boolean, A] {
+  ${declares}
+  const kept${declares.startsWith("type") ? ": Shape" : ""} = ${value};
+  return [E.equals(kept.z, xs[1]), kept.z];
+}
+export const all = f<Shape>([{ n: 1 }, { n: 1 }], same);`);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toMatch(/f skipped — it declares a type 'Shape' of its own/);
+    expect(r.exports.all).toEqual([true, { n: 1 }]);
+  });
+});
+
 it("an enum in the function that has the name of one the method uses", () => {
   const r = expand(`enum Color { Red = 1 }
 /** @typeclass */
