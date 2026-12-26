@@ -203,12 +203,10 @@ import "@typesugar/std/syntax/debug"; // .debug()
 import "@typesugar/std/syntax/json"; // .toJson(), User.fromJson()
 ```
 
-**Cause #2: the receiver's type isn't known.** The type checker sees the unexpanded
-source. typesugar recovers the type of a value that comes from another sugared call
-(`const c = p.clone(); c.equals(p)`, `const r = (0).to(9).step(3); r.toArray()`) when
-that call is an imported extension function or a typeclass method that returns its
-own type parameter (`clone(a: A): A`). For anything else, annotate the variable:
-`const c: Point = p.clone();`.
+**Cause #2: the receiver's type isn't known.** TypeScript has no type for what a typeclass
+method returns. typesugar knows it when the method returns its own type parameter
+(`clone(a: A): A`), so `const c = p.clone(); c.equals(p)` works. For anything else, annotate
+the variable: `const s: string = p.debug();`.
 
 **Other causes:**
 

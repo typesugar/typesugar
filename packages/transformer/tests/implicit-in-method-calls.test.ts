@@ -723,6 +723,135 @@ for (let i = 0; i < 2; i++) one = one.flip();
   });
 });
 
+/** Calls of extensions that nothing is filled in for, on what others return: as methods, and as functions. */
+const PLAIN: Record<string, readonly [method: string, call: string]> = {
+  "a loop variable": [
+    `let all = ""; for (const u of users.sortBy((u) => u.id)) all += u.name.shout(); return all;`,
+    `let all = ""; for (const u of sortBy(users, (u) => u.id)) all += shout(u.name); return all;`,
+  ],
+  "a destructured one": [
+    "const [s] = users.mapAll((u) => u.name); return s.shout();",
+    "const [s] = mapAll(users, (u) => u.name); return shout(s);",
+  ],
+  "a callback's parameter": [
+    "return users.mapAll((u) => u.name.shout());",
+    "return mapAll(users, (u) => shout(u.name));",
+  ],
+  "a value after a `!`": [
+    `return users.first()!.pick(["id"]);`,
+    `return pick(first(users)!, ["id"]);`,
+  ],
+  "one element": [
+    "return users.mapAll((u) => u.name)[0].shout();",
+    "return shout(mapAll(users, (u) => u.name)[0]);",
+  ],
+  "a result by its whole type": [
+    "return [3, 1, 2].sortBy((n) => n).sum();",
+    "return sum(sortBy([3, 1, 2], (n) => n));",
+  ],
+  "a variable that is set again": [
+    `let name = "a".toTeam().name; name = name + "b"; return name.shout();`,
+    `let name = toTeam("a").name; name = name + "b"; return shout(name);`,
+  ],
+  "a value that another file exports": ["return team.name.shout();", "return shout(team.name);"],
+  "a method of its own, by the type": [
+    `return money.pick(["amount", "clone"]).clone().amount;`,
+    `return pick(money, ["amount", "clone"]).clone().amount;`,
+  ],
+  "a method that the type doesn't show": [
+    `return "a".toTeam().owner.label();`,
+    `return label(toTeam("a").owner);`,
+  ],
+};
+
+describe("a plain extension, on what another one returns", () => {
+  const VALUES = `export function mapAll<A, B>(self: readonly A[], f: (a: A) => B): B[] { return self.map(f); }
+export function sortBy<T extends readonly unknown[]>(self: T, by: (x: T[number]) => number): { -readonly [K in keyof T]: T[number] } {
+  return [...self].sort((a, b) => by(a) - by(b)) as never;
+}
+export function first<T extends readonly unknown[]>(self: T): T extends readonly [infer F, ...unknown[]] ? F : T[number] | undefined {
+  return self[0] as never;
+}
+export function pick<T extends object, K extends keyof T>(self: T, keys: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(keys.map((k) => [k, self[k]])) as Pick<T, K>;
+}
+export function sum(self: number[]): number { return self.reduce((a, b) => a + b, 0); }
+export function shout(self: string): string { return self.toUpperCase() + "!"; }
+export function clone(self: object): { amount: string } { return { amount: "the extension's" }; }
+interface Owner { id: number }
+export function label(self: Owner): string { return "owner " + self.id; }
+export function toTeam(self: string): { name: string; owner: Owner } {
+  return { name: self, owner: { id: self.length, label: () => "its own" } as Owner };
+}
+`;
+  const VALUES_USED = `import { toTeam } from "./values.js";
+export const users = [{ id: 2, name: "bo" }, { id: 1, name: "ann" }];
+export class Money { constructor(readonly amount: number) {} clone(): Money { return new Money(this.amount + 1); } }
+export const money = new Money(5);
+export const team = "remote".toTeam();
+`;
+  const names = "mapAll, sortBy, first, pick, sum, shout, clone, label, toTeam";
+  const files: Record<string, string> = { "values.ts": VALUES, "used.ts": VALUES_USED };
+  Object.values(PLAIN).forEach((written, i) => {
+    written.forEach((body, isCall) => {
+      files[`${isCall ? "call" : "method"}${i}.ts`] = `import { ${names} } from "./values.js";
+import { users, money, team } from "./used.js";
+export const result = (() => { ${body} })();
+`;
+    });
+  });
+  const out = transformAll(files);
+
+  it.each(Object.keys(PLAIN).map((name, i) => [name, i] as const))("%s", (_name, i) => {
+    const [method, call] = [`method${i}.ts`, `call${i}.ts`];
+    expect(out.diagnostics[method]).toEqual([]);
+    expect(out.code[method]).toBe(out.code[call]);
+    expect(run(out.code, method).result).toEqual(run(out.code, call).result);
+  });
+
+  it("decides the instance of a call in another file", () => {
+    const { code } = transformAll({
+      "ops.ts": `${OPS}export function itself<A>(self: A): A { return self; }\n`,
+      "point.ts": POINT,
+      "z.ts": `import { itself } from "./ops.js";
+import { type P, p } from "./point.js";
+const y: P | string = p.itself();
+export const z = y;
+`,
+      "main.ts": `import { same } from "./ops.js";
+import { p } from "./point.js";
+import { z } from "./z.js";
+export const result = z.same(p);
+`,
+    });
+    expect(code["main.ts"]).toMatch(/same\(z, p, \w+\.Eq\)/);
+    expect(run(code, "main.ts").result).toBe(true);
+  });
+
+  it("is the same one with a file in the program that nobody imports", () => {
+    const user = {
+      "lib.ts": `export class E { readonly tag = "e"; desc(): string { return "its own"; } }
+export class C { readonly tag = "c"; }
+export function toE(self: E | C): E { return new E(); }
+export function desc(self: E | C): string { return "the extension's"; }
+`,
+      "main.ts": `import { E, C, toE, desc } from "./lib.js";
+let u: E | C = [new C(), new E()][0];
+u = u.toE();
+export const result = [new Set([1]).has(1), u.desc()];
+`,
+    };
+    const other = `import { type Eq, implicit } from "typesugar";
+/** @opaque T[] */
+export interface Bag<T> { has(x: T, E?: Eq<T>): boolean }
+export function has<T>(self: Bag<T>, x: T, E: Eq<T> = implicit()): boolean { return E.equals(x, x); }
+`;
+    for (const texts of [user, { ...user, "other.ts": other }]) {
+      expect(run(transformAll(texts).code, "main.ts").result).toEqual([true, "its own"]);
+    }
+  });
+});
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "__virtual_method_calls__");
 const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
