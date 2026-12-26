@@ -1903,18 +1903,6 @@ async function run(options: CliOptions): Promise<void> {
   // A run that is killed leaves its bundle. Each run has its own: the same script can run twice.
   removeUnusedFiles(cacheDir, /^run-[0-9a-f]{8}(-[0-9a-f-]+)?\.mjs$/);
   const tempFile = path.join(cacheDir, `run-${hash}-${crypto.randomUUID()}.mjs`);
-  // Ctrl-C is the usual way to stop a server. The program has read its bundle by then, and
-  // gets the signal from the terminal itself; this process ends by it as it would without this.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.once(signal, () => {
-      try {
-        fs.rmSync(tempFile, { force: true });
-      } catch {
-        // It goes after 30 days.
-      }
-      process.kill(process.pid, signal);
-    });
-  }
 
   // Create an esbuild plugin to preprocess TypeScript files
   const preprocessPlugin = {
@@ -1994,6 +1982,20 @@ async function run(options: CliOptions): Promise<void> {
 
   if (options.verbose) {
     console.log(`🧊 Wrote transpiled code to ${tempFile}`);
+  }
+
+  // Ctrl-C is the usual way to stop a server. The program has read its bundle by then, and
+  // gets the signal from the terminal itself; this process ends by it as it would without this.
+  // Not sooner: while macros run, Node can't call a handler, and Ctrl-C would have to wait.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      try {
+        fs.rmSync(tempFile, { force: true });
+      } catch {
+        // It goes after 30 days.
+      }
+      process.kill(process.pid, signal);
+    });
   }
 
   // Execute with node (ESM)
