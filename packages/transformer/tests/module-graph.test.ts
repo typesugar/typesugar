@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as ts from "typescript";
 import { afterAll, expect, it } from "vitest";
-import { moduleGraphOf } from "../src/module-graph.js";
+import { carryModuleGraph, ModuleGraph, moduleGraphOf } from "../src/module-graph.js";
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "module-graph-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -85,4 +85,54 @@ it("tells apart what a file can't see", () => {
       .sort();
   expect(behind("alone.ts")).toEqual(["alone.ts"]);
   expect(behind("imports.ts")).toEqual(["adds.ts", "barrel.ts", "imports.ts", "leaf.ts"]);
+});
+
+it("finds the same after an edit, from the graph of the program before", () => {
+  const options = programOf(written).getProgram().getCompilerOptions();
+  const host = ts.createCompilerHost(options, true);
+  const parsed = new Map<string, ts.SourceFile>();
+  const texts = new Map<string, string>();
+  host.getSourceFile = (name, target) => {
+    const text = texts.get(name) ?? ts.sys.readFile(name) ?? "";
+    const known = parsed.get(name);
+    const file = known?.text === text ? known : ts.createSourceFile(name, text, target, true);
+    parsed.set(name, file);
+    return file;
+  };
+  const named = (all: Iterable<ts.SourceFile>) => [...all].map((f) => f.fileName).sort();
+  const edits: Record<string, string>[] = [
+    { "alone.ts": `/** @impl import("./leaf").Leaf<1> */\nexport const alone = 2;` },
+    { "leaf.ts": `export interface Leaf { n: string }` },
+    { "alone.ts": `/// <reference path="./script.ts" />\nexport const alone = 3;` },
+    { "alone.ts": files["alone.ts"], "leaf.ts": files["leaf.ts"] },
+    { "barrel.ts": `/* import("./alone") */ export * from "./leaf";` },
+    { "leaf.ts": `/** @see import("./barrel") */ export interface Leaf { n: 1 }` },
+    { "package-user.ts": `import { part } from "pkg"; export const p = [part];` },
+  ];
+  let before = ts.createProgram(written, options, host);
+  moduleGraphOf(before).seeing([]);
+  for (const edit of edits) {
+    for (const [name, text] of Object.entries(edit)) texts.set(path.join(root, name), text);
+    const now = ts.createProgram(written, options, host, before);
+    const changed = now.getSourceFiles().flatMap((file): [ts.SourceFile, ts.SourceFile][] => {
+      const was = before.getSourceFile(file.fileName)!;
+      return was === file ? [] : [[was, file]];
+    });
+    expect(changed).toHaveLength(Object.keys(edit).length);
+    carryModuleGraph(before, now, new Map(changed));
+    const carried = moduleGraphOf(now);
+    const anew = new ModuleGraph(now as ConstructorParameters<typeof ModuleGraph>[0]);
+    for (const file of now.getSourceFiles()) {
+      const { fileName } = file;
+      const all = (graph: ModuleGraph) => ({
+        fileName,
+        direct: named(graph.directlyBehind(file)),
+        behind: named(graph.behind(file)),
+        seeing: named(graph.seeing([file])),
+      });
+      expect(all(carried)).toEqual(all(anew));
+      for (const to of carried.behind(file)) expect(now.getSourceFile(to.fileName)).toBe(to);
+    }
+    before = now;
+  }
 });

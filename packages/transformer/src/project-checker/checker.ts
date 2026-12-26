@@ -13,6 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
+import { placeOfScope } from "./one-place.js";
 import { InTheSameList, InTheSamePlace, type OfOneSort, whereToAsk } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
@@ -295,7 +296,7 @@ export function createChecker(
     isOptionalParameter: (node) => at("isOptionalParameter", node) ?? false,
     getSymbolsInScope: (node, meaning) => scope.at(node, known(meaning)),
     resolveName(name, location, meaning, excludeGlobals) {
-      const node7 = counterpart(location);
+      const node7 = counterpart(location && placeOfScope(name, location));
       return objects.symbol(ask("resolveName", name, known(meaning), node7, !!excludeGlobals));
     },
 

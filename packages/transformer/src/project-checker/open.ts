@@ -9,6 +9,7 @@ import { isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
 import { Known } from "./known.js";
 import {
+  carryModuleGraph,
   declaresForOthers as isForOthers,
   type ModuleGraph,
   moduleGraphOf,
@@ -105,6 +106,12 @@ export function unaffected(
   const was = (file: ts.SourceFile) => before.getSourceFile(file.fileName);
   const changed = files.filter((file) => was(file) !== file || isOther(file));
   if (changed.some((file) => isForOthers(was(file) ?? file))) return [];
+  const edited = changed.flatMap((file): [ts.SourceFile, ts.SourceFile][] =>
+    was(file) === file ? [] : [[was(file)!, file]]
+  );
+  if (!edited.some(([, file]) => isForOthers(file))) {
+    carryModuleGraph(before, now, new Map(edited));
+  }
   const affected = moduleGraphOf(now).seeing(changed, others);
   return files.filter((file) => !affected.has(file));
 }

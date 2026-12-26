@@ -17,7 +17,8 @@
  * it is never checked or emitted, and nothing else sees its text, so no
  * diagnostic, source map, `.d.ts` or cache can come from it. It is made when a
  * question first needs it, once per program: an edit in the editor or in
- * `watch` makes a new program, and with it a new P.
+ * `watch` makes a new program, and with it a new P, if anything is asked that the
+ * edit can have another answer for.
  *
  * A may be another copy of TypeScript's (`tspc` runs `tsc.js`, and the editor
  * its own). Each copy numbers the symbols and nodes it has seen, on the objects
@@ -27,6 +28,7 @@
 
 import * as ts from "typescript";
 import { hasStrictNullChecks, isErrorType } from "./checker-internals.js";
+import { keepFor } from "./kept.js";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
 import { hostOfProgram } from "./typeclass-ref.js";
@@ -70,7 +72,7 @@ export function askValue(
   tag: string
 ): ValueAccessor {
   return (
-    ask(program, opaque, tag, (probe) => {
+    ask(program, opaque, tag, "value", (probe) => {
       const { checker } = probe;
       const type = probe.declaredType(opaque);
       const whole = type && probe.representationOf(type);
@@ -124,7 +126,7 @@ export function askMember(
   name: string,
   copied = false
 ): readonly (HasMember | number)[] | undefined {
-  return ask(program, opaque, tag, (probe) => {
+  return ask(program, opaque, tag, `${copied ? "copied " : ""}member ${name}`, (probe) => {
     const type = probe.declaredType(opaque);
     const whole = type && probe.representationOf(type);
     if (!whole || isErrorType(whole)) return undefined;
@@ -161,7 +163,8 @@ export function askNullish(
       return t.flags & ts.TypeFlags.Undefined ? ["undefined"] : [];
     });
   };
-  return ask(program, opaque, tag, question, !hasStrictNullChecks(program.getTypeChecker()));
+  const madeStrict = !hasStrictNullChecks(program.getTypeChecker());
+  return ask(program, opaque, tag, "nullish", question, { madeStrict });
 }
 
 /** The one value the declared type of a constant allows, if it is `null` or `undefined`. */
@@ -171,7 +174,8 @@ export function askOnlyValue(
   tag: string,
   constant: ts.VariableDeclaration
 ): string | undefined {
-  return ask(program, opaque, tag, (probe) => {
+  const what = `constant ${constant.pos}`;
+  const question = (probe: Probe): string | undefined => {
     const there = probe.counterpart(constant, ts.isVariableDeclaration);
     if (!there) return undefined;
     const parts = probe.partsOf(probe.checker.getTypeAtLocation(there.name));
@@ -180,7 +184,8 @@ export function askOnlyValue(
     );
     if (others.length > 0 || !only) return undefined;
     return only === ts.TypeFlags.Null ? "null" : "undefined";
-  });
+  };
+  return ask(program, opaque, tag, what, question, { about: constant.getSourceFile() });
 }
 
 /**
@@ -242,16 +247,21 @@ const strictProbes: Probes = new WeakMap();
 /**
  * `question`'s answer; undefined, with a warning, when TypeScript fails on it.
  * `opaque` and `tag` are what is asked about, in case no provider names it.
+ *
+ * An answer is kept over an edit that the file of `opaque`, or `about`, can't see ({@link keepFor}):
+ * most are about an installed file, and P takes as long to make as the rest of what an edit needs of
+ * one. `what` tells the questions about a type apart.
  */
-function ask<T>(
+function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   program: ts.Program,
   opaque: ts.InterfaceDeclaration | ts.TypeAliasDeclaration,
   tag: string,
+  what: string,
   question: (probe: Probe) => T | undefined,
-  madeStrict = false
+  { madeStrict = false, about = opaque.getSourceFile() } = {}
 ): T | undefined {
   const probes = madeStrict ? strictProbes : ownProbes;
-  try {
+  const find = (): T | undefined => {
     let made = probes.get(program);
     if (!made || (ts.isInterfaceDeclaration(opaque) && !made.tags.has(opaque))) {
       const tags = new Map(made?.tags ?? declaredRepresentations(program));
@@ -261,6 +271,11 @@ function ask<T>(
     }
     // One that couldn't be made was reported then.
     return made.probe && question(made.probe);
+  };
+  const { fileName } = opaque.getSourceFile();
+  const asked = ["representation", fileName, opaque.name.text, opaque.pos, tag, what, madeStrict];
+  try {
+    return keepFor(program)(JSON.stringify(asked), about.fileName, find);
   } catch (error) {
     console.warn(
       `[typesugar] could not ask TypeScript about the type in the @opaque tag of ` +

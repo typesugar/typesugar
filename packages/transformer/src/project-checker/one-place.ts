@@ -3,7 +3,7 @@
  */
 
 import * as ts from "typescript";
-import { type Binding, bindingOf, getOrCreateWeak } from "@typesugar/core";
+import { type Binding, bindingOf, getOrCreateWeak, isSyntheticNode } from "@typesugar/core";
 
 /** Per import: where it was first asked about as a value and as a type, and each `ns.member` of it. */
 const firstPlaces = new WeakMap<Binding, Map<string, ts.Node>>();
@@ -46,3 +46,33 @@ const isImport = (binding: Binding): boolean =>
 
 const isMemberName = (name: ts.Identifier): boolean =>
   ts.isPropertyAccessExpression(name.parent) && name.parent.name === name;
+
+/**
+ * Where to ask what `name` stands for at `location`: its file, unless something around it can declare
+ * the name. Macros ask that at each declaration of a file that has a tag.
+ */
+export function placeOfScope(name: string, location: ts.Node): ts.Node {
+  if (isSyntheticNode(location)) return location;
+  for (let node = location; node; node = node.parent) {
+    if (ts.isSourceFile(node)) return node;
+    if (!DECLARE_NOTHING_INSIDE.has(node.kind) && !isOnlyForOthers(name, node)) break;
+  }
+  return location;
+}
+
+const DECLARE_NOTHING_INSIDE: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.Identifier,
+  ts.SyntaxKind.QualifiedName,
+  ts.SyntaxKind.TypeReference,
+  ts.SyntaxKind.Decorator,
+  ts.SyntaxKind.VariableDeclaration,
+  ts.SyntaxKind.VariableDeclarationList,
+  ts.SyntaxKind.VariableStatement,
+]);
+
+/** Is it a declaration, and neither it nor a type parameter of it has that name? */
+const isOnlyForOthers = (name: string, node: ts.Node): boolean =>
+  (ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    ts.isClassDeclaration(node)) &&
+  [node, ...(node.typeParameters ?? [])].every((declared) => declared.name?.text !== name);

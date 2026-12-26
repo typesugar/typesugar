@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { resolveModuleInProgram } from "@typesugar/core";
+import { getOrCreateWeak, resolveModuleInProgram } from "@typesugar/core";
 import { isAlsoGlobal } from "./project-checker/lazy-file.js";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
@@ -59,6 +59,12 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
  * An example in prose counts too: at worst a file is expanded again that didn't need it.
  */
 export function modulesInComments(file: ts.SourceFile): readonly string[] {
+  return getOrCreateWeak(namesInComments, file, () => readComments(file));
+}
+
+const namesInComments = new WeakMap<ts.SourceFile, readonly string[]>();
+
+function readComments(file: ts.SourceFile): readonly string[] {
   if (!file.text.includes("import(")) return [];
   const names = new Set<string>();
   for (const [, , name] of file.text.matchAll(/\bimport\(\s*(["'])([^"'\n]+)\1\s*\)/g))
@@ -159,23 +165,43 @@ export function moduleGraphOf(program: ts.Program): ModuleGraph {
   return graph;
 }
 
+/**
+ * Makes the graph of `now` out of that of `before`, if there is one: after an edit, one file of
+ * hundreds names something else. For programs with the same options and files, whose imports lead to
+ * the same files, and `changed`, those with another text, none of which {@link declaresForOthers}.
+ */
+export function carryModuleGraph(
+  before: ts.Program,
+  now: ts.Program,
+  changed: ReadonlyMap<ts.SourceFile, ts.SourceFile>
+): void {
+  const graph = graphs.get(before);
+  if (graph && !graphs.has(now)) graphs.set(now, graph.after(now as ProgramWithModules, changed));
+}
+
 /** Which files of a program another one can see: as TypeScript's builder has it. */
 export class ModuleGraph {
   /** By file, those that add to it with `declare module "./it"`. */
-  private readonly addedTo = new Map<ts.SourceFile, ts.SourceFile[]>();
+  private addedTo = new Map<ts.SourceFile, ts.SourceFile[]>();
   /** By name, the files with a `declare module "name"`; one that has two is there twice. */
-  private readonly ambient = new Map<string, ts.SourceFile[]>();
+  private ambient = new Map<string, ts.SourceFile[]>();
   /** The files of a module that is declared more than once: which one counts is for the whole program. */
-  private readonly merged: ReadonlySet<ts.SourceFile>;
-  private readonly direct = new Map<ts.SourceFile, ReadonlySet<ts.SourceFile>>();
+  private merged: ReadonlySet<ts.SourceFile> = new Set();
+  private direct = new Map<ts.SourceFile, ReadonlySet<ts.SourceFile>>();
+  /** {@link direct} the other way round, once it is asked for: then every file is in both. */
+  private importers?: Map<ts.SourceFile, readonly ts.SourceFile[]>;
   private readonly all = new Map<ts.SourceFile, ReadonlySet<ts.SourceFile>>();
 
   /** Without modules, every file sees every other. */
   private readonly isOpen: boolean;
 
-  constructor(private readonly program: ProgramWithModules) {
+  constructor(
+    private readonly program: ProgramWithModules,
+    isCarried = false
+  ) {
     const { module, outFile } = program.getCompilerOptions();
     this.isOpen = module === ts.ModuleKind.None || !!outFile;
+    if (isCarried) return;
     const files = program.getSourceFiles() as readonly FileWithModules[];
     for (const file of files)
       for (const name of ambientModulesIn(file)) add(this.ambient, name, file);
@@ -189,6 +215,51 @@ export class ModuleGraph {
         if (this.ambient.has(name.text)) add(this.ambient, name.text, file);
       }
     }
+  }
+
+  /** {@link carryModuleGraph}. */
+  after(
+    program: ProgramWithModules,
+    changed: ReadonlyMap<ts.SourceFile, ts.SourceFile>
+  ): ModuleGraph {
+    const graph = new ModuleGraph(program, true);
+    const nowOf = (file: ts.SourceFile) => changed.get(file) ?? file;
+    graph.addedTo = new Map([...this.addedTo].map(([to, from]) => [nowOf(to), from]));
+    graph.ambient = this.ambient;
+    graph.merged = this.merged;
+    if (!this.importers) return graph;
+
+    const direct = (graph.direct = new Map(this.direct));
+    const importers = (graph.importers = new Map(this.importers));
+    for (const [was, now] of changed) {
+      direct.delete(was);
+      importers.delete(was);
+      importers.set(now, (this.importers.get(was) ?? []).map(nowOf));
+      for (const file of this.importers.get(was) ?? []) {
+        if (!changed.has(file)) direct.set(file, new Set([...this.direct.get(file)!].map(nowOf)));
+      }
+    }
+    // What a comment names isn't among what the program resolved: another file on the disk can have
+    // changed it.
+    const again = program
+      .getSourceFiles()
+      .filter(
+        (file) => !direct.has(file) || (!isInstalled(file) && modulesInComments(file).length)
+      );
+    const old = new Map([...changed].map(([was, now]) => [now, was]));
+    for (const file of again) {
+      for (const to of this.direct.get(old.get(file) ?? file) ?? []) {
+        const others = importers.get(nowOf(to)) ?? [];
+        importers.set(
+          nowOf(to),
+          others.filter((other) => nowOf(other) !== file)
+        );
+      }
+      const found = graph.namedBy(file);
+      direct.set(file, found);
+      for (const to of found) importers.set(to, [...(importers.get(to) ?? []), file]);
+    }
+    return graph;
   }
 
   /**
@@ -223,18 +294,26 @@ export class ModuleGraph {
   ): ReadonlySet<ts.SourceFile> {
     const files = this.program.getSourceFiles();
     if (this.isOpen) return new Set(files);
-    const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
+    const importers = (this.importers ??= this.findImporters());
+    const alsoBy = new Map<ts.SourceFile, ts.SourceFile[]>();
+    for (const file of files) for (const to of others(file)) add(alsoBy, to, file);
     const found = new Set(changed);
-    for (const file of files) {
-      for (const to of [...this.directlyBehind(file), ...others(file)]) add(importers, to, file);
-    }
     for (const file of found) {
       if (declaresForOthers(file)) return new Set(files);
       importers.get(file)?.forEach((f) => found.add(f));
+      alsoBy.get(file)?.forEach((f) => found.add(f));
       // An error about what one of them adds to it can be in either.
       for (const [to, from] of this.addedTo) if (from.includes(file)) found.add(to);
     }
     return found;
+  }
+
+  private findImporters(): Map<ts.SourceFile, readonly ts.SourceFile[]> {
+    const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
+    for (const file of this.program.getSourceFiles()) {
+      for (const to of this.directlyBehind(file)) add(importers, to, file);
+    }
+    return importers;
   }
 
   private namedBy(file: FileWithModules): Set<ts.SourceFile> {

@@ -40,6 +40,34 @@ import {
 } from "./typeclass-identity.js";
 import { typeclassArguments } from "./type-arguments.js";
 
+/** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
+interface VariablePlace {
+  readonly fileName: string;
+  readonly statement: number;
+  readonly declaration: number;
+}
+
+function placeOfVariable(decl: ts.Node): VariablePlace | undefined {
+  if (!ts.isVariableDeclaration(decl) || !ts.isVariableStatement(decl.parent.parent)) return;
+  const statement = decl.parent.parent;
+  if (!ts.isSourceFile(statement.parent)) return undefined;
+  return {
+    fileName: statement.parent.fileName,
+    statement: statement.parent.statements.indexOf(statement),
+    declaration: statement.declarationList.declarations.indexOf(decl),
+  };
+}
+
+function variableAt(
+  program: ts.Program | undefined,
+  { fileName, statement, declaration }: VariablePlace
+): ts.VariableDeclaration | undefined {
+  const found = program?.getSourceFile(fileName)?.statements[statement];
+  return found && ts.isVariableStatement(found)
+    ? found.declarationList.declarations[declaration]
+    : undefined;
+}
+
 /**
  * Result of scanning a module export for typeclass instance information.
  */
@@ -373,14 +401,18 @@ export class InstanceScanner {
 
     // The exports to look at. After an edit elsewhere, only those that something was found for.
     const known = keepFor(program)("exports with instances", resolvedPath, () => ({
-      names: undefined as readonly string[] | undefined,
+      found: undefined as readonly { name: string; at?: VariablePlace }[] | undefined,
     }));
-    let exports: ts.Symbol[];
+    let exports: readonly { name: string; at?: VariablePlace; from: ts.Symbol | ts.Node }[];
     try {
       exports =
-        known.names?.flatMap(
-          (name) => typeChecker.tryGetMemberInModuleExports(name, moduleSymbol) ?? []
-        ) ?? typeChecker.getExportsOfModule(moduleSymbol);
+        known.found?.flatMap(({ name, at }) => {
+          const from =
+            (at && variableAt(program, at)) ??
+            typeChecker.tryGetMemberInModuleExports(name, moduleSymbol);
+          return from ? [{ name, at, from }] : [];
+        }) ??
+        typeChecker.getExportsOfModule(moduleSymbol).map((from) => ({ name: from.name, from }));
     } catch (error) {
       const decl = moduleSymbol?.declarations?.[0];
       if (decl) this.checkerFailed(decl, error, "the exports of this module");
@@ -389,11 +421,15 @@ export class InstanceScanner {
       return [];
     }
 
-    known.names = exports.flatMap((sym) => {
+    known.found = exports.flatMap(({ name, at, from }) => {
       const failures = this.failures;
-      const instances = this.scanExport(typeChecker, sym, resolvedPath);
-      results.push(...instances);
-      return instances.length > 0 || this.failures !== failures ? [sym.name] : [];
+      const scanned =
+        "kind" in from
+          ? { instances: this.scanDeclaration(typeChecker, from, name, resolvedPath), at }
+          : this.scanExport(typeChecker, from, resolvedPath);
+      results.push(...scanned.instances);
+      const isFound = scanned.instances.length > 0 || this.failures !== failures;
+      return isFound ? [{ name, at: scanned.at }] : [];
     });
 
     cache.set(resolvedPath, results);
@@ -450,6 +486,7 @@ export class InstanceScanner {
         for (const member of typeChecker.getExportsOfModule(target)) {
           results.push(
             ...this.scanExport(typeChecker, member, resolvedPath, `${path}${member.getName()}`)
+              .instances
           );
         }
         if (depth < 3) walk(target, path, depth + 1);
@@ -490,13 +527,14 @@ export class InstanceScanner {
   /**
    * Scan a single exported symbol for instance annotations.
    * Follows re-exports to find the original declaration with JSDoc tags.
+   * `at`: for one that is a variable and nothing else, where to find it again.
    */
   private scanExport(
     typeChecker: ts.TypeChecker,
     sym: ts.Symbol,
     resolvedPath: string,
     exportName: string = sym.getName()
-  ): ScannedInstance[] {
+  ): { readonly instances: ScannedInstance[]; readonly at?: VariablePlace } {
     const results: ScannedInstance[] = [];
 
     // Follow aliased symbols (re-exports) to their original declarations
@@ -515,9 +553,9 @@ export class InstanceScanner {
     // An instance is a variable, or in a namespace or a type's companions. The declarations of
     // anything else aren't read, for which their file may have to be parsed (PEP-072).
     const { Variable, Type, Namespace } = ts.SymbolFlags;
-    if (!(resolvedSym.flags & (Variable | Type | Namespace))) return results;
+    if (!(resolvedSym.flags & (Variable | Type | Namespace))) return { instances: results };
     const declarations = resolvedSym.getDeclarations();
-    if (!declarations || declarations.length === 0) return results;
+    if (!declarations || declarations.length === 0) return { instances: results };
 
     for (const decl of declarations) {
       if (ts.isModuleDeclaration(decl)) {
@@ -546,12 +584,16 @@ export class InstanceScanner {
     // A derive companion is found twice in a `.d.ts`: from the type's
     // `@derive` tag and from the companion member's own `@impl` tag.
     const seen = new Set<string>();
-    return results.filter((r) => {
+    const instances = results.filter((r) => {
       const key = `${r.typeclassName}\0${r.exportName}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
+    return {
+      instances,
+      at: declarations.length === 1 ? placeOfVariable(declarations[0]) : undefined,
+    };
   }
 
   /**
