@@ -31,7 +31,7 @@ import { hasStrictNullChecks, isErrorType } from "./checker-internals.js";
 import { keepFor } from "./kept.js";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
-import { hostOfProgram } from "./typeclass-ref.js";
+import { hostOfProgram, resolveModuleInProgram } from "./typeclass-ref.js";
 
 const REPRESENTATION = "typesugar representation";
 
@@ -250,7 +250,8 @@ const strictProbes: Probes = new WeakMap();
  *
  * An answer is kept over an edit that the file of `opaque`, or `about`, can't see ({@link keepFor}):
  * most are about an installed file, and P takes as long to make as the rest of what an edit needs of
- * one. `what` tells the questions about a type apart.
+ * one. `what` tells the questions about a type apart. A tag can name a module that `program` doesn't
+ * have (`import("./stats.js").Stats`): P does, but nobody knows of an edit to it, so nothing is kept.
  */
 function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   program: ts.Program,
@@ -275,7 +276,12 @@ function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   const { fileName } = opaque.getSourceFile();
   const asked = ["representation", fileName, opaque.name.text, opaque.pos, tag, what, madeStrict];
   try {
-    return keepFor(program)(JSON.stringify(asked), about.fileName, find);
+    const kept = keepFor(program)(JSON.stringify(asked), about.fileName, (): Kept<T> => ({}));
+    if (kept.modules?.every((named) => leadsTo(program, named) === named.to)) return kept.answer;
+    const answer = find();
+    const modules = modulesInTags(program, probes.get(program)?.tags ?? new Map());
+    if (modules.every(({ to }) => to !== undefined)) Object.assign(kept, { answer, modules });
+    return answer;
   } catch (error) {
     console.warn(
       `[typesugar] could not ask TypeScript about the type in the @opaque tag of ` +
@@ -284,6 +290,45 @@ function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
     );
     return undefined;
   }
+}
+
+/** An answer, with what it rests on besides what the file it is about can see. */
+interface Kept<T> {
+  readonly answer?: T;
+  readonly modules?: readonly NamedModule[];
+}
+
+/** A module that a tag in the file `from` names, and the file of the program it leads to. */
+interface NamedModule {
+  readonly from: string;
+  readonly name: string;
+  readonly to: string | undefined;
+}
+
+function leadsTo(
+  program: ts.Program,
+  { from, name }: Pick<NamedModule, "from" | "name">
+): string | undefined {
+  const file = program.getSourceFile(from);
+  return file && resolveModuleInProgram(program, name, file)?.fileName;
+}
+
+function modulesInTags(program: ts.Program, tags: Representations): NamedModule[] {
+  const found: NamedModule[] = [];
+  for (const [declaration, comment] of tags) {
+    const type = comment.includes("import") ? typeInTag(comment)?.node : undefined;
+    const from = declaration.getSourceFile().fileName;
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+        const { literal } = node.argument;
+        const name = ts.isStringLiteral(literal) ? literal.text : "";
+        found.push({ from, name, to: leadsTo(program, { from, name }) });
+      }
+      ts.forEachChild(node, visit);
+    };
+    if (type) visit(type);
+  }
+  return found;
 }
 
 class Probe {

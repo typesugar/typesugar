@@ -1,24 +1,27 @@
 /** What is asked about an `@opaque` type's representation is kept over an edit that its file can't see. */
 
 import * as ts from "typescript";
-import { expect, it, vi } from "vitest";
-import { askMember, type Keep, registerKeep, registerProgramWithTexts } from "../src/index.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  askMember,
+  type Keep,
+  registerKeep,
+  registerProgramHost,
+  registerProgramWithTexts,
+} from "../src/index.js";
 
 const BOX = "/box.ts";
 const TAG = "Shape<A>";
-const box = `
+const boxOf = (tag: string) => `
 import type { Shape } from "./shape";
-/** @opaque ${TAG} */
+/** @opaque ${tag} */
 export interface Box<A> { map(f: (a: A) => A): Box<A>; }
 `;
 
 const options: ts.CompilerOptions = { strict: true, noLib: true, types: [] };
 
-function programOf(shape: string): ts.Program {
-  const texts = new Map([
-    [BOX, box],
-    ["/shape.ts", shape],
-  ]);
+function programOf(shape: string, tag = TAG, others: [string, string][] = []): ts.Program {
+  const texts = new Map([[BOX, boxOf(tag)], ["/shape.ts", shape], ...others]);
   const host: ts.CompilerHost = {
     ...ts.createCompilerHost(options),
     fileExists: (name) => texts.has(name),
@@ -27,13 +30,15 @@ function programOf(shape: string): ts.Program {
     getSourceFile: (name, target) =>
       texts.has(name) ? ts.createSourceFile(name, texts.get(name)!, target, true) : undefined,
   };
-  return ts.createProgram([BOX], options, host);
+  const program = ts.createProgram([BOX], options, host);
+  registerProgramHost(program, host);
+  return program;
 }
 
 const opaqueOf = (program: ts.Program): ts.InterfaceDeclaration =>
   program.getSourceFile(BOX)!.statements.find(ts.isInterfaceDeclaration)!;
-const has = (program: ts.Program, name: string, copied = false) =>
-  askMember(program, opaqueOf(program), TAG, name, copied);
+const has = (program: ts.Program, name: string, tag = TAG) =>
+  askMember(program, opaqueOf(program), tag, name);
 
 /** As the project's checker does: kept by file, for as long as the file's own `known` is. */
 function keeper(): Keep {
@@ -86,4 +91,48 @@ it("doesn't keep that TypeScript failed", () => {
   registerKeep(next, keep);
   expect(has(next, "inner")).toEqual([true]);
   warn.mockRestore();
+});
+
+describe("a module that only the tag names", () => {
+  const SHAPE = "export interface Shape<A> { inner: A }";
+  const outside = (text: string): [string, string][] => [["/outside.ts", text]];
+
+  it("isn't in the program, so what it says can be another after any edit", () => {
+    const tag = `import("./outside").Shape<A>`;
+    const keep = keeper();
+    const first = programOf(SHAPE, tag, outside(SHAPE));
+    expect(first.getSourceFile("/outside.ts")).toBeUndefined();
+    registerKeep(first, keep);
+    expect(has(first, "inner", tag)).toEqual([true]);
+    const next = programOf(SHAPE, tag, outside("export interface Shape<A> { outer: A }"));
+    registerKeep(next, keep);
+    expect(has(next, "inner", tag)).toEqual([false]);
+  });
+
+  it("isn't there yet", () => {
+    const tag = `import("./outside").Shape<A>`;
+    const keep = keeper();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = programOf(SHAPE, tag);
+    registerKeep(first, keep);
+    expect(has(first, "inner", tag)).toBeUndefined();
+    const next = programOf(SHAPE, tag, outside(SHAPE));
+    registerKeep(next, keep);
+    expect(has(next, "inner", tag)).toEqual([true]);
+    vi.restoreAllMocks();
+  });
+
+  it("is kept when it is a file of the program", () => {
+    const tag = `import("./shape").Shape<A>`;
+    const keep = keeper();
+    const first = programOf(SHAPE, tag);
+    registerKeep(first, keep);
+    expect(has(first, "inner", tag)).toEqual([true]);
+    const next = programOf(SHAPE, tag);
+    registerKeep(next, keep);
+    registerProgramWithTexts(next, () => {
+      throw new Error("made again");
+    });
+    expect(has(next, "inner", tag)).toEqual([true]);
+  });
 });

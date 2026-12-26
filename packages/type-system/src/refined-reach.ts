@@ -226,13 +226,7 @@ function findParts(file: ts.SourceFile): Parts {
   let isAlsoGlobal = false;
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) continue;
-    if (
-      ts.isExportDeclaration(statement) ||
-      ts.isExportAssignment(statement) ||
-      ts.isImportEqualsDeclaration(statement)
-    ) {
-      identifiersIn(statement, exported);
-    }
+    addExportedAgain(statement, exported);
     if (ts.isNamespaceExportDeclaration(statement)) isAlsoGlobal = true;
     else if (ts.isExportDeclaration(statement)) {
       const { exportClause } = statement;
@@ -248,6 +242,20 @@ function findParts(file: ts.SourceFile): Parts {
     }
   }
   return { users, exported, isUnknown, isAlsoGlobal };
+}
+
+/** The names in the statement, or in those of a namespace, that export something declared elsewhere. */
+function addExportedAgain(statement: ts.Statement, exported: Set<string>): void {
+  if (
+    ts.isExportDeclaration(statement) ||
+    ts.isExportAssignment(statement) ||
+    ts.isImportEqualsDeclaration(statement)
+  ) {
+    identifiersIn(statement, exported);
+  }
+  let { body } = statement as Partial<ts.ModuleDeclaration>;
+  while (body && ts.isModuleDeclaration(body)) body = body.body; // `namespace A.B {}`
+  if (body && ts.isModuleBlock(body)) body.statements.forEach((s) => addExportedAgain(s, exported));
 }
 
 function identifiersIn(node: ts.Node, found = new Set<string>()): ReadonlySet<string> {

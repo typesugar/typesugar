@@ -75,4 +75,7 @@ const isOnlyForOthers = (name: string, node: ts.Node): boolean =>
   (ts.isInterfaceDeclaration(node) ||
     ts.isTypeAliasDeclaration(node) ||
     ts.isClassDeclaration(node)) &&
-  [node, ...(node.typeParameters ?? [])].every((declared) => declared.name?.text !== name);
+  // With those of a JSDoc `@template`, in JavaScript.
+  [node, ...ts.getEffectiveTypeParameterDeclarations(node)].every(
+    (declared) => declared.name?.text !== name
+  );

@@ -188,6 +188,14 @@ declare module "./own" { interface Extra { positive: Positive } }`,
     [`import { Extra } from "./own"; export default Extra;`],
     [`import * as own from "./own"; export import Extra = own.Extra;`],
     [`export * from "./between";`],
+    [`import * as own from "./own"; export namespace N { export import Extra = own.Extra; }`],
+    [`import * as own from "./own"; export namespace N.M { export import Extra = own.Extra; }`],
+    [
+      `import * as own from "./own"; declare namespace N { export import Extra = own.Extra; } export = N;`,
+    ],
+    [
+      `import { Extra as E } from "./own"; declare namespace N { export { E as Extra }; } export = N;`,
+    ],
   ])("gives one by what is added to a module that exports it again: %s", (text) => {
     const files = {
       "own.ts": `export interface Extra {} export declare function take(extra: Extra): void;`,
