@@ -120,7 +120,19 @@ export interface First { deep: Shop.Back.Deep; all: Set<Shop.Back.Deep> }
 export namespace Shop {
   /** @derive(Eq, Clone) */
   export interface Item { n: number }
+  /** @derive(Eq) */
+  interface Price { mine: number }
+  /** @derive(Eq) */
+  export interface Mine { price: Price }
+  namespace Own {
+    /** @derive(Eq) */
+    export interface Price { own: number }
+  }
+  /** @derive(Eq) */
+  export interface Owns { own: Own.Price }
 }
+/** @derive(Eq) */
+export interface Price { p: number }
 export namespace Shop.Back {
   /** @derive(Eq) */
   export interface Deep { d: number }
@@ -133,8 +145,27 @@ export namespace Shop.Back {
 /** Another block of it, which reads the first one's types by their own names. */
 export namespace Shop {
   /** @derive(Eq) */
-  export interface Sale { item: Item; Shop?: number }
+  export interface Sale { item: Item; Shop?: number; price?: Price; deep?: Set<Back.Deep> }
   export const eqItem = (Shop: number) => Item.Eq.equals({ n: 1 }, { n: Shop });
+  export const eqShadowed = (Item: number) => summon<Eq<Item>>().equals({ n: 1 }, { n: Item });
+  // Another \`Own\` than that of the first block, which doesn't export it.
+  namespace Own {
+    /** @derive(Eq) */
+    export interface Use { price: Price }
+  }
+  /** @derive(Eq) */
+  export interface Uses { use: Own.Use }
+}
+/** Namespaces with nothing but another one in them. */
+export namespace Nest {
+  export namespace In {
+    /** @derive(Eq) */
+    export interface Leaf { l: number }
+  }
+}
+export namespace Dot.Ted {
+  /** @derive(Eq) */
+  export interface Leaf { l: number }
 }
 namespace Hidden {
   /** @derive(Eq) */
@@ -164,9 +195,15 @@ import type { Shop } from "./shop.js";
 export interface Basket { item: Shop.Item; deep: Set<Shop.Back.Deep> }
 export const same = (a: Shop.Item, b: Shop.Item) => summon<Eq<Shop.Item[]>>().equals([a], [b]);
 `,
+  // `Shop` is imported only for the alias.
+  "alias.ts": `import { Shop } from "./shop.js";
+import Item = Shop.Item;
+export const isOne = (item: Item) => Item.Eq.equals(item, { n: 1 });
+`,
   "main.ts": `import { summon, type Eq } from "typesugar";
+import { isOne } from "./alias.js";
 import { Basket, same } from "./far.js";
-import { First, Shop, Cart, Other, both } from "./shop.js";
+import { First, Shop, Cart, Dot, Nest, Other, both } from "./shop.js";
 import * as all from "./shop.js";
 import Deal from "./deal.js";
 import Item = Shop.Item;
@@ -175,7 +212,7 @@ const first = (d: number): First => ({ deep: { d }, all: new Set([{ d }]) });
 const beside = (d: number): Shop.Back.Beside => ({ deep: { d }, item: { n: d }, box: new Shop.Back.Box(d) });
 const eq: typeof Shop.Item.Eq = Shop.Item.Eq;
 const basket = (n: number, d: number): Basket => ({ item: { n }, deep: new Set([{ d }]) });
-const sale = (n: number): Shop.Sale => ({ item: { n } });
+const sale = (n: number, d = 1): Shop.Sale => ({ item: { n }, price: { p: n }, deep: new Set([{ d }]) });
 console.log(JSON.stringify({
   cart: [Cart.Eq.equals(cart(1), cart(1)), Cart.Eq.equals(cart(1), cart(2)), Cart.Clone.clone(cart(1))],
   first: [First.Eq.equals(first(1), first(1)), First.Eq.equals(first(1), first(2))],
@@ -187,7 +224,11 @@ console.log(JSON.stringify({
     Other.Both.Eq.equals(both(1, 1, 1), both(1, 1, 2)),
   ],
   far: [Basket.Eq.equals(basket(1, 1), basket(1, 1)), Basket.Eq.equals(basket(1, 1), basket(1, 2)), same({ n: 1 }, { n: 1 })],
-  sale: [Shop.Sale.Eq.equals(sale(1), sale(1)), Shop.Sale.Eq.equals(sale(1), sale(2)), Shop.eqItem(1)],
+  sale: [Shop.Sale.Eq.equals(sale(1), sale(1)), Shop.Sale.Eq.equals(sale(1), sale(2)), Shop.Sale.Eq.equals(sale(1), sale(1, 2))],
+  shadowed: [Shop.eqItem(1), Shop.eqShadowed(1), Shop.eqShadowed(2)],
+  own: [Shop.Owns.Eq.equals({ own: { own: 1 } }, { own: { own: 1 } }), Shop.Uses.Eq.equals({ use: { price: { p: 1 } } }, { use: { price: { p: 2 } } })],
+  nested: [Nest.In.Leaf.Eq.equals({ l: 1 }, { l: 2 }), Dot.Ted.Leaf.Eq.equals({ l: 1 }, { l: 1 })],
+  alias: [isOne({ n: 1 }), isOne({ n: 2 })],
   names: [eq.equals({ n: 1 }, { n: 1 }), Item.Eq.equals({ n: 1 }, { n: 2 }), all.Shop.Back.Deep.Eq.equals({ d: 1 }, { d: 1 })],
   same: [Shop.Back.same({ d: 1 }, { d: 1 }), Deal.Eq.equals({ n: 1 }, { n: 1 }), summon<Eq<Deal>>().equals({ n: 1 }, { n: 2 })],
 }));
@@ -199,7 +240,11 @@ const NAMESPACES_SAY = {
   beside: [true, false],
   both: [true, false, false, false],
   far: [true, false, true],
-  sale: [true, false, true],
+  sale: [true, false, false],
+  shadowed: [true, true, false],
+  own: [true, false],
+  nested: [false, true],
+  alias: [true, false],
   names: [true, false, true],
   same: [true, true, false],
 };
@@ -337,6 +382,24 @@ console.log(JSON.stringify([Whole.Eq.equals(w, { x: 1 }), Whole.Eq.equals(w, { x
     expect(run(dir)).toEqual([true, false]);
   });
 
+  it("a function that is the default export beside the type", { timeout: 60_000 }, () => {
+    const files = {
+      "both.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export default interface Both { x: number }
+export default function make(x: number) { return { x }; }
+`,
+      "main.ts": `import Both from "./both.js";
+const b: Both = Both(1);
+console.log(JSON.stringify(b));
+`,
+    };
+    const dir = makeProject(files, {});
+    expect(cli(dir, "check")).toBe("");
+    expect(cli(dir, "build")).toBe("");
+    expect(run(dir)).toEqual({ x: 1 });
+  });
+
   it("a companion of another block of the namespace, as a value", { timeout: 60_000 }, () => {
     const files = {
       "main.ts": `import type { Eq } from "typesugar";
@@ -344,17 +407,23 @@ namespace Shop {
   /** @derive(Eq) */
   export interface Item { n: number }
 }
-namespace Shop {
-  // @ts-expect-error TypeScript has only the interface.
-  export const companions = { Item };
+namespace Shop.Back {
+  /** @derive(Eq) */
+  export interface Deep { d: number }
 }
-console.log(JSON.stringify([Shop.companions.Item.Eq === Shop.Item.Eq]));
+namespace Shop {
+  // @ts-expect-error TypeScript has only the interfaces.
+  export const companions = { Item, Back };
+  export const isSame = Back.Deep.Eq.equals({ d: 1 }, { d: 1 });
+}
+const { companions: all } = Shop;
+console.log(JSON.stringify([all.Item.Eq === Shop.Item.Eq, all.Back.Deep.Eq === Shop.Back.Deep.Eq, Shop.isSame]));
 `,
     };
     const dir = makeProject(files, {});
     expect(cli(dir, "check")).toBe("");
     expect(cli(dir, "build")).toBe("");
-    expect(run(dir)).toEqual([true]);
+    expect(run(dir)).toEqual([true, true, true]);
   });
 
   it("a type that no derive makes a value stays a type", { timeout: 60_000 }, () => {
@@ -379,6 +448,7 @@ export namespace Shop {
   export interface Plain { n: number }
 }
 export const errors = [Shop.Plain, Shop.Item.Ord, Shop.None];
+export const none = Shop.Item.Eq.none;
 `,
       // The default export isn't exported by its name too.
       "money.ts": DEFAULTS["inline.ts"],
@@ -394,8 +464,49 @@ export const isSame = Inline.Eq.equals({ x: 1 }, { x: 1 });
       "wrong.ts(7,51): error TS2708",
       "wrong2.ts(1,10): error TS2614",
     ]);
+    // What follows an instance is checked with the expanded text.
+    expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
     for (const name of ["wrong.ts", "wrong2.ts"]) fs.rmSync(path.join(dir, "src", name));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });
+
+  it("a namespace of types that no derive makes values stays one", () => {
+    const files = {
+      "plain.ts": `export namespace Types { export interface Item { n: number } }
+`,
+      "main.ts": `import { Types } from "./plain.js";
+export const item: Types.Item = { n: 1 };
+`,
+    };
+    const dir = makeProject(files, { verbatimModuleSyntax: true });
+    expect(cli(dir, "check")).toContain("main.ts(1,10): error TS1484");
+  }, 60_000);
+
+  it("an instance that has no name at the call isn't taken for another one", () => {
+    const text = `import { summon, type Eq } from "typesugar";
+export namespace Shop {
+  /** @derive(Eq) */
+  interface Price { mine: number }
+  export interface Mine { price: Price }
+}
+/** @derive(Eq) */
+export interface Price { p: number }
+export const eq = summon<Eq<Shop.Mine["price"]>>();
+`;
+    const said = cli(makeProject({ "main.ts": text }, {}), "check");
+    expect(said).toContain("main.ts(9,19): error TS9001");
+    expect(said).toContain('No instance found for `Eq<Shop.Mine["price"]>`');
+  }, 60_000);
+
+  it("TypeScript's error for a namespace of your own beside a default export stays", () => {
+    const text = `export default class Own { x = 0 }
+namespace Own { export const zero = 0; }
+export const zero = Own.zero;
+`;
+    const dir = makeProject({ "own.ts": text }, {});
+    for (const args of [["check"], ["check", "--strict"]]) {
+      expect(cli(dir, ...args)).toContain("error TS2652");
+    }
+  }, 60_000);
 });

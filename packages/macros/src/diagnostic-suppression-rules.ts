@@ -521,7 +521,7 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
       if (!node || !ts.isIdentifier(node)) return false;
 
       try {
-        return isBeforeCompanionMember(checker, node);
+        return isInCompanionAccess(checker, node);
       } catch (e) {
         if (isDiagnosticSuppressionAuditEnabled()) {
           console.error(`[DiagnosticSuppression] DerivedCompanionAccess: ${e}`);
@@ -534,14 +534,13 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 
 /**
  * Is `id` one of the names in `Point.Eq` or `Shop.Item.Eq` (in a type position
- * too: `typeof Point.Eq`), up to a typeclass that the type before it derives?
+ * too: `typeof Point.Eq`), where the type derives the typeclass that follows it?
  */
-function isBeforeCompanionMember(checker: ts.TypeChecker, id: ts.Identifier): boolean {
+function isInCompanionAccess(checker: ts.TypeChecker, id: ts.Identifier): boolean {
   let first: ts.Node = isMemberName(id) ? id.parent : id;
   while (ts.isPropertyAccessExpression(first)) first = first.expression;
   while (ts.isQualifiedName(first)) first = first.left;
   if (!ts.isIdentifier(first)) return false;
-  let isPassed = first === id;
   let symbol = declaredSymbolOf(checker, first);
   let whole: ts.Node = first;
   while (symbol) {
@@ -550,11 +549,9 @@ function isBeforeCompanionMember(checker: ts.TypeChecker, id: ts.Identifier): bo
     if (ts.isPropertyAccessExpression(access) && access.expression === whole) name = access.name;
     else if (ts.isQualifiedName(access) && access.left === whole) name = access.right;
     // `export default Shop.Item`, which has them all.
-    else return isPassed && ts.isExportAssignment(access) && isDerivedValueSymbol(checker, symbol);
-    isPassed ||= name === id;
-    if (symbol.declarations?.some((d) => deriveNamesOf(checker, d).includes(name.text))) {
-      return isPassed;
-    }
+    else return ts.isExportAssignment(access) && isDerivedValueSymbol(checker, symbol);
+    if (symbol.declarations?.some((d) => deriveNamesOf(checker, d).includes(name.text)))
+      return true;
     if (!(symbol.flags & ts.SymbolFlags.Namespace)) return false;
     symbol = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
