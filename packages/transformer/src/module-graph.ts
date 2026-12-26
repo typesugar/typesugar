@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { getOrCreateWeak, modulesNamedIn, resolveModuleInProgram } from "@typesugar/core";
+import { modulesNamedIn, resolveModuleInProgram } from "@typesugar/core";
 import { isAlsoGlobal } from "./project-checker/lazy-file.js";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
@@ -54,24 +54,6 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
 }
 
 /**
- * The modules that `file` names in a comment and nowhere else, as an instance does that is
- * tagged `@impl import("./show.js").Show<Dot>`. To TypeScript, that file doesn't import them.
- * An example in prose counts too: at worst a file is expanded again that didn't need it.
- */
-export function modulesInComments(file: ts.SourceFile): readonly string[] {
-  return getOrCreateWeak(namesInComments, file, () => readComments(file));
-}
-
-const namesInComments = new WeakMap<ts.SourceFile, readonly string[]>();
-
-function readComments(file: ts.SourceFile): readonly string[] {
-  if (!file.text.includes("import(")) return [];
-  const names = new Set(modulesNamedIn(file));
-  if (names.size > 0) for (const { text } of moduleSpecifiersIn(file)) names.delete(text);
-  return [...names];
-}
-
-/**
  * The module that TypeScript imports for the JSX in `file`, unwritten: `react/jsx-runtime`.
  * Undefined for a file without, or one whose JSX calls a function that is in scope.
  */
@@ -105,13 +87,18 @@ const isAugmentation = (s: ts.Statement): boolean =>
 
 const isInstalled = (file: ts.SourceFile): boolean => /[\\/]node_modules[\\/]/.test(file.fileName);
 
-/** The files of {@link modulesInComments}, for a file that isn't of an installed package. */
+/**
+ * The files that `file` names as `import("…")` anywhere, in a comment too, as an instance does that
+ * is tagged `@impl import("./show.js").Show<Dot>`. To TypeScript, that file doesn't import them.
+ * An example in prose counts: at worst a file is expanded again that didn't need it. None for a
+ * file of an installed package.
+ */
 export function namedInComments(
   program: ts.Program,
   file: ts.SourceFile
 ): readonly ts.SourceFile[] {
   if (isInstalled(file)) return [];
-  return modulesInComments(file).flatMap(
+  return [...modulesNamedIn(file)].flatMap(
     (name) => resolveModuleInProgram(program, name, file) ?? []
   );
 }
@@ -241,9 +228,7 @@ export class ModuleGraph {
     // changed it.
     const again = program
       .getSourceFiles()
-      .filter(
-        (file) => !direct.has(file) || (!isInstalled(file) && modulesInComments(file).length)
-      );
+      .filter((file) => !direct.has(file) || (!isInstalled(file) && modulesNamedIn(file).size > 0));
     const old = new Map([...changed].map(([was, now]) => [now, was]));
     for (const file of again) {
       for (const to of this.direct.get(old.get(file) ?? file) ?? []) {

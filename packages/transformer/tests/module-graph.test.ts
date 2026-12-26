@@ -4,13 +4,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from "nod
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as ts from "typescript";
+import { modulesNamedIn } from "@typesugar/core";
 import { afterAll, expect, it } from "vitest";
-import {
-  carryModuleGraph,
-  ModuleGraph,
-  moduleGraphOf,
-  modulesInComments,
-} from "../src/module-graph.js";
+import { carryModuleGraph, ModuleGraph, moduleGraphOf } from "../src/module-graph.js";
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "module-graph-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -69,7 +65,7 @@ it("reads the modules that a comment names, however it is written", () => {
  */
 export {};`;
   const file = ts.createSourceFile("tags.ts", text, ts.ScriptTarget.Latest, true);
-  expect(modulesInComments(file)).toEqual(["./a.js", "./b.js", "./c.js"]);
+  expect([...modulesNamedIn(file)]).toEqual(["./a.js", "./b.js", "./c.js"]);
 });
 
 const seen = (names: readonly string[]) =>

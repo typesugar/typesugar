@@ -86,6 +86,7 @@ const namedModules = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
  */
 export function modulesNamedIn(file: ts.SourceFile): ReadonlySet<string> {
   return getOrCreateWeak(namedModules, file, () => {
+    if (!file.text.includes("import(")) return new Set();
     const names = file.text.matchAll(/\bimport\(\s*(?:\*\s*)*(["'])([^"'\n]+)\1/g);
     return new Set(Array.from(names, ([, , name]) => name!));
   });

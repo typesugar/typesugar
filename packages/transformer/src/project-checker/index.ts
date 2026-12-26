@@ -9,6 +9,7 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { config, registerKeep, registerProgramWithTexts } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
+import { moduleGraphOf } from "../module-graph.js";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
 import { type Api, messageOf, startApi, stopApi, stopIfEnded } from "./api.js";
 export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
@@ -224,7 +225,9 @@ function open(program: ts.Program, kept: Kept): Asked | string {
       const before = last && ("as" in last ? last.as.program : last.program);
       const checker = createChecker(program, api, opened.program7, failures, { before });
       failuresOf.set(program, failures);
-      registerKeep(program, opened.known.keep);
+      registerKeep(program, opened.known.keep, (from, to) =>
+        moduleGraphOf(program).directlyBehind(from).has(to)
+      );
       registerProgramWithTexts(program, (texts, changed) =>
         programWithTexts(program, api, opened, texts, changed, failures)
       );

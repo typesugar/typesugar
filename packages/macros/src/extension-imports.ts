@@ -1192,11 +1192,14 @@ export function mayBeGlobalAugmentationStub(program: ts.Program, name: string): 
   });
 }
 
-/** Can `file` have a member whose name isn't in its text: `[NAME](): void`, or `\\u0061bs(): void`? */
+/**
+ * Can `file` have a member whose name isn't in its text: `[NAME](): void`, or `\\u0061bs(): void`?
+ * By its text. A yes costs a look at its syntax.
+ */
 const mayHideNames = (file: ts.SourceFile): boolean =>
-  getOrCreateWeak(hidesNames, file, () =>
-    /\\u|\[\s*(?!Symbol\b)[\w$.]+\s*\]\s*[?(:<]/.test(file.text)
-  );
+  getOrCreateWeak(hidesNames, file, () => HIDDEN_NAME.test(file.text));
+/** An escape, or `[…]` before what follows a member's name or a comment. Not `[Symbol.iterator]`. */
+const HIDDEN_NAME = /\\[ux]|\]\s*\]|\[(?!\s*Symbol\.)[^[\]"'`]+\]\s*[?(:</]/;
 const hidesNames = new WeakMap<ts.SourceFile, boolean>();
 
 const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();

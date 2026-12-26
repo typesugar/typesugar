@@ -30,6 +30,11 @@ it.each([
     "a constant's property",
     inGlobal("[ Names.big ]?: () => boolean", `import { Names } from "./b";`),
   ],
+  ["a constant after a comment", inGlobal("[/* k */ NAME](): boolean")],
+  ["a constant before a comment", inGlobal("[NAME] /* k */ (): boolean")],
+  ["a constant with another alphabet", inGlobal("[ÑAME](): boolean")],
+  ["a constant's property in brackets", inGlobal(`[Names["big"]](): boolean`)],
+  ["an escape in a string", inGlobal(`"is\\x42ig"(): boolean`)],
   [
     "a constant, in a declared module",
     { "/a.d.ts": `declare module "m" { global { interface Number { [NAME]<T>(): T } } }` },

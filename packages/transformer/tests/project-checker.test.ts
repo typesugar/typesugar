@@ -632,12 +632,19 @@ export interface User { id: Id; name: string }
       `import("../lib/rep.js", { with: { "resolution-mode": "import" } }).Rep`,
       `import "../lib/rep.js";\n`,
     ],
-  ])("sees an edit of a module that a tag names %s", (_what, name, tag, also) => {
+    [
+      "that a call names too",
+      "types.ts",
+      `import("../lib/rep.js").Rep`,
+      `import "../lib/rep.js";\n`,
+      `declare const require: (n: string) => unknown;\nexport const r = () => require("../lib/rep.js");\n`,
+    ],
+  ])("sees an edit of a module that a tag names %s", (_what, name, tag, also, before = "") => {
     const main = (n: number) =>
       `${also}import { type Money } from "./types.js";\nexport const n${n} = (m: Money) => m.value;\n`;
     const dir = makeProject({
       "main.ts": main(1),
-      [name]: `${name === "types.ts" ? `import "typesugar";\n` : ""}/**\n * @opaque ${tag}\n */\nexport interface Money { readonly value: number }\n`,
+      [name]: `${name === "types.ts" ? `import "typesugar";\n${before}` : ""}/**\n * @opaque ${tag}\n */\nexport interface Money { readonly value: number }\n`,
     });
     const [rep, mainFile] = [path.join(dir, "lib/rep.ts"), path.join(dir, "src/main.ts")];
     fs.mkdirSync(path.dirname(rep));
@@ -647,6 +654,41 @@ export interface User { id: Id; name: string }
     fs.writeFileSync(rep, "export type Rep = number;\n");
     fs.writeFileSync(mainFile, main(2));
     for (const file of [rep, mainFile]) pipeline.invalidate(file);
+    const { code } = pipeline.transform(mainFile);
+    expect(code).toBe(pipelineOf(dir).transform(mainFile).code);
+    expect(code).not.toContain("m.value");
+  });
+
+  it("sees an edit of a module that a tag's file only imports as another", () => {
+    const main = (n: number) =>
+      `import "./import.js";\nimport { type Money } from "./types.js";\nexport const n${n} = (m: Money) => m.value;\n`;
+    const rep = "export interface Rep { value: number; c: string }\n";
+    const dir = makeProject(
+      {
+        "main.ts": main(1),
+        "types.ts": `import "typesugar";
+import type { Rep as R } from "#rep" with { "resolution-mode": "require" };
+export type Other = R;
+/** @opaque import("#rep").Rep */
+export interface Money { readonly value: number }
+`,
+        "import.ts": rep,
+        "require.cts": rep,
+      },
+      { module: "nodenext", moduleResolution: "nodenext" }
+    );
+    const manifest = path.join(dir, "package.json");
+    const imports = { "#rep": { import: "./src/import.ts", require: "./src/require.cts" } };
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf-8")), imports })
+    );
+    const [mainFile, imported] = ["main.ts", "import.ts"].map((f) => path.join(dir, "src", f));
+    const pipeline = pipelineOf(dir);
+    expect(pipeline.transform(mainFile).code).toContain("m.value");
+    fs.writeFileSync(imported, "export type Rep = number;\n");
+    fs.writeFileSync(mainFile, main(2));
+    for (const file of [imported, mainFile]) pipeline.invalidate(file);
     const { code } = pipeline.transform(mainFile);
     expect(code).toBe(pipelineOf(dir).transform(mainFile).code);
     expect(code).not.toContain("m.value");

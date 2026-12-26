@@ -18,15 +18,25 @@ import { sharedAcrossBuilds } from "./shared-state.js";
 export type Keep = <T>(what: string, fileName: string, find: () => T) => T;
 
 // Macros are loaded as CommonJS, and ask the core of that build.
-const keepers = sharedAcrossBuilds("keepers@1", () => new WeakMap<ts.Program, Keep>());
+const keepers = sharedAcrossBuilds(
+  "keepers@1",
+  () => new WeakMap<ts.Program, { keep: Keep; sees: Sees }>()
+);
+
+/** Is `to` a file that `from` names, so that nothing about `from` is kept once `to` is another? */
+export type Sees = (from: ts.SourceFile, to: ts.SourceFile) => boolean;
 
 /** For who makes programs one after another, and knows which files an edit changes something for. */
-export function registerKeep(program: ts.Program, keep: Keep): void {
-  keepers.set(program, keep);
+export function registerKeep(program: ts.Program, keep: Keep, sees: Sees): void {
+  keepers.set(program, { keep, sees });
 }
 
 /** What a program that nobody keeps anything for has. */
 const findAgain: Keep = (_what, _fileName, find) => find();
 
 export const keepFor = (program: ts.Program | undefined): Keep =>
-  (program && keepers.get(program)) ?? findAgain;
+  (program && keepers.get(program)?.keep) ?? findAgain;
+
+/** For an answer that rests on `to` by what a comment in `from` says. */
+export const isSeenBy = (program: ts.Program, from: ts.SourceFile, to: ts.SourceFile): boolean =>
+  from === to || (keepers.get(program)?.sees(from, to) ?? false);

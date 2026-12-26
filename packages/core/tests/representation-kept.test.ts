@@ -51,15 +51,19 @@ function keeper(): Keep {
   };
 }
 
+/** `sees`: does the program's host know that the file with the tag rests on what the tag names? */
+const register = (program: ts.Program, keep: Keep, sees = true): void =>
+  registerKeep(program, keep, () => sees);
+
 it("asks each question once, and tells them apart", () => {
   const keep = keeper();
   const first = programOf("export interface Shape<A> { inner: A }");
-  registerKeep(first, keep);
+  register(first, keep);
   expect(has(first, "inner")).toEqual([true]);
   expect(has(first, "outer")).toEqual([false]);
 
   const next = programOf("export interface Shape<A> { inner: A }");
-  registerKeep(next, keep);
+  register(next, keep);
   const make = vi.fn(() => {
     throw new Error("made again");
   });
@@ -71,10 +75,10 @@ it("asks each question once, and tells them apart", () => {
 
 it("asks again where nothing is kept", () => {
   const first = programOf("export interface Shape<A> { inner: A }");
-  registerKeep(first, keeper());
+  register(first, keeper());
   expect(has(first, "inner")).toEqual([true]);
   const next = programOf("export interface Shape<A> { outer: A }");
-  registerKeep(next, keeper());
+  register(next, keeper());
   expect(has(next, "inner")).toEqual([false]);
 });
 
@@ -82,7 +86,7 @@ it("doesn't keep that TypeScript failed", () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const keep = keeper();
   const first = programOf("export interface Shape<A> { inner: A }");
-  registerKeep(first, keep);
+  register(first, keep);
   registerProgramWithTexts(first, () => {
     throw new Error("no answer");
   });
@@ -91,7 +95,7 @@ it("doesn't keep that TypeScript failed", () => {
   // It isn't tried again in that program, and isn't an answer either.
   expect(has(first, "outer")).toBeUndefined();
   const next = programOf("export interface Shape<A> { inner: A }");
-  registerKeep(next, keep);
+  register(next, keep);
   expect(has(next, "inner")).toEqual([true]);
   expect(has(next, "outer")).toEqual([false]);
   warn.mockRestore();
@@ -106,10 +110,10 @@ describe("a module that only the tag names", () => {
     const keep = keeper();
     const first = programOf(SHAPE, tag, outside(SHAPE));
     expect(first.getSourceFile("/outside.ts")).toBeUndefined();
-    registerKeep(first, keep);
+    register(first, keep);
     expect(has(first, "inner", tag)).toEqual([true]);
     const next = programOf(SHAPE, tag, outside("export interface Shape<A> { outer: A }"));
-    registerKeep(next, keep);
+    register(next, keep);
     expect(has(next, "inner", tag)).toEqual([false]);
   });
 
@@ -118,10 +122,10 @@ describe("a module that only the tag names", () => {
     const keep = keeper();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const first = programOf(SHAPE, tag);
-    registerKeep(first, keep);
+    register(first, keep);
     expect(has(first, "inner", tag)).toBeUndefined();
     const next = programOf(SHAPE, tag, outside(SHAPE));
-    registerKeep(next, keep);
+    register(next, keep);
     expect(has(next, "inner", tag)).toEqual([true]);
     vi.restoreAllMocks();
   });
@@ -138,34 +142,45 @@ describe("a module that only the tag names", () => {
         () => new Map([[opaqueOf(program), tag]])
       );
     const first = programOf(SHAPE, tag, outside(SHAPE));
-    registerKeep(first, keep);
+    register(first, keep);
     expect(inner(first)).toEqual([true]);
     const next = programOf(SHAPE, tag, outside("export interface Shape<A> { outer: A }"));
-    registerKeep(next, keep);
+    register(next, keep);
     expect(inner(next)).toEqual([false]);
   });
 
   it.each([
-    [`import("./shape", { with: { "resolution-mode": "import" } }).Shape<A>`],
-    [`import("\\x2e/shape").Shape<A>`],
-  ])("is asked about again where an edit of it may go unnoticed: %s", (tag) => {
+    ["with a mode", `import("./shape", { with: { "resolution-mode": "import" } }).Shape<A>`, true],
+    ["that who keeps answers doesn't link to the file", `import("./shape").Shape<A>`, false],
+  ])("is asked about again %s", (_what, tag, sees) => {
     const keep = keeper();
     const first = programOf(SHAPE, tag);
-    registerKeep(first, keep);
+    register(first, keep, sees);
     expect(has(first, "inner", tag)).toEqual([true]);
     const next = programOf("export interface Shape<A> { outer: A }", tag);
-    registerKeep(next, keep);
+    register(next, keep, sees);
     expect(has(next, "inner", tag)).toEqual([false]);
+  });
+
+  it("isn't known again after a time when it led elsewhere", () => {
+    const tag = `import("./shape").Shape<A>`;
+    const keep = keeper();
+    const inners = [SHAPE, SHAPE, "export interface Shape<A> { outer: A }"].map((shape, i) => {
+      const program = programOf(shape, tag);
+      register(program, keep, i !== 1);
+      return has(program, "inner", tag);
+    });
+    expect(inners).toEqual([[true], [true], [false]]);
   });
 
   it("is kept when it is a file of the program", () => {
     const tag = `import("./shape").Shape<A>`;
     const keep = keeper();
     const first = programOf(SHAPE, tag);
-    registerKeep(first, keep);
+    register(first, keep);
     expect(has(first, "inner", tag)).toEqual([true]);
     const next = programOf(SHAPE, tag);
-    registerKeep(next, keep);
+    register(next, keep);
     registerProgramWithTexts(next, () => {
       throw new Error("made again");
     });
