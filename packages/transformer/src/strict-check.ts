@@ -35,6 +35,7 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  leftAsMethod,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
 import {
@@ -773,24 +774,7 @@ function isLeftCall(
   return hasExtensionNamed(env, name);
 }
 
-/** An error about a call of an extension that is left as a method. */
-interface LeftAsMethod extends ts.Diagnostic {
-  readonly leftAsMethod: true;
-}
-
 /** Is `d` about a method the value lacks when run: an extension, or one of an `@opaque` type? */
 function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
-}
-
-/** `d`, about a call of the extension `name` that is left as a method, with what to write. */
-function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
-  const advice =
-    `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
-    `the code before it has been expanded. Call it as a function, or give the value a type ` +
-    `annotation.`;
-  const { code, category, messageText: text } = d;
-  const messageText = ts.flattenDiagnosticMessageText(text, "\n");
-  const next = [{ messageText: advice, category: ts.DiagnosticCategory.Message, code }];
-  return { ...d, messageText: { messageText, category, code, next }, leftAsMethod: true };
 }

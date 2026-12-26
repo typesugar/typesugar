@@ -1393,6 +1393,38 @@ export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1)
     expect(names.sort()).toEqual(["plus", "plus", "plus", "plus", "toArray", "told"]);
   });
 
+  it("so is one that TypeScript accepts, as the extension is declared on the type too", async () => {
+    const polyfill = `declare global { interface Number { isEven(): boolean } }
+(Number.prototype as { isEven?: unknown }).isEven = function (this: number) { return this % 2 === 0; };
+export const by = (n: number): number => { "use no typesugar extensions"; return n.clamp(0, 9); };
+`;
+    const main = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { clamp } from "@typesugar/std";
+import "./polyfill.js";
+const list = seq: { a << [1, 2] } yield: { a };
+export const fine = [clamp(list.length, 0, 1), (list.length as number).clamp(0, 1), list.length.isEven()];
+export const wrong = [
+  list.length.clamp(0, 1),
+  list.map((a) => a.clamp(0, 1)),
+  (list.length.clamp)(0, 1),
+  list.at(0)?.clamp(0, 1),
+];
+export const said = list.at(0).clamp(0, 1);
+`;
+    const { cli } = project("std", { "polyfill.ts": polyfill, "main.ts": main });
+    const { output } = await cli("check");
+    expect(found(output)).toEqual([
+      "main.ts(10,16) TS2339",
+      "main.ts(11,15) TS2339",
+      "main.ts(13,21) TS2532",
+      "main.ts(8,15) TS2339",
+      "main.ts(9,21) TS2339",
+    ]);
+    expect(output).toContain("typesugar didn't call the extension 'clamp' here");
+    expect(found((await cli("check", "--strict")).output)).toEqual(found(output));
+  });
+
   it("a method of the value's own on what a label gives isn't taken for an extension", async () => {
     // What is imported has members of these names. It is no extension by that.
     const own = `export const TITLE = "Users", LIMITS = [1, 2];

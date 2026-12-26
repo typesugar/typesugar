@@ -1,0 +1,85 @@
+/**
+ * Calls of extensions that the expansion left as methods: `list.length.plus(1)`, where `list` is what
+ * a comprehension gives and so had no type yet when the macros ran. The value has no such method, so
+ * the call throws. For most extensions TypeScript says it (TS2339) when it checks the expansion.
+ *
+ * It doesn't for an extension that is declared on a built-in type as well: `@typesugar/std` has
+ * `declare global { interface Number { clamp(...): number } }`, so that `(150).clamp(0, 100)`
+ * type-checks as written. Those are found here ({@link leftGlobalCalls}).
+ */
+
+import * as ts from "typescript";
+import {
+  forEachDescendant,
+  isInOptedOutScope,
+  isProjectSource,
+  isUnchecked,
+  skipWrappers,
+} from "@typesugar/core";
+import { hasExtensionNamed, isGlobalAugmentationStub, operatorActivation } from "@typesugar/macros";
+
+/** TypeScript's "Property '{0}' does not exist on type '{1}'." */
+const NO_SUCH_PROPERTY = 2339;
+
+/** An error about a call of an extension that is left as a method. */
+export interface LeftAsMethod extends ts.Diagnostic {
+  readonly leftAsMethod: true;
+}
+
+/** `d`, about a call of the extension `name` that is left as a method, with what to write. */
+export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
+  const advice =
+    `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
+    `the code before it has been expanded. Call it as a function, or give the value a type ` +
+    `annotation.`;
+  const { code, category, messageText: text } = d;
+  const messageText = ts.flattenDiagnosticMessageText(text, "\n");
+  const next = [{ messageText: advice, category: ts.DiagnosticCategory.Message, code }];
+  return { ...d, messageText: { messageText, category, code, next }, leftAsMethod: true };
+}
+
+/**
+ * The calls left in the expanded program `B` of a method that only a `declare global` has, in files
+ * that have an extension of that name. `A` is the program as written, whose imports say so. Not one
+ * whose name or value has one of the `reported` errors.
+ */
+export function leftGlobalCalls(params: {
+  readonly A: ts.Program;
+  readonly B: ts.Program;
+  readonly inScope: (fileName: string) => boolean;
+  readonly reported: readonly ts.Diagnostic[];
+}): LeftAsMethod[] {
+  const { A, B, inScope, reported } = params;
+  const checker = B.getTypeChecker();
+  const found: LeftAsMethod[] = [];
+  for (const file of B.getSourceFiles()) {
+    if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
+    const sourceFile = A.getSourceFile(file.fileName);
+    if (!sourceFile || isUnchecked(sourceFile)) continue;
+    // The expansion asked the same, and says what failed.
+    const env = { checker: A.getTypeChecker(), program: A, sourceFile, warn: () => {} };
+    forEachDescendant(file, (node) => {
+      if (!ts.isCallExpression(node)) return;
+      const callee = skipWrappers(node.expression);
+      if (!ts.isPropertyAccessExpression(callee)) return;
+      const { name, expression: value } = callee;
+      const method = checker.getSymbolAtLocation(name);
+      if (!method || !isGlobalAugmentationStub(method)) return;
+      if (!hasExtensionNamed(env, name.text)) return;
+      const { tracker } = operatorActivation(B, file);
+      if (isInOptedOutScope(file, node, tracker, "extensions")) return;
+      const start = name.getStart(file);
+      const isSaid = reported.some(
+        (d) => d.file === file && (d.start === start || d.start === value.getStart(file))
+      );
+      if (isSaid) return;
+      const type = checker.typeToString(checker.getTypeAtLocation(value), value);
+      const messageText = `Property '${name.text}' does not exist on type '${type}'.`;
+      const category = ts.DiagnosticCategory.Error;
+      const length = name.end - start;
+      const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
+      found.push(leftAsMethod(error, name.text));
+    });
+  }
+  return found;
+}
