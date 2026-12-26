@@ -126,13 +126,18 @@ export const pipeMacro = defineExpressionMacro({
  * What the composed function takes: what `first`, the function applied first, does. Without a
  * type, `(x) => f(g(x))` is an error (TS7006) where the expanded code is checked. It is `any`
  * where `first` doesn't give one that can be written here, such as a generic function's: the
- * call itself is only a `Function`, which takes anything.
+ * call itself is only a `Function`, which takes anything. It can be left out where `first` lets
+ * it, and there is none where `first` takes nothing, as passing it on is an error too (TS2554).
  */
-function inputTypeOf(ctx: MacroContext, first: ts.Expression): ts.TypeNode | undefined {
-  if (isSyntheticNode(first) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return undefined;
+function inputOf(
+  ctx: MacroContext,
+  first: ts.Expression
+): "none" | { type?: ts.TypeNode; isOptional?: boolean } {
+  if (isSyntheticNode(first) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return {};
   const { typeChecker: checker, program, sourceFile } = ctx;
   const signatures = checker.getTypeAtLocation(first).getCallSignatures();
   const [parameter] = signatures[0]?.getParameters() ?? [];
+  if (signatures.length === 1 && !parameter) return "none";
   const declared = parameter?.valueDeclaration;
   const isPlain =
     signatures.length === 1 &&
@@ -149,7 +154,10 @@ function inputTypeOf(ctx: MacroContext, first: ts.Expression): ts.TypeNode | und
       checker.getTypeOfSymbolAtLocation(parameter, first),
       first
     );
-  return written || ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+  if (!written) {
+    return { type: ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword), isOptional: true };
+  }
+  return { type: written, isOptional: Boolean(declared.questionToken ?? declared.initializer) };
 }
 
 export const composeMacro = defineExpressionMacro({
@@ -172,20 +180,34 @@ export const composeMacro = defineExpressionMacro({
     // compose(f, g) => (x) => f(g(x))
     // compose(memoize(f), g) => ((_a0) => (x) => _a0(g(x)))(memoize(f))
     //   (otherwise memoize(f) would be re-evaluated on every call)
-    const input = inputTypeOf(ctx, args[args.length - 1]);
+    const input = inputOf(ctx, args[args.length - 1]);
+    const questionToken =
+      input !== "none" && input.isOptional
+        ? factory.createToken(ts.SyntaxKind.QuestionToken)
+        : undefined;
     return withHoistedArgs(ctx, args, (refs) => {
       const paramName = ctx.generateUniqueName("x");
-      let body: ts.Expression = paramName;
+      let passed: ts.Expression[] = input === "none" ? [] : [paramName];
       for (let i = refs.length - 1; i >= 0; i--) {
-        body = factory.createCallExpression(refs[i], undefined, [body]);
+        passed = [factory.createCallExpression(refs[i], undefined, passed)];
       }
       return factory.createArrowFunction(
         undefined,
         undefined,
-        [factory.createParameterDeclaration(undefined, undefined, paramName, undefined, input)],
+        input === "none"
+          ? []
+          : [
+              factory.createParameterDeclaration(
+                undefined,
+                undefined,
+                paramName,
+                questionToken,
+                input.type
+              ),
+            ],
         undefined,
         factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        body
+        passed[0]
       );
     });
   },

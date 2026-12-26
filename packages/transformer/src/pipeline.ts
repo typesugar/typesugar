@@ -16,6 +16,7 @@ import {
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
+  createCodePrinter,
   createMacroContext,
   HygieneContext,
   type ExpansionRecord,
@@ -2672,7 +2673,7 @@ export class TransformationPipeline {
       // change (companion objects, implicit resolution, extension rewrites,
       // constructor erasure) was silently lost. The AST printer + blank line
       // restoration is correct by default with no opt-in tracking required.
-      const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+      const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
       const transformed = printer.printFile(transformedSourceFile);
 
       // Generate source map by walking the transformed AST.

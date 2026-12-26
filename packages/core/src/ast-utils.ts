@@ -7,6 +7,7 @@
 
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
+import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
 
@@ -582,7 +583,7 @@ let sharedDummySourceFile: ts.SourceFile | undefined;
  * Get a shared printer instance for converting AST nodes to source text.
  */
 export function getPrinter(): ts.Printer {
-  return (sharedPrinter ??= ts.createPrinter({
+  return (sharedPrinter ??= createCodePrinter({
     newLine: ts.NewLineKind.LineFeed,
   }));
 }

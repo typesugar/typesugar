@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createRequire, SourceMap } from "node:module";
 import * as path from "node:path";
+import * as ts from "typescript";
 import { cliProjects, CLI_TIMEOUT, found, hasBuild, linkPackagesWith7 } from "./cli-project.js";
 import { createPipeline } from "../src/pipeline.js";
 import { stopApis } from "../src/project-checker/api.js";
@@ -83,14 +84,50 @@ const late = () => double;
 export const plain = compose(text, double);
 export const generic = compose(double, same);
 export const hoisted = compose(text, late());
-console.log(plain(2), generic(3), hoisted(4));
+export const nothing = compose(double, () => 3);
+export const either = compose(double, (x?: number) => x ?? 7);
+export const other = compose(double, (x = 7) => x);
+console.log(plain(2), generic(3), hoisted(4), nothing(), either(), either(1), other());
 `;
     const { dir, cli } = make({ "app.ts": text }, { declaration: true });
     expect((await cli("build")).output).toBe("");
+    const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
+    expect(stdout).toBe("4 6 8 6 14 2 14\n");
     const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
     expect(types).toContain("export declare const plain: (");
     expect(types.match(/: number\) => string/g)).toHaveLength(2);
-    expect(types).toMatch(/generic: \(\w+: any\) => number/);
+    expect(types).toMatch(/generic: \(\w+\?: any\) => number/);
+    expect(types).toContain("nothing: () => number");
+  });
+
+  it("keeps the parentheses of what a call became, under an assertion", async () => {
+    const text = `${GUARD}import { compose } from "typesugar";
+/** @typeclass */
+interface Choice<A> { or(a: A | undefined, b: A): A; same(a: A, b: A): boolean; less(a: A, b: A): boolean }
+/** @impl Choice<number> */
+const T: Choice<number> = { or: (a, b) => a ?? b, same: (a, b) => a === b, less: (a, b) => a < b };
+type Yes = boolean & { yes?: 1 };
+const f = (x: number) => x * 2;
+const g = (x: number) => x + 1;
+const u: number | undefined = [5, undefined][0];
+const [n, m] = [20, 3];
+const out: unknown[] = [];
+if (T.or(u, n) as number > 9) out.push("wrong");
+out.push(T.or(u, n) as number || 7, T.same(n, m) as Yes, T.less(m, n) satisfies boolean);
+out.push((compose(f, g) as (n: number) => number)(3), (T.or(u, n) as number) & 4);
+console.log(...out);
+`;
+    const { dir, cli } = make({ "app.ts": text });
+    const run = () =>
+      spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" }).stdout;
+    expect((await cli("build")).output).toBe("");
+    expect(run()).toBe("5 false true 8 4\n");
+    // The text that a bundler plugin and `typesugar run` give on.
+    const pipeline = createPipeline(path.join(dir, "tsconfig.json"));
+    const { code } = pipeline.transform(path.join(dir, "app.ts"));
+    const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+    fs.writeFileSync(path.join(dir, "out", "app.js"), js.outputText);
+    expect(run()).toBe("5 false true 8 4\n");
   });
 
   it("reports what stops a declaration from being written where the code is written", async () => {

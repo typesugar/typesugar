@@ -283,6 +283,7 @@ export {
   parseDeriveList,
   type JsValueContext,
 } from "./ast-utils.js";
+export { createCodePrinter } from "./code-printer.js";
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
