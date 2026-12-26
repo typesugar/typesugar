@@ -126,6 +126,47 @@ export const twice: Twice<number> = { of: (a) => a * 2 };
     expect(types).toMatch(/nothing: \(\w+\?: any\) => number/);
   });
 
+  it("reports every error of a JavaScript file, however its code is laid out", async () => {
+    const js = `${GUARD}import { compose } from "typesugar";
+/** @param {number} x */
+const double = (x) => x * 2;
+export const three = compose(double, () => 3);
+/** @param {string} url */
+export const load = (url) => url;
+load("/users", {
+  method: "POST",
+  body: "x",
+});
+load("/users",{a:1});
+load("/users", 'a'+'b',2);
+// @ts-expect-error
+load("/users", [
+  1,2,
+]);
+export const rest = (...all) => all;
+export const list = (x=[]) => x;
+export const pick = ({a=[],b:{ c }}) => [a, c];
+export function noted(/* first */ one,two) { return [one, two]; }
+// @ts-expect-error
+export const known = (... all) => all;
+`;
+    const { cli } = make({ "plain.js": js }, { allowJs: true, checkJs: true });
+    // What `tsc` reports.
+    const errors = [
+      "plain.js(12,15) TS2554",
+      "plain.js(13,16) TS2554",
+      "plain.js(18,22) TS7019",
+      "plain.js(19,22) TS7006",
+      "plain.js(20,23) TS7031",
+      "plain.js(20,32) TS7031",
+      "plain.js(21,35) TS7006",
+      "plain.js(21,39) TS7006",
+      "plain.js(8,16) TS2554",
+    ];
+    expect(found((await cli("check")).output)).toEqual(errors);
+    expect(found((await cli("check", "--strict")).output)).toEqual(errors);
+  });
+
   it("keeps the parentheses of what a call became", async () => {
     const text = `${GUARD}import { compose } from "typesugar";
 /** @typeclass */
