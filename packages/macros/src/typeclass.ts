@@ -3226,10 +3226,10 @@ export const extendMacro = defineExpressionMacro({
   // the outer .method(args) call/property-access stays in the tree untouched
   // around whatever expand() returns — and since expand() already produces
   // the FULL `instance.method(value, ...)` call, the surviving outer
-  // `.method(args)` would apply it a second time. `chainable: true` makes the
-  // transformer pass the *whole* `extend(value).method(args)` chain as
-  // `callExpr`, so there is exactly one substitution point.
-  chainable: true,
+  // `.method(args)` would apply it a second time. `chainable` makes the
+  // transformer pass `extend(value).method(args)` as `callExpr`, so there is
+  // exactly one substitution point. What follows is called on the result.
+  chainable: "first",
 
   expand(
     ctx: MacroContext,
@@ -3241,7 +3241,7 @@ export const extendMacro = defineExpressionMacro({
       return callExpr;
     }
 
-    // callExpr is the outermost chain call: extend(value).method(args).
+    // callExpr is extend(value).method(args).
     // Its `.expression` is the `.method` property access on `extend(value)`.
     const methodAccess = callExpr.expression;
     if (!ts.isPropertyAccessExpression(methodAccess)) {

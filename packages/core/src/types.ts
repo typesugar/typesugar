@@ -341,12 +341,12 @@ export interface ExpressionMacro extends MacroDefinitionBase {
   kind: "expression";
 
   /**
-   * When true, the transformer detects method chains rooted in this macro
-   * (e.g., `match(x).case(42).then("yes")`) and passes the outermost chain
-   * CallExpression to expand() instead of just the root call. The root call's
-   * arguments are passed as `args`.
+   * The macro takes the method calls that are chained on its own call: all of them (`true`, as in
+   * `match(x).case(42).then("yes")`), or the first (`"first"`, as in `extend(x).show()`; what follows
+   * is called on the result). `expand` gets the last call that the macro takes as `callExpr`, and
+   * the arguments of the macro's own call as `args`.
    */
-  chainable?: boolean;
+  chainable?: boolean | "first";
 
   /**
    * When true, the transformer expands every macro / rewrite inside the
@@ -371,8 +371,8 @@ export interface ExpressionMacro extends MacroDefinitionBase {
   /**
    * Expand the macro call into new AST nodes
    * @param ctx - The macro context
-   * @param callExpr - The macro call expression (or outermost chain call if chainable)
-   * @param args - The arguments passed to the macro (root call args if chainable)
+   * @param callExpr - The macro call expression (or the last call it takes, if chainable)
+   * @param args - The arguments passed to the macro (those of its own call, if chainable)
    */
   expand(
     ctx: MacroContext,

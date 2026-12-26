@@ -2322,7 +2322,10 @@ class MacroTransformer {
     if (!macro?.chainable) return undefined;
     if (isMacroOptedOut(this.ctx.sourceFile, node, macro)) return undefined;
 
-    if (!this.isOutermostChainCall(node)) return undefined;
+    if (macro.chainable === "first" && node !== rootCall) {
+      const { expression: on } = node.expression as ts.PropertyAccessExpression;
+      if (on !== rootCall) return undefined;
+    } else if (!this.isOutermostChainCall(node)) return undefined;
 
     if (isInOptedOutScope(this.ctx.sourceFile, node, globalResolutionScope, "macros")) {
       return undefined;

@@ -648,6 +648,10 @@ expression. `const e = extend(point); e.equals(other)` is an error that says wha
 instead: `extend(point).equals(other)`, method syntax `point.equals(other)`, or the instance
 itself, `const E = summon<Eq<Point>>(); E.equals(point, other)`.
 
+What follows is called on the result: `extend(point).show().length`. TypeScript has no type for the
+result, so typesugar doesn't call another extension on it as a method, and warns. Call it as a function:
+`shout(extend(point).show())`.
+
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a
 parameter instead (`S: Show<T> = implicit()`; see [Generic Functions](./typeclasses.md#generic-functions-implicit)).

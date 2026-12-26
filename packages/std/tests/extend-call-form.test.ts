@@ -9,6 +9,9 @@
  *   function" at run time, with no diagnostic.
  * - On a type parameter (`function f<T>(x: T) { extend(x).show() }`) it also
  *   emitted a bare `x.show()` silently.
+ *
+ * And what follows the method: `extend(p).next().text()` became `text(p)`,
+ * without the call of `next`, as `extend` took the whole chain.
  */
 import { describe, it, expect } from "vitest";
 import { transformAndRun } from "./match-exec-helpers.js";
@@ -25,6 +28,37 @@ export const c = extend("hello").capitalize();`);
     expect(r.errors).toEqual([]);
     expect(r.code).not.toMatch(/\.clamp\(|\.capitalize\(/);
     expect(r.exports).toMatchObject({ a: 100, b: 0, c: "Hello" });
+  });
+
+  it("what follows the method is called on, or read from, what the method returns", () => {
+    const r = transformAndRun(`import { extend } from "typesugar";
+import { clamp, capitalize } from "@typesugar/std";
+/** @typeclass */
+interface Label<A> { label(a: A): string }
+/** @impl Label<number> */
+const labelNumber: Label<number> = { label: (n) => "n" + n };
+export const a = extend(150).clamp(0, 100).toFixed(1);
+export const b = extend(7).label().toUpperCase().length;
+export const c = extend("hello").capitalize().length;
+export const d = extend("hello").capitalize().split("l").map((s: string) => s.length);`);
+    if (r.runError) throw new Error(`${String(r.runError)}\n--- emitted ---\n${r.code}`);
+    expect(r.errors).toEqual([]);
+    expect(r.exports).toMatchObject({ a: "100.0", b: 2, c: 5, d: [2, 0, 1] });
+  });
+
+  it("an extension after it is called as a function, as TypeScript has no type for the value", () => {
+    const run = (last: string) =>
+      transformAndRun(`import { extend } from "typesugar";
+/** @extension */
+function next(self: number): number { return self + 1; }
+/** @extension */
+function text(self: number): string { return "x" + self; }
+const n: number = 1;
+export const result = ${last};`);
+    const asMethod = run("extend(n).next().text()");
+    expect(asMethod.code).toContain("next(n).text()");
+    expect(asMethod.warnings.join()).toContain("left '.text()' as it is");
+    expect(run("text(extend(n).next())").exports).toEqual({ result: "x2" });
   });
 
   it("extend(x).show() on a type parameter is an error that says to take the instance as a parameter", () => {
