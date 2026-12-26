@@ -1,8 +1,9 @@
 /**
- * What `check` says of a file that uses a value which a derive makes: it takes the file's errors
- * from the expansion, as `--strict` does, at the places of the source. Here the projects that the
- * check corpus can't have: files that switch derives off, a derive that fails, JavaScript,
- * CommonJS, compiler options, a syntax error, `watch`.
+ * What `check` says of a file that uses a value which a derive makes: the errors of the source with
+ * the value in it, where `--strict` gives those of the expansion. Here the projects that the check
+ * corpus can't have, in which both say the same: files that switch derives off, a derive that
+ * fails, JavaScript, CommonJS, compiler options, a syntax error, `watch`. What only the source can
+ * say is in derived-by-hand.test.ts.
  *
  * Spawns the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
  */
@@ -300,6 +301,38 @@ export const errors = [Vec.Eq.equals({ v: 1 }, { v: 1 }), Vec.Ord];
       await finds(["main.ts(2,14) TS2322", "main.ts(3,63) TS2339"]);
       write("main.ts", plain);
       await finds(["main.ts(2,14) TS2322"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("`watch`, after an edit to a file that has nothing to do with it", async () => {
+    // Each call of the chain is written as one of `twice` in a text of its own.
+    const main = `import { twice } from "./twice.js";
+import { Vec } from "./lib.js";
+export const same = Vec.Eq.equals({ v: 1 }, { v: 2 });
+export const n = (1).twice().twice();
+`;
+    const files = {
+      "lib.ts": LIB,
+      "twice.ts": `/** @extension */
+export function twice(n: number): number { return n * 2; }
+`,
+      "other.ts": "export {};\n",
+      "main.ts": main,
+    };
+    const { write, watch } = project("watch-other", files);
+    const typesugar = { requiredGuard: "off" };
+    write("package.json", JSON.stringify({ type: "module", private: true, typesugar }));
+    const { finds, stop } = watch();
+    try {
+      await finds([]);
+      write("other.ts", `export const wrong: string = 1;\n`);
+      await finds(["other.ts(1,14) TS2322"]);
+      write("other.ts", "export {};\n");
+      await finds([]);
+      write("main.ts", main.replace("{ v: 2 }", "2"));
+      await finds(["main.ts(3,45) TS2345"]);
     } finally {
       stop();
     }

@@ -18,9 +18,9 @@ A marker for one model only is `/*!TS<code>@source*/` (today's check) or `/*!TS<
 `opaque-missed.ts` does; a case one model gets wrong is listed in that model's known failures in
 the test file instead, with the reason, and runs as `it.fails`.
 
-Today's check reads a file that uses a value which a derive makes (`Point.Eq`, a derived constructor)
-in the expansion, from end to end. So the runner also adds such a use to every case, and then
-today's check must report exactly what the expanded check does, at the same places.
+Today's check takes the errors of a file that uses a value which a derive makes (`Point.Eq`, a derived
+constructor) from a program that has the value. So the runner also adds such a use to every case, and
+then today's check must report exactly what it does without, at the same places.
 
 A case whose result depends on the host says so in its first lines:
 
@@ -74,11 +74,11 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `extension-methods.ts`   | none; TypeScript is given the function calls (helper module `logger.ts`) | `check-build-agreement.test.ts` |
 | `extension-objects.ts`   | none; the same                                             | new (PEP-070)                           |
 | `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
-| `derive-companion.ts`    | none; checked in the expansion                             | `cli-companion-access.test.ts`          |
+| `derive-companion.ts`    | none; checked with the companions in the program           | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
 | `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
-| `derived-made.ts`        | none; checked in the expansion                             | new                                     |
-| `derived-directives.ts`  | none; checked in the expansion                             | new                                     |
+| `derived-made.ts`        | none; checked with the companions in the program           | new                                     |
+| `derived-directives.ts`  | none; checked with the companions in the program           | new                                     |
 | `unused-imports.ts`      | JSDocDeriveImport                                          | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |

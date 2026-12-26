@@ -263,12 +263,13 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
   });
 
   // Every rule has a case that needs it (fixtures/check-corpus/README.md),
-  // so the expanded check is measured against everything the rules hide.
+  // so the expanded check is measured against everything the rules hide. Not
+  // DerivedDeclarationReference: the files that need it are checked with what
+  // the derives make in the program, where there is nothing to hide.
   it("hides an error with every rule", () => {
     expect([...run.suppressedRules].sort()).toEqual([
       "ComprehensionBlock",
       "ContractBlock",
-      "DerivedDeclarationReference",
       "ExtensionImport",
       "ExtensionMethodCall",
       "JSDocDeriveImport",
@@ -544,10 +545,13 @@ export const a = Some(3).map((x) => x + 1);
   }
 });
 
+/** What such a file reports besides: a call that a macro left, where the macro says so as well. */
+const LEFT_AS_METHOD: Record<string, string[]> = { "typeclass-methods.ts": ["TS2339@19:68"] };
+
 /**
- * Today's check reads a file that uses a value which a derive makes in the expansion, from end to
- * end. With such a use added to it, a case reports what the expanded check does: no error that is
- * in the source as written gets lost, and each is still at its place there.
+ * Today's check takes the errors of a file that uses a value which a derive makes from a program
+ * that has the value (transformer-core's derived-check.ts). With such a use added to it, a case
+ * reports what it does without: none gets lost, none is added, and each is still at its place.
  */
 describe.skipIf(!hasBuild)("check corpus: with a use of a derived companion in each file", () => {
   let run: ReturnType<typeof cli>;
@@ -575,14 +579,13 @@ export const isUsed = Used.Eq.equals({ x: 1 }, { x: 1 });
   });
 
   for (const f of caseFiles) {
-    const known = EXPANDED_KNOWN_FAILURES[f];
+    const known = SOURCE_KNOWN_FAILURES[f];
     (known ? it.fails : it)(
       `${f}: reports exactly its marked errors${known ? ` (fails: ${known})` : ""}`,
       () => {
         const text = fs.readFileSync(path.join(casesDir, f), "utf-8");
-        expect(errorsIn(run.reported, `src/${f}`), run.output).toEqual(
-          expectedErrors(text, "expanded")
-        );
+        const errors = [...expectedErrors(text, "source"), ...(LEFT_AS_METHOD[f] ?? [])];
+        expect(errorsIn(run.reported, `src/${f}`), run.output).toEqual(errors.sort());
       }
     );
   }

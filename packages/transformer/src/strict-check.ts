@@ -32,10 +32,13 @@ import {
 } from "@typesugar/core";
 import {
   type CheckExpandedProgramParams,
+  checkWithDerivedCode,
+  type CheckWithDerivedCodeResult,
   copyCompilerOptions,
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  type HiddenDiagnostic,
   leftAsMethod,
   NO_SURE_VALUE,
   reusableSourceFile,
@@ -640,52 +643,84 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
 /** The rules that hide the names a `match` arm binds. */
 const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
 
-/**
- * The files that use a value which a derive makes: `Point.Eq`,
- * or the constructor `Circle`, of this file or another. As written it isn't
- * there, so what TypeScript says of the file isn't what it says of one with the
- * value written by hand: not only at the use, but of all that is made from it
- * (`[1].map(Point)[0].x`, "is of type 'unknown'"). All the TypeScript errors of
- * such a file come from its expansion, as `check --strict` takes those of every
- * file.
- *
- * Such a use is an error as written, so only a file with one is looked at. When
- * the import or export of one is the error, the DerivedDeclarationReference rule
- * hides it.
- */
-function filesWithDerivedValues(
-  suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
-  reported: readonly ts.Diagnostic[],
-  program: ts.Program
-): Set<ts.SourceFile> {
-  const checker = program.getTypeChecker();
-  const found = new Set<ts.SourceFile>();
-  for (const { diagnostic, rule } of suppressed) {
-    if (diagnostic.file && rule === "DerivedDeclarationReference") found.add(diagnostic.file);
-  }
-  for (const file of new Set(reported.map((d) => d.file))) {
-    // An error can also be in the tsconfig, which is no file of the program.
-    if (!file || found.has(file) || program.getSourceFile(file.fileName) !== file) continue;
-    if (usesDerivedValue(checker, file)) found.add(file);
-  }
-  return found;
+/** What the check of the source found, at places in the program's texts. */
+export interface SourceErrors {
+  readonly diagnostics: readonly ts.Diagnostic[];
+  /** What the suppression rules hid. */
+  readonly suppressed: readonly HiddenDiagnostic[];
+  readonly blindSpots: BlindSpots;
 }
+
+/**
+ * The errors of the source: those of `program`, and for `derivedFiles`
+ * (`filesWithDerivedValues`) those of a program with what the derives made in it
+ * (transformer-core's derived-check.ts). `reported` and `suppressed` are what the rules left and hid
+ * of the errors of `program`; `tidy` does to the new ones what else the host did to those.
+ */
+export function checkSource(params: {
+  program: ts.Program;
+  host: ts.CompilerHost;
+  rootNames?: readonly string[];
+  expanded: ReadonlyMap<string, ExpandedCheckFile>;
+  derivedFiles: ReadonlySet<string>;
+  reported: readonly ts.Diagnostic[];
+  suppressed: readonly HiddenDiagnostic[];
+  tidy: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
+}): SourceErrors {
+  const { program, derivedFiles: files, reported, suppressed } = params;
+  if (files.size === 0) {
+    const blindSpots = expandedCheckRegions(suppressed, program);
+    return { diagnostics: reported, suppressed, blindSpots };
+  }
+  const checked = checkWithDerivedCode({
+    ...params,
+    files,
+    key: (fileName) => path.resolve(fileName),
+    filter: (ds, withDerived, onHidden) => {
+      if (getDiagnosticSuppressionRules().length === 0) return ds;
+      ensureTypeRewriteProviders();
+      const fileOf = (name: string) => withDerived.getSourceFile(name);
+      const checker = withDerived.getTypeChecker();
+      return filterDiagnostics(ds, checker, fileOf, { program: withDerived }, onHidden);
+    },
+  });
+  const isElsewhere = ({ file, start, code }: ts.Diagnostic): boolean =>
+    !file ||
+    !files.has(path.resolve(file.fileName)) ||
+    program.getSyntacticDiagnostics(file).some((d) => d.start === start && d.code === code);
+  const hidden = [
+    ...suppressed.filter(({ diagnostic }) => isElsewhere(diagnostic)),
+    ...checked.suppressed,
+  ];
+  // The rules hide an error about code that the macros rewrite. The macros had no type for a
+  // derived value, so what a rule only hides now, they may have left.
+  const asWritten = new Set(suppressed.map(({ diagnostic }) => placeOf(diagnostic)));
+  const newlyHidden = checked.suppressed.map(({ diagnostic }) => placeOf(diagnostic));
+  const mayBeLeft = new Set(newlyHidden.filter((place) => !asWritten.has(place)));
+  return {
+    diagnostics: [...reported.filter(isElsewhere), ...params.tidy(checked.diagnostics)],
+    suppressed: hidden,
+    blindSpots: expandedCheckRegions(hidden, program, {
+      files,
+      mayBeLeft,
+      placeOf: checked.placeOf,
+    }),
+  };
+}
+
+const placeOf = ({ file, start, code }: ts.Diagnostic): string =>
+  `${file && path.resolve(file.fileName)}:${start}:${code}`;
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
 export interface BlindSpots {
   /** The files (absolute paths) with any. */
   readonly files: ReadonlySet<string>;
-  /** Those of them that are one from end to end: the source's TypeScript errors there don't count. */
-  readonly whole: ReadonlySet<string>;
-  /** Files that would be `whole`, but for a syntax error in them: the expanded check says nothing. */
-  readonly unparsed: ReadonlySet<string>;
   /** Is `d` (positioned in its file's source text) in one? */
   covers(d: ts.Diagnostic): boolean;
 }
 
 /**
- * Where the expanded check reports, by default: the files that use a value a
- * derive makes ({@link filesWithDerivedValues}), the constructs whose bound
+ * Where the expanded check reports, by default: the constructs whose bound
  * names the suppression filter hid ({@link blindSpotRegions}), the `@impl`
  * instances ({@link instanceRegions}), and, anywhere in a file where the
  * filter hid a name a `match` arm binds, code about a value that is `any` as
@@ -697,64 +732,57 @@ export interface BlindSpots {
  * ({@link failsWhenRun}). The expansion can lose a part of its type (`Either<unknown, number>` for
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
- * `reported`: what the filter left of TypeScript's errors.
+ * And in a file with a derived value (`derived`), for which the macros had no type, what they left as
+ * it was: an extension called on it as a method, and the errors of `mayBeLeft` that the expansion
+ * still has (`V(1) + V(2)`).
  */
 export function expandedCheckRegions(
-  suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
-  reported: readonly ts.Diagnostic[],
-  program: ts.Program
-): BlindSpots {
-  const whole = new Set<string>();
-  const unparsed = new Set<string>();
-  for (const file of filesWithDerivedValues(suppressed, reported, program)) {
-    const isParsed = program.getSyntacticDiagnostics(file).length === 0;
-    (isParsed ? whole : unparsed).add(path.resolve(file.fileName));
+  suppressed: readonly HiddenDiagnostic[],
+  program: ts.Program,
+  derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
+    readonly files: ReadonlySet<string>;
+    readonly mayBeLeft: ReadonlySet<string>;
   }
+): BlindSpots {
   const regions = blindSpotRegions(suppressed);
   for (const [file, spans] of instanceRegions(program)) {
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
   const withMatch = new Set<string>();
-  const withComprehension = new Set<string>();
+  const withUntyped = new Set(derived?.files);
   for (const { diagnostic, rule } of suppressed) {
     if (!diagnostic.file) continue;
     const file = path.resolve(diagnostic.file.fileName);
     if (MATCH_RULES.has(rule)) withMatch.add(file);
-    if (rule === "ComprehensionBlock") withComprehension.add(file);
+    if (rule === "ComprehensionBlock") withUntyped.add(file);
   }
+  const checker = program.getTypeChecker();
   return {
-    files: new Set([...whole, ...regions.keys(), ...withMatch, ...withComprehension]),
-    whole,
-    unparsed,
+    files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
     covers(d) {
       if (!d.file || d.start === undefined) return false;
       const { start } = d;
       const file = path.resolve(d.file.fileName);
-      return (
-        whole.has(file) ||
-        !!regions.get(file)?.some(([s, e]) => s <= start && start < e) ||
-        ((withMatch.has(file) || (withComprehension.has(file) && failsWhenRun(d))) &&
-          isUntypedAsWritten(d, program.getTypeChecker()))
-      );
+      if (derived?.mayBeLeft.has(placeOf(d))) return true;
+      if ("hiddenByRule" in d) return false;
+      if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
+      if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
+      if (!withMatch.has(file)) return false;
+      const place = derived?.placeOf(d.file, start);
+      return place
+        ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
+        : isUntypedAsWritten(d, checker);
     },
   };
 }
 
-/** The errors of the source as written that `blindSpots` doesn't leave to the expanded check. */
-export function errorsAsWritten(
-  diagnostics: readonly ts.Diagnostic[],
-  { whole, unparsed }: BlindSpots,
+/** Must the program be expanded for {@link checkSource} and its blind spots? */
+export function needsExpansion(
+  suppressed: readonly HiddenDiagnostic[],
+  derivedFiles: ReadonlySet<string>,
   program: ts.Program
-): ts.Diagnostic[] {
-  return diagnostics.filter((d) => {
-    const name = d.file && path.resolve(d.file.fileName);
-    if (!d.file || !name) return true;
-    if (!unparsed.has(name)) return !whole.has(name);
-    const isSyntaxError = program
-      .getSyntacticDiagnostics(d.file)
-      .some(({ start, code }) => start === d.start && code === d.code);
-    return isSyntaxError || !isAboutDerivedValue(d, program.getTypeChecker());
-  });
+): boolean {
+  return derivedFiles.size > 0 || expandedCheckRegions(suppressed, program).files.size > 0;
 }
 
 /** Is `d` in a statement that uses a value which a derive makes? */
@@ -787,17 +815,16 @@ export function filterByRules(
  * is one the macros rewrite; one still in the expansion they did not rewrite
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
  * would throw when run, so it is reported, with what to write. `source` is the
- * program as written, whose imports say what an extension is. The rules hide
- * nothing in the files of `whole` ({@link BlindSpots.whole}).
+ * program as written, whose imports say what an extension is. What the rules hide is marked
+ * (`hiddenByRule`), for {@link BlindSpots.covers}.
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
   program: ts.Program,
-  source: ts.Program,
-  whole: ReadonlySet<string>
+  source: ts.Program
 ): readonly ts.Diagnostic[] {
   const unexpanded = new Set<ts.Diagnostic>();
-  const ofWhole: ts.Diagnostic[] = [];
+  const hidden: ts.Diagnostic[] = [];
   const rest = filterDiagnostics(
     diagnostics,
     program.getTypeChecker(),
@@ -805,10 +832,10 @@ export function filterExpandedDiagnostics(
     { program },
     (d, rule) => {
       if (rule === "ExtensionMethodCall") unexpanded.add(d);
-      else if (d.file && whole.has(path.resolve(d.file.fileName))) ofWhole.push(d);
+      else hidden.push(Object.assign({}, d, { hiddenByRule: true }));
     }
   );
-  const reported = [...rest, ...unexpanded, ...ofWhole];
+  const reported = [...rest, ...unexpanded];
   const callees = new Map<ts.PropertyAccessExpression, ts.Diagnostic>();
   // The error about the name says it, or else the one about the value.
   for (const part of ["name", "expression"] as const) {
@@ -819,7 +846,7 @@ export function filterExpandedDiagnostics(
     }
   }
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
-  return reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d));
+  return [...reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d)), ...hidden];
 }
 
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */
@@ -875,18 +902,15 @@ export function onlyBlindSpots(
   program: ts.Program,
   macroDiagnostics: readonly ts.Diagnostic[]
 ): Partial<CheckExpandedProgramParams> {
-  const { files, whole } = blindSpots;
   return {
     // Changed by the macros or not: a file that only uses a value another
     // file's comprehension makes has a blind spot too.
-    files,
-    whole,
+    files: blindSpots.files,
     macroDiagnostics,
-    filterDiscarded: (ds) => filterByRules(ds, program),
     filterRaw: (ds, p) => {
       if (getDiagnosticSuppressionRules().length === 0) return ds;
       ensureTypeRewriteProviders();
-      return filterExpandedDiagnostics(ds, p, program, whole);
+      return filterExpandedDiagnostics(ds, p, program);
     },
     keepAtProgramPosition: (d) => blindSpots.covers(d),
   };

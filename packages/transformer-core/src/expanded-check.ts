@@ -66,6 +66,7 @@ import {
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
+import type { DerivedCode } from "./derived-code.js";
 import type { OriginSpan } from "./origin-tags.js";
 import type { ErrorsIfOptional } from "./structural-uses.js";
 import { leftGlobalCalls } from "./left-method-calls.js";
@@ -79,6 +80,8 @@ export interface ExpandedCheckFile {
   readonly map: () => RawSourceMap | null;
   /** The printed span of each macro output root (origin-tags.ts), made on demand. */
   readonly origins?: () => readonly OriginSpan[];
+  /** What the derives made (derived-code.ts), for the check of the source, made on demand. */
+  readonly derived?: () => DerivedCode | undefined;
   /** The TypeScript that the JavaScript is written from, where that isn't `text`: what is erased is gone. */
   readonly erased?: { readonly text: string; readonly map: () => RawSourceMap | null };
   /** Which of its member reads the JavaScript doesn't have (core's erased-expression.ts). */
@@ -163,11 +166,6 @@ export interface CheckExpandedProgramParams {
    * and unused directives are left to it.
    */
   readonly keepAtProgramPosition?: (d: ts.Diagnostic) => boolean;
-  /**
-   * With `keepAtProgramPosition`: the keys of the files that the source check
-   * leaves to this one, which get every policy.
-   */
-  readonly whole?: ReadonlySet<string>;
   /** `false`: return B's diagnostics in the expanded text, unmapped (strictOutput). */
   readonly mapPositions?: boolean;
   /** The program B reuses SourceFiles and resolutions from (default: `program`). */
@@ -525,7 +523,7 @@ const EXPECT_ERROR = 0;
  * names B is to report: TypeScript notes on a symbol that it is used, also when a macro only asked
  * A's checker what a name means that the code assigns.
  */
-function makeProgram(request: ExpandedProgramRequest): ExpandedProgram {
+export function makeExpandedProgram(request: ExpandedProgramRequest): ExpandedProgram {
   const { host: base, reuse, options } = request;
   const hasOwnSymbols = (file: ts.SourceFile): boolean =>
     !!(options.noUnusedLocals || options.noUnusedParameters) &&
@@ -581,16 +579,16 @@ export function checkExpandedProgram(
     readFile,
   });
   const inScope = (fileName: string) => !params.files || params.files.has(key(fileName));
-  /** Does the source check report on the file of this key, and this one only what that can't see? */
-  const isPartial = (k: string) => !!params.keepAtProgramPosition && !params.whole?.has(k);
-  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeProgram)({
+  /** Does the source check report on the files, and this one only what that can't see? */
+  const isPartial = !!params.keepAtProgramPosition;
+  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeExpandedProgram)({
     program: A,
     rootNames: params.rootNames ?? A.getRootFileNames(),
     options: copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
     expandedText: lookup,
     withoutDirectives: (f) => mapPositions && lookup(f) !== undefined,
-    isWhole: (f) => inScope(f) && !isPartial(key(f)),
+    isWhole: (f) => inScope(f) && !isPartial,
     reuse,
   });
 
@@ -765,7 +763,9 @@ export function checkExpandedProgram(
     const at = toWritten(aFile, id.getStart(aFile));
     return w.text.slice(at, at + id.text.length) === id.text;
   };
-  const discarded = discardedSpans(A, params, key, isPartial, fileMapOf, writtenIdentifier);
+  const discarded = isPartial
+    ? new Map<string, DiscardedSpan[]>()
+    : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   /**
    * Policy 4 for discarded code: A applied its own directives there, so a
@@ -811,13 +811,13 @@ export function checkExpandedProgram(
   // Every expanded file's directives, so an unused one is reported even in a
   // file with no other diagnostic. Not for the source check, which reports
   // A's own TS2578.
-  for (const sf of B.getSourceFiles()) {
+  for (const sf of isPartial ? [] : B.getSourceFiles()) {
     const k = key(sf.fileName);
     const aFile = A.getSourceFile(sf.fileName);
     if (!aFile || !params.expanded.has(k) || !inScope(sf.fileName) || syntaxBroken.has(k)) {
       continue;
     }
-    if (isPartial(k) || hasDirectives(sf)) continue;
+    if (hasDirectives(sf)) continue;
     const st = directiveStateOf(directiveFiles, writtenFile(aFile));
     for (const dir of st?.directives ?? []) {
       if (directivesUsedByMacro(aFile).written.has(dir.range.pos)) dir.used = true;
@@ -849,7 +849,7 @@ export function checkExpandedProgram(
     if (hasDirectives(sf)) continue;
     erasabilityFromSource.add(k);
     // The source check reports A's.
-    if (isPartial(k)) continue;
+    if (isPartial) continue;
     const found =
       params.unerasable?.(k)?.map((span) => notErasable(writtenFile(aFile), span)) ??
       unerasableSyntax(aFile, B.getCompilerOptions()).map((span) =>
@@ -1074,19 +1074,8 @@ export function checkExpandedProgram(
 
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
-  for (const st of directiveFiles.values()) {
-    if (isUnchecked(st.file) || isPartial(key(st.file.fileName))) continue;
-    for (const dir of st.directives) {
-      if (dir.type !== EXPECT_ERROR || dir.used) continue;
-      unusedDirectives.push({
-        category: ts.DiagnosticCategory.Error,
-        code: UNUSED_EXPECT_ERROR,
-        file: st.file,
-        start: dir.range.pos,
-        length: dir.range.end - dir.range.pos,
-        messageText: "Unused '@ts-expect-error' directive.",
-      });
-    }
+  for (const st of isPartial ? [] : directiveFiles.values()) {
+    unusedDirectives.push(...unusedDirectivesOf(st));
   }
 
   const diagnostics = collapseDuplicates([...fromA, ...kept, ...unusedDirectives], dropped);
@@ -1668,6 +1657,39 @@ function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
   return false;
 }
 
+/** The `@ts-expect-error`s over nothing that TypeScript rejects. */
+function unusedDirectivesOf({ file, directives }: DirectiveState): ts.Diagnostic[] {
+  if (isUnchecked(file)) return [];
+  return directives
+    .filter(({ type, used }) => type === EXPECT_ERROR && !used)
+    .map(({ range }) => ({
+      category: ts.DiagnosticCategory.Error,
+      code: UNUSED_EXPECT_ERROR,
+      file,
+      start: range.pos,
+      length: range.end - range.pos,
+      messageText: "Unused '@ts-expect-error' directive.",
+    }));
+}
+
+/** The directives of `file`, for errors at places in it that are of a program with another text. */
+export class Directives {
+  private readonly state: DirectiveState | undefined;
+
+  constructor(file: ts.SourceFile) {
+    this.state = directiveStateOf(new Map(), file);
+  }
+
+  /** Is there one over `d`? It is used, then. */
+  accept(d: ts.Diagnostic): boolean {
+    return !!this.state && suppressedByDirective(this.state, d);
+  }
+
+  unused(): ts.Diagnostic[] {
+    return this.state ? unusedDirectivesOf(this.state) : [];
+  }
+}
+
 /**
  * A span of discarded code: `[start, end, plain]`. `plain`: code no macro
  * touched (a decorator the printer drops), whose diagnostics skip
@@ -1712,7 +1734,6 @@ function discardedSpans(
   A: ts.Program,
   params: CheckExpandedProgramParams,
   key: (f: string) => string,
-  isPartial: (k: string) => boolean,
   fileMapOf: (k: string, targetText: string) => FileMap | null,
   writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
 ): Map<string, DiscardedSpan[]> {
@@ -1721,7 +1742,7 @@ function discardedSpans(
     if (sf.isDeclarationFile) continue;
     const k = key(sf.fileName);
     const entry = params.expanded.get(k);
-    if (!entry || entry.mapsTo === "written" || isPartial(k)) continue;
+    if (!entry || entry.mapsTo === "written") continue;
     if (params.files && !params.files.has(k)) continue;
     const fm = fileMapOf(k, sf.text);
     if (!fm) continue;

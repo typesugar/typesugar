@@ -48,6 +48,8 @@ function subjectsOf(node: ts.Node): readonly ts.Node[] {
   const p = node.parent;
   if (!p) return [];
   const isName = "name" in p && p.name === node;
+  // `{ value: v }`: the checker has the type for `v`.
+  if (ts.isBindingElement(p) && p.propertyName === node) return [p.name];
   // `value.nme`; the arguments too, where it is the function called.
   if (ts.isPropertyAccessExpression(p) && isName) return [p.expression, ...argumentsOf(p)];
   if (ts.isCallExpression(p) || ts.isNewExpression(p)) return [node, ...argumentsOf(node)];

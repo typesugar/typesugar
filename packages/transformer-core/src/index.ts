@@ -121,6 +121,12 @@ export {
   type WrittenText,
   reusableSourceFile,
 } from "./expanded-check.js";
+export { derivedCodeIn, type DerivedCode } from "./derived-code.js";
+export {
+  checkWithDerivedCode,
+  type CheckWithDerivedCodeResult,
+  type HiddenDiagnostic,
+} from "./derived-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { leftAsMethod, NO_SURE_VALUE, type LeftAsMethod } from "./left-method-calls.js";
 export type { ErrorsIfOptional } from "./structural-uses.js";

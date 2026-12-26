@@ -33,6 +33,7 @@ import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/cor
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import { filesWithDerivedValues } from "./derived-files.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
@@ -41,8 +42,7 @@ import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
 import {
-  errorsAsWritten,
-  expandedCheckRegions,
+  checkSource,
   filterByRules,
   notReportedAsWritten,
   onlyBlindSpots,
@@ -50,8 +50,11 @@ import {
 import { WrittenTexts } from "./written-texts.js";
 import {
   checkExpandedProgram,
+  type DerivedCode,
+  derivedCodeIn,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  type HiddenDiagnostic,
   type OriginSpan,
 } from "@typesugar/transformer-core";
 
@@ -149,6 +152,7 @@ export function captureExpandedSource(
         : null;
       return (made = { map, origins });
     };
+    let derived: { code: DerivedCode | undefined } | undefined;
     let erased: ExpandedCheckFile["erased"];
     if (options.javaScript) {
       const [bare] = ts.transform(annotated, [bareWriteTargets()]).transformed;
@@ -162,6 +166,8 @@ export function captureExpandedSource(
       erased,
       map: () => make().map,
       origins: () => make().origins,
+      derived: () =>
+        original && (derived ??= { code: derivedCodeIn(printed, original, printer) }).code,
       erasedReads: kept?.erasedReads,
     });
     return sourceFile;
@@ -482,7 +488,7 @@ function emitProjectDeclarations(
     // it also decides how a package's import of itself resolves.
     sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
   }
-  const suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
+  const suppressed: HiddenDiagnostic[] = [];
   if (getDiagnosticSuppressionRules().length > 0) {
     // Filtered before the expansion below: register the @opaque types first.
     ensureTypeRewriteProviders();
@@ -495,13 +501,20 @@ function emitProjectDeclarations(
     );
   }
 
+  const derivedFiles = filesWithDerivedValues(suppressed, sourceDiagnostics, program);
   const expanded = expandProgramSources(program, transformerFactory);
-  const asWritten = withoutUsedDirectives(sourceDiagnostics);
-  const blindSpots = expandedCheckRegions(suppressed, asWritten, program);
-  const diagnostics = [
-    ...ofLabels(),
-    ...texts.diagnostics([...errorsAsWritten(asWritten, blindSpots, program), ...macroDiagnostics]),
-  ];
+  const { diagnostics: asWritten, blindSpots } = checkSource({
+    program,
+    host,
+    rootNames: parsed.fileNames,
+    expanded,
+    derivedFiles,
+    reported: withoutUsedDirectives(sourceDiagnostics),
+    suppressed,
+    tidy: withoutUsedDirectives,
+  });
+  const writtenTs = texts.diagnostics(asWritten);
+  const diagnostics = [...ofLabels(), ...writtenTs, ...texts.diagnostics(macroDiagnostics)];
   if (blindSpots.files.size > 0) {
     // As `check`: what the rules hid, and `@impl` instances, are checked in the expansion.
     const checked = checkExpandedProgram({
@@ -514,7 +527,7 @@ function emitProjectDeclarations(
       written: (k) => texts.of(k),
       ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
     });
-    diagnostics.push(...notReportedAsWritten(diagnostics, checked.diagnostics));
+    diagnostics.push(...notReportedAsWritten(writtenTs, checked.diagnostics));
   }
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;

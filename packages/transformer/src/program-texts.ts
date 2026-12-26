@@ -166,14 +166,26 @@ interface ReleasingHost extends ts.CompilerHost {
 
 /** The files with the texts of `writeProgramCalls`, for the programs of `watch`. */
 export class WrittenFiles {
+  /**
+   * The file of each text that was asked for since the last `releasing`, and those from before it.
+   * A chain of calls takes a round for each link, so a file has several texts in one go. The same
+   * text has to give the same file the next time: the builder keeps the errors of a file whose text
+   * hasn't changed, and they point to the file.
+   */
   private files = new Map<string, ts.SourceFile>();
+  private before = new Map<string, ts.SourceFile>();
   /** The host's own file, by the one that a program has in its place. */
   private readonly ownFiles = new WeakMap<ts.SourceFile, ts.SourceFile>();
 
   constructor(private readonly key: (fileName: string) => string) {}
 
-  /** `host`, which stops watching a file of its own once a program has gone on without it. */
+  /**
+   * `host` for the first program of a cycle of `watch`, which stops watching a file of its own once
+   * a program has gone on without it.
+   */
   releasing(host: ReleasingHost): ReleasingHost {
+    this.before = this.files;
+    this.files = new Map();
     return {
       ...host,
       onReleaseOldSourceFile: (file, ...rest) =>
@@ -183,19 +195,19 @@ export class WrittenFiles {
 
   /** `host`, with `texts` in place of those that it reads. */
   serving(host: ts.CompilerHost, texts: ReadonlyMap<string, string>): ts.CompilerHost {
-    const files = new Map([...this.files].filter(([key]) => texts.has(key)));
-    this.files = files;
+    const { files, before } = this;
     const written = (own: ts.SourceFile, options: Parameters<typeof host.getSourceFile>[1]) => {
       const key = this.key(own.fileName);
       const text = texts.get(key);
       if (text === undefined) return own;
-      let file = files.get(key);
-      if (file?.text !== text) {
+      const at = `${key}\0${text}`;
+      let file = files.get(at) ?? before.get(at);
+      if (!file) {
         file = ts.createSourceFile(own.fileName, text, options, true);
         // By which the builder knows a file that has changed.
         Object.assign(file, { version: ts.sys.createHash?.(text) ?? text });
-        files.set(key, file);
       }
+      files.set(at, file);
       this.ownFiles.set(file, own);
       return file;
     };

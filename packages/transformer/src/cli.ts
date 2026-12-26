@@ -40,14 +40,17 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
+import { filesWithDerivedValues } from "./derived-files.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
 import {
   type BlindSpots,
-  errorsAsWritten,
+  checkSource,
   expandedCheckRegions,
   filterByRules,
+  needsExpansion,
   notReportedAsWritten,
   onlyBlindSpots,
+  type SourceErrors,
 } from "./strict-check.js";
 import {
   collectDiagnosticSets,
@@ -942,7 +945,11 @@ function build(options: CliOptions): void {
       expandedMode ||
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
-      expandedCheckRegions(suppressed, tsDiagnostics, program).files.size > 0;
+      needsExpansion(
+        suppressed,
+        filesWithDerivedValues(suppressed, tsDiagnostics, program),
+        program
+      );
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
     const expansion = { print, after, javaScript };
@@ -996,6 +1003,8 @@ function build(options: CliOptions): void {
   ];
 
   let allDiagnostics: ts.Diagnostic[];
+  /** Not with `--strict`, whose errors are all the expanded check's. */
+  let source: SourceErrors | undefined;
   let expandedResult: CheckExpandedProgramResult | undefined;
   /** Program B of the project's own TypeScript, which writes the output too. */
   let program7: ProgramOf7 | undefined;
@@ -1078,8 +1087,17 @@ function build(options: CliOptions): void {
     // by the same checker, filtered by the rules, and what lies inside those
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
-    const blindSpots = expandedCheckRegions(suppressed, tsDiagnostics, program);
-    const sourceDiagnostics = errorsAsWritten(tsDiagnostics, blindSpots, program);
+    source = checkSource({
+      program,
+      host,
+      rootNames: config.fileNames,
+      expanded: expandedSources,
+      derivedFiles: filesWithDerivedValues(suppressed, tsDiagnostics, program),
+      reported: tsDiagnostics,
+      suppressed,
+      tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
+    });
+    const { diagnostics: sourceDiagnostics, blindSpots } = source;
     if (blindSpots.files.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1142,7 +1160,7 @@ function build(options: CliOptions): void {
     { program, texts },
     config.fileNames.length,
     options.showSuppressedDiagnostics
-      ? texts.diagnostics(suppressed.map((s) => s.diagnostic))
+      ? texts.diagnostics((source?.suppressed ?? suppressed).map((s) => s.diagnostic))
       : undefined
   );
   if (diagnosticSetsFile) {
@@ -1156,8 +1174,11 @@ function build(options: CliOptions): void {
       program,
       expanded: expandedSources,
       aRaw: aRawDiagnostics,
-      aAfterRules: tsDiagnostics,
-      aSuppressed: suppressed,
+      source: source ?? {
+        diagnostics: tsDiagnostics,
+        suppressed,
+        blindSpots: expandedCheckRegions(suppressed, program),
+      },
       reported: allDiagnostics,
       toWritten: texts.diagnostic,
     });
@@ -1320,10 +1341,24 @@ function watch(options: CliOptions): void {
   /** What TypeScript says in this cycle: of the source, and of the expansion where that can't see. */
   const typeErrors = (program: ts.Program): ts.Diagnostic[] => {
     if (expandedMode) return [...texts.diagnostics(tsDiagnostics), ...expandedCheck(program)];
-    const blindSpots = expandedCheckRegions(suppressed, tsDiagnostics, program);
-    const written = texts.diagnostics(errorsAsWritten(tsDiagnostics, blindSpots, program));
+    const { diagnostics, blindSpots } = checkSource({
+      program,
+      host: hostOf(program),
+      expanded: expandedSources,
+      derivedFiles: filesWithDerivedValues(suppressed, tsDiagnostics, program),
+      reported: tsDiagnostics,
+      suppressed,
+      tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
+    });
+    const written = texts.diagnostics(diagnostics);
     if (blindSpots.files.size === 0) return written;
     return [...written, ...notReportedAsWritten(written, expandedCheck(program, blindSpots))];
+  };
+  /** Every file as `program` read it (preprocessed), so that another program reuses its SourceFiles. */
+  const hostOf = (program: ts.Program): ts.CompilerHost => {
+    const host = createProjectHost(program.getCompilerOptions());
+    host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
+    return host;
   };
   const expandedCheck = (program: ts.Program, blindSpots?: BlindSpots): ts.Diagnostic[] => {
     // --check=expanded: the whole program expanded now, as `check` does, not
@@ -1341,10 +1376,7 @@ function watch(options: CliOptions): void {
     }
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    // Every other file as this program read it (preprocessed), so the
-    // expanded program reuses its SourceFiles.
-    const host = createProjectHost(program.getCompilerOptions());
-    host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
+    const host = hostOf(program);
     try {
       const startedAt = performance.now();
       const result = checkExpandedProgram({

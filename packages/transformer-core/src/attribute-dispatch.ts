@@ -24,6 +24,7 @@ import {
 import { withDeriveMembers, type DeriveMember } from "@typesugar/macros";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
+import { markDerived } from "./origin-tags.js";
 import { reportRenamedMacro } from "./retired-names.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
@@ -144,6 +145,7 @@ export function expandAttributeSources(
         ? expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args, members)
         : undefined;
       if (derives) {
+        markDerived(derives, declaration as ts.DeclarationStatement);
         extras.push(...derives);
         // Several @derive sources: functions before namespaces (TS2434).
         extras.splice(0, extras.length, ...functionsFirst(extras));
@@ -223,8 +225,15 @@ export function expandAttributeSources(
   }
 
   if (members.length > 0 && isTypeDeclaration(declaration) && declaration.name) {
+    const before = new Set<ts.Node>(ts.isClassLike(current) ? current.members : extras);
     const written = withDeriveMembers(current, declaration.name.text, members, extras);
-    current = written.target;
+    const { target: made } = written;
+    const all = ts.isClassLike(made) ? made.members : written.extras;
+    markDerived(
+      all.filter((node) => !before.has(node)),
+      declaration
+    );
+    current = made;
     extras.splice(0, extras.length, ...written.extras);
   }
 

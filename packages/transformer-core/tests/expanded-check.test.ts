@@ -284,7 +284,7 @@ describe("checkExpandedProgram: policy 4, what a macro's error used and said", (
   const a = `${DECL}// @ts-expect-error\nexport const v = 1;\n// @ts-expect-error\nexport const w = mac(1);\n`;
   const b = `${DECL}export const v = 1;\nexport const w = 42;\n`;
 
-  it("is used, and said by the source check where that reports the macros' own", () => {
+  it("is used, and all of it is left to the source check where there is one", () => {
     const failed = (file: ts.SourceFile): ts.Diagnostic => ({
       category: ts.DiagnosticCategory.Error,
       code: 9101,
@@ -306,8 +306,7 @@ describe("checkExpandedProgram: policy 4, what a macro's error used and said", (
       }).result.diagnostics.map((d) => [d.code, d.start]);
     const unused = [2578, a.indexOf("// @ts")];
     expect(reportedWith({})).toEqual([[9101, a.indexOf("mac(1)")], unused]);
-    const whole = { keepAtProgramPosition: () => true, whole: new Set([FILE]) };
-    expect(reportedWith(whole)).toEqual([unused]);
+    expect(reportedWith({ keepAtProgramPosition: () => true })).toEqual([]);
   });
 });
 
@@ -663,19 +662,17 @@ describe("checkExpandedProgram: policy 8, discarded code", () => {
     expect(filtered).toEqual([2339]);
   });
 
-  it("is off when the caller reports on A itself, but for a file that it leaves to the check", () => {
+  it("is off when the caller reports on A itself", () => {
     const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
     const b = DECL + "declare const u: { name: string };\nexport const v = 42;\n";
-    const reportedWith = (whole: string[]) =>
-      run({
-        a,
-        b,
-        pairs: same(b, a, "mac", "n:", "u:", "v ="),
-        origins: [origin(a, "mac(u.zzz)", b, "42")],
-        extra: { keepAtProgramPosition: () => true, whole: new Set(whole) },
-      }).reported;
-    expect(reportedWith([])).toEqual([]);
-    expect(reportedWith(["/p/a.ts"])).toEqual(["TS2339@zzz"]);
+    const { reported } = run({
+      a,
+      b,
+      pairs: same(b, a, "mac", "n:", "u:", "v ="),
+      origins: [origin(a, "mac(u.zzz)", b, "42")],
+      extra: { keepAtProgramPosition: () => true },
+    });
+    expect(reported).toEqual([]);
   });
 });
 

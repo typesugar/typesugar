@@ -367,6 +367,25 @@ export const both: [string, number] = [1, Point.Eq];
       expect(result.diagnostics.map((d) => d.code)).toEqual([2322, 2322, 2322]);
       expect(result.files).toEqual([]);
     });
+
+    it("returns an error that only the expansion shows where a macro warns too", () => {
+      const source = `import { compileWarning } from "typesugar";
+import "@typesugar/std/syntax/do";
+const lengthOf = (text: string) => text.length;
+export const r = seq: { a << Promise.resolve(1); } yield: lengthOf(compileWarning("why") ?? a);
+`;
+      const dir = makeProject({ outDir: "out" }, { "src/index.ts": source });
+      const { diagnostics, files } = emitDeclarations({ cwd: dir });
+      const at = source.indexOf("compileWarning(");
+      const { Error, Warning } = ts.DiagnosticCategory;
+      expect(diagnostics.map((d) => [d.code, d.category, d.start])).toEqual([
+        [9999, Warning, at],
+        // `compileWarning` gives `undefined`.
+        [2869, Error, at],
+        [2345, Error, at],
+      ]);
+      expect(files).toEqual([]);
+    });
   });
 
   describe("declarations keep an @opaque type the source infers", () => {

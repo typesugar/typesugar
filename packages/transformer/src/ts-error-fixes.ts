@@ -25,6 +25,9 @@ const CANNOT_FIND_NAME_DID_YOU_MEAN = 2552;
 /** "'X' only refers to a type, but is being used as a value here." */
 const TYPE_USED_AS_VALUE = 2693;
 
+/** "Duplicate identifier 'X'." */
+const DUPLICATE_IDENTIFIER = 2300;
+
 // remove-in 0.7.0: REMOVED_OPTIONS, and removedOptionFix with its test and row in cli.md
 /** "Object literal may only specify known properties, and 'x' does not exist in type 'T'." */
 const UNKNOWN_PROPERTY = 2353;
@@ -64,7 +67,8 @@ export function tsErrorFixes(
 
 /**
  * What typesugar can add to a TypeScript error that has no fix: `Point.Clone`
- * on a type of the file, whose `@derive(Clone)` makes that value.
+ * on a type of the file, whose `@derive(Clone)` makes that value, or another
+ * value `Point` beside the one that a derive makes.
  */
 export function tsErrorHelp(
   code: number,
@@ -72,22 +76,30 @@ export function tsErrorHelp(
   sourceFile: ts.SourceFile,
   program: ts.Program
 ): string | undefined {
-  if (code !== TYPE_USED_AS_VALUE) return undefined;
+  if (code !== TYPE_USED_AS_VALUE && code !== DUPLICATE_IDENTIFIER) return undefined;
   const node = nodeStartingAt(sourceFile, start);
-  const access = node?.parent;
-  if (!node || !ts.isIdentifier(node) || !access || !ts.isPropertyAccessExpression(access)) {
-    return undefined;
-  }
   const file = program.getSourceFile(sourceFile.fileName);
-  const declaration = file?.statements.find(
+  if (!file || !node || !ts.isIdentifier(node)) return undefined;
+  const declaration = file.statements.find(
     (s) =>
       (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === node.text
   );
-  if (!file || !declaration) return undefined;
+  if (!declaration) return undefined;
   const checker = program.getTypeChecker();
+  const derived = deriveNamesOf(checker, declaration);
+  if (code === DUPLICATE_IDENTIFIER) {
+    // A type and a value can share a name, but for this.
+    if (derived.length === 0) return undefined;
+    return (
+      `\`@derive(${derived.join(", ")})\` makes a value \`${node.text}\` beside the type, ` +
+      `so no other value can have that name.`
+    );
+  }
+  const access = node.parent;
+  if (!ts.isPropertyAccessExpression(access)) return undefined;
   const member = access.name.text;
   // It is written, and made nothing: the derive failed, and says so, or is switched off.
-  if (deriveNamesOf(checker, declaration).includes(member)) return undefined;
+  if (derived.includes(member)) return undefined;
   // By what the name means in the file, as `@derive` itself reads it.
   const typeclass = resolveTypeclassNameAt(checker, member, file, program);
   if (!typeclass || !hasGenericDerivation(typeclass)) return undefined;
