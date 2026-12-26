@@ -26,7 +26,8 @@ The instances (`numericRational`, …) are imported for you when the call goes
 through them. When the method is inlined instead, nothing is imported: a type you
 import with `import type` stays a type-only dependency. TypeScript checks the
 source as written, where `a * b` on two objects is an error (TS2362/TS2363, or TS2365
-for `+` and comparisons) whose result it types as `number`. `typesugar check` and
+for `+` and comparisons) whose result it types as `number`, and `===` between two variants of
+a union is one too (TS2367, "no overlap"). `typesugar check` and
 `typesugar build` drop those errors where the operator is rewritten, and the TS2345 /
 TS2322 of its value where the instance type is expected: an argument
 (`rationalToString(product)`), a `return`, a field (`{ total: a * b }`), an arrow body

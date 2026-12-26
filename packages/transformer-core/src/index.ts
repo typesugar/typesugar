@@ -130,7 +130,6 @@ export {
 export { survivingMemberDiagnostics } from "./surviving-members.js";
 export {
   leftAsMethod,
-  leftOperator,
   NO_SURE_VALUE,
   type LeftAsMethod,
 } from "./left-method-calls.js";

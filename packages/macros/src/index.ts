@@ -467,6 +467,7 @@ export {
   isDerivedValueSymbol,
   isInstantiatedModule,
   namesOfDerivedValues,
+  operatorRewritesIn,
   usesDerivedValue,
   statementsOf,
   comprehensionBindSource,

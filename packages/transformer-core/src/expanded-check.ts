@@ -1501,7 +1501,7 @@ function bindingsAsWritten(
   const unused: ts.Identifier[] = [];
   for (const n of names) {
     if (isSyntheticNode(n)) return { names: names.length, unused: names };
-    if (isImportUsedByJSDocTag(n)) continue;
+    if (isImportUsedByJSDocTag(n, checker)) continue;
     const s = checker.getSymbolAtLocation(n);
     if (s) pending.set(s, n);
     else unused.push(n);

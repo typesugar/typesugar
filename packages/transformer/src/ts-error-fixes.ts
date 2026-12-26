@@ -25,8 +25,11 @@ const CANNOT_FIND_NAME_DID_YOU_MEAN = 2552;
 /** "'X' only refers to a type, but is being used as a value here." */
 const TYPE_USED_AS_VALUE = 2693;
 
-/** "Duplicate identifier 'X'." */
-const DUPLICATE_IDENTIFIER = 2300;
+/**
+ * "Duplicate identifier 'X'", and what else TypeScript says of two declarations of one name that
+ * can't be merged: by their order, by their exports, as an import, an enum or a default export.
+ */
+const CANT_BE_MERGED: ReadonlySet<number> = new Set([2300, 2395, 2434, 2440, 2451, 2567, 2652]);
 
 // remove-in 0.7.0: REMOVED_OPTIONS, and removedOptionFix with its test and row in cli.md
 /** "Object literal may only specify known properties, and 'x' does not exist in type 'T'." */
@@ -76,23 +79,30 @@ export function tsErrorHelp(
   sourceFile: ts.SourceFile,
   program: ts.Program
 ): string | undefined {
-  if (code !== TYPE_USED_AS_VALUE && code !== DUPLICATE_IDENTIFIER) return undefined;
+  const isClash = CANT_BE_MERGED.has(code);
+  if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
   const node = nodeStartingAt(sourceFile, start);
   const file = program.getSourceFile(sourceFile.fileName);
   if (!file || !node || !ts.isIdentifier(node)) return undefined;
-  const declaration = file.statements.find(
-    (s) =>
-      (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === node.text
-  );
-  if (!declaration) return undefined;
   const checker = program.getTypeChecker();
-  const derived = deriveNamesOf(checker, declaration);
-  if (code === DUPLICATE_IDENTIFIER) {
-    // A type and a value can share a name, but for this.
+  const declarations = file.statements.filter(
+    (s) =>
+      (ts.isInterfaceDeclaration(s) ||
+        ts.isTypeAliasDeclaration(s) ||
+        (isClash && ts.isClassDeclaration(s))) &&
+      s.name?.text === node.text
+  );
+  if (declarations.length === 0) return undefined;
+  const derived = declarations.flatMap((declaration) => deriveNamesOf(checker, declaration));
+  if (isClash) {
     if (derived.length === 0) return undefined;
+    // Not of one that is there without the derive.
+    const asWritten = program.getSemanticDiagnostics(file);
+    if (asWritten.some((d) => d.code === code && d.start === start)) return undefined;
+    const members = derived.map((name) => `\`${name}\``).join(", ");
     return (
-      `\`@derive(${derived.join(", ")})\` makes a value \`${node.text}\` beside the type, ` +
-      `so no other value can have that name.`
+      `\`@derive(${derived.join(", ")})\` makes a \`namespace ${node.text}\` with ${members} in ` +
+      `it, and TypeScript can't merge it with the other declaration.`
     );
   }
   const access = node.parent;

@@ -5,7 +5,8 @@
  *
  * It doesn't for an extension that is declared on a built-in type as well: `@typesugar/std` has
  * `declare global { interface Number { clamp(...): number } }`, so that `(150).clamp(0, 100)`
- * type-checks as written. Those are found here ({@link leftGlobalCalls}).
+ * type-checks as written. Those are found here ({@link leftGlobalCalls}), and so are operators on a
+ * value that had no type yet ({@link leftOperators}).
  */
 
 import * as ts from "typescript";
@@ -24,10 +25,14 @@ import {
   hasExtensionNamed,
   isGlobalAugmentationStub,
   operatorActivation,
+  operatorRewritesIn,
 } from "@typesugar/macros";
 
 /** TypeScript's "Property '{0}' does not exist on type '{1}'." */
 const NO_SUCH_PROPERTY = 2339;
+
+/** TypeScript's "Operator '{0}' cannot be applied to types '{1}' and '{2}'." */
+const OPERATOR_CANNOT_BE_APPLIED = 2365;
 
 /** TypeScript's errors about a value that a method is called on and that may be missing or anything. */
 export const NO_SURE_VALUE: ReadonlySet<number> = new Set([
@@ -49,12 +54,56 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
   return { ...withAdvice(d, advice), leftAsMethod: true };
 }
 
-/** `d`, about an operator that is left as it was though an instance is for it, with what to write. */
-export function leftOperator(d: ts.Diagnostic): ts.Diagnostic {
+/**
+ * An error for each operator of `written.file` that has an instance only with the types of `derived`:
+ * the same file with what the derives make in it, which the macros don't have. They left `V(1) + V(2)`
+ * and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
+ */
+export function leftOperators(
+  written: { readonly program: ts.Program; readonly file: ts.SourceFile },
+  derived: {
+    readonly program: ts.Program;
+    readonly file: ts.SourceFile;
+    /** Is `node` in the file as written too? */
+    readonly isWritten: (node: ts.Node) => boolean;
+  }
+): ts.Diagnostic[] {
+  const { file } = written;
+  const hasInstance = operatorRewritesIn(derived.program, derived.file);
+  if (!hasInstance || isUnchecked(file)) return [];
+  const isRewritten = operatorRewritesIn(written.program, file);
+  const operationsIn = (from: ts.SourceFile): ts.BinaryExpression[] => {
+    const found: ts.BinaryExpression[] = [];
+    forEachDescendant(from, (n) => void (ts.isBinaryExpression(n) && found.push(n)));
+    return found;
+  };
+  const operations = operationsIn(file);
+  const typed = operationsIn(derived.file).filter(derived.isWritten);
+  const isLeft = (_: ts.Node, i: number) => hasInstance(typed[i]) && !isRewritten?.(operations[i]);
+  const left = operations.filter(isLeft);
+  const checker = derived.program.getTypeChecker();
+  const nameOfType = (node: ts.Node) => checker.typeToString(checker.getTypeAtLocation(node));
   const advice =
-    `typesugar didn't call the instance's method for this operator: ${TYPE_COMES_LATER}. Put the ` +
-    `value in a variable that has a type annotation.`;
-  return withAdvice(d, advice);
+    `typesugar didn't call the instance's method for this operator: ${TYPE_COMES_LATER}. Give the ` +
+    `value a type annotation, or put it in a variable that has one.`;
+  return left.flatMap((operation) => {
+    // Of `a + b + c`, the inner one says it.
+    const parts = [operation.left, operation.right].map((part) => skipWrappers(part));
+    if (left.some((l) => parts.includes(l))) return [];
+    const { operatorToken, left: a, right: b } = typed[operations.indexOf(operation)];
+    const start = operation.getStart(file);
+    const error = {
+      file,
+      start,
+      length: operation.end - start,
+      code: OPERATOR_CANNOT_BE_APPLIED,
+      category: ts.DiagnosticCategory.Error,
+      messageText:
+        `Operator '${ts.tokenToString(operatorToken.kind)}' cannot be applied to types ` +
+        `'${nameOfType(a)}' and '${nameOfType(b)}'.`,
+    };
+    return [withAdvice(error, advice)];
+  });
 }
 
 function withAdvice(d: ts.Diagnostic, advice: string): ts.Diagnostic {

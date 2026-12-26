@@ -501,7 +501,7 @@ function emitProjectDeclarations(
     );
   }
 
-  const derivedFiles = filesWithDerivedValues(suppressed, program);
+  const derivedFiles = filesWithDerivedValues(program);
   const expanded = expandProgramSources(program, transformerFactory);
   const { diagnostics: asWritten, blindSpots } = checkSource({
     program,

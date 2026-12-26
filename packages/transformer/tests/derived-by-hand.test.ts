@@ -209,8 +209,10 @@ const CLASHES = {
   "own-value.ts": besideType("export const /*!TS2300*/P = 1;", "export interface /*!TS2300*/P"),
   "own-function.ts": besideType("export function P() {}", "export interface /*!TS2434*/P"),
   "own-class.ts": besideType("export class P {}", "export interface /*!TS2434*/P"),
-  "own-enum.ts": besideType("export enum /*!TS2567*/P { a }", "export interface /*!TS2567*/P"),
-  "own-default.ts": besideType("export default function P() {}", "export interface /*!TS2434*/P"),
+  "own-default.ts": deriving(`export default function /*!TS2652*/P() {}
+/** @derive(Eq) */
+export interface P { x: number }
+`),
   "own-member.ts": besideType(
     "export namespace P { export const /*!TS2451*/Eq = 1; }",
     "export interface /*!TS2451*/P"
@@ -233,6 +235,15 @@ ${besideType("console.log(P);", "interface P")}`,
 ${besideType("console.log(P);", "interface P")}`,
   "imported-module.ts": `import * as /*!TS2440*/P from "./values.js";
 ${besideType("console.log(P);", "interface P")}`,
+};
+
+/** What the source says of two declarations of one name without the derive. */
+const NOT_MERGED = {
+  "enum.ts": besideType("export enum /*!TS2567*/P { a }", "export interface /*!TS2567*/P"),
+  "default-class.ts": deriving(`export default class /*!TS2652*/P { n = 1; }
+/** @derive(Eq) */
+interface /*!TS2652*/P { x: number }
+`),
 };
 
 /** Values from further out that a derived one hides. As written, there is no error. */
@@ -464,7 +475,67 @@ const one = {} as Numeric<V>;
 /** @impl Numeric<V> */
 export const numV: Numeric<V> = { ...one, add: (a: V, b: V): V => ({ r: a.r + b.r }) };
 export const s: V = /*!TS2365*/V(1) + V(2);
-export const /*!TS2322*/m: V = /*!TS2362*/V(1) * /*!TS2363*/V(2);
+export const m: V = /*!TS2365*/V(1) * V(2);
+export const three: V = /*!TS2365*/V(1) + V(2) + V(3);
+`,
+  // TypeScript itself lets any two objects be compared.
+  "compared.ts": `import type { Destructure, Eq, Ord } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/ord/ops";
+/** @derive(Eq, Ord, Destructure) */
+export interface Version { n: number }
+export const sorted = [3, 1, 2].map(Version).sort((a, b) => (/*!TS2365*/a < b ? -1 : 1));
+export const same = /*!TS2365*/Version(1) === Version(1);
+export const typed = (a: Version, b: Version) => a < b || a === b;
+// @ts-ignore
+export const ignored = Version(1) < Version(2);
+export const own = Version(1) === Version(2); // @ts-no-typesugar operators
+`,
+  // An `Option` has no methods at run time.
+  "opaque.ts": `import type { Destructure } from "@typesugar/std";
+import { Some, type Option } from "@typesugar/fp";
+/** @derive(Destructure) */
+export interface Holder { held: Option<number> }
+export const next = Holder(Some(1)).held./*!TS9228*/map((n: number) => n + 1);
+export const typed = (h: Holder) => h.held.map((n) => n + 1);
+`,
+};
+
+const STORE = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point { x: number }
+export const store = { kinds: [Point], n: 1 };
+`;
+
+/** What is made from a derived value, by way of a `.d.ts` of the project. */
+const DECLARED = {
+  "store.ts": STORE,
+  "between.d.ts": `export { store } from "./store.js";
+`,
+  "uses-store.ts": `import { store } from "./between.js";
+store.kinds[0].Eq./*!TS2339*/missing().n;
+`,
+};
+const DECLARED_GLOBALLY = {
+  "store.ts": STORE,
+  "env.d.ts": `declare global { var store: typeof import("./store.js").store; }
+export {};
+`,
+  "uses-store.ts": `store.kinds[0].Eq./*!TS2339*/missing().n;
+`,
+};
+
+/** The import of a derived constructor, where nothing says that the source has none. */
+const SILENCED = {
+  "shape.ts": VARIANT["shape.ts"],
+  "barrel.d.ts": `export { Circle } from "./shape.js";
+`,
+  "by-barrel.ts": `import { Circle } from "./barrel.js";
+Circle(/*!TS2345*/"no")./*!TS2339*/nope;
+`,
+  "ignored.ts": `// @ts-ignore
+import { Circle } from "./shape.js";
+Circle(/*!TS2345*/"no")./*!TS2339*/nope;
 `,
 };
 
@@ -591,7 +662,7 @@ console.log(JSON.stringify([Item, Shop.same === Shop.Item, Shop.other === Shop.I
   // As the advice on `V(1) + V(2)` says.
   "operator-annotated.ts": {
     text: LEFT["operator.ts"].replace(
-      /^export const s.*$/m,
+      /^export const s[^]*$/m,
       "const a: V = V(1), b: V = V(2);\nconsole.log(JSON.stringify(a + b));"
     ),
     prints: { r: 3 },
@@ -642,10 +713,14 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       DIRECTIVE,
       IMPORTS,
       CLASHES,
+      NOT_MERGED,
       HIDDEN,
       SYNTAX,
       VARIANT,
       MADE,
+      DECLARED,
+      DECLARED_GLOBALLY,
+      SILENCED,
       SILENT,
       TYPES,
       GLOBAL,
@@ -656,34 +731,29 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
 
   it("has an error where the macros left a call or an operator for want of a type", async () => {
     const output = await expectMarked("left", { "makes.ts": MADE["makes.ts"], ...LEFT });
-    expect(output.match(/typesugar didn't call the .*$/gm)).toEqual([
+    const about = (what: string) =>
       expect.stringMatching(
-        /^typesugar didn't call the extension 'loud' here: .* a type annotation\.$/
-      ),
-      expect.stringMatching(
-        /^typesugar didn't call the extension 'twice' here: .* a type annotation\.$/
-      ),
-      expect.stringMatching(
-        /^typesugar didn't call the extension 'keys' here: .* a type annotation\.$/
-      ),
-      // Of `+`, and of the two values of `*`, but not of what that gives.
-      ...Array(3).fill(
-        expect.stringMatching(
-          /^typesugar didn't call the instance's method .* a type annotation\.$/
-        )
-      ),
+        new RegExp(`^typesugar didn't call the ${what} .* a type annotation(, or .*)?\\.$`)
+      );
+    expect(output.match(/typesugar didn't call the .*$/gm)?.sort()).toEqual([
+      about("extension 'keys' here:"),
+      about("extension 'loud' here:"),
+      about("extension 'twice' here:"),
+      ...Array(5).fill(about("instance's method for this operator:")),
     ]);
   });
 
   it("is told why a value can't have the name of a type that derives", async () => {
     const plain = `${USE}export type Twice = 1;\nexport type Twice = 2;\n`;
-    const own = { "own-value.ts": CLASHES["own-value.ts"] };
-    const { cli } = project("clash", { ...own, "point.ts": POINT, "plain.ts": plain });
+    const { cli } = project("clash", { ...CLASHES, "point.ts": POINT, "plain.ts": plain });
     const { output } = await cli("check");
-    const told = output.match(/^.*so no other value can have that name\.$/gm);
-    const why =
-      "`@derive(Eq)` makes a value `P` beside the type, so no other value can have that name.";
-    expect(told?.map((line) => line.slice(line.indexOf("`")))).toEqual([why, why]);
+    const told = [...output.matchAll(/([\w-]+\.ts)\(.*error .*\n {2}= help: (.*)$/gm)];
+    const { "values.ts": _, ...clashing } = CLASHES;
+    expect(new Set(told.map(([, file]) => file)), output).toEqual(new Set(Object.keys(clashing)));
+    const why = (name: string) =>
+      `\`@derive(Eq)\` makes a \`namespace ${name}\` with \`Eq\` in it, and TypeScript can't merge ` +
+      `it with the other declaration.`;
+    expect(new Set(told.map(([, , text]) => text))).toEqual(new Set([why("C"), why("P")]));
   });
 
   it("with `isolatedDeclarations`, has the errors of what is written, and none of the value's", () =>

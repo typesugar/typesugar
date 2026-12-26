@@ -6,11 +6,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import { isProjectSource } from "@typesugar/core";
-import type { HiddenDiagnostic } from "@typesugar/transformer-core";
 import { namesOfDerivedValues, usesDerivedValue } from "@typesugar/macros";
-
-/** "Module has no exported member", which hides the import of a constructor that a derive makes. */
-const NOT_EXPORTED: ReadonlySet<number> = new Set([2305, 2614, 2724]);
 
 /**
  * The files (absolute paths) whose errors TypeScript can't tell from the source as written: those
@@ -20,24 +16,12 @@ const NOT_EXPORTED: ReadonlySet<number> = new Set([2305, 2614, 2724]);
  *
  * All files, if one of these declares something that others see without an import.
  */
-export function filesWithDerivedValues(
-  suppressed: readonly HiddenDiagnostic[],
-  program: ts.Program
-): ReadonlySet<string> {
+export function filesWithDerivedValues(program: ts.Program): ReadonlySet<string> {
   const names = namesOfDerivedValues(program);
   if (names.size === 0) return new Set();
   const checker = program.getTypeChecker();
-  const project = program.getSourceFiles().filter((file) => isProjectSource(program, file));
-  const importing = new Set(
-    suppressed
-      .filter(({ rule, diagnostic: { code } }) => {
-        return rule === "DerivedDeclarationReference" && NOT_EXPORTED.has(code);
-      })
-      .map(({ diagnostic }) => diagnostic.file)
-  );
-  const found = new Set(
-    project.filter((file) => importing.has(file) || usesDerivedValue(checker, file, names))
-  );
+  const project = program.getSourceFiles().filter((file) => isOfProject(program, file));
+  const found = new Set(project.filter((file) => usesDerivedValue(checker, file, names)));
   if (found.size === 0) return new Set();
   const importers = importersOf(checker, project);
   // Those added on the way are looked at as well.
@@ -46,6 +30,16 @@ export function filesWithDerivedValues(
   }
   const files = [...found].some(declaresForOthers) ? project : [...found];
   return new Set(files.map((file) => path.resolve(file.fileName)));
+}
+
+/** Is `file` one of the project's own: also a `.d.ts`, which can import and declare what others use? */
+function isOfProject(program: ts.Program, file: ts.SourceFile): boolean {
+  if (isProjectSource(program, file)) return true;
+  return (
+    file.isDeclarationFile &&
+    !program.isSourceFileFromExternalLibrary(file) &&
+    !program.isSourceFileDefaultLibrary(file)
+  );
 }
 
 /** Is there something in `file` for files that don't import it: a script, or a `declare global`? */

@@ -158,10 +158,11 @@ typesugar check [options]
 > (`fetchAge(user.nme)` in a comprehension). The same goes for an `@impl` instance without a
 > type annotation, which meets its typeclass only in the expansion: a missing or misspelled
 > member is an error at the instance. A file that uses a value which a derive makes (`Point.Eq`, or a
-> constructor from `@derive(Destructure)`), and each file that imports such a file, is checked as if you
-> had written that value below its type.
+> constructor from `@derive(Destructure)`), and each file that imports such a file, directly or through
+> others, is checked as if you had written that value below its type.
 > An extension or an operator on such a value can't be rewritten where typesugar needs its type first
-> (`Point(1).norm()`): that is an error, and says what to write. The editor reports all of these too. An
+> (`Point(1).norm()`, `Point(1) < Point(2)`): that is an error, and says what to write. The editor reports all of these too, except a comparison
+> that can't be rewritten. An
 > [extension](../guides/extension-methods.md) called as a method, `x.f(y)`, is checked as the function call `f(x, y)`. Use `typesugar check`, not `tsc --noEmit`, as the
 > CI type-check: `tsc --noEmit` never runs the transformer, so it type-checks the
 > unexpanded source.

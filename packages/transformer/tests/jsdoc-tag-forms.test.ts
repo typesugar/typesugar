@@ -48,6 +48,16 @@ for (const [name, takesTagArguments] of [
 
 afterAll(() => setCfgConfig({}));
 
+/** A program of one file, `source`, with nothing that it imports. */
+function programOf(source: string) {
+  const fileName = "/virtual/used.ts";
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  const host = ts.createCompilerHost({});
+  host.getSourceFile = (name) => (name === fileName ? file : undefined);
+  const program = ts.createProgram([fileName], { noLib: true, types: [] }, host);
+  return { file, checker: program.getTypeChecker() };
+}
+
 function expand(source: string) {
   const { code, diagnostics } = transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" });
   // TS9232: only a decorator gives it, and `fixed` reads it.
@@ -199,14 +209,27 @@ describe("an import that only a class member's tag uses", () => {
     [`cfgAttr("!debug")`, true],
     ["deprecated", false],
   ])("counts as used by the tag @%s: %s", (tag, used) => {
-    const file = ts.createSourceFile(
-      "/virtual/used.ts",
-      `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`,
-      ts.ScriptTarget.Latest,
-      /* setParentNodes */ true
+    const { file, checker } = programOf(
+      `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`
     );
     const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
-    expect(isImportUsedByJSDocTag((bindings as ts.NamedImports).elements[0].name)).toBe(used);
+    const [{ name }] = (bindings as ts.NamedImports).elements;
+    expect(isImportUsedByJSDocTag(name, checker)).toBe(used);
+  });
+
+  it.each([
+    ["it", "", "Item", true],
+    ["another type, declared nearer", "interface Item {}", "Item", false],
+    ["it, beside a nearer value", "const Item = 1;", "Item", true],
+    ["it by `typeof`, beside a nearer type", "interface Item {}", "typeof Item", true],
+    ["another value by `typeof`", "const Item = 1;", "typeof Item", false],
+  ])("counts as used by a tag whose text means %s", (_, nearer, text, used) => {
+    const { file, checker } = programOf(
+      `import { Item } from "./item";\nnamespace Shop {\n${nearer}\n/** @impl Show<${text}> */\nconst show = 1;\n}\n`
+    );
+    const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
+    const [{ name }] = (bindings as ts.NamedImports).elements;
+    expect(isImportUsedByJSDocTag(name, checker)).toBe(used);
   });
 });
 

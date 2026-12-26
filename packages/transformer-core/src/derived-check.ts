@@ -22,6 +22,7 @@ import {
   makeExpandedProgram,
   NOT_ERASABLE,
 } from "./expanded-check.js";
+import { leftOperators } from "./left-method-calls.js";
 
 /** What is derived and what someone wrote have one name, or can't be merged. */
 const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2451]);
@@ -119,6 +120,7 @@ export function checkWithDerivedCode(
   const { declaration, composite } = program.getCompilerOptions();
   const found: ts.Diagnostic[] = [];
   const ofSyntax: ts.Diagnostic[] = [];
+  const operators: ts.Diagnostic[] = [];
   const unused: ts.Diagnostic[] = [];
   for (const file of program.getSourceFiles()) {
     if (!files.has(key(file.fileName))) continue;
@@ -137,6 +139,13 @@ export function checkWithDerivedCode(
       placedOf.set(d, placed);
       found.push(d);
     }
+    if (written) {
+      const text = texts.get(key(file.fileName));
+      const isWritten = (node: ts.Node) => typeof text?.toSource(node.getStart(file)) !== "object";
+      const left = leftOperators({ program: source, file: written }, { program, file, isWritten });
+      const over = directives || new Directives(written);
+      operators.push(...left.filter((d) => !over.accept(d)));
+    }
     if (directives) unused.push(...directives.unused());
     if (!declaration && !composite) continue;
     for (const d of program.getDeclarationDiagnostics(file)) {
@@ -152,7 +161,7 @@ export function checkWithDerivedCode(
     suppressed.push({ diagnostic: placedOf.get(diagnostic) ?? diagnostic, rule });
   });
   return {
-    diagnostics: [...ofSyntax, ...left.map((d) => placedOf.get(d) ?? d), ...unused],
+    diagnostics: [...ofSyntax, ...left.map((d) => placedOf.get(d) ?? d), ...operators, ...unused],
     suppressed,
     placeOf({ fileName }, start) {
       const file = program.getSourceFile(fileName);

@@ -510,7 +510,8 @@ function derivedTypeclassesAt(
  * is the use of a class or namespace for what it has as written: `new Box()`, or `Shop.open()`. A type
  * whose derive makes a value where there is one, `const Point = 1`, is.
  *
- * `names`, to be quicker: those of {@link namesOfDerivedValues}. No other can be one.
+ * `names`, to be quicker: those of {@link namesOfDerivedValues}. No other can be one. With them, the
+ * import of a constructor that a derive makes counts too, as TypeScript has no type for its name.
  */
 export function usesDerivedValue(
   checker: ts.TypeChecker,
@@ -554,6 +555,7 @@ export function usesDerivedValue(
     switch (n.kind) {
       case ts.SyntaxKind.ImportDeclaration:
       case ts.SyntaxKind.ExportDeclaration:
+        isFound = !!names && namesWhatIsMissing(checker, n as ImportOrExport, names);
         return false;
       case ts.SyntaxKind.StringLiteral:
       case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
@@ -574,6 +576,25 @@ export function usesDerivedValue(
     }
   });
   return isFound;
+}
+
+type ImportOrExport = ts.ImportDeclaration | ts.ExportDeclaration;
+
+/** Does `statement` import, or export again, one of `names` that nothing declares: a constructor? */
+function namesWhatIsMissing(
+  checker: ts.TypeChecker,
+  statement: ImportOrExport,
+  names: ReadonlySet<string>
+): boolean {
+  const clause = ts.isImportDeclaration(statement)
+    ? statement.importClause?.namedBindings
+    : statement.exportClause;
+  if (!clause || ts.isNamespaceImport(clause) || ts.isNamespaceExport(clause)) return false;
+  return clause.elements.some(({ name, propertyName = name }: ts.ImportOrExportSpecifier) => {
+    if (!names.has(propertyName.text)) return false;
+    const symbol = checker.getSymbolAtLocation(name);
+    return !symbol || !targetOf(checker, symbol).declarations;
+  });
 }
 
 /**
@@ -657,7 +678,22 @@ function isReadForWhatItHas(checker: ts.TypeChecker, value: ts.Node): boolean {
   }
   // What lacks one itself, as the `Item` of `Shop.Item`, is looked at for its own name.
   if (!ts.isPropertyAccessExpression(parent)) return false;
-  return checker.getSymbolAtLocation(parent.name) !== undefined;
+  return (
+    checker.getSymbolAtLocation(parent.name) !== undefined && !isInheritedInstead(checker, parent)
+  );
+}
+
+/** Is `access` the `Dog.Clone` that `Dog` inherits as written, where it derives one of its own? */
+function isInheritedInstead(
+  checker: ts.TypeChecker,
+  { expression, name: { text } }: ts.PropertyAccessExpression
+): boolean {
+  const cls = checker.getTypeAtLocation(expression).symbol as ts.Symbol | undefined;
+  if (!cls || !(cls.flags & ts.SymbolFlags.Class)) return false;
+  if (cls.exports?.has(ts.escapeLeadingUnderscores(text))) return false;
+  return expandedDeclarations(cls).some(
+    (d) => ts.isClassDeclaration(d) && companionMembersOf(checker, d).includes(text)
+  );
 }
 
 /** Is `name` read in a type, and not as a value: `p: Shop.Item`, but not `typeof Shop`? */
@@ -1701,13 +1737,13 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
-      _checker: ts.TypeChecker,
+      checker: ts.TypeChecker,
       sourceFile: ts.SourceFile
     ): boolean {
       if (diagnostic.start === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      return reported.length > 0 && reported.every(isImportUsedByJSDocTag);
+      return reported.length > 0 && reported.every((b) => isImportUsedByJSDocTag(b, checker));
     },
   };
 }
@@ -1823,7 +1859,7 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       // TS6192 over `import { Eq, clamp }` when `Eq` serves only a tag and
       // `clamp` only an extension call, and neither rule alone covers both.
       return reported.every(
-        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b)
+        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b, checker)
       );
     },
   };
@@ -3928,6 +3964,9 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 // Rule 6: OperatorOverload — suppress TS2365 for @op operator overloading
 // ===========================================================================
 
+/** TypeScript's "This comparison appears to be unintentional because the types '{0}' and '{1}' have no overlap." */
+const NO_OVERLAP = 2367;
+
 /**
  * The operator-chain typing's hooks for the diagnostic filter: the opt-out
  * scopes from this file's own scan (as the rewrite's `isOperatorRewriteOptedOut`
@@ -3944,6 +3983,22 @@ function filterChainHooks(
       isInOptedOutScope(sourceFile, node, tracker, "extensions"),
     warn: (_node, message) => reportCheckerFailure(rule, message),
   };
+}
+
+/**
+ * Which operators of `sourceFile` typesugar rewrites, going by the types that `program` has. Undefined
+ * if the file activates none.
+ */
+export function operatorRewritesIn(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): ((operation: ts.BinaryExpression) => boolean) | undefined {
+  const { activated, tracker } = operatorActivation(program, sourceFile);
+  if (activated.size === 0) return undefined;
+  const typeChecker = program.getTypeChecker();
+  const ctx = { typeChecker, program, sourceFile } as unknown as MacroContext;
+  const hooks = filterChainHooks(sourceFile, tracker, "OperatorOverload");
+  return (operation) => operatorRewriteResult(ctx, operation, activated, hooks) !== undefined;
 }
 
 /**
@@ -3993,7 +4048,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
     // type 'any', 'number', 'bigint' or an enum type"), reported at the
     // operand -- suppressed exactly when the operator is rewritten
     // (operatorRewriteResult, the rewrite's own decision).
-    errorCodes: [2365, 2362, 2363],
+    // 2367: `card === cash`, two variants of a union, of which the union's
+    // instance can say whether they are equal.
+    errorCodes: [2365, 2362, 2363, NO_OVERLAP],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -4065,6 +4122,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       ) {
         return true;
       }
+      if (diagnostic.code === NO_OVERLAP) return false;
 
       // Not rewritten, but the left operand's type DECLARES `@derive(TC)` for
       // a candidate: the rewrite reports TS9001 at the operator instead

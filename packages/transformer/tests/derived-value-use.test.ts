@@ -6,8 +6,6 @@
 import { describe, it, expect } from "vitest";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { filterDiagnostics } from "@typesugar/core";
-import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { loadMacroPackages } from "../src/macro-loader.js";
 import { filesWithDerivedValues } from "../src/derived-files.js";
 import { cliProjects } from "./cli-project.js";
@@ -48,6 +46,11 @@ const USES = {
   "class to compare": `import { Box } from "./lib.js"; export const is = (v: unknown) => v === Box;`,
   "class to give": `import { Box } from "./lib.js"; export const all = new WeakSet(Box);`,
   "class to test": `import { Box } from "./lib.js"; export const is = Box instanceof Function;`,
+  "class for what it derives, and has inherited": `import type { Eq } from "typesugar";
+class Base { static Eq = 1; }
+/** @derive(Eq) */
+class Sub extends Base { n = 1; }
+export const all = Sub.Eq;`,
   shorthand: `import { Pt } from "./lib.js"; export const all = { Pt };`,
   namespace: `import { Store } from "./lib.js"; export const all = { ...Store };`,
   "class of itself, in a static method": `import type { Eq } from "typesugar";
@@ -190,17 +193,8 @@ describe("the files checked with what the derives make", () => {
 
   /** Those files of `program`, sorted. */
   function foundIn(program: ts.Program): string[] {
-    registerAllDiagnosticSuppressionRules();
-    const suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
-    filterDiagnostics(
-      ts.getPreEmitDiagnostics(program),
-      program.getTypeChecker(),
-      (file) => program.getSourceFile(file),
-      { program },
-      (diagnostic, rule) => suppressed.push({ diagnostic, rule })
-    );
-    const files = filesWithDerivedValues(suppressed, program);
-    return [...files].map((file) => path.basename(file, ".ts")).sort();
+    const files = [...filesWithDerivedValues(program)];
+    return files.map((file) => path.basename(file).replace(/(\.d)?\.ts$/, "")).sort();
   }
 
   it("are those whose code uses one", () => {
@@ -226,7 +220,7 @@ describe("the files checked with what the derives make", () => {
     expect(foundIn(programOf("importers", texts))).toEqual(Object.keys(found).sort());
   });
 
-  it("are those that import or export one again, though a rule hides the only error of that", () => {
+  it("are those that import or export a constructor that the source doesn't have", () => {
     const shapes = `import type { Destructure } from "@typesugar/std";
 /** @derive(Destructure) */
 export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
@@ -237,11 +231,13 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
       "export of none": `export { Circle } from "./off.js";`,
       use: `import { Circle } from "./shapes.js"; export const all = Circle(1);`,
       "exported again": `export { Circle } from "./shapes.js"; export { Vec } from "./lib.js";`,
+      "without an error": `// @ts-ignore\nimport { Circle } from "./shapes.js"; export const all = Circle(1);`,
       type: `import type { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
       "type, as a value is": `import { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
     };
     const program = programOf("imported", texts, { verbatimModuleSyntax: true });
-    expect(foundIn(program)).toEqual(["exported again", "use"]);
+    const found = ["export of none", "exported again", "use", "without an error"];
+    expect(foundIn(program)).toEqual(found);
   });
 
   it("are all, if one of these has something for files that don't import it", () => {
@@ -261,6 +257,19 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
       expect(foundIn(programOf(name, texts, scripts)), name).toEqual(["lib", "other", "uses"]);
     const apart = `export {}; declare global { var one: number; }`;
     expect(foundIn(programOf("no use", { uses, apart }))).toEqual(["uses"]);
+  });
+
+  it("are found through the declaration files of the project too", () => {
+    const uses = `import { Vec } from "./lib.js"; export const all = Vec.Eq;`;
+    const texts = {
+      uses,
+      "between.d": `export { all } from "./uses.js";`,
+      importer: `import { all } from "./between.js"; export const one = all;`,
+      other: `export const other = 1;`,
+    };
+    expect(foundIn(programOf("between", texts))).toEqual(["between", "importer", "uses"]);
+    const env = { uses, "env.d": `declare var made: typeof import("./uses.js").all;` };
+    expect(foundIn(programOf("env", env))).toEqual(["env", "lib", "uses"]);
   });
 
   it("are none where nothing derives", () => {

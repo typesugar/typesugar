@@ -40,7 +40,6 @@ import {
   type ExpandedCheckFile,
   type HiddenDiagnostic,
   leftAsMethod,
-  leftOperator,
   NO_SURE_VALUE,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
@@ -692,24 +691,12 @@ export function checkSource(params: {
     ...suppressed.filter(({ diagnostic }) => isElsewhere(diagnostic)),
     ...checked.suppressed,
   ];
-  // The rules hide an error about code that the macros rewrite. The macros had no type for a
-  // derived value, so what a rule only hides now, they may have left.
-  const asWritten = new Set(suppressed.map(({ diagnostic }) => placeOf(diagnostic)));
-  const newlyHidden = checked.suppressed.map(({ diagnostic }) => placeOf(diagnostic));
-  const mayBeLeft = new Set(newlyHidden.filter((place) => !asWritten.has(place)));
   return {
     diagnostics: [...reported.filter(isElsewhere), ...params.tidy(checked.diagnostics)],
     suppressed: hidden,
-    blindSpots: expandedCheckRegions(hidden, program, {
-      files,
-      mayBeLeft,
-      placeOf: checked.placeOf,
-    }),
+    blindSpots: expandedCheckRegions(hidden, program, { files, placeOf: checked.placeOf }),
   };
 }
-
-const placeOf = ({ file, start, code }: ts.Diagnostic): string =>
-  `${file && path.resolve(file.fileName)}:${start}:${code}`;
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
 export interface BlindSpots {
@@ -733,15 +720,13 @@ export interface BlindSpots {
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
  * And in a file of `derived`, where the macros had no type for some values, what they left as it was:
- * an extension called on one as a method, and the errors of `mayBeLeft` that the expansion still has
- * (`V(1) + V(2)`).
+ * an extension called as a method, and a member of an `@opaque` type.
  */
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
   program: ts.Program,
   derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
     readonly files: ReadonlySet<string>;
-    readonly mayBeLeft: ReadonlySet<string>;
   }
 ): BlindSpots {
   const regions = blindSpotRegions(suppressed);
@@ -763,9 +748,8 @@ export function expandedCheckRegions(
       if (!d.file || d.start === undefined) return false;
       const { start } = d;
       const file = path.resolve(d.file.fileName);
-      if (derived?.mayBeLeft.has(placeOf(d))) return true;
-      if ("hiddenByRule" in d) return false;
       if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
+      if ("leftAsMethod" in d && derived?.files.has(file)) return true;
       if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
       if (!withMatch.has(file)) return false;
       const place = derived?.placeOf(d.file, start);
@@ -811,8 +795,7 @@ export function filterByRules(
  * is one the macros rewrite; one still in the expansion they did not rewrite
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
  * would throw when run, so it is reported, with what to write. `source` is the
- * program as written, whose imports say what an extension is. What the rules hide is marked
- * (`hiddenByRule`), for {@link BlindSpots.covers}, which can have an operator left in the same way.
+ * program as written, whose imports say what an extension is.
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
@@ -820,7 +803,6 @@ export function filterExpandedDiagnostics(
   source: ts.Program
 ): readonly ts.Diagnostic[] {
   const unexpanded = new Set<ts.Diagnostic>();
-  const hidden: ts.Diagnostic[] = [];
   const rest = filterDiagnostics(
     diagnostics,
     program.getTypeChecker(),
@@ -828,10 +810,6 @@ export function filterExpandedDiagnostics(
     { program },
     (d, rule) => {
       if (rule === "ExtensionMethodCall") unexpanded.add(d);
-      else {
-        const error = rule === "OperatorOverload" ? leftOperator(d) : d;
-        hidden.push(Object.assign({}, error, { hiddenByRule: true }));
-      }
     }
   );
   const reported = [...rest, ...unexpanded];
@@ -845,7 +823,7 @@ export function filterExpandedDiagnostics(
     }
   }
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
-  return [...reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d)), ...hidden];
+  return reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d));
 }
 
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */

@@ -920,7 +920,7 @@ function build(options: CliOptions): void {
   };
 
   let foundDerived: ReadonlySet<string> | undefined;
-  const derivedFiles = () => (foundDerived ??= filesWithDerivedValues(suppressed, program));
+  const derivedFiles = () => (foundDerived ??= filesWithDerivedValues(program));
 
   let tsDiagnostics: readonly ts.Diagnostic[];
   let emitDiagnostics: readonly ts.Diagnostic[] = [];
@@ -1344,7 +1344,7 @@ function watch(options: CliOptions): void {
       program,
       host: hostOf(program),
       expanded: expandedSources,
-      derivedFiles: filesWithDerivedValues(suppressed, program),
+      derivedFiles: filesWithDerivedValues(program),
       reported: tsDiagnostics,
       suppressed,
       tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),

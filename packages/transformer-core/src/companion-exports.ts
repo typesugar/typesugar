@@ -11,6 +11,9 @@
  *     namespace Point { export const Eq = …; }
  *     export { Point as default };
  *
+ * Not where another declaration of `Point` is exported by its name, which TypeScript can't merge with
+ * a local one either: that is TS2652, as for one who writes the namespace by hand.
+ *
  * That export is a live binding, so it can stand before the namespace. `export
  * default Point;`, `export default Shop.Item;` and `import Item = Shop.Item;` read
  * the namespace where they stand, so one above it goes below it.
@@ -78,6 +81,14 @@ function separateDefaultExport(
   const gotValue = (s: ts.Statement): s is ts.ModuleDeclaration =>
     ts.isModuleDeclaration(s) && s.name.text === text && ts.getParseTreeNode(s) !== s;
   if (!statements.some(gotValue)) return statements;
+  // One that the default export can't be merged with by its own statement either stays an error.
+  const isApart = (s: ts.Statement): boolean =>
+    !defaults.includes(s as Named) &&
+    !gotValue(s) &&
+    (ts.isDeclarationStatement(s) && s.name?.text) === text &&
+    (hasModifier(s, ts.SyntaxKind.ExportKeyword) ||
+      (isObjectType(s) && defaults.some(isObjectType)));
+  if (statements.some(isApart)) return statements;
   return statements.flatMap((s) => {
     if (gotValue(s)) {
       return [factory.updateModuleDeclaration(s, withoutExport(s), s.name, s.body)];
@@ -86,6 +97,11 @@ function separateDefaultExport(
     const declaration = withoutModifiers(factory, s as Named);
     return s === last ? [declaration, asDefault(factory, last.name, s)] : [declaration];
   });
+}
+
+/** An interface or a class, which are one type if they have one name. */
+function isObjectType(s: ts.Statement): boolean {
+  return ts.isInterfaceDeclaration(s) || ts.isClassDeclaration(s);
 }
 
 function withoutModifiers(factory: ts.NodeFactory, s: Named): ts.Statement {
