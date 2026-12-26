@@ -1036,9 +1036,9 @@ export function done<A, B>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit(
 export function doneOr<A, B = null>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function both<A, B>(a: A, bs: B[], f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
 `;
-  const PART = `/** @typeclass */ export interface Part<In, Out> { put(a: In, b: Out): string; part(a: In): Partial<{ v: Out }> }
-/** @impl */ export const part: Part<Dog, string | null> = { put: () => "", part: () => ({ v: "x" }) };
-export function parted<A, B>(a: A, f: (b: B) => void, H: Part<A, B> = implicit()): void { f(H.part(a).v!); }
+  const PART = `/** @typeclass */ export interface Part<In, Out> { put(a: In, b: Out): string; part(a: In): Partial<Out> }
+/** @impl */ export const part: Part<Dog, string | null> = { put: () => "", part: () => "x" };
+export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = implicit()): void { f(H.part(a) as B); }
 `;
   const inForms = (line: string) => mainOf({ "main.ts": `${FORMS}${PART}${line}\n` });
 
@@ -1100,6 +1100,7 @@ export function parted<A, B>(a: A, f: (b: B) => void, H: Part<A, B> = implicit()
     ["an empty list and a result", "export const r: null = list(dog, []);"],
     ["an argument undefined", "export const r = opt(dog, undefined);"],
     ["a property null", "export const r = prop(dog, { v: null });"],
+    ["an empty value, for an instance that can give more", "parted(dog, () => {}, null);"],
     ["arguments that are spread", "const two: [Dog, null] = [dog, null]; call(...two);"],
     ["what a callback gives", "export const r = made(dog, () => null);"],
     ["a callback without a type, beside []", "export const r = both(dog, [], (b) => {});"],
