@@ -34,6 +34,8 @@ import {
   mayHaveLocalExtension,
   extensionCallSignatures,
   implicitLeft,
+  mayRunImplicit,
+  reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
@@ -484,7 +486,8 @@ function signaturesOf(
 const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
 
 /**
- * Report a call written as a method that leaves an `= implicit()` parameter. Which instance goes
+ * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
+ * isn't an instance. Which instance goes
  * there is for what TypeScript infers for the call of the function, and `node` isn't one: in all
  * that a program can be asked about, function-calls.ts has written it as one before. Without the
  * error it would be left out, and the call fail when it runs.
@@ -504,16 +507,19 @@ function reportUnfilledImplicit(
     mayHaveImplicit.set(program, isPossible);
   }
   if (!isPossible) return;
-  const [left] = (signatures() ?? []).flatMap((s) => implicitLeft(checker, s, 1, node) ?? []);
-  if (!left) return;
+  const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
+  if (found.length === 0) return;
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const values = [receiver, ...node.arguments];
+  const [left] = found.flatMap((signature) => implicitLeft(checker, signature, 1, node) ?? []);
+  if (!left) return reportUnfilledDefaults(ctx, at, found[0].getDeclaration(), values);
   // A macro may have made some of it.
   const text = values.every(isProgramNode) && values.map((value) => value.getText()).join(", ");
   const isKnown =
     isProgramNode(receiver) && ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
   ctx.reportError(
-    ts.getParseTreeNode(node) ?? node,
+    at,
     `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
       `with what. Write ${text ? `'${functionName}(${text})'` : `a call of '${functionName}'`}` +

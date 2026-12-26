@@ -2,8 +2,8 @@
  * Calls of extensions, written as the calls of functions that they are: `p.same(q)` is
  * `same(p, q)` in the text that TypeScript parses.
  *
- * For a file with a call that leaves an `= implicit()` parameter to typesugar. Which instance
- * goes there is decided by what TypeScript infers for the call: `A` in
+ * For a file with a call of a function with an `= implicit()` parameter. Which instance goes
+ * there is decided by what TypeScript infers for the call: `A` in
  * `same<A>(self: A, other: A, E: Eq<A> = implicit())`. For `p.same(q)` it infers nothing, as it
  * knows no such method, and a call that the transformer makes is none that it can be asked
  * about. So the call is in the program as one of the function, and gets what that gets.
@@ -35,8 +35,8 @@ import {
   extensionCallSignatures,
   importClauseBindings,
   isMethodCall,
-  implicitLeft,
   localExtensionDeclarations,
+  mayRunImplicit,
   type MethodCall,
   operatorActivation,
 } from "@typesugar/macros";
@@ -161,7 +161,7 @@ class CallsOfFile {
     this.text = new CallText(base, new Map(), new Map());
   }
 
-  /** Undefined for a file with no call that may leave an `= implicit()` parameter. */
+  /** Undefined for a file with no call of a function with an `= implicit()` parameter. */
   static in(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
     const named = methodCallsOf(file);
     if (named.size === 0) return undefined;
@@ -173,7 +173,7 @@ class CallsOfFile {
     const isNeeded = calls.some((call) => {
       if (!implicit.has(call.expression.name.text)) return false;
       const callee = search.calleeOf(call);
-      return callee === "unknown" || (callee !== "none" && search.leavesImplicit(call));
+      return callee === "unknown" || (callee !== "none" && search.mayRunImplicit(call));
     });
     return isNeeded ? found : undefined;
   }
@@ -292,7 +292,7 @@ function extensionNames(
     const signatures = type.getCallSignatures();
     if (signatures.length === 0) return;
     all.add(name);
-    if (signatures.some((signature) => implicitLeft(checker, signature, 1))) implicit.add(name);
+    if (signatures.some((signature) => mayRunImplicit(checker, signature))) implicit.add(name);
   };
   const addValue = (name: ts.Identifier): void => {
     const symbol = checker.getSymbolAtLocation(name);
@@ -349,10 +349,10 @@ class CallSearch {
     }
   }
 
-  /** Does `call`, of an extension, leave an `= implicit()` parameter? */
-  leavesImplicit(call: MethodCall): boolean {
+  /** Is `call` one of a function with an `= implicit()` parameter? */
+  mayRunImplicit(call: MethodCall): boolean {
     const signatures = this.signatures.get(call) ?? [];
-    return signatures.some((signature) => implicitLeft(this.checker, signature, 1, call));
+    return signatures.some((signature) => mayRunImplicit(this.checker, signature));
   }
 
   private decide(call: MethodCall, isWaiting: boolean): Answer {
@@ -427,7 +427,7 @@ class CallSearch {
     if (!companion) return undefined;
     const { entry, name } = companion;
     this.signatures.set(call, companionType(program, entry, name)?.getCallSignatures() ?? []);
-    if (entry.methodInlines?.has(method) || !this.leavesImplicit(call)) return "none";
+    if (entry.methodInlines?.has(method) || !this.mayRunImplicit(call)) return "none";
     const any = ts.SymbolFlags.Value | ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
     const bound = checker.getSymbolsInScope(call, any).find((s) => s.getName() === name);
     const module = companionModuleSpecifier(scope, entry, name);

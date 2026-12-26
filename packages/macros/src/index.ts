@@ -170,6 +170,7 @@ export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
+export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
 export {
   summonAllMacro,
   hasImplicitParams,

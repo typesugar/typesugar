@@ -213,6 +213,35 @@ describe("= implicit() in a call that is written as a method", () => {
     expect([errors[0], errors[2]]).toEqual([errors[1], errors[3]]);
   });
 
+  it.each([
+    ["p.same(q, undefined)", "same(p, q, undefined)", "undefined is passed for 'E'"],
+    ["p.same(q, maybe)", "same(p, q, maybe)", "what is passed for 'E' may be undefined"],
+    ["p.given()", "given(p)", "'S' is not filled in here, so its default throws"],
+    ["p.pre()", "pre(p)", "Its default does more than call typesugar's implicit()"],
+    ["p.over2()", "over2(p)", "The overload that is called doesn't have '= implicit()'"],
+  ])("%s says what the function call says, alone in its file", (method, call, message) => {
+    const ops = `import { type Eq, type Show, implicit } from "typesugar";
+export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
+export const given = <A,>(self: A, { S = implicit() }: { S?: Show<A> } = {}): string => S.show(self);
+export const pre = <A,>(self: A, S: Show<A> = (globalThis as { S?: Show<A> }).S ?? implicit()): string => S.show(self);
+export function over2<A>(self: A): string;
+export function over2<A>(self: A, S: Show<A> = implicit()): string { return S.show(self); }
+`;
+    const saidOf = (written: string): string[] => {
+      const main = `import type { Eq } from "typesugar";
+import { type P, p, q } from "./point.js";
+import { same, given, pre, over2 } from "./ops.js";
+const maybe = undefined as Eq<P> | undefined;
+export const result = ${written};
+`;
+      return transformAll({ "ops.ts": ops, "point.ts": POINT, "main.ts": main }).diagnostics[
+        "main.ts"
+      ];
+    };
+    expect(saidOf(method)).toEqual(saidOf(call));
+    expect(saidOf(method).join()).toContain(message);
+  });
+
   it("nothing else is written another way", () => {
     const files = {
       "ops.ts": OPS,
@@ -477,6 +506,15 @@ export const result = one.clone().same(one);
     expect(said).toContain("[one.clone().same(one)]");
     expect(said).toContain(
       "Write 'same(one.clone(), one)', or give the value before the '.' a type annotation."
+    );
+  });
+
+  it("for extend() with undefined for the instance", () => {
+    const main = `import { extend } from "typesugar";
+${IMPORTS}export const result = extend(p).same(q, undefined);
+`;
+    expect(errorOf(main)).toMatch(
+      /^\[extend\(p\)\.same\(q, undefined\)\].*undefined is passed for 'E'/
     );
   });
 
