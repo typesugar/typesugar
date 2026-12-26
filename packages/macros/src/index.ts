@@ -100,6 +100,7 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
+  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -337,6 +338,7 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  extendedValue,
   isMadeWithSugar,
   isMethodCall,
   sugaredReceiverType,

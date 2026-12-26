@@ -141,6 +141,7 @@ import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
   type TypeclassRef,
+  type ResolutionResult,
   buildInstanceReference,
   buildInstanceReferenceAt,
 } from "./instance-resolver.js";
@@ -3221,6 +3222,23 @@ function extendWithoutMethodMessage(
   );
 }
 
+/**
+ * The instance whose method `extend(value).method()` calls, for a value of type `valueType` (a
+ * literal's base type), and its typeclass by identity. Undefined when no typeclass that declares
+ * the method has one: the call is then what `value.method()` is.
+ */
+export function instanceExtended(
+  ctx: MacroContext,
+  valueType: ts.Type,
+  method: string
+): { typeclass: TypeclassRef; instance: NonNullable<ResolutionResult> } | undefined {
+  for (const { typeclass } of getTypeclassesDeclaringMethod(ctx.program, method)) {
+    const instance = resolveInstance(ctx, typeclass, valueType);
+    if (instance) return { typeclass, instance };
+  }
+  return undefined;
+}
+
 export const extendMacro = defineExpressionMacro({
   name: "extend",
   module: "@typesugar/typeclass",
@@ -3292,27 +3310,26 @@ export const extendMacro = defineExpressionMacro({
     // would blindly win. The emitted call references that resolved instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    if (valueType) {
-      for (const candidate of getTypeclassesDeclaringMethod(ctx.program, methodName)) {
-        // The candidate typeclass by identity; its name only for the message.
-        const tcName = candidate.typeclass.name;
-        const r = resolveInstance(ctx, candidate.typeclass, valueType);
-        if (r && r.kind === "ambiguous") {
-          ctx.reportError(
-            callExpr,
-            `Ambiguous ${tcName} instance for '${typeName}' in extend(...).${methodName}(): ` +
-              `${r.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
-              `Keep exactly one in scope.`
-          );
-          return callExpr;
-        }
-        if (!r) continue;
-        return f.createCallExpression(
-          f.createPropertyAccessExpression(buildInstanceReferenceAt(ctx, r, callExpr), methodName),
-          undefined,
-          [value, ...extraArgs]
+    const found = valueType && instanceExtended(ctx, valueType, methodName);
+    if (found) {
+      const { typeclass, instance } = found;
+      if (instance.kind === "ambiguous") {
+        ctx.reportError(
+          callExpr,
+          `Ambiguous ${typeclass.name} instance for '${typeName}' in extend(...).${methodName}(): ` +
+            `${instance.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
+            `Keep exactly one in scope.`
         );
+        return callExpr;
       }
+      return f.createCallExpression(
+        f.createPropertyAccessExpression(
+          buildInstanceReferenceAt(ctx, instance, callExpr),
+          methodName
+        ),
+        undefined,
+        [value, ...extraArgs]
+      );
     }
 
     // An unconstrained type parameter has no instance or extension to

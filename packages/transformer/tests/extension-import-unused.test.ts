@@ -14,6 +14,8 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
+import * as ts from "typescript";
+import { extensionImportUses } from "@typesugar/macros";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(pkgRoot, "..", "..");
@@ -133,4 +135,34 @@ console.log(1);
     expect(node(dir, [path.join(dir, "out", "all.js")]).output.trim()).toBe("2");
     expect(node(dir, [path.join(dir, "out", "part.js")]).output.trim()).toBe("2 1");
   });
+});
+
+// An editor has no expansion to look in.
+it("an extension of what a method of `extend(x)` returns is used, by the source alone", () => {
+  const lib = `import { type Show } from "typesugar";
+/** @derive(Show) */
+export interface Point { x: number }
+export const point: Point = { x: 1 };
+export function show(self: Point): number { return self.x; }
+export function loud(self: string): string { return self + "!"; }
+export function quiet(self: string): string { return self; }
+`;
+  // The `show` of the instance returns a string.
+  const main = `import { extend } from "typesugar";
+import { loud, point, quiet, show } from "./lib.js";
+extend(point).show().loud();
+`;
+  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
+  const file = path.join(dir, "src", "main.ts");
+  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
+  const program = ts.createProgram([file], options);
+  const uses = extensionImportUses({
+    checker: program.getTypeChecker(),
+    program,
+    sourceFile: program.getSourceFile(file)!,
+    warn: (_, message) => expect.fail(message),
+  });
+  const used = [...uses.asFunction].map((name) => name.text);
+  expect(["loud", "quiet"].map((name) => used.includes(name))).toEqual([true, false]);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

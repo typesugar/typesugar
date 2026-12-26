@@ -380,11 +380,19 @@ export function rewrittenSugarCall(
     found = typeclass;
     result = view.type;
   }
-  if (!found) return undefined;
+  return found && { type: returnedByMethod(ctx, found, methodName, result) };
+}
 
-  const def = getOpMapForTypeclass(ctx.program, found)?.def;
+/** What a method of `typeclass` returns, for the type of its instance: known where it is that type (`clone(a: A): A`). */
+export function returnedByMethod(
+  ctx: MacroContextImpl,
+  typeclass: TypeclassRef,
+  methodName: string,
+  type: ts.Type | undefined
+): ts.Type | undefined {
+  const def = getOpMapForTypeclass(ctx.program, typeclass)?.def;
   const method = def?.methods.find((m) => m.name === methodName);
-  return def && method?.returnType === def.typeParam ? { type: result } : {};
+  return def && method?.returnType === def.typeParam ? type : undefined;
 }
 
 /**

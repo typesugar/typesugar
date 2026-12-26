@@ -1361,24 +1361,52 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
 
   it("check leaves to typesugar what a method after `extend()` is", async () => {
     const lib = `import "typesugar/required";
-import { type Eq, type Show } from "typesugar";
+import { implicit, type Eq, type Show } from "typesugar";
 /** @derive(Show, Eq) */
 export interface Point { x: number }
 export const point: Point = { x: 1 };
+/** @typeclass */
+export interface Label<A> { label(a: A): string }
+/** @impl Label<Point> */
+export const labelPoint: Label<Point> = { label: (p) => "p" + p.x };
+export function label(self: Point): number { return self.x; }
+export function show(self: Point): number { return self.x; }
+export function pad(self: number): string { return "0" + self; }
+export function told(self: number, S: Show<number> = implicit()): string { return S.show(self); }
 export function orElse<A>(self: A | undefined, other: A): A { return self ?? other; }
 export function shout(self: string): string { return self + "!"; }
+export function loud(self: string): string { return self + "?"; }
 `;
     const main = `import "typesugar/required";
 import { extend } from "typesugar";
-import { orElse, point, shout } from "./lib.js";
+import { label, labelPoint, loud, orElse, point, shout, show } from "./lib.js";
 const maybe = [point].at(1);
 const title = extend(maybe).orElse(point);
 console.log(extend(point).show(), extend(point).equals(title), extend(extend("a").shout()).shout().shout());
+// They are the methods of the instances, not the functions of those names.
+const shown = extend(point).show();
+console.log(shown.toUpperCase(), extend(point).label().loud(), label(point), show(point));
+`;
+    const wrong = `import "typesugar/required";
+import { extend } from "typesugar";
+import { label, pad, point, show, told } from "./lib.js";
+export const functions = [pad(label(point)), told(show(point))];
+export const labels = [extend(point).label().pad(), extend(point).label().told()];
+export const shown = [extend(point).show().pad(), extend(point).show().told()];
 `;
     const options = { noUnusedLocals: true };
     const { cli } = project("extend", { "lib.ts": lib, "main.ts": main }, { options });
     for (const command of ["check", "build"]) expect((await cli(command)).output).toBe("");
-    expect((await cli("run", "main.ts")).stdout).toBe("Point(x = 1) true a!!!\n");
+    const said = "Point(x = 1) true a!!!\nPOINT(X = 1) p1? 1 1\n";
+    expect((await cli("run", "main.ts")).stdout).toBe(said);
+    const other = project("extend-wrong", { "lib.ts": lib, "main.ts": wrong }, { options });
+    const { output } = await other.cli("check");
+    expect(found(output)).toEqual([
+      "main.ts(5,24) TS9999",
+      "main.ts(5,53) TS9999",
+      "main.ts(6,23) TS9999",
+      "main.ts(6,51) TS9999",
+    ]);
   });
 
   it("a call on what a label gives is an error that says what to write", async () => {

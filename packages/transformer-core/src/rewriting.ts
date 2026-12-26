@@ -42,6 +42,8 @@ import {
   hasOwnMethod,
   isBuiltInMethod,
   isExtendFallbackCall,
+  extendedValue,
+  instanceExtended,
   isMadeWithSugar,
   sugaredReceiverType,
   sugaredType,
@@ -107,7 +109,7 @@ import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
-import { rewrittenSugarCall } from "./method-sugar.js";
+import { returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -833,9 +835,39 @@ function rewrittenCall(
   receiverType: ts.Type
 ): RewrittenCall | undefined {
   return (
+    rewrittenExtendCall(ctx, call) ??
     rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType) ??
     rewrittenSugarCall(ctx, call, receiverType)
   );
+}
+
+/**
+ * What the `extend` macro makes of `extend(value).method()`, where it calls the method of an instance.
+ * What that returns is known for one that is imported by name, as after `value.method()`.
+ */
+function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): RewrittenCall | undefined {
+  const { typeChecker: checker } = ctx;
+  const { expression: extended, name } = call.expression;
+  const value = extendedValue(checker, extended);
+  if (!value) return undefined;
+  const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(value));
+  const found = instanceExtended(ctx, type, name.text);
+  if (!found) return undefined;
+  const { typeclass, instance } = found;
+  if (instance.kind === "ambiguous") return {};
+  const { origin, localName: qualifier } = instance;
+  if (!qualifier || !origin || !ts.isVariableDeclaration(origin)) {
+    return { type: returnedByMethod(ctx, typeclass, name.text, type) };
+  }
+  return {
+    signatures: extensionCallSignatures(
+      checker,
+      extensionCallSite(call),
+      { methodName: name.text, forType: "", qualifier },
+      checker.getTypeAtLocation(origin),
+      type
+    ),
+  };
 }
 
 /**

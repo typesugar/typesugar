@@ -100,7 +100,10 @@ function saysWhatItIs(type: ts.Type): boolean {
  * `x`, if `expr` is a call `extend(x)` of typesugar's `extend`: its methods are called on `x`.
  * TypeScript has `any` for what they return, as only typesugar knows which they are.
  */
-function extendedValue(checker: ts.TypeChecker, expr: ts.Expression): ts.Expression | undefined {
+export function extendedValue(
+  checker: ts.TypeChecker,
+  expr: ts.Expression
+): ts.Expression | undefined {
   if (!ts.isCallExpression(expr) || expr.arguments.length !== 1) return undefined;
   const { expression: callee } = expr;
   let symbol = checker.getSymbolAtLocation(callee);
