@@ -86,10 +86,12 @@ function cliProject(
       new Promise<string>((resolve, reject) => {
         const read = () => {
           if (!/Found \d+ errors?\. Watching/.test(output)) return;
-          const seen = output;
-          output = "";
           child.stdout.off("data", read).off("close", closed);
-          setTimeout(() => resolve(seen), 400);
+          // What it wrote to the other pipe before can still come.
+          setTimeout(() => {
+            resolve(output);
+            output = "";
+          }, 400);
         };
         const closed = () => reject(new Error(`watch ended:\n${output}`));
         child.stdout.on("data", read).on("close", closed);

@@ -149,16 +149,22 @@ const IS_GONE = /^error TS6053: File '.*' not found\.$/m;
 const lastCycle = (output: string): string => output.split(/File change detected/).pop()!;
 
 class Watch {
-  private output = "";
   private readonly child: ChildProcess;
+  /** Its output and errors, in the order of writing: from two pipes, one can come late on Windows. */
+  private readonly log = `${dir}.log`; // Not in the folder, which it watches.
+  private read = 0;
   constructor(...args: string[]) {
+    const log = fs.openSync(this.log, "a");
     this.child = spawn(process.execPath, [cliPath, "watch", ...args], {
       cwd: dir,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", log, log],
     });
-    const add = (chunk: Buffer): void => void (this.output += chunk.toString());
-    this.child.stdout!.on("data", add);
-    this.child.stderr!.on("data", add);
+    fs.closeSync(log);
+  }
+
+  /** What it has written since the last report. */
+  private get output(): string {
+    return fs.readFileSync(this.log).subarray(this.read).toString();
   }
 
   /** The last cycle's report, once a cycle has ended and no other begins. */
@@ -167,10 +173,11 @@ class Watch {
     for (let i = 0; i < 150; i++) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       const hasEnded = SUMMARY.test(seen.trimEnd().split("\n").pop()!);
-      if (this.output === seen && hasEnded && !IS_GONE.test(lastCycle(seen))) break;
-      seen = this.output;
+      const { output } = this;
+      if (output === seen && hasEnded && !IS_GONE.test(lastCycle(seen))) break;
+      seen = output;
     }
-    this.output = "";
+    this.read += Buffer.byteLength(seen);
     const cycle = lastCycle(seen);
     const summary = SUMMARY.exec(cycle);
     expect(summary, seen).not.toBeNull();
@@ -192,7 +199,10 @@ let watch: Watch | undefined;
 afterEach(async () => {
   await watch?.stop();
   watch = undefined;
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Windows keeps the folder of a process for a moment after it has ended.
+  for (const at of [dir, `${dir}.log`]) {
+    fs.rmSync(at, { recursive: true, force: true, maxRetries: 10 });
+  }
 });
 
 /**
