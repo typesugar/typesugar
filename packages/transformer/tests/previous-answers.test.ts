@@ -246,7 +246,7 @@ describe("derived fields", () => {
         = note: \`total\` and \`paid\` are now compared by Money.Eq. It used eqMine
         = note: eqMine (main.ts:9) has no @impl tag
         = help: To keep the new comparison, do nothing. This warning goes in a later release
-        = help: To go back to ===, remove the @impl tag from caseless
+        = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too
         = help: To use eqMine, add /** @impl */ above it
         = help: To keep Money.Eq, import Money without \`type\` and declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
       ]

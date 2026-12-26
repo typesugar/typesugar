@@ -678,10 +678,10 @@ answer, declare that one. For an operator that is meant to compare references, w
 
 2. Another instance is a better match. 0.5 used the nearest, and now the best match
 comes first: \`Eq<Pair<A, string>>\` before one for a type with the same fields. To use
-the other one, declare it for this type, or remove the tag from the new one. The help
-shows the line. If no line would do it, a note says what type each instance is for. A
-derived \`Clone\` could also copy a field with the instance of a type that is only
-similar, and lose what that type doesn't have.
+the other one, declare it for this type, or remove the tag from the new one, which
+changes its other uses too. The help shows the line. If no line would do it, a note
+says what type each instance is for. A derived \`Clone\` could also copy a field with
+the instance of a type that is only similar, and lose what that type doesn't have.
 
 An optional field uses the instance for the type as written: \`a?: X\` the \`Eq<X>\`, and
 no longer an \`Eq<X | undefined>\`.

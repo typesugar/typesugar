@@ -536,7 +536,7 @@ class Coin { constructor(readonly n: number) {} }
   );
   // Not `const cloneCoinNull: Clone<Coin | null> = cloneCoin`, which would throw for null.
   expect(said).toContain(
-    "= help: To use cloneCoin, remove the @impl tag from cloneMaybe"
+    "= help: To use cloneCoin, remove the @impl tag from cloneMaybe. Other uses of cloneMaybe change too"
   );
   expect(said).not.toContain("declare:");
   expect(code).toContain("one: cloneMaybe.clone(a.one)");

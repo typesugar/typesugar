@@ -44,7 +44,7 @@ function follow(files: Files, { message }: Said, help: string): Files {
         .join("\n")
     );
   }
-  const untagged = /remove the @impl tag from (\w+)$/.exec(help)?.[1];
+  const untagged = /remove the @impl tag from (\w+)\. Other uses of \1 change too$/.exec(help)?.[1];
   if (untagged) {
     const tagged = new RegExp(`/\\*\\* @impl \\*/ ((export )?const ${untagged}\\b)`);
     const file = Object.keys(files).find((f) => tagged.test(files[f]))!;
@@ -119,7 +119,7 @@ describe("a field that can be null", () => {
     const { said, helps } = followAll(program(`${X}${cloneX}\n${cloneXNull}`, uses));
     expect(said).toHaveLength(1);
     expect(said[0]).toContain("[TS9054] `f` is now copied by cN. typesugar 0.5 used cX");
-    expect(helps).toEqual(["To use cX, remove the @impl tag from cN"]);
+    expect(helps).toEqual(["To use cX, remove the @impl tag from cN. Other uses of cN change too"]);
   });
 
   it("the same where both are imported", () => {
@@ -129,7 +129,7 @@ describe("a field that can be null", () => {
     };
     const both = `import type { Clone } from "@typesugar/std";\nimport { cX, type X } from "./x.js";\nimport { cN } from "./n.js";\nvoid cX; void cN;`;
     expect(followAll(program(both, uses, files)).helps).toEqual([
-      "To use cX, remove the @impl tag from cN",
+      "To use cX, remove the @impl tag from cN. Other uses of cN change too",
     ]);
   });
 
@@ -148,7 +148,7 @@ describe("a field that can be null", () => {
     expect(said[0]).toContain("[TS9053]");
     expect(helps).toEqual([
       "To keep it, import cN by name",
-      "To use cX, remove the @impl tag from cN",
+      "To use cX, remove the @impl tag from cN. Other uses of cN change too",
     ]);
   });
 
@@ -168,7 +168,7 @@ export const check = () => A.Clone.clone({ f: null });`,
     expect(said[0]).toContain("[TS9053]");
     expect(helps).toEqual([
       "To keep it, import cN by name",
-      "To use cX, remove the @impl tag from cN",
+      "To use cX, remove the @impl tag from cN. Other uses of cN change too",
     ]);
   });
 });
@@ -284,6 +284,57 @@ void bytes;`,
     );
     expect(helps).toEqual([
       "To use near here, declare: /** @impl */ const codecDateUnknown: Codec<Date, unknown> = near;",
+    ]);
+  });
+});
+
+describe("a line that doesn't work isn't given", () => {
+  it("an import of a name that the file has for something else", () => {
+    const files = {
+      "x.ts": "export enum Color { A, B }",
+      "n.ts": `import type { Eq } from "@typesugar/std";
+import type { Color } from "./x.js";
+/** @impl */ ${eqOf("eqFar", "Color")}`,
+    };
+    const { said, helps } = followAll(
+      program(
+        `import type { Eq } from "@typesugar/std";
+import type { Color } from "./x.js";
+import "./n.js";
+export const eqFar = "mine";`,
+        "export const eq = summon<Eq<Color>>();",
+        files
+      )
+    );
+    expect(said[0]).toContain("[TS9053] This Eq<Color> is eqFar");
+    expect(helps).toEqual([
+      'To use eqNumber, import { eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqColor: Eq<Color> = eqNumber;',
+    ]);
+  });
+
+  it("a declaration for a type that the call infers from an empty value", () => {
+    const codec = `/** @typeclass */ export interface Codec<A, Out = string> { enc(a: A): Out }
+export interface Dog { bark: string }
+/** @impl Codec<Dog> */ export const text = { enc: (a) => a.bark } as Codec<Dog>;`;
+    const files = {
+      "codec.ts": codec,
+      "none.ts": `import type { Codec, Dog } from "./codec.js";
+/** @impl */ export const none: Codec<Dog, undefined> = { enc: () => undefined };`,
+    };
+    const { said, helps } = followAll(
+      program(
+        `import { implicit } from "typesugar";
+import { text, type Codec, type Dog } from "./codec.js";
+import { none } from "./none.js";
+export function use<A, B>(a: A, b: B, c: Codec<A, B> = implicit()) { return [a, b, c]; }
+void text; void none;`,
+        'const dog: Dog = { bark: "" };\nexport const u = use(dog, undefined);',
+        files
+      )
+    );
+    expect(said[0]).toContain("[TS9054] This Codec<Dog, undefined> is now none");
+    expect(helps).toEqual([
+      "To use text, remove the @impl tag from none. Other uses of none change too",
     ]);
   });
 });

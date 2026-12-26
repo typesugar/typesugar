@@ -478,7 +478,7 @@ Two constants can't be followed, though they compare as std's do:
 ```text
 warning TS9054: `name` is now compared by caseless. typesugar 0.5 ignored it
  = help: To keep the new comparison, do nothing. This warning goes in a later release
- = help: To go back to ===, remove the @impl tag from caseless
+ = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too
 ```
 
 For `Json` it says what is at stake:
@@ -487,7 +487,7 @@ For `Json` it says what is at stake:
 warning TS9054: `price` is now written by jsonMoney. typesugar 0.5 ignored it
  = note: JSON stored by an earlier version may no longer be read back
  = help: To keep the new form, do nothing. This warning goes in a later release
- = help: To go back to the old form, remove the @impl tag from jsonMoney
+ = help: To go back to the old form, remove the @impl tag from jsonMoney. Other uses of jsonMoney change too
 ```
 
 There is one warning for each type, and a field that TS9053 reports doesn't get this one too.

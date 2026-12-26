@@ -717,9 +717,11 @@ export function othersOf(
   target: ts.Type | undefined
 ): OtherTypes | undefined {
   if (wanted.length < 2) return undefined;
+  const written = wanted.map((w): WantedArgument => ({ ...w, by: "written" }));
   return {
     types: wanted.slice(1).map((w) => w.type),
-    fitsOf: (instance) => otherFits(ctx, tc, instance, wanted, target),
+    fitsOf: (instance, isWritten) =>
+      otherFits(ctx, tc, instance, isWritten ? written : wanted, target),
   };
 }
 

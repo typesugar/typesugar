@@ -24,6 +24,7 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import type { ScopeInstance } from "./instance-resolver.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -93,7 +94,9 @@ export function adviceFor(
     },
     import: () => {
       const name = isTagged && instance.place > 2 && importedName(instance);
-      if (!name || !works({ imports: [name] })) return undefined;
+      // The file can have the name for something else.
+      if (!name || topLevelNames(ctx.sourceFile).has(name.name)) return undefined;
+      if (!works({ imports: [name] })) return undefined;
       if (name.isDefault) {
         const line = `import ${name.name} from "${name.module}"`;
         return { way: "import", help: `${to}, import it: ${line}` };
@@ -109,7 +112,9 @@ export function adviceFor(
     untag: () => {
       const on = now && ownConstant(ctx, now);
       if (!on || !works({ tag: { on, isThere: false } })) return undefined;
-      return { way: "untag", help: `${to}, remove the @impl tag from ${nameOf(now)}` };
+      const name = nameOf(now);
+      const help = `${to}, remove the @impl tag from ${name}. Other uses of ${name} change too`;
+      return { way: "untag", help };
     },
   };
   for (const way of ways) {
@@ -165,7 +170,12 @@ function declaration(
   const written = types.map((t) => t && writtenHere(ctx, t));
   if (!origin || !type || !written.every((t) => t !== undefined)) return undefined;
   // Its value has to take all that the type does: one for `X` throws for the `null` of an `X | null`.
-  if (!fittingFor(ctx, { typeclass, type, others }, target.instance)) return undefined;
+  // The line writes the types, also those that the call infers.
+  const asWritten = others && {
+    ...others,
+    fitsOf: (i: ScopeInstance) => others.fitsOf(i, true),
+  };
+  if (!fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance)) return undefined;
   const names = namesIn(ctx, target);
   if (!names) return undefined;
   const typeText = written.join(", ");

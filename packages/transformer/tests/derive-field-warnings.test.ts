@@ -26,10 +26,10 @@ describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
     ).toEqual([
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
       `warning: [TS9054] \`name\`, \`tags\` and \`size\` are now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
     ]);
   });
 
@@ -43,8 +43,8 @@ describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = note: \`bag\` is now compared by eqBag, which it ignored too
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless
-  = help: To go back to comparing each element, remove the @impl tag from eqBag`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too
+  = help: To go back to comparing each element, remove the @impl tag from eqBag. Other uses of eqBag change too`,
     ]);
   });
 
@@ -58,7 +58,7 @@ type Cents = number & { readonly __brand: "Cents" };
       `warning: [TS9054] \`price\` is now written by jsonCents. typesugar 0.5 ignored it
   = note: JSON stored by an earlier version may no longer be read back
   = help: To keep the new form, do nothing. This warning goes in a later release
-  = help: To go back to the old form, remove the @impl tag from jsonCents`,
+  = help: To go back to the old form, remove the @impl tag from jsonCents. Other uses of jsonCents change too`,
     ]);
   });
 
@@ -92,7 +92,7 @@ ${below}`);
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
   = help: If \`T.Eq\` is used while this file loads, declare \`caseless\` above it
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
     ]);
     // A class around the call isn't the type that is derived.
     expect(
