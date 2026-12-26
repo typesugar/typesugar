@@ -205,9 +205,9 @@ function buildIndex(program: ts.Program): TypeclassIndex {
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
     // Most files (all of @types, most of node_modules) carry no @typeclass tag:
     // skip the per-statement JSDoc walks, and the parse of a declaration file.
-    // `@typeclass` in backticks is none: TypeScript reads a tag only after a space or a `*`.
+    // `@typeclass` in backticks is none, and is what most mentions are.
     const { text } = sourceFile;
-    if (!text.includes("@typeclass") || !/(?:^|[\s*])@typeclass/m.test(text)) continue;
+    if (!text.includes("@typeclass") || !/(?:^|[^`])@typeclass/.test(text)) continue;
 
     for (const stmt of sourceFile.statements) {
       if (!ts.isInterfaceDeclaration(stmt)) continue;

@@ -60,7 +60,7 @@ function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
     !file.isDeclarationFile ||
     mayHaveTag(file, "@derive") ||
     mayHaveTag(file, "@deriving") ||
-    /^[ \t]*@/m.test(file.text); // A decorator, in one written by hand.
+    /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text); // A decorator, in one written by hand.
   return !declaringFiles(symbol).some(mayDerive);
 }
 

@@ -1,8 +1,9 @@
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { unfilledImplicitCallee } from "../src/implicit-params.js";
 import { hasImplicitDefaults } from "../src/unfilled-implicits.js";
 
-function has(files: Record<string, string>): boolean {
+function programOf(files: Record<string, string>): ts.Program {
   const options: ts.CompilerOptions = {
     noLib: true,
     module: ts.ModuleKind.ESNext,
@@ -15,11 +16,15 @@ function has(files: Record<string, string>): boolean {
     return text === undefined ? undefined : ts.createSourceFile(name, text, target, true);
   };
   host.fileExists = (name) => name.slice(1) in files;
-  const program = ts.createProgram(
+  return ts.createProgram(
     Object.keys(files).map((f) => `/${f}`),
     options,
     host
   );
+}
+
+function has(files: Record<string, string>): boolean {
+  const program = programOf(files);
   return hasImplicitDefaults({ program, typeChecker: program.getTypeChecker() });
 }
 
@@ -64,4 +69,30 @@ describe("hasImplicitDefaults", () => {
       `function implicit() { return 1; } function f(x = implicit()) {}`,
     ],
   ])("not %s", (_what, code) => expect(has({ "sugar.d.ts": SUGAR, "a.ts": code })).toBe(false));
+});
+
+describe("unfilledImplicitCallee", () => {
+  const callee = (files: Record<string, string>, text: string) => {
+    const program = programOf({ "sugar.d.ts": SUGAR, ...files, "main.ts": text });
+    const last = program.getSourceFile("/main.ts")!.statements.at(-1) as ts.ExpressionStatement;
+    return unfilledImplicitCallee(
+      { program, typeChecker: program.getTypeChecker() },
+      last.expression as ts.CallExpression
+    );
+  };
+
+  it("names a function of a file that has `implicit` only by another name", () => {
+    const files = {
+      "given.ts": `export { implicit as given } from "typesugar";`,
+      "sort.ts": `import { given } from "./given"; export function sort(xs: 1, o = given()) {}`,
+    };
+    const from = `import { sort } from "./sort";`;
+    expect(callee(files, `${from} sort(1);`)).toBe("sort");
+    expect(callee(files, `${from} sort(1, 2);`)).toBeUndefined();
+  });
+
+  it("names none for a function of a declaration file, which has no defaults", () => {
+    const files = { "sort.d.ts": `export declare function sort(xs: 1, o?: unknown): void;` };
+    expect(callee(files, `import { sort } from "./sort"; sort(1);`)).toBeUndefined();
+  });
 });

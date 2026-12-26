@@ -257,6 +257,7 @@ describe("multiple @op tags per method", () => {
   it.each([
     ["/** @typeclass */", true],
     ["/** Equality. @typeclass */", true],
+    ["/** @see@typeclass */", true],
     ["/**\n * ```Same<A>``` compares.\n * @typeclass\n */", true],
     ["/** What a `@typeclass` has. */", false],
   ])("the typeclass index reads the interface below %j: %s", (comment, isRead) => {
