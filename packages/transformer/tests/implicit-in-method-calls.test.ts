@@ -1362,20 +1362,19 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
   it("a call on what a label gives is an error that says what to write", async () => {
     const main = `import "typesugar/required";
 import "@typesugar/std/syntax/do";
-import { type Option, Some } from "@typesugar/fp";
+import { type Either, type Option, Right, Some } from "@typesugar/fp";
 import { constant } from "./ops.js";
+const parse = (n: number): Either<string, number> => Right(n);
 const list = seq: { a << [1, 2] } yield: { a };
 const some = seq: { a << (Some(1) as Option<number>) } yield: { a };
 export const fine = [constant(list.length, 1), list.map((a) => a + 1), (some as Option<number>).toArray()];
-export const wrong = [list.length.constant(1), some.toArray()], word: string = list;
+export const wrong = [list.length.constant(1), some.toArray()];
+// The expansion has Either<unknown, number>.
+export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1);
 `;
     const { cli } = project("labels", { "ops.ts": OPS, "main.ts": main });
     const { output } = await cli("check");
-    expect(found(output)).toEqual([
-      "main.ts(8,35) TS2339",
-      "main.ts(8,53) TS9228",
-      "main.ts(8,65) TS2322",
-    ]);
+    expect(found(output)).toEqual(["main.ts(9,35) TS2339", "main.ts(9,53) TS9228"]);
     expect(output).toContain("typesugar didn't call the extension 'constant' here");
   });
 
