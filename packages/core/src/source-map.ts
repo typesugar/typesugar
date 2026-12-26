@@ -34,7 +34,6 @@ export interface ExpansionRecord {
   originalText: string;
   expandedText: string;
   timestamp: number;
-  fromCache: boolean;
   sourcePackage?: string;
   unhygienicEscapes?: number;
 }
@@ -67,8 +66,7 @@ export class ExpansionTracker {
     macroName: string,
     originalNode: ts.Node,
     sourceFile: ts.SourceFile,
-    expandedText: string,
-    fromCache: boolean = false
+    expandedText: string
   ): void {
     // Skip synthetic nodes (created by preprocessor) that have no real position
     if (isSyntheticNode(originalNode)) return;
@@ -100,7 +98,6 @@ export class ExpansionTracker {
       originalText,
       expandedText,
       timestamp: Date.now(),
-      fromCache,
     });
   }
 

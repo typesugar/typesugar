@@ -52,7 +52,12 @@ export interface DiagnosticDescriptor {
   /** Unique error code in range 9001-9999 */
   readonly code: number;
 
-  /** Default severity (can be overridden per-emit) */
+  /**
+   * Default severity (can be overridden per-emit). A `warning` means that the
+   * user should change something. `info` asks for no change: `typesugar expand`
+   * prints it and the editor shows it as a hint; a build, a check, a run and a
+   * bundler leave it out.
+   */
   readonly severity: "error" | "warning" | "info";
 
   /** Category for filtering and grouping */
@@ -131,7 +136,7 @@ export interface RichDiagnostic {
   /** Additional notes (not attached to spans) */
   notes: string[];
 
-  /** Help text (actionable suggestion in prose) */
+  /** Help text (actionable suggestion in prose); see {@link helpLines} */
   help?: string;
 
   /** Machine-applicable code suggestions */
@@ -224,10 +229,11 @@ export class DiagnosticBuilder {
   }
 
   /**
-   * Add help text (actionable suggestion in prose).
+   * Set the help text (actionable suggestion in prose): one line for each of
+   * several ways out.
    */
-  help(message: string): this {
-    this.diagnostic.help = message;
+  help(...messages: string[]): this {
+    this.diagnostic.help = messages.join("\n");
     return this;
   }
 
@@ -435,6 +441,7 @@ Incorrect:
   seeAlso: "https://typesugar.org/errors/TS9008",
 };
 
+// remove-in 2.0.0: TS9009, and the derivation in place by `summon` and `implicit()` that it warns about
 export const TS9009: DiagnosticDescriptor = {
   code: 9009,
   severity: "warning",
@@ -500,6 +507,42 @@ function by hand and pass its instances explicitly.`,
   seeAlso: "https://typesugar.org/errors/TS9011",
 };
 
+export const TS9012: DiagnosticDescriptor = {
+  code: 9012,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "This @impl tag can't work: {reason}",
+  explanation: `An \`@impl\` tag makes a constant an instance. Which instance it is comes from the
+type beside it:
+
+  /** @impl */ export const eqMoney: Eq<Money> = { ... };
+
+The tag may name the instance as well, and must then name the same one. Without a
+type beside it, a bare tag says nothing, so either write the type, or name the
+instance in the tag: \`/** @impl Eq<Money> */\`.
+
+The two are compared as types. Another spelling of one type agrees with it:
+\`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for. A tag may
+also name a typeclass that the constant's own extends, such as \`Eq<Money>\` above an
+\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.`,
+  seeAlso: "https://typesugar.org/errors/TS9012",
+};
+
+export const TS9013: DiagnosticDescriptor = {
+  code: 9013,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate:
+    "removeComments drops the @impl tags of {count} from the .d.ts files, {first} first",
+  explanation: `The compiler option \`removeComments\` also removes the comments of the \`.d.ts\`
+files, and with them the \`@impl\` tags. A project that installs the package then
+doesn't find its instances.
+
+Turn \`removeComments\` off in the tsconfig that builds the package. A bundler or a
+minifier can still remove the comments from the JavaScript.`,
+  seeAlso: "https://typesugar.org/errors/TS9013",
+};
+
 // Coherence Checking (9050-9059)
 
 export const TS9050: DiagnosticDescriptor = {
@@ -546,22 +589,69 @@ export const TS9052: DiagnosticDescriptor = {
   code: 9052,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "Ambiguous instance resolution for `{typeclass}<{type}>`",
-  explanation: `Multiple instances are equally valid for this typeclass and type.
+  messageTemplate: "{count} instances fit {typeclass}<{type}> equally well",
+  explanation: `A field of a derived type has more than one instance to use, and nothing decides
+between them. The notes name them and say where each comes from.
 
-This differs from a conflict: both instances have the same priority,
-so typesugar cannot determine which to use.
+A derive chooses in this order:
+1. The best match: an instance for the type itself, before one for a wider type,
+   such as \`Eq<string>\` for a field of type \`"s" | "m"\`
+2. The nearest: the file's own, then those it imports by name, then the others
+   that come from a module it imports, then those of the typeclass's own package
 
-Common causes:
-1. Two @derive tags on the same type for the same typeclass
-2. Two imported libraries both provide instances with the same priority
-3. Overlapping generic instances (e.g., Show<Array<T>> vs Show<Array<number>>)
-
-To fix:
-- Make one instance more specific (higher priority)
-- Remove one of the instances
-- Use explicit \`summon<TC>(moduleName)\` to disambiguate`,
+To choose one:
+- Import the one to use by name, if they come from modules that the file imports
+  for something else
+- Or declare it in the file, which is nearer than any import:
+  /** @impl */ const eqNames: Eq<string[]> = eqBag;
+- For two in the file itself, remove the \`@impl\` tag from one`,
   seeAlso: "https://typesugar.org/errors/TS9052",
+};
+
+export const TS9053: DiagnosticDescriptor = {
+  code: 9053,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{fields} {uses} {instance}, which {module} also exports, not {instead}",
+  explanation: `The file imports a module for something else, and the module also exports an
+instance that a derive now uses for these fields. Without that import, the derived
+code would do something else. The warning names both.
+
+To keep the instance, import it by name, or a default export under any name:
+\`typesugar fix\` does that. To use the other one, declare it in the file, as the help
+shows.
+
+An instance that comes with its own type is expected: no warning for \`eqColor\` when
+\`import { Color } from "./color.js"\` brings both.`,
+  seeAlso: "https://typesugar.org/errors/TS9053",
+};
+
+// remove-in 0.7.0: TS9054 for derived fields (`field-changes.ts` in @typesugar/macros), and its page
+export const TS9054: DiagnosticDescriptor = {
+  code: 9054,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
+  explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
+upgrade only, and goes in a later release.
+
+A derive now uses the instance in scope for a field that is a primitive, a literal,
+an enum, a brand, an array or a tuple. In 0.5 it compared, copied or wrote these
+itself, whatever was in scope:
+
+  /** @impl */ const caseless: Eq<string> = { ... };
+  /** @derive(Eq) */ interface User { name: string }   // 0.5: a.name === b.name
+
+To keep the new behavior, do nothing. To go back, remove the \`@impl\` tag from the
+instance, or declare another one in the file, as the help shows.
+
+With an instance of \`Json\`, the stored form changes too: JSON that an earlier
+version wrote may no longer be read back.
+
+The derived code reads the instance when it is called. If that happens while the
+file loads, the instance has to stand above the call, and is best declared above the
+type. The help says so when it stands below.`,
+  seeAlso: "https://typesugar.org/errors/TS9054",
 };
 
 // ============================================================================
@@ -749,21 +839,24 @@ instance for {type}. The notes show the resolution trace: which step failed and 
 Common causes:
 1. A field's type has no {typeclass} instance (e.g. \`unknown\`, a function type, or a
    type with no @derive/@impl of its own)
-2. The type is generic (e.g. \`Box<T>\`): deriving for generic types is not yet supported
+2. The type is generic (e.g. \`Box<T>\`): deriving for generic types is not yet supported.
+   Declare an instance for one use of it: derived<{typeclass}<Box<number>>>()
 3. The type's shape could not be read (no fields, or an unsupported type form)
 4. The type can't be built field by field at all, and the note says why: a built-in
    type from TypeScript's lib (Array, Map, Date: use a library's instance; the lib's
    utility types such as Readonly<T>, Partial<T> and Record<K, V> over an ordinary
-   object type do derive; over a built-in, as in Readonly<Map<K, V>>, they are built-ins too), or Clone of
-   a class with #private members or one that extends a built-in such as Map
+   object type do derive; over a built-in, as in Readonly<Map<K, V>>, they are built-ins too),
+   or Clone of a class that has #private members or extends Error
+5. A built-in container is underneath the type, as in interface Tags extends Set<string>:
+   only its methods reach what it holds. Make it a field, { items: Set<string> }
 
 Solutions:
 - Use a concrete field type, or add @derive({typeclass}) / an @impl to the field's type
 - For a container field (Set, Map, Record) and Eq, declare its instance with the function
   @typesugar/std has for it. The help gives the line to add, such as
   /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
-- Ord, Hash and Show use no instance of a field's type: for a type with an object or a
-  union of literals in it, write the instance by hand
+- Ord, Hash and Show look up an instance only for a primitive, an array or a tuple: for a
+  type with another object in it, write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,
   seeAlso: "https://typesugar.org/errors/TS9106",
 };
@@ -791,6 +884,27 @@ or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\
 a type you own), or write the whole instance by hand with
 \`/** @impl {typeclass}<{type}> */\`.`,
   seeAlso: "https://typesugar.org/errors/TS9107",
+};
+
+export const TS9109: DiagnosticDescriptor = {
+  code: 9109,
+  severity: "warning",
+  category: DiagnosticCategory.DeriveFailed,
+  messageTemplate: "{fields} compared by {instance}, but hashed as if by ===",
+  explanation: `The type derives \`Eq\` and \`Hash\`. Its \`Eq\` uses an instance of the project for
+these fields, and its \`Hash\` doesn't. Two values can then be equal and have different
+hashes, and a \`HashMap\` or \`HashSet\` doesn't find one by the other.
+
+Write the \`Hash\` that agrees with the \`Eq\`: equal values must give equal hashes.
+
+  /** @impl */ const caseless: Eq<string> = {
+    equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+    notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+  };
+  /** @impl */ const hashCaseless: Hash<string> = {
+    hash: (a) => hashString.hash(a.toLowerCase()),
+  };`,
+  seeAlso: "https://typesugar.org/errors/TS9109",
 };
 
 // ============================================================================
@@ -1280,9 +1394,7 @@ The uses typesugar doesn't rewrite:
    With a type that has the member at run time (Box<number> | { value: number },
    or the same with &) no single read is right: a cast would give the wrong
    value for the other type. Make both values the same type first.
-5. A method call after a ?. (o?.total.plus(m)). Test the value first:
-     o && o.total.plus(m)
-6. A value whose type is known only once a macro has run. Give it a type, then
+5. A value whose type is known only once a macro has run. Give it a type, then
    read it:
      const b: Box<number> = match(job)...; b.value  // also what match, seq: bind
      const c: Num = a + b; c.value                  // an operator with an @op
@@ -1293,9 +1405,9 @@ The uses typesugar doesn't rewrite:
    code inside is typed by that variable: a member can be erased by the wrong
    type, and one of a narrowed or branded value is left. Rename one of them:
      seq: { b << records; } yield: b.value  // and const b = Box(1) outside
-7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+6. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
    delete b.value. Or a member of super.
-8. A method of a library's type that no import specifier reaches: the library's
+7. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
 
@@ -1388,6 +1500,7 @@ Fix one of:
   seeAlso: "https://typesugar.org/errors/TS9231",
 };
 
+// remove-in 1.0.0: TS9232, `reportRetiredForm` and what the old names still do after it
 export const TS9232: DiagnosticDescriptor = {
   code: 9232,
   severity: "error",
@@ -1419,6 +1532,43 @@ Decorators:
 Forms:
 - match(value, { a: f })     -> match(value).case("a").then(...)`,
   seeAlso: "https://typesugar.org/errors/TS9232",
+};
+
+export const TS9233: DiagnosticDescriptor = {
+  code: 9233,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "This ?. can't be kept: {why}",
+  explanation: `A ?. before a call that typesugar rewrites (an extension, a typeclass method,
+a method of an @opaque or @adt type) means what it means in JavaScript: when the
+value is missing, nothing after the ?. runs, the arguments included, and the
+whole chain is undefined. In two forms that can't be done, and the call would
+do something else without a word:
+
+1. A missing value and a value of the type are the same at run time. An
+   Option<User> on @opaque User | null is null when it is None, so in an
+   Option<User> | null nothing can tell None from a missing one:
+
+     declare const boss: Option<User> | null;
+     boss?.map((u) => u.name);          // error
+     declare const boss: Option<User> | undefined;
+     boss?.map((u) => u.name);          // undefined, None or a name
+
+   Use the other one of null and undefined for a missing value, or None alone.
+   Only None alone will do for an Option<string | undefined>, which can be
+   either one itself. A box?.value.k on a Box<User | null> | null is the same.
+
+   The types decide this. They don't say that a value can be missing or null
+   with strictNullChecks off, for an element past the end of an array (without
+   noUncheckedIndexedAccess), and in a function for any T, called with a T that
+   can be null or undefined. There is no error there.
+
+2. A method called through parentheses around the chain. They end the chain, and
+   the method would lose its object:
+
+     (user?.profile().save)();          // error
+     user?.profile().save();`,
+  seeAlso: "https://typesugar.org/errors/TS9233",
 };
 
 // ============================================================================
@@ -1578,27 +1728,33 @@ Incorrect:
 
 export const TS9602: DiagnosticDescriptor = {
   code: 9602,
-  severity: "warning",
+  severity: "info",
   category: DiagnosticCategory.MacroExpansion,
   messageTemplate: "Auto-specialization of {fn} skipped — {reason}",
   explanation: `A call that passes a typeclass instance (explicitly, or filled in by
 = implicit()) is normally specialized: the function body is copied with the
 instance's methods inlined, so no dictionary is passed at run time. When the
 transformer can't do that soundly, the call keeps dictionary passing. The
-result is correct, just not zero-cost, and this warning makes the cost visible.
+result is correct, just not zero-cost. Nothing has to change: typesugar expand
+prints this, and the editor shows it as a hint at the call.
 
 Reasons:
-- The instance is only visible as a declaration (it comes from a package's
-  .d.ts, passed explicitly or found by = implicit()), so its method bodies
-  can't be inlined. For a hot path, declare the instance in your own source.
+- The instance is a package's (passed explicitly or found by = implicit()). A
+  package's code stays in the package, also when it ships its .ts source; from
+  a .d.ts, there are no method bodies to inline. For a hot path, declare the
+  instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
-  warned about outside a function, where it runs once.
+  reported outside a function, where it runs once.
 - The function is imported: only a function declared in the same file is
   specialized, since its body could use helpers private to its own module.
+- The call is written as a method (xs.sortedBy(numberOrd), an extension). For a
+  hot path, declare the function in the same file and call it:
+  sortedBy(xs, numberOrd).
 - The function body can't be resolved: declare the function as a const arrow
   function or a named function.
-- The body can't be inlined as an expression: a loop, try/catch, a throw,
-  mutable let bindings, or early returns that can't be flattened.
+- The body needs the instance itself: it passes the instance to another function
+  or stores it, or it calls a method whose code can't take the call's place,
+  such as one with a loop or try/catch.
 - The body calls another = implicit() function without passing its instance,
   relying on it being propagated; the specialized copy couldn't pass it on.
 - The body, or a parameter's default, uses syntax typesugar rewrites: a labeled
@@ -1606,15 +1762,23 @@ Reasons:
   of an @opaque or @adt type, or an operator that has an instance (p === q with
   Eq's operators imported). It is rewritten in the function itself, not in a
   copy of it.
-- An instance method's body uses a name that isn't in scope at the call site
-  (a helper private to the instance's module, one it imports and the call
-  site doesn't, or a class the call site imports only as a type, with
-  import type or a type specifier). The call goes through the instance
-  instead of inlining it.
+- The function, or an instance's method, uses a name that isn't in scope at the
+  top of the module, where the copy goes, or is something else there: a
+  variable, helper or type declared inside a function, a private member of a
+  namespace, a helper private to the instance's module, one it imports and
+  your module doesn't, or a class your module imports only as a type.
+- The function can be given another value later: it is declared with let, or
+  something assigns to it. Declare it as a const or a function.
+- The copy can't be given its types: the function has overloads, its declared
+  type is generic or a type guard, or it asks which type a value has
+  (typeof x === "string").
 
-Opt-outs (same line before the call, or a comment line directly above):
-  // @no-specialize        keep dictionary passing, no specialization
-  // @no-specialize-warn   keep specializing, but don't warn when skipped`,
+Only a call whose parameter takes an instance (ord: Ord<A>) is reported, not
+console.log(ordNumber).
+
+To opt a call out of specialization, write this before it on the same line, or
+on a comment line directly above:
+  // @no-specialize`,
   seeAlso: "https://typesugar.org/errors/TS9602",
 };
 
@@ -1963,11 +2127,15 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9009, TS9009],
   [9010, TS9010],
   [9011, TS9011],
+  [9012, TS9012],
+  [9013, TS9013],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],
   [9051, TS9051],
   [9052, TS9052],
+  [9053, TS9053],
+  [9054, TS9054],
 
   // Import Suggestions (9060-9069)
   [9060, TS9060],
@@ -1983,6 +2151,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9105, TS9105],
   [9106, TS9106],
   [9107, TS9107],
+  [9109, TS9109],
 
   // Macro Syntax (9200-9299)
   [9201, TS9201],
@@ -2016,6 +2185,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9230, TS9230],
   [9231, TS9231],
   [9232, TS9232],
+  [9233, TS9233],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],
@@ -2078,6 +2248,11 @@ export function getDiagnosticsByCategory(category: DiagnosticCategory): Diagnost
 
 import type { MacroDiagnostic } from "./types.js";
 
+/** The ways out that a diagnostic's help gives. An indented line goes on with the one before. */
+export function helpLines(help: string): string[] {
+  return help.split(/\n(?=\S)/);
+}
+
 /**
  * Convert a RichDiagnostic to the legacy MacroDiagnostic format.
  * Used for backward compatibility.
@@ -2090,7 +2265,9 @@ export function richToLegacyDiagnostic(rich: RichDiagnostic): MacroDiagnostic {
   }
 
   if (rich.help) {
-    message += `\n  = help: ${rich.help}`;
+    message += helpLines(rich.help)
+      .map((line) => `\n  = help: ${line}`)
+      .join("");
   }
 
   return {
@@ -2329,7 +2506,9 @@ export function renderDiagnosticCLI(
 
   // Help
   if (diagnostic.help) {
-    lines.push(`   ${color("= help:", "bold", "green")} ${diagnostic.help}`);
+    for (const line of helpLines(diagnostic.help)) {
+      lines.push(`   ${color("= help:", "bold", "green")} ${line}`);
+    }
   }
 
   // Suggestions

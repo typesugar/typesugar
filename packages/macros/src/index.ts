@@ -43,6 +43,8 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 // registration of typeInfo macro. Import it separately when needed.
 
 // Re-export for programmatic use
+export { builtinUnder } from "./derived-in-place.js";
+export { reportFieldUses } from "./field-warnings.js";
 export {
   comptimeMacro,
   jsToComptimeValue,
@@ -101,6 +103,8 @@ export {
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
+  withDeriveMembers,
+  type DeriveMember,
   reportGenericDeriveFailure,
   reportUnionProblem,
   GenericDeriveError,
@@ -125,7 +129,6 @@ export {
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
   classifyInlineFailureDetailed,
-  getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
   collectMethodFreeNames,
@@ -162,6 +165,7 @@ export {
   extractBrandFromImpl,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
+export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export { activatedOperatorTypeclasses } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
@@ -264,6 +268,7 @@ export {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,
   reportNearInstance,
@@ -309,7 +314,9 @@ export {
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
-  extensionCallReturnType,
+  extensionCallSignatures,
+  hasOwnMethod,
+  isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
   importClauseBindings,
@@ -320,6 +327,17 @@ export {
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
+export { sameExtensionTarget } from "./extension-target.js";
+export { isRead, type KnownType, type Value } from "./call-result.js";
+export {
+  isMadeWithSugar,
+  sugaredReceiverType,
+  sugaredType,
+  type MethodCall,
+  type RewrittenCall,
+  type SugaredType,
+  type SugaredTypeHost,
+} from "./sugared-types.js";
 export { isDefaultLibMember } from "./default-lib-member.js";
 export {
   getOpMapForTypeclass,

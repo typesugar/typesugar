@@ -81,16 +81,11 @@ export function createLoaderCompiler(options: LoaderCompilerOptions = {}): Loade
     const tsconfig = ts.findConfigFile(path.dirname(fileName), ts.sys.fileExists) ?? "";
     let pipeline = pipelines.get(tsconfig);
     if (!pipeline) {
-      // cacheDir: false -- no `.typesugar-cache/` written into whatever
-      // directory the process happens to run in. A loader process is short
-      // lived and never reaches the save point anyway.
       pipeline = tsconfig
         ? createPipeline(tsconfig, {
-            cacheDir: false,
             transformerConfig: { warnMissingGuard: true },
           })
         : new TransformationPipeline(NO_TSCONFIG_OPTIONS, [fileName], {
-            cacheDir: false,
             transformerConfig: { warnMissingGuard: true },
           });
       pipelines.set(tsconfig, pipeline);
@@ -105,6 +100,7 @@ export function createLoaderCompiler(options: LoaderCompilerOptions = {}): Loade
 
     const errors: string[] = [];
     for (const d of result.diagnostics) {
+      if (d.severity === "info") continue;
       const { line, column } = lineColumn(result.original, d.start);
       // Macro diagnostics from the pipeline already carry the prefix.
       const message = d.message.startsWith("[typesugar]") ? d.message : `[typesugar] ${d.message}`;

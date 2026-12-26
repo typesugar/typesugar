@@ -16,7 +16,11 @@ export interface TransformDiagnostic {
   start: number;
   length: number;
   message: string;
-  severity: "error" | "warning";
+  /**
+   * `info` asks for no change: `typesugar expand` prints it and the editor shows
+   * it as a hint. A build, a check, a run and a bundler leave it out.
+   */
+  severity: "error" | "warning" | "info";
   /** typesugar error code (9001-9999), extracted from message [TS9XXX] prefix */
   code?: number;
   /** Optional code fix suggestion (replacement text) */

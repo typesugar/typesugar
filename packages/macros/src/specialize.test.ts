@@ -8,7 +8,6 @@
  *   themselves now live with their owning packages — see PEP-055 Phase D)
  * - Instance method registry: AST registration, lookup
  * - Inline failure classification: all failure reasons
- * - getInlineFailureHelp: help text for each reason
  */
 
 import * as ts from "typescript";
@@ -25,8 +24,6 @@ import {
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
   classifyInlineFailureDetailed,
-  getInlineFailureHelp,
-  type InlineFailureReason,
 } from "./specialize.js";
 
 // ============================================================================
@@ -522,32 +519,5 @@ describe("classifyInlineFailureDetailed", () => {
     const result = classifyInlineFailureDetailed(block);
     expect(result.reason).toBe("try/catch");
     expect(result.canFlatten).toBe(false);
-  });
-});
-
-// ============================================================================
-// getInlineFailureHelp
-// ============================================================================
-
-describe("getInlineFailureHelp", () => {
-  const reasons: [InlineFailureReason, string][] = [
-    ["early return", "Extract early-return"],
-    ["early return (flattenable)", "ternary"],
-    ["try/catch", "error handling"],
-    ["loop", "Array methods"],
-    ["mutable variable", "const bindings"],
-    ["throw statement", "Result type"],
-    ["no return statement", "Add a return statement"],
-    ["expression statement", "side effects"],
-  ];
-
-  for (const [reason, advice] of reasons) {
-    it(`provides help text for "${reason}"`, () => {
-      expect(getInlineFailureHelp(reason)).toContain(advice);
-    });
-  }
-
-  it("returns empty string for null (inlineable)", () => {
-    expect(getInlineFailureHelp(null)).toBe("");
   });
 });

@@ -601,6 +601,138 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(read(dir, "src/index.ts")).toContain("import { Some } from");
   });
 
+  it("imports by name the instance that came with another import (TS9053)", async () => {
+    const dir = makeProject({
+      "src/bag.ts":
+        `import type { Eq } from "@typesugar/std";\nexport const one = 1;\n` +
+        `/** @impl */ export const eqBag: Eq<number[]> = {\n` +
+        `  equals: (a, b) => a.length === b.length,\n  notEquals: (a, b) => a.length !== b.length,\n};\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { one } from "./bag.js";\n` +
+        `/** @derive(Eq) */ interface T { bag: number[] }\n` +
+        `console.log(summon<Eq<T>>().equals({ bag: [one] }, { bag: [2] }));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => f.id)])).toEqual([
+      ["TS9053", ["import-instance"]],
+    ]);
+    await cli(dir, "fix", "--code", "TS9053");
+    expect(read(dir, "src/main.ts")).toMatch(
+      /import \{ (one, eqBag|eqBag, one) \} from ".\/bag.js"/
+    );
+    // What it said stays true: 0.5 compared the elements.
+    const after = await cliJson(dir, "check");
+    expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
+  });
+
+  it("imports a default export as one, once for all the fields that use it (TS9053)", async () => {
+    const dir = makeProject({
+      "src/ci.ts":
+        `import type { Eq } from "@typesugar/std";\nexport const one = 1;\n` +
+        `/** @impl */ const ci: Eq<string> = {\n` +
+        `  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),\n  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),\n};\nexport default ci;\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { one } from "./ci.js";\n` +
+        `/** @derive(Eq) */ interface T { a: string; b: string }\n` +
+        `console.log(one, summon<Eq<T>>().equals({ a: "x", b: "y" }, { a: "X", b: "Y" }));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => f.id)])).toEqual([
+      ["TS9053", ["import-instance"]],
+    ]);
+    await cli(dir, "fix", "--code", "TS9053");
+    expect(read(dir, "src/main.ts")).toContain(`import ci, { one } from "./ci.js";`);
+    expect((await cli(dir, "run", "src/main.ts")).stdout).toBe("1 true\n");
+    const after = await cliJson(dir, "check");
+    expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
+  });
+
+  it("removes the options that are gone, and only typesugar's (TS2353)", async () => {
+    const dir = makeProject({
+      "src/macro.ts": `import { defineExpressionMacro } from "@typesugar/core";
+export const one = defineExpressionMacro({
+  name: "one",
+  // Reads a file, so the cache would be wrong.
+  cacheable: false, // not just the call text
+  module: "app",
+  expand: (ctx) => ctx.factory.createNumericLiteral(1),
+});
+export const two = defineExpressionMacro({ name: "two", module: "app", expand: (_, call) => call, cacheable: true });
+const count = () => true;
+export const three = defineExpressionMacro({ name: "three", module: "app", cacheable: count(), expand: (_, call) => call });
+`,
+      "src/pipeline.ts": `import { createPipeline, TransformationPipeline } from "@typesugar/transformer";
+export const a = createPipeline("tsconfig.json", { cacheDir: false });
+export const b = new TransformationPipeline({}, [], { cacheDir: ".cache", verbose: true });
+`,
+      "src/shapes.ts": `import type { PipelineOptions } from "@typesugar/transformer";
+const cacheDir = ".cache";
+export const quoted: PipelineOptions = { "cacheDir": false /* off */, };
+export const shorthand: PipelineOptions = { cacheDir };
+export const heading: PipelineOptions = {
+  // --- output ---
+
+  // the cache
+  cacheDir: false,
+  verbose: true,
+};
+export const before: PipelineOptions = {
+  verbose: true, // about verbose
+  cacheDir: false };
+export const note: PipelineOptions = {
+  verbose: true, cacheDir: false, // note
+  maxCacheSize: 3,
+};
+export const comma: PipelineOptions = {
+  cacheDir: false // why
+  , verbose: true
+};
+export const mixed: Pick<PipelineOptions, "verbose"> & { root: string } = { root: "", cacheDir: "x" };
+`,
+      "src/other.ts": `interface Mine { name: string }
+export const mine: Mine = { name: "x", cacheDir: "mine" };
+`,
+    });
+    const other = read(dir, "src/other.ts");
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--code", "TS2353");
+    expect(document.applied).toHaveLength(10);
+    expect(read(dir, "src/shapes.ts"))
+      .toBe(`import type { PipelineOptions } from "@typesugar/transformer";
+const cacheDir = ".cache";
+export const quoted: PipelineOptions = {};
+export const shorthand: PipelineOptions = {};
+export const heading: PipelineOptions = {
+  // --- output ---
+
+  verbose: true,
+};
+export const before: PipelineOptions = {
+  verbose: true, // about verbose
+  };
+export const note: PipelineOptions = {
+  verbose: true,  // note
+  maxCacheSize: 3,
+};
+export const comma: PipelineOptions = {
+  verbose: true
+};
+export const mixed: Pick<PipelineOptions, "verbose"> & { root: string } = { root: "", cacheDir: "x" };
+`);
+    expect(read(dir, "src/macro.ts")).toBe(`import { defineExpressionMacro } from "@typesugar/core";
+export const one = defineExpressionMacro({
+  name: "one",
+  module: "app",
+  expand: (ctx) => ctx.factory.createNumericLiteral(1),
+});
+export const two = defineExpressionMacro({ name: "two", module: "app", expand: (_, call) => call });
+const count = () => true;
+export const three = defineExpressionMacro({ name: "three", module: "app", cacheable: count(), expand: (_, call) => call });
+`);
+    expect(read(dir, "src/pipeline.ts")).toContain(`createPipeline("tsconfig.json", {})`);
+    expect(read(dir, "src/pipeline.ts")).toContain(`[], { verbose: true })`);
+    expect(read(dir, "src/other.ts")).toBe(other);
+  });
+
   it("only offers a name the project knows from elsewhere (TS2304)", async () => {
     const dir = makeProject({
       "src/lib.ts": `export type Box<A> = { value: A };\n`,

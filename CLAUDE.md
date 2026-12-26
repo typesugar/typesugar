@@ -26,8 +26,8 @@ PEP for migration):
   instance references.) (The heritage flattening that FEEDS that text is
   AST-based — a scoped visitor + one printer call — per the Wave 4 review;
   only the final text hand-off remains string-shaped.)
-- `auto-derive.ts` — cached derivation output (memory + disk caches store strings;
-  changing the cache contract to store AST is the bigger refactor).
+- `auto-derive.ts` — cached derivation output (the in-memory cache stores strings;
+  changing it to store AST is the bigger refactor).
 - `specialize.ts` — `parseAsStandaloneExpression`/`loadPrimitiveIntrinsicsFromReflection`
   (PEP-052 Wave 7): the 16 primitive-typeclass intrinsics (`eqNumber.equals` →
   `===`, etc.) are populated by reflecting `primitives.ts`'s REAL, live exports
@@ -42,14 +42,6 @@ PEP for migration):
 - `quote.ts` and `syntax-macro.ts` — these ARE the quasi-quote / user-defined
   syntax-macro primitives. String→AST parsing is their documented purpose; they
   are not migration targets.
-- `transformer-core/src/transformer.ts` — `MacroTransformer`'s expression-macro
-  expansion cache (`getCachedExpression`/`cacheExpression`): entries are stored
-  as printed text and re-parsed via `ctx.parseExpression()` on a cache hit.
-  Same category as `auto-derive.ts` (cache contract stores strings; changing
-  it to store AST is the bigger refactor) — and the print/reparse round-trip
-  is why a cache hit must NOT be re-visited (PEP-056 Wave 2): `parseExpression`
-  strips positions, making the reparsed node synthetic, and the visitor skips
-  macro expansion on synthetic nodes by design.
 - `contracts/src/prover/expression-text.ts` — `parseExpressionText` parses a
   condition that a JSDoc tag carries, with `ts.createSourceFile` (not
   `ctx.parseExpression`: it runs per `ts.Program`, outside any `MacroContext`).
@@ -199,6 +191,12 @@ declaration emit dropped, read from the companion member's own `@impl
 import("…").X<T>` tag. Use it only when
 everything the derivation reads is written by the user, not by a macro.
 
+**What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
+changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
+variable (`recordAnswer`), every file of the project (`recordProjectRead`), and anything that can't be
+asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
+whole config is in the cache's key.
+
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the
 `getSynthesized` fix its sibling `resolveFromLocalScope` did, in the same
@@ -308,6 +306,30 @@ This covers macros, labels, tags, directives, decorators, options and exported f
 Before adding one, look for the form that does the job today: extend it, or retire it in the
 same change. An alias "for convenience" is a second spelling. PEP-070's first table lists the
 forms that are kept and the ones on their way out; new code, docs and examples use the kept ones.
+
+## Temporary code says when it goes
+
+A warning that helps people over one release, a deprecated name, a shim for an old form: each carries a comment that
+names the release it must be gone from.
+
+```ts
+// remove-in 0.7.0: TS9054, the lookup of 0.5.0's answer behind it, and its fix
+```
+
+- Write the version where the code goes: the minor release after the one it ships in, unless the PEP says otherwise.
+  In Markdown, use an HTML comment.
+- One marker is enough where the text names something that `git grep` finds the rest by, such as the diagnostic's code.
+  Otherwise mark each part.
+- `remove-in never: <why>` is for a `@deprecated` that isn't on its way out.
+
+`pnpm run version` fails when the version it makes reaches a marker, so no release pull request is opened or updated
+until the code is gone. Moving a marker to a later version is allowed; say why in that pull request.
+`node scripts/check-removals.mjs` lists them all.
+
+`tests/removals.test.ts` fails on a marker that is due in the version released already, on a `@deprecated` without a
+marker, and on a diagnostic that calls itself deprecated, or speaks of a later release or "typesugar 0.x", when no
+marker names its code. It reads a diagnostic's message and explanation, not the notes and help added where it is
+reported.
 
 ## Calling the type checker on macro-generated nodes
 

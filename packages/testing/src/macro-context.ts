@@ -155,7 +155,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
         const legacy = richToLegacyDiagnostic(rich);
         if (legacy.severity === "error") {
           errors.push(legacy.message);
-        } else {
+        } else if (legacy.severity === "warning") {
           warnings.push(legacy.message);
         }
         diagnostics.push(legacy);
@@ -169,6 +169,9 @@ export function createMacroTestContext(source: string): TestMacroContext {
     addDependency(absolutePath: string): void {
       dependencies.push(absolutePath);
     },
+
+    // Nothing is kept here.
+    doNotCache(): void {},
 
     // Compile-time evaluation
     evaluate(node: ts.Node): ComptimeValue {

@@ -42,7 +42,6 @@ import {
   labeledStatementsIn,
   preserveSourceMap,
   ExpansionTracker,
-  MacroExpansionCache,
   isRemoveExpression,
   getRemoveComment,
   TS9222,
@@ -128,10 +127,10 @@ import {
 } from "./rewriting.js";
 import {
   tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
-  enterLink,
   finishErasure,
   finishExponent,
 } from "./opaque-accessor.js";
+import { chainsOf } from "./optional-chain.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
@@ -194,6 +193,16 @@ function referencedNames(statements: readonly ts.Statement[]): (name: string) =>
   return (name) => names.has(name);
 }
 
+function withoutParentheses(node: ts.Expression | undefined): ts.Expression | undefined {
+  return node && ts.isParenthesizedExpression(node) ? withoutParentheses(node.expression) : node;
+}
+
+/** Was `call`, whose place in the output has `output`, expanded? If not, an error was reported. */
+function isExpanded(call: ts.CallExpression, output: ts.Expression | undefined): boolean {
+  const out = withoutParentheses(output);
+  return !!out && out !== call && !(ts.isCallExpression(out) && out.expression === call.expression);
+}
+
 class MacroTransformer {
   private additionalStatements: ts.Statement[] = [];
 
@@ -254,72 +263,8 @@ class MacroTransformer {
   constructor(
     private ctx: MacroContextImpl,
     private verbose: boolean,
-    private expansionTracker?: ExpansionTracker,
-    private expansionCache?: MacroExpansionCache
+    private expansionTracker?: ExpansionTracker
   ) {}
-
-  // ---------------------------------------------------------------------------
-  // Expansion cache helpers
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Expression-macro caching is OPT-IN: only macros that declare
-   * `cacheable: true` (pure functions of their call-site text) are cached.
-   * It used to be default-on, which served type-, file- and config-dependent
-   * expansions (`fieldNames<User>()`, `includeStr`, `cfg`) across files and
-   * across builds.
-   */
-  private isMacroCacheable(macro: MacroDefinition): boolean {
-    return macro.cacheable === true;
-  }
-
-  /** Snapshot of same-pass side-effect counters, taken before an expansion. */
-  private sideEffectSnapshot(): { diagnostics: number; pendingImports: number } {
-    return {
-      diagnostics: this.ctx.getDiagnostics().length,
-      pendingImports: this.ctx.fileBindingCache.getPendingImports().length,
-    };
-  }
-
-  private computeCallSiteCacheKey(
-    macroName: string,
-    node: ts.Node,
-    args: readonly ts.Node[]
-  ): string | undefined {
-    if (!this.expansionCache) return undefined;
-    try {
-      const sourceText = node.getText(this.ctx.sourceFile);
-      const argTexts = args.map((a) => a.getText(this.ctx.sourceFile));
-      return this.expansionCache.computeKey(
-        macroName,
-        sourceText,
-        argTexts,
-        this.ctx.sourceFile.fileName
-      );
-    } catch {
-      return undefined;
-    }
-  }
-
-  private getCachedExpression(cacheKey: string): ts.Expression | undefined {
-    if (!this.expansionCache) return undefined;
-    const cached = this.expansionCache.get(cacheKey);
-    if (cached === undefined) return undefined;
-    try {
-      return this.ctx.parseExpression(cached);
-    } catch {
-      this.expansionCache.invalidate(cacheKey);
-      return undefined;
-    }
-  }
-
-  private cacheExpression(cacheKey: string, result: ts.Node): void {
-    if (!this.expansionCache) return;
-    const printed = this.printNodeSafe(result);
-    if (printed) {
-      this.expansionCache.set(cacheKey, printed);
-    }
-  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
@@ -618,6 +563,14 @@ class MacroTransformer {
       return preVisited;
     }
 
+    // Without a stack frame of its own for every node: expressions nest deeply.
+    const chains = chainsOf(this.ctx);
+    return chains.concern(node)
+      ? chains.visit(node, (part) => this.visitNode(part))
+      : this.visitNode(node);
+  }
+
+  private visitNode(node: ts.Node): ts.Node | ts.Node[] {
     if (ts.isCaseOrDefaultClause(node) && node.statements.some(ts.isLabeledStatement)) {
       return this.visitClause(node);
     }
@@ -740,12 +693,12 @@ class MacroTransformer {
       // PEP-060 item 3 policy 2: the expanded-program check places an error
       // only in this output at `node` (origin-tags.ts).
       tagMacroOutput(transformed, node, invocationName(node));
-      return transformed;
+      return chainsOf(this.ctx).finishCall(node, transformed);
     }
 
-    enterLink(this.ctx, node);
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
-    return finishErasure(this.ctx, node, visited);
+    if (ts.isVariableStatement(node)) this.tagDerivedInstance(node, visited);
+    return chainsOf(this.ctx).finish(node, finishErasure(this.ctx, node, visited));
   }
 
   /** Tags of labeled blocks whose expansion failed, and reported it. */
@@ -899,12 +852,19 @@ class MacroTransformer {
   private visitStatementContainer(
     node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
   ): ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
+    return chainsOf(this.ctx).withVariables(() => this.visitStatements(node));
+  }
+
+  private visitStatements(
+    node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
+  ): ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
     const statements = Array.from(node.statements);
     const newStatements: ts.Statement[] = [];
     let modified = false;
 
-    const prevSpecCache = this.specCache;
-    this.specCache = new SpecializationCache();
+    // One for the module: a copy made for a call inside a function goes to the
+    // top of it too, so the function doesn't make it again each time it runs.
+    if (ts.isSourceFile(node)) this.specCache = new SpecializationCache();
 
     // Track a pending `const x = seq` declaration that should be merged
     // with the following `seq: { ... } yield: { ... }` labeled block macro.
@@ -1414,7 +1374,7 @@ class MacroTransformer {
           }
           if (hoistedDecls.length > 0) {
             console.log(
-              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
+              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to the top of the module`
             );
           }
         }
@@ -1422,32 +1382,7 @@ class MacroTransformer {
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
-    } else {
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
-      if (hoistedDecls.length > 0) {
-        // Keep a function body's own "use strict" prologue first.
-        let prologueEnd = 0;
-        while (
-          prologueEnd < cleanedStatements.length &&
-          isDirectiveStatement(cleanedStatements[prologueEnd])
-        ) {
-          prologueEnd++;
-        }
-        cleanedStatements = [
-          ...cleanedStatements.slice(0, prologueEnd),
-          ...hoistedDecls,
-          ...cleanedStatements.slice(prologueEnd),
-        ];
-
-        if (this.verbose) {
-          console.log(
-            `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
-          );
-        }
-      }
     }
-
-    this.specCache = prevSpecCache;
 
     if (ts.isSourceFile(node)) {
       cleanedStatements = eliminateDeadDerivedInstancesFn(
@@ -1701,6 +1636,7 @@ class MacroTransformer {
         this.verbose,
         this.visit.bind(this),
         this.resolveMacroFromSymbol.bind(this),
+        this.resolveExtensionFromImports.bind(this),
         node
       );
       if (opaqueResult !== undefined) {
@@ -1911,7 +1847,7 @@ class MacroTransformer {
       // Memoise UNCHANGED arguments too: visiting one already ran its
       // rewrites (and reported their diagnostics), so the normal descent must
       // reuse the result rather than visit it again — `log(f(xs, ordX))`
-      // reported f's TS9602 skip warning twice (docs review C#27).
+      // reported f's TS9602 twice (docs review C#27).
       this.preVisitedArgs.set(a, v);
       if (v !== a) changed = true;
       return v;
@@ -1967,6 +1903,16 @@ class MacroTransformer {
   // Expression macro expansion (kept here due to cache interaction)
   // ---------------------------------------------------------------------------
 
+  /** Is `node` a call of typesugar's `derived`? */
+  private isDerivedCall(node: ts.Expression | undefined): node is ts.CallExpression & {
+    expression: ts.Identifier;
+  } {
+    if (!node || !ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return false;
+    if (isSyntheticNode(node)) return false;
+    const macro = this.resolveMacroFromSymbol(node.expression, node.expression.text, "expression");
+    return macro?.name === "derived" && macro.module === "@typesugar/typeclass";
+  }
+
   /**
    * `const x = derived<TC<T>>()` (no annotation): visit the declaration, and
    * when the call was expanded, annotate it with the call's type argument
@@ -1976,25 +1922,11 @@ class MacroTransformer {
   private tryAnnotateDerivedInstance(
     node: ts.VariableDeclaration
   ): ts.VariableDeclaration | undefined {
-    let init = node.initializer!;
-    while (ts.isParenthesizedExpression(init)) init = init.expression;
-    if (
-      !ts.isCallExpression(init) ||
-      !ts.isIdentifier(init.expression) ||
-      init.typeArguments?.length !== 1 ||
-      isSyntheticNode(init)
-    ) {
-      return undefined;
-    }
-    const macro = this.resolveMacroFromSymbol(init.expression, init.expression.text, "expression");
-    if (macro?.name !== "derived" || macro.module !== "@typesugar/typeclass") return undefined;
+    const init = withoutParentheses(node.initializer);
+    if (!this.isDerivedCall(init) || init.typeArguments?.length !== 1) return undefined;
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
-    let out = visited.initializer;
-    while (out && ts.isParenthesizedExpression(out)) out = out.expression;
     // Not expanded (an error was reported): leave the declaration as written.
-    if (!out || out === init || (ts.isCallExpression(out) && out.expression === init.expression)) {
-      return visited;
-    }
+    if (!isExpanded(init, visited.initializer)) return visited;
     return this.ctx.factory.updateVariableDeclaration(
       visited,
       visited.name,
@@ -2002,6 +1934,47 @@ class MacroTransformer {
       init.typeArguments[0],
       visited.initializer
     );
+  }
+
+  /**
+   * `visited`, the output of a statement with a `derived` call, with an
+   * `@impl` tag: only the tag says in a library's `.d.ts` that the constant is
+   * an instance (PEP-073). TypeScript reads the last comment block before a
+   * declaration, so the tag goes into the constant's own doc comment, if it
+   * has one.
+   */
+  private tagDerivedInstance(node: ts.VariableStatement, visited: ts.Node): void {
+    const isDerived = node.declarationList.declarations.some((declaration, i) => {
+      const init = withoutParentheses(declaration.initializer);
+      return (
+        this.isDerivedCall(init) &&
+        ts.isVariableStatement(visited) &&
+        isExpanded(init, visited.declarationList.declarations[i]?.initializer)
+      );
+    });
+    const hasTag = () =>
+      ts.getJSDocTags(node).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
+    if (!isDerived || visited === node || hasTag()) return;
+    const { text } = this.ctx.sourceFile;
+    const comments = ts.getLeadingCommentRanges(text, node.pos) ?? [];
+    const last = comments.at(-1);
+    if (!last || !text.startsWith("/**", last.pos)) {
+      ts.addSyntheticLeadingComment(
+        visited,
+        ts.SyntaxKind.MultiLineCommentTrivia,
+        "* @impl ",
+        true
+      );
+      return;
+    }
+    // The comments are copied, as one that is in the source can't be changed.
+    ts.setEmitFlags(visited, ts.EmitFlags.NoLeadingComments);
+    for (const comment of comments) {
+      const isBlock = comment.kind === ts.SyntaxKind.MultiLineCommentTrivia;
+      let body = text.slice(comment.pos + 2, isBlock ? comment.end - 2 : comment.end);
+      if (comment === last) body = `${body.trimEnd()}\n * @impl\n `;
+      ts.addSyntheticLeadingComment(visited, comment.kind, body, comment.hasTrailingNewLine);
+    }
   }
 
   private tryExpandExpressionMacro(node: ts.CallExpression): ts.Expression | undefined {
@@ -2045,39 +2018,7 @@ class MacroTransformer {
       console.log(`[typesugar] Expanding expression macro: ${macroName}`);
     }
 
-    const cacheKey = this.isMacroCacheable(macro)
-      ? this.computeCallSiteCacheKey(macroName, node, Array.from(node.arguments))
-      : undefined;
-
-    if (cacheKey) {
-      const cached = this.getCachedExpression(cacheKey);
-      if (cached) {
-        if (this.verbose) {
-          console.log(`[typesugar] Cache hit for macro: ${macroName}`);
-        }
-        if (this.expansionTracker) {
-          const expandedText = this.printNodeSafe(cached);
-          if (expandedText) {
-            this.expansionTracker.recordExpansion(
-              macroName,
-              node,
-              this.ctx.sourceFile,
-              expandedText,
-              true
-            );
-          }
-        }
-        // Cached results are already fully expanded (visited), so no need to
-        // re-visit. Re-visiting would fail because parseExpression strips
-        // positions, making all nodes synthetic — the visitor skips macro
-        // expansion on synthetic nodes.
-        return preserveSourceMap(cached, node);
-      }
-    }
-
     try {
-      const before = cacheKey ? this.sideEffectSnapshot() : undefined;
-
       // `expandArgumentsFirst` macros (assert()) get their arguments already
       // expanded, and their result is NOT visited again: the arguments in it
       // are done, and a second visit could re-run a rewrite that kept its
@@ -2109,15 +2050,6 @@ class MacroTransformer {
             );
           }
         }
-        if (cacheKey && before && !argsChanged) {
-          const after = this.sideEffectSnapshot();
-          if (
-            after.diagnostics === before.diagnostics &&
-            after.pendingImports === before.pendingImports
-          ) {
-            this.cacheExpression(cacheKey, result);
-          }
-        }
         return preserveSourceMap(result, node);
       }
 
@@ -2138,27 +2070,6 @@ class MacroTransformer {
         return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
       }
       const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
-
-      // Store in the expansion cache AFTER visiting, so nested macros are
-      // fully expanded. On a cache hit, the stored (printed) text is re-parsed
-      // with synthetic positions, and synthetic nodes skip macro expansion in
-      // the visitor -- so a cache hit must not need re-visiting either.
-      //
-      // A cache hit replays only the printed text, never side effects, so do
-      // not store an expansion that (a) reported a diagnostic, (b) queued an
-      // import, or (c) had its subtree rewritten while visiting -- a nested
-      // macro / extension / implicit rewrite in the arguments may depend on
-      // types or state that the call-site text does not capture.
-      if (cacheKey && before) {
-        const after = this.sideEffectSnapshot();
-        const pure =
-          visited === result &&
-          after.diagnostics === before.diagnostics &&
-          after.pendingImports === before.pendingImports;
-        if (pure) {
-          this.cacheExpression(cacheKey, visited);
-        }
-      }
 
       return preserveSourceMap(visited, node);
     } catch (error) {

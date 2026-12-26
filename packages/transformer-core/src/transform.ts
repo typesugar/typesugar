@@ -492,7 +492,7 @@ function createTransformerFactory(
           start,
           length,
           message: diag.message,
-          severity: diag.severity === "info" ? "warning" : diag.severity,
+          severity: diag.severity,
           code: errorCode,
           suggestion: diag.suggestion
             ? {

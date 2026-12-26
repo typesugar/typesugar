@@ -99,6 +99,12 @@ export function List<A>(a: A[]): List<A> { return a as unknown as List<A>; }
 export function map<A, B>(l: List<A>, f: (a: A) => B): List<B> { return List((l as unknown as A[]).map(f)); }
 export function head<A>(l: List<A>): A { return (l as unknown as A[])[0]; }
 `,
+  "people.ts": `export interface User { readonly name: string; readonly boss?: User }
+export function find(name: string): User | undefined { return name ? { name } : undefined; }
+export function label(self: User, mark = "!"): string { return self.name + mark; }
+export function friend(self: User): User { return { name: "f", boss: self }; }
+export function kind(self: User): "admin" | "guest" { return self.boss ? "guest" : "admin"; }
+`,
   // What the structural uses below are given to.
   "takes.ts": `export interface HasValue<T> { readonly value: T }
 export type Amount = { value: number };
@@ -127,6 +133,12 @@ const BOX = `import { Box, Fixed, holder, inner, makeInner, type Opt } from "./b
 const USES = `import { read, amount, total, min, inc, either, sized, Repo, type Amount, type HasValue, type Comparable } from "./takes.js";
 import { Cents, Slug, Point, Held, Kilos, List, Usd, Got, type Grams } from "./cents.js";
 import { Some, type Option } from "@typesugar/fp";
+`;
+
+const PEOPLE = `import { find, type User } from "./people.js";
+/** @extension */
+import { label, friend, kind } from "./people.js";
+import { Some, None, type Option } from "@typesugar/fp";
 `;
 
 /** Each case is a file; no marker, no error. */
@@ -427,6 +439,28 @@ export function f(c: Cents, k: Kilos, priced: { value: number; label: string }) 
 declare function every<T extends Amount>(...xs: T[]): void; declare function listed<T extends Amount[]>(xs: T): void;
 declare function tagged<T extends Amount>(s: TemplateStringsArray, ...xs: T[]): void;
 declare function pairs<T>(x: T, ...xs: (T extends Amount ? Cents : Amount)[]): void;`,
+  "a call after a question mark": `${PEOPLE}export const label1: string | undefined = find("a")?.label();
+export const first = (u?: User, o?: Option<User>) => [u?.label(u.name), u?.friend().label().length, o?.map((x) => x.name).getOrElse(() => "-")];
+export const list = [find("a"), undefined].map((u) => u?.friend().boss?.label() ?? "none");
+export function narrowed(u: User | undefined, o: Option<number> | undefined): string | number {
+  if (u?.kind() === "admin") return u.name;
+  if (o?.exists((n) => n > 1)) return o.getOrElse(() => 1);
+  if (u?.kind() !== undefined) return u.name;
+  return [TS18048]u.name;
+}
+export async function later(u: Promise<User | undefined>) { return (await u)?.label(await "?"); }`,
+  "an error in a call after a question mark": `${PEOPLE}export const [TS2322]a: string = find("a")?.label();
+export const b = find("a")?.label([TS2345]1);
+export const c = find("a")?.label().[TS2339]nope;
+export const d = find("a")?.friend().[TS2339]nope;
+export const e = (o?: Option<number>) => o?.map((x) => x.[TS2339]nope);
+export const f = (o?: Option<number>) => o?.map((x) => x + 1).[TS2339]nope;
+export const g = [TS2532]find("a")?.label() < "b";
+export const h = (u?: User) => u?.label() + [TS18048]u.name;
+export const i = (u?: User) => [TS2367]u?.kind() === "nope";
+export const j: (u?: User) => string = (u) => [TS2322]u?.label();
+export const k = (o: Option<number> | null) => [TS9233]o?.map((x) => x);
+export const l = (u?: User) => u?.label([TS2304]nowhere);`,
   "a brand that nothing reads": `${USES}type Currency = { readonly __currency: string };
 declare function largest<C extends Currency>(xs: C[]): C; declare function sort<B extends { __currency: string }>(xs: B[]): B[];
 class Book<C extends Currency> { all: C[] = []; }

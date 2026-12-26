@@ -32,8 +32,25 @@ import {
   chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
-  extensionCallReturnType,
+  extensionCallSignatures,
+  findImportedExtensionMatches,
+  isImportExtensionInScopeAt,
+  hasOwnMethod,
+  isBuiltInMethod,
   isExtendFallbackCall,
+  isMadeWithSugar,
+  sugaredReceiverType,
+  sugaredType,
+  isRead,
+  sameExtensionTarget,
+  type ImportedExtensionMatch,
+  type LocalExtensionMatch,
+  type KnownType,
+  type Value,
+  type MethodCall,
+  type RewrittenCall,
+  type SugaredType,
+  type SugaredTypeHost,
 } from "@typesugar/macros";
 
 import {
@@ -70,16 +87,20 @@ import {
   TypeclassRefSet,
   type TypeclassRef,
   isLinkedSource,
+  type TypeArguments,
+  linkedType,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
+import { extensionImportEnv } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
+import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
-import { inferMethodSugarCallType } from "./method-sugar.js";
+import { rewrittenSugarCall } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -305,7 +326,8 @@ export function tryRewriteExtensionMethod(
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
 
-  let receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
+  let receiverType = receiverTypeAt(ctx, node as MethodCall);
+  let recovered: KnownType | undefined;
 
   // `(1).to(5).reversed().toArray()`: the receiver `(1).to(5).reversed()` is
   // itself an extension call on a type with no such member (Range is a plain
@@ -313,22 +335,13 @@ export function tryRewriteExtensionMethod(
   // error. Recover its type from the extension it will be rewritten to --
   // also through a variable it initialises (`const r = ...; r.toArray()`).
   if (!ctx.isTypeReliable(receiverType)) {
-    receiverType =
-      inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver, 0) ?? receiverType;
-  }
-
-  if (!ctx.isTypeReliable(receiverType)) {
-    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, {
-      checker: ctx.typeChecker,
-      program: ctx.program,
-    });
-    if (couldBeExtension) {
-      ctx.reportWarning(
-        node,
-        `typesugar skipped extension method '${methodName}' rewrite because the receiver type could not be resolved. Fix upstream type errors first.`
-      );
+    const found = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
+    if (!found.type) {
+      warnUnknownReceiver(ctx, resolveExtensionFromImports, node, receiverType, found);
+      return undefined;
     }
-    return undefined;
+    receiverType = found.type;
+    recovered = found;
   }
 
   const existingProp = receiverType.getProperty(methodName);
@@ -380,6 +393,9 @@ export function tryRewriteExtensionMethod(
   if (!standaloneExt) {
     return undefined;
   }
+  if (recovered && !shadowed) {
+    warnOtherExtension(ctx, node, methodName, recovered, standaloneExt);
+  }
 
   if (verbose) {
     const qual = standaloneExt.qualifier
@@ -390,6 +406,8 @@ export function tryRewriteExtensionMethod(
     );
   }
 
+  const keepChain = (): void =>
+    chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
   let rewritten: ts.CallExpression;
   if (shadowed) {
     const rootName = standaloneExt.qualifier ?? standaloneExt.methodName;
@@ -420,13 +438,87 @@ export function tryRewriteExtensionMethod(
   }
 
   try {
+    keepChain();
     const visited = ts.visitNode(rewritten, visit) as ts.Expression;
     if (viaImport) onRewrite?.(standaloneExt);
     return preserveSourceMap(visited, node);
   } catch (error) {
     ctx.reportError(node, `Extension method rewrite failed: ${error}`);
-    return undefined;
+    // Not undefined: the parts would be visited again, and in a chain that is too long for the stack
+    // that is twice as often for each call.
+    return node;
   }
+}
+
+/**
+ * Warn when another extension than the `chosen` one may be meant by `node`, whose
+ * `receiver` was recovered from sugar and has a type that doesn't say everything:
+ * `[1, 2].mapAll(inc).total()` is called on a `B[]`, and with a number for `B`, a
+ * `total(self: number[])` declared in the file comes before an imported
+ * `total<A>(self: readonly A[])`. A warning, as the chosen one fits as well.
+ */
+function warnOtherExtension(
+  ctx: MacroContextImpl,
+  node: ts.CallExpression,
+  methodName: string,
+  receiver: KnownType,
+  chosen: StandaloneExtensionInfo
+): void {
+  const location = isProgramNode(node) ? node : (ts.getParseTreeNode(node) ?? ctx.sourceFile);
+  const count = rewrittenArgumentCount(node);
+  const { typeChecker: checker } = ctx;
+  const env = extensionImportEnv(ctx);
+  // `any` would accept every one of them.
+  const isKnown = ({ type }: Value): boolean => ctx.isTypeReliable(type);
+  type Match = ImportedExtensionMatch | LocalExtensionMatch;
+  /** The one that a receiver of `type` is for, in the order of the rewrite: this file's own first. */
+  const extensionFor = ({ type, parameters }: Value): Match | undefined => {
+    const standsFor: TypeArguments = {
+      get(parameter) {
+        const known = parameters?.get(parameter);
+        // Without `undefined`: `T & Tag` has none of it.
+        return known?.every(isKnown)
+          ? known.map(({ type }) => checker.getNonNullableType(type))
+          : undefined;
+      },
+    };
+    const typed = { ...env, standsFor };
+    const { match } = chooseExtensionMatch(
+      findLocalExtensionMatches(typed, location, methodName, type, count)
+    );
+    if (match) return match;
+    const imported = findImportedExtensionMatches(typed, methodName, type, count);
+    return chooseExtensionMatch(
+      imported.filter(({ ext }) => isImportExtensionInScopeAt(checker, location, ext))
+    ).match;
+  };
+  const { couldBe = [receiver], isDirect } = receiver;
+  const others = [extensionFor(receiver), ...couldBe.filter(isKnown).map(extensionFor)];
+  /** All that have the name, for a receiver of any type. */
+  const named: readonly Match[] = [
+    ...findLocalExtensionMatches(env, location, methodName, checker.getAnyType(), count),
+    ...findImportedExtensionMatches(env, methodName, checker.getAnyType(), count),
+  ];
+  // Nothing says of a value that isn't read that it is not for one of the others.
+  if (!isDirect && !couldBe.every((value) => isRead(checker, value))) others.push(...named);
+  const isChosen = ({ ext, target }: Match): boolean =>
+    ext.qualifier === chosen.qualifier ||
+    // One function under two names: `import { chunk }` and `import * as R`.
+    named.some((own) => {
+      const isSame = own.target && target && sameExtensionTarget(own.target, target);
+      return isSame && own.ext.qualifier === chosen.qualifier;
+    });
+  const other = others.find((match) => match && !isChosen(match))?.ext;
+  if (!other) return;
+  const nameOf = ({ qualifier }: StandaloneExtensionInfo): string =>
+    qualifier ? `${qualifier}.${methodName}` : methodName;
+  ctx.reportWarning(
+    node,
+    `Ambiguous extension method '${methodName}': typesugar calls '${nameOf(chosen)}', but it can't ` +
+      `tell all of the type of the value ('${ctx.typeChecker.typeToString(receiver.type)}'), and ` +
+      `'${nameOf(other)}' may be the one that is meant. Give the value a type annotation, or call ` +
+      `the one you mean as a function.`
+  );
 }
 
 /**
@@ -437,10 +529,10 @@ export function tryRewriteExtensionMethod(
  * emitted as written: a TypeError at run time with no diagnostic (remeda case
  * study F6). Call it only after every method-call rewrite has declined.
  *
- * Reported only when the receiver's type was recovered from the sugar it is
- * rewritten to and lacks `method`: a receiver that is `any` in the source,
- * or whose type could not be recovered, keeps the existing warning (see
- * `tryRewriteExtensionMethod`). Original (parsed) nodes only (CLAUDE.md).
+ * An error when the receiver's type was recovered from the sugar it is
+ * rewritten to and lacks `method`; a warning when that type doesn't say
+ * ({@link warnUnknownReceiver}, which `tryRewriteExtensionMethod` calls when no
+ * type was recovered). Original (parsed) nodes only (CLAUDE.md).
  */
 export function reportUnrewrittenSugaredReceiverCall(
   ctx: MacroContextImpl,
@@ -451,16 +543,29 @@ export function reportUnrewrittenSugaredReceiverCall(
   const receiver = node.expression.expression;
   const methodName = node.expression.name.text;
   const checker = ctx.typeChecker;
+  let written: ts.Type;
   try {
-    if (ctx.isTypeReliable(checker.getTypeAtLocation(receiver))) return;
+    written = checker.getTypeAtLocation(receiver);
   } catch {
     return;
   }
-  const inferred = inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver, 0);
-  if (!inferred || !surelyLacksMethod(checker, inferred, methodName)) return;
+  if (ctx.isTypeReliable(written)) return;
+  const { type, couldBe, isDirect } = sugaredReceiverTypeOf(
+    ctx,
+    resolveExtensionFromImports,
+    node as MethodCall
+  );
+  if (!type) return;
+  let has = hasMethod(checker, type, methodName);
+  // `users.firstOf()!`: the type is what the value is at least.
+  if (has === "no" && !isDirect && couldBe) has = "unknown";
+  if (has === "unknown") {
+    warnUnknownReceiver(ctx, resolveExtensionFromImports, node, written, { unknown: receiver });
+  }
+  if (has !== "no") return;
   ctx.reportError(
     node,
-    `'${methodName}' is not a method of '${checker.typeToString(inferred)}', the type typesugar ` +
+    `'${methodName}' is not a method of '${checker.typeToString(type)}', the type typesugar ` +
       `infers for this receiver, and no imported extension '${methodName}' accepts it, so the call ` +
       `would fail at run time. Call it as a function (${methodName}(receiver, ...)) or give the ` +
       `receiver a type annotation.`
@@ -468,20 +573,90 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
- * Does every value of `type` lack `methodName`? The inferred type may be an
+ * Warn that `node` (`recv.method(...)`) stays a method call because the type of
+ * its receiver can't be told, when an extension of that name is in scope: the
+ * call may be meant for it, and TypeScript says nothing about a method of an
+ * error type. A warning, as the value may have the method itself.
+ *
+ * An import counts only when sugar is the reason that there is no type
+ * (`isMadeWithSugar`): one named after a common method (`map`) would otherwise
+ * make a warning of every value that is declared `any` or that an untyped
+ * module gave. A same-file extension always counts.
+ *
+ * Nothing is said of a name that arrays, strings and the like have a method of
+ * (`map`, `values`): most likely, the value is one of those. That isn't so where imported
+ * extensions alone made the value and one of them takes the type that they `declared`.
+ */
+function warnUnknownReceiver(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  node: ts.CallExpression,
+  receiverType: ts.Type,
+  /** The part of the receiver that has no type. */
+  { unknown, isAny, declared }: Pick<SugaredType, "unknown" | "isAny" | "declared">
+): void {
+  const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
+  const checker = ctx.typeChecker;
+  const env = extensionImportEnv(ctx);
+  const isImported = (): boolean => {
+    if (!unknown || isAny || isSyntheticNode(node)) return false;
+    const count = rewrittenArgumentCount(node);
+    const isRewritten = (call: MethodCall, type: ts.Type): boolean =>
+      call.getSourceFile() === ctx.sourceFile
+        ? rewrittenCall(ctx, resolveExtensionFromImports, call, type) !== undefined
+        : // By that file's own imports, which are not looked up here: TypeScript knows the receiver
+          // and no such method of it. That is sugar, or an error reported there.
+          !hasOwnMethod(checker, type, call.expression.name.text);
+    return (
+      findImportedExtensionMatches(env, name.text, receiverType, count).some(({ ext }) =>
+        isImportExtensionInScopeAt(checker, node, ext)
+      ) && isMadeWithSugar(checker, unknown, isRewritten)
+    );
+  };
+  try {
+    // Without the method that the value may have, the extension would be called.
+    const isMeant =
+      declared &&
+      rewrittenExtensionCall(ctx, resolveExtensionFromImports, node as MethodCall, declared);
+    if (!isMeant && isBuiltInMethod(checker, name.text)) return;
+    if (!mayHaveLocalExtension(ctx.sourceFile, name.text, env) && !isImported()) return;
+  } catch (error) {
+    ctx.reportWarning(
+      node,
+      `typesugar could not check whether '.${name.text}()' is an extension call (${error}).`
+    );
+    return;
+  }
+  const text = ts.isIdentifier(receiver) ? `'${receiver.text}'` : "the value it is called on";
+  ctx.reportWarning(
+    node,
+    `typesugar can't tell the type of ${text}, so it left '.${name.text}()' as it is instead of ` +
+      `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
+      `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
+      `type annotation, which settles that, or call the extension as a function if you know that the ` +
+      `value has no '${name.text}' of its own.`
+  );
+}
+
+/**
+ * Do values of `type` have `methodName`? The inferred type may be an
  * erased generic return (`eraseGenericReturnType`): remeda's `First<T>`
  * erases to `unknown`, though at run time it is the element, which may well
  * have the method (`names.first()?.toUpperCase()`). So `null`/`undefined`
- * are set aside (optional chaining), and the answer is no when any member of
- * a union has the method, or is a type that says nothing about its members
- * (`unknown`, `object`, `{}`, a type parameter or other deferred type). Without
- * `strictNullChecks`, `let worker = null` is `any` and `getNonNullableType`
- * leaves the `null` it starts with: that says nothing of what it holds later.
+ * are set aside (optional chaining), and the answer is "yes" when any member of
+ * a union has the method, and otherwise "unknown" when one is a type that says
+ * nothing about its members (`unknown`, `object`, `{}`, a type parameter or
+ * other deferred type). Without `strictNullChecks`, `let worker = null` is
+ * `any` and `getNonNullableType` leaves the `null` it starts with: that says
+ * nothing of what it holds later.
  */
-function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: string): boolean {
+function hasMethod(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  methodName: string
+): "yes" | "no" | "unknown" {
   const target = checker.getNonNullableType(type);
   const parts = target.isUnion() ? target.types : [target];
-  if (parts.length === 0) return false;
   const unknowable =
     ts.TypeFlags.Any |
     ts.TypeFlags.Unknown |
@@ -490,164 +665,140 @@ function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: s
     ts.TypeFlags.Undefined |
     ts.TypeFlags.NonPrimitive |
     ts.TypeFlags.Instantiable;
-  for (const part of parts) {
-    if (part.flags & unknowable) return false;
+  const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    if (apparent.getProperty(methodName)) return false;
-    if (
-      apparent.flags & ts.TypeFlags.Object &&
+    if (apparent.getProperty(methodName)) return "yes";
+    const isEmpty =
+      (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&
       apparent.getCallSignatures().length === 0 &&
       apparent.getConstructSignatures().length === 0 &&
-      checker.getIndexInfosOfType(apparent).length === 0
-    ) {
-      return false;
-    }
-  }
-  return true;
+      checker.getIndexInfosOfType(apparent).length === 0;
+    return part.flags & unknowable || isEmpty ? "unknown" : "no";
+  });
+  if (answers.includes("yes")) return "yes";
+  return answers.length === 0 || answers.includes("unknown") ? "unknown" : "no";
 }
 
+/** The types recovered in a file, which hold for all of its transform. */
+const sugaredTypes = new WeakMap<MacroContextImpl, SugaredTypeHost["found"]>();
+
 /**
- * The type an expression WILL have once typesugar's sugar is rewritten, for an
- * expression the checker could not type (an error type): an extension call or
- * typeclass method-sugar call (`p.clone()`), a parenthesised one, or an
- * identifier bound by an un-annotated `const`/`let` whose initializer is one
- * (`const r3 = (0).to(100).step(10); r3.toArray()`, docs authoring #1 /
- * start #3). Returns `undefined` when nothing can be inferred.
+ * The type the receiver of `call` WILL have once typesugar's sugar is rewritten,
+ * for one the checker could not type (an error type): an extension call or
+ * typeclass method-sugar call (`p.clone()`), what is built on one (`.length`,
+ * `[0]`, a method the result has), or an identifier bound by an un-annotated
+ * `const`/`let` whose initializer is one (`const r3 = (0).to(100).step(10);
+ * r3.toArray()`, docs authoring #1 / start #3). Not when it can't be told, or
+ * when the receiver may have the method itself. The walk is `sugaredType`,
+ * which `check` shares.
  *
  * Only ORIGINAL (parsed) nodes are inspected (CLAUDE.md): the receiver and the
  * variable's declaration both come from the program the checker was built
  * from, never from a synthesized rewrite. This reads declarations, not a
  * registry, so it has no same-pass-visibility concern.
  */
-export function inferSugaredExpressionType(
+export function sugaredReceiverTypeOf(
   ctx: MacroContextImpl,
   resolveExtensionFromImports: ResolveExtensionFn,
-  expr: ts.Expression,
-  depth: number
-): ts.Type | undefined {
-  if (depth > 32 || isSyntheticNode(expr)) return undefined;
-  const checker = ctx.typeChecker;
-  let type: ts.Type;
-  try {
-    type = checker.getTypeAtLocation(expr);
-  } catch (error) {
-    ctx.reportWarning(
-      expr,
-      `typesugar could not resolve the type of a method-call receiver (${error}).`
-    );
-    return undefined;
-  }
-  if (ctx.isTypeReliable(type)) return type;
+  call: MethodCall
+): SugaredType {
+  return sugaredReceiverType(sugaredTypeHost(ctx, resolveExtensionFromImports), call);
+}
 
-  if (ts.isParenthesizedExpression(expr)) {
-    return inferSugaredExpressionType(ctx, resolveExtensionFromImports, expr.expression, depth + 1);
-  }
-  if (ts.isCallExpression(expr)) {
-    return (
-      inferExtensionCallType(ctx, resolveExtensionFromImports, expr, depth + 1) ??
-      inferMethodSugarCallType(ctx, resolveExtensionFromImports, expr, depth + 1)
-    );
-  }
-  if (ts.isIdentifier(expr)) {
-    let decl: ts.Declaration | undefined;
-    try {
-      const sym = checker.getSymbolAtLocation(expr);
-      decl = sym?.valueDeclaration;
-    } catch (error) {
-      ctx.reportWarning(expr, `typesugar could not resolve '${expr.text}' (${error}).`);
-      return undefined;
-    }
-    if (
-      decl &&
-      ts.isVariableDeclaration(decl) &&
-      !decl.type &&
-      decl.initializer &&
-      ts.isIdentifier(decl.name) &&
-      !isSyntheticNode(decl.initializer) &&
-      decl.getSourceFile() === expr.getSourceFile()
-    ) {
-      return inferSugaredExpressionType(
-        ctx,
-        resolveExtensionFromImports,
-        decl.initializer,
-        depth + 1
-      );
-    }
-  }
-  return undefined;
+function sugaredTypeHost(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn
+): SugaredTypeHost {
+  let found = sugaredTypes.get(ctx);
+  if (!found) sugaredTypes.set(ctx, (found = new Map()));
+  return {
+    checker: ctx.typeChecker,
+    options: ctx.program.getCompilerOptions(),
+    warn: (node, message) => ctx.reportWarning(node, message),
+    rewrittenCall: (call, receiverType) =>
+      rewrittenCall(ctx, resolveExtensionFromImports, call, receiverType),
+    found,
+  };
+}
+
+/** What TypeScript says that `call` is called on, without what a `?.` before it takes out. */
+export function receiverTypeAt(ctx: MacroContextImpl, call: MethodCall): ts.Type {
+  const { typeChecker: checker } = ctx;
+  const { expression: access } = call;
+  return linkedType(checker, access, checker.getTypeAtLocation(access.expression));
+}
+
+/** The type of an expression of the source, one that is made with sugar too. */
+export function typeOfExpression(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn
+): TypeOf {
+  return (e) => sugaredType(sugaredTypeHost(ctx, resolveExtensionFromImports), e).type;
+}
+
+/** What becomes of `call`, by the same choices as the rewrite of the call itself makes. */
+function rewrittenCall(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  call: MethodCall,
+  receiverType: ts.Type
+): RewrittenCall | undefined {
+  return (
+    rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType) ??
+    rewrittenSugarCall(ctx, call, receiverType)
+  );
 }
 
 /**
- * The result type of `call` (`inner.method(args)`) when `method` is not a
- * member of `inner`'s type but resolves to an imported extension: the
- * extension function's return type. Recurses through a chain of such calls
- * (`(0).to(100).step(10).reversed()`) and through variables they initialise,
- * inside-out from the innermost receiver the checker can type.
+ * The result type of `call` (`inner.method(args)`) when `method` resolves to an
+ * extension for `receiverType`, declared in this file or imported, as the
+ * rewrite picks it: the extension function's return type.
  *
  * Only real (parsed) nodes are handed to the checker (CLAUDE.md): this runs
  * on the ORIGINAL receiver before any rewrite, never on a synthesized call.
  * Generic extension signatures are not instantiated (the public checker API
  * cannot infer them): their return type keeps its type parameters, which is
- * enough to resolve the next extension in a chain (see below).
+ * enough to resolve the next extension in a chain.
  */
-function inferExtensionCallType(
+function rewrittenExtensionCall(
   ctx: MacroContextImpl,
   resolveExtensionFromImports: ResolveExtensionFn,
-  call: ts.CallExpression,
-  depth: number
-): ts.Type | undefined {
-  if (depth > 32 || isSyntheticNode(call) || !ts.isPropertyAccessExpression(call.expression)) {
-    return undefined;
-  }
+  call: MethodCall,
+  receiverType: ts.Type
+): RewrittenCall | undefined {
   const checker = ctx.typeChecker;
   const methodName = call.expression.name.text;
-  const inner = call.expression.expression;
-  try {
-    let innerType = checker.getTypeAtLocation(inner);
-    if (!ctx.isTypeReliable(innerType)) {
-      const inferred = inferSugaredExpressionType(
-        ctx,
-        resolveExtensionFromImports,
-        inner,
-        depth + 1
-      );
-      if (!inferred) return undefined;
-      innerType = inferred;
-    }
-    // No "is it a real member?" bail-out: the checker already failed to type
-    // this call (else we would not be here), and Range's own `step: number`
-    // field is exactly such a member. The rewrite path forces an imported
-    // extension over an existing member the same way.
-    const ext = resolveExtensionFromImports(call, methodName, innerType);
-    if (!ext) return undefined;
-    const rootName = ext.qualifier ?? ext.methodName;
-    // `Alias` too: an import binding is an alias symbol, which a plain
-    // `Value` scope query leaves out.
-    const sym = checker
-      .getSymbolsInScope(call, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === rootName);
-    if (!sym) return undefined;
-    // The overload choice is shared with the ExtensionImport rule.
-    return extensionCallReturnType(
-      checker,
+  // The rewrite passes the receiver plus the call's arguments, so only an
+  // overload taking that many can be the one TypeScript picks: remeda's
+  // purried functions declare the data-last overload first (remeda
+  // case study F6).
+  const argumentCount = rewrittenArgumentCount(call);
+  // Not `resolveLocalExtension`, which reports: the call's own rewrite does that.
+  const { match } = chooseExtensionMatch(
+    findLocalExtensionMatches(
+      extensionImportEnv(ctx),
       call,
-      ext,
-      checker.getTypeOfSymbolAtLocation(skipAlias(checker, sym), call),
-      innerType,
-      // The rewrite passes the receiver plus the call's arguments, so only an
-      // overload taking that many can be the one TypeScript picks: remeda's
-      // purried functions declare the data-last overload first (remeda
-      // case study F6).
-      rewrittenArgumentCount(call)
-    );
-  } catch (error) {
-    ctx.reportWarning(
-      call,
-      `typesugar could not infer the type of '${methodName}(...)' for a chained extension call (${error}).`
-    );
-    return undefined;
-  }
+      methodName,
+      receiverType,
+      argumentCount
+    )
+  );
+  const ext = match?.ext ?? resolveExtensionFromImports(call, methodName, receiverType);
+  if (!ext) return undefined;
+  const rootName = ext.qualifier ?? ext.methodName;
+  // `Alias` too: an import binding is an alias symbol, which a plain
+  // `Value` scope query leaves out.
+  const sym = checker
+    .getSymbolsInScope(call, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+    .find((s) => s.getName() === rootName);
+  if (!sym) return undefined;
+  // The overload choice is shared with the ExtensionImport rule.
+  const providerType = checker.getTypeOfSymbolAtLocation(skipAlias(checker, sym), call);
+  return {
+    signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
+    isLocal: match !== undefined,
+  };
 }
 
 /**
@@ -682,12 +833,7 @@ function resolveLocalExtension(
     scopeAt ??
     (isProgramNode(node) ? node : parsed && isProgramNode(parsed) ? parsed : ctx.sourceFile);
   const matches = findLocalExtensionMatches(
-    {
-      checker: ctx.typeChecker,
-      program: ctx.program,
-      sourceFile: ctx.sourceFile,
-      warn: (n, message) => ctx.reportWarning(n, message),
-    },
+    extensionImportEnv(ctx),
     location,
     methodName,
     receiverType,
@@ -2027,6 +2173,7 @@ export function tryRewriteOpaqueMethodCall(
   verbose: boolean,
   visit: VisitFn,
   resolveMacroFromSymbol: ResolveMacroFn,
+  resolveExtensionFromImports: ResolveExtensionFn,
   node: ts.CallExpression
 ): ts.Expression | undefined {
   if (!ts.isPropertyAccessExpression(node.expression)) return undefined;
@@ -2042,7 +2189,7 @@ export function tryRewriteOpaqueMethodCall(
 
   let receiverType: ts.Type;
   try {
-    receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
+    receiverType = receiverTypeAt(ctx, node as MethodCall);
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -2050,7 +2197,12 @@ export function tryRewriteOpaqueMethodCall(
     );
     return undefined;
   }
-  if (!ctx.isTypeReliable(receiverType)) return undefined;
+  // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
+  if (!ctx.isTypeReliable(receiverType)) {
+    const { type } = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
+    if (!type) return undefined;
+    receiverType = type;
+  }
 
   // Matched by the declarations the receiver's type resolves to, not by name:
   // an unrelated `class Option` is never rewritten.
@@ -2070,16 +2222,17 @@ export function tryRewriteOpaqueMethodCall(
   let isUnsure = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
   // A branded or constrained type or a union, not the erased type itself.
   if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
-    // The companion function takes no `undefined` for a short circuit.
-    if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
     // The value needn't have the brand of the variable the checker takes it for.
     if (isUnsure) return undefined;
     if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
     isUnsure = true;
   }
 
+  const keepChain = (): void =>
+    chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
+    keepChain();
     const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
     const result = buildOpaqueInlineExpression(
@@ -2146,6 +2299,7 @@ export function tryRewriteOpaqueMethodCall(
   );
 
   try {
+    keepChain();
     const visited = ts.visitNode(rewritten, visit) as ts.Expression;
     return preserveSourceMap(visited, node);
   } catch (error) {

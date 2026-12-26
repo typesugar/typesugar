@@ -26,11 +26,13 @@ import {
   rewrittenArgumentCount,
   tagParts,
   type MacroContext,
+  linkedType,
 } from "@typesugar/core";
 import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
 import { operatorRewriteKind } from "./operator-chain-types.js";
+import { isMadeWithSugar } from "./sugared-types.js";
 import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
 import { getMethodCandidates } from "./typeclass-index.js";
 
@@ -223,10 +225,16 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
   const { typeChecker: checker, program } = host;
   const name = access.name.text;
   const sourceFile = access.getSourceFile();
-  const type = checker.getTypeAtLocation(access.expression);
+  const type = linkedType(checker, access, checker.getTypeAtLocation(access.expression));
   const receiver = checker.getNonNullableType(type);
   if (receiver.flags & ts.TypeFlags.Never) return false;
-  if (receiver.flags & ts.TypeFlags.Any) return isMadeWithSugar(host, access.expression);
+  // What a supplied member returned (`const d = (3).plus(1); d.plus(n)`), or a part of it: the
+  // transformer finds out its type and rewrites the member (`sugaredType`).
+  if (receiver.flags & ts.TypeFlags.Any) {
+    return isMadeWithSugar(checker, access.expression, (call) =>
+      isSuppliedMember(host, call.expression)
+    );
+  }
   const isCalled = ts.isCallExpression(access.parent) && access.parent.expression === access;
 
   for (const entry of program ? getTypeRewritesWithin(program, receiver) : []) {
@@ -259,29 +267,4 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return !!activated && getMethodCandidates(program, activated, name).length > 0;
   }
   return !checker.getSymbolAtLocation(access.name);
-}
-
-/**
- * Is `receiver`, which TypeScript has no type for, what a supplied member
- * returned (`const d = (3).plus(1); d.plus(n)`)? The transformer finds out its
- * type and rewrites the member (transformer-core's `inferSugaredExpressionType`).
- */
-function isMadeWithSugar(host: RewriteCheckHost, receiver: ts.Expression, depth = 0): boolean {
-  if (depth > 32 || isSyntheticNode(receiver)) return false;
-  if (ts.isParenthesizedExpression(receiver)) {
-    return isMadeWithSugar(host, receiver.expression, depth + 1);
-  }
-  if (ts.isCallExpression(receiver)) {
-    const callee = receiver.expression;
-    return ts.isPropertyAccessExpression(callee) && isSuppliedMember(host, callee);
-  }
-  if (!ts.isIdentifier(receiver)) return false;
-  const decl = host.typeChecker.getSymbolAtLocation(receiver)?.valueDeclaration;
-  return (
-    !!decl &&
-    ts.isVariableDeclaration(decl) &&
-    !decl.type &&
-    !!decl.initializer &&
-    isMadeWithSugar(host, decl.initializer, depth + 1)
-  );
 }

@@ -25,9 +25,13 @@ compiler.
 | [TS9009](./TS9009.md) | Warning | ``No instance for `{typeclass}<{type}>` in scope; derived one here`` |
 | [TS9010](./TS9010.md) | Error | `derived<{typeclass}<{type}>>() must initialize a top-level const` |
 | [TS9011](./TS9011.md) | Error | `derived<{typeclass}<{type}>>(): instances for generic types are not supported yet` |
+| [TS9012](./TS9012.md) | Error | `This @impl tag can't work: {reason}` |
+| [TS9013](./TS9013.md) | Warning | `removeComments drops the @impl tags of {count} from the .d.ts files, {first} first` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
-| [TS9052](./TS9052.md) *(reserved)* | Error | `` Ambiguous instance resolution for `{typeclass}<{type}>` `` |
+| [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |
+| [TS9053](./TS9053.md) | Warning | `{fields} {uses} {instance}, which {module} also exports, not {instead}` |
+| [TS9054](./TS9054.md) | Warning | `{subject} now {answer}. typesugar 0.5 {before}` |
 | [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
 | [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
@@ -68,6 +72,7 @@ compiler.
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
+| [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
 
 ## Derive
 
@@ -80,6 +85,7 @@ compiler.
 | [TS9105](./TS9105.md) *(reserved)* | Warning | `@derive(Builder) is not applicable to sum types` |
 | [TS9106](./TS9106.md) | Error | `Cannot derive {typeclass} for '{type}'` |
 | [TS9107](./TS9107.md) | Error | ``Cannot derive {typeclass}<{type}>: field `{field}` has type `{fieldType}`, which has no {typeclass} instance and can't be derived`` |
+| [TS9109](./TS9109.md) | Warning | `{fields} compared by {instance}, but hashed as if by ===` |
 
 ## Higher-Kinded Types
 
@@ -108,7 +114,7 @@ compiler.
 
 | Code | Severity | Message |
 | --- | --- | --- |
-| [TS9602](./TS9602.md) | Warning | `Auto-specialization of {fn} skipped — {reason}` |
+| [TS9602](./TS9602.md) | Info | `Auto-specialization of {fn} skipped — {reason}` |
 
 ## Import Resolution
 

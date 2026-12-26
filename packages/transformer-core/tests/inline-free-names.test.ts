@@ -146,8 +146,7 @@ function run(code: Record<string, string>, entry: string): Record<string, unknow
 const codeOf = (r: Record<string, TransformCodeResult>): Record<string, string> =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.code]));
 
-const warningsOf = (r: TransformCodeResult): string[] =>
-  r.diagnostics.filter((d) => d.severity === "warning").map((d) => d.message);
+const messagesOf = (r: TransformCodeResult): string[] => r.diagnostics.map((d) => d.message);
 
 const ORD = `
 /** @typeclass */
@@ -179,7 +178,7 @@ export const order = ordNumber.compare(1, NaN);
     const out = transformAll(files, ["ord.ts", "main.ts"]);
     expect(out["main.ts"].code).not.toContain("compareNumber");
     expect(run(codeOf(out), "main.ts")).toMatchObject({ same: true, order: -1 });
-    expect(warningsOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*compareNumber/s);
+    expect(messagesOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*compareNumber/s);
   });
 
   it("a name the instance's module imports but the call site does not is not copied", () => {
@@ -204,7 +203,7 @@ export const same = ordViaAcc.eqv(1, 1);
     const out = transformAll(files, ["acc.ts", "ord.ts", "main.ts"]);
     expect(out["main.ts"].code).not.toMatch(/\bsnoc\b/);
     expect(run(codeOf(out), "main.ts")).toMatchObject({ same: true });
-    expect(warningsOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*'(snoc|emptyAcc)'/s);
+    expect(messagesOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*'(snoc|emptyAcc)'/s);
   });
 
   it("a body whose free names resolve at the call site is still inlined", () => {
@@ -329,7 +328,7 @@ export const bx = b.x;
     expect(code["main.ts"]).not.toMatch(/new Pt\(|instanceof Pt/);
     expect(run(code, "main.ts")).toMatchObject({ a: false, bx: 3 });
     expect(typeErrors(code, "main.ts")).toEqual([]);
-    expect(warningsOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*'Pt'/s);
+    expect(messagesOf(out["main.ts"]).join("\n")).toMatch(/TS9602.*'Pt'/s);
   });
 
   it("a name re-exported as a type only is not in scope as a value", () => {
@@ -363,7 +362,7 @@ export const ok = isPt.is(d);
     expect(code["main.ts"]).toMatch(/new Pt\(5\)/);
     expect(code["main.ts"]).toMatch(/d instanceof Pt/);
     expect(run(code, "main.ts")).toMatchObject({ ok: true });
-    expect(warningsOf(out["main.ts"])).toEqual([]);
+    expect(messagesOf(out["main.ts"])).toEqual([]);
   });
 });
 

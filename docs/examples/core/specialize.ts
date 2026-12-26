@@ -37,9 +37,9 @@ const joinAll = foldStr(stringConcat, ["a", "b", "c"]);
 console.log("sum:", sumAll); // 15
 console.log("join:", joinAll); // "abc"
 
-// If a function body can't be proven safe to inline (loops, try/catch,
-// mutable variables, ...), the call falls back to dictionary passing —
-// always correct, just not zero-cost — and emits a TS9602 warning.
+// If a call can't be specialized safely (the function passes M on to another
+// one, M comes from a package, ...), it falls back to dictionary passing —
+// always correct, just not zero-cost. `typesugar expand` says why (TS9602).
 // Opt a specific call out entirely with `// @no-specialize`.
 
 // Try: write a Monoid for arrays and specialize flattenAll

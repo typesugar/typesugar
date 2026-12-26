@@ -63,7 +63,7 @@ import {
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
-import { isOneType, whyNotServed } from "./one-type.js";
+import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
@@ -142,6 +142,8 @@ interface ImportMapEntry {
   specifier: string;
   resolvedPath: string;
   namedImports: NamedImportBinding[];
+  /** `import x from "./m.js"`. {@link instancesInScope} reads it; `summon` doesn't yet (PEP-073 Wave 1). */
+  defaultImport?: NamedImportBinding;
 }
 
 // Keyed per program (and per file within a program) so watch/LSP rebuilds — which
@@ -194,7 +196,12 @@ function getImportMap(
       }
     }
 
-    entries.push({ specifier, resolvedPath, namedImports });
+    const defaultImport = clause?.name && {
+      exportName: "default",
+      localName: clause.name.text,
+      typeOnly: clause.isTypeOnly,
+    };
+    entries.push({ specifier, resolvedPath, namedImports, defaultImport });
   }
 
   cache.set(key, entries);
@@ -224,7 +231,7 @@ export function clearResolverCache(): void {
 export type InstanceMatch = "one-type" | "assignable";
 
 /** Does an instance declared for `candidateType` serve a value of type `fieldType`? */
-function isTypeMatch(
+export function isTypeMatch(
   typeChecker: ts.TypeChecker,
   fieldType: ts.Type,
   candidateType: ts.Type | undefined,
@@ -281,7 +288,9 @@ function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
  * object, or the same declaring symbol (alias, class, interface) after
  * import-alias resolution. Compared by symbol, not by name (CLAUDE.md
  * "Deciding what a type is"): `class UserId` and `class Email` with the same
- * fields are mutually assignable, but they are different symbols.
+ * fields are mutually assignable, but they are different symbols. Two uses of
+ * one generic type share a symbol, and are told apart by their arguments, also
+ * where no field has them: `Page<string>` isn't `Page<User>`.
  */
 function isSameTypeIdentity(
   checker: ts.TypeChecker,
@@ -289,9 +298,13 @@ function isSameTypeIdentity(
   candidateType: ts.Type | undefined
 ): boolean {
   if (!candidateType) return false;
-  if (fieldType === candidateType) return true;
+  if (isSameReference(checker, fieldType, candidateType)) return true;
   const a = typeSymbol(checker, fieldType);
-  return a !== undefined && a === typeSymbol(checker, candidateType);
+  return (
+    a !== undefined &&
+    a === typeSymbol(checker, candidateType) &&
+    !isOtherUse(checker, fieldType, candidateType)
+  );
 }
 
 function typeSymbol(checker: ts.TypeChecker, t: ts.Type): ts.Symbol | undefined {
@@ -731,7 +744,7 @@ function resolveInStages(
  * maps an enum member to its enum), not by printed text. Undefined for
  * anything else, including a union spanning two enums.
  */
-function enumTypeOf(checker: ts.TypeChecker, t: ts.Type): ts.Type | undefined {
+export function enumTypeOf(checker: ts.TypeChecker, t: ts.Type): ts.Type | undefined {
   const isEnumLike = (m: ts.Type) => (m.flags & ts.TypeFlags.EnumLike) !== 0;
   if (!(isEnumLike(t) || (t.isUnion() && t.types.every(isEnumLike)))) return undefined;
   const base = checker.getBaseTypeOfLiteralType(t);
@@ -1371,6 +1384,86 @@ function resolveFromImports(
 
   // Stage 3 result
   return pickResult(moduleMatches, ref.name, forType);
+}
+
+/** An instance of a file's scope, with what says that it is one. */
+export interface ScopeInstance extends ResolvedInstance {
+  readonly detectedVia: ScannedInstance["detectedVia"];
+}
+
+/** {@link instancesInScope} without the companions of this pass, per program, file and typeclass. */
+const scopeInstances = new WeakMap<ts.Program, Map<string, ScopeInstance[]>>();
+
+/**
+ * Every instance of `tc` that {@link resolveInstance} searches in `ctx`'s
+ * file, whatever its type: the file's own, those it imports, by name or with
+ * something else, and the companions that this pass has generated so far.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): the live
+ * same-pass table is read at each call. Only what the sources declare is
+ * cached. A `derived<...>()` whose derivation fails is still in the list:
+ * see {@link isWorkingInstance}.
+ */
+export function instancesInScope(
+  ctx: MacroContext,
+  tc: TypeclassArg,
+  scanner: InstanceScanner = defaultScanner
+): readonly ScopeInstance[] {
+  const ref = typeclassRefOf(tc);
+  const { typeChecker, sourceFile, program } = ctx;
+  const read = (
+    scanned: readonly ScannedInstance[],
+    source: ResolutionSource,
+    entry?: ImportMapEntry
+  ): ScopeInstance[] =>
+    scanned.flatMap((inst) => {
+      if (!inst.forType || !isSameTypeclass(inst, ref)) return [];
+      const [imported, ...members] = inst.exportName.split(".");
+      const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
+      const binding = bindings.find((b) => b?.exportName === imported);
+      return {
+        kind: "resolved",
+        typeclassName: ref.name,
+        forType: inst.forType,
+        forTypeString: inst.forTypeString,
+        exportName: inst.exportName,
+        sourceModule: inst.sourceModule,
+        source: binding ? "explicit-import" : source,
+        importSpecifier: entry?.specifier,
+        localName: binding && [binding.localName, ...members].join("."),
+        typeOnlyImport: binding?.typeOnly,
+        declaredFor: inst.forType,
+        origin: inst.origin,
+        detectedVia: inst.detectedVia,
+      };
+    });
+  const byFile = getOrCreateWeak(scopeInstances, program, () => new Map());
+  const key = `${sourceFile.fileName}\0${typeclassCacheKey(ref)}`;
+  let declared = byFile.get(key);
+  if (!declared) {
+    declared = read(
+      scanner.scanLocalFile(typeChecker, sourceFile, program, scanWarnings(ctx)),
+      "local-scope"
+    );
+    for (const entry of getImportMap(ctx)) {
+      const file = program.getSourceFile(entry.resolvedPath);
+      const module = file && typeChecker.getSymbolAtLocation(file);
+      if (!module) continue;
+      const path = entry.resolvedPath;
+      const scanned = scanner.scanModule(typeChecker, module, path, program, scanWarnings(ctx));
+      declared.push(...read(scanned, "module-scan", entry));
+    }
+    byFile.set(key, declared);
+  }
+  const made = scanner.getSynthesized(program, sourceFile.fileName);
+  return made.length > 0 ? [...declared, ...read(made, "local-scope")] : declared;
+}
+
+/** Not a `derived<...>()` constant whose derivation failed. */
+export function isWorkingInstance(ctx: MacroContext, instance: ScopeInstance): boolean {
+  const { detectedVia, origin } = instance;
+  if (detectedVia !== "derived-call" || !origin || !ts.isVariableDeclaration(origin)) return true;
+  return getDerivedCallCheck()?.(ctx, origin) ?? true;
 }
 
 // ============================================================================
@@ -2069,17 +2162,12 @@ function reportAmbiguousScopeHits(
  * Whether an instance's declared type-constructor name serves an inferred
  * do-notation brand. Three spellings match brand `B`:
  *
- * - `B` itself (`@impl FlatMap<Effect>`);
+ * - `B` itself (`@impl FlatMap<Task>`);
  * - the HKT-tag convention `BF` (`@impl FlatMap<OptionF>` — the same
  *   `OptionF → Option` convention as the HKT expansion table), so existing
  *   fp tags keep working without retagging;
- * - the phantom-tag convention `_BTag` (std's
- *   `flatMapArray: FlatMap<_ArrayTag>` type annotations), so std's builtin
- *   instances are discoverable from their existing annotations WITHOUT
- *   adding `@impl` JSDoc — which would not be build-neutral: std compiles
- *   with the typesugar plugin, and the `@impl` attribute macro rewrites the
- *   annotation and emits a `namespace Array { ... }` companion merge that
- *   shadows the global.
+ * - the phantom-tag convention `_BTag` (std's bare `@impl` beside
+ *   `flatMapArray: FlatMap<_ArrayTag>`).
  */
 export function brandMatchesForType(forTypeName: string, brand: string): boolean {
   return forTypeName === brand || forTypeName === `${brand}F` || forTypeName === `_${brand}Tag`;

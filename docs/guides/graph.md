@@ -454,9 +454,8 @@ const path = shortestPathG(g, 1, 4, adjGraphLike, eqNumber, hashNumber);
 // [1, 2, 4] or [1, 3, 4]
 ```
 
-With the transformer, these calls report the warning "[TS9602] Auto-specialization of topoSortG
-skipped — the function is imported, and only a function declared in the same file is
-specialized". It is informational: the call runs unspecialized and gives the same result.
+The transformer only [specializes](./specialize.md) a function declared in the same file, so these calls
+pass their instances at run time.
 
 ### Concrete Instances
 

@@ -728,6 +728,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      `plus(o?.total, m)`, which runs `plus` on `undefined` when `o` is, with nothing reported.
      The rewrite has to test the receiver once and skip the rest of the chain with it. Not new
      in W2.
+     _Done (2026-12-26):_ the rewrite does that, for extensions and typeclass methods too. A
+     missing value that is the same as an erased one (`Option<A> | null`) is TS9233.
 
      _Bug to fix before 1.0 (M): a macro-bound name is resolved through A._ A reads
      `price.value` inside `match(line).case({ price })` as the outer `price`'s accessor and erases
@@ -1282,7 +1284,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   other file can find, and warn TS9009 once per (typeclass, type) per file.
   The replacement is a declared instance: `@derive(TC)` on a type you own,
   `export const x = derived<TC<T>>()` for one you don't (Turf case study F10,
-  "option B"). **Removal:** a later release (1.x minor or 2.0, Dean's call)
+  "option B"). **Removal:** a later release (1.x minor or 2.0, Dean's call; the `remove-in`
+  marker on TS9009 says 2.0.0)
   makes `summon` and `implicit()` find-only: the `tryDeriveViaGeneric` steps
   in `summonInstanceExpression` and `transformImplicitsCall` go, a derivable
   type with no instance becomes TS9001 (whose help already suggests

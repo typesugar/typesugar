@@ -306,6 +306,22 @@ interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }
 `;
 
+  /** The types of links after a `?.`, and what may be missing. */
+  const CHAINS = `import "typesugar";
+import type { Option } from "@typesugar/fp";
+interface User { readonly name: string; boss?: User }
+/** @extension */
+function label(self: User, mark = "!"): string { return self.name + mark; }
+/** @extension */
+function firstOf<T>(self: readonly T[]): T | undefined { return self[0]; }
+export const found = (us: Map<string, User>) => us.get("a")?.label("?").trim();
+export const deep = (u?: User) => u?.boss?.label().length ?? 0;
+export const kept = (o?: { m: User | null; n: User }) => [o?.m?.label(), o?.n.label()];
+export const first = (us?: User[]) => us?.firstOf()?.boss?.label();
+export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => "none");
+export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -322,6 +338,7 @@ interface B { t: U }
         "spreads.ts": SPREADS,
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
+        "chains.ts": CHAINS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,
@@ -384,7 +401,7 @@ export interface User { id: Id; name: string }
   function pipelineOf(dir: string, options = {}): TransformationPipeline {
     process.env.TYPESUGAR_CHECKER = "project"; // As the pipeline loads the project's own configuration.
     const project = path.join(dir, "tsconfig.json");
-    return createPipeline(project, { projectChecker: true, cacheDir: false, ...options });
+    return createPipeline(project, { projectChecker: true, ...options });
   }
 
   /** A program with its checker in TypeScript 7.1, and what it couldn't answer. */
@@ -487,7 +504,7 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     expect(diagnostics).toEqual([]);
     delete process.env.TYPESUGAR_CHECKER;
     const project = path.join(dir, "tsconfig.json");
-    expect(code).toBe(createPipeline(project, { cacheDir: false }).transform(main).code);
+    expect(code).toBe(createPipeline(project).transform(main).code);
     expect(code).toContain("a.id === b.id");
   });
 
@@ -951,9 +968,7 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       const node = program.getSourceFile(path.join(dir, "src/id.ts"))!.statements[0];
       return !("seven" in program.getTypeChecker().getTypeAtLocation(node));
     };
-    expect(isBuiltIn(createPipeline(project, { projectChecker: true, cacheDir: false }))).toBe(
-      true
-    );
+    expect(isBuiltIn(createPipeline(project, { projectChecker: true }))).toBe(true);
     expect(isBuiltIn(pipelineOf(dir, { projectChecker: false }))).toBe(true);
     expect(isBuiltIn(pipelineOf(dir))).toBe(false);
   });

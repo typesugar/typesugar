@@ -15,6 +15,7 @@ import {
 import { parseTsConfig } from "../src/tsconfig-utils.js";
 import { IdentityPositionMapper } from "../src/position-mapper.js";
 import type { TransformResult } from "../src/pipeline.js";
+import type { CurrentState, ResultRecord } from "../src/result-record.js";
 
 function makeResult(code: string = "test"): TransformResult {
   return {
@@ -143,36 +144,23 @@ describe("DependencyGraph", () => {
   });
 });
 
+const record = (contentHash: string, more: Partial<ResultRecord> = {}): ResultRecord => ({
+  contentHash,
+  key: "key",
+  dependencies: {},
+  imports: [],
+  forAll: "globals",
+  installed: "lists",
+  answers: [],
+  notCacheable: [],
+  ...more,
+});
+
 describe("TransformCache", () => {
   let cache: TransformCache;
 
   beforeEach(() => {
     cache = new TransformCache({ maxSize: 5 });
-  });
-
-  describe("preprocessed cache", () => {
-    it("stores and retrieves preprocessed entries", () => {
-      cache.setPreprocessed("test.ts", {
-        code: "const x = 1;",
-        map: null,
-        contentHash: "hash123",
-      });
-
-      const entry = cache.getPreprocessed("test.ts");
-      expect(entry).toBeDefined();
-      expect(entry?.code).toBe("const x = 1;");
-    });
-
-    it("validates by content hash", () => {
-      cache.setPreprocessed("test.ts", {
-        code: "const x = 1;",
-        map: null,
-        contentHash: "hash123",
-      });
-
-      expect(cache.isPreprocessedValid("test.ts", "hash123")).toBe(true);
-      expect(cache.isPreprocessedValid("test.ts", "different")).toBe(false);
-    });
   });
 
   describe("transformed cache", () => {
@@ -181,10 +169,7 @@ describe("TransformCache", () => {
 
       cache.setTransformed("test.ts", {
         result,
-        contentHash: "hash123",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash123"),
       });
 
       const entry = cache.getTransformed("test.ts");
@@ -192,28 +177,48 @@ describe("TransformCache", () => {
       expect(entry?.result.code).toBe("transformed code");
     });
 
-    it("validates by content hash, dependencies and where the imports lead", () => {
-      cache.setTransformed("test.ts", {
-        result: makeResult(),
-        contentHash: "hash123",
-        dependencies: new Set(["dep.ts"]),
-        dependencyHashes: new Map([["dep.ts", "dephash"]]),
-        imports: [["test.ts", "./dep", "dep.ts"]],
+    it("holds while the text, the key, the dependencies, the imports, the project and the answers do", () => {
+      const now = (change: Partial<CurrentState> = {}): CurrentState => ({
+        key: "key",
+        hashOf: (dep) => (dep === "dep.ts" ? "dephash" : undefined),
+        leadsTo: (file, specifier) =>
+          file === "test.ts" && specifier === "./dep" ? "dep.ts" : null,
+        project: () => ({ forAll: "globals", installed: "lists", texts: "texts" }),
+        answer: () => "answer",
+        ...change,
       });
+      const entry = {
+        result: makeResult(),
+        record: record("hash123", {
+          dependencies: { "dep.ts": "dephash" },
+          imports: [["test.ts", "./dep", "dep.ts", undefined]],
+          answers: [["env", "HOME", "answer"]],
+        }),
+      };
+      cache.setTransformed("test.ts", entry);
+      const holds = (change?: Partial<CurrentState>, contentHash = "hash123") =>
+        cache.holds("test.ts", contentHash, now(change));
 
-      const isValid = (contentHash: string, depHash: string, leadsTo: string | null) =>
-        cache.isTransformedValid(
-          "test.ts",
-          contentHash,
-          (dep) => (dep === "dep.ts" ? depHash : undefined),
-          (file, specifier) => (file === "test.ts" && specifier === "./dep" ? leadsTo : null)
-        );
-      expect(isValid("hash123", "dephash", "dep.ts")).toBe(true);
-      expect(isValid("different", "dephash", "dep.ts")).toBe(false);
-      expect(isValid("hash123", "different", "dep.ts")).toBe(false);
+      expect(holds()).toBe(true);
+      expect(holds({}, "different")).toBe(false);
+      expect(holds({ key: "different" })).toBe(false);
+      expect(holds({ hashOf: () => "different" })).toBe(false);
       // The dependency is as it was, but the import leads to another file, or none.
-      expect(isValid("hash123", "dephash", "dep/index.ts")).toBe(false);
-      expect(isValid("hash123", "dephash", null)).toBe(false);
+      expect(holds({ leadsTo: () => "dep/index.ts" })).toBe(false);
+      expect(holds({ leadsTo: () => null })).toBe(false);
+      expect(holds({ answer: () => "different" })).toBe(false);
+      const others = { forAll: "globals", installed: "lists", texts: "texts" };
+      expect(holds({ project: () => ({ ...others, forAll: "more" }) })).toBe(false);
+      expect(holds({ project: () => ({ ...others, installed: "more" }) })).toBe(false);
+      // Another text of some file matters only to what looked at all of them.
+      const edited = { project: () => ({ ...others, texts: "different" }) };
+      expect(holds(edited)).toBe(true);
+      cache.setTransformed("test.ts", {
+        ...entry,
+        record: { ...entry.record, projectTexts: "texts" },
+      });
+      expect(holds()).toBe(true);
+      expect(holds(edited)).toBe(false);
     });
   });
 
@@ -221,10 +226,7 @@ describe("TransformCache", () => {
     it("invalidates single file", () => {
       cache.setTransformed("test.ts", {
         result: makeResult(),
-        contentHash: "hash",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash"),
       });
 
       cache.invalidate("test.ts");
@@ -236,18 +238,12 @@ describe("TransformCache", () => {
       // a.ts depends on b.ts
       cache.setTransformed("a.ts", {
         result: makeResult(),
-        contentHash: "hashA",
-        dependencies: new Set(["b.ts"]),
-        dependencyHashes: new Map([["b.ts", "hashB"]]),
-        imports: [],
+        record: record("hashA", { dependencies: { "b.ts": "hashB" } }),
       });
 
       cache.setTransformed("b.ts", {
         result: makeResult(),
-        contentHash: "hashB",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hashB"),
       });
 
       // Invalidate b.ts
@@ -265,20 +261,14 @@ describe("TransformCache", () => {
       for (let i = 0; i < 5; i++) {
         cache.setTransformed(`file${i}.ts`, {
           result: makeResult(`code ${i}`),
-          contentHash: `hash${i}`,
-          dependencies: new Set(),
-          dependencyHashes: new Map(),
-          imports: [],
+          record: record(`hash${i}`),
         });
       }
 
       // Add one more
       cache.setTransformed("file5.ts", {
         result: makeResult("code 5"),
-        contentHash: "hash5",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash5"),
       });
 
       // Oldest entry should be evicted
@@ -292,24 +282,15 @@ describe("TransformCache", () => {
       // Add entries
       cache.setTransformed("file0.ts", {
         result: makeResult(),
-        contentHash: "hash0",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash0"),
       });
       cache.setTransformed("file1.ts", {
         result: makeResult(),
-        contentHash: "hash1",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash1"),
       });
       cache.setTransformed("file2.ts", {
         result: makeResult(),
-        contentHash: "hash2",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash2"),
       });
 
       // Access file0 to make it "recently used"
@@ -318,24 +299,15 @@ describe("TransformCache", () => {
       // Fill up to force eviction
       cache.setTransformed("file3.ts", {
         result: makeResult(),
-        contentHash: "hash3",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash3"),
       });
       cache.setTransformed("file4.ts", {
         result: makeResult(),
-        contentHash: "hash4",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash4"),
       });
       cache.setTransformed("file5.ts", {
         result: makeResult(),
-        contentHash: "hash5",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash5"),
       });
 
       // file0 should still exist (was accessed recently)
@@ -348,47 +320,27 @@ describe("TransformCache", () => {
 
   describe("cache stats", () => {
     it("reports cache statistics", () => {
-      cache.setPreprocessed("a.ts", {
-        code: "code",
-        map: null,
-        contentHash: "hash",
-      });
       cache.setTransformed("b.ts", {
         result: makeResult(),
-        contentHash: "hash",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash"),
       });
 
       const stats = cache.getStats();
 
-      expect(stats.preprocessedCount).toBe(1);
       expect(stats.transformedCount).toBe(1);
-      // accessOrderLength tracks preprocessed entries separately from transformed
-      // so it should reflect transformed count
       expect(stats.accessOrderLength).toBeGreaterThanOrEqual(1);
     });
   });
 
   describe("clear", () => {
     it("clears all caches", () => {
-      cache.setPreprocessed("a.ts", {
-        code: "code",
-        map: null,
-        contentHash: "hash",
-      });
       cache.setTransformed("b.ts", {
         result: makeResult(),
-        contentHash: "hash",
-        dependencies: new Set(),
-        dependencyHashes: new Map(),
-        imports: [],
+        record: record("hash"),
       });
 
       cache.clear();
 
-      expect(cache.getPreprocessed("a.ts")).toBeUndefined();
       expect(cache.getTransformed("b.ts")).toBeUndefined();
     });
   });

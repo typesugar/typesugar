@@ -102,6 +102,7 @@ registerBuiltin(
 registerBuiltin("Array", parCombineArray as ParCombine<unknown>, buildArrayParCombine);
 registerBuiltin("Iterable", parCombineIterable as ParCombine<unknown>, buildIterableParCombine);
 
+// remove-in 1.0.0: getParCombine
 /**
  * Get a ParCombine instance by type constructor name.
  *

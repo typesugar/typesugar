@@ -166,12 +166,10 @@ There's some overhead for macro expansion, but it's typically small compared to 
 
 Macros generate code, but don't optimize it. Standard JavaScript minifiers (Terser, esbuild) work on the output.
 
-### Can I cache macro results?
+### Can I cache the expanded files?
 
 Yes. The bundler plugin's `diskCache` option and `typesugar run --cache` keep a disk cache of
-transformed files. If you write an expression macro whose result depends only on the text of its
-call, register it with `cacheable: true` and its results are kept too. See
-[Performance](./PERFORMANCE.md).
+transformed files. See [Performance](./PERFORMANCE.md).
 
 ## Troubleshooting
 

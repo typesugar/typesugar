@@ -1,0 +1,45 @@
+diff --git a/packages/transformer-core/src/specialization.ts b/packages/transformer-core/src/specialization.ts
+index 7dc15d317..926831f90 100644
+--- a/packages/transformer-core/src/specialization.ts
++++ b/packages/transformer-core/src/specialization.ts
+@@ -2118,7 +2118,7 @@ export function tryAutoSpecialize(
+   }
+ 
+   const body = ts.isFunctionDeclaration(fnBody) ? fnBody.body : fnBody.body;
+-  if (body && ts.isBlock(body)) {
++  if (!process.env.PROTO && body && ts.isBlock(body)) {
+     const classification = classifyInlineFailureDetailed(body);
+     if (classification.reason && !classification.canFlatten) {
+       // Don't warn for void functions - "no return statement" is expected for them
+@@ -2179,6 +2179,19 @@ export function tryAutoSpecialize(
+       ? undefined
+       : SpecializationCache.computeKey(fnSymbolId, dictIdentities);
+ 
++  const outer = (globalThis as any).__protoModuleCache as SpecializationCache | undefined;
++  if (process.env.PROTO === "2" && outer && !ts.isSourceFile(node.parent ?? ctx.sourceFile)) {
++    let st: ts.Node = fnBody;
++    while (st.parent && !ts.isStatement(st)) st = st.parent;
++    const atModule = (st.parent && ts.isSourceFile(st.parent)) || false;
++    if (
++      atModule &&
++      instanceArgs.every((a) =>
++        Array.from(a.methods.methods.values()).every((m) => methodFreeNamesResolveSameAt(ctx, m, st))
++      )
++    )
++      specCache = outer;
++  }
+   const cachedEntry = cacheKey === undefined ? undefined : specCache.get(cacheKey);
+   if (cachedEntry) {
+     if (verbose) {
+diff --git a/packages/transformer-core/src/transformer.ts b/packages/transformer-core/src/transformer.ts
+index c65c570bd..ade416e05 100644
+--- a/packages/transformer-core/src/transformer.ts
++++ b/packages/transformer-core/src/transformer.ts
+@@ -916,6 +916,7 @@ class MacroTransformer {
+ 
+     const prevSpecCache = this.specCache;
+     this.specCache = new SpecializationCache();
++    if (ts.isSourceFile(node)) (globalThis as any).__protoModuleCache = this.specCache;
+ 
+     // Track a pending `const x = seq` declaration that should be merged
+     // with the following `seq: { ... } yield: { ... }` labeled block macro.

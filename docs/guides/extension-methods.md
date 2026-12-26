@@ -104,13 +104,12 @@ an extension (as in Scala 3): `log.info` takes `unknown`, so it accepts every re
 without the opt-in any imported helper object would quietly take over calls that are really
 typos. The tag covers every name the import declaration binds, so keep extension objects in
 an import of their own. It works on named and default imports; `import * as X` needs none (the namespace
-import is the opt-in), and neither does a typeclass instance declared with an `/** @impl */` tag
-(it supplies its methods for its own type). An instance made by an
-`derived<TC<T>>()` call does need the tag: a published `.d.ts` shows it as a plain
-`TC<T>` value, so it would otherwise work from source and stop working from `dist/`.
+import is the opt-in), and neither does a typeclass instance whose tag names it, `/** @impl Eq<Point> */`
+(it supplies its methods for its own type). An instance with the bare `/** @impl */`, or made by
+`derived<TC<T>>()`, does need the tag.
 An `/** @extension */` tag on the object or namespace in the providing module
-does not stand in for the tag on the import either, for the same reason, and the tag keeps the decision next to
-the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is
+does not stand in for the tag on the import: a published `.d.ts` can lose it, so the call would work from
+source and stop working from `dist/`. The tag also keeps the decision next to the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is
 erased from the output.
 
 ### Extensions From Your Own Module
@@ -456,11 +455,97 @@ parameters at their constraints: the shape is kept (an array, an object) and the
 type is not. Among overloads, only those taking the rewritten call's argument count are
 considered, so a library's data-last overload is not mistaken for the data-first one.
 
-If the next call in the chain then matches neither a member nor an imported extension (an
+The same goes for what is read from such a result before the next call: a property, an element,
+an awaited promise, or what a method of its own returns.
+
+```typescript
+[3, 1, 2]
+  .sortBy((n) => n)
+  .slice(1)
+  .chunk(2); // → chunk(sortBy([3, 1, 2], (n) => n).slice(1), 2)
+```
+
+If the next call in the chain then matches neither a member nor an extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
-transformer reports an error instead of leaving a call that would fail at run time. A result
-known only as `unknown` or `{}` (remeda's `First<T>`) is not reported: `names.first()?.trim()`
-calls the value's own method. Call that step as a function, or annotate a variable:
+transformer reports an error instead of leaving a call that would fail at run time.
+
+**A value keeps its own methods.** After a `!`, a property, an element or an `await`, the value may be
+what the calls before it were given, and have a method of the extension's name itself. The call then
+stays as written, so the value's own method runs. typesugar reads the declared type of the result where it
+has a plain form: a type without type parameters, `T`, `T | undefined`, `T[]` or `{ v: T }`. Of any other
+form, such as the conditional type that remeda's `first` returns, it knows no more than whether the value
+is an array. If the value can then have the method, the call stays as written with a warning, as it fails
+at run time if the value has none. An annotation settles it:
+
+```typescript
+import { chunk, first, pick, take } from "remeda";
+
+users.first()!.pick(["id"]); // left as written, with a warning
+(users.first() as User).pick(["id"]); // → pick(first(users) as User, ["id"])
+
+users.chunk(2)[0].take(1); // left as written, with a warning
+const page: User[] = users.chunk(2)[0];
+page.take(1); // → take(page, 1)
+```
+
+The same goes for a result that is declared as a type parameter: `items.firstOf()`, which returns
+`A | undefined`.
+
+A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
+though `chart` has a field `values`.
+
+**The result of an extension call itself goes by its declared type,** as it does for TypeScript. The
+extension runs, without a warning, on a value that has a method of that name at run time, when the
+declared type doesn't show the method:
+
+- `Omit<T, K>`, `Pick<T, K>` or another mapped or conditional type: `new Money(5).pick(["clone"]).clone()`
+  and `order.prop("price").clone()` with remeda's `prop` call the extension. After a `!` the call stays as
+  written and warns.
+- a wider type than the value has. A property, an element or an awaited promise of the result goes by its
+  declared type too: when `"a".toTeam().owner` is declared as `{ id: number }`,
+  `"a".toTeam().owner.label()` calls an extension `label` for that type, though the owner may have a
+  `label` of its own.
+- the type parameter of a function or class around the call: in `function f<T extends HasId>(v: T[])`,
+  `v.firstOf()!.label()` calls the extension.
+- what a callback returns when its parameter has no type and it calls an overloaded function with that:
+  the first overload counts for `parse` in `texts.mapAll((x) => parse(x))[0]!.label()`.
+- another overload than the first one that fits, or a callback that returns an object with that method
+- a variable set from such a call and then given another kind of value (`st = { ...st, name }` keeps the
+  type)
+
+To call the value's own method, annotate it: `const copy: Money = money.pick(["amount", "clone"])`.
+
+**Where the type can't be told,** the call stays as written too, with a warning when an extension of
+that name is in scope. That is the case for:
+
+- one element of a generic result: `[1, 2].mapAll(inc)[0]`
+- a loop variable, and many destructured ones
+- the parameter of a function passed to an extension call: `users.mapAll((u) => u.name.shout())`
+- a part of a result of a function whose overloads return different types
+- a variable that starts as a part of a result (`let name = "a".toTeam().name`) and is given another value
+- a value that another file exports without a type annotation: `export const team = "a".toTeam()`
+
+There is no warning here for a name that a built-in type (an array, a string, a number, a map, a set or
+a promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
+class field that is only set in the constructor, or for what a generator yields.
+
+Two more things keep a call as written:
+
+- An object with a field of the method's name, when the type of that field is made of type parameters
+  (`Record<"clone", T[K]>`; in a `Record<string, Partial<T>>`, a field can have any name) and what the call was
+  given has a method or holds a function: the field may be that function, so the call stays as written, with a
+  warning.
+- A chain of more than a few hundred calls, which is too deep for the stack. The limit is about 150 calls
+  when many of them have a `!` or an index after them, or nest the type deeper. Near the limit the type
+  can't be told, which is a warning; beyond it there is an error.
+
+**Two extensions of one name** can both fit, and which one is meant can depend on the part of the type
+that isn't known: a `total(self: number[])` declared in the file and an imported
+`total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`. typesugar calls the one that
+fits what is known (here the import), and warns, naming both.
+
+To settle any of these, annotate a variable; for a loop variable or a destructured one, annotate what
+it is taken from. Call that step as a function only if the value has no method of that name:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);
@@ -469,6 +554,53 @@ sorted.sum(); // → sum(sorted)
 
 An import used only through method syntax is used: `typesugar check` and `typesugar build`
 don't report it under `noUnusedLocals`.
+
+## Optional Chaining
+
+`?.` before an extension call means what it means before an ordinary method. When the value is
+missing, nothing after the `?.` runs, the arguments included, and the whole chain is `undefined`:
+
+```typescript
+/** @extension */
+export const label = (u: User, suffix: string): string => u.name + suffix;
+
+const text = users.get("ann")?.label(readSuffix()).trim(); // string | undefined
+// → (_it = users.get("ann")) == null ? undefined : label(_it, readSuffix()).trim()
+```
+
+`users.get("ann")` runs once. TypeScript narrows by the result, as it does for a method:
+in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typeclass methods and for
+the methods of [`@opaque` types](#opaque-type-macros-pep-012).
+
+One difference is left, in `check --strict` and the editor. When the value before the `?.` isn't just a name or a
+property, what it assigns, tests or asserts isn't known in the call's arguments or after the call:
+
+```typescript
+(user = users.get("ann"))?.label(user.name); // TS18048: 'user' is possibly 'undefined'
+
+user = users.get("ann"); // on a line of its own
+user?.label(user.name); // no error
+```
+
+The same goes for `users.get((key = "ann"))?.label(key)`, `(user && other)?.label(user.name)` and a call in parentheses
+that has a `?.` itself. Such an error is a false one: the program runs as it does with a method. The wider type can also
+hide an error there, such as TS2367 for a comparison that is never true (`key === "bob"` after that call). `check` and
+`build` report it.
+
+An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
+value itself isn't run after a `?.` either. Call it as a function:
+
+```typescript
+/** @extension */
+export const nameOr = (u: User | undefined, other: string): string => u?.name ?? other;
+
+user?.nameOr("nobody"); // undefined when there is no user
+nameOr(user, "nobody"); // "nobody"
+```
+
+Where the test can't be written, the call is an error ([TS9233](../errors/TS9233.md)): a missing value that
+is the same as one that is there (an `Option<User> | null`, whose `None` is `null`), or a method called through
+parentheses around the chain. typesugar knows the first from the types, so `strictNullChecks` has to be on.
 
 ## When to Use `extend()`
 

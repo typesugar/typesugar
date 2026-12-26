@@ -70,7 +70,7 @@ import {
 } from "./project-checker/index.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { WrittenTexts } from "./written-texts.js";
-import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
+import { isTypesugar, jsonRun, severityOf, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
 import { installOverlay, runFix } from "./fix.js";
 import { runExplain } from "./explain.js";
@@ -84,8 +84,6 @@ import {
   createPipeline,
   transpileExpanded,
   macroTransformerFactory,
-  saveExpansionCache,
-  getExpansionCacheStats,
   TransformerState,
   type TransformDiagnostic,
 } from "./pipeline.js";
@@ -612,7 +610,7 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
   let errorCount = 0;
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-    const prefix = diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warning";
+    const prefix = severityOf(diagnostic);
     const coded = `${prefix} TS${diagnostic.code}: ${message}`;
 
     if (diagnostic.file && diagnostic.start !== undefined) {
@@ -1191,7 +1189,6 @@ function build(options: CliOptions): void {
   profiler.end("cli.build.total");
 
   stopIfUnanswered(...programs);
-  saveExpansionCache();
 
   if (options.verbose || errorCount > 0) {
     const fileCount = config.fileNames.length;
@@ -1210,14 +1207,6 @@ function build(options: CliOptions): void {
     console.error(
       `🧊 ${retired} removed ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
     );
-  }
-
-  // Print cache stats if verbose
-  if (options.verbose) {
-    const stats = getExpansionCacheStats();
-    if (stats) {
-      console.log(`🧊 ${stats}`);
-    }
   }
 
   // Print profiling report if enabled
@@ -1787,16 +1776,12 @@ function expand(options: CliOptions): void {
 
     // Macro diagnostics (a macro package that could not be loaded, a macro
     // error) go to stderr; stdout stays the JSON tree.
-    const macroDiagnostics: ts.Diagnostic[] = [];
-    const transformerFactory = macroTransformerFactory(program, {
-      verbose: options.verbose,
-      onDiagnostic: (d) => macroDiagnostics.push(d),
-    });
+    const transformerFactory = macroTransformerFactory(program, { verbose: options.verbose });
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
     stopIfUnanswered(...programs);
-    reportDiagnostics(dedupeDiagnostics(macroDiagnostics));
+    reportDiagnostics(dedupeDiagnostics(result.diagnostics ?? []));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);
     console.log(ast);
@@ -1822,8 +1807,7 @@ function expand(options: CliOptions): void {
   // Report diagnostics
   if (result.diagnostics.length > 0) {
     for (const d of result.diagnostics) {
-      const prefix = d.severity === "error" ? "error" : "warning";
-      console.error(`${placeOf(d, filePath, result.original)}: ${prefix}: ${d.message}`);
+      console.error(`${placeOf(d, filePath, result.original)}: ${d.severity}: ${d.message}`);
       if (d.code === TS9706.code) process.exitCode = 1;
     }
   }
@@ -1883,9 +1867,9 @@ async function run(options: CliOptions): Promise<void> {
   const expandForRun = (file: string): string => {
     const result = pipeline.transform(file);
     for (const d of result.diagnostics) {
+      if (d.severity === "info") continue;
       const loc = placeOf(d, file, result.original);
-      const prefix = d.severity === "error" ? "error" : "warning";
-      console.error(`${loc}: ${prefix}${d.code ? ` TS${d.code}` : ""}: ${d.message}`);
+      console.error(`${loc}: ${d.severity}${d.code ? ` TS${d.code}` : ""}: ${d.message}`);
       if (d.severity === "error") macroErrorCount++;
     }
     return result.code;

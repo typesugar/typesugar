@@ -38,9 +38,11 @@ const label = <Name extends string>(name: Name): SyntaxLabel<Name> =>
 
 // `let` is a reserved word in a module, so it is exported under that name
 // from a local binding (`import { seq as doSeq }` is how a file renames it).
+// remove-in 1.0.0: `let:`, with what TS9232 still recovers
 /** @deprecated Write `seq:`, which does the same. */
 const letLabel = label("let");
 export {
+  // remove-in 1.0.0: `let:`, with what TS9232 still recovers
   /** @deprecated Write `seq:`, which does the same. */
   letLabel as let,
 };
@@ -48,6 +50,7 @@ export {
 export const seq = label("seq");
 /** `par: { a << fa; b << fb; } yield: { ... }`: a parallel comprehension (the parYield macro). */
 export const par = label("par");
+// remove-in 1.0.0: `all:`, with what TS9232 still recovers
 /** @deprecated Write `par:`, which does the same. */
 export const all = label("all");
 

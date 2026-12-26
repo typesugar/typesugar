@@ -236,7 +236,17 @@ export { importModeOf } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
-export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+export {
+  recordFileDependency,
+  recordAnswer,
+  recordProjectRead,
+  recordNotCacheable,
+  answerNow,
+  collectFileDependencies,
+  type ExpansionReads,
+  type Question,
+  type RecordedAnswer,
+} from "./file-dependencies.js";
 export { hashFileOnDisk, settledFileStamp } from "./file-hash.js";
 export { isWithinDirectory, projectRoots } from "./project-roots.js";
 
@@ -304,7 +314,9 @@ export {
   assignmentTargets,
   isConstVariable,
   isOwnTarget,
+  isPrimitive,
   isStructuredClone,
+  skipWrappers,
 } from "./assignment-targets.js";
 
 // The labeled statements of a function body, at any depth
@@ -366,7 +378,9 @@ export {
   receiverMatchesFirstParam,
   acceptsArgumentCount,
   eraseGenericReturnType,
+  inferredFrom,
   rewrittenArgumentCount,
+  type TypeArguments,
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,
@@ -396,9 +410,6 @@ export {
 
 // Re-export markPure and CreateMacroContextOptions from context
 export { markPure, type CreateMacroContextOptions } from "./context.js";
-
-// Macro Expansion Cache
-export { MacroExpansionCache } from "./cache.js";
 
 // Macro Composition Pipeline
 export {
@@ -478,10 +489,12 @@ export { typeInTag, type TagType } from "./tag-type.js";
 // members, what `value` reads, which constructors return their argument
 export {
   OPAQUE_IDENTITY_TAG,
+  nullishOf,
   onlyValueOf,
   returnsItsParameter,
   valueAccessorOf,
   withoutCasts,
+  type Nullish,
 } from "./representation.js";
 export {
   askMember,
@@ -492,6 +505,17 @@ export {
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
+
+// Optional chains: their links, and the type each reads from
+export {
+  isLink,
+  isOptionalLink,
+  linkedType,
+  nextLink,
+  questionOf,
+  skipNonNull,
+  type ChainLink,
+} from "./optional-chain.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)
@@ -505,6 +529,7 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  recordJavaScriptOnly,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,

@@ -15,14 +15,13 @@ import {
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
-  classifyInlineFailureDetailed,
-  getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
   getResultAlgebras,
   getResultSources,
   resultAlgebraKey,
   analyzeForFlattening,
+  canChange,
   flattenReturnsToExpression,
   getInstanceName,
   rewrittenSyntax,
@@ -45,6 +44,7 @@ import {
 
 import {
   MacroContextImpl,
+  canonicalSymbol,
   globalResolutionScope,
   isInOptedOutScope,
   isSyntheticNode,
@@ -54,47 +54,19 @@ import {
   extractTypeArgumentsContent,
   typeToPortableTypeNode,
   followTypeclassSymbol,
+  packageNameOfFile,
   resolveModuleInProgram,
   TS9602,
   type MacroDefinition,
 } from "@typesugar/core";
+import {
+  isDeclaredInside,
+  typeArgumentFor,
+  typesOfCopy,
+  callTypeInCopy,
+  type CopiedTypes,
+} from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
-
-// ---------------------------------------------------------------------------
-// Void return type detection
-// ---------------------------------------------------------------------------
-
-/**
- * Check if a function has a void return type.
- * Used to suppress "no return statement" warnings for void functions,
- * since that's expected behavior.
- */
-function isVoidReturnType(
-  typeChecker: ts.TypeChecker,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
-): boolean {
-  // Check explicit return type annotation
-  if (fn.type) {
-    if (fn.type.kind === ts.SyntaxKind.VoidKeyword) {
-      return true;
-    }
-  }
-
-  // Infer from type checker
-  try {
-    const signature = typeChecker.getSignatureFromDeclaration(fn);
-    if (signature) {
-      const returnType = typeChecker.getReturnTypeOfSignature(signature);
-      return !!(returnType.flags & ts.TypeFlags.Void);
-    }
-  } catch {
-    // Not a degrading fallback: this only decides whether the TS9602 for a
-    // body with no return statement is shown (the call is not specialized
-    // either way), and a failure shows it.
-  }
-
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Source-based instance extraction
@@ -110,7 +82,41 @@ export function tryExtractInstanceFromSource(
   ctx: MacroContextImpl,
   argExpr: ts.Expression
 ): DictMethodMap | undefined {
-  return sharedTryExtractInstanceFromSource(ctx, argExpr);
+  return ownMethods(ctx, sharedTryExtractInstanceFromSource(ctx, argExpr));
+}
+
+/**
+ * Is `file` another package's (another named `package.json`) than the file
+ * being transformed? A package's code is never written into the output, also
+ * when the package ships its `.ts` (PEP-074 D1): the output would keep the
+ * version it was built with. Not `isSourceFileFromExternalLibrary`, which
+ * says no for a sibling that the tsconfig includes.
+ */
+function isOtherPackage(ctx: MacroContextImpl, file: ts.SourceFile): boolean {
+  return (
+    file !== ctx.sourceFile &&
+    packageNameOfFile(file.fileName) !== packageNameOfFile(ctx.sourceFile.fileName)
+  );
+}
+
+/**
+ * The methods of an instance that are written in this package, or undefined
+ * when none is. Asked of each method: an instance here can be made of a
+ * package's (`{ ...eqPoint }`, `{ equals: eqPoint.equals }`). One with no
+ * declaration is generated, for the instance declared at `declaration`.
+ */
+function ownMethods(
+  ctx: MacroContextImpl,
+  instance: DictMethodMap | undefined,
+  declaration?: ts.Node
+): DictMethodMap | undefined {
+  if (!instance) return undefined;
+  const own = [...instance.methods].filter(([, method]) => {
+    const from = method.declaration ?? declaration;
+    return !from || !isOtherPackage(ctx, from.getSourceFile());
+  });
+  if (own.length === instance.methods.size) return instance;
+  return own.length > 0 ? { ...instance, methods: new Map(own) } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -746,16 +752,16 @@ function referenceCount(fn: ts.SignatureDeclaration, name: string): number {
 /**
  * TS9602 for an instance-method call left uninlined because its body uses a
  * name that isn't in scope at the call site: the call goes through the
- * instance, as written. Honors `// @no-specialize-warn` (and
- * `// @no-specialize`) on the call's line or the comment line above it.
+ * instance, as written. Honors `// @no-specialize` on the call's line or the
+ * comment line above it.
  */
-function warnFreeNameNotInScope(
+function reportFreeNameNotInScope(
   ctx: MacroContextImpl,
   location: ts.Node,
   callee: string,
   name: string
 ): void {
-  if (specializeMarker(location) !== undefined) return;
+  if (isMarkedNoSpecialize(location)) return;
   skippedSpecialization(
     ctx,
     location,
@@ -835,7 +841,7 @@ function methodsForResolvedDeclaration(
     }
   }
   for (const decl of target.declarations ?? []) {
-    const entry = getInstanceMethodsForDeclaration(ctx.program, decl);
+    const entry = ownMethods(ctx, getInstanceMethodsForDeclaration(ctx.program, decl), decl);
     if (entry) return entry;
   }
   return undefined;
@@ -1034,12 +1040,13 @@ export function rewriteDictCallsForAutoSpec(
   ctx: MacroContextImpl,
   node: ts.Node,
   dictParamMap: Map<string, DictMethodMap>,
-  /** The call site the specialization is for: where inlined type names must resolve. */
+  /** Where the copy goes: inlined type names must resolve there. */
   location?: ts.Node,
   /**
-   * The function `node` is the body of: the names it binds and whether it is
-   * `async`. Given, `return D.m(...)` whose method body can't become an
-   * expression is inlined as statements (see inlineMethodAsStatements).
+   * The names that the function `node` is the body of binds: a method that uses
+   * one from outside isn't inlined. Given, `return D.m(...)` whose method body
+   * can't become an expression is inlined as statements (see
+   * inlineMethodAsStatements).
    */
   enclosing?: { bindings: ReadonlySet<string> },
   /**
@@ -1047,7 +1054,9 @@ export function rewriteDictCallsForAutoSpec(
    * binding that isn't a dictionary parameter, on operands that may be
    * nullish (the rewrite guards that call; no leftover use would show it).
    */
-  declined?: { value: boolean }
+  declined?: { value: boolean },
+  /** What to write for the function's own type parameters. */
+  typeArguments?: CopiedTypes["typeArguments"]
 ): ts.Node {
   /** `return D.m(args)` as `m`'s statements, or undefined to leave it to the expression path. */
   function inlineReturnedCall(ret: ts.ReturnStatement): ts.Block | undefined {
@@ -1112,10 +1121,20 @@ export function rewriteDictCallsForAutoSpec(
     dictMethods: DictMethodMap,
     methodName: string,
     args: ts.Expression[],
-    site: ts.Node
+    site: ts.Expression,
+    /** When `site` is an operator: the instance parameter that it uses. */
+    binding?: string
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
+    // `norm(a) === norm(b)` in a function with a parameter `norm` of its own.
+    if (method.node && enclosing) {
+      const own = collectMethodLocalBindings(method.node);
+      for (const name of collectMethodFreeNames(method.node)) {
+        const isFree = method.freeSymbols ? method.freeSymbols.has(name) : !own.has(name);
+        if (isFree && enclosing.bindings.has(name)) return undefined;
+      }
+    }
     const inlined = inlineMethod(ctx, method, args, { methodsOf: instanceMethodsOf(ctx) });
     // A type the body names that can't be written at the call site:
     // the call stays a dictionary call (and the leftover-use check of
@@ -1126,10 +1145,31 @@ export function rewriteDictCallsForAutoSpec(
     // the call's when it was declared in terms of its type parameters.
     const reexpressed =
       inlined && reexpressInlinedTypes(ctx, inlined, method, location, site)?.expr;
-    return reexpressed ? preserveSourceMap(reexpressed, site) : undefined;
+    if (!reexpressed) return undefined;
+    // `let r = M.empty()` becomes `let r = { kind: "none" } as Shape`.
+    const type =
+      typeArguments &&
+      callTypeInCopy(
+        ctx,
+        site,
+        binding ? { binding, method: methodName } : undefined,
+        typeArguments
+      );
+    if (!type) return preserveSourceMap(reexpressed, site);
+    // The printer adds no parentheses for `as`, and `x as T | mask` would be the type `T | mask`.
+    const cast = factory.createAsExpression(
+      ts.isLeftHandSideExpression(reexpressed)
+        ? reexpressed
+        : factory.createParenthesizedExpression(reexpressed),
+      type
+    );
+    const isWhole = ts.isVariableDeclaration(site.parent) || ts.isReturnStatement(site.parent);
+    return preserveSourceMap(isWhole ? cast : factory.createParenthesizedExpression(cast), site);
   }
 
   function visit(n: ts.Node): ts.Node {
+    const type = typeArgumentFor(ctx.typeChecker, n, typeArguments);
+    if (type) return type;
     if (ts.isReturnStatement(n)) {
       const block = inlineReturnedCall(n);
       if (block) return block;
@@ -1178,7 +1218,7 @@ export function rewriteDictCallsForAutoSpec(
         const mapped =
           dispatch.nullable || !dictMethods
             ? undefined
-            : inlineDictCall(dictMethods, dispatch.method, args, n);
+            : inlineDictCall(dictMethods, dispatch.method, args, n, dispatch.binding);
         return (
           mapped ??
           factory.createCallExpression(
@@ -1227,16 +1267,11 @@ export function inlineAutoSpecializeForHoisting(
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
   instanceArgs: { index: number; name: string; methods: DictMethodMap }[],
   _fnName: string,
-  /**
-   * The call's types for the annotations that name the function's type
-   * parameters (see {@link instantiatedAnnotations}): the hoisted copy has no
-   * type parameters, so `a: A` becomes `a: Feature`. Without them such an
-   * annotation is dropped, which leaves the parameter implicitly `any`.
-   */
-  instantiated?: InstantiatedAnnotations,
-  /** The call site (see {@link rewriteDictCallsForAutoSpec}). */
+  /** The copy has no type parameters: `a: A` becomes `a: Feature` (see {@link typesOfCopy}). */
+  types?: CopiedTypes,
+  /** Where the copy goes (see {@link rewriteDictCallsForAutoSpec}). */
   location?: ts.Node
-): ts.Expression | undefined {
+): ts.ArrowFunction | undefined {
   const params = Array.from(fn.parameters);
   if (params.length === 0) return undefined;
 
@@ -1276,8 +1311,9 @@ export function inlineAutoSpecializeForHoisting(
     body,
     dictParamMap,
     location,
-    ts.isBlock(body) ? enclosing : undefined,
-    declined
+    enclosing,
+    declined,
+    types?.typeArguments
   );
   // A concise arrow body `=> D.m(...)` whose call the expression inliner
   // declines is `{ return D.m(...); }` to the statement inliner.
@@ -1289,43 +1325,17 @@ export function inlineAutoSpecializeForHoisting(
       dictParamMap,
       location,
       enclosing,
-      declined
+      declined,
+      types?.typeArguments
     );
   }
   if (declined.value) return undefined;
 
-  // Collect type parameter names that become unresolvable once stripped
-  const fnTypeParamNames = new Set<string>();
-  const typeParams =
-    ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)
-      ? fn.typeParameters
-      : undefined;
-  if (typeParams) {
-    for (const tp of typeParams) fnTypeParamNames.add(tp.name.text);
-  }
-
-  // An annotation that names a type parameter gets the call's type instead
-  // (or, with none known, is dropped).
   const remainingParams = params
-    .map((p, i) => ({ p, i }))
-    .filter(({ i }) => !dictParamIndices.has(i))
-    .map(({ p, i }) => {
-      if (p.type && fnTypeParamNames.size > 0 && typeNodeRefsAny(p.type, fnTypeParamNames)) {
-        return ctx.factory.createParameterDeclaration(
-          undefined,
-          p.dotDotDotToken,
-          p.name,
-          p.questionToken,
-          instantiated?.params.get(i),
-          p.initializer
-        );
-      }
-      return p;
-    });
-  // The return type is inferred from the body, unless the declared one names
-  // a type parameter (`: A`): then it is the call's (`: Feature`), so the
-  // call's type is what it was.
-  const returnType = instantiated?.returnType;
+    .filter((_, i) => !dictParamIndices.has(i))
+    .map((p) => copyParameter(ctx, p, types));
+  // Written where the original writes one, so that the call's type is what it was.
+  const returnType = types?.returnType ?? (fn.type && withCallTypes(ctx, fn.type, types));
 
   const modifiers = fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
     ? [ctx.factory.createModifier(ts.SyntaxKind.AsyncKeyword)]
@@ -1351,228 +1361,41 @@ export function inlineAutoSpecializeForHoisting(
   return specialized;
 }
 
-/** Type annotations of a hoisted specialization, instantiated at one call. */
-export interface InstantiatedAnnotations {
-  /** By parameter index: the call's type for a parameter annotated with a type parameter. */
-  params: Map<number, ts.TypeNode>;
-  /** The call's return type, when the declared one names a type parameter. */
-  returnType?: ts.TypeNode;
-  /** The instantiated types' text, for the specialization cache key. */
-  key: string[];
-}
-
-/**
- * The call's types for the annotations of `fn` that name its type parameters:
- * `dup<A>(a: A, C: Clone<A> = implicit()): A` called as `dup(sample)` gives
- * `a: Feature` and `: Feature`; `tag<A, B>(...): [A, B]` gives `[Feature,
- * number]`. Each type parameter's type at this call is read from the
- * checker's resolved signature at the ORIGINAL call (a real node: CLAUDE.md,
- * never the checker on a synthetic one), by matching each parameter's
- * declared type against its type at the call ({@link bindTypeParameters}),
- * and substituted into the annotations.
- *
- * An annotation that names a type parameter whose type isn't known (or can't
- * be written as a type node at the call) is left out of the result, and the
- * copy drops it, as it always did. Undefined when there is nothing to
- * instantiate, or no real call to read the types at.
- */
-function instantiatedAnnotations(
+/** `node` with the function's type parameters written as the call's types. */
+function withCallTypes<T extends ts.Node>(
   ctx: MacroContextImpl,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
-  call: ts.Node | undefined,
-  dictParamIndices: ReadonlySet<number>
-): InstantiatedAnnotations | undefined {
-  const typeParamNames = new Set((fn.typeParameters ?? []).map((tp) => tp.name.text));
-  if (typeParamNames.size === 0) return undefined;
-  const named = fn.parameters
-    .map((p, i) => ({ p, i }))
-    .filter(
-      ({ p, i }) => !dictParamIndices.has(i) && p.type && typeNodeRefsAny(p.type, typeParamNames)
-    );
-  const returnNamed = !!fn.type && typeNodeRefsAny(fn.type, typeParamNames);
-  if (named.length === 0 && !returnNamed) return undefined;
-  if (!call || !ts.isCallExpression(call)) return undefined;
-
-  const checker = ctx.typeChecker;
-  try {
-    const sig = checker.getResolvedSignature(call);
-    if (!sig) return undefined;
-    // Each type parameter's type at this call.
-    const bound = new Map<string, ts.Type>();
-    fn.parameters.forEach((p, i) => {
-      if (!p.type || p.dotDotDotToken || !sig.parameters[i]) return;
-      const t = checker.getTypeOfSymbolAtLocation(sig.parameters[i], call);
-      bindTypeParameters(
-        checker,
-        p.type,
-        p.questionToken ? checker.getNonNullableType(t) : t,
-        typeParamNames,
-        bound
-      );
-    });
-    const byName = new Map<string, ts.TypeNode>();
-    const key: string[] = [];
-    const unconstrained = new Set(
-      (fn.typeParameters ?? []).filter((tp) => !tp.constraint).map((tp) => tp.name.text)
-    );
-    for (const [name, inferred] of bound) {
-      // `myEq(eq, 1, 2)` infers `T = 1 | 2`; the copy takes `number`, so calls
-      // with other numbers share it. A constrained parameter keeps its literal
-      // type, which the body may rely on.
-      const t = unconstrained.has(name) ? checker.getBaseTypeOfLiteralType(inferred) : inferred;
-      const node = typeNodeAt(checker, ctx.factory, t, call);
-      if (!node) continue;
-      byName.set(name, node);
-      key.push(`${name}=${checker.typeToString(t)}`);
-    }
-    const substitute = (n: ts.TypeNode): ts.TypeNode | undefined => {
-      let missing = false;
-      const visit = (node: ts.Node): ts.Node => {
-        if (
-          ts.isTypeReferenceNode(node) &&
-          ts.isIdentifier(node.typeName) &&
-          !node.typeArguments &&
-          typeParamNames.has(node.typeName.text)
-        ) {
-          const replacement = byName.get(node.typeName.text);
-          if (!replacement) missing = true;
-          return replacement ?? node;
-        }
-        return ts.visitEachChild(node, visit, ctx.transformContext);
-      };
-      const result = ts.visitNode(n, visit) as ts.TypeNode;
-      // A copy with no positions: the annotation may come from another file.
-      return missing ? undefined : cloneNodeDeep(result);
-    };
-    const out: InstantiatedAnnotations = { params: new Map(), key };
-    for (const { p, i } of named) {
-      const node = substitute(p.type!);
-      if (node) out.params.set(i, node);
-    }
-    if (returnNamed) out.returnType = substitute(fn.type!);
-    return out;
-  } catch (error) {
-    warnCheckerFailure(ctx, call, "typing an auto-specialized copy (resolved signature)", error);
-    return undefined;
-  }
+  node: T,
+  types: CopiedTypes | undefined
+): T {
+  if (!types?.typeArguments.size) return node;
+  const visit = (n: ts.Node): ts.Node =>
+    typeArgumentFor(ctx.typeChecker, n, types.typeArguments) ??
+    ts.visitEachChild(n, visit, ctx.transformContext);
+  return visit(node) as T;
 }
 
-/**
- * Learn the type parameters in `declared` (a parameter's annotation) from
- * `actual` (that parameter's type at the call): `A` from `a: A`, from `xs:
- * A[]`, from `x: A | null`, and from a function type's parameters and return
- * type (`parse: (s: string) => A | null`). A shape it doesn't know teaches
- * nothing; the first binding of a name wins.
- */
-function bindTypeParameters(
-  checker: ts.TypeChecker,
-  declared: ts.TypeNode,
-  actual: ts.Type,
-  names: ReadonlySet<string>,
-  out: Map<string, ts.Type>
-): void {
-  if (ts.isParenthesizedTypeNode(declared)) {
-    bindTypeParameters(checker, declared.type, actual, names, out);
-  } else if (
-    ts.isTypeReferenceNode(declared) &&
-    ts.isIdentifier(declared.typeName) &&
-    !declared.typeArguments &&
-    names.has(declared.typeName.text)
-  ) {
-    if (!out.has(declared.typeName.text)) out.set(declared.typeName.text, actual);
-  } else if (ts.isArrayTypeNode(declared)) {
-    const elem = arrayElement(checker, actual);
-    if (elem) bindTypeParameters(checker, declared.elementType, elem, names, out);
-  } else if (ts.isUnionTypeNode(declared)) {
-    // `A | null` / `A | undefined`: the one generic member is the rest of `actual`.
-    const generic = declared.types.filter((m) => typeNodeRefsAny(m, names));
-    const nullish = declared.types.every(
-      (m) =>
-        generic.includes(m) ||
-        m.kind === ts.SyntaxKind.UndefinedKeyword ||
-        (ts.isLiteralTypeNode(m) && m.literal.kind === ts.SyntaxKind.NullKeyword)
-    );
-    if (generic.length === 1 && nullish) {
-      bindTypeParameters(checker, generic[0], checker.getNonNullableType(actual), names, out);
-    }
-  } else if (ts.isFunctionTypeNode(declared)) {
-    const sig = actual.getCallSignatures()[0];
-    if (!sig) return;
-    declared.parameters.forEach((p, i) => {
-      const ps = sig.parameters[i];
-      if (p.type && ps && !p.dotDotDotToken) {
-        const decl = ps.valueDeclaration;
-        bindTypeParameters(
-          checker,
-          p.type,
-          decl ? checker.getTypeOfSymbolAtLocation(ps, decl) : checker.getTypeOfSymbol(ps),
-          names,
-          out
-        );
-      }
-    });
-    bindTypeParameters(checker, declared.type, sig.getReturnType(), names, out);
-  }
-}
-
-function arrayElement(checker: ts.TypeChecker, t: ts.Type): ts.Type | undefined {
-  const name = t.symbol?.name;
-  return (name === "Array" || name === "ReadonlyArray") && (t as ts.TypeReference).target
-    ? checker.getTypeArguments(t as ts.TypeReference)[0]
-    : undefined;
-}
-
-/**
- * `t` as a type node that means `t` at `location`, or undefined. A generic
- * instantiated with exactly its defaults is written by its bare name when that
- * name resolves to it here (`Feature`, not `Feature<Geometry, ...>`: TS 5.9's
- * node builder gives up when `Geometry` has no name in scope, and TS 6 writes
- * `import("geojson").Geometry`). Anything else goes through the checker's
- * node builder.
- */
-function typeNodeAt(
-  checker: ts.TypeChecker,
-  f: ts.NodeFactory,
-  t: ts.Type,
-  location: ts.Node
-): ts.TypeNode | undefined {
-  return (
-    bareDefaultInstantiation(checker, f, t, location) ??
-    checker.typeToTypeNode(t, location, ts.NodeBuilderFlags.NoTruncation)
+/** `parameter` as a copy writes it. */
+function copyParameter(
+  ctx: MacroContextImpl,
+  parameter: ts.ParameterDeclaration,
+  types: CopiedTypes | undefined
+): ts.ParameterDeclaration {
+  const p = withCallTypes(ctx, parameter, types);
+  const fromContext = types?.parameters.get(parameter);
+  if (!fromContext) return p;
+  const f = ctx.factory;
+  return f.updateParameterDeclaration(
+    p,
+    p.modifiers,
+    p.dotDotDotToken,
+    p.name,
+    fromContext.optional ? f.createToken(ts.SyntaxKind.QuestionToken) : p.questionToken,
+    fromContext.type,
+    p.initializer
   );
 }
 
-function bareDefaultInstantiation(
-  checker: ts.TypeChecker,
-  f: ts.NodeFactory,
-  t: ts.Type,
-  location: ts.Node
-): ts.TypeNode | undefined {
-  const sym = t.aliasSymbol ?? t.symbol;
-  const decl = sym?.declarations?.find(
-    (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-      (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0
-  );
-  const params = decl?.typeParameters;
-  if (!sym || !params || !params.every((tp) => tp.default)) return undefined;
-  const args = t.aliasSymbol
-    ? t.aliasTypeArguments
-    : (t as ts.TypeReference).target
-      ? checker.getTypeArguments(t as ts.TypeReference)
-      : undefined;
-  if (!args || args.length < params.length) return undefined;
-  const same = (a: ts.Type, b: ts.Type) =>
-    checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
-  if (!params.every((tp, i) => same(args[i], checker.getTypeFromTypeNode(tp.default!)))) {
-    return undefined;
-  }
-  let inScope = checker.resolveName(sym.name, location, ts.SymbolFlags.Type, false);
-  if (inScope && inScope.flags & ts.SymbolFlags.Alias) inScope = checker.getAliasedSymbol(inScope);
-  return inScope === sym ? f.createTypeReferenceNode(sym.name) : undefined;
-}
-
-/** Every binding name (variables, parameters, function/class names, catch vars) declared within `node`. */
+/** Every binding name (variables, parameters, function/class/enum names, catch vars) declared within `node`. */
 function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const addName = (name: ts.BindingName | undefined): void => {
     if (!name) return;
@@ -1585,7 +1408,10 @@ function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const visit = (n: ts.Node): void => {
     if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) addName(n.name);
     else if (
-      (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassLike(n)) &&
+      (ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassLike(n) ||
+        ts.isEnumDeclaration(n)) &&
       n.name &&
       ts.isIdentifier(n.name)
     ) {
@@ -1594,24 +1420,6 @@ function collectBindingNames(node: ts.Node, out: Set<string>): void {
     ts.forEachChild(n, visit);
   };
   visit(node);
-}
-
-function typeNodeRefsAny(typeNode: ts.TypeNode, names: ReadonlySet<string>): boolean {
-  let found = false;
-  function visit(node: ts.Node): void {
-    if (found) return;
-    if (
-      ts.isTypeReferenceNode(node) &&
-      ts.isIdentifier(node.typeName) &&
-      names.has(node.typeName.text)
-    ) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(typeNode);
-  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -1629,7 +1437,7 @@ function isTypeclassType(ctx: MacroContextImpl, type: ts.Type): boolean {
  * Does `call` make an instance from other instances (`eqSet(eqString)`) once,
  * when the module loads? That is how an instance for a container type is
  * written, so TS9602 on a package's function would only be noise. Inside a
- * function the call makes a new one each time, which is worth the warning.
+ * function the call makes a new one each time, which is worth reporting.
  */
 function makesInstance(ctx: MacroContextImpl, call: ts.CallExpression): boolean {
   if (isSyntheticNode(call)) return false;
@@ -1649,20 +1457,21 @@ function makesInstance(ctx: MacroContextImpl, call: ts.CallExpression): boolean 
 }
 
 /**
- * Is `arg` an identifier for a value declared ONLY in .d.ts files (an instance
- * imported from a compiled package) that is a typeclass instance -- its
- * declaration carries `@impl`, or its type is a known typeclass
- * (`Functor<OptionF>`, `Pretty<number>`)? This check keeps ordinary
- * declaration-only values (config objects, lib globals) from producing noise.
+ * Why a typeclass instance's methods can't be written in, when that is for
+ * where it comes from: only .d.ts files declare it (`"declaration"`), or
+ * another package does, in `.ts` (`"package"`, see {@link isOtherPackage}). It
+ * is an instance when its declaration carries `@impl`, or its type is a known
+ * typeclass (`Functor<OptionF>`, `Pretty<number>`): ordinary values from there
+ * (config objects, lib globals) would only be noise.
  */
-function isDeclarationOnlyTypeclassInstance(
+function outOfReachInstance(
   ctx: MacroContextImpl,
   arg: ts.Expression,
   callLocation: ts.Node | undefined
-): boolean {
+): "declaration" | "package" | undefined {
   let e = arg;
   while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
-  if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return false;
+  if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return undefined;
   try {
     const checker = ctx.typeChecker;
     // An argument `= implicit()` filled in is a generated reference with no
@@ -1673,22 +1482,25 @@ function isDeclarationOnlyTypeclassInstance(
       : checker.getSymbolAtLocation(e);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
     const decls = sym?.declarations ?? [];
-    if (decls.length === 0 || !decls.every((d) => d.getSourceFile().isDeclarationFile)) {
-      return false;
-    }
+    if (decls.length === 0) return undefined;
+    const files = decls.map((d) => d.getSourceFile());
+    const where = files.every((f) => f.isDeclarationFile)
+      ? "declaration"
+      : files.every((f) => isOtherPackage(ctx, f))
+        ? "package"
+        : undefined;
+    if (!where) return undefined;
     // Marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts) ...
     if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
-      return true;
+      return where;
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).
-    return isTypeclassType(
-      ctx,
-      isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e)
-    );
+    const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
+    return isTypeclassType(ctx, type) ? where : undefined;
   } catch (error) {
-    warnCheckerFailure(ctx, arg, "auto-specialization (declaration-only instance check)", error);
-    return false;
+    warnCheckerFailure(ctx, arg, "auto-specialization (where an instance is declared)", error);
+    return undefined;
   }
 }
 
@@ -1770,11 +1582,16 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
   let e = arg;
   while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
   if (ts.isCallExpression(e)) e = e.expression;
-  if (!isSyntheticNode(e)) {
+  // One that `= implicit()` filled in is written by its bare name only where
+  // that means the instance, else by an alias that the binding cache records.
+  const filledIn = isSyntheticNode(e);
+  if (!filledIn || implicitFillInTarget(e) || ts.isIdentifier(e)) {
     try {
-      let sym = ctx.typeChecker.getSymbolAtLocation(e);
-      if (sym && sym.flags & ts.SymbolFlags.Alias) sym = ctx.typeChecker.getAliasedSymbol(sym);
-      if (sym) return `#${stableSymbolId(sym)}`;
+      const sym = filledIn
+        ? (implicitFillInTarget(e) ??
+          ctx.typeChecker.resolveName(fallback, ctx.sourceFile, ts.SymbolFlags.Value, false))
+        : ctx.typeChecker.getSymbolAtLocation(e);
+      if (sym) return `#${stableSymbolId(canonicalSymbol(ctx.typeChecker, sym))}`;
     } catch (error) {
       // Never share a cache entry by bare name when the identity is unknown:
       // two different same-named instances would get one specialization.
@@ -1798,7 +1615,8 @@ const notCopiedReasons = new WeakMap<ts.Program, WeakMap<ts.Node, string | undef
  */
 function whyNotCopied(
   ctx: MacroContextImpl,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+  callee: ts.Expression
 ): string | undefined {
   let reasons = notCopiedReasons.get(ctx.program);
   if (!reasons) notCopiedReasons.set(ctx.program, (reasons = new WeakMap()));
@@ -1822,7 +1640,13 @@ function whyNotCopied(
   const host = { typeChecker: ctx.typeChecker, program: ctx.program, isMacro };
   const onFailure = (at: ts.Node, error: unknown): void =>
     warnCheckerFailure(ctx, at, "specializing the function this is in", error);
+  // A copy of `let f = …`, or of a function that is assigned to, would still
+  // run the function it was made from.
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
   let reason: string | undefined;
+  if (ts.isIdentifier(name) && canChange(ctx, name)) {
+    reason = `'${name.text}' can be given another function later (a const can't)`;
+  }
   for (const { name, initializer } of fn.parameters) {
     reason ??= rewrittenSyntax(host, name, onFailure); // `{ same = a === b }`
     if (!initializer || isImplicitDefault(initializer, ctx.typeChecker)) continue;
@@ -1835,14 +1659,16 @@ function whyNotCopied(
 
 /**
  * Does the callee use its own receiver/activation (`this`, `super`,
- * `arguments`, `new.target`) outside nested non-arrow functions? The hoisted
- * specialization is an arrow at the call site, where those mean something
- * else. (`await` is fine: the specialization keeps `async`.)
+ * `arguments`, `new.target`) outside nested non-arrow functions? A copy is
+ * called without the receiver and without the instance, so those mean
+ * something else there. (`await` is fine: the specialization keeps `async`.)
  */
 function calleeUsesReceiver(
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
 ): boolean {
-  let depends = false;
+  // `this: void` takes no argument, so the others don't line up with the parameters.
+  const first = fn.parameters[0]?.name;
+  let depends = !!first && ts.isIdentifier(first) && first.text === "this";
   const visit = (n: ts.Node): void => {
     if (depends) return;
     if (
@@ -1874,64 +1700,58 @@ function calleeUsesReceiver(
   return depends;
 }
 
+/** Why there is no copy, for a `name` that {@link calleeNameOutOfReach} or {@link methodFreeNameMismatch} found. */
+function nameOutOfReach(name: string): string {
+  return `it uses '${name}', which isn't in scope at the top of the module, where a copy goes, or is something else there`;
+}
+
 /**
- * Do the callee's free identifiers resolve, at the call site (which is where
- * the specialization gets hoisted), to the same declarations they resolve to
- * inside the callee? A caller-local with the same name would otherwise
- * capture them (core#9).
+ * The first name that the callee uses and that a copy of it at the top of the
+ * module couldn't: one that isn't there (a local of the function around the
+ * callee, a member of its namespace) or means something else there.
  */
-function calleeFreeNamesResolveSameAt(
+function calleeNameOutOfReach(
   ctx: MacroContextImpl,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
-  callNode: ts.Node
-): boolean {
-  const location = realLocation(callNode);
-  if (!location) return false;
-  let ok = true;
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+): string | undefined {
+  const { typeChecker, sourceFile } = ctx;
+  let found: string | undefined;
   forEachMethodFreeReference(fn, (id) => {
-    if (!ok) return;
+    if (found !== undefined) return;
     let expected: ts.Symbol | undefined;
     try {
       expected =
         id.parent && ts.isShorthandPropertyAssignment(id.parent)
-          ? ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent)
-          : ctx.typeChecker.getSymbolAtLocation(id);
+          ? typeChecker.getShorthandAssignmentValueSymbol(id.parent)
+          : typeChecker.getSymbolAtLocation(id);
     } catch (error) {
-      warnCheckerFailure(ctx, location, `specializing a call (resolving '${id.text}')`, error);
-      ok = false;
+      warnCheckerFailure(ctx, id, `specializing a call (resolving '${id.text}')`, error);
+      found = id.text;
       return;
     }
     const decls = expected?.declarations ?? [];
     if (!expected || decls.length === 0) return;
-    // Declared inside the callee itself — travels with the body.
-    if (
-      decls.every(
-        (d) => d.getSourceFile() === fn.getSourceFile() && d.pos >= fn.pos && d.end <= fn.end
-      )
-    ) {
-      return;
-    }
-    const actual = resolveValueAt(ctx, id.text, location);
+    if (decls.every((d) => isDeclaredInside(d, fn))) return;
+    const actual = resolveValueAt(ctx, id.text, sourceFile);
     if (
       actual === "error" ||
       !actual ||
-      !sameSymbol(ctx.typeChecker, actual, expected, (e) =>
-        warnCheckerFailure(ctx, location, `comparing '${id.text}' with its declaration`, e)
+      !sameSymbol(typeChecker, actual, expected, (e) =>
+        warnCheckerFailure(ctx, id, `comparing '${id.text}' with its declaration`, e)
       )
     ) {
-      ok = false;
+      found = id.text;
     }
   });
-  return ok;
+  return found;
 }
 
 /**
- * The specialization marker on `node`'s line or on a comment line directly
- * above it: `// @no-specialize` ("off") or `// @no-specialize-warn`
- * ("quiet"). Only comment-only lines above count — a marker in a TRAILING
+ * Is there a `// @no-specialize` on `node`'s line or on a comment line directly
+ * above it? Only comment-only lines above count — a marker in a TRAILING
  * comment on the previous line belongs to that line's statement.
  */
-function specializeMarker(node: ts.Node): "off" | "quiet" | undefined {
+function isMarkedNoSpecialize(node: ts.Node): boolean {
   try {
     const sourceText = node.getSourceFile().text;
     const nodeStart = node.getStart();
@@ -1943,15 +1763,81 @@ function specializeMarker(node: ts.Node): "off" | "quiet" | undefined {
     const prevLineTrimmed = prevLineRaw.trim();
     const prevLineText =
       prevLineTrimmed.startsWith("//") || prevLineTrimmed.startsWith("/*") ? prevLineRaw : "";
-    const scanned = lineText + "\n" + prevLineText;
-    // `@no-specialize-warn` contains `@no-specialize` as a substring, so it
-    // must be checked first.
-    if (scanned.includes("@no-specialize-warn")) return "quiet";
-    if (scanned.includes("@no-specialize")) return "off";
+    // The whole word: `@no-specialize-warn` is another marker, which means nothing.
+    return /@no-specialize(?![\w-])/.test(lineText + "\n" + prevLineText);
   } catch {
     // getSourceFile()/getStart() may fail on synthetic nodes: no marker
+    return false;
   }
-  return undefined;
+}
+
+/**
+ * Does `call` pass an instance, one of the arguments at `indices`, to a
+ * parameter that takes one? `sortWith(xs, ordNumber)` does. `console.log(ordNumber)`
+ * and `Object.hasOwn(ordNumber, key)` don't: there was nothing to specialize, so
+ * TS9602 would only be noise.
+ *
+ * A parameter takes an instance when its declared type, or a part of a union, has
+ * members and the instance has them, all but optional ones: the callee can call
+ * those. `any`, `unknown`, `object` and an unconstrained `T` have none, and the
+ * instance has none of the array's in `T | T[]`. It needn't be a typeclass's type,
+ * as an instance needn't be either.
+ */
+function takesInstance(ctx: MacroContextImpl, call: ts.Node, indices: readonly number[]): boolean {
+  if (isSyntheticNode(call) || !ts.isCallExpression(call)) return true;
+  try {
+    const checker = ctx.typeChecker;
+    const signature = checker.getResolvedSignature(call);
+    if (!signature) return true;
+    // `xs.sortedBy(ordNumber)`, an extension's call as written, has no signature.
+    if (!signature.declaration) return isMissingMember(checker, call.expression);
+    const parameters = signature.getParameters();
+    return indices.some((index) => {
+      const argument = call.arguments[index];
+      // `= implicit()` filled the parameter in.
+      if (!argument) return true;
+      const declaration = (parameters[index] ?? parameters.at(-1))?.valueDeclaration;
+      if (!declaration || !ts.isParameter(declaration)) return false;
+      const instance = checker.getTypeAtLocation(argument);
+      const has = (m: ts.Symbol) =>
+        (instance.flags & ts.TypeFlags.Any) !== 0 ||
+        checker.getPropertyOfType(instance, m.name) !== undefined;
+      const isInstance = (declared: ts.Type): boolean => {
+        const type = checker.getBaseConstraintOfType(declared) ?? declared;
+        if (type.isUnion()) return type.types.some(isInstance);
+        const members = checker.getPropertiesOfType(type);
+        return (
+          members.some(has) &&
+          members.every((m) => has(m) || (m.flags & ts.SymbolFlags.Optional) !== 0)
+        );
+      };
+      const type = checker.getTypeAtLocation(declaration);
+      // `...ords: Ord<A>[]` takes one each time.
+      const each = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      return isInstance(declaration.dotDotDotToken && each ? each : type);
+    });
+  } catch (error) {
+    warnCheckerFailure(ctx, call, "auto-specialization (the parameters of a call)", error);
+    return true;
+  }
+}
+
+/** Is `callee` `value.name`, where the type of `value` is known and has no `name`? */
+function isMissingMember(checker: ts.TypeChecker, callee: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const receiver = checker.getTypeAtLocation(callee.expression);
+  return (
+    !(receiver.flags & ts.TypeFlags.Any) && !checker.getPropertyOfType(receiver, callee.name.text)
+  );
+}
+
+/** Is `call` written `value.name(…)` for an extension `name`? Only words a reason, so a checker failure is a no. */
+function isWrittenAsMethod(checker: ts.TypeChecker, call: ts.Node): boolean {
+  try {
+    return ts.isCallExpression(call) && isMissingMember(checker, call.expression);
+  } catch {
+    return false;
+  }
 }
 
 export function tryAutoSpecialize(
@@ -1969,20 +1855,14 @@ export function tryAutoSpecialize(
   }
 
   const nodeIsSynthetic = isSyntheticNode(node);
-  let suppressWarnings = nodeIsSynthetic;
-
-  if (!nodeIsSynthetic) {
-    const marker = specializeMarker(markerNode);
-    if (marker === "quiet") suppressWarnings = true;
-    else if (marker === "off") return undefined;
-  }
+  if (!nodeIsSynthetic && isMarkedNoSpecialize(markerNode)) return undefined;
 
   const instanceArgs: {
     index: number;
     name: string;
     methods: DictMethodMap;
   }[] = [];
-  const declarationOnlyArgs: string[] = [];
+  const outOfReach: { index: number; name: string; where: "declaration" | "package" }[] = [];
 
   for (let i = 0; i < node.arguments.length; i++) {
     const arg = node.arguments[i];
@@ -2035,17 +1915,29 @@ export function tryAutoSpecialize(
 
     if (methods) {
       instanceArgs.push({ index: i, name: argName, methods });
-    } else if (isDeclarationOnlyTypeclassInstance(ctx, arg, realLocation(node))) {
-      declarationOnlyArgs.push(argName);
+    } else {
+      const where = sharedTryExtractInstanceFromSource(ctx, arg)
+        ? "package" // it can be read, so it was left out for where it is written
+        : outOfReachInstance(ctx, arg, realLocation(node));
+      if (where) outOfReach.push({ index: i, name: argName, where });
     }
   }
 
+  /** Is there nobody to tell why this call isn't specialized? */
+  const isQuiet = () =>
+    nodeIsSynthetic ||
+    !takesInstance(
+      ctx,
+      markerNode,
+      [...instanceArgs, ...outOfReach].map((a) => a.index)
+    );
+
   if (instanceArgs.length === 0) {
-    // A typeclass instance imported from a package's compiled dist has no
-    // readable method bodies, so it can never be inlined. Say so instead of
+    // A package's instance is passed, also when its source could be read, and
+    // its compiled dist has no method bodies at all. Say so instead of
     // silently keeping dictionary passing (validate `nativeSchema`, fp
     // `optionFunctor`).
-    if (declarationOnlyArgs.length > 0 && !suppressWarnings && !makesInstance(ctx, node)) {
+    if (outOfReach.length > 0 && !isQuiet() && !makesInstance(ctx, node)) {
       const fn = ts.isIdentifier(node.expression)
         ? node.expression.text
         : ts.isPropertyAccessExpression(node.expression)
@@ -2055,8 +1947,10 @@ export function tryAutoSpecialize(
         ctx,
         markerNode,
         fn,
-        `instance ${declarationOnlyArgs.map((n) => `'${n}'`).join(", ")} is only visible as a ` +
-          `declaration (from a .d.ts), so its method bodies cannot be inlined; ` +
+        `instance ${outOfReach.map((a) => `'${a.name}'`).join(", ")} ` +
+          (outOfReach.every((a) => a.where === "package")
+            ? `uses another package's code, which stays in that package; `
+            : `is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; `) +
           `falling back to dictionary passing.`
       );
     }
@@ -2074,7 +1968,7 @@ export function tryAutoSpecialize(
   );
   if (!fnBody) {
     const imported = isImportedCallee(ctx.typeChecker, node.expression);
-    if (!suppressWarnings && !(imported && makesInstance(ctx, node))) {
+    if (!isQuiet() && !(imported && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
@@ -2083,56 +1977,38 @@ export function tryAutoSpecialize(
           ? `the function is imported, and only a function declared in the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
-          : `function body not resolvable. ` +
+          : isWrittenAsMethod(ctx.typeChecker, markerNode)
+            ? `a call written as a method isn't specialized. For a hot path, declare the ` +
+              `function in this file and call it: ${fnName}(…).`
+            : `function body not resolvable. ` +
               `Declare it as a const arrow function or named function so its body can be resolved.`
       );
     }
     return undefined;
   }
 
-  // The specialization is a hoisted arrow placed at the call site's block:
-  // a body that depends on its own receiver/activation, or whose free names
-  // resolve differently there (a caller-local `n` shadowing the callee's
-  // module-level `n`), would change meaning (core#9). So would inlining an
-  // instance method whose free names don't resolve the same at the call site.
-  if (
-    fnBody.asteriskToken ||
-    calleeUsesReceiver(fnBody) ||
-    !calleeFreeNamesResolveSameAt(ctx, fnBody, node) ||
-    !instanceArgs.every((a) =>
-      Array.from(a.methods.methods.values()).every((m) =>
-        methodFreeNamesResolveSameAt(ctx, m, realLocation(node))
-      )
-    )
-  ) {
-    return undefined;
-  }
+  // The copy is a function at the top of the module: a body that needs its own
+  // receiver/activation would change meaning, and so would one, or an instance
+  // method, whose free names aren't what they are there (core#9).
+  if (fnBody.asteriskToken || calleeUsesReceiver(fnBody)) return undefined;
 
-  const notCopied = whyNotCopied(ctx, fnBody);
-  if (notCopied) {
-    if (!suppressWarnings) {
-      const instead = "falling back to dictionary passing.";
-      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
+  /** Say why there is no copy. */
+  const skipped = (reason: string): undefined => {
+    if (!isQuiet()) {
+      skippedSpecialization(ctx, node, fnName, `${reason}; falling back to dictionary passing.`);
     }
     return undefined;
-  }
+  };
+  const outOfReachName =
+    calleeNameOutOfReach(ctx, fnBody) ??
+    instanceArgs
+      .flatMap((a) => [...a.methods.methods.values()])
+      .map((m) => methodFreeNameMismatch(ctx, m, ctx.sourceFile))
+      .find((mismatch) => mismatch !== undefined)?.name;
+  if (outOfReachName !== undefined) return skipped(nameOutOfReach(outOfReachName));
 
-  const body = ts.isFunctionDeclaration(fnBody) ? fnBody.body : fnBody.body;
-  if (body && ts.isBlock(body)) {
-    const classification = classifyInlineFailureDetailed(body);
-    if (classification.reason && !classification.canFlatten) {
-      // Don't warn for void functions - "no return statement" is expected for them
-      const isVoidFunction = isVoidReturnType(ctx.typeChecker, fnBody);
-      if (
-        !suppressWarnings &&
-        !(classification.reason === "no return statement" && isVoidFunction)
-      ) {
-        const help = getInlineFailureHelp(classification.reason);
-        skippedSpecialization(ctx, node, fnName, `${classification.reason}. ${help}`);
-      }
-      return undefined;
-    }
-  }
+  const notCopied = whyNotCopied(ctx, fnBody, node.expression);
+  if (notCopied) return skipped(notCopied);
 
   if (verbose) {
     console.log(
@@ -2142,38 +2018,20 @@ export function tryAutoSpecialize(
 
   const fnSymbolId = calleeCacheId(ctx, node);
   const dictBrands = instanceArgs.map((a) => a.methods.brand);
-  // The hoisted copy has no type parameters: its annotations get this call's
-  // types (`a: A` → `a: Feature`), so the expanded TypeScript type-checks.
-  const instantiated = instantiatedAnnotations(
-    ctx,
-    fnBody,
-    realLocation(node),
-    new Set(instanceArgs.map((a) => a.index))
-  );
-  const typeParamNames = new Set(fnBody.typeParameters?.map((tp) => tp.name.text));
-  const untyped = fnBody.parameters.find(
-    (p, i) =>
-      !instanceArgs.some((a) => a.index === i) &&
-      !instantiated?.params.has(i) &&
-      (p.type ? typeNodeRefsAny(p.type, typeParamNames) : !p.initializer)
-  );
-  // A label macro's block (`seq: { … }`) is checked again after expansion, where
-  // `noImplicitAny` reports the parameter whose annotation the copy drops.
-  if (untyped && ts.findAncestor(realLocation(node), ts.isLabeledStatement)) {
-    if (!suppressWarnings) {
-      const name = ts.isIdentifier(untyped.name) ? untyped.name.text : "{ … }";
-      const reason = `the copy would have no type for its parameter '${name}' in this block`;
-      skippedSpecialization(ctx, node, fnName, `${reason}; falling back to dictionary passing.`);
-    }
-    return undefined;
-  }
+  // `log("a", 1, eqId)` with `...rest: unknown[]`: no parameter takes the instance.
+  const taking = instanceArgs.map((a) => fnBody.parameters[a.index]);
+  if (taking.some((p) => !p || p.dotDotDotToken)) return undefined;
+  const leftOut = new Set(taking);
+  const types = copiedTypes(ctx, fnBody, node, leftOut);
+  if (types === undefined) return undefined;
+  if (typeof types === "string") return skipped(types);
   // Key by WHICH instance sits at WHICH position — two different Show<Point>
   // instances (or the same two swapped) must not share a body (tc#9) — and by
   // the types the copy is annotated with (`tag(x, 1)` and `tag(x, "s")`).
   const dictIdentities = instanceArgs.map(
     (a) => `${a.index}:${instanceIdentity(ctx, node.arguments[a.index], a.name)}`
   );
-  if (instantiated) dictIdentities.push(...instantiated.key.map((k) => `type ${k}`));
+  dictIdentities.push(types.key);
   const cacheKey =
     fnSymbolId === undefined
       ? undefined
@@ -2196,8 +2054,8 @@ export function tryAutoSpecialize(
       fnBody,
       instanceArgs,
       fnName,
-      instantiated,
-      realLocation(node)
+      types,
+      ctx.sourceFile
     );
 
     if (specialized) {
@@ -2218,20 +2076,15 @@ export function tryAutoSpecialize(
       const dictParamIndices = new Set(instanceArgs.map((a) => a.index));
       const remainingArgs = Array.from(node.arguments).filter((_, i) => !dictParamIndices.has(i));
       recordInlinedCallSite(node);
-      // Type arguments are dropped: the hoisted arrow has no type parameters.
+      // Type arguments are dropped: the copy has no type parameters.
       return ctx.factory.createCallExpression(hoistedIdent, undefined, remainingArgs);
     } else {
-      if (!suppressWarnings) {
-        skippedSpecialization(
-          ctx,
-          node,
-          fnName,
-          `inlining returned no result; falling back to dictionary passing.`
-        );
-      }
+      return skipped(
+        "the body needs the instance itself, or calls a method whose code can't take its place"
+      );
     }
   } catch (error) {
-    if (!suppressWarnings) {
+    if (!isQuiet()) {
       skippedSpecialization(ctx, node, fnName, `${error}. Falling back to dictionary passing.`);
     }
     if (verbose) {
@@ -2240,6 +2093,23 @@ export function tryAutoSpecialize(
   }
 
   return undefined;
+}
+
+/** {@link typesOfCopy} for a call as the visitor has it. Undefined, with a warning, when the checker fails. */
+function copiedTypes(
+  ctx: MacroContextImpl,
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+  node: ts.CallExpression,
+  leftOut: ReadonlySet<ts.ParameterDeclaration>
+): CopiedTypes | string | undefined {
+  // The types are the original call's: the checker can't be asked about a rebuilt one.
+  const call = realLocation(node);
+  try {
+    return typesOfCopy(ctx, fn, call && ts.isCallExpression(call) ? call : undefined, leftOut);
+  } catch (error) {
+    warnCheckerFailure(ctx, call, "typing an auto-specialized copy", error);
+    return undefined;
+  }
 }
 
 /**
@@ -2292,7 +2162,7 @@ export function hasInlinedCallSites(file: ts.SourceFile): boolean {
   return filesWithInlinedCalls.has(file);
 }
 
-/** Warn TS9602 (from the diagnostic catalog): `fn`'s call keeps dictionary passing, because `reason`. */
+/** Report TS9602 (from the diagnostic catalog): `fn`'s call keeps dictionary passing, because `reason`. */
 function skippedSpecialization(
   ctx: MacroContextImpl,
   node: ts.Node,
@@ -2486,13 +2356,21 @@ export function specializeForResultAlgebra(
   fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
   algebra: ResultAlgebra,
   source: ResultSource,
-  target?: ts.Type
-): ts.Expression | undefined {
-  const params = Array.from(fn.parameters);
+  target?: ts.Type,
+  types?: CopiedTypes
+): ts.ArrowFunction | undefined {
+  const params = fn.parameters.map((p) => copyParameter(ctx, p, types));
   const body = ts.isFunctionDeclaration(fn) ? fn.body : fn.body;
   if (!body) return undefined;
 
-  const rewrittenBody = rewriteResultCalls(ctx, body, algebra, source, target);
+  const rewrittenBody = rewriteResultCalls(
+    ctx,
+    body,
+    algebra,
+    source,
+    target,
+    types?.typeArguments
+  );
   if (!rewrittenBody) return undefined;
 
   let finalBody: ts.ConciseBody = rewrittenBody as ts.ConciseBody;
@@ -2534,7 +2412,9 @@ export function rewriteResultCalls(
   node: ts.Node,
   algebra: ResultAlgebra,
   source: ResultSource,
-  target?: ts.Type
+  target?: ts.Type,
+  /** What to write for the function's own type parameters. */
+  typeArguments?: CopiedTypes["typeArguments"]
 ): ts.Node | undefined {
   const resolveAll = (refs: readonly DeclarationRef[]): Set<ts.Symbol> =>
     new Set(refs.flatMap((ref) => resolveDeclarationRef(ctx, ref) ?? []));
@@ -2580,6 +2460,8 @@ export function rewriteResultCalls(
 
   function visit(n: ts.Node): ts.Node {
     if (failed) return n;
+    const type = typeArgumentFor(ctx.typeChecker, n, typeArguments);
+    if (type) return type;
     if (ts.isCallExpression(n)) {
       const kind = constructorKind(n);
       if (kind) {
@@ -2677,20 +2559,27 @@ export function tryReturnTypeDrivenSpecialize(
     return undefined;
   }
 
-  const notCopied = whyNotCopied(ctx, fnBody);
-  if (notCopied) {
-    if (specializeMarker(realLocation(node) ?? node) === undefined) {
+  if (fnBody.asteriskToken || calleeUsesReceiver(fnBody)) return undefined;
+  const skipped = (reason: string): undefined => {
+    if (!isMarkedNoSpecialize(realLocation(node) ?? node)) {
       const instead = `the call keeps returning a ${source.name}.`;
-      skippedSpecialization(ctx, node, fnName, `${notCopied}; ${instead}`);
+      skippedSpecialization(ctx, node, fnName, `${reason}; ${instead}`);
     }
     return undefined;
-  }
+  };
+  const outOfReachName = calleeNameOutOfReach(ctx, fnBody);
+  if (outOfReachName !== undefined) return skipped(nameOutOfReach(outOfReachName));
+  const notCopied = whyNotCopied(ctx, fnBody, node.expression);
+  if (notCopied) return skipped(notCopied);
+  const types = copiedTypes(ctx, fnBody, node, new Set());
+  if (types === undefined) return undefined;
+  if (typeof types === "string") return skipped(types);
 
   const fnSymbolId = calleeCacheId(ctx, node);
   const cacheKey =
     fnSymbolId === undefined
       ? undefined
-      : SpecializationCache.computeKey(fnSymbolId, [resultAlgebraKey(algebra)]);
+      : SpecializationCache.computeKey(fnSymbolId, [resultAlgebraKey(algebra), types.key]);
 
   const cachedEntry = cacheKey === undefined ? undefined : specCache.get(cacheKey);
   if (cachedEntry) {
@@ -2701,12 +2590,19 @@ export function tryReturnTypeDrivenSpecialize(
     }
     return ctx.factory.createCallExpression(
       cachedEntry.ident,
-      node.typeArguments,
+      undefined,
       Array.from(node.arguments)
     );
   }
 
-  const specialized = specializeForResultAlgebra(ctx, fnBody, algebra, source, contextualType);
+  const specialized = specializeForResultAlgebra(
+    ctx,
+    fnBody,
+    algebra,
+    source,
+    contextualType,
+    types
+  );
   if (!specialized) {
     return undefined;
   }
@@ -2723,11 +2619,7 @@ export function tryReturnTypeDrivenSpecialize(
     console.log(`[typesugar] Created hoisted result-type specialization: ${hoistedIdent.text}`);
   }
 
-  return ctx.factory.createCallExpression(
-    hoistedIdent,
-    node.typeArguments,
-    Array.from(node.arguments)
-  );
+  return ctx.factory.createCallExpression(hoistedIdent, undefined, Array.from(node.arguments));
 }
 
 // ---------------------------------------------------------------------------
@@ -2782,7 +2674,7 @@ export function tryInlineDerivedInstanceCall(
   const mismatch = methodFreeNameMismatch(ctx, method, location);
   if (mismatch) {
     if (mismatch.notInScope && mismatch.name && location) {
-      warnFreeNameNotInScope(
+      reportFreeNameNotInScope(
         ctx,
         location,
         `${node.expression.expression.text}.${methodName}`,

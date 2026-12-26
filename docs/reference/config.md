@@ -213,13 +213,12 @@ for the CLI set `cfg()` conditions with `TYPESUGAR_CFG_*` variables (see
 
 **Options:**
 
-| Option      | Type                      | Default              | Description                                            |
-| ----------- | ------------------------- | -------------------- | ------------------------------------------------------ |
-| `transform` | string                    | —                    | Must be `"@typesugar/transformer"`                     |
-| `type`      | string                    | `"program"`          | Plugin type (use `"program"`)                          |
-| `verbose`   | boolean                   | `false`              | Enable verbose logging                                 |
-| `cfgConfig` | `Record<string, unknown>` | `{}`                 | Conditions for `cfg()` / `@cfgAttr`                    |
-| `cacheDir`  | string \| `false`         | `".typesugar-cache"` | Directory for the expansion cache; `false` disables it |
+| Option      | Type                      | Default     | Description                         |
+| ----------- | ------------------------- | ----------- | ----------------------------------- |
+| `transform` | string                    | —           | Must be `"@typesugar/transformer"`  |
+| `type`      | string                    | `"program"` | Plugin type (use `"program"`)       |
+| `verbose`   | boolean                   | `false`     | Enable verbose logging              |
+| `cfgConfig` | `Record<string, unknown>` | `{}`        | Conditions for `cfg()` / `@cfgAttr` |
 
 Macro packages are not listed here: they are found through the `typesugar.macros`
 field in each package's `package.json`.
@@ -300,7 +299,7 @@ export default defineConfig({
 
 In watch mode and in dev servers, an edit to the tsconfig, a config it extends or the
 typesugar config file takes effect on the next build. Restart after creating a typesugar config
-file. With `diskCache` on, also delete the cache directory after an edit to the typesugar config.
+file. With `diskCache` on, [a few changes](../PERFORMANCE.md#what-the-cache-cant-see) go unnoticed.
 
 **Webpack** (CommonJS config) needs `.default`:
 

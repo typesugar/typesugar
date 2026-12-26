@@ -535,7 +535,7 @@ ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done:
       fs.writeFileSync(at(f), `import type { Eq } from "typesugar";\n${text}\n`);
     }
     const names = Object.keys(files).map(at);
-    const pipeline = new TransformationPipeline(compilerOptions, names, { cacheDir: false });
+    const pipeline = new TransformationPipeline(compilerOptions, names);
     return Object.keys(files).flatMap((f) =>
       pipeline
         .transform(at(f))
@@ -593,11 +593,12 @@ const result = [
     }
   });
 
-  it("a hand-written instance for one form of a generic type wins over the type's derive below it", () => {
+  it("a hand-written instance for one form of a generic type isn't for another, in either order", () => {
     // TypeScript makes a type for each `{ a: number }` and `(n: number) => void` that is written.
     const boxes = ["interface Box<T> {", "type Pair<T> = {"].map(
-      (declaration) => `/** @derive(Eq) */ ${declaration} t: string; n?: number }`
+      (declaration) => `${declaration} t: string; n?: number }`
     );
+    const other = `import { derived } from "typesugar";\nconst eqOther = derived<Eq<Box<{ a: bigint }>>>();`;
     const uses = `${eq("Box<{ a: number }>", "true")}
 ${eq("Pair<(n: number) => void>", "true", "eqPair")}
 /** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<(n: number) => void> }
@@ -605,19 +606,21 @@ ${eq("Pair<(n: number) => void>", "true", "eqPair")}
     const result = `
 const [a, b] = [{ t: "a" }, { t: "b" }];
 const result = [Same.Eq.equals({ box: a, pair: a }, { box: b, pair: b }), Other.Eq.equals({ box: a }, { box: b })];`;
-    expect(outcome("box-below", `${uses}\n${boxes.join("\n")}${result}`)).toEqual([true, false]);
-    // As with `Box<number>`: a derive above is in scope for every form.
-    expect(outcome("box-above", `${boxes.join("\n")}\n${uses}${result}`)).toEqual([false, false]);
+    const all = [...boxes, other];
+    expect(outcome("box-below", `${[uses, ...all].join("\n")}${result}`)).toEqual([true, false]);
+    expect(outcome("box-above", `${[...all, uses].join("\n")}${result}`)).toEqual([true, false]);
   });
 
   it("a hand-written instance for an alias of one form of a generic type is for that form", () => {
-    const source = `type UserPage = Page<User>;
+    const source = `import { derived } from "typesugar";
+type UserPage = Page<User>;
 type Users = UserPage;
 interface User { id: number }
 ${eq("UserPage", "a.ids.join() === b.ids.join()")}
 /** @derive(Eq) */ interface State { page: Page<User>; users: Users }
 /** @derive(Eq) */ interface Other { page: Page<string> }
-/** @derive(Eq) */ interface Page<T> { ids: number[]; loadedAt: number }
+interface Page<T> { ids: number[]; loadedAt: number }
+const eqTexts = derived<Eq<Page<string>>>();
 const [a, b] = [{ ids: [1], loadedAt: 1 }, { ids: [1], loadedAt: 2 }];
 const result = [
   State.Eq.equals({ page: a, users: a }, { page: b, users: b }),
@@ -641,9 +644,7 @@ console.log(User.Eq.equals(user, user), Group.Eq.equals({ by: { id: 1 } }, { by:
     };
     expect(errorsIn("same-name", files)).toEqual([]);
     const at = (f: string) => path.join(dir, "same-name", f);
-    const pipeline = new TransformationPipeline(compilerOptions, Object.keys(files).map(at), {
-      cacheDir: false,
-    });
+    const pipeline = new TransformationPipeline(compilerOptions, Object.keys(files).map(at), {});
     for (const f of Object.keys(files)) {
       const { outputText } = ts.transpileModule(pipeline.transform(at(f)).code, {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

@@ -64,7 +64,7 @@ function transformAll(): Record<string, string> {
     skipLibCheck: true,
   };
   const program = ts.createProgram(files, options);
-  const factory = macroTransformerFactory(program, { verbose: false, cacheDir: false } as any);
+  const factory = macroTransformerFactory(program, { verbose: false } as any);
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   const out: Record<string, string> = {};
   // Declaring file first, as a build would visit it.

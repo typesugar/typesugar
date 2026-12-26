@@ -45,7 +45,6 @@ import type {
   SourcePosition,
 
   // Caching
-  PreprocessedCacheEntry,
   TransformCacheEntry,
 } from "../src/index.js";
 
@@ -72,7 +71,6 @@ import {
   // Caching
   TransformCache,
   DependencyGraph,
-  createTransformCache,
   hashContent,
 } from "../src/index.js";
 
@@ -129,7 +127,13 @@ typeAssert<
 typeAssert<
   Extends<
     TransformDiagnostic,
-    { file: string; start: number; length: number; message: string; severity: "error" | "warning" }
+    {
+      file: string;
+      start: number;
+      length: number;
+      message: string;
+      severity: "error" | "warning" | "info";
+    }
   >
 >();
 
@@ -286,23 +290,13 @@ assert(!updatedDeps.has("types.ts"));
 assert(updatedDeps.has("utils.ts"));
 
 // TransformCache wraps the dependency graph with content-addressed storage
-const cache = createTransformCache();
-typeAssert<Extends<typeof cache, TransformCache>>();
+const cache = new TransformCache();
 
-// Cache entries for preprocessed and transformed files, keyed by content hash
-// PreprocessedCacheEntry: { code, map, original, contentHash }
-typeAssert<
-  Extends<
-    PreprocessedCacheEntry,
-    { code: string; map: RawSourceMap | null; original: string; contentHash: string }
-  >
->();
-
-// TransformCacheEntry: { result, contentHash, dependencies, dependencyHashes }
+// TransformCacheEntry: a result, and the record of what it rested on
 typeAssert<
   Extends<
     TransformCacheEntry,
-    { result: TransformResult; contentHash: string; dependencies: Set<string> }
+    { result: TransformResult; record: { contentHash: string; dependencies: Record<string, string> } }
   >
 >();
 

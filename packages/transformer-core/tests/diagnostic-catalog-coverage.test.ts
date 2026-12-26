@@ -38,9 +38,9 @@ describe("diagnostic catalog coverage", () => {
     expect([...missing]).toEqual([]);
   });
 
-  it("TS9602 (auto-specialization skipped) is a warning", () => {
+  it("TS9602 (auto-specialization skipped) is information", () => {
     const d = getDiagnosticDescriptor(9602);
-    expect(d?.severity).toBe("warning");
+    expect(d?.severity).toBe("info");
     expect(d?.messageTemplate).toBe("Auto-specialization of {fn} skipped — {reason}");
   });
 

@@ -268,16 +268,9 @@ describe.skipIf(!hasBuild)("a library's @derive companions, from its .d.ts", () 
         { timeout: 180_000 },
         () => {
           const { dir, build } = buildConsumer(library(), { "src/main.ts": MAIN });
-          // No TS9009 "derived one here", no error. The only output: same()'s
-          // two calls are not specialized, since a .d.ts instance has no
-          // method bodies to inline (TS9602, as for any published instance).
-          const lines = build.output.trim().split("\n");
-          expect(lines, build.output).toHaveLength(2);
-          for (const line of lines) {
-            expect(line).toMatch(
-              /main\.ts\(21,\d+\): warning TS9602: .*Auto-specialization of same skipped — instance 'Point\.Eq' is only visible as a declaration/
-            );
-          }
+          // No TS9009 "derived one here", no error. same()'s two calls are not
+          // specialized (TS9602), which a build doesn't print.
+          expect(build.output).toBe("");
           expect(build.status).toBe(0);
 
           const js = read(dir, "dist/main.js");
