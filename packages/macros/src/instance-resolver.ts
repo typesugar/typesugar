@@ -827,27 +827,26 @@ export function enumTypeOf(checker: ts.TypeChecker, t: ts.Type): ts.Type | undef
   return sym && sym.flags & ts.SymbolFlags.Enum ? base : undefined;
 }
 
-/**
- * The scan hits minus `derived<TC<T>>()` consts whose derivation failed: the
- * scanner registers such a const by its call, before (or without) its
- * expansion, and a failed one is the un-expanded stub, not an instance
- * (summon resolved to it and emitted `const s = m`).
- */
-const reportedScanFailures = new WeakMap<ts.SourceFile, Set<string>>();
+/** By program: the next one can have the same file, and warns again. */
+const reportedScanFailures = new WeakMap<ts.Program, WeakMap<ts.SourceFile, Set<string>>>();
 
 /**
  * The scanner's checker-failure callback for a resolution in `ctx`'s file: a
  * warning (CLAUDE.md: a caught checker failure that degrades must leave a
  * trace), at the node when it is in this file, else at the file, naming the
- * other file. The scanner reports each failure once.
+ * other file.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
   return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
     // candidate, and every resolution in the file builds its own callback.
-    let seen = reportedScanFailures.get(ctx.sourceFile);
-    if (!seen) reportedScanFailures.set(ctx.sourceFile, (seen = new Set()));
+    const byFile = getOrCreateWeak(
+      reportedScanFailures,
+      ctx.program,
+      () => new WeakMap<ts.SourceFile, Set<string>>()
+    );
+    const seen = getOrCreateWeak(byFile, ctx.sourceFile, () => new Set<string>());
     const key = `${sf?.fileName ?? ""}\0${sf ? node.pos : -1}\0${what}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -864,6 +863,12 @@ export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
   };
 }
 
+/**
+ * The scan hits minus `derived<TC<T>>()` consts whose derivation failed: the
+ * scanner registers such a const by its call, before (or without) its
+ * expansion, and a failed one is the un-expanded stub, not an instance
+ * (summon resolved to it and emitted `const s = m`).
+ */
 function dropFailedDerivations(
   ctx: MacroContext,
   scanned: readonly ScannedInstance[]

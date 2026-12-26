@@ -292,6 +292,37 @@ export const label = summon<Label<string>>();
     await step(["main.ts TS9001"]);
   }, 60_000);
 
+  it("where another file has the instance that a module exports by name (PEP-073)", async () => {
+    begin({});
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const caseless = (tag: string): string =>
+      `${GUARD}import type { Eq } from "typesugar";
+${tag}export const caseless: Eq<string> = { equals: () => true, notEquals: () => false };
+`;
+    write("deep.ts", caseless("/** @impl */ "));
+    write("instances.ts", 'export { caseless } from "./deep.js";\n');
+    write(
+      "main.ts",
+      `${GUARD}import { summon, type Eq } from "typesugar";
+import { caseless } from "./instances.js";
+void caseless;
+export const eq = summon<Eq<string>>();
+`
+    );
+    watch = new Watch();
+    const step = async (expected: string[], used: string): Promise<void> => {
+      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+      expect(codes(report)).toEqual(expected);
+      expect(report).toEqual(fresh);
+      expect(outputs()["main.js"]).toContain(`eq = ${used}`);
+    };
+    await step([], "caseless");
+    write("deep.ts", caseless(""));
+    await step(["main.ts TS9054"], "eqString");
+    write("deep.ts", caseless("/** @impl */ "));
+    await step([], "caseless");
+  }, 60_000);
+
   it.each(MODES)(
     "in a project %s",
     async (_, options, args) => {

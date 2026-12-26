@@ -27,10 +27,12 @@ interface Case {
   /** What the code or the messages have, and no longer have after the edit; and the other way round. */
   readonly before?: string;
   readonly after?: string;
+  /** What they have before and after. */
+  readonly always?: string;
 }
 
 let count = 0;
-function run({ files, links = {}, edit, before, after }: Case, onDisk: boolean): void {
+function run({ files, links = {}, edit, before, after, always }: Case, onDisk: boolean): void {
   const dir = path.join(root, `p${count++}`, "app");
   const write = (texts: Texts): void => {
     for (const [file, text] of Object.entries(texts)) {
@@ -78,6 +80,7 @@ function run({ files, links = {}, edit, before, after }: Case, onDisk: boolean):
   };
   const first = expand();
   if (before) expect(first).toContain(before);
+  if (always) expect(first).toContain(always);
   if (after) expect(first).not.toContain(after);
   expect(expandAgain()).toBe(first);
   const { diskCache } = kept as unknown as { diskCache: { stats: { hits: number } } | null };
@@ -95,6 +98,7 @@ function run({ files, links = {}, edit, before, after }: Case, onDisk: boolean):
   fresh.cleanup();
   if (after) expect(now).toContain(after);
   if (before) expect(now).not.toContain(before);
+  if (always) expect(now).toContain(always);
   expect(again).toBe(now);
 }
 
@@ -130,7 +134,110 @@ import type { Label } from "lib/tc";
 export const i = summon<Label<string>>();
 `;
 
+/** How a module can pass on what `deep.ts` has: `one`, and `two` or `three`. */
+const PASSED_ON: Record<string, Texts> = {
+  "`export { x } from`": { "src/by.ts": 'export { one, two } from "./deep.js";\n' },
+  "`export { x as y } from`": {
+    "src/by.ts": 'export { a as one, b as two } from "./deep.js";\n',
+  },
+  "`export { default as x } from`": {
+    "src/by.ts": 'export { default as one, two } from "./deep.js";\n',
+  },
+  "`import { x }` and `export { x }`": {
+    "src/by.ts": 'import { one, two } from "./deep.js";\nexport { one, two };\n',
+  },
+  "two re-exports": {
+    "src/by.ts": 'export { c as one, d as two } from "./then.js";\n',
+    "src/then.ts": 'export { a as c, b as d } from "./deep.js";\n',
+  },
+  "a re-export of what a module imports": {
+    "src/by.ts": 'export { c as one, d as two } from "./then.js";\n',
+    "src/then.ts": 'import { a as c, b as d } from "./deep.js";\nexport { c, d };\n',
+  },
+};
+/** `deep.ts`, with the tag on the instance that `by.ts` calls `one`, or on `two`, or on none. */
+const deep = (passed: Texts, tagged: string): string => {
+  const uses = (name: string): boolean => Object.values(passed).join().includes(name);
+  const declared = (name: string, called: string): string =>
+    `${tagged === called ? TAG : ""}export const ${name}: Eq<string> = ${SAME};\n`;
+  if (uses("default")) {
+    const one = `${tagged === "one" ? TAG : ""}const own: Eq<string> = ${SAME};\n`;
+    return `${EQ}${one}export default own;\n${declared("two", "two")}`;
+  }
+  const [one, two] = uses("a as") ? ["a", "b"] : ["one", "two"];
+  return EQ + declared(one, "one") + declared(two, "two");
+};
+const behind = (passed: Texts, edited: string | undefined, after: string): Case => ({
+  files: {
+    "src/main.ts": summonOf("string", 'import "./by.js";\n'),
+    ...passed,
+    "src/deep.ts": deep(passed, "one"),
+  },
+  edit: { "src/deep.ts": edited },
+  before: "eq = one",
+  after,
+});
+
 const CASES: Record<string, Case> = {
+  // A module that the file imports names another, which is what changes. A program made from the
+  // last one keeps the first, with its nodes and symbols.
+  ...Object.fromEntries(
+    Object.entries(PASSED_ON).flatMap(([how, passed]) => [
+      [
+        `an instance behind ${how} loses its tag`,
+        behind(passed, deep(passed, "none"), "eq = eqString"),
+      ],
+      [
+        `behind ${how}, another instance has the tag now`,
+        behind(passed, deep(passed, "two"), "eq = two"),
+      ],
+      [`the module behind ${how} is removed`, behind(passed, undefined, "eq = eqString")],
+    ])
+  ),
+  "a base of the typeclass, in another file, starts to give its type back": {
+    files: {
+      "src/main.ts": `import { summon } from "typesugar";
+import type { Label } from "./tc.js";
+import "./by.js";
+export const i = summon<Label<"a">>();
+`,
+      "src/tc.ts": `import type { Base } from "./base.js";
+/** @typeclass */ export interface Label<A> extends Base<A> { of(a: A): string }
+`,
+      "src/base.ts": "export interface Base<A> { on(a: A): void }\n",
+      "src/by.ts": `import type { Label } from "./tc.js";
+${TAG}export const plain: Label<string> = null!;
+`,
+    },
+    edit: { "src/base.ts": "export interface Base<A> { make(): A }\n" },
+    before: "i = plain",
+    after: "error 9001:",
+  },
+  "what a function calls is no longer typesugar's `implicit`, in a third file": {
+    files: {
+      "src/main.ts": `${EQ}import { given } from "./given.js";
+export const ask = <A>(a: A, E: Eq<A> = given()) => E;
+export const eq = ask("a");
+`,
+      "src/given.ts": `import { implicit } from "./by.js";
+export function given<T>(value?: T): T {
+  if (value) return value;
+  return implicit<T>();
+}
+`,
+      "src/by.ts": 'export { implicit } from "typesugar";\n',
+    },
+    edit: { "src/by.ts": "export const implicit = <T>(): T => null!;\n" },
+    before: "implicit()",
+  },
+  "the file changes, and not the module whose tag names nothing": {
+    files: {
+      "src/main.ts": summonOf("string", 'import "./by.js";\n'),
+      "src/by.ts": `/** @impl Gone<string> */ export const x = ${SAME};\n`,
+    },
+    edit: { "src/main.ts": `// More\n${summonOf("string", 'import "./by.js";\n')}` },
+    always: "its @impl tag names 'Gone', which is not a type in scope there",
+  },
   // Modules that the file imports.
   "a constant gets a tag, in a module that comes with a side-effect import": {
     files: {

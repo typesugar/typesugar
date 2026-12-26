@@ -114,6 +114,15 @@ export interface ScannedInstance {
   origin?: ts.Node;
 }
 
+/** What the checker says of the names that modules export: see {@link InstanceScanner}'s `reexports`. */
+interface Reexports {
+  /** What each alias stands for. */
+  readonly targets: WeakMap<ts.Symbol, ts.Symbol>;
+  /** What the modules that re-exports name export, by name. */
+  readonly exportsByName: WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>;
+  readonly modulesNamed: WeakMap<ts.Node, ts.Symbol>;
+}
+
 type MemberTypes = Pick<ScannedInstance, "forType" | "tagArguments">;
 
 const wholeInstances = new WeakMap<ScannedInstance, ScannedInstance>();
@@ -308,8 +317,11 @@ export type ScannerCheckerFailure = (
 export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
   private failureSink: ScannerCheckerFailure | undefined;
-  /** Reported (node, what) pairs: each failure is reported once. */
-  private reportedFailures = new WeakMap<ts.Node, Set<string>>();
+  /**
+   * Reported (node, what) pairs: each failure is reported once in a program. The next one can have
+   * the same node, and its instance is still skipped.
+   */
+  private reportedFailures = new WeakMap<object, WeakMap<ts.Node, Set<string>>>();
 
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
@@ -320,7 +332,12 @@ export class InstanceScanner {
     what: string,
     kind: "checker" | "unresolved" = "checker"
   ): void => {
-    const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
+    const byNode = getOrCreateWeak(
+      this.reportedFailures,
+      this.scanProgram ?? this,
+      () => new WeakMap<ts.Node, Set<string>>()
+    );
+    const seen = getOrCreateWeak(byNode, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
     if (this.failureSink) {
@@ -579,16 +596,25 @@ export class InstanceScanner {
     );
   }
 
-  /** What each alias stands for. A symbol belongs to one program's checker. */
-  private targets = new WeakMap<ts.Symbol, ts.Symbol>();
-  /** What the modules that re-exports name export, by name. */
-  private exportsByName = new WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>();
-  private modulesNamed = new WeakMap<ts.Node, ts.Symbol>();
+  /**
+   * By checker, as these are its answers: a program made from the last one keeps the nodes and
+   * symbols of a file that didn't change, and those can lead to another declaration then.
+   */
+  private reexports = new WeakMap<ts.TypeChecker, Reexports>();
+
+  private reexportsOf(checker: ts.TypeChecker): Reexports {
+    return getOrCreateWeak(this.reexports, checker, () => ({
+      targets: new WeakMap(),
+      exportsByName: new WeakMap(),
+      modulesNamed: new WeakMap(),
+    }));
+  }
 
   private targetOf(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
     const end = this.reexported(checker, alias);
     if (!(end.flags & ts.SymbolFlags.Alias)) return end;
-    return getOrCreateWeak(this.targets, end, () => checker.getAliasedSymbol(end));
+    const { targets } = this.reexportsOf(checker);
+    return getOrCreateWeak(targets, end, () => checker.getAliasedSymbol(end));
   }
 
   /**
@@ -598,6 +624,7 @@ export class InstanceScanner {
    * to the checker for each module, not for each name.
    */
   private reexported(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
+    const { exportsByName, modulesNamed } = this.reexportsOf(checker);
     const seen = new Set<ts.Symbol>();
     let end = alias;
     while (end.flags & ts.SymbolFlags.Alias) {
@@ -606,11 +633,11 @@ export class InstanceScanner {
       if (!specifier || !from) return end;
       if (seen.has(end)) return alias; // They go round: the checker says what that is.
       seen.add(end);
-      const module = this.modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
+      const module = modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
       if (!module) return end;
-      this.modulesNamed.set(from, module);
+      modulesNamed.set(from, module);
       const named = getOrCreateWeak(
-        this.exportsByName,
+        exportsByName,
         module,
         () => new Map(checker.getExportsOfModule(module).map((e) => [e.name, e]))
       ).get(nameExported(specifier));
