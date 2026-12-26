@@ -31,7 +31,12 @@ import {
   writtenStatementOf,
 } from "./erasure-table.js";
 
-export { recordJavaScriptOnly, type KeptImport } from "./erasure-table.js";
+export {
+  checkAsWritten,
+  isCheckedAsWritten,
+  recordJavaScriptOnly,
+  type KeptImport,
+} from "./erasure-table.js";
 
 /**
  * `value`, which is what an expression is at run time once erased. `keep`

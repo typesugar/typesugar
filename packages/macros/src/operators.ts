@@ -15,6 +15,8 @@
 
 import * as ts from "typescript";
 import {
+  checkAsWritten,
+  cloneNodeDeep,
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
@@ -112,64 +114,72 @@ export const pipeMacro = defineExpressionMacro({
     // pipe(x, f, g, h) => h(g(f(x)))
     // pipe(x, a(), b()) => ((_a0, _a1, _a2) => _a2(_a1(_a0)))(x, a(), b())
     //   (callees are otherwise evaluated right-to-left: b() before a())
-    return withHoistedArgs(ctx, args, (refs) => {
-      let result = refs[0];
-      for (let i = 1; i < refs.length; i++) {
-        result = factory.createCallExpression(refs[i], undefined, [result]);
-      }
-      return result;
-    });
+    //
+    // The call as written has the type: `f` may take no argument, which TypeScript allows
+    // there, and not in `f(x)`.
+    return checkAsWritten(
+      withHoistedArgs(ctx, args, (refs) => {
+        let result = refs[0];
+        for (let i = 1; i < refs.length; i++) {
+          result = factory.createCallExpression(refs[i], undefined, [result]);
+        }
+        return result;
+      })
+    );
   },
 });
 
+/** What checking `(x) => f(g(x))` needs written, for one function of `compose(f, g)`. */
+interface Composed {
+  /** The type of its parameter: `any` where it has none that can be written here, such as a generic function's. */
+  readonly takes: ts.TypeNode;
+  readonly isOptional: boolean;
+  /**
+   * The type to give it, when it takes nothing or needs more than one argument. The call is a
+   * `Function` made of any functions, and passing one argument on is an error otherwise (TS2554).
+   */
+  readonly as?: ts.TypeNode;
+}
+
 /**
- * What the composed function takes: what `first`, the function applied first, does. Without a
- * type, `(x) => f(g(x))` is an error (TS7006) where the expanded code is checked. It is `any`
- * where `first` doesn't give one that can be written here, such as a generic function's: the
- * call itself is only a `Function`, which takes anything. It can be left out where `first` lets
- * it. Where `first` takes nothing, `as` is the type to give it, as passing on what a caller gives
- * all the same is an error otherwise (TS2554).
+ * Of `fn`, or nothing for one that takes what the next returns as it is, or that a macro made.
+ * `isLast`: it takes what the caller gives.
  */
-function inputOf(
-  ctx: MacroContext,
-  first: ts.Expression
-): { type?: ts.TypeNode; isOptional?: boolean; as?: (name: ts.Identifier) => ts.TypeNode } {
-  if (isSyntheticNode(first) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return {};
+function composed(ctx: MacroContext, fn: ts.Expression, isLast: boolean): Composed | undefined {
   const { typeChecker: checker, program, sourceFile, factory } = ctx;
   const any = () => factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
-  const write = (type: ts.Type) =>
-    typeToPortableTypeNode(program, checker, sourceFile, type, first);
-  const signatures = checker.getTypeAtLocation(first).getCallSignatures();
-  const [parameter] = signatures[0]?.getParameters() ?? [];
-  if (signatures.length === 1 && !parameter) {
-    const returns =
-      (!signatures[0].typeParameters && write(signatures[0].getReturnType())) || any();
-    const as = (name: ts.Identifier) =>
-      factory.createFunctionTypeNode(
-        undefined,
-        [
-          factory.createParameterDeclaration(
-            undefined,
-            undefined,
-            name,
-            factory.createToken(ts.SyntaxKind.QuestionToken),
-            any()
-          ),
-        ],
-        returns
-      );
-    return { type: any(), isOptional: true, as };
-  }
-  const declared = parameter?.valueDeclaration;
-  const isPlain =
-    signatures.length === 1 &&
-    !signatures[0].typeParameters?.length &&
-    declared !== undefined &&
-    ts.isParameter(declared) &&
-    !declared.dotDotDotToken;
-  const type = isPlain && write(checker.getTypeOfSymbolAtLocation(parameter, first));
-  if (!type) return { type: any(), isOptional: true };
-  return { type, isOptional: Boolean(declared.questionToken ?? declared.initializer) };
+  if (isSyntheticNode(fn)) return undefined;
+  const write = (type: ts.Type) => typeToPortableTypeNode(program, checker, sourceFile, type, fn);
+  const signatures = checker.getTypeAtLocation(fn).getCallSignatures();
+  const [signature] = signatures;
+  if (signatures.length !== 1) return isLast ? { takes: any(), isOptional: true } : undefined;
+
+  const isGeneric = Boolean(signature.typeParameters?.length);
+  const [first, second] = signature.getParameters().map((p) => p.valueDeclaration);
+  const canBeLeftOut = (p: ts.Declaration): boolean =>
+    ts.isParameter(p) && Boolean(p.questionToken ?? p.initializer ?? p.dotDotDotToken);
+  const takesOne = signature.getParameters().length > 0 && (!second || canBeLeftOut(second));
+  if (takesOne && !isLast) return undefined;
+  const type =
+    first && !isGeneric && ts.isParameter(first) && !first.dotDotDotToken
+      ? write(checker.getTypeOfSymbolAtLocation(signature.getParameters()[0], fn))
+      : undefined;
+  const takes = type ?? any();
+  const isOptional = !type || canBeLeftOut(first!);
+  if (takesOne) return { takes, isOptional };
+  const returns = (!isGeneric && write(signature.getReturnType())) || any();
+  const parameter = factory.createParameterDeclaration(
+    undefined,
+    undefined,
+    "x",
+    isOptional ? factory.createToken(ts.SyntaxKind.QuestionToken) : undefined,
+    cloneNodeDeep(takes)
+  );
+  return {
+    takes,
+    isOptional,
+    as: factory.createFunctionTypeNode(undefined, [parameter], returns),
+  };
 }
 
 export const composeMacro = defineExpressionMacro({
@@ -192,19 +202,22 @@ export const composeMacro = defineExpressionMacro({
     // compose(f, g) => (x) => f(g(x))
     // compose(memoize(f), g) => ((_a0) => (x) => _a0(g(x)))(memoize(f))
     //   (otherwise memoize(f) would be re-evaluated on every call)
-    const input = inputOf(ctx, args[args.length - 1]);
-    return withHoistedArgs(ctx, args, (refs) => {
+    //
+    // The call is only a `Function`, so the expansion is what is checked, with the type of what
+    // it takes. A JavaScript file can't hold that, and has the call checked.
+    const isJavaScript = /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
+    const types = isJavaScript
+      ? undefined
+      : args.map((fn, i) => composed(ctx, fn, i === args.length - 1));
+    const input = types?.[types.length - 1];
+    const expansion = withHoistedArgs(ctx, args, (refs) => {
       const paramName = ctx.generateUniqueName("x");
-      const isOptional = input.isOptional && factory.createToken(ts.SyntaxKind.QuestionToken);
       let body: ts.Expression = paramName;
       for (let i = refs.length - 1; i >= 0; i--) {
-        const isFirst = i === refs.length - 1;
-        const fn =
-          isFirst && input.as
-            ? factory.createParenthesizedExpression(
-                factory.createAsExpression(refs[i], input.as(paramName))
-              )
-            : refs[i];
+        const as = types?.[i]?.as;
+        const fn = as
+          ? factory.createParenthesizedExpression(factory.createAsExpression(refs[i], as))
+          : refs[i];
         body = factory.createCallExpression(fn, undefined, [body]);
       }
       return factory.createArrowFunction(
@@ -215,8 +228,8 @@ export const composeMacro = defineExpressionMacro({
             undefined,
             undefined,
             paramName,
-            isOptional || undefined,
-            input.type
+            input?.isOptional ? factory.createToken(ts.SyntaxKind.QuestionToken) : undefined,
+            input?.takes
           ),
         ],
         undefined,
@@ -224,6 +237,7 @@ export const composeMacro = defineExpressionMacro({
         body
       );
     });
+    return isJavaScript ? checkAsWritten(expansion) : expansion;
   },
 });
 

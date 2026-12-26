@@ -94,14 +94,12 @@ console.log(nested(), compose(double, seven)(5));
 `;
     const { dir, cli } = make({ "app.ts": text }, { declaration: true });
     expect((await cli("build")).output).toBe("");
-    // A JavaScript file can't hold the type.
+    // A JavaScript file can't hold the type: the call is checked, a `Function`.
     const js = `${GUARD}import { compose } from "typesugar";
 import { twice } from "./twice.js";
 /** @param {number} x */
 const double = (x) => x * 2;
 export const nothing = compose(double, () => 3);
-/** @type {string} */
-export const wrong = compose(double, double)(1);
 compose(double, double);
 export const h = twice.of(2);
 /** @type {string} */
@@ -116,7 +114,7 @@ export const twice: Twice<number> = { of: (a) => a * 2 };
       { "plain.js": js, "twice.ts": twice },
       { allowJs: true, checkJs: true }
     ).cli("check");
-    expect(found(output)).toEqual(["plain.js(12,14) TS2322", "plain.js(8,14) TS2322"]);
+    expect(found(output)).toEqual(["plain.js(10,14) TS2322"]);
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
     expect(stdout).toBe("4 6 8 6 14 2 14\n6 10\n");
     const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
@@ -165,6 +163,61 @@ export const known = (... all) => all;
     ];
     expect(found((await cli("check")).output)).toEqual(errors);
     expect(found((await cli("check", "--strict")).output)).toEqual(errors);
+  });
+
+  it.each(["ts", "js"])("checks a pipe as the call that was written: .%s", async (kind) => {
+    const typed = (parameter: string, type: string) =>
+      kind === "ts" ? `(${parameter}: ${type})` : `(/** @type {${type}} */ ${parameter})`;
+    const text = `${GUARD}import { compose, comptime, pipe } from "typesugar";
+import * as sugar from "typesugar";
+import { pipe as through } from "typesugar";
+import { twice } from "./twice.js";
+const double = ${typed("x", "number")} => x * 2;
+const orZero = ${typed("x", "number")} => ${typed("y", "number")} => x + (y || 0);
+const load = ${typed("url", "string")} => url;
+const nothing = ${typed("a", "number")} => () => a;
+console.log(
+  pipe(1, () => 3), pipe(1, double, (x) => x + 1), through(1, double), sugar.pipe(2, double),
+  pipe(pipe(3, double), double), pipe(comptime(() => 5), double), pipe(3, (n) => twice.of(n)),
+  pipe(2, twice.of), -pipe(-1, (x) => -x), pipe(Math.abs(-2), Math.abs), pipe(4, orZero)(1),
+  compose(() => 1, double)(2), compose(double, Math.pow)(4), compose(double, nothing(6))()
+);
+// @ts-expect-error
+load("/u", pipe(
+  1,
+  double
+));
+// @ts-expect-error
+load("/u", compose(
+  double,
+  double
+));
+load("/x", () => {});
+load("/x", function () {});
+load("/x", [ ]);
+load("/x", class{});
+// @ts-expect-error
+load("/x", () => {});
+pipe("a", double);
+`;
+    const twice = `${GUARD}/** @typeclass */
+export interface Twice<A> { of(a: A): A }
+/** @impl Twice<number> */
+export const twice: Twice<number> = { of: (a) => a * 2 };
+`;
+    const { dir, cli } = make(
+      { [`app.${kind}`]: text, "twice.ts": twice },
+      { allowJs: true, checkJs: true, noUnusedLocals: true }
+    );
+    const lines = (output: string) => found(output).map((e) => e.replace(/^.*\((\d+),.*\)/, "$1"));
+    const errors = ["26 TS2554", "27 TS2554", "28 TS2554", "29 TS2554", "32 TS2345"];
+    expect(lines((await cli("check")).output)).toEqual(errors);
+    expect(lines((await cli("check", "--strict")).output)).toEqual(errors);
+    expect(lines((await cli("build")).output)).toEqual(errors);
+    const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
+    expect(stdout.split(/\s+/)).toEqual("3 3 2 4 12 10 6 4 -1 2 5 1 NaN 12 ".split(" "));
+    const js = fs.readFileSync(path.join(dir, "out", "app.js"), "utf8");
+    expect(js).not.toContain(`from "typesugar"`);
   });
 
   it("keeps the parentheses of what a call became", async () => {

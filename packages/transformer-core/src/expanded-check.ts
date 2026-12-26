@@ -39,8 +39,7 @@
  *    of A's text, and B's own, which also has the namespaces of generated
  *    companions, is dropped.
  * 10. A JavaScript file can't hold the types that generated code has in a
- *    TypeScript one: errors about a parameter without one there, and about an
- *    argument passed on to a function that doesn't take it, are dropped.
+ *    TypeScript one: errors about a parameter without one there are dropped.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
  * not part of the public API. Browser-safe: no Node.js modules.
@@ -406,9 +405,6 @@ export function reusableSourceFile(
 
 /** Policy 10: a parameter, a rest parameter or a binding is implicitly `any`. */
 const UNTYPED_NAME: ReadonlySet<number> = new Set([7006, 7019, 7031]);
-
-/** Policy 10: `Expected 0 arguments, but got 1`. */
-const SURPLUS_ARGUMENT = 2554;
 
 /** The name of the parameter or binding at `start`, however the text around it is laid out. */
 function nameAt(text: string, start: number): string | undefined {
@@ -813,14 +809,11 @@ export function checkExpandedProgram(
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
 
-    // Policy 10. A generated name can be placed at a token of the source, which is another
-    // name. An argument is compared by its place alone: its text is the user's, printed anew.
+    // Policy 10. A generated name can be placed at a token of the source, which is another name.
     if (
+      UNTYPED_NAME.has(d.code) &&
       /\.[cm]?jsx?$/.test(aFile.fileName) &&
-      (placed.generated
-        ? d.code === SURPLUS_ARGUMENT || UNTYPED_NAME.has(d.code)
-        : UNTYPED_NAME.has(d.code) &&
-          nameAt(d.file.text, d.start) !== nameAt(targetText, placed.start))
+      (placed.generated || nameAt(d.file.text, d.start) !== nameAt(targetText, placed.start))
     ) {
       dropped.push({ diagnostic: d, reason: "no-types-in-javascript" });
       continue;
@@ -1100,6 +1093,29 @@ function placeInSource(
           : tokenLength(targetText, src);
       return { start: src, length: len, generated: false, origin };
     }
+  }
+
+  // All that an invocation became (`(x) => f(g(x))`): the invocation. Its span is from the first
+  // name or literal to the last. Of nested ones, the outermost.
+  const isParentheses = (from: number, to: number): boolean =>
+    /^[\s()]*$/.test(bFile.text.slice(from, to));
+  const whole = origins
+    .filter((o) => start <= o.genStart && o.genEnd <= start + length)
+    .filter((o) => isParentheses(start, o.genStart) && isParentheses(o.genEnd, start + length))
+    .sort((a, b) => a.start - b.start || b.end - a.end)[0];
+  if (whole) {
+    const { start: src, end } = whole;
+    const ends = lowerBound(fm.generated, whole.genEnd);
+    const hasSource = fm.original
+      .slice(at, ends)
+      .some((from, i) => isToken(at + i) && src <= from && from < end);
+    return {
+      start: src,
+      length: end - src,
+      generated: !hasSource,
+      origin: whole,
+      snippet: hasSource ? undefined : snippet(),
+    };
   }
 
   // The node that starts there is one the expansion kept (re-wrapped, so

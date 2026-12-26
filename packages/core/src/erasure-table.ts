@@ -87,6 +87,23 @@ export function writtenStatementOf(node: ts.Node): ts.Statement | undefined {
   return undefined;
 }
 
+/** The expansions whose call the type check and the declarations read. As live as the erasures. */
+const checkedAsWritten = sharedAcrossBuilds("checkedAsWritten@1", () => new WeakSet<ts.Node>());
+
+/**
+ * `expansion`, the result of an expression macro, is only for the JavaScript: the type check and the
+ * declarations read the macro's call, which has the type the user sees. For a macro whose expansion
+ * could be an error where the call is none: `pipe(1, () => 3)` is `(() => 3)(1)`.
+ */
+export function checkAsWritten<T extends ts.Expression>(expansion: T): T {
+  checkedAsWritten.add(expansion);
+  return expansion;
+}
+
+export function isCheckedAsWritten(expansion: ts.Node): boolean {
+  return checkedAsWritten.has(expansion);
+}
+
 /** `clone`, a copy of `node` with no positions and no link to it, stands for the same. */
 export function copyErasure(node: ts.Node, clone: ts.Node): void {
   const found = erasureOf(node);
