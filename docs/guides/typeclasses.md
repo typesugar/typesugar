@@ -1075,8 +1075,7 @@ Keep to one instance per type per typeclass.
 > that needs the instance (`summon`, `= implicit()`, operator and method sugar,
 > a `seq:`/`par:` comprehension) reports an error when more than one is in scope:
 >
-> "Ambiguous Show instance for 'number': ShowNumber, ShowNumber2 are all in
-> scope. Keep exactly one in scope, or pass the instance explicitly."
+> "Two instances fit Show<number> equally well" ([TS9052](../errors/TS9052.md)).
 >
 > Avoid duplicate instances, and use a newtype wrapper when you need a second
 > behaviour for the same type.

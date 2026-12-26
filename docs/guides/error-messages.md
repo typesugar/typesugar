@@ -199,7 +199,9 @@ summon<Show<number>>().show(255);
 ```
 
 ```
-Ambiguous Show instance for 'number': plain, hex are all in scope. Keep exactly one in scope, or pass the instance explicitly.
+[TS9052] Two instances fit Show<number> equally well
+  = note: plain (this file) and hex (this file) are both for number, and both come from this file
+  = help: Remove the @impl tag from all but the one to use
 ```
 
 Two instances that nothing resolves are not an error.
