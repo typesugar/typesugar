@@ -35,6 +35,8 @@ interface Internal {
   createArrayType(element: ts.Type): ts.Type;
   /** 7.1 can't make a type. `@typesugar/core`'s `hasUnknownKeys` does without this one. */
   getIndexType: undefined;
+  /** The same: `withoutShortCircuit` does without. */
+  getNonOptionalType: undefined;
 }
 
 type Shape = Partial<ts.TypeChecker> & Internal;
@@ -301,6 +303,7 @@ export function createChecker(
       throw failures.record(`it can't make the type of an array of \`${text}\``);
     },
     getIndexType: undefined,
+    getNonOptionalType: undefined,
   };
 
   Object.setPrototypeOf(

@@ -41,6 +41,7 @@ import {
   isExtendFallbackCall,
   isMadeWithSugar,
   sugaredReceiverType,
+  sugaredType,
   isRead,
   sameExtensionTarget,
   type ImportedExtensionMatch,
@@ -88,6 +89,7 @@ import {
   type TypeclassRef,
   isLinkedSource,
   type TypeArguments,
+  linkedType,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
@@ -96,6 +98,7 @@ import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
 import { extensionImportEnv } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
+import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
 import { rewrittenSugarCall } from "./method-sugar.js";
@@ -324,7 +327,7 @@ export function tryRewriteExtensionMethod(
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
 
-  let receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
+  let receiverType = receiverTypeAt(ctx, node as MethodCall);
   let recovered: KnownType | undefined;
 
   // `(1).to(5).reversed().toArray()`: the receiver `(1).to(5).reversed()` is
@@ -404,6 +407,8 @@ export function tryRewriteExtensionMethod(
     );
   }
 
+  const keepChain = (): void =>
+    chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
   let rewritten: ts.CallExpression;
   if (shadowed) {
     const rootName = standaloneExt.qualifier ?? standaloneExt.methodName;
@@ -434,6 +439,7 @@ export function tryRewriteExtensionMethod(
   }
 
   try {
+    keepChain();
     const visited = ts.visitNode(rewritten, visit) as ts.Expression;
     if (viaImport) onRewrite?.(standaloneExt);
     return preserveSourceMap(visited, node);
@@ -698,19 +704,38 @@ export function sugaredReceiverTypeOf(
   resolveExtensionFromImports: ResolveExtensionFn,
   call: MethodCall
 ): SugaredType {
+  return sugaredReceiverType(sugaredTypeHost(ctx, resolveExtensionFromImports), call);
+}
+
+function sugaredTypeHost(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn
+): SugaredTypeHost {
   let found = sugaredTypes.get(ctx);
   if (!found) sugaredTypes.set(ctx, (found = new Map()));
-  return sugaredReceiverType(
-    {
-      checker: ctx.typeChecker,
-      options: ctx.program.getCompilerOptions(),
-      warn: (node, message) => ctx.reportWarning(node, message),
-      rewrittenCall: (call, receiverType) =>
-        rewrittenCall(ctx, resolveExtensionFromImports, call, receiverType),
-      found,
-    },
-    call
-  );
+  return {
+    checker: ctx.typeChecker,
+    options: ctx.program.getCompilerOptions(),
+    warn: (node, message) => ctx.reportWarning(node, message),
+    rewrittenCall: (call, receiverType) =>
+      rewrittenCall(ctx, resolveExtensionFromImports, call, receiverType),
+    found,
+  };
+}
+
+/** What TypeScript says that `call` is called on, without what a `?.` before it takes out. */
+export function receiverTypeAt(ctx: MacroContextImpl, call: MethodCall): ts.Type {
+  const { typeChecker: checker } = ctx;
+  const { expression: access } = call;
+  return linkedType(checker, access, checker.getTypeAtLocation(access.expression));
+}
+
+/** The type of an expression of the source, one that is made with sugar too. */
+export function typeOfExpression(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn
+): TypeOf {
+  return (e) => sugaredType(sugaredTypeHost(ctx, resolveExtensionFromImports), e).type;
 }
 
 /** What becomes of `call`, by the same choices as the rewrite of the call itself makes. */
@@ -2207,7 +2232,7 @@ export function tryRewriteOpaqueMethodCall(
 
   let receiverType: ts.Type;
   try {
-    receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
+    receiverType = receiverTypeAt(ctx, node as MethodCall);
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -2240,16 +2265,17 @@ export function tryRewriteOpaqueMethodCall(
   let isUnsure = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
   // A branded or constrained type or a union, not the erased type itself.
   if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
-    // The companion function takes no `undefined` for a short circuit.
-    if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
     // The value needn't have the brand of the variable the checker takes it for.
     if (isUnsure) return undefined;
     if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
     isUnsure = true;
   }
 
+  const keepChain = (): void =>
+    chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
+    keepChain();
     const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
     const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
     const result = buildOpaqueInlineExpression(
@@ -2316,6 +2342,7 @@ export function tryRewriteOpaqueMethodCall(
   );
 
   try {
+    keepChain();
     const visited = ts.visitNode(rewritten, visit) as ts.Expression;
     return preserveSourceMap(visited, node);
   } catch (error) {

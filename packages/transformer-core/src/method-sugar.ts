@@ -39,8 +39,11 @@ import {
   type TypeclassRef,
 } from "@typesugar/core";
 
+import { chainsOf } from "./optional-chain.js";
 import {
+  receiverTypeAt,
   sugaredReceiverTypeOf,
+  typeOfExpression,
   type ResolveMacroFn,
   type ResolveExtensionFn,
 } from "./rewriting.js";
@@ -167,7 +170,7 @@ export function tryResolveTypeclassMethod(
     }
   }
 
-  let receiverType = ctx.typeChecker.getTypeAtLocation(receiver);
+  let receiverType = receiverTypeAt(ctx, node as MethodCall);
   // `const c = p.clone(); c.equals(p)`: `c` is typed from a call the checker
   // could not type (an error type). Recover it from the sugar it initialises
   // from (docs start #3).
@@ -327,6 +330,9 @@ export function tryResolveTypeclassMethod(
   // The receiver becomes the first argument; existing args follow. A static
   // receiver (the class itself) is not an argument. `super` is not an
   // expression: the object `super.equals(o)` calls the method on is `this`.
+  if (!isStatic) {
+    chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
+  }
   const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
   const receiverArg = (): ts.Expression =>
     receiver.kind === ts.SyntaxKind.SuperKeyword
