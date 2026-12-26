@@ -64,6 +64,8 @@ export declare function plus(a: Num, b: Num): Num;
 `,
   "names.ts": `export * as ns from "./shared.js";
 `,
+  "data.json": `{ "version": "1.0", "tags": ["a"] }
+`,
   "cents.ts": `import "typesugar";
 /** @opaque number */
 export interface Cents { readonly value: number; plus(o: Cents): Cents; lt(o: Cents): boolean; toFixed(n: number): string }
@@ -423,6 +425,29 @@ export const right = (c: Cents) => [
   pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
   pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),
 ];`,
+  "an erased value where the type is a union, a generic or an overload": `${USES}type Name = { value: { length: number } };
+interface Column<A> { read(row: string): A; show(a: A): string }
+declare const column: Column<Cents | null>; declare const plusOrValue: (x: { value: number } | { plus: Amount }) => void;
+declare function count(x: { value: number }): 1; declare function count(x: { plus: Amount }): 2;
+export const wrong = (c: Cents) => {
+  const amounts: Column<Amount | null> = [TS9230]column, named: Amount | Name = [TS9230]c;
+  return [amounts, named, plusOrValue([TS9230]c), count([TS9230]c)];
+};
+export const right: Column<Cents | null> = column;`,
+  "what a macro computed has the type its call has": `${USES}import { cfg, comptime, fieldNames, includeJson, typeInfo } from "typesugar";
+interface Person { name: string; age?: number }
+const table = comptime(() => { const t: Record<string, number> = { a: 1 }; return t; });
+const { version } = includeJson<{ version: string; tags: string[] }>("./data.json");
+const file: { version: string } = includeJson("./data.json"), isDebug = comptime((): boolean => false);
+let count = comptime(() => 1), mode = comptime((): "a" | "b" => "a");
+count = 2; mode = "b";
+const person = comptime((): Person => ({ name: "x" })), names = fieldNames<Person>(), log = cfg("debug", () => (s: string) => s);
+names.push("z");
+const size = cfg("debug", 1, "s"), some: Option<number> = cfg("nope", Some(1).map((x) => x + 1), Some(2).map((x) => x * 3));
+export const right = [(c: string) => table[c], version, file, isDebug === true, person.age?.toFixed(), log?.("x"), size === "s", some];
+export const info = [typeInfo<Person>().fields?.length, count, mode];
+export const [TS2322]wrong: string = comptime(() => 1);
+export const inside = comptime(() => (1).[TS2339]nope), read1 = table.a.[TS2339]nope;`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };

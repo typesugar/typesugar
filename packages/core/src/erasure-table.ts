@@ -88,20 +88,36 @@ export function writtenStatementOf(node: ts.Node): ts.Statement | undefined {
 }
 
 /** The expansions whose call the type check and the declarations read. As live as the erasures. */
-const checkedAsWritten = sharedAcrossBuilds("checkedAsWritten@1", () => new WeakSet<ts.Node>());
+const checkedAsWritten = sharedAcrossBuilds(
+  "checkedAsWritten@2",
+  () => new WeakMap<ts.Node, LeftOut>()
+);
+
+/**
+ * The arguments of a macro's call that aren't in its expansion, each with what the check reads for
+ * it: the argument itself, for plain TypeScript, or an expression of the same type.
+ */
+export type LeftOut = ReadonlyMap<ts.Expression, ts.Expression>;
 
 /**
  * `expansion`, the result of an expression macro, is only for the JavaScript: the type check and the
  * declarations read the macro's call, which has the type the user sees. For a macro whose expansion
- * could be an error where the call is none: `pipe(1, () => 3)` is `(() => 3)(1)`.
+ * could be an error where the call is none: `pipe(1, () => 3)` is `(() => 3)(1)`, and what
+ * `comptime` computed for a `Record<string, number>` is `{ a: 1 }`.
+ *
+ * An argument that isn't in the expansion has to be in `leftOut`: it isn't expanded.
  */
-export function checkAsWritten<T extends ts.Expression>(expansion: T): T {
-  checkedAsWritten.add(expansion);
+export function checkAsWritten<T extends ts.Expression>(
+  expansion: T,
+  leftOut: LeftOut = new Map()
+): T {
+  checkedAsWritten.set(expansion, leftOut);
   return expansion;
 }
 
-export function isCheckedAsWritten(expansion: ts.Node): boolean {
-  return checkedAsWritten.has(expansion);
+/** What {@link checkAsWritten} was told of an expansion; undefined for any other. */
+export function checkedAsWrittenWith(expansion: ts.Node): LeftOut | undefined {
+  return checkedAsWritten.get(expansion);
 }
 
 /** `clone`, a copy of `node` with no positions and no link to it, stands for the same. */

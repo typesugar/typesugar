@@ -33,7 +33,8 @@ import {
 
 export {
   checkAsWritten,
-  isCheckedAsWritten,
+  checkedAsWrittenWith,
+  type LeftOut,
   recordJavaScriptOnly,
   type KeptImport,
 } from "./erasure-table.js";

@@ -94,7 +94,9 @@ function runCfgExpression(source: string): {
 
     const factory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
       const ctx = createMacroContext(program, sourceFile, transformContext);
-      expanded = cfgMacro.expand(ctx, callExpr!, callExpr!.arguments);
+      expanded = ts.skipPartiallyEmittedExpressions(
+        cfgMacro.expand(ctx, callExpr!, callExpr!.arguments)
+      ) as ts.Expression;
       diagnostics = ctx.getDiagnostics();
       return (sf) => sf;
     };

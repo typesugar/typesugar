@@ -478,6 +478,19 @@ export const broken = \`x();\n${line("AAAA")}\`;
     expect(unlisted.output).toMatch(/TS6307: .*project '[^']*tsconfig\.json'/);
   });
 
+  it.each<[object, string]>([
+    [{ importsNotUsedAsValues: "error" }, "TS5023"],
+    [{ target: "ES3" }, "TS6046"],
+    [{ module: "None" }, "TS6046"],
+  ])("fails on %o, which only TypeScript 6 has", async (options, code) => {
+    const { cli } = make({ "app.ts": "export const a = 1;\n" }, options);
+    const [checked, built] = await Promise.all([cli("check"), cli("build")]);
+    for (const { output, failed } of [checked, built]) {
+      expect(output.match(/error TS\d+/g)).toEqual([`error ${code}`]);
+      expect(failed).toBe(true);
+    }
+  });
+
   it("watch finds where an import leads after package.json has changed", async () => {
     const { write, watch } = make({
       "app.ts": `import { a } from "#a";\nexport const n: number = a;\n`,
@@ -517,6 +530,7 @@ export const broken = \`x();\n${line("AAAA")}\`;
       // Named like the folder of installed packages, whose files 7 reads itself.
       const uses = (name: string) => `import { b } from "./${name}.js";\nexport const c = b;\n`;
       write("node_modules-list.ts", "export const b = 1;\n");
+      expect(found(await cycle())).toEqual([]);
       write("app.ts", uses("node_modules-list"));
       expect(found(await cycle())).toEqual([]);
       write("node_modules-list.ts", "export const b: number = `3`;\n");

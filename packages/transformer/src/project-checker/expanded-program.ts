@@ -22,6 +22,9 @@ import { canonical, isInstalled, readDisk } from "./open.js";
 /** What 7.1 finds in the options. It gives their place in the tsconfig only for a program made from one. */
 const OPTION_ERRORS = { from: 5000, to: 5999 };
 
+/** "The 'files' list in config file is empty", "No inputs were found in config file". */
+const NO_INPUTS = new Set([18002, 18003]);
+
 export type OptionsOf7 = Sync.ParsedCommandLine["options"];
 
 /** A file to write. */
@@ -48,6 +51,8 @@ export class ProgramOf7 implements ExpandedProgram {
   /** Where 7 doesn't read the disk. What it was once given stays, whatever the disk has. */
   private readonly texts: Map<string, string>;
   private readonly options: OptionsOf7;
+  /** The tsconfig as 7.1 reads it, and what it finds wrong there, such as an option it doesn't have. */
+  private readonly config: Pick<Sync.ParsedCommandLine, "options" | "errors">;
   private readonly names: readonly string[];
   private readonly byName = new Map<string, string>();
   private readonly files = new Map<string, ts.SourceFile | undefined>();
@@ -68,7 +73,9 @@ export class ProgramOf7 implements ExpandedProgram {
   ) {
     const { program: A } = request;
     const isReshaped = !last || !hasSameFiles(last.request, request) || last.isMissingAny(request);
-    this.options = isReshaped ? this.readOptions() : last.options;
+    const config = isReshaped ? this.readConfig() : last.config;
+    this.config = config;
+    this.options = { ...config.options, ...given };
     this.texts = new Map(last?.texts);
     const removedPaths = [...this.texts.keys()].filter(
       (name) => !A.getSourceFile(name) && request.host.readFile(name) === undefined
@@ -187,11 +194,8 @@ export class ProgramOf7 implements ExpandedProgram {
     if (!this.failures.first) this.ask("letting go of a program", () => snapshot.dispose());
   }
 
-  private readOptions(): OptionsOf7 {
-    const { options } = this.ask("reading the options", () =>
-      this.api.process.parseConfigFile(this.configFile)
-    );
-    return { ...options, ...this.given };
+  private readConfig() {
+    return this.ask("reading the options", () => this.api.process.parseConfigFile(this.configFile));
   }
 
   /** The text that the program is to have. Undefined for an installed file, which 7 reads. */
@@ -427,7 +431,9 @@ export class ProgramOf7 implements ExpandedProgram {
   }
 
   private programDiagnostics(): readonly Sync.Diagnostic[] {
-    return this.ask("checking the options", () => this.seven.getProgramDiagnostics());
+    const found = this.ask("checking the options", () => this.seven.getProgramDiagnostics());
+    // What A was asked to check is what this program has.
+    return [...this.config.errors.filter((d) => !NO_INPUTS.has(d.code)), ...found];
   }
 
   private optionsDiagnostics(): ts.Diagnostic[] {
