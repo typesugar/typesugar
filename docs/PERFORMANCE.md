@@ -18,10 +18,10 @@ A file's expansion is kept in two places, together with a record of what it rest
 result is used again, everything in the record is compared with how it is now. A build with the
 cache therefore gives what a build without it gives, apart from the [known gaps](#what-the-cache-cant-see).
 
-| Cache                                   | Lasts        | Used by                                             |
-| --------------------------------------- | ------------ | --------------------------------------------------- |
-| In memory                               | One process  | The bundler plugins and the pipeline API            |
-| On disk, `.typesugar-cache/transforms/` | Between runs | The same, with `diskCache`; `typesugar run --cache` |
+| Cache                                   | Lasts        | Used by                                                                    |
+| --------------------------------------- | ------------ | -------------------------------------------------------------------------- |
+| In memory                               | One process  | The bundler plugins and the pipeline API                                   |
+| On disk, `.typesugar-cache/transforms/` | Between runs | `typesugar run`; the bundler plugins and the pipeline API with `diskCache` |
 
 A result is out of date when
 
@@ -64,8 +64,7 @@ a small project. Put such a value in a file of its own if the rest of the file i
 - **A file in `node_modules` changed after the install**, by hand or by `patch-package`. A patch made
   with `pnpm patch` or `yarn patch` is seen.
 
-Delete `.typesugar-cache` after such a change, or leave the cache off (`typesugar run` does by default).
-If you work on typesugar itself, leave it off as well: a rebuilt compiler has the same version.
+Delete `.typesugar-cache` after such a change, or run with `typesugar run --no-cache`.
 
 ### Content Hashing
 
@@ -93,13 +92,14 @@ type-check the whole program, and that takes most of their time, whether the mac
 disk or not. Use `typesugar watch` while you work, and Turborepo or Nx to skip the packages that
 didn't change.
 
-**`typesugar run`:**
+**`typesugar run`** uses it without being asked, in `.typesugar-cache/transforms/` of the folder you
+run it in:
 
 ```bash
-# Enable with default path (.typesugar-cache/transforms/)
-typesugar run examples/showcase.ts --cache
+# Neither read nor write it
+typesugar run examples/showcase.ts --no-cache
 
-# Enable with custom path
+# Keep it somewhere else
 typesugar run examples/showcase.ts --cache /tmp/typesugar-cache
 ```
 
@@ -137,20 +137,50 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 
 ```
 .typesugar-cache/
+├── .gitignore                 # Keeps the folder out of git and npm packages
+├── run-<hash>.mjs             # The program that `typesugar run` runs, while it does
 └── transforms/
-    ├── manifest.json          # Which entry belongs to which file
-    ├── files.json             # What each file of the project says to all the others
-    └── <hash>.json            # A file's expansion, and what it rested on
+    ├── files.entry            # What each file of the project says to all the others
+    └── <hash>.entry           # A file's expansion, and what it rested on
 ```
 
-### Gitignore Configuration
+Each source file has one entry, which the next one replaces. An entry that no run has used for 30 days,
+such as that of a deleted file, goes when a run writes another. Runs at the same time can share the
+folder. A run that can't write to it, or finds a damaged entry, goes on without.
 
-Add to `.gitignore`:
+A folder that you name with `--cache` or `diskCache` gets a `.gitignore` too, unless it has other
+files in it. Then ignore the entries yourself: they can hold a secret that `comptime` read.
 
-```txt
-# typesugar caches
-.typesugar-cache/
+### In CI
+
+CI starts from an empty folder, so the cache does nothing there unless a step restores it. It is worth
+restoring if the job runs many scripts or builds with `diskCache`: for one short script, the restore
+can take longer than the second or so that it saves. For GitHub Actions:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: .typesugar-cache/transforms
+    key: typesugar-${{ runner.os }}-${{ github.sha }}
+    restore-keys: typesugar-${{ runner.os }}-
 ```
+
+GitHub never changes a saved cache, so the key has the commit in it, and `restore-keys` takes the
+newest one there is. The key needs nothing else: an entry that no longer fits, for example after a
+new lockfile, or from another Node version or platform, is expanded again.
+
+- **Don't save a cache that has a secret in it.** The cache holds expanded code, and so every value that
+  `comptime` read. After `comptime({ env: "read" }, () => process.env.API_TOKEN)` the token is in it.
+  [GitHub lets](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)
+  anyone who can open a pull request read the caches of the base branch. In a public repository, that
+  is everyone. Read secrets when the program runs, or use `--no-cache` in that job.
+- **Add `.typesugar-cache/` to your own `.gitignore`** if the job commits or publishes. The step restores
+  the entries only, and the folder's own `.gitignore` is there again once typesugar has used the cache.
+- **The cache is code that will run.** typesugar checks that an entry is up to date, not who wrote it.
+  Restore it only from where you would take the source from. GitHub keeps a pull request's cache away
+  from the main branch; a shared folder on your own runner doesn't.
+- **The checkout must have the same path.** GitHub's own runners always do. An entry made at another
+  path isn't used.
 
 ## Incremental Compilation
 
@@ -325,7 +355,7 @@ export default defineConfig({
   plugins: [
     typesugar({
       strict: process.env.CI === "true",
-      diskCache: true, // CI caches can be restored
+      diskCache: true, // if a step restores it: see In CI
     }),
   ],
 });
@@ -367,7 +397,7 @@ The watch mode:
 
 1. **Large projects**: Enable `diskCache` in the bundler plugin to avoid cold start penalty
 2. **Many small files**: Factory reuse gives biggest wins
-3. **CI pipelines**: Cache `.typesugar-cache/` between runs, if the bundler plugin has `diskCache` on
+3. **CI pipelines**: See [In CI](#in-ci)
 
 ## Troubleshooting
 
@@ -382,7 +412,7 @@ The first build is slower because:
 Solutions:
 
 - Turn on `diskCache` in the bundler plugin
-- Restore CI cache from previous run
+- Restore the cache of an earlier run [in CI](#in-ci)
 
 ### Cache Invalidation Issues
 
@@ -403,7 +433,7 @@ For very large projects, consider reducing the `maxCacheSize` option (default: 1
 
 ```bash
 # Verbose logging shows the files that came from the disk cache
-typesugar run src/app.ts --cache --verbose
+typesugar run src/app.ts --verbose
 
 # Output includes:
 # [typesugar] Disk cache hit for src/app.ts
