@@ -227,6 +227,14 @@ that `tsc` runs the `transform` plugins in `tsconfig.json`. Use it only if you n
 [Declarations](#declarations) first, since a patched `tsc` checks and declares the
 unexpanded source.
 
+A patched `tsc` gives typesugar a program that TypeScript has already parsed. Three things need the
+text changed before that, so they work with `typesugar build` and the bundler plugins only:
+
+- `F<A>` for a type parameter `F` ([higher-kinded types](../../guides/type-system.md#higher-kinded-types-hkt)): an error (TS2315);
+- a labeled block [in expression position](../../guides/do-notation.md), such as `(id) => seq: { … }`: a syntax error;
+- an extension with an [`= implicit()` parameter](../../guides/typeclasses.md#generic-functions-implicit), called as a
+  method without its instance: an error that names the function call to write instead, `same(p, q)` for `p.same(q)`.
+
 ```bash
 npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install

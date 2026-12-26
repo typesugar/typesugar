@@ -157,7 +157,8 @@ typesugar check [options]
 > construct's expansion and report what is wrong inside it at the line you wrote
 > (`fetchAge(user.nme)` in a comprehension). The same goes for an `@impl` instance without a
 > type annotation, which meets its typeclass only in the expansion: a missing or misspelled
-> member is an error at the instance. The editor reports both too. Use `typesugar check`, not `tsc --noEmit`, as the
+> member is an error at the instance. The editor reports both too. An
+> [extension](../guides/extension-methods.md) called as a method, `x.f(y)`, is checked as the function call `f(x, y)`. Use `typesugar check`, not `tsc --noEmit`, as the
 > CI type-check: `tsc --noEmit` never runs the transformer, so it type-checks the
 > unexpanded source.
 >

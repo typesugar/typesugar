@@ -46,6 +46,13 @@ describe("FileBindingCache.ensureImport", () => {
     );
   });
 
+  it("gives no alias that the file has, as an import of an earlier pass", () => {
+    const cache = cacheFor(
+      `import { has as __has_ts0__ } from "./bag.js";\nconst has = 1, __has_ts1__ = 2;\n`
+    );
+    expect(cache.ensureImport("has", "./box.js").text).toBe("__has_ts2__");
+  });
+
   it("imports a module export even when its name matches a known global (core #27)", () => {
     // ensureImport is always asked for a MODULE's export; resolving it to the
     // runtime global would reference the wrong value.

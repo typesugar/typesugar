@@ -65,6 +65,7 @@ import {
 } from "./label-activation.js";
 
 import {
+  isDirective,
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
@@ -139,6 +140,7 @@ import {
   finishExponent,
 } from "./opaque-accessor.js";
 import { chainsOf } from "./optional-chain.js";
+import { writtenCallsOf } from "./written-calls.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
@@ -173,11 +175,6 @@ function invocationName(node: ts.Node): string {
   const tag = ts.getJSDocTags(node)[0];
   if (tag) return `@${tag.tagName.text}`;
   return ts.SyntaxKind[node.kind] ?? "macro";
-}
-
-/** A directive-prologue statement (`"use strict";`, `"use client";`). */
-function isDirectiveStatement(s: ts.Statement): boolean {
-  return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
 }
 
 /**
@@ -1406,7 +1403,7 @@ class MacroTransformer {
         let insertIndex = 0;
         while (
           insertIndex < cleanedStatements.length &&
-          isDirectiveStatement(cleanedStatements[insertIndex])
+          isDirective(cleanedStatements[insertIndex])
         ) {
           insertIndex++;
         }
@@ -1459,7 +1456,11 @@ class MacroTransformer {
     // went through. Read after the whole file was visited: the set is what
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
-      reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
+      const written = writtenCallsOf(node)?.qualifiers ?? [];
+      reportInactiveExtensionImportTags(
+        this.ctx,
+        new Set([...this.extensionQualifiersUsed, ...written])
+      );
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
       reportRetiredDirective(this.ctx);

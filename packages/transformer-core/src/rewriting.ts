@@ -33,6 +33,10 @@ import {
   findLocalExtensionMatches,
   mayHaveLocalExtension,
   extensionCallSignatures,
+  extensionCallSite,
+  implicitLeft,
+  mayRunImplicit,
+  reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
@@ -91,13 +95,14 @@ import {
   isLinkedSource,
   type TypeArguments,
   linkedType,
+  sourceTextOf,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor, packageOf } from "./module-specifier.js";
-import { extensionImportEnv } from "./import-resolution.js";
+import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
@@ -300,13 +305,9 @@ function checkMethodCallDispatchGuards(
   // `super` is no value: a function can't be given it.
   if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
 
-  if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
-    const calleeName = receiver.expression.text;
-    const calleeMacro = resolveMacroFromSymbol(receiver.expression, calleeName, "expression");
-    if (calleeMacro) {
-      return undefined;
-    }
-  }
+  const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
+    resolveMacroFromSymbol(callee, name, "expression");
+  if (startsMacroChain(ctx, receiver, resolve)) return undefined;
 
   return { propAccess, methodName, receiver };
 }
@@ -339,7 +340,7 @@ export function tryRewriteExtensionMethod(
   if (!ctx.isTypeReliable(receiverType)) {
     const found = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
     if (!found.type) {
-      warnUnknownReceiver(ctx, resolveExtensionFromImports, node, receiverType, found);
+      reportUnknownReceiver(ctx, resolveExtensionFromImports, node, receiverType, found);
       return undefined;
     }
     receiverType = found.type;
@@ -408,6 +409,12 @@ export function tryRewriteExtensionMethod(
     );
   }
 
+  const { qualifier } = standaloneExt;
+  const functionName = qualifier === undefined ? methodName : `${qualifier}.${methodName}`;
+  reportUnfilledImplicit(ctx, node, functionName, () =>
+    signaturesOf(ctx, node, standaloneExt, receiverType, shadowed)
+  );
+
   const keepChain = (): void =>
     chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
   let rewritten: ts.CallExpression;
@@ -450,6 +457,78 @@ export function tryRewriteExtensionMethod(
     // that is twice as often for each call.
     return node;
   }
+}
+
+/** Which signatures of the extension `ext` can `node`, called on a `receiverType`, be a call of? */
+function signaturesOf(
+  ctx: MacroContextImpl,
+  node: ts.CallExpression,
+  ext: StandaloneExtensionInfo,
+  receiverType: ts.Type,
+  isShadowed: boolean
+): readonly ts.Signature[] | undefined {
+  const { typeChecker: checker, sourceFile } = ctx;
+  // A call that a macro made is none that the checker can be asked about (CLAUDE.md).
+  const call = ts.getParseTreeNode(node) ?? node;
+  const location = isShadowed || !isProgramNode(call) ? sourceFile : call;
+  const symbol = extensionSymbol(checker, ext, location);
+  if (!symbol) return undefined;
+  const provider = checker.getTypeOfSymbolAtLocation(symbol, location);
+  if (isProgramNode(node)) {
+    const site = extensionCallSite(node as MethodCall);
+    return extensionCallSignatures(checker, site, ext, provider, receiverType);
+  }
+  const member = ext.qualifier === undefined ? undefined : provider.getProperty(ext.methodName);
+  const type = member ? checker.getTypeOfSymbolAtLocation(member, location) : provider;
+  return type.getCallSignatures();
+}
+
+/** By program: may a function in it have an `= implicit()` parameter? One of a package has none. */
+const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
+
+/**
+ * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
+ * isn't an instance. Which instance goes
+ * there is for what TypeScript infers for the call of the function, and `node` isn't one: in all
+ * that a program can be asked about, function-calls.ts has written it as one before. Without the
+ * error it would be left out, and the call fail when it runs.
+ */
+function reportUnfilledImplicit(
+  ctx: MacroContextImpl,
+  node: ts.CallExpression,
+  functionName: string,
+  signatures: () => readonly ts.Signature[] | undefined
+): void {
+  const { program, typeChecker: checker } = ctx;
+  let isPossible = mayHaveImplicit.get(program);
+  if (isPossible === undefined) {
+    isPossible = program
+      .getSourceFiles()
+      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
+    mayHaveImplicit.set(program, isPossible);
+  }
+  if (!isPossible) return;
+  const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
+  if (found.length === 0) return;
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+  const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
+  const values = [receiver, ...node.arguments];
+  const [left] = found.flatMap((signature) => implicitLeft(checker, signature, 1, node) ?? []);
+  if (!left) return reportUnfilledDefaults(ctx, at, found[0].getDeclaration(), values);
+  // The function call has no type to go by then either.
+  const isUnknown =
+    isProgramNode(receiver) && !ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
+  // A macro may have made some of it.
+  const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
+  ctx.reportError(
+    at,
+    `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
+      `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
+      `with what. ` +
+      (isUnknown
+        ? `Give the value before the '.' a variable of its own, with a type annotation.`
+        : `Write ${text ? `'${functionName}(${text})'` : `a call of '${functionName}'`}.`)
+  );
 }
 
 /**
@@ -562,7 +641,8 @@ export function reportUnrewrittenSugaredReceiverCall(
   // `users.firstOf()!`: the type is what the value is at least.
   if (has === "no" && !isDirect && couldBe) has = "unknown";
   if (has === "unknown") {
-    warnUnknownReceiver(ctx, resolveExtensionFromImports, node, written, { unknown: receiver });
+    const found = { unknown: receiver, mayHaveOwn: true };
+    reportUnknownReceiver(ctx, resolveExtensionFromImports, node, written, found);
   }
   if (has !== "no") return;
   ctx.reportError(
@@ -575,53 +655,59 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
- * Warn that `node` (`recv.method(...)`) stays a method call because the type of
+ * Report that `node` (`recv.method(...)`) stays a method call because the type of
  * its receiver can't be told, when an extension of that name is in scope: the
  * call may be meant for it, and TypeScript says nothing about a method of an
- * error type. A warning, as the value may have the method itself.
+ * error type.
  *
- * An import counts only when sugar is the reason that there is no type
- * (`isMadeWithSugar`): one named after a common method (`map`) would otherwise
- * make a warning of every value that is declared `any` or that an untyped
- * module gave. A same-file extension always counts.
+ * An error when sugar is the reason that there is no type (`isMadeWithSugar`) and
+ * nothing is known of the value: the call fails when it runs, most likely. It is a
+ * warning when the value may well have the method itself, and for a value without a
+ * type that sugar didn't make. Of those, only a same-file extension counts: an import
+ * named after a common method (`map`) would make a warning of every value that is
+ * declared `any` or that an untyped module gave.
  *
  * Nothing is said of a name that arrays, strings and the like have a method of
  * (`map`, `values`): most likely, the value is one of those. That isn't so where imported
  * extensions alone made the value and one of them takes the type that they `declared`.
  */
-function warnUnknownReceiver(
+function reportUnknownReceiver(
   ctx: MacroContextImpl,
   resolveExtensionFromImports: ResolveExtensionFn,
   node: ts.CallExpression,
   receiverType: ts.Type,
   /** The part of the receiver that has no type. */
-  { unknown, isAny, declared }: Pick<SugaredType, "unknown" | "isAny" | "declared">
+  { unknown, isAny, mayHaveOwn, declared }: Partial<Exclude<SugaredType, KnownType>>
 ): void {
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const checker = ctx.typeChecker;
   const env = extensionImportEnv(ctx);
-  const isImported = (): boolean => {
+  const isSugar = (): boolean => {
     if (!unknown || isAny || isSyntheticNode(node)) return false;
-    const count = rewrittenArgumentCount(node);
     const isRewritten = (call: MethodCall, type: ts.Type): boolean =>
       call.getSourceFile() === ctx.sourceFile
         ? rewrittenCall(ctx, resolveExtensionFromImports, call, type) !== undefined
         : // By that file's own imports, which are not looked up here: TypeScript knows the receiver
           // and no such method of it. That is sugar, or an error reported there.
           !hasOwnMethod(checker, type, call.expression.name.text);
-    return (
-      findImportedExtensionMatches(env, name.text, receiverType, count).some(({ ext }) =>
-        isImportExtensionInScopeAt(checker, node, ext)
-      ) && isMadeWithSugar(checker, unknown, isRewritten)
-    );
+    return isMadeWithSugar(checker, unknown, isRewritten);
   };
+  const isImported = (): boolean =>
+    findImportedExtensionMatches(env, name.text, receiverType, rewrittenArgumentCount(node)).some(
+      ({ ext }) => isImportExtensionInScopeAt(checker, node, ext)
+    );
+  let isError = false;
   try {
     // Without the method that the value may have, the extension would be called.
     const isMeant =
       declared &&
       rewrittenExtensionCall(ctx, resolveExtensionFromImports, node as MethodCall, declared);
     if (!isMeant && isBuiltInMethod(checker, name.text)) return;
-    if (!mayHaveLocalExtension(ctx.sourceFile, name.text, env) && !isImported()) return;
+    const isLocal = mayHaveLocalExtension(ctx.sourceFile, name.text, env);
+    if (!isLocal && (isSyntheticNode(node) || !isImported())) return;
+    const isMade = isSugar();
+    if (!isLocal && !isMade) return;
+    isError = isMade && !mayHaveOwn;
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -630,14 +716,14 @@ function warnUnknownReceiver(
     return;
   }
   const text = ts.isIdentifier(receiver) ? `'${receiver.text}'` : "the value it is called on";
-  ctx.reportWarning(
-    node,
+  const message =
     `typesugar can't tell the type of ${text}, so it left '.${name.text}()' as it is instead of ` +
-      `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
-      `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
-      `type annotation, which settles that, or call the extension as a function if you know that the ` +
-      `value has no '${name.text}' of its own.`
-  );
+    `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
+    `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
+    `type annotation, which settles that, or call the extension as a function if you know that the ` +
+    `value has no '${name.text}' of its own.`;
+  if (isError) ctx.reportError(node, message);
+  else ctx.reportWarning(node, message);
 }
 
 /**
@@ -788,19 +874,35 @@ function rewrittenExtensionCall(
   );
   const ext = match?.ext ?? resolveExtensionFromImports(call, methodName, receiverType);
   if (!ext) return undefined;
+  const sym = extensionSymbol(checker, ext, call);
+  if (!sym) return undefined;
+  // The overload choice is shared with the ExtensionImport rule.
+  const providerType = checker.getTypeOfSymbolAtLocation(sym, call);
+  return {
+    signatures: extensionCallSignatures(
+      checker,
+      extensionCallSite(call),
+      ext,
+      providerType,
+      receiverType
+    ),
+    isLocal: match !== undefined,
+  };
+}
+
+/** What a call at `location` reaches the extension `ext` by: the function, or what it is a member of. */
+function extensionSymbol(
+  checker: ts.TypeChecker,
+  ext: StandaloneExtensionInfo,
+  location: ts.Node
+): ts.Symbol | undefined {
   const rootName = ext.qualifier ?? ext.methodName;
   // `Alias` too: an import binding is an alias symbol, which a plain
   // `Value` scope query leaves out.
-  const sym = checker
-    .getSymbolsInScope(call, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+  const symbol = checker
+    .getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
     .find((s) => s.getName() === rootName);
-  if (!sym) return undefined;
-  // The overload choice is shared with the ExtensionImport rule.
-  const providerType = checker.getTypeOfSymbolAtLocation(skipAlias(checker, sym), call);
-  return {
-    signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
-    isLocal: match !== undefined,
-  };
+  return symbol && skipAlias(checker, symbol);
 }
 
 /**
@@ -1794,13 +1896,21 @@ function stripScriptExtension(p: string): string {
 }
 
 /** The program's type rewrites (the built-in providers registered first). */
-export function programTypeRewrites(ctx: MacroContextImpl): readonly TypeRewriteEntry[] {
+/** The file that a rewrite is for: a macro context, or a file before any has one (function-calls.ts). */
+export type RewriteScope = Pick<MacroContextImpl, "program" | "typeChecker" | "sourceFile">;
+
+export function programTypeRewrites({
+  program,
+}: Pick<RewriteScope, "program">): readonly TypeRewriteEntry[] {
   ensureTypeRewriteProviders();
-  return getProgramTypeRewrites(ctx.program);
+  return getProgramTypeRewrites(program);
 }
 
 /** Is the file being transformed the entry's own defining module (transparent scope)? */
-export function isInDefiningModule(ctx: MacroContextImpl, entry: TypeRewriteEntry): boolean {
+export function isInDefiningModule(
+  ctx: Pick<RewriteScope, "sourceFile">,
+  entry: TypeRewriteEntry
+): boolean {
   return (
     stripScriptExtension(normalizeSlashes(entry.declarationFile)) ===
     stripScriptExtension(normalizeSlashes(ctx.sourceFile.fileName))
@@ -2101,8 +2211,8 @@ function isAbsolutePath(p: string): boolean {
  * project source, a relative path in this file's import style. See
  * {@link moduleSpecifierFor}.
  */
-function companionModuleSpecifier(
-  ctx: MacroContextImpl,
+export function companionModuleSpecifier(
+  ctx: RewriteScope,
   entry: TypeRewriteEntry,
   name: string
 ): string | undefined {
@@ -2136,7 +2246,7 @@ function canBeImported(name: string): boolean {
  * for an `Option<number> | Option<string>`.
  */
 function isTakenWhole(
-  ctx: MacroContextImpl,
+  ctx: RewriteScope,
   entry: TypeRewriteEntry,
   companion: string,
   type: ts.Type
@@ -2172,6 +2282,53 @@ function writtenReceiverType(
   if (ctx.isTypeReliable(type)) return type;
   // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
   return sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, call).type;
+}
+
+/**
+ * The companion function that `.methodName()` on a value of `receiverType` is a call of, for an
+ * `@opaque` type. Matched by the declarations the type resolves to, not by name: an unrelated
+ * `class Option` is never rewritten.
+ */
+export function companionFor(
+  scope: RewriteScope,
+  receiverType: ts.Type,
+  methodName: string,
+  /** Is that the type of the value itself, so that it has the brand that the type has? */
+  isOfValue = true
+):
+  | {
+      readonly entry: TypeRewriteEntry;
+      readonly name: string;
+      /** Is it the erased type itself, not a branded or constrained one or a union? */
+      readonly isOfType: boolean;
+    }
+  | undefined {
+  const entries = getMemberRewrites(
+    scope.program,
+    receiverType,
+    methodName,
+    (e) => e.methods?.has(methodName) === true && !(e.transparent && isInDefiningModule(scope, e))
+  );
+  // Two companion functions: neither is right for the other type's method.
+  if (entries.length !== 1) return undefined;
+  const [entry] = entries;
+  const name = entry.methods!.get(methodName)!;
+  if (!canBeImported(name)) return undefined;
+  const isOfType = getTypeRewriteForType(scope.program, receiverType) !== undefined;
+  if (!isOfType && !(isOfValue && isTakenWhole(scope, entry, name, receiverType))) return undefined;
+  return { entry, name, isOfType };
+}
+
+/** The type of the companion function `name` that `entry` has for a method. */
+export function companionType(
+  program: ts.Program,
+  entry: TypeRewriteEntry,
+  name: string
+): ts.Type | undefined {
+  const checker = program.getTypeChecker();
+  const declaredIn = program.getSourceFile(entry.declarationFile);
+  const symbol = declaredIn && getModuleExportSymbols(checker, declaredIn).get(name);
+  return symbol && checker.getTypeOfSymbolAtLocation(symbol, declaredIn);
 }
 
 /**
@@ -2213,29 +2370,13 @@ export function tryRewriteOpaqueMethodCall(
   }
   if (!receiverType) return undefined;
 
-  // Matched by the declarations the receiver's type resolves to, not by name:
-  // an unrelated `class Option` is never rewritten.
-  const entries = getMemberRewrites(
-    ctx.program,
-    receiverType,
-    methodName,
-    (e) => e.methods?.has(methodName) === true && !(e.transparent && isInDefiningModule(ctx, e))
-  );
-  // Two companion functions: neither is right for the other type's method.
-  if (entries.length !== 1) return undefined;
-  const [entry] = entries;
-  const typeName = entry.typeName;
-  const standaloneFnName = entry.methods!.get(methodName)!;
-  if (!canBeImported(standaloneFnName)) return undefined;
   // By the type of another variable than the receiver's, maybe.
-  let isUnsure = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
-  // A branded or constrained type or a union, not the erased type itself.
-  if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
-    // The value needn't have the brand of the variable the checker takes it for.
-    if (isUnsure) return undefined;
-    if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
-    isUnsure = true;
-  }
+  const isHidden = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
+  const companion = companionFor(ctx, receiverType, methodName, !isHidden);
+  if (!companion) return undefined;
+  const { entry, name: standaloneFnName } = companion;
+  const typeName = entry.typeName;
+  const isUnsure = isHidden || !companion.isOfType;
 
   const keepChain = (): void =>
     chainsOf(ctx).keep(node, typeOfExpression(ctx, resolveExtensionFromImports));
@@ -2294,6 +2435,10 @@ export function tryRewriteOpaqueMethodCall(
   if (verbose) {
     console.log(`[typesugar] Type rewrite: ${typeName}.${methodName}() → ${resolvedFnName}(...)`);
   }
+
+  reportUnfilledImplicit(ctx, node, standaloneFnName, () =>
+    companionType(ctx.program, entry, standaloneFnName)?.getCallSignatures()
+  );
 
   const ext: StandaloneExtensionInfo = {
     methodName: resolvedFnName,

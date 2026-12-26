@@ -1172,6 +1172,35 @@ export function isNodeInProgram(program: ts.Program, node: ts.Node): boolean {
 const symbolCacheIds = new WeakMap<ts.Symbol, number>();
 let nextSymbolCacheId = 1;
 
+/**
+ * Does `e` start a chain that a macro takes whole, as `match(x)` does before `.case(p)`? It is no
+ * value then that an extension can be called on. What another macro makes is one:
+ * `comptime(() => "a").shown()`.
+ */
+export function startsMacroChain(
+  { program, typeChecker }: { readonly program: ts.Program; readonly typeChecker: ts.TypeChecker },
+  e: ts.Expression,
+  resolve: (callee: ts.Expression, name: string) => MacroDefinition | undefined
+): boolean {
+  if (!ts.isCallExpression(e)) return false;
+  const { expression: callee } = e;
+  let name: string | undefined;
+  if (ts.isIdentifier(callee)) name = callee.text;
+  // `std.match(x)`, and not a method of a value.
+  else if (
+    ts.isPropertyAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    !isSyntheticNode(callee.expression) &&
+    isNodeInProgram(program, callee.expression)
+  ) {
+    let on = typeChecker.getSymbolAtLocation(callee.expression);
+    if (on && on.flags & ts.SymbolFlags.Alias) on = typeChecker.getAliasedSymbol(on);
+    if (on && on.flags & ts.SymbolFlags.Module) name = callee.name.text;
+  }
+  const macro = name === undefined ? undefined : resolve(callee, name);
+  return macro?.kind === "expression" && macro.chainable === true;
+}
+
 /** A stable, unique-per-symbol-object id for cache keys. */
 function symbolCacheId(symbol: ts.Symbol): number {
   let id = symbolCacheIds.get(symbol);

@@ -52,7 +52,7 @@ message. (It could share the name `assert` with `@typesugar/testing`'s: see
 
 ```typescript
 // src/macros.ts
-import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry, sourceTextOf } from "@typesugar/core";
 import * as ts from "typescript";
 
 globalRegistry.register(
@@ -66,7 +66,7 @@ globalRegistry.register(
         return callExpr;
       }
       const f = ctx.factory;
-      const conditionText = condition.getText(ctx.sourceFile);
+      const conditionText = sourceTextOf(condition);
       const errorMessage = message ?? ctx.createStringLiteral(`Check failed: ${conditionText}`);
 
       // (condition) || ((message) => { throw new Error(message); })(message)
@@ -141,7 +141,7 @@ project uses. For larger expressions, `quote()` from `@typesugar/macros` builds 
 AST from a template, splicing in the nodes you pass:
 
 ```typescript
-import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry, sourceTextOf } from "@typesugar/core";
 import { quote } from "@typesugar/macros";
 
 globalRegistry.register(
@@ -154,7 +154,7 @@ globalRegistry.register(
         ctx.reportError(callExpr, "check() requires a condition");
         return callExpr;
       }
-      const conditionText = condition.getText(ctx.sourceFile);
+      const conditionText = sourceTextOf(condition);
       const text = message ?? ctx.createStringLiteral(`Check failed: ${conditionText}`);
       return quote(ctx)`${condition} || ((message) => { throw new Error(message); })(${text})`;
     },
@@ -179,7 +179,7 @@ globalRegistry.register(
       }
 
       const first = args[0];
-      const firstText = first.getText(ctx.sourceFile); // source text of an argument
+      const firstText = sourceTextOf(first); // source text of an argument, from @typesugar/core
       const firstType = ctx.getTypeOf(first); // its type
 
       return first;

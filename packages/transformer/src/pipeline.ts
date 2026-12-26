@@ -58,11 +58,13 @@ import {
   checkExpandedProgram,
   unerasableSyntax,
   ensureTypeRewriteProviders,
+  FunctionCalls,
   macroOriginOf,
   type CheckedText,
   type ExpandedCheckFile,
   type MacroOrigin,
   type OriginSpan,
+  type WrittenFile,
 } from "@typesugar/transformer-core";
 import {
   installedMacroFiles,
@@ -1629,7 +1631,8 @@ export class TransformationPipeline {
     // on the line after a bare `return`; for a file of an installed package; and
     // when a label the file imports has changed where it is re-exported from.
     const held = this.program?.getSourceFile(normalizedFileName);
-    if (held && held.text !== codeForTransform) {
+    const callText = () => held && this.host.getCallText(held.fileName);
+    if (held && (callText()?.original ?? held.text) !== codeForTransform) {
       this.host.setContentOverride(
         held.fileName,
         compResult.changed ? codeForTransform : undefined,
@@ -1637,6 +1640,8 @@ export class TransformationPipeline {
       );
       this.replaceProgram();
     }
+    const calls = callText();
+    if (calls) codeForTransform = calls.source;
 
     // A file outside the Program (not in tsconfig's file list and not
     // imported by it -- a test file next to the project, a bundler handing
@@ -1760,7 +1765,7 @@ export class TransformationPipeline {
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
     // more for an injected import). Map them back to the ORIGINAL source
     // (review finding #12).
-    const preMap = composeSourceMapChain([compMap, preprocessMap]);
+    const preMap = composeSourceMapChain([calls?.sourceMap, compMap, preprocessMap]);
     const preMapper =
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
@@ -1781,10 +1786,10 @@ export class TransformationPipeline {
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
-    // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
+    // Chain: original → (preprocess) → (expr-comp rewrite) → (calls) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
     const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
-      composeSourceMapChain([map, compMap, preprocessMap]);
+      composeSourceMapChain([map, calls?.sourceMap, compMap, preprocessMap]);
     const composedMap = toWritten(transformMap);
     const checkedMap = checked ? toWritten(checked.map) : null;
 
@@ -2441,25 +2446,55 @@ export class TransformationPipeline {
       // too old, not too new. Without a disk cache nothing was kept that this could match,
       // and then the Program's own files save parsing them here.
       const before = this.diskCache ? this.project() : undefined;
-      // Pass old program for incremental compilation (reuses unchanged ASTs)
-      this.program = inProject(this.compilerOptions.configFilePath, () =>
-        this.host.createProgram(this.fileNames, this.oldProgram ?? undefined)
-      );
-      // Typeclass identity reads package.json through this host (PEP-060 item 13).
-      registerProgramHost(this.program, this.host);
+      // Any file may decide which calls are of an extension: found anew below.
+      this.host.setCallTexts(new Map());
+      this.program = this.createProgram(this.oldProgram);
       this.held = { key, project: before ?? this.project() };
-      if (this.options.projectChecker) {
-        this.withProjectConfig(() => useProjectChecker(this.program!));
-      }
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
-      if (this.withProjectConfig(() => this.serveLabelRewrites())) {
-        this.replaceProgram();
+      if (this.withProjectConfig(() => this.serveLabelRewrites())) this.replaceProgram();
+      else this.withProjectConfig(() => this.serveCallTexts());
+    }
+  }
+
+  /** Reuses the unchanged files of `old`. */
+  private createProgram(old: ts.Program | null): ts.Program {
+    const program = inProject(this.compilerOptions.configFilePath, () =>
+      this.host.createProgram(this.fileNames, old ?? undefined)
+    );
+    // Typeclass identity reads package.json through this host (PEP-060 item 13).
+    registerProgramHost(program, this.host);
+    if (this.options.projectChecker) this.withProjectConfig(() => useProjectChecker(program));
+    return program;
+  }
+
+  /**
+   * Have the host serve the project's files with the calls of extensions that need it
+   * written as calls of functions (transformer-core's function-calls.ts), and make the
+   * Program with those texts.
+   */
+  private serveCallTexts(): void {
+    const first = this.program!;
+    const calls = new FunctionCalls(isScannedFile, () => loadMacroPackages(first, this.verbose));
+    const texts = new Map<string, WrittenFile>();
+    try {
+      for (;;) {
+        const found = calls.next(this.program!);
+        if (found.size === 0) return;
+        const unanswered = unansweredByProject(this.program);
+        if (unanswered) throw unanswered;
+        for (const [file, written] of found) texts.set(file.fileName, written);
+        this.host.setCallTexts(texts);
+        this.program = this.createProgram(this.program);
+        this.cachedTransformerFactory = null;
       }
+    } catch (error) {
+      // As in serveLabelRewrites.
+      if (!(error instanceof UnapprovedMacroPackagesError)) throw error;
     }
   }
 

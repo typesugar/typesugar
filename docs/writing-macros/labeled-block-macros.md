@@ -346,13 +346,13 @@ globalRegistry.register(
       const block = blockOf(ctx, mainBlock);
       if (!block) return mainBlock;
       const f = ctx.factory;
-      // Before each statement, log its source text.
+      // Before each statement, log its source text (sourceTextOf is from @typesugar/core).
       const statements = block.statements.flatMap((stmt) => [
         f.createExpressionStatement(
           f.createCallExpression(
             f.createPropertyAccessExpression(f.createIdentifier("console"), "log"),
             undefined,
-            [f.createStringLiteral(`> ${stmt.getText(ctx.sourceFile)}`)]
+            [f.createStringLiteral(`> ${sourceTextOf(stmt)}`)]
           )
         ),
         stmt,

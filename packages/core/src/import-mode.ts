@@ -26,6 +26,14 @@ export function importModeOf(file: ts.SourceFile, options: ts.CompilerOptions): 
   return isESM || format === ts.ModuleKind.Preserve ? ts.ModuleKind.ESNext : undefined;
 }
 
+/** Is `./x.js` how a relative import is written, by the rules of Node.js, also where `module` gives them? */
+export function hasNodeSpecifiers(options: ts.CompilerOptions): boolean {
+  const resolution = resolutionOf(options);
+  return (
+    resolution === ts.ModuleResolutionKind.Node16 || resolution === ts.ModuleResolutionKind.NodeNext
+  );
+}
+
 /**
  * Are imports resolved as `"moduleResolution": "node10"` does, without reading a package's
  * `exports`? Also where TypeScript 5.9 takes it for the default, with `"module": "commonjs"`.
