@@ -49,6 +49,25 @@ export function withParentheses<T extends ts.Node>(node: T): T | ts.Node {
       isRightOpen ? parenthesized(right) : right
     );
   }
+  // TypeScript drops an assertion with the parentheses around it: `-(-a as T)` became `--a`, and
+  // `(-a as T) ** 2` a syntax error. A pair inside it stays.
+  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
+    const { expression } = node;
+    if (isAsParsed(expression) || !isUnary(skipWrapper(expression))) return node;
+    const operand = parenthesized(expression);
+    if (ts.isAsExpression(node)) return factory.updateAsExpression(node, operand, node.type);
+    return ts.isNonNullExpression(node)
+      ? factory.updateNonNullExpression(node, operand)
+      : factory.updateSatisfiesExpression(node, operand, node.type);
+  }
+  // The printer puts a space in `- -a`, but not where the operand is in a wrapper.
+  if (ts.isPrefixUnaryExpression(node) && ts.isPartiallyEmittedExpression(node.operand)) {
+    if (!ts.isPrefixUnaryExpression(skipWrapper(node.operand))) return node;
+    return factory.updatePrefixUnaryExpression(
+      node,
+      parenthesized(node.operand) as ts.ParenthesizedExpression
+    );
+  }
   if (ts.isConditionalExpression(node)) {
     const { condition, questionToken, whenTrue, colonToken, whenFalse } = node;
     if (!isArrow(condition)) return node;
@@ -93,15 +112,13 @@ export function withParentheses<T extends ts.Node>(node: T): T | ts.Node {
 /** The body of an arrow takes in what follows, which the factory doesn't know. */
 const isArrow = (e: ts.Expression): boolean => ts.isArrowFunction(skipWrapper(e));
 
-/** `-a ** b` is a syntax error. */
+/** `-a ** b` is a syntax error, and `-` before a `-a` or `--a` makes another operator. */
 const isUnary = (e: ts.Expression): boolean =>
   ts.isTypeOfExpression(e) ||
   ts.isVoidExpression(e) ||
   ts.isDeleteExpression(e) ||
   ts.isAwaitExpression(e) ||
-  (ts.isPrefixUnaryExpression(e) &&
-    e.operator !== SyntaxKind.PlusPlusToken &&
-    e.operator !== SyntaxKind.MinusMinusToken);
+  ts.isPrefixUnaryExpression(e);
 
 /** The start of a `for`, where a bare `in` would make it a `for…in`. */
 function withoutBareIn(initializer: ts.ForInitializer): ts.ForInitializer {
@@ -142,6 +159,19 @@ function withTypeScriptParentheses(node: ts.Node): ts.Node {
       (GOES_ON.has(kind) && endsInType(left)) || (MAY_CLOSE.has(kind) && endsInLessThan(left));
     if (!isOpen) return node;
     return factory.updateBinaryExpression(node, parenthesized(left), operatorToken, right);
+  }
+  if (ts.isConditionalExpression(node)) {
+    const { condition, questionToken, whenTrue, colonToken, whenFalse } = node;
+    // `x as T ? -a : b` doesn't parse: `T?` is a type in JSDoc.
+    if (!endsInType(condition)) return node;
+    return factory.updateConditionalExpression(
+      node,
+      parenthesized(condition),
+      questionToken,
+      whenTrue,
+      colonToken,
+      whenFalse
+    );
   }
   if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
     const args = node.arguments && withoutTypeArguments(node.arguments);
