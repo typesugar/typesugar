@@ -32,6 +32,7 @@
 
 import * as ts from "typescript";
 import {
+  checkAsWritten,
   defineExpressionMacro,
   globalRegistry,
   hasUnknownKeys,
@@ -1686,16 +1687,19 @@ function checkArity(
 
 /**
  * `name<T>()` is the generated function itself; `name<T>(value)` applies it
- * to `value` on the spot (`(fn)(value)`), evaluating `value` exactly once.
+ * to `value` on the spot (`(fn)(value)`), evaluating `value` exactly once. The type check and the
+ * `.d.ts` read the call, whose type is a `ValidatedNel` and not the object that is one at run time.
  */
 function applyToArgument(
   ctx: MacroContext,
   fn: ts.Expression,
   args: readonly ts.Expression[]
 ): ts.Expression {
-  if (args.length === 0) return fn;
+  if (args.length === 0) return checkAsWritten(fn);
   const f = ctx.factory;
-  return f.createCallExpression(f.createParenthesizedExpression(fn), undefined, [args[0]]);
+  return checkAsWritten(
+    f.createCallExpression(f.createParenthesizedExpression(fn), undefined, [args[0]])
+  );
 }
 
 // ============================================================================

@@ -109,9 +109,6 @@ const mkEmail = validatedNewtype<Email>((s) => s.includes("@"));
 ```
 
 These examples type-check with plain `tsc` as well as under the transformer.
-One wrinkle: `wrap` erases to its bare argument, so with `strictOutput` on, the
-expanded `calculateArea(10, 5)` gets a warning that `number` is not assignable
-to `Meters`. The program itself is unaffected.
 
 ### The Branding Spectrum
 

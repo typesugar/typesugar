@@ -246,6 +246,55 @@ export function size(geom: Geometry) {
       expect(js).not.toContain("typesugar");
     });
 
+    // The JavaScript has `1` for `wrap<Id>(1)`, and an instance is checked as it is expanded.
+    it("a newtype stays one, also in an instance and a match", () => {
+      const dir = makeProject(
+        { declaration: true, outDir: "out" },
+        {
+          "src/index.ts": `import { match } from "@typesugar/std";
+import { type Newtype, newtypeCtor, unwrap, wrap } from "@typesugar/type-system";
+export type Id = Newtype<number, "Id">;
+export const one = wrap<Id>(1);
+export const raw = unwrap(one);
+export const make = newtypeCtor<Id>();
+export const ids = () => [wrap<Id>(1), make(2)];
+export interface Make<A> { make(n: number): A; one: A }
+/** @impl Make<Id> */
+export const makeId: Make<Id> = { make: (n) => wrap<Id>(n), one: wrap<Id>(1) };
+const at = match({ kind: "a", n: 2 }).case({ kind: "a", n }).then(wrap<Id>(n)).else(wrap<Id>(0));
+export const found: Id = at;
+`,
+        }
+      );
+      expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
+      expect(runCli(["build"], dir)).toEqual({ status: 0, output: "" });
+      const dts = read(dir, "out/index.d.ts");
+      expect(dts).toContain("export declare const one: Id;");
+      expect(dts).toContain("export declare const raw: number;");
+      expect(dts).toContain("export declare const make: (value: number) => Id;");
+      expect(dts).toContain("export declare const ids: () => Id[];");
+      expect(read(dir, "out/index.js")).toContain("export const one = 1;");
+    });
+
+    it("what `validate<T>()` gives is a ValidatedNel, and not the object that is one at run time", () => {
+      const dir = makeProject(
+        { declaration: true, outDir: "out" },
+        {
+          "src/index.ts": `import { is, validate } from "@typesugar/validate";
+export interface User { id: number }
+export const checkUser = validate<User>();
+export const isUser = is<User>();
+`,
+        }
+      );
+      expect(runCli(["build"], dir)).toEqual({ status: 0, output: "" });
+      const dts = read(dir, "out/index.d.ts");
+      expect(dts).toMatch(
+        /checkUser: \(value: unknown\) => .*ValidatedNel<.*ValidationError, User>;/
+      );
+      expect(dts).toContain("isUser: (value: unknown) => value is User;");
+    });
+
     it.each([
       [{ declaration: true, incremental: true }],
       [{ composite: true }],
