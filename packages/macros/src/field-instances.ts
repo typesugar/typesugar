@@ -85,6 +85,18 @@ function goalOfSome(members: readonly ts.Type[]): Goal {
   return { members, type: members.length === 1 ? members[0] : undefined };
 }
 
+/** What a field of the type `t` needs an instance for. The `undefined` of a `?` isn't part of that. */
+function goalOfField(t: ts.Type, optional: boolean): Goal {
+  const all = membersOf(t);
+  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
+  return written.length === all.length ? goalOf(t) : goalOfSome(written);
+}
+
+/** The type of a field that an instance is missing for, as a message writes it. */
+export function fieldTypeText(ctx: MacroContext, t: ts.Type, optional: boolean): string {
+  return goalText(ctx, goalOfField(t, optional), t);
+}
+
 /** {@link choose}, but not between std's own: whichever it is, the derive does the same in place. */
 function chooseField(
   ctx: MacroContext,
@@ -666,15 +678,13 @@ export function fieldInstance(
     isCopy = false,
   }: FieldLookup = {}
 ): Found | undefined {
-  const all = membersOf(t);
-  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
-  const goal = written.length === all.length ? goalOf(t) : goalOfSome(written);
+  const goal = goalOfField(t, optional);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
   let hadNone = false;
   if (!probe) {
     const base = ctx.typeChecker.getNonNullableType(t);
     const whole = goal.type;
-    const isNull = written.some((m) => m.flags & ts.TypeFlags.Null);
+    const isNull = goal.members.some((m) => m.flags & ts.TypeFlags.Null);
     // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
     // or if nothing here was for the type with its `null`, it looked for the type without them.
     const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];

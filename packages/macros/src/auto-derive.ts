@@ -99,6 +99,7 @@ import {
 } from "./instance-resolver.js";
 import {
   fieldInstance,
+  fieldTypeText,
   FieldFailure,
   inField,
   inMethod,
@@ -1602,7 +1603,7 @@ function functionFieldsIn(
       const passedOver = deriveState.passedOver.splice(before);
       return hasInstance
         ? []
-        : [{ name: p.name, type: checker.typeToString(p.type), variant, passedOver }];
+        : [{ name: p.name, type: fieldTypeText(ctx, p.type, p.isOptional), variant, passedOver }];
     });
 }
 

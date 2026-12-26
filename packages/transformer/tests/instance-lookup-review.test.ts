@@ -921,4 +921,9 @@ type List = number[];
   it("but one whose type is written with undefined does", () => {
     expect(said("Eq", "X", "interface W { a: X | undefined }")).toBe("");
   });
+
+  it("names the type as written for a function too (TS9101)", () => {
+    const text = said("Eq", "(() => void)", "interface W { a?: () => void }");
+    expect(text).toContain("field `a` has type `() => void` which lacks Eq");
+  });
 });

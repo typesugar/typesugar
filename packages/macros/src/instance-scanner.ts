@@ -329,13 +329,16 @@ export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
   private failureSink: ScannerCheckerFailure | undefined;
   /**
-   * Reported (node, what) pairs: each failure is reported once in a program. The next one can have
-   * the same node, and its instance is still skipped.
+   * Reported (node, what) pairs: each failure is reported once by checker, so once in a program,
+   * which a scan isn't always given. The next one can have the same node, and its instance is
+   * still skipped.
    */
-  private reportedFailures = new WeakMap<object, WeakMap<ts.Node, Set<string>>>();
+  private reportedFailures = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, Set<string>>>();
 
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
+  /** The current scan's checker, which every scan is given. */
+  private scanChecker: ts.TypeChecker | undefined;
 
   private checkerFailed = (
     node: ts.Node,
@@ -345,7 +348,7 @@ export class InstanceScanner {
   ): void => {
     const byNode = getOrCreateWeak(
       this.reportedFailures,
-      this.scanProgram ?? this,
+      this.scanChecker!,
       () => new WeakMap<ts.Node, Set<string>>()
     );
     const seen = getOrCreateWeak(byNode, node, () => new Set<string>());
@@ -363,19 +366,21 @@ export class InstanceScanner {
   };
 
   private withFailureSink<T>(
+    checker: ts.TypeChecker,
     sink: ScannerCheckerFailure | undefined,
     program: ts.Program | undefined,
     run: () => T
   ): T {
-    const prev = this.failureSink;
-    const prevProgram = this.scanProgram;
+    const { failureSink, scanProgram, scanChecker } = this;
+    this.scanChecker = checker;
     if (sink) this.failureSink = sink;
     if (program) this.scanProgram = program;
     try {
       return run();
     } finally {
-      this.failureSink = prev;
-      this.scanProgram = prevProgram;
+      this.failureSink = failureSink;
+      this.scanProgram = scanProgram;
+      this.scanChecker = scanChecker;
     }
   }
 
@@ -448,7 +453,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.asSupposed(
         typeChecker,
         this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
@@ -508,7 +513,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.asSupposed(
         typeChecker,
         this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
@@ -575,7 +580,7 @@ export class InstanceScanner {
     program?: ts.Program
   ): ScannedInstance[] {
     const name = ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : "";
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanDeclaration(typeChecker, decl, name, decl.getSourceFile().fileName)
     );
   }
@@ -591,7 +596,7 @@ export class InstanceScanner {
     program: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanExport(typeChecker, symbol, resolvedPath)
     );
   }
@@ -608,7 +613,7 @@ export class InstanceScanner {
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
     const { fileName } = decl.getSourceFile();
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.readFunction(typeChecker, decl, exportName, fileName)
     );
   }
@@ -889,7 +894,7 @@ export class InstanceScanner {
     const { scanProgram: program, failureSink: sink } = this;
     if (inst.forType || !inst.typeclass || !program) return inst;
     const read = () => this.typesOfMembers(checker, inst, decl);
-    return { ...inst, readMembers: () => this.withFailureSink(sink, program, read) };
+    return { ...inst, readMembers: () => this.withFailureSink(checker, sink, program, read) };
   }
 
   /**
@@ -1013,7 +1018,7 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () => {
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
       const scanned = this.scanLocalFileImpl(typeChecker, sourceFile, program);
       const { file, declares } = supposed() ?? {};
       const all = this.asSupposed(typeChecker, scanned);
@@ -1090,7 +1095,7 @@ export class InstanceScanner {
      */
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
     );
   }
@@ -1102,7 +1107,7 @@ export class InstanceScanner {
     program: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () => {
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
       const cache = this.cacheFor(program);
       const cacheKey = sourceFile.fileName + "::all-derive";
       const cached = cache.get(cacheKey);
