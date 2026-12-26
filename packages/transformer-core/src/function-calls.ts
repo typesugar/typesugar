@@ -125,7 +125,8 @@ export class FunctionCalls {
     for (const { known, calls, search } of this.searchesIn(program)) {
       const written = calls.next(search);
       if (!written) {
-        if (calls.hasNone) noCallsIn(program, search.file).hasNone = true;
+        const hasNone = calls.hasNone && !search.lacksImport;
+        if (hasNone) noCallsIn(program, search.file).hasNone = true;
         continue;
       }
       known.before = known.text;
@@ -177,7 +178,8 @@ export class FunctionCalls {
 
 /**
  * Has `file` no call of an extension? What its calls are comes from the types that it can see, so
- * that is so after an edit that it can't see too.
+ * that is so after an edit that it can't see too. Which module exports the function of an `@opaque`
+ * type does not: that isn't kept ({@link CallSearch.lacksImport}).
  */
 const noCallsIn = (program: ts.Program, file: ts.SourceFile): { hasNone: boolean } =>
   keepFor(program)("calls of extensions", file.fileName, () => ({ hasNone: false }));
@@ -402,6 +404,8 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
+  /** Was there a method of an `@opaque` type whose function no module was found to import from? */
+  lacksImport = false;
 
   constructor(
     readonly program: ts.Program,
@@ -504,7 +508,9 @@ class CallSearch {
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
     if (!signatures.some((signature) => mayRunImplicit(checker, signature))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
-    return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
+    if (module) return { root: this.bindings().ensureImport(name, module).text };
+    this.lacksImport = true;
+    return "none";
   }
 }
 

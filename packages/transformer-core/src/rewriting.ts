@@ -99,6 +99,7 @@ import {
   isLinkedSource,
   type TypeArguments,
   linkedType,
+  recordProjectRead,
   sourceTextOf,
 } from "@typesugar/core";
 
@@ -2505,6 +2506,7 @@ export function tryRewriteOpaqueMethodCall(
   const companionModule = companionModuleSpecifier(ctx, entry, standaloneFnName);
   const declaredIn = entry.declarationFile && ctx.program.getSourceFile(entry.declarationFile);
   if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
+    recordProjectRead(); // An entry of the package can export it later, which this file doesn't see.
     ctx.reportError(
       node,
       `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +

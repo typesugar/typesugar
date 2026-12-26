@@ -153,7 +153,9 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 - **After an edit, what was asked before is asked again in one message.** A file that is expanded again gets the same questions as last time, but for the statements that changed. `std`'s edits took 1.09 times the CPU without it.
 - **A name is asked about once.** A local name is asked about at its declaration. An imported one is asked about where it is first used as a value and where it is first used as a type, because the file doesn't say which the import is.
 - **Names are looked up one at a time.** Listing every name in scope sent each DOM global. What a name stands for at some place is asked about at the file, unless something around that place can declare the name.
-- **What an `@opaque` tag's type means is kept over an edit** while the file, all it can see, and every module that the tags name with `import("…")` stay the same. A tag that names a module outside the program is asked about each time.
+- **What an `@opaque` tag's type means is kept over an edit** while the file, all it can see, and every module that the tags name with `import("…")` stay the same. It is kept only where the graph of which file sees which has the link from the tag to that module, so a tag that names a module outside the program is asked about each time.
+- **Calls of extensions are looked for only in files that an edit can reach.** That goes for the search before the macros run, and for methods that are still there after expansion. An edit of a file that declares something global, or that such a file sees, reaches every file.
+- **The checker of the expanded program doesn't ask ahead.** Most files are the same in both programs, so it repeated the questions that macros had asked of the first one, for a few that it needed.
 - **An extension called as a method needs a second program,** in which `p.same(q)` is `same(p, q)`. It is an update of the first one's snapshot, so 7.1 reads only the changed files again.
 
 The questions that macros no longer ask are saved with TypeScript 6's checker too, so the baseline below has them.

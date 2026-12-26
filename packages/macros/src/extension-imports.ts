@@ -1216,8 +1216,11 @@ function mayDeclareGlobally(file: ts.SourceFile, name: string): boolean {
  */
 const mayHideNames = (file: ts.SourceFile): boolean =>
   getOrCreateWeak(hidesNames, file, () => HIDDEN_NAME.test(file.text));
-/** An escape, or `[…]` before what follows a member's name or a comment. Not `[Symbol.iterator]`. */
-const HIDDEN_NAME = /\\[ux]|\]\s*\]|\[(?!\s*Symbol\.)[^[\]"'`]+\]\s*[?(:</]/;
+/**
+ * An escape, or `[…]` before what follows a member's name or a comment, or with a comment in it. Not
+ * `[Symbol.iterator]`.
+ */
+const HIDDEN_NAME = /\\[ux]|\]\s*\]|\[(?!\s*Symbol\.)[^[\]"'`]+\]\s*[?(:</]|\[[^[\]]*\/[/*]/;
 const hidesNames = new WeakMap<ts.SourceFile, boolean>();
 
 const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();

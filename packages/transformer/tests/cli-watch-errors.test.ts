@@ -636,6 +636,59 @@ export const text = told("a");
     await step([]);
   }, 60_000);
 
+  // The method's file doesn't see the package's entry, which decides what can be imported from it.
+  it.each([{}, { asks7: true as const }])(
+    "after a linked package exports the function of an @opaque method: %j",
+    async (typescript) => {
+      begin({}, typescript);
+      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      const lib = path.join(dir, "lib");
+      fs.mkdirSync(lib);
+      fs.mkdirSync(at("node_modules"));
+      fs.symlinkSync(lib, at("node_modules/lib"), "dir");
+      const inLib = (name: string, text: string): void =>
+        fs.writeFileSync(path.join(lib, name), text);
+      const exports = { ".": "./index.ts", "./make": "./make.ts" };
+      inLib("package.json", JSON.stringify({ name: "lib", type: "module", exports }));
+      inLib(
+        "money.ts",
+        `${GUARD}import { implicit } from "typesugar";
+import type { Eq } from "@typesugar/std";
+/** @opaque readonly A[] */
+export interface Money<A> { total(x: A): boolean }
+export function total<A>(self: Money<A>, x: A, E: Eq<A> = implicit()): boolean {
+  return E.equals(x, x);
+}
+`
+      );
+      inLib(
+        "make.ts",
+        `import type { Money } from "./money.js";
+export const make = <A,>(...xs: A[]): Money<A> => xs as never;
+`
+      );
+      inLib("index.ts", `export { type Money } from "./money.js";\n`);
+      write("other.ts", `import type { Money } from "lib";\nexport type Other = Money<1>;\n`);
+      write("made.ts", `import { make } from "lib/make";\nexport const made = make(1);\n`);
+      write(
+        "use.ts",
+        `${GUARD}import { made } from "./made.js";\nexport const all = made.total(2);\n`
+      );
+      watch = new Watch();
+      const step = async (canImport: boolean): Promise<void> => {
+        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+        expect(report).toEqual(fresh);
+        expect(report.errors === 0).toBe(canImport);
+        expect(codes(report).includes("use.ts TS9999")).toBe(!canImport);
+        checked.clear(); // it is kept for the files of `src`
+      };
+      await step(false);
+      inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
+      await step(true);
+    },
+    60_000
+  );
+
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {
     begin();
