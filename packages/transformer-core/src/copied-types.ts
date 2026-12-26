@@ -70,10 +70,12 @@ export function typesOfCopy(
     return `the type '${unreachable.text}' can't be named at the top of the module, where a copy goes`;
   }
   // `if (M.is(x))` makes `x` an `A` without naming it. The copy names it (`guardInCopy`).
-  const guarded = new Set<ts.Symbol>();
+  const guarded = new Map<ts.Symbol, ts.Node[]>();
   const addGuarded = (n: ts.Node): void => {
     const predicate = ts.isCallExpression(n) && predicateOf(checker, n);
-    if (predicate) addTypeParameters(checker, predicate.type, guarded);
+    for (const symbol of predicate ? typeParametersOf(checker, predicate.type) : []) {
+      guarded.set(symbol, [...(guarded.get(symbol) ?? []), n]);
+    }
     ts.forEachChild(n, addGuarded);
   };
   if (own.size > 0 && fn.body) addGuarded(fn.body);
@@ -143,10 +145,15 @@ export function typesOfCopy(
       if (!node) return;
       typeArguments.set(symbol, node);
       const findHidden = (n: ts.Node): string | undefined =>
-        ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === symbol
-          ? nameHiddenAt(checker, node, n, own)
+        n !== declared.name && ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === symbol
+          ? nameHiddenAt(checker, node, n, fn, own)
           : ts.forEachChild(n, findHidden);
-      const hidden = ts.forEachChild(fn, findHidden);
+      const hidden =
+        ts.forEachChild(fn, findHidden) ??
+        guarded
+          .get(symbol)
+          ?.map((n) => nameHiddenAt(checker, node, n, fn, own))
+          .find((name) => name);
       if (hidden)
         changed = `it has a '${hidden}' of its own, and the '${hidden}' of the call is another one`;
     });
@@ -192,29 +199,30 @@ export function typesOfCopy(
 }
 
 /**
- * The first name in `type`, one written in place of what stands at `at`, that something in
- * a function around `at` has too, so that it would mean that there. `except` are the type
- * parameters that the copy doesn't have.
+ * The first name in `type`, one that a copy of `fn` writes in place of what stands at `at`,
+ * that means something of `fn`'s own there. `except` are the type parameters that the copy
+ * doesn't have.
  */
 function nameHiddenAt(
   checker: ts.TypeChecker,
   type: ts.TypeNode,
   at: ts.Node,
+  fn: CopiedFunction,
   except: { has(symbol: ts.Symbol): boolean }
 ): string | undefined {
+  const { Type, Namespace, Value } = ts.SymbolFlags;
+  // The type of a parameter can't name what is in the body.
+  const parameter = ts.findAncestor(at, ts.isParameter);
+  const { body } = (parameter?.parent ?? {}) as ts.FunctionLikeDeclaration;
+  const isSeen = (d: ts.Node) => isDeclaredInside(d, fn) && !(body && isWithin(d, body));
   const find = (n: ts.Node): string | undefined => {
     const name = ts.isTypeReferenceNode(n) ? n.typeName : ts.isTypeQueryNode(n) && n.exprName;
     if (name && (ts.isIdentifier(name) || ts.isQualifiedName(name))) {
       const { text } = leftmostIdentifier(name);
-      const isType = ts.isTypeReferenceNode(n) && name.kind === ts.SyntaxKind.Identifier;
-      const meaning = isType
-        ? ts.SymbolFlags.Type
-        : ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
+      const ofType = ts.isIdentifier(name) ? Type : Namespace;
+      const meaning = ts.isTypeReferenceNode(n) ? ofType : Value;
       const there = checker.resolveName(text, at, meaning, false);
-      const isLocal = there?.declarations?.some((d) =>
-        ts.findAncestor(d.parent, ts.isFunctionLike)
-      );
-      if (there && isLocal && !except.has(there)) return text;
+      if (there?.declarations?.some(isSeen) && !except.has(there)) return text;
     }
     return ts.forEachChild(n, find);
   };
@@ -543,7 +551,11 @@ function writeForCall(
     return ts.visitEachChild(n, visit, undefined);
   };
   const written = visit(node) as ts.TypeNode;
-  if (nameHiddenAt(checker, written, at, typeArguments)) return undefined;
+  const [parameter] = typeArguments.keys();
+  let fn = parameter?.declarations?.[0].parent;
+  if (!fn) ts.findAncestor(at, (n) => (ts.isFunctionLike(n) && (fn = n), false));
+  if (fn && nameHiddenAt(checker, written, at, fn as CopiedFunction, typeArguments))
+    return undefined;
   return isTypeNodeNameableAt(checker, written, ctx.sourceFile) ? written : undefined;
 }
 
@@ -641,7 +653,8 @@ export function guardInCopy(
       checker,
       declared[i],
       (method as ts.FunctionLike).parameters[i],
-      call
+      call,
+      call.arguments[i]
     );
     return (
       (own && writeForCall(ctx, own, call, typeArguments)) ??
@@ -652,15 +665,16 @@ export function guardInCopy(
 }
 
 /**
- * The type that the method's code gives its parameter `own`, when it takes all that the
- * typeclass's `declared` does. Undefined for a method that asks for less (`(v: Point | string)`
- * for an `unknown`), and for a rest parameter.
+ * The type that the method's code gives its parameter `own`, or else the typeclass's
+ * `declared`. Undefined when the code asks for more than the `argument` has
+ * (`(v: Point | string)` for an `unknown`), and for a rest parameter.
  */
 function typeOfParameter(
   checker: ts.TypeChecker,
   declared: ts.Symbol | undefined,
   own: ts.ParameterDeclaration | undefined,
-  call: ts.CallExpression
+  call: ts.CallExpression,
+  argument: ts.Expression
 ): ts.Type | undefined {
   const isRest = (d: ts.Node | undefined) => !!d && ts.isParameter(d) && !!d.dotDotDotToken;
   if (!declared || isRest(declared.valueDeclaration) || isRest(own)) return undefined;
@@ -668,22 +682,26 @@ function typeOfParameter(
   if (!own?.type) return type;
   if (isSyntheticNode(own)) return undefined;
   const written = checker.getTypeFromTypeNode(own.type);
-  return checker.isTypeAssignableTo(type, written) ? written : undefined;
+  const given = checker.getTypeAtLocation(argument);
+  return checker.isTypeAssignableTo(given, written) ? written : undefined;
 }
 
-/** Add the type parameters that `type` is made of: `A` of `A[]`. */
-function addTypeParameters(checker: ts.TypeChecker, type: ts.Type, to: Set<ts.Symbol>): void {
-  if (type.flags & ts.TypeFlags.TypeParameter && type.symbol) to.add(type.symbol);
-  const isReference = !!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference);
-  const parts = [
-    ...(type.isUnionOrIntersection() ? type.types : []),
-    ...(type.aliasTypeArguments ?? []),
-    ...(type.flags & ts.TypeFlags.Object && isReference
-      ? checker.getTypeArguments(type as ts.TypeReference)
-      : []),
-  ];
-  // A type parameter of a class is an argument of the class itself.
-  for (const part of parts) if (part !== type) addTypeParameters(checker, part, to);
+/** The type parameters that `type` is made of: `A` of `A[]`. */
+function typeParametersOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
+  // A set, since a type may be made of itself: `type Json = string | Json[]`.
+  const parts = new Set([type]);
+  for (const part of parts) {
+    if (part.aliasSymbol) {
+      part.aliasTypeArguments?.forEach((t) => parts.add(t));
+      continue;
+    }
+    if (part.isUnionOrIntersection()) part.types.forEach((t) => parts.add(t));
+    const isObject = !!(part.flags & ts.TypeFlags.Object);
+    if (isObject && (part as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) {
+      checker.getTypeArguments(part as ts.TypeReference).forEach((t) => parts.add(t));
+    }
+  }
+  return [...parts].flatMap((t) => (t.flags & ts.TypeFlags.TypeParameter && t.symbol) || []);
 }
 
 /** What `binding.method(...)` returns at `at`. */

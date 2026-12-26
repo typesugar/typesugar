@@ -68,7 +68,7 @@ describe("where a copy goes", () => {
 export function one(ids: number[]) { return contains(ids, 1, eqId); }
 export function two(ids: number[]) { return () => { if (ids.length) { return contains(ids, 2, eqId); } return false; }; }
 export const three = contains([3], 3, eqId);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(passes(r.code)).toBe(false);
     expect([r.exports.one([1]), r.exports.two([1])(), r.exports.three]).toEqual([
       true,
@@ -93,7 +93,7 @@ export const all = [
 
   it("exists before a call above the function", () => {
     const r = expand(`export const early = contains([1], 1, eqId);\n${CONTAINS}`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.early).toBe(true);
   });
 
@@ -118,7 +118,7 @@ describe("a copy uses only what the top of the module has", () => {
     const r = expand(
       `export function outer(ids: number[]) {\n${CONTAINS}  return contains(ids, 1, eqId);\n}`
     );
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.outer([1])).toBe(true);
   });
 
@@ -199,7 +199,7 @@ it("copies when only a callback's type has a \`this\`", () => {
   const r =
     expand(`function has<A>(x: A, y: A, then: (this: void, b: boolean) => boolean, E: Eq<A>): boolean { return then(E.equals(x, y)); }
 export const r = has(1, 1, (b) => b, eqId);`);
-  expect(copies(r.code)).toHaveLength(1);
+  expect(copies(r.code), r.hints).toHaveLength(1);
   expect(r.exports.r).toBe(true);
 });
 
@@ -208,7 +208,7 @@ it("makes one copy for an instance that is filled in and one that is passed", ()
 function same<A>(x: A, y: A, E: Eq<A> = implicit()): boolean { return E.equals(x, y); }
 export const all = [same(1, 2), same(3, 3, eqId)];`);
   expect(r.exports.all).toEqual([false, true]);
-  expect(copies(r.code)).toHaveLength(1);
+  expect(copies(r.code), r.hints).toHaveLength(1);
 });
 
 describe("the name of the function itself", () => {
@@ -353,7 +353,7 @@ export const r = size(5, eqId) === 1;`,
     const r =
       expand(`function first<A>(x: A, y: A, tag: A extends string ? "s" : "n", E: Eq<A>): boolean { return !!tag && E.equals(x, y); }
 export const r = first(1, 1, "n", eqId);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.r).toBe(true);
   });
 
@@ -361,7 +361,7 @@ export const r = first(1, 1, "n", eqId);`);
     const r =
       expand(`function kind<A>(x: A, E: Eq<A>): string { return E.equals(x, x) ? typeof x : ""; }
 export const r = kind(1, eqId);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.r).toBe("number");
   });
 
@@ -384,7 +384,7 @@ export const all = [four(1, rest), rest.m(1, 2, 3, 4), spread(5, first), first.m
 const eqAll: Eq<boolean> = { equals: () => true };
 function same<A>(x: A, y: A, E: Eq<A>): boolean { return E.equals(x, y); }
 export const r = same(true, false, eqAll);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.code).toMatch(/return true;|=> true/);
     expect(r.exports.r).toBe(true);
   });
@@ -410,7 +410,7 @@ export const told = tell(1 as One, 2 as One, (a) => { const b: One = a; seen.pus
   it("are shared by calls with other numbers, where nothing can tell", () => {
     const r = expand(`function same<A>(x: A, y: A, E: Eq<A>): boolean { return E.equals(x, y); }
 export const all = [same(1, 2, eqId), same(3, 3, eqId)];`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toEqual([false, true]);
   });
 
@@ -447,7 +447,7 @@ export const kept: number[] = keep(ids, 1, eqId);`);
       expand(`type Finder = (xs: number[], x: number, E: Eq<number>, from?: number) => number | undefined;
 const find: Finder = (xs, x, E, from) => xs.slice(from).find((y) => E.equals(y, x));
 export const found = [find([1, 2], 2, eqId), find([1, 2], 1, eqId, 1)];`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.code).toMatch(/from\?: number/);
     expect(r.exports.found).toEqual([2, undefined]);
   });
@@ -676,7 +676,7 @@ describe("any body is copied", () => {
     const source = `${LOG}${declaration}\nexport const result = ${call.replace("await ", "")};`;
     const r = expand(source);
     expect(r.hints).toBe("");
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(passes(r.code)).toBe(false);
     const plain = expand(unspecialized(source));
     expect(copies(plain.code)).toEqual([]);
@@ -791,7 +791,7 @@ interface Same<A> { equals(a: A, b: A): boolean }
 const sameNumber: Same<number> = { equals: (a, b) => a === b };
 function f<A>(xs: A[], x: A | null, E: Same<A>): ${result} { ${body} }
 export const all = f([1, 2], 2, sameNumber);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toEqual(expected);
   });
 });
@@ -861,7 +861,7 @@ interface Tc<A> { ${member} }
 const tc: Tc<number> = { ${code} };
 function f<A>(xs: A[], M: Tc<A>): ${result} { ${body} }
 export const all = f([1, 2], tc);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toEqual(expected);
   });
 });
@@ -891,7 +891,7 @@ const pt: Pt = { x: 1 };
     const r = expand(`${POINT}
 function points<A>(xs: unknown[], one: A, M: Guard<A>): A[] { ${body} }
 export const all = points([null, "a", pt], pt, guard);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toEqual(expected);
   });
 
@@ -918,7 +918,44 @@ interface Guard<A> { is(v: unknown, ...not: string[]): v is A }
 const guard: Guard<Pt> = { is: ${is} };
 function points<A>(${xs}, M: Guard<A>): A[] { const r: A[] = []; for (const x of xs) if (${call}) r.push(x); return r; }
 export const all = points([null, "a", { x: 1 }], guard);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
+    expect(r.exports.all).toEqual([{ x: 1 }]);
+  });
+
+  it.each([
+    ["Json", "is(j)"],
+    ["Nest<A>", "is<A>(j)"],
+  ])("a type guard for a recursive type: %s, %s", (type, call) => {
+    const r = expand(`type Json = string | number | Json[] | { [k: string]: Json };
+type Nest<T> = T | Nest<T>[] | Nest<Nest<T>>[];
+function is<A>(v: unknown): v is ${type} { return typeof v === "string"; }
+function f<A>(xs: A[], j: unknown, E: Eq<A>) { return ${call} && E.equals(xs[0], xs[1]); }
+export const all = f([1, 1], "a", eqId);`);
+    expect(copies(r.code), r.hints).toHaveLength(1);
+    expect(r.exports.all).toBe(true);
+  });
+
+  it("a type guard keeps the types of its code's callbacks", () => {
+    const r = expand(`interface Pt { x: number }
+/** @typeclass */
+interface Guard<A> { all(v: unknown): v is A[] }
+/** @impl Guard<Pt> */
+const guard: Guard<Pt> = { all: (v: Pt[]): v is Pt[] => v.every((p) => p.x > 0) };
+function f<A>(xs: { x: number }[], M: Guard<A>): number { return M.all(xs) ? 1 : 0; }
+export const all = f([{ x: 3 }], guard);`);
+    expect(copies(r.code), r.hints).toHaveLength(1);
+    expect(r.exports.all).toBe(1);
+  });
+
+  it("a type guard called where the call's type is hidden: no copy", () => {
+    const r = expand(`${POINT}
+function f<A>(xs: unknown[], M: Guard<A>): A[] {
+  const r: A[] = [];
+  for (const x of xs) { type Pt = string; const s: Pt = ""; if (M.is(x) && s === "") r.push(x); }
+  return r;
+}
+export const all = f([pt, 1], guard);`);
+    expect(r.hints).toContain("it has a 'Pt' of its own");
     expect(r.exports.all).toEqual([{ x: 1 }]);
   });
 
@@ -932,7 +969,7 @@ const guard: Guard<Pt> = { all: (v): v is Pt[] => Array.isArray(v) && v.length >
 function first<A>(v: unknown, M: Guard<A>): number { return M.all(v) ? M.show(v[0]) : 0; }
 export const all = first([{ x: 3 }], guard);
 export const a: A = { other: "" };`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toBe(3);
   });
 
@@ -968,7 +1005,7 @@ export const guard: Guard<Pt> = { is: (v): v is Pt => !!v && Object.keys(v as ob
     const r = expand(`${POINT}
 function shown<A>(x: unknown, M: Guard<A>): string { return M.is(x) ? M.show(x) : "none"; }
 export const all = [shown(pt, guard), shown("a", guard)];`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toEqual(["x1", "none"]);
   });
 
@@ -1040,7 +1077,7 @@ interface Info<A> { level(a: A): number; name(a: A): string; sign(a: A): number;
 const info: Info<number> = { level: () => 0, name: () => "num", sign: (a) => (a > 0 ? 1 : -1), yes: () => true, same: (a, b) => a === b };
 function f<A>(x: A, M: Info<A>): string { ${body} }
 export const all = f(1, info);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toBe(expected);
   });
 
@@ -1051,7 +1088,7 @@ interface Log<A> { log(a: A): void }
 const log: Log<number> = { log: () => 0 };
 function f<A>(x: A, M: Log<A>): number { const go = () => M.log(x); go(); return 1; }
 export const all = f(1, log);`);
-    expect(copies(r.code)).toHaveLength(1);
+    expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toBe(1);
   });
 
@@ -1097,7 +1134,44 @@ it("a name in the function that only looks like the call's type doesn't stop the
 const eqShape: Eq<Shape> = { equals: (a, b) => a.n === b.n };
 function f<A>(x: A, E: Eq<A>): boolean { const id = <Shape,>(s: Shape): Shape => s; return E.equals(id(x), x); }
 export const all = f<Shape>({ n: 1 }, eqShape);`);
-  expect(copies(r.code)).toHaveLength(1);
+  expect(copies(r.code), r.hints).toHaveLength(1);
+  expect(r.exports.all).toBe(true);
+});
+
+it.each([
+  [
+    "a value, for a namespace",
+    `declare namespace N { interface T { n: number } }
+/** @impl Eq<N.T> */
+const eq: Eq<N.T> = { equals: (a, b) => a.n === b.n };
+function f<A>(xs: A[], E: Eq<A>): boolean { const N = xs.length; const y: A = xs[0]; return N === 2 && E.equals(y, xs[1]); }
+export const all = f<N.T>([{ n: 1 }, { n: 1 }], eq);`,
+  ],
+  [
+    "a value of the body, for the type of a parameter",
+    `class Foo { static n = 1 }
+/** @impl Eq<typeof Foo> */
+const eq: Eq<typeof Foo> = { equals: (a, b) => a.n === b.n };
+function f<A>(x: A, E: Eq<A>): boolean { const Foo = "z"; return Foo === "z" && E.equals(x, x); }
+export const all = f<typeof Foo>(Foo, eq);`,
+  ],
+  [
+    "a type around the function",
+    `interface Shape { n: number }
+/** @impl Eq<Shape> */
+const eq: Eq<Shape> = { equals: (a, b) => a.n === b.n };
+const shape: Shape = { n: 1 };
+function outer(s: { n: number }) {
+  type Shape = string;
+  const z: Shape = "z";
+  function f<A>(x: A, E: Eq<A>): boolean { const y: A = x; return E.equals(y, x); }
+  return f(shape, eq) && z === "z";
+}
+export const all = outer(shape);`,
+  ],
+])("a name that means nothing to the copy doesn't stop it: %s", (_, source) => {
+  const r = expand(source);
+  expect(copies(r.code), r.hints).toHaveLength(1);
   expect(r.exports.all).toBe(true);
 });
 
@@ -1143,7 +1217,7 @@ const runs: Run<number> = {
 };
 function f<A>(x: A, M: Run<A>): A { return M.run(x, () => x); }
 export const all = [f(1, runs), log];`);
-  expect(copies(r.code)).toHaveLength(1);
+  expect(copies(r.code), r.hints).toHaveLength(1);
   expect(r.exports.all).toEqual([1, ["one", "end"]]);
 });
 
@@ -1158,6 +1232,6 @@ let calls = 0;
 const flaky = (): number => { if (++calls < 3) throw new Error("no"); return calls; };
 function attempt<A>(k: () => A, R: Retry<A>): A { return R.run(k); }
 export const all = attempt(flaky, retry);`);
-  expect(copies(r.code)).toHaveLength(1);
+  expect(copies(r.code), r.hints).toHaveLength(1);
   expect(r.exports.all).toBe(3);
 });
