@@ -15,4 +15,6 @@ export interface Named {
 const named: Named = { name: "Ada" };
 export const shown = named.show();
 export const logged = named.clone().info();
+// What `show` returns is only known once it is expanded, so not whether that has an `info` itself.
+export const unknown = /*!TS9999*/named.show()./*!TS2339@expanded*/info();
 export const wrong = named./*!TS2339*/equals(named);

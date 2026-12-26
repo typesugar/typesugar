@@ -85,8 +85,11 @@ import {
  *
  * Suppresses TS2339 (and TS2551, the same error with a "did you mean"
  * suggestion: `user.info()` where `user` has `infos`) when the "missing"
- * property is actually an extension method that the transformer will rewrite
- * at emit time. Checks both:
+ * property is a typeclass's method (`p.equals(q)`), or an extension method that
+ * the transformer will rewrite at emit time. TypeScript is given most extension
+ * calls as function calls (transformer-core's function-calls.ts), so this is for
+ * a host that doesn't do that, and for what is left (an extension on what a
+ * typeclass's method returns). Of extensions, checks both:
  * - The standalone extension registry (from `@extension`)
  * - Import-scoped resolution (any imported function whose name matches and whose
  *   first parameter accepts the receiver type, generic parameters erased to
@@ -1388,7 +1391,8 @@ export function createLabelImportRule(): DiagnosticSuppressionRule {
 /**
  * Create the ExtensionImport diagnostic suppression rule (PEP-064 Wave 2).
  *
- * TypeScript doesn't count an extension call as a use of the import that
+ * TypeScript doesn't count an extension call that is still written as a method
+ * (see {@link createExtensionMethodCallRule}) as a use of the import that
  * provides it, so under `noUnusedLocals` `import { clamp }` used only as
  * `n.clamp(0, 1)`, or a tagged `/** @extension *\/ import { log }` used only
  * as `user.info()`, is reported unused (6133/6192/6196). After expansion the

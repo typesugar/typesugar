@@ -439,12 +439,16 @@ log(${expr});`
 });
 
 describe("a receiver whose type can't be told", () => {
-  const warning = (name: string, method: string) =>
+  const report = (severity: string) => (name: string, method: string) =>
     expect.stringMatching(
       new RegExp(
-        `^warning: .*can't tell the type of ${name}, so it left '\\.${method}\\(\\)' as it is`
+        `^${severity}: .*can't tell the type of ${name}, so it left '\\.${method}\\(\\)' as it is`
       )
     );
+  /** Something that the value could be has the method. */
+  const warning = report("warning");
+  /** Nothing is known of the value. */
+  const error = report("error");
   const it_ = "the value it is called on";
 
   it.each([
@@ -467,8 +471,8 @@ describe("a receiver whose type can't be told", () => {
       it_,
       "mapAll",
     ],
-  ])("is a warning when an extension has that name: %s", (body, name, method) => {
-    expect(run(body).diagnostics).toEqual([warning(name, method)]);
+  ])("is an error when an extension has that name: %s", (body, name, method) => {
+    expect(run(body).diagnostics).toEqual([error(name, method)]);
   });
 
   describe("keeps a method of its own, though an extension has the name", () => {
@@ -477,17 +481,23 @@ import { label, byId, loadFirst, boxed, mergeAll, freezeFirst, elementOf, held, 
 const items = [new Item(1)];
 const same = (i: Item) => i;
 `;
-    it.each([
-      `items.held().pluck("item")[0]`,
-      `items.held().only()`,
-      `items.mergeAll({ n: 1 })`,
-      `new Item(1).withTag("t")`,
-      `items.held().withTag("t").value.item`,
-    ])("%s", (expr) => {
-      const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
-      expect(logged).toEqual(["own 1"]);
-      expect(diagnostics).toEqual([warning(it_, "label")]);
-    });
+    it.each([`items.held().only()`, `items.mergeAll({ n: 1 })`, `new Item(1).withTag("t")`])(
+      "%s",
+      (expr) => {
+        const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
+        expect(logged).toEqual(["own 1"]);
+        expect(diagnostics).toEqual([warning(it_, "label")]);
+      }
+    );
+
+    it.each([`items.held().pluck("item")[0]`, `items.held().withTag("t").value.item`])(
+      "%s, with an error, as nothing is known of it",
+      (expr) => {
+        const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
+        expect(logged).toEqual(["own 1"]);
+        expect(diagnostics).toEqual([error(it_, "label")]);
+      }
+    );
 
     it.each([
       `items.firstOf()!`,
@@ -529,7 +539,7 @@ const same = (i: Item) => i;
         `${ITEMS}export const f = async () => (await items.loadFirst()).label();`
       );
       expect(code).toContain("(await loadFirst(items)).label()");
-      expect(diagnostics).toEqual([warning(it_, "label")]);
+      expect(diagnostics).toEqual([error(it_, "label")]);
     });
 
     it("a value declared any, without a warning", () => {
@@ -546,13 +556,10 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
     it.each([
       // An element, also of an object of which the type says no more than `object`.
       `[new Tagged()].head()!`,
-      `[{ owner: new Tagged() }].head()!.owner`,
       `[new Tagged()].sortBy((t) => t.id).head()!`,
       `[new Tagged()].sortBy((t) => t.id).slice(0).firstTagged("t")`,
       `[new Tagged()].chunk(2)[0].firstOf()!`,
-      `({ owner: new Tagged() }).omit(["id" as never]).owner`,
       // A property by its key, a function's result, a type argument that is written, a class.
-      `({ item: new Tagged() }).prop("item")`,
       `({ item: new Tagged() }).mapOne((h: { item: Tagged }) => h.item)`,
       `"x".decode<Tagged>()`,
       `"x".resolveBy(Tagged)`,
@@ -562,12 +569,22 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
       expect(diagnostics).toEqual([warning(it_, "tagOf")]);
     });
 
+    it.each([
+      `[{ owner: new Tagged() }].head()!.owner`,
+      `({ owner: new Tagged() }).omit(["id" as never]).owner`,
+      `({ item: new Tagged() }).prop("item")`,
+    ])("the value's own method runs, with an error: %s", (expr) => {
+      const { logged, diagnostics } = run(`${MADE_HEAD}log(${expr}.tagOf());`);
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([error(it_, "tagOf")]);
+    });
+
     it("also from a variable that is given it later", () => {
       const { logged, diagnostics } = run(
         `${MADE_HEAD}let v = [{ id: 1 }].head()!;\nv = new Tagged();\nlog(v.tagOf());`
       );
       expect(logged).toEqual(["own"]);
-      expect(diagnostics).toEqual([warning("'v'", "tagOf")]);
+      expect(diagnostics).toEqual([error("'v'", "tagOf")]);
     });
 
     it("also from a variable", () => {
@@ -637,7 +654,7 @@ log(v.${method}());`);
   ])("a variable that is given another kind of value: %s", (body, value) => {
     const { logged, diagnostics } = run(`${body}\nlog(v.shout());`);
     expect(logged).toEqual([value]);
-    expect(diagnostics).toEqual([warning("'v'", "shout")]);
+    expect(diagnostics).toEqual([error("'v'", "shout")]);
   });
 
   it.each([
@@ -686,7 +703,6 @@ const grid = [[1, 2], [3]];
       `ms.take(2).firstOf()!`,
       `ms.chunk(2)[0].head()!`,
       // An array that isn't read, through an extension that returns what it is given.
-      `ms.sortBy((m) => 1).copy()[0]!`,
       `ms.sortBy((m) => 1).copy().firstOf()!`,
       // Two calls of one function, whose type parameters are the same.
       `plain.mapAll((p) => p).headOf(ms.mapAll((m) => m))!`,
@@ -715,9 +731,7 @@ const grid = [[1, 2], [3]];
       `plain.tagged().firstOf()!`,
       // A part of the value that is none of its elements, and a class that nothing was given of.
       `({ value: ms[0] }).valueOf_()!`,
-      `plain[0].bought()!`,
       // Any key of a record, and functions under names that the call gives.
-      `(((): Record<string, Money> => ({ a: ms[0] }))()).prop("a")!`,
       `(["clone"] as const).fromNames(() => () => "own")!`,
       `((): Record<string, () => string>[] => [{ clone: () => "own" }])().head()!`,
     ])("the value's own method runs, with a warning: %s", (expr) => {
@@ -726,9 +740,18 @@ const grid = [[1, 2], [3]];
       expect(diagnostics).toEqual([warning(it_, "clone")]);
     });
 
+    it.each([
+      `ms.sortBy((m) => 1).copy()[0]!`,
+      `plain[0].bought()!`,
+      `(((): Record<string, Money> => ({ a: ms[0] }))()).prop("a")!`,
+    ])("the value's own method runs, with an error: %s", (expr) => {
+      const { logged, diagnostics } = run(`${PARTS_HEAD}log(${expr}.clone());`);
+      expect(logged).toEqual(["own"]);
+      expect(diagnostics).toEqual([error(it_, "clone")]);
+    });
+
     /** Each way in which a type comes to a result that none of its arguments shows. */
     it.each([
-      `"money".repo().find("money")!`,
       `"money".repo().all("money")[0]!`,
       `"money".byDefault()!`,
       `"money".byAliasDefault()!`,
@@ -738,7 +761,6 @@ const grid = [[1, 2], [3]];
       `"money".getter().get()`,
       `({ id: 1 }).codec().held()`,
       `((): Record<number, Money> => ({ 5: ms[0] }))().anyOf()!`,
-      `((): Record<number, Money> => ({ 5: ms[0] }))().prop(5)!`,
       `({ a: ms[0] }).oneOf()!`,
       `stream.latest()!`,
       `((x: { v: Money }) => x.v.id).fieldOf()!`,
@@ -755,6 +777,22 @@ log((async () => ${expr}.clone())());`
         );
         expect(await Promise.all(logged)).toEqual(["own"]);
         expect(diagnostics).toEqual([warning(it_, "clone")]);
+      }
+    );
+
+    it.each([
+      `"money".repo().find("money")!`,
+      `((): Record<number, Money> => ({ 5: ms[0] }))().prop(5)!`,
+    ])(
+      "the value's own method runs, with an error, where only a declaration says it: %s",
+      async (expr) => {
+        const { logged, diagnostics } = run(
+          `${PARTS_HEAD}
+import { repo, byDefault, byAliasDefault, byImport, fetchIt, obtain, getter, codec, anyOf, oneOf, stream, latest, fieldOf, key, inject, twin, flattened, later } from "./parts";
+log((async () => ${expr}.clone())());`
+        );
+        expect(await Promise.all(logged)).toEqual(["own"]);
+        expect(diagnostics).toEqual([error(it_, "clone")]);
       }
     );
 
@@ -782,12 +820,20 @@ log((async () => ${expr}.clone())());`
       `"x".kept(new Wallet()).list`,
       `"x".kept(new Wallet().nonEmpty()!).list`,
       `[{ lines: new Wallet() }].linesOf()!`,
-      `"x".shelf().put(new Wallet())`,
     ])("a list of a class of its own keeps its method, with a warning: %s", (expr) => {
       const { logged, diagnostics } = run(`${PARTS_HEAD}${LISTS}log(${expr}.clone());`);
       expect(logged).toEqual(["own"]);
       expect(diagnostics).toEqual([warning(it_, "clone")]);
     });
+
+    it.each([`"x".shelf().put(new Wallet())`])(
+      "a list of a class of its own keeps its method, with an error: %s",
+      (expr) => {
+        const { logged, diagnostics } = run(`${PARTS_HEAD}${LISTS}log(${expr}.clone());`);
+        expect(logged).toEqual(["own"]);
+        expect(diagnostics).toEqual([error(it_, "clone")]);
+      }
+    );
 
     it("also from a variable, and under another name than the field's", () => {
       const { logged, diagnostics } = run(
@@ -922,11 +968,11 @@ log(first.entries());`);
     expect(logged).toEqual([1]);
   }, 10_000);
 
-  it("a variable that starts as a part of a result, and is given another value, is a warning", () => {
+  it("a variable that starts as a part of a result, and is given another value, is an error", () => {
     const { diagnostics } = run(
       `export const f = () => { let n = "a".toTeam().people[0].age; n++; return n.twice(); };`
     );
-    expect(diagnostics).toEqual([warning("'n'", "twice")]);
+    expect(diagnostics).toEqual([error("'n'", "twice")]);
   });
 
   describe("overloads and rest parameters", () => {
@@ -936,8 +982,6 @@ const plain = { id: 1 };
 `;
     it.each([
       `"x".find("tagged")!`,
-      `(await "x".openLater("tagged"))`,
-      `"x".sized("tagged").length`,
       `plain.mix({ z: 1 }, new Tagged())!`,
       `plain.mix(...[{ z: 1 }, new Tagged()])!`,
       `(undefined as { id: number } | undefined).orElse(plain, new Tagged())!`,
@@ -946,6 +990,15 @@ const plain = { id: 1 };
       expect(code).toMatch(/\.tagOf\(\)/);
       expect(diagnostics).toEqual([warning(it_, "tagOf")]);
     });
+
+    it.each([`(await "x".openLater("tagged"))`, `"x".sized("tagged").length`])(
+      "another overload can make the value, of which nothing is known: %s",
+      (expr) => {
+        const { code, diagnostics } = run(`${OPEN}export const f = async () => ${expr}.tagOf();`);
+        expect(code).toMatch(/\.tagOf\(\)/);
+        expect(diagnostics).toEqual([error(it_, "tagOf")]);
+      }
+    );
 
     it("the result of the call itself has the type of the first that fits", () => {
       const { logged, diagnostics } = run(`${OPEN}log("x".open("plain").tagOf());`);
@@ -976,7 +1029,7 @@ log(${expr});`);
     `(first ? names?.firstOf() : "x")?.shout()`,
   ])("a value that a call after a `?.` can make: %s", (expr) => {
     const { diagnostics } = run(`export const f = (names?: string[], first?: string) => ${expr};`);
-    expect(diagnostics).toEqual([warning(it_, "shout")]);
+    expect(diagnostics).toEqual([error(it_, "shout")]);
   });
 
   it("is no warning for a name that a built-in type has a method of", () => {
@@ -995,9 +1048,7 @@ log(orders.mapAll((o) => o.lines.map((n: number) => n)));`);
     [`const v = ["a"].mapAll(String).map((s) => s.shout());`, "'s'"],
     [`const v = ["a"].mapAll((s) => { const [first] = [s]; return first.shout(); });`, "'first'"],
   ])("the parameter of a function that an extension call takes: %s", (body, name) => {
-    expect(run(`export const f = () => { ${body} };`).diagnostics).toEqual([
-      warning(name, "shout"),
-    ]);
+    expect(run(`export const f = () => { ${body} };`).diagnostics).toEqual([error(name, "shout")]);
   });
 
   it.each([
@@ -1017,16 +1068,14 @@ log(orders.mapAll((o) => o.lines.map((n: number) => n)));`);
       `const on = <T, R>(t: T, f: (t: T) => R) => f(t); const f = () => on("a".toTeam(), (t) => t.name.shout());`,
     ],
   ])("what sugar made, kept in a property, returned or made elsewhere: %s", (body) => {
-    expect(run(body).diagnostics).toEqual([
-      expect.stringMatching(/^warning: .*can't tell the type/),
-    ]);
+    expect(run(body).diagnostics).toEqual([expect.stringMatching(/^error: .*can't tell the type/)]);
   });
 
   it("an element that can be undefined is one, and with a `!` it is not", () => {
     const options = { noUncheckedIndexedAccess: true };
     expect(
       run(`export const f = () => "a".toTeam().people[0].name.shout();`, options).diagnostics
-    ).toEqual([warning(it_, "shout")]);
+    ).toEqual([error(it_, "shout")]);
     const { logged, diagnostics } = run(`log("a".toTeam().people[0]!.name.shout());`, options);
     expect(diagnostics).toEqual([]);
     expect(logged).toEqual(["ANN!"]);

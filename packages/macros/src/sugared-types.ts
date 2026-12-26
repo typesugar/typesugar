@@ -72,12 +72,14 @@ export interface RewrittenCall {
 
 /** An expression's type, or the innermost part of it that has none. */
 export type SugaredType =
-  | (KnownType & { unknown?: undefined; isAny?: undefined; declared?: undefined })
+  | (KnownType & Partial<Record<"unknown" | "isAny" | "mayHaveOwn" | "declared", undefined>>)
   | (Partial<Record<keyof KnownType, undefined>> & {
       unknown: ts.Expression;
       /** What the part reads or calls is declared to be `any`. */
       isAny?: boolean;
-      /** The type that programs rely on (`KnownType.isDirect`), of a value that may have the method. */
+      /** Something that the value could be has the method that is called on it. */
+      mayHaveOwn?: boolean;
+      /** The type that programs rely on (`KnownType.isDirect`), of a value that `mayHaveOwn`. */
       declared?: ts.Type;
     });
 
@@ -123,7 +125,11 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
   // `null` after a `?.`: nothing is ever there to call it on.
   if (found.type && !saysWhatItIs(found.type)) return { unknown: receiver };
   if (!found.type || !mayHaveOwn(host.checker, found, call.expression)) return found;
-  return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
+  return {
+    unknown: receiver,
+    mayHaveOwn: true,
+    declared: found.isDirect ? found.type : undefined,
+  };
 }
 
 /** `value`, that of the expression before `link`, as `link` has it: after a `?.`, it isn't missing. */

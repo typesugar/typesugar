@@ -302,11 +302,9 @@ Some(5).map((n) => n * 2);
 
 ### Unused imports and unused tags
 
-TypeScript doesn't count `n.clamp(0, 100)` as a use of `clamp`, so under `noUnusedLocals` an
-import used only through extension calls would be reported unused. `typesugar check` and the
-editor hide that report when every name it is about serves an extension call in the file
-(the ExtensionImport suppression rule), or a JSDoc `@derive` tag; a name nothing uses is still
-reported. The same goes for a file's own `@extension` function, object or namespace.
+An import used only through extension calls is used: `n.clamp(0, 100)` is a call of `clamp`. So is one that only
+a JSDoc `@derive` tag uses, and a file's own `@extension` function, object or namespace. Under `noUnusedLocals`,
+`typesugar check` and the editor report only a name that nothing uses.
 
 An `@extension` tag that enables nothing gets a warning: no call in the file goes through a
 member of that import (the import only binds functions, which need no tag; it is an
@@ -498,17 +496,15 @@ knows less. That is the case:
   `seq:` block binds;
 - after a `?.` in a JavaScript file.
 
-A call on a value whose type it can't tell then stays as written, with a warning, because it fails at run time
-unless the value has the method itself. Examples are a call on a loop variable, on one element of a generic
-result, or on a value that another file exports without a type annotation. Annotate a variable to settle it:
+A call on a value of which it knows nothing is then an error. Examples are a call on a loop variable, or on a
+value that another file exports without a type annotation. It is a warning where the value may well have the method
+itself: the call stays as written, and fails at run time if the value doesn't have it. Annotate a variable to settle
+it:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);
 sorted.sum(); // → sum(sorted)
 ```
-
-An import used only through method syntax is used: `typesugar check` and `typesugar build`
-don't report it under `noUnusedLocals`.
 
 ## Optional Chaining
 
