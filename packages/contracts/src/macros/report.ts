@@ -13,6 +13,7 @@ import {
   recordContractCondition,
   type ContractConditionRecord,
   type MacroContext,
+  sourceTextOf,
 } from "@typesugar/core";
 import type { BodyProof } from "../prover/body-facts.js";
 import type { ProofResult } from "../prover/index.js";
@@ -75,7 +76,7 @@ function positioned(node: ts.Node | undefined): ts.Node | undefined {
 function textOf(node: ts.Node, file: ts.SourceFile): string {
   const source = positioned(node);
   const text = source
-    ? source.getText(file)
+    ? sourceTextOf(source, file)
     : ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, file);
   return text.replace(/\s+/g, " ").trim();
 }

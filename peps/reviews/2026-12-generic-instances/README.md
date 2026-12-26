@@ -238,10 +238,10 @@ On a machine with other work (load 13–27), so compare times only within a tabl
 node --require ./count-calls.cjs node_modules/typesugar/dist/cli.js check
 ```
 
-| Example     | Checker calls in the copy, 0.5.0 | In the repo, all packages built: before Wave 1 | With Wave 1 | Change |
-| ----------- | -------------------------------: | ---------------------------------------------: | ----------: | -----: |
-| `fp-domain` |                           11,344 |                                         12,061 |      11,563 |  −4.1% |
-| `rest-api`  |                            3,571 |                                          4,999 |       5,391 |  +7.8% |
+| Example     | Checker calls in the copy, 0.5.0 | In the repo, all packages built: `main` with #333 | With Wave 1 | Change |
+| ----------- | -------------------------------: | ------------------------------------------------: | ----------: | -----: |
+| `fp-domain` |                           11,344 |                                            12,999 |      12,360 |  −4.9% |
+| `rest-api`  |                            3,571 |                                             5,247 |       5,597 |  +6.7% |
 
 The limit is on the last column. The copy couldn't import every package, so it asked fewer questions, and it isn't comparable with a count in the repo.
 

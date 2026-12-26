@@ -122,6 +122,7 @@ export {
   reusableSourceFile,
 } from "./expanded-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
+export { leftAsMethod, NO_SURE_VALUE, type LeftAsMethod } from "./left-method-calls.js";
 export type { ErrorsIfOptional } from "./structural-uses.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
@@ -169,3 +170,7 @@ export {
 // @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
 // is found from its declaration, not its name).
 export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
+
+// Calls of extensions written as calls of functions, before the program that is
+// expanded is made: `p.same(q)` as `same(p, q)`, so that TypeScript infers its types.
+export { FunctionCalls, type WrittenFile } from "./function-calls.js";

@@ -1,6 +1,6 @@
-// Extension and typeclass method calls. The default check hides TS2339 on the
-// method, then checks an extension call's arguments and result, but not a
-// callback's body, and nothing of a derived instance's call.
+// Extension and typeclass method calls. The default check has an extension call
+// as the function call it is. It hides TS2339 on a typeclass's method, and checks
+// nothing of a derived instance's call.
 import { clamp, each } from "./extensions.js";
 import type { Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq";
@@ -9,7 +9,7 @@ const n: number = 5;
 export const ok = n.clamp(1, 2);
 export const argument = n.clamp(/*!TS2345*/"a", 2);
 export const /*!TS2322*/result: string = n.clamp(1, 2);
-export const callback = [1, 2].each((x) => x./*!TS2339@expanded*/foo);
+export const callback = [1, 2].each((x) => x./*!TS2339*/foo);
 
 /** @derive(Eq) */
 export interface Point { x: number }

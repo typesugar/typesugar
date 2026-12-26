@@ -37,6 +37,7 @@ import {
   MacroContext,
   declaredExportOf,
   isSyntheticNode,
+  sourceTextOf,
 } from "@typesugar/core";
 import { getContractConfig, shouldEmitCheck } from "../config.js";
 import { normalizeExpression } from "../parser/predicate.js";
@@ -186,7 +187,7 @@ function entryFunctionOf(
  */
 function safeGetText(node: ts.Expression): string {
   try {
-    const text = node.getText?.();
+    const text = sourceTextOf(node);
     if (text) return text;
   } catch {
     // Factory-created nodes throw on getText()

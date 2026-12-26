@@ -1020,4 +1020,97 @@ declare const dog: Dog;
       `[TS9001] No instance found for \`${tc}<Dog, void>\``
     );
   });
+
+  // Where the `null` comes from decides, not only that it is one.
+  const FORMS = `${HANDLERS}
+export function get<A, B>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function dflt<A, B = null>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function undef<A, B = undefined>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function none<A, B = []>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function opt<A, B = null>(a: A, b?: B, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function prop<A, B = null>(a: A, o: { v?: B }, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function limit<A, B extends null>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function list<A, B = null>(a: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function some<A, B>(a: A, bs: Exclude<B, null>[], H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function made<A, B>(a: A, f: () => B, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function done<A, B>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function doneOr<A, B = null>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function both<A, B>(a: A, bs: B[], f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
+`;
+  const PART = `/** @typeclass */ export interface Part<In, Out> { put(a: In, b: Out): string; part(a: In): Partial<Out> }
+/** @impl */ export const part: Part<Dog, string | null> = { put: () => "", part: () => "x" };
+export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = implicit()): void { f(H.part(a) as B); }
+`;
+  const inForms = (line: string) => mainOf({ "main.ts": `${FORMS}${PART}${line}\n` });
+
+  it.each([
+    ["a default", "export const r = dflt(dog);", "Handler<Dog, null>"],
+    ["a default undefined", "export const r = undef(dog);", "Handler<Dog, undefined>"],
+    ["a default []", 'export const r = none("a");', "Handler<string, []>"],
+    ["a default, without the argument", "export const r = opt(dog);", "Handler<Dog, null>"],
+    ["a default, without the property", "export const r = prop(dog, {});", "Handler<Dog, null>"],
+    ["a constraint", "export const r = limit(dog);", "Handler<Dog, null>"],
+    ["a variable's type", "export const r: null = get(dog);", "Handler<Dog, null>"],
+    ["a property's type", "export const r: { v: null } = { v: get(dog) };", "Handler<Dog, null>"],
+    ["a parameter's type", "export const r = ((x: null) => x)(get(dog));", "Handler<Dog, null>"],
+    ["a result's type", "export function f(): null { return get(dog); }", "Handler<Dog, null>"],
+    ["a result never", "export function f(): never { return get(dog); }", "Handler<Dog, never>"],
+    [
+      "a promise's result",
+      "export async function f(): Promise<void> { return get(dog); }",
+      "Handler<Dog, void | PromiseLike<void>>",
+    ],
+    ["an assertion", "export const r = get(dog) as null;", "Handler<Dog, null>"],
+    ["what a callback takes", "export const r = done(dog, (b: null) => {});", "Handler<Dog, null>"],
+    [
+      "what a callback takes, beside []",
+      "export const r = both(dog, [], (b: null) => {});",
+      "Handler<Dog, null>",
+    ],
+    [
+      "what a callback takes, for an instance that can give more",
+      "parted(dog, (b: null) => {});",
+      "Part<Dog, null>",
+    ],
+    [
+      "a default that a callback takes",
+      "export const r = doneOr(dog, (b) => {});",
+      "Handler<Dog, null>",
+    ],
+    [
+      "a result, beside a parameter of the function",
+      "export function f<A, T>(a: A, H: Handler<A, T> = implicit()): null { return get(a); }",
+      "Handler<A, null>",
+    ],
+    [
+      "a default, beside a parameter of the function",
+      "export function f<A, T>(a: A, H: Handler<A, T> = implicit()): null { return prop(a, {}); }",
+      "Handler<A, null>",
+    ],
+  ])("has no instance for another type when it comes from %s", (_, line, type) => {
+    expect(inForms(line).said).toContain(`[TS9001] No instance found for \`${type}\``);
+  });
+
+  it.each([
+    ["nothing", "export const r = get(dog);"],
+    ["a wider result", "export const r: string | null = get(dog);"],
+    ["a result unknown", "export const r: unknown = get(dog);"],
+    ["a result void", "export const r = (): void => get(dog);"],
+    ["a result readonly", 'export const r: readonly string[] = get("a");'],
+    ["an empty list", "export const r = list(dog, []);"],
+    ["an empty list of a type that isn't followed", "export const r = some(dog, []);"],
+    ["an empty list and a result", "export const r: null = list(dog, []);"],
+    ["an argument undefined", "export const r = opt(dog, undefined);"],
+    ["a property null", "export const r = prop(dog, { v: null });"],
+    ["an empty value, for an instance that can give more", "parted(dog, () => {}, null);"],
+    ["arguments that are spread", "const two: [Dog, null] = [dog, null]; call(...two);"],
+    ["what a callback gives", "export const r = made(dog, () => null);"],
+    ["a callback without a type, beside []", "export const r = both(dog, [], (b) => {});"],
+    [
+      "a parameter of the function",
+      "export function f<A, T>(a: A, H: Handler<A, T> = implicit()): T | null { return get(a); }",
+    ],
+  ])("but has one when it comes from %s", (_, line) => {
+    expect(inForms(line).said).not.toContain("error");
+  });
 });

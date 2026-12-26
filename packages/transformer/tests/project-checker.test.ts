@@ -107,6 +107,8 @@ function filesOf(folder: string, under = ""): Record<string, string> {
 
 interface Run {
   code: number | null;
+  stdout: string;
+  /** What it wrote to stdout, then to stderr. */
   output: string;
 }
 
@@ -117,11 +119,12 @@ function runCli(dir: string, args: string[], env: Record<string, string> = {}): 
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
+    // One after the other: what comes first from two pipes is up to the system.
+    let [stdout, stderr] = ["", ""];
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("close", (code) => resolve({ code, stdout, output: stdout + stderr }));
   });
 }
 
@@ -357,6 +360,13 @@ const encoded = <A, B>(a: A, other: B, C: Codec<A, B> = implicit()): B => C.to(a
 /** @derive(Eq, Clone, Json) */
 export interface Cart { items: Map<string, Set<Money>>; color?: Color; tags: string[]; note: string | null; rates: Rates }
 /** @derive(Clone) */ export interface Hook { n: number; run?: (() => void) | null }
+/** @derive(Clone) */ export interface Event { at: Date; bytes: Uint8Array; span: [Date, Set<number>] }
+/** @impl */ export function eqLabelled<A, B>(a: Eq<A>, b: Eq<B>): Eq<[label: A, of: B, n: number]> {
+  return { equals: (x, y) => a.equals(x[0], y[0]) && b.equals(x[1], y[1]), notEquals: () => false };
+}
+export const pair = summon<Eq<[Set<string>, number]>>();
+export const row = summon<Eq<readonly [string, Money[]]>>();
+export const labelled = summon<Eq<[string, Money, number]>>();
 export const outcome = summon<Eq<Outcome>>();
 export const deep = summon<Eq<ReadonlyMap<Color, readonly Money[]>>>();
 export const box = summon<Eq<Box<"a" | "b">>>();
@@ -370,6 +380,25 @@ import type { Eq } from "@typesugar/std";
 /** @derive(Eq, Clone, Json) */ export interface Money { cents: number }
 export type Rates = Record<string, number>;
 /** @typeclass */ export interface Codec<A, B> { to(a: A): B }
+`;
+
+  /** Calls that are written as calls of functions, by the types that a checker has for them. */
+  const IMPLICITS = `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+/** @derive(Eq) */ export interface Place { x: number; near?: Place }
+/** @extension */
+function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+/** @extension */
+function kept<A>(self: A, E: Eq<A> = implicit()): A { E.equals(self, self); return self; }
+/** @extension */
+function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
+  return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
+}
+export const sames = (p: Place, q: Place) => [p.same(q), p.kept().same(q), (1).same(2), "a".same("b")];
+export const each = (ps: Place[]) => ps.uniq().map((p) => [p].uniq().map((q) => q.kept()));
+export const maybe = (p?: Place) => [p?.same({ x: 1 }), p?.near?.same({ x: 1 }), p?.near?.kept().same(p)];
+export const later = async (p?: { at: Place }, q?: Promise<Place>) => p?.at.same((await q)!);
+export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
 `;
 
   it.concurrent.each<[string, () => Record<string, string>, number]>([
@@ -389,6 +418,7 @@ export type Rates = Record<string, number>;
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
         "chains.ts": CHAINS,
+        "implicits.ts": IMPLICITS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,
@@ -1041,7 +1071,7 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       expect(code).toBe(1);
     }
     expect(runs[0].output).toContain("error TS9706");
-    const { diagnostics } = JSON.parse(runs[1].output.replace(/^[^{]*/, ""));
+    const { diagnostics } = JSON.parse(runs[1].stdout);
     expect(diagnostics).toEqual([expect.objectContaining({ code: "TS9706", severity: "error" })]);
     // Nothing is written from what the macro made: no output, declarations or cache.
     const written = ["out", "cache", ".typesugar-cache"]

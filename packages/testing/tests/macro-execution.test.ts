@@ -1014,8 +1014,8 @@ describe("assert() — the diagram", () => {
   });
 
   it("reads through a call the expansion rewrote", () => {
-    // `xs.uniq()` becomes `uniq(xs)`, which has no source position, inside
-    // nodes that keep theirs.
+    // `xs.uniq()` is written as `uniq(xs)`. Its value belongs under the method's
+    // name, and the receiver's under the receiver, where the user wrote them.
     const conditions = {
       property: "xs.uniq().length === 9",
       element: "xs.uniq()[1] === 9",
@@ -1054,23 +1054,27 @@ describe("assert() — the diagram", () => {
     const diagrams = Object.keys(conditions).map((name) => diagramOf(messageOf(exports[name])));
     expect(diagrams.join("\n")).toMatchInlineSnapshot(`
       "  assert(xs.uniq().length === 9)
-               |         |      |
-               |         2      false
+               |  |      |      |
+               |  |      2      false
+               |  [1,2]
                [1,2,2]
 
         assert(xs.uniq()[1] === 9)
-               |        |   |
-               |        2   false
+               |  |     |   |
+               |  |     2   false
+               |  [1,2]
                [1,2,2]
 
         assert(xs.uniq().indexOf(2) === 9)
-               |         |          |
-               |         1          false
+               |  |      |          |
+               |  |      1          false
+               |  [1,2]
                [1,2,2]
 
         assert(xs.uniq()["indexOf"](2) === 9)
-               |        |              |
-               |        1              false
+               |  |     |              |
+               |  |     1              false
+               |  [1,2]
                [1,2,2]
 
         assert(n.adder()(1) === 9)
@@ -1079,44 +1083,46 @@ describe("assert() — the diagram", () => {
                3
 
         assert(n.twice() + n.twice() === 9)
-               |         | |         |
-               3         | 3         false
+               | |       | | |       |
+               3 6       | 3 6       false
                          12
 
         assert((n.twice() ? n.twice() : 0) === 9)
-               ||         | |              |
-               6|         6 3              false
+               || |       | | |            |
+               6| 6       6 3 6            false
                 3
 
         assert(n.twice() > 9 ? n.twice() : 0)
-               |         |   |
-               3         |   0
+               | |       |   |
+               3 6       |   0
                          false
 
         assert(xs.first()! === 9)
-               |           |
-               |           false
+               |  |        |
+               |  1        false
                [1,2,2]
 
         assert(xs.uniq()!.length === 9)
-               |          |      |
-               |          2      false
+               |  |       |      |
+               |  |       2      false
+               |  [1,2]
                [1,2,2]
 
         assert(n.twice() === 6 && xs.uniq().length === 9)
-               |         |     |  |         |      |
-               3         |     |  |         2      false
-                         true  false
+               | |       |     |  |  |      |      |
+               3 6       |     |  |  |      2      false
+                         true  false [1,2]
                                   [1,2,2]
 
         assert(!n.twice())
-               ||
-               |3
+               || |
+               |3 6
                false
 
         assert(xs.uniq()?.length === 9)
-               |          |      |
-               |          2      false
+               |  |       |      |
+               |  |       2      false
+               |  [1,2]
                [1,2,2]
       "
     `);

@@ -141,6 +141,19 @@ console.log("showNum.show(123):", showNum.show(123));
 console.log("eqNum.equals(1, 1):", eqNum.equals(1, 1));
 
 // ----------------------------------------------------------------------------
+// 8. Extensions - x.f(y) is always f(x, y)
+// ----------------------------------------------------------------------------
+
+/** @extension */
+function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
+  return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
+}
+
+// The method call gets the same instance: uniq([1, 2, 2, 3], eqNumber)
+console.log("\n--- Extensions ---");
+console.log("[1, 2, 2, 3].uniq():", [1, 2, 2, 3].uniq());
+
+// ----------------------------------------------------------------------------
 // Summary of transformations:
 //
 // Input:

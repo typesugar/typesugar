@@ -36,9 +36,11 @@ import {
   cloneWithoutComments,
   TypeclassRefSet,
   sameTypeclassRef,
+  type MacroDefinition,
   type TypeclassRef,
 } from "@typesugar/core";
 
+import { startsMacroChain } from "./import-resolution.js";
 import { chainsOf } from "./optional-chain.js";
 import {
   receiverTypeAt,
@@ -160,15 +162,11 @@ export function tryResolveTypeclassMethod(
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
 
-  // A call receiver that is itself an expression-macro invocation
-  // (`someMacro(...).method(...)`) is never typeclass method sugar.
-  if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
-    const calleeName = receiver.expression.text;
-    const calleeMacro = resolveMacroFromSymbol(receiver.expression, calleeName, "expression");
-    if (calleeMacro) {
-      return undefined;
-    }
-  }
+  // The call of a macro that takes the whole chain (`match(x).case(p)`) is never
+  // typeclass method sugar.
+  const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
+    resolveMacroFromSymbol(callee, name, "expression");
+  if (startsMacroChain(ctx, receiver, resolve)) return undefined;
 
   let receiverType = receiverTypeAt(ctx, node as MethodCall);
   // `const c = p.clone(); c.equals(p)`: `c` is typed from a call the checker
@@ -398,11 +396,19 @@ export function rewrittenSugarCall(
     found = typeclass;
     result = view.type;
   }
-  if (!found) return undefined;
+  return found && { type: returnedByMethod(ctx, found, methodName, result) };
+}
 
-  const def = getOpMapForTypeclass(ctx.program, found)?.def;
+/** What a method of `typeclass` returns, for the type of its instance: known where it is that type (`clone(a: A): A`). */
+export function returnedByMethod(
+  ctx: MacroContextImpl,
+  typeclass: TypeclassRef,
+  methodName: string,
+  type: ts.Type | undefined
+): ts.Type | undefined {
+  const def = getOpMapForTypeclass(ctx.program, typeclass)?.def;
   const method = def?.methods.find((m) => m.name === methodName);
-  return def && method?.returnType === def.typeParam ? { type: result } : {};
+  return def && method?.returnType === def.typeParam ? type : undefined;
 }
 
 /**
@@ -763,6 +769,13 @@ function typeDerivesTypeclass(
     if (match) return { decl, member: match.name };
   }
   return undefined;
+}
+
+/** Is there, or will there be, a `@derive` instance for `type` that has a method `name`? */
+export function derivesMethod(ctx: MacroContextImpl, type: ts.Type, name: string): boolean {
+  return getTypeclassesDeclaringMethod(ctx.program, name).some(
+    ({ typeclass }) => typeDerivesTypeclass(ctx, type, typeclass) !== undefined
+  );
 }
 
 /**

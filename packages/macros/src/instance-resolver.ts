@@ -2048,9 +2048,10 @@ export function otherFits(
  * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
  * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
  */
-function widened(checker: ts.TypeChecker, { type, by }: WantedArgument): WantedArgument {
+function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
+  const { type, by } = wanted;
   const isOpen = by === "nothing" || by === "written";
-  return { type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type, by };
+  return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
 /**

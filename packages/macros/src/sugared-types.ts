@@ -30,6 +30,7 @@ import {
   isPrimitive,
   isSyntheticNode,
   linkedType,
+  packageNameOfSourceFile,
   skipWrappers,
   type ChainLink,
 } from "@typesugar/core";
@@ -44,7 +45,7 @@ import {
   type Value,
 } from "./call-result.js";
 // Circular with extension-imports.ts; the binding is only used at call time.
-import { hasOwnMethod } from "./extension-imports.js";
+import { hasOwnMethod, isGlobalAugmentationStub } from "./extension-imports.js";
 
 /** A call of a member: `receiver.method(...)`. */
 export type MethodCall = ts.CallExpression & { readonly expression: ts.PropertyAccessExpression };
@@ -72,12 +73,14 @@ export interface RewrittenCall {
 
 /** An expression's type, or the innermost part of it that has none. */
 export type SugaredType =
-  | (KnownType & { unknown?: undefined; isAny?: undefined; declared?: undefined })
+  | (KnownType & Partial<Record<"unknown" | "isAny" | "mayHaveOwn" | "declared", undefined>>)
   | (Partial<Record<keyof KnownType, undefined>> & {
       unknown: ts.Expression;
       /** What the part reads or calls is declared to be `any`. */
       isAny?: boolean;
-      /** The type that programs rely on (`KnownType.isDirect`), of a value that may have the method. */
+      /** Something that the value could be has the method that is called on it. */
+      mayHaveOwn?: boolean;
+      /** The type that programs rely on (`KnownType.isDirect`), of a value that `mayHaveOwn`. */
       declared?: ts.Type;
     });
 
@@ -93,16 +96,66 @@ function saysWhatItIs(type: ts.Type): boolean {
   return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
 }
 
+/**
+ * `x`, if `expr` is a call `extend(x)` of typesugar's `extend`: its methods are called on `x`.
+ * TypeScript has `any` for what they return, as only typesugar knows which they are.
+ */
+export function extendedValue(
+  checker: ts.TypeChecker,
+  expr: ts.Expression
+): ts.Expression | undefined {
+  if (!ts.isCallExpression(expr) || expr.arguments.length !== 1) return undefined;
+  const { expression: callee } = expr;
+  let symbol = checker.getSymbolAtLocation(callee);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const decl = symbol?.valueDeclaration;
+  const isExtend =
+    decl &&
+    ts.isFunctionDeclaration(decl) &&
+    decl.name?.text === "extend" &&
+    packageNameOfSourceFile(decl.getSourceFile()) === "@typesugar/macros";
+  return isExtend ? expr.arguments[0] : undefined;
+}
+
+/** Is `expr`, which TypeScript has `any` for, what a method of `extend(x)` returned, or a part of it? */
+function isMadeOfExtended(checker: ts.TypeChecker, expr: ts.Expression): boolean {
+  const seen = new Set<ts.Node>();
+  for (let e: ts.Expression | undefined = expr; e && !seen.has(e); ) {
+    seen.add(e);
+    if (extendedValue(checker, e)) return true;
+    if (
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e) ||
+      ts.isCallExpression(e) ||
+      ts.isAwaitExpression(e) ||
+      ts.isNonNullExpression(e) ||
+      ts.isParenthesizedExpression(e) ||
+      ts.isSatisfiesExpression(e)
+    ) {
+      e = e.expression;
+      continue;
+    }
+    const decl: ts.Declaration | undefined = ts.isIdentifier(e)
+      ? checker.getSymbolAtLocation(e)?.valueDeclaration
+      : undefined;
+    e = decl && ts.isVariableDeclaration(decl) && !decl.type ? decl.initializer : undefined;
+  }
+  return false;
+}
+
 export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 0): SugaredType {
   const { found } = host;
   if (steps > MAX_STEPS || isSyntheticNode(expr)) return { unknown: expr };
   const known = found.get(expr);
   if (known) return known;
   try {
-    const type = host.checker.getTypeAtLocation(expr);
+    const { checker } = host;
+    const extended = extendedValue(checker, expr);
+    if (extended) return sugaredType(host, extended, steps + 1);
+    const type = checker.getTypeAtLocation(expr);
     if (saysWhatItIs(type)) return { type, isDirect: true };
     // Declared `any`: no error, so no sugar either.
-    if (isDeclaredAny(type)) return { unknown: expr };
+    if (isDeclaredAny(type) && !isMadeOfExtended(checker, expr)) return { unknown: expr };
     const result = typeOfParts(host, expr, (part) => sugaredType(host, part, steps + 1));
     if (result.type) found.set(expr, result);
     return result;
@@ -123,7 +176,11 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
   // `null` after a `?.`: nothing is ever there to call it on.
   if (found.type && !saysWhatItIs(found.type)) return { unknown: receiver };
   if (!found.type || !mayHaveOwn(host.checker, found, call.expression)) return found;
-  return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
+  return {
+    unknown: receiver,
+    mayHaveOwn: true,
+    declared: found.isDirect ? found.type : undefined,
+  };
 }
 
 /** `value`, that of the expression before `link`, as `link` has it: after a `?.`, it isn't missing. */
@@ -156,6 +213,8 @@ function mayHaveOwn(
   /** `Record<"clone", V>` has a method, if `V` is a function; `Record<string, V>` one of any name. */
   const mayBeMember = ({ type, parameters }: Value): boolean => {
     const property = checker.getPropertyOfType(type, name);
+    // `"a".capitalize`, which std declares: the extension is what it stands for.
+    if (property && isGlobalAugmentationStub(property)) return false;
     const held = property
       ? checker.getTypeOfSymbol(property)
       : checker.getIndexTypeOfType(type, ts.IndexKind.String);
@@ -304,6 +363,25 @@ function whole(checker: ts.TypeChecker, value: KnownType): KnownType {
   const [one, ...others] = value.couldBe.filter((v) => !isNullish(v));
   if (!one || others.length > 0 || isAny(one.type) || one.isUnreadArray) return value;
   return { type: checker.getNonNullableType(one.type), parameters: one.parameters };
+}
+
+/**
+ * The type of what the variable `expr` is set to somewhere, where it has none of its own:
+ * `let v; v = p; while (…) v = v.next();` is `any` for as long as `v.next()` is.
+ */
+export function assignedType(checker: ts.TypeChecker, expr: ts.Expression): ts.Type | undefined {
+  const decl =
+    ts.isIdentifier(expr) && !isSyntheticNode(expr)
+      ? checker.getSymbolAtLocation(expr)?.valueDeclaration
+      : undefined;
+  if (!decl || !ts.isVariableDeclaration(decl) || decl.type) return undefined;
+  return assignmentsTo(checker, decl)
+    .flatMap(({ target, by }) =>
+      ts.isBinaryExpression(by) && by.left === target ? [checker.getTypeAtLocation(by.right)] : []
+    )
+    .find(
+      (type) => !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+    );
 }
 
 /** What the variable `decl` is given another value by. */
@@ -467,6 +545,7 @@ export function isMadeWithSugar(
     return ts.isFunctionLike(node) && !node.type && returnedBy(node).some(isMade);
   };
   const isSugar = (call: MethodCall): boolean => {
+    if (extendedValue(checker, call.expression.expression)) return true;
     const type = checker.getTypeAtLocation(call.expression.expression);
     const linked = linkedType(checker, call.expression, type);
     return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, linked);

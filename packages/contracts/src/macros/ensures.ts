@@ -32,7 +32,7 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
+import { defineExpressionMacro, globalRegistry, MacroContext, sourceTextOf } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
 import { normalizeExpression } from "../parser/predicate.js";
 import { checkConditionPurity, reportTo } from "../parser/purity.js";
@@ -115,7 +115,7 @@ export const ensuresMacro = defineExpressionMacro({
  */
 function safeGetText(node: ts.Expression): string {
   try {
-    const text = node.getText?.();
+    const text = sourceTextOf(node);
     if (text) return text;
   } catch {
     // Factory-created nodes throw on getText()

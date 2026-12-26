@@ -401,9 +401,6 @@ function isMadeFrom(checker: ts.TypeChecker, own: ts.Type, wanted: WantedArgumen
       (by === "any" && checker.isTypeAssignableTo(own, type))
     );
   }
-  if (by === "nothing" && isEmptyValue(checker, type)) {
-    return checker.isTypeAssignableTo(checker.getNonNullableType(type), own);
-  }
   if (!mentionsTypeParameter(checker, type)) return false;
   const awaited = checker.getAwaitedType(own);
   return (
@@ -445,6 +442,8 @@ interface Evidence {
   readonly by: WantedArgument["by"];
   /** An argument has a place for a value of the type, and none has a value there. */
   readonly empty: boolean;
+  /** The types of the empty values that arguments have there: `null`, and `never` for `[]`. */
+  readonly empties: readonly ts.Type[];
   /** The arguments for the parameters that name it, with the types these declare. */
   readonly from: readonly { readonly declared: ts.Type; readonly arg: ts.Expression }[];
   /** False when a spread or generated argument may give it too, which `from` doesn't have. */
@@ -505,6 +504,7 @@ function implicitRequests(
     if (before) return before;
     const found = new Set<WantedArgument["by"]>();
     const from: Evidence["from"][number][] = [];
+    const empties: ts.Type[] = [];
     let complete = true;
     let place = false;
     params.forEach((param, i) => {
@@ -523,12 +523,13 @@ function implicitRequests(
       for (const arg of passed) {
         const actual = checker.getTypeAtLocation(arg);
         const says = new Set<WantedArgument["by"]>();
-        matchTypeParameters(checker, declared, actual, (p, t, taken) => {
+        matchTypeParameters(checker, declared, actual, (p, t, taken, whole) => {
           if (p !== parameter) return;
           // `null` for `a: A` itself is a value, which the instance gets.
           const isNull = t && t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
           says.add(declared === p && isNull ? "call" : saysOfType(checker, t, taken));
           place ||= !taken;
+          if (whole && !taken && isEmptyValue(checker, whole)) empties.push(whole);
         });
         if (says.size === 0) says.add(actual.flags & ts.TypeFlags.Any ? "any" : "call");
         from.push({ declared, arg });
@@ -536,9 +537,24 @@ function implicitRequests(
       }
     });
     const by = found.has("call") ? "call" : found.has("any") ? "any" : "nothing";
-    const evidence: Evidence = { by, empty: by === "nothing" && place, from, complete };
+    const evidence: Evidence = { by, empty: by === "nothing" && place, empties, from, complete };
     known.set(parameter, evidence);
     return evidence;
+  };
+  /**
+   * Is the empty type that `actual` has in it, in the place of a type parameter
+   * of `declared`, the type of what an argument has there
+   * ({@link WantedArgument.fromEmpty})? `opt(a)` for `B = null` has no such argument.
+   */
+  const isFromEmpty = (declared: ts.Type, actual: ts.Type): boolean => {
+    const says = new Set<boolean>();
+    matchTypeParameters(checker, declared, actual, (parameter, type) => {
+      if (!type || !own.includes(parameter) || !isEmptyValue(checker, type)) return;
+      const { empties, complete } = evidence(parameter);
+      const isOne = (t: ts.Type) => empties.some((e) => checker.isTypeAssignableTo(t, e));
+      says.add(!complete || (type.isUnion() ? type.types.every(isOne) : isOne(type)));
+    });
+    return says.has(true) && !says.has(false);
   };
   /** {@link evidence} for a type built from type parameters: `A[]`. */
   const evidenceFor = (type: ts.Type): Pick<WantedArgument, "by" | "empty"> => {
@@ -590,13 +606,20 @@ function implicitRequests(
     const declared = declaredArguments(checker, node, annotated);
     const [first, ...rest] = declared.map((parameter, n): WantedArgument => {
       const actual = atCall[n];
-      const said: Pick<WantedArgument, "by" | "empty"> =
+      const said: Omit<WantedArgument, "type"> =
         actual && isUninferred(actual, parameter)
-          ? { by: "nothing", empty: true }
+          ? { by: "nothing", empty: true, fromEmpty: true }
           : evidenceFor(parameter);
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) return { type: actual, ...said };
+      const wants = (type: ts.Type): WantedArgument => {
+        const { Any, Unknown, Never } = ts.TypeFlags;
+        const fromEmpty = said.fromEmpty || (said.by !== "written" && isFromEmpty(parameter, type));
+        // With no value there, `B = null` or where the result goes can still give the type.
+        const empty = said.empty && (fromEmpty || mentions(checker, type, Any | Unknown | Never));
+        return { type, ...said, empty, fromEmpty };
+      };
+      if (actual && !(actual.flags & ts.TypeFlags.Any)) return wants(actual);
       const given = explicit(parameter) ?? bound().get(parameter);
-      if (given) return { type: given, ...said };
+      if (given) return wants(given);
       // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
       const depends = annotated[n] && mentionsTypeParameter(checker, annotated[n]);
       if (actual && depends && said.by !== "nothing") return { type: actual, ...said };

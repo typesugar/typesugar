@@ -26,7 +26,9 @@ import * as path from "path";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
+  getMemberRewrites,
   type RawSourceMap,
+  TS9228,
 } from "@typesugar/core";
 import {
   type CheckExpandedProgramParams,
@@ -34,12 +36,19 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  leftAsMethod,
+  NO_SURE_VALUE,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
-import { registerAllDiagnosticSuppressionRules, usesDerivedValue } from "@typesugar/macros";
+import {
+  hasExtensionNamed,
+  hasOwnMethod,
+  registerAllDiagnosticSuppressionRules,
+  usesDerivedValue,
+} from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
+import { deepestNodeAt, isCallee, isUntypedAsWritten, widestNodeAt } from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -684,6 +693,10 @@ export interface BlindSpots {
  * that returns one, and all that is made from them. What another file makes of
  * an exported one is not covered.
  *
+ * Of a value made from a comprehension's, in a file with one, only a call that fails when run
+ * ({@link failsWhenRun}). The expansion can lose a part of its type (`Either<unknown, number>` for
+ * an `Either<string, number>`), so an error about the type can be one the user can't mend.
+ *
  * `reported`: what the filter left of TypeScript's errors.
  */
 export function expandedCheckRegions(
@@ -701,14 +714,16 @@ export function expandedCheckRegions(
   for (const [file, spans] of instanceRegions(program)) {
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
-  const untyped = new Set<string>();
+  const withMatch = new Set<string>();
+  const withComprehension = new Set<string>();
   for (const { diagnostic, rule } of suppressed) {
-    if (diagnostic.file && MATCH_RULES.has(rule)) {
-      untyped.add(path.resolve(diagnostic.file.fileName));
-    }
+    if (!diagnostic.file) continue;
+    const file = path.resolve(diagnostic.file.fileName);
+    if (MATCH_RULES.has(rule)) withMatch.add(file);
+    if (rule === "ComprehensionBlock") withComprehension.add(file);
   }
   return {
-    files: new Set([...whole, ...regions.keys(), ...untyped]),
+    files: new Set([...whole, ...regions.keys(), ...withMatch, ...withComprehension]),
     whole,
     unparsed,
     covers(d) {
@@ -718,7 +733,8 @@ export function expandedCheckRegions(
       return (
         whole.has(file) ||
         !!regions.get(file)?.some(([s, e]) => s <= start && start < e) ||
-        (untyped.has(file) && isUntypedAsWritten(d, program.getTypeChecker()))
+        ((withMatch.has(file) || (withComprehension.has(file) && failsWhenRun(d))) &&
+          isUntypedAsWritten(d, program.getTypeChecker()))
       );
     },
   };
@@ -770,23 +786,84 @@ export function filterByRules(
  * regions the source check can't see. An extension call the source check hides
  * is one the macros rewrite; one still in the expansion they did not rewrite
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
- * would throw when run, so it is reported.
+ * would throw when run, so it is reported, with what to write. `source` is the
+ * program as written, whose imports say what an extension is. The rules hide
+ * nothing in the files of `whole` ({@link BlindSpots.whole}).
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
-  program: ts.Program
+  program: ts.Program,
+  source: ts.Program,
+  whole: ReadonlySet<string>
 ): readonly ts.Diagnostic[] {
-  const unexpanded: ts.Diagnostic[] = [];
+  const unexpanded = new Set<ts.Diagnostic>();
+  const ofWhole: ts.Diagnostic[] = [];
   const rest = filterDiagnostics(
     diagnostics,
     program.getTypeChecker(),
     (fn) => program.getSourceFile(fn),
     { program },
     (d, rule) => {
-      if (rule === "ExtensionMethodCall") unexpanded.push(d);
+      if (rule === "ExtensionMethodCall") unexpanded.add(d);
+      else if (d.file && whole.has(path.resolve(d.file.fileName))) ofWhole.push(d);
     }
   );
-  return [...rest, ...unexpanded];
+  const reported = [...rest, ...unexpanded, ...ofWhole];
+  const callees = new Map<ts.PropertyAccessExpression, ts.Diagnostic>();
+  // The error about the name says it, or else the one about the value.
+  for (const part of ["name", "expression"] as const) {
+    for (const d of reported) {
+      const callee = methodCallAt(d, part);
+      if (!callee || callees.has(callee)) continue;
+      if (unexpanded.has(d) || isLeftCall(callee, program, source)) callees.set(callee, d);
+    }
+  }
+  const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
+  return reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d));
+}
+
+/** TypeScript's errors about a member that isn't there, and about a value that may have none. */
+const LEFT_CALL_CODES = {
+  name: new Set([2339, 2551]),
+  expression: NO_SURE_VALUE,
+};
+
+/** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */
+function methodCallAt(
+  { file, start, length = 0, code }: ts.Diagnostic,
+  part: "name" | "expression"
+): ts.PropertyAccessExpression | undefined {
+  if (!file || start === undefined || !LEFT_CALL_CODES[part].has(code)) return undefined;
+  const { parent: callee } = widestNodeAt(file, start, start + length);
+  if (!callee || !ts.isPropertyAccessExpression(callee) || !isCallee(callee)) return undefined;
+  return callee[part].getStart(file) === start ? callee : undefined;
+}
+
+/** Is `callee`, of a call that has an error, a method that the value lacks when run? */
+function isLeftCall(
+  callee: ts.PropertyAccessExpression,
+  program: ts.Program,
+  source: ts.Program
+): boolean {
+  const checker = program.getTypeChecker();
+  const { text: name } = callee.name;
+  const type = checker.getNonNullableType(checker.getTypeAtLocation(callee.expression));
+  // The type has the method, and only an `@opaque` one has none at run time.
+  if (hasOwnMethod(checker, type, name)) {
+    return getMemberRewrites(program, type, name, (e) => !!e.methods?.has(name)).length > 0;
+  }
+  // By its name: the value's type needn't fit the extension (`list.pop().plus(1)`). In the file as
+  // written: the macros import more than that has.
+  const sourceFile = source.getSourceFile(callee.getSourceFile().fileName);
+  if (!sourceFile) return false;
+  // The expansion asked the same, and says what failed.
+  const env = { checker: source.getTypeChecker(), program: source, sourceFile, warn: () => {} };
+  return hasExtensionNamed(env, name);
+}
+
+/** Is `d` about a method the value lacks when run: an extension, or one of an `@opaque` type? */
+function failsWhenRun(d: ts.Diagnostic): boolean {
+  return "leftAsMethod" in d || d.code === TS9228.code;
 }
 
 /**
@@ -809,10 +886,7 @@ export function onlyBlindSpots(
     filterRaw: (ds, p) => {
       if (getDiagnosticSuppressionRules().length === 0) return ds;
       ensureTypeRewriteProviders();
-      const isInWhole = ({ file }: ts.Diagnostic) =>
-        !!file && whole.has(path.resolve(file.fileName));
-      const inPart = ds.filter((d) => !isInWhole(d));
-      return [...ds.filter(isInWhole), ...filterExpandedDiagnostics(inPart, p)];
+      return filterExpandedDiagnostics(ds, p, program, whole);
     },
     keepAtProgramPosition: (d) => blindSpots.covers(d),
   };

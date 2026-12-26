@@ -31,6 +31,7 @@ import {
   globalRegistry,
   MacroContext,
   type AttributeTarget,
+  sourceTextOf,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
 import { recordOutcome } from "./report.js";
@@ -326,7 +327,7 @@ function isPublicInstance(member: ts.MethodDeclaration | ts.SetAccessorDeclarati
 
 function safeText(node: ts.Node): string {
   try {
-    const text = node.getText?.();
+    const text = sourceTextOf(node);
     if (text) return text;
   } catch {
     // Synthesized nodes have no source text.

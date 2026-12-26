@@ -97,6 +97,7 @@ import {
   resolveInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
+import { isTypeReference } from "./type-arguments.js";
 import {
   fieldInstance,
   fieldTypeText,
@@ -1670,10 +1671,11 @@ function functionIn(ctx: MacroContext, type: ts.Type, depth = 0): ts.Type | unde
   if (depth > 5) return undefined;
   const isWritten =
     !type.aliasSymbol && !!type.symbol && !!(type.symbol.flags & ts.SymbolFlags.TypeLiteral);
+  // TypeScript 7 fails when it is asked for the arguments of a type that isn't generic: `Date`.
   const parts = type.isUnion()
     ? type.types
-    : checker.isTupleType(type) || isLibType(ctx, type)
-      ? checker.getTypeArguments(type as ts.TypeReference)
+    : isTypeReference(type) && (checker.isTupleType(type) || isLibType(ctx, type))
+      ? checker.getTypeArguments(type)
       : isWritten
         ? type.getProperties().map((p) => checker.getTypeOfSymbol(p))
         : [];

@@ -195,7 +195,7 @@ globalRegistry.register(
     expand(ctx, node) {
       const typeArg = node.typeArguments?.[0];
       const typeText = typeArg ? typeArg.getText(ctx.sourceFile) : "unknown";
-      return ctx.createStringLiteral(`${typeText}: ${node.template.getText(ctx.sourceFile)}`);
+      return ctx.createStringLiteral(`${typeText}: ${sourceTextOf(node.template)}`);
     },
   })
 );

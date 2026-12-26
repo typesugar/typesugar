@@ -180,12 +180,12 @@ export { helper };`,
     ).toEqual([
       `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not with eqTuple
   = note: eqPair is for exactly [string, number]. The best match wins, however it was imported
-  = help: To keep it, import eqPair by name
+  = help: To keep it, import eqPair by name. Other uses in this file can change too
   = help: To use eqTuple(eqString, eqNumber), import { eqTuple, eqString, eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqStringNumber: Eq<[string, number]> = eqTuple(eqString, eqNumber);`,
       `warning: [TS9053] \`name\` compares with loose, which "./bag.js" also exports, not with eqString
   = note: A derive uses the instance in scope for a field, however it was imported
-  = help: To keep it, import loose by name
-  = help: To use eqString, import it by name`,
+  = help: To keep it, import loose by name. Other uses in this file can change too
+  = help: To use eqString, import it by name. Other uses in this file can change too`,
     ]);
   });
 
@@ -244,8 +244,8 @@ export default loose;`,
     expect(said(`${STD}\nimport { helper } from "./loose.js";\n${T}`, loose)).toEqual([
       `warning: [TS9053] \`name\` compares with loose, which "./loose.js" also exports, not with eqString
   = note: A derive uses the instance in scope for a field, however it was imported
-  = help: To keep it, import it: import loose from "./loose.js"
-  = help: To use eqString, import it by name`,
+  = help: To keep it, import it: import loose from "./loose.js". Other uses in this file can change too
+  = help: To use eqString, import it by name. Other uses in this file can change too`,
     ]);
     const after = said(`${STD}\nimport mine, { helper } from "./loose.js";\n${T}`, loose);
     expect(after.map((d) => d.split("\n")[0])).toEqual([
@@ -273,7 +273,7 @@ export const helper = 1;
     ).toEqual([
       `warning: [TS9053] \`size\` compares with eqSize, which "./more.js" also exports, not with caseless
   = note: eqSize is for exactly Size. The best match wins, however it was imported
-  = help: To keep it, import eqSize by name
+  = help: To keep it, import eqSize by name. Other uses in this file can change too
   = help: To use caseless, declare: /** @impl */ const eqSize: Eq<Size> = caseless;`,
     ]);
   });
