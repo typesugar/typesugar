@@ -477,6 +477,7 @@ export const numV: Numeric<V> = { ...one, add: (a: V, b: V): V => ({ r: a.r + b.
 export const s: V = /*!TS2365*/V(1) + V(2);
 export const m: V = /*!TS2365*/V(1) * V(2);
 export const three: V = /*!TS2365*/V(1) + V(2) + V(3);
+export const wrapped: V = (/*!TS2365*/V(1) + V(2)) + V(3);
 `,
   // TypeScript itself lets any two objects be compared.
   "compared.ts": `import type { Destructure, Eq, Ord } from "@typesugar/std";
@@ -490,6 +491,19 @@ export const typed = (a: Version, b: Version) => a < b || a === b;
 // @ts-ignore
 export const ignored = Version(1) < Version(2);
 export const own = Version(1) === Version(2); // @ts-no-typesugar operators
+const beta: Version & { beta: true } = { n: 1, beta: true };
+export const isBeta = /*!TS2365*/Version(1) === beta;
+/** @derive(Eq, Destructure) */
+export type Payment = { kind: "Cash"; amount: number } | { kind: "Free" };
+// No instance is for the type of one variant.
+export const paid = /*!TS2367*/Cash(1) === Free();
+`,
+  "unchecked.ts": `// @ts-nocheck
+import type { Destructure, Ord } from "@typesugar/std";
+import "@typesugar/std/syntax/ord/ops";
+/** @derive(Ord, Destructure) */
+export interface Unchecked { n: number }
+export const less = Unchecked(1) < Unchecked(2);
 `,
   // An `Option` has no methods at run time.
   "opaque.ts": `import type { Destructure } from "@typesugar/std";
@@ -554,6 +568,15 @@ export const hasEq = (all: readonly { Eq: Eq<Box> }[]): boolean => all.every((c)
 
 /** Right programs, and what each prints. */
 const RIGHT: Record<string, { text: string; prints: unknown }> = {
+  // TypeScript wants the default export of such a function in a statement of its own.
+  "default-function.ts": {
+    text: deriving(`export default function Made(x: number): Made { return { x }; }
+/** @derive(Eq) */
+interface Made { x: number }
+console.log(JSON.stringify([Made(1).x, Made.Eq.equals(Made(1), Made(2))]));
+`),
+    prints: [1, false],
+  },
   "newtype.ts": {
     text: usingNewtype(`const a: Id = wrap<Id>(1);
 const f = (n: number): Id => wrap<Id>(n);
@@ -739,12 +762,19 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
-      ...Array(5).fill(about("instance's method for this operator:")),
+      ...Array(7).fill(about("instance's method for this operator:")),
     ]);
+    expect(output).toContain(
+      `Operator '===' cannot be applied to types 'Version' and 'Version & { beta: true; }'.`
+    );
   });
 
   it("is told why a value can't have the name of a type that derives", async () => {
-    const plain = `${USE}export type Twice = 1;\nexport type Twice = 2;\n`;
+    // An error that is there without the derive.
+    const plain = deriving(`/** @derive(Eq) */
+export type Twice = { n: 1 };
+export type Twice = { n: 2 };
+`);
     const { cli } = project("clash", { ...CLASHES, "point.ts": POINT, "plain.ts": plain });
     const { output } = await cli("check");
     const told = [...output.matchAll(/([\w-]+\.ts)\(.*error .*\n {2}= help: (.*)$/gm)];
