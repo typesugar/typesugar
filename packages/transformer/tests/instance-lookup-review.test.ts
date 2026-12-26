@@ -760,6 +760,38 @@ export const merge = summon<Merge<Dog, Dog>>();
     expect(code).toContain("merge = dogDog");
   });
 
+  it("is found under the name that another module exports it by", () => {
+    const { code, said } = mainOf({
+      "deep.ts": `import type { Eq } from "@typesugar/std";
+/** @impl Eq<Set<string>> */
+export const inner = ${typed("Set<string>")};
+`,
+      "lib.ts": `export { inner as outer } from "./deep";\n`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import { outer as mine } from "./lib";
+export const set = summon<Eq<Set<string>>>();
+export const kept = mine;
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("set = mine");
+  });
+
+  it("serves an operator too", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import type { Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+interface Box<T> { v: T }
+/** @impl Eq<Box<string>> */
+export const mine = ${typed("Box<string>")};
+export const same = (a: Box<string>, b: Box<string>) => a === b;
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("mine.equals(a, b)");
+  });
+
   it("may leave out a type that has a default: it is that one", () => {
     const { said } = mainOf({
       "main.ts": `import { summon } from "typesugar";

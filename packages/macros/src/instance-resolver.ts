@@ -61,6 +61,7 @@ import {
   instanceScanner as defaultScanner,
   implTagOf,
   isAutomatic,
+  wholeInstance,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
@@ -422,7 +423,7 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
 
 /** `inst` as the lookup in progress reads it: 0.5 read less of a long tag. */
 function asRead(inst: ScannedInstance): ScannedInstance {
-  return isTagNeeded ? inst : (inst.before ?? inst);
+  return isTagNeeded ? wholeInstance(inst) : (inst.before ?? inst);
 }
 
 /** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
@@ -1500,8 +1501,9 @@ export function asScopeInstances(
   source: ResolutionSource,
   entry?: ImportMapEntry
 ): ScopeInstance[] {
-  return scanned.flatMap((inst) => {
-    if (!isSameTypeclass(inst, ref)) return [];
+  return scanned.flatMap((given) => {
+    if (!isSameTypeclass(given, ref)) return [];
+    const inst = wholeInstance(given);
     const namesOnly = inst.forType ? undefined : splitTopLevelTypeArgs(inst.forTypeString);
     if (namesOnly && !(inst.origin && ts.isVariableDeclaration(inst.origin))) return [];
     const [imported, ...members] = inst.exportName.split(".");
@@ -1656,7 +1658,7 @@ export function resolveFromTypeclassHome(
     !scanned.some(
       (i) =>
         isSameTypeclass(i, ref) &&
-        isTypeMatch(checker, forType, i.forType, scanWarnings(ctx), match)
+        isTypeMatch(checker, forType, asRead(i).forType, scanWarnings(ctx), match)
     )
   ) {
     try {
@@ -1782,8 +1784,8 @@ function filterMatches(
 ): ResolvedInstance[] {
   const results: ResolvedInstance[] = [];
 
-  for (const inst of scanned.map(asRead)) {
-    if (!isCandidate(inst) || !isSameTypeclass(inst, ref)) continue;
+  for (const inst of scanned.filter((i) => isSameTypeclass(i, ref)).map(asRead)) {
+    if (!isCandidate(inst)) continue;
 
     // `identityOnly`: only an instance declared for this very type (by
     // symbol), not one that serves it as well.
@@ -1854,8 +1856,8 @@ export function findInstanceForArguments(
     return readers.get(inst);
   };
   const find = (types: readonly WantedArgument[], exact: boolean) => {
-    const hit = findScannedInScope(ctx, (inst) => {
-      if (!isSameTypeclass(inst, tc) || (inst.forType && types.length === 1)) return false;
+    const hit = findScannedInScope(ctx, tc, (inst) => {
+      if (inst.forType && types.length === 1) return false;
       if (inst.exportName === exclude && inst.origin?.getSourceFile() === ctx.sourceFile)
         return false;
       const own = argumentsOf(inst);
@@ -2159,9 +2161,8 @@ export function findInstanceInScopeByName(
 ): { exportName: string; modulePath?: string } | undefined {
   const ref = typeclassRefOf(tc);
   const tcName = ref.name;
-  const match = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
-  const hit = findScannedInScope(ctx, match, scanner);
+  const match = (inst: ScannedInstance): boolean => baseTypeName(inst.forTypeString) === typeName;
+  const hit = findScannedInScope(ctx, ref, match, scanner);
   // Two in-scope instances: none is meant more than the other.
   if (!hit || isAmbiguous(hit)) return undefined;
   return { exportName: hit.instance.exportName, modulePath: hit.modulePath };
@@ -2177,8 +2178,8 @@ function baseTypeName(s: string): string {
  * Shared scope walk for the name-based lookups: local file (incl.
  * non-exported `@impl` values) first, then every imported module (re-exports
  * followed by the scanner), then the non-exported top-level declarations of
- * imported modules that export no match. Returns the one instance satisfying
- * `match` at the first stage that has any, or `{ ambiguous }` when that stage has two distinct
+ * imported modules that export no match. Returns the one instance of
+ * `tc` satisfying `match` at the first stage that has any, or `{ ambiguous }` when that stage has two distinct
  * ones: the same rule as `resolveInstance` (local beats imported; two
  * imports are ambiguous, never "first import wins").
  *
@@ -2190,6 +2191,7 @@ function baseTypeName(s: string): string {
  */
 function findScannedInScope(
   ctx: MacroContext,
+  tc: TypeclassRef,
   match: (inst: ScannedInstance) => boolean,
   scanner: InstanceScanner = defaultScanner
 ): ScopeHit | { ambiguous: ScopeHit[] } | undefined {
@@ -2202,7 +2204,10 @@ function findScannedInScope(
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(
       ctx,
-      scanned.map(asRead).filter((inst) => isCandidate(inst) && match(inst))
+      scanned
+        .filter((inst) => isSameTypeclass(inst, tc))
+        .map(asRead)
+        .filter((inst) => isCandidate(inst) && match(inst))
     );
   // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`
@@ -2480,13 +2485,12 @@ function resolveDoNotationInstanceUncached(
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
-  const exactMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) && baseTypeName(inst.forTypeString) === brand;
+  const exactMatch = (inst: ScannedInstance): boolean => baseTypeName(inst.forTypeString) === brand;
   const conventionMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+    brandMatchesForType(baseTypeName(inst.forTypeString), brand);
   const byName =
-    findScannedInScope(ctx, exactMatch, scanner) ??
-    findScannedInScope(ctx, conventionMatch, scanner);
+    findScannedInScope(ctx, tc, exactMatch, scanner) ??
+    findScannedInScope(ctx, tc, conventionMatch, scanner);
   // Last, by type: the brand is the bind's printed name, which is not the
   // instance's type when the bind is typed as one member of a union
   // (`Ok<…>` for `Result = Ok | Err`) or through an alias (PEP-062 "match by
@@ -2494,10 +2498,8 @@ function resolveDoNotationInstanceUncached(
   // carries the brand's name, so the name conventions above keep precedence.
   const valueParts = !byName && valueType ? declarationsOf(ctx.typeChecker, valueType) : undefined;
   const typeMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) &&
-    valueParts !== undefined &&
-    instanceCoversType(ctx.typeChecker, inst, valueParts);
-  const hit = byName ?? (valueParts ? findScannedInScope(ctx, typeMatch, scanner) : undefined);
+    valueParts !== undefined && instanceCoversType(ctx.typeChecker, inst, valueParts);
+  const hit = byName ?? (valueParts ? findScannedInScope(ctx, tc, typeMatch, scanner) : undefined);
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
   return {

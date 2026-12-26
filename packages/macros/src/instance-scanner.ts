@@ -88,6 +88,8 @@ export interface ScannedInstance {
   // remove-in 0.7.0: this, with TS9054
   /** What 0.5 read of a long tag, if that is another type, or none. */
   before?: ScannedInstance;
+  /** For a long tag that says more than a name, without an annotation: see {@link wholeInstance}. */
+  readMembers?(): MemberTypes | undefined;
   /** Export name of the instance variable */
   exportName: string;
   /** Resolved file path of the source module */
@@ -110,6 +112,26 @@ export interface ScannedInstance {
    * identity, not by the names they were reached by.
    */
   origin?: ts.Node;
+}
+
+type MemberTypes = Pick<ScannedInstance, "forType" | "tagArguments">;
+
+const wholeInstances = new WeakMap<ScannedInstance, ScannedInstance>();
+
+/**
+ * `inst` with the types that only the members of its value give. The checker
+ * works those out, and a module can have many instances: so not at the scan,
+ * but for those of the typeclass that is asked for.
+ */
+export function wholeInstance(inst: ScannedInstance): ScannedInstance {
+  if (!inst.readMembers) return inst;
+  let whole = wholeInstances.get(inst);
+  if (!whole) {
+    const types = inst.readMembers();
+    whole = types ? { ...inst, ...types, before: inst } : inst;
+    wholeInstances.set(inst, whole);
+  }
+  return whole;
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? With a default for each, it is a type. */
@@ -770,9 +792,9 @@ export class InstanceScanner {
         if (named && isTypeConstructor(typeChecker, named)) implResult.writtenType = written;
         else if (!named || !(written.flags & ts.TypeFlags.Any)) implResult.forType = written;
       }
-      const read = !typeResult && varDecl && this.typesOfMembers(typeChecker, implResult, varDecl);
-      const now: ScannedInstance = { ...implResult, ...read };
-      results.push(now.forType === old ? now : { ...now, before });
+      const now: ScannedInstance =
+        implResult.forType === old ? implResult : { ...implResult, before };
+      results.push(typeResult || !varDecl ? now : this.withMembers(typeChecker, now, varDecl));
       return results; // @impl tag takes precedence
     }
 
@@ -814,6 +836,18 @@ export class InstanceScanner {
     return results;
   }
 
+  /** `inst`, whose members are read when a lookup asks for them. */
+  private withMembers(
+    checker: ts.TypeChecker,
+    inst: ScannedInstance,
+    decl: ts.VariableDeclaration
+  ): ScannedInstance {
+    const { scanProgram: program, failureSink: sink } = this;
+    if (inst.forType || !inst.typeclass || !program) return inst;
+    const read = () => this.typesOfMembers(checker, inst, decl);
+    return { ...inst, readMembers: () => this.withFailureSink(sink, program, read) };
+  }
+
   /**
    * The types that the tag of a constant without an annotation names, where the
    * tag has more than a name: `@impl Eq<Set<string>>`. The checker has no type
@@ -823,13 +857,13 @@ export class InstanceScanner {
    */
   private typesOfMembers(
     checker: ts.TypeChecker,
-    { typeclass: symbol, typeclassName: name, forType, ...tag }: ScannedInstance,
+    { typeclass: symbol, typeclassName: name, ...tag }: ScannedInstance,
     decl: ts.VariableDeclaration
-  ): Pick<ScannedInstance, "forType" | "tagArguments"> | undefined {
+  ): MemberTypes | undefined {
     const program = this.scanProgram;
     const written = splitTopLevelTypeArgs(tag.forTypeString);
     const known = tag.tagArguments ?? written.map(() => undefined);
-    if (forType || !symbol || !program || known.every(Boolean)) return undefined;
+    if (!symbol || !program || known.every(Boolean)) return undefined;
     try {
       const uses = typeParameterUses(
         checker,

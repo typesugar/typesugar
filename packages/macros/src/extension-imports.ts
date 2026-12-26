@@ -64,7 +64,12 @@ import {
   sameExtensionTarget,
   type ExtensionTarget,
 } from "./extension-target.js";
-import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import {
+  instanceScanner,
+  isAutomatic,
+  wholeInstance,
+  type ScannedInstance,
+} from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import {
   isMethodCall,
@@ -1141,7 +1146,7 @@ function instancesServeReceiver(
   return instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
-    const forType = inst.forType;
+    const { forType } = wholeInstance(inst);
     if (forType === undefined) return false;
     if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;
     // A narrowed union receiver: every member of it is a member of the
