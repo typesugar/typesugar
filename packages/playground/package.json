@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/playground",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "description": "Browser bundle of the typesugar runtime packages",
   "author": "Dean Povey <dean.povey@gmail.com>",

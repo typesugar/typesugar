@@ -1,5 +1,39 @@
 # @typesugar/fusion
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [296e9d4]
+- Updated dependencies [716f13c]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5258306]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [396ed76]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [8dd3279]
+- Updated dependencies [8bc6964]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [ab0188c]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [db1e227]
+- Updated dependencies [7c321b9]
+- Updated dependencies [ab9df75]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+
 ## 0.4.0
 
 ### Minor Changes

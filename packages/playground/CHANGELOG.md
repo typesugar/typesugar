@@ -1,5 +1,68 @@
 # @typesugar/playground
 
+## 0.3.0
+
+### Minor Changes
+
+- 7c321b9: A call that isn't specialized (TS9602) is information now, not a warning. The code is right and there is usually nothing to change, so `build`, `check`, `run`, `watch`, the bundler plugins, `node --import typesugar/register` and `tsc` with ts-patch don't report it. `typesugar expand` prints it, and the editor shows it as a hint at the call. If `tsc` with ts-patch failed only because of TS9602, it passes now.
+  - It isn't reported for a parameter that takes no instance, such as in `console.log(ordNumber)` or `Object.hasOwn(fields, key)`.
+  - `// @no-specialize-warn` is removed. There is no warning to turn off, and one left in your code does nothing. `// @no-specialize` works as before.
+  - The rule is for every diagnostic of severity `info`, a macro's own too: `expand` and the editor show it, and a build doesn't. It was reported as a warning.
+  - For code that uses the API: `severity` of a `TransformDiagnostic` can be `"info"`, `onDiagnostic` isn't called for information, and `createMacroTestContext`'s `warnings` don't include it.
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [f89bf7f]
+- Updated dependencies [6c9cd59]
+- Updated dependencies [296e9d4]
+- Updated dependencies [716f13c]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5258306]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [396ed76]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [8dd3279]
+- Updated dependencies [21a5737]
+- Updated dependencies [8bc6964]
+- Updated dependencies [f34af40]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [ab0188c]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [db1e227]
+- Updated dependencies [af4d59a]
+- Updated dependencies [7c321b9]
+- Updated dependencies [ab9df75]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+  - @typesugar/contracts@0.5.0
+  - @typesugar/effect@0.5.0
+  - @typesugar/testing@0.4.0
+  - @typesugar/transformer-core@0.6.0
+  - @typesugar/std@0.6.0
+  - @typesugar/math@0.3.1
+  - @typesugar/codec@0.4.0
+  - @typesugar/fp@0.6.0
+  - @typesugar/type-system@0.4.0
+  - @typesugar/typeclass@0.5.0
+  - @typesugar/graph@0.3.1
+  - @typesugar/mapper@0.3.1
+  - @typesugar/parser@0.3.1
+  - @typesugar/units@0.3.1
+  - @typesugar/validate@0.4.1
+  - @typesugar/collections@0.3.1
+
 ## 0.2.3
 
 ### Patch Changes

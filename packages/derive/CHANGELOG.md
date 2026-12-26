@@ -1,5 +1,35 @@
 # @typesugar/derive
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [71fb846]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [296e9d4]
+- Updated dependencies [716f13c]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5258306]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [396ed76]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [8dd3279]
+- Updated dependencies [8bc6964]
+- Updated dependencies [f34af40]
+- Updated dependencies [1efecb3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [ab0188c]
+- Updated dependencies [94b44fd]
+- Updated dependencies [db1e227]
+- Updated dependencies [af4d59a]
+- Updated dependencies [ab9df75]
+  - @typesugar/macros@0.6.0
+  - @typesugar/std@0.6.0
+
 ## 0.4.0
 
 ### Minor Changes

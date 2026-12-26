@@ -1,5 +1,99 @@
 # typesugar
 
+## 0.6.0
+
+### Minor Changes
+
+- 716f13c: **A derive uses the instance in scope for a field that is a primitive, a literal, an enum, a brand, an array or a tuple.** With an `/** @impl */` `Eq<string>` that ignores case, `@derive(Eq)` on `{ name: string }` ignores case too, and so do the elements of a `string[]`. It used to write `a.name === b.name`, whatever was in scope. This goes for every typeclass:
+  - **With a `Json<string>` of your own, a derived `Json` writes other JSON than before.** What an earlier version stored may not be read back.
+  - The warning TS9054 names each type whose code changes. It is in this release only, so don't skip the release when you upgrade.
+  - An instance without a tag isn't used for these fields. Without a tagged one, the code is as before.
+  - TS9053 warns when the instance came with an import made for something else. `typesugar fix` imports it by name.
+  - TS9052 is the error for two instances that fit equally well. A derive used to say that there was none.
+  - TS9109 warns when a type derives `Eq` and `Hash` and only its `Eq` uses an instance of yours.
+  - **An instance has to stand above the first use that runs while the file loads.** With `caseless` below the type, `User.Eq` used at the top level throws "Cannot access 'caseless' before initialization", where it compared in place before. The help of TS9054 says so when the instance stands below the type.
+  - `Ord`, `Hash` and `Show` now derive for a literal, a brand and an enum, and for a tuple with an instance of yours. `Ord` and `Show` also derive for arrays that they refused: `readonly string[]`, `(string | null)[]` and arrays of enums.
+
+  These are refused, because the instance was wrong:
+  - `@derive` on a type with a built-in underneath, such as `interface Tags extends Set<string>` (TS9106). `Eq` compared the sizes, and `Clone` gave `{}`. Make the set a field.
+  - `@derive(Clone)`, `Debug` and `Json` on a generic type (TS9106), as `Eq` mostly was. Declare an instance for one use of it: `derived<Clone<Box<number>>>()`.
+  - An `@impl` tag that names another type or typeclass than the constant has (TS9012). It may name a typeclass that the constant's own extends, such as `Eq<Money>` above an `Ord<Money>`.
+
+  These worked, and are refused too. The message of each has the way out:
+  - A union such as `Sku | Id` or `Sku | "none"`, with an instance of yours for only one part (TS9106): nothing tells the parts apart when the code runs. Declare an instance for the whole union.
+  - A derived `Json` for a `string | number` field, with a `Json<string>` of yours in scope (TS9106). Declare a `Json<string | number>`.
+  - `/** @impl Money */` above a constant of type `Eq<Money>`, and a note of one word, such as `/** @impl caseless */` (TS9012). Write `/** @impl */`.
+  - `/** @impl Eq<Money> */` above a constant whose type is only assignable, such as `Eq<Readonly<Money>>` or `Eq<{ cents: number }>` (TS9012). Correct the annotation.
+
+  Also fixed:
+  - A field whose instance has a name that the derived code uses itself, such as `const a`, is TS9106. The code called the wrong `a` and threw.
+  - A derived `Eq` compares the holes of an array: `[, 1]` and `[0, 1]` were equal.
+  - A derive or an `@impl` on a type in a function writes no `namespace` there, which `check --strict` refused.
+  - `derived<…>()` writes an `/** @impl */` tag in the output and the `.d.ts`.
+  - TS9013 warns when a build's `removeComments` drops the tags from its `.d.ts` files. Projects that install the package need them.
+
+- 1efecb3: The older forms that 0.5 warned about are removed (PEP-070). Using one is the error TS9232, which names what to write:
+  - `match(value, { … })`: `match(value).case(…).then(…)`
+  - `let:` and `all:` blocks: `seq:` and `par:`
+  - a macro's decorator where it has a JSDoc tag, such as `@derive(Eq)`: `/** @derive(Eq) */`
+  - `@instance` and `@deriving`: `/** @impl … */` and `/** @derive(…) */`
+  - `@layer`, `@mock`, `@testCases`, `@laws` and `@verifyLaws`: the functions `layer`, `mock`, `testCases` and `laws`
+  - `registerExtension`, `registerExtensions` and `"use extension"`: `/** @extension */`, or nothing for the last
+  - `includeText`: `includeStr`
+  - `@contract`: `import "@typesugar/contracts/syntax"`
+
+  **Before you upgrade**, run `npx typesugar@0.5 fix --code TS9232`. It rewrites most of these. Later versions only rename,
+  turn decorators into tags and delete `"use extension"`. The TS9232 page of the docs lists each form.
+
+  `/** @service */` now needs an import from `@typesugar/effect` in its own file, and `laws`, `layer` and `testCases` need all
+  their arguments. The options `mode`, `onUndecidable` and `strict` of `VerifyOptions`, and the types `VerificationMode` and
+  `UndecidableAction`, are gone: only `@verifyLaws` read them. An instance that a library publishes with an `@instance` tag is found only by its type annotation. The diagnostic suppression rule `MacroDecorator` and the errors TS9402 and TS9403 are gone.
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [6c9cd59]
+- Updated dependencies [296e9d4]
+- Updated dependencies [716f13c]
+- Updated dependencies [a213a95]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5258306]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [643ed99]
+- Updated dependencies [396ed76]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [8dd3279]
+- Updated dependencies [21a5737]
+- Updated dependencies [8bc6964]
+- Updated dependencies [f34af40]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [ab0188c]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [9a41cfd]
+- Updated dependencies [a99f320]
+- Updated dependencies [db1e227]
+- Updated dependencies [af4d59a]
+- Updated dependencies [7c321b9]
+- Updated dependencies [2af964c]
+- Updated dependencies [ab9df75]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+  - @typesugar/transformer@0.6.0
+  - unplugin-typesugar@0.6.0
+  - @typesugar/std@0.6.0
+  - @typesugar/type-system@0.4.0
+
 ## 0.5.0
 
 ### Minor Changes

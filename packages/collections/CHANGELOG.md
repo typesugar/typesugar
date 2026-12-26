@@ -1,5 +1,16 @@
 # @typesugar/collections
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [34976a2]
+- Updated dependencies [396ed76]
+- Updated dependencies [f34af40]
+- Updated dependencies [1efecb3]
+- Updated dependencies [af4d59a]
+  - @typesugar/std@0.6.0
+
 ## 0.3.0
 
 ### Minor Changes

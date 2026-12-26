@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/schema-provider",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "Framework for macros that type call sites from a checked-in schema file (experimental)",
   "author": "Dean Povey <dean.povey@gmail.com>",
