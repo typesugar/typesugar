@@ -404,8 +404,20 @@ export function reusableSourceFile(
   return file?.redirectInfo?.unredirected ?? file;
 }
 
-/** Policy 10: a parameter, a rest parameter or a binding is implicitly `any`; `Expected 0 arguments, but got 1`. */
-const NEEDS_A_TYPE: ReadonlySet<number> = new Set([7006, 7019, 7031, 2554]);
+/** Policy 10: a parameter, a rest parameter or a binding is implicitly `any`. */
+const UNTYPED_NAME: ReadonlySet<number> = new Set([7006, 7019, 7031]);
+
+/** Policy 10: `Expected 0 arguments, but got 1`. */
+const SURPLUS_ARGUMENT = 2554;
+
+/** The name of the parameter or binding at `start`, however the text around it is laid out. */
+function nameAt(text: string, start: number): string | undefined {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true);
+  scanner.setText(text, start);
+  const first = scanner.scan();
+  const token = first === ts.SyntaxKind.DotDotDotToken ? scanner.scan() : first;
+  return token >= ts.SyntaxKind.Identifier ? scanner.getTokenValue() : undefined;
+}
 
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
@@ -801,15 +813,14 @@ export function checkExpandedProgram(
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
 
-    // Policy 10. A generated name can be placed at a token of the source, whose text is another.
-    const isWritten = targetText.startsWith(
-      d.file.text.slice(d.start, d.start + (d.length ?? 0)),
-      placed.start
-    );
+    // Policy 10. A generated name can be placed at a token of the source, which is another
+    // name. An argument is compared by its place alone: its text is the user's, printed anew.
     if (
-      (placed.generated || !isWritten) &&
-      NEEDS_A_TYPE.has(d.code) &&
-      /\.[cm]?jsx?$/.test(aFile.fileName)
+      /\.[cm]?jsx?$/.test(aFile.fileName) &&
+      (placed.generated
+        ? d.code === SURPLUS_ARGUMENT || UNTYPED_NAME.has(d.code)
+        : UNTYPED_NAME.has(d.code) &&
+          nameAt(d.file.text, d.start) !== nameAt(targetText, placed.start))
     ) {
       dropped.push({ diagnostic: d, reason: "no-types-in-javascript" });
       continue;
