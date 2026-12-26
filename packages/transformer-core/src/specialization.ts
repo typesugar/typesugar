@@ -66,6 +66,7 @@ import {
   callTypeInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
+import { withParameterTypes } from "./parameter-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
@@ -2724,7 +2725,12 @@ export function tryInlineDerivedInstanceCall(
   // unknown[]).map((x: number) => …)` is an error): the call goes through
   // the instance.
   const typed = reexpressInlinedTypes(ctx, inlined, method, location, node);
-  const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
+  const named = typed && !typed.approximated ? typed.expr : undefined;
+  const site = location ?? node;
+  const reexpressed =
+    named && !isSyntheticNode(site) && ts.isExpression(site)
+      ? withParameterTypes(ctx, named, site, (type) => typeNodeResolvesAt(ctx, type, site))
+      : named;
   if (!reexpressed) return undefined;
   temps?.declarations.push(...pending);
 

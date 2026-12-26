@@ -127,17 +127,39 @@ export const pipeMacro = defineExpressionMacro({
  * type, `(x) => f(g(x))` is an error (TS7006) where the expanded code is checked. It is `any`
  * where `first` doesn't give one that can be written here, such as a generic function's: the
  * call itself is only a `Function`, which takes anything. It can be left out where `first` lets
- * it, and there is none where `first` takes nothing, as passing it on is an error too (TS2554).
+ * it. Where `first` takes nothing, `as` is the type to give it, as passing on what a caller gives
+ * all the same is an error otherwise (TS2554).
  */
 function inputOf(
   ctx: MacroContext,
   first: ts.Expression
-): "none" | { type?: ts.TypeNode; isOptional?: boolean } {
+): { type?: ts.TypeNode; isOptional?: boolean; as?: (name: ts.Identifier) => ts.TypeNode } {
   if (isSyntheticNode(first) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return {};
-  const { typeChecker: checker, program, sourceFile } = ctx;
+  const { typeChecker: checker, program, sourceFile, factory } = ctx;
+  const any = () => factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+  const write = (type: ts.Type) =>
+    typeToPortableTypeNode(program, checker, sourceFile, type, first);
   const signatures = checker.getTypeAtLocation(first).getCallSignatures();
   const [parameter] = signatures[0]?.getParameters() ?? [];
-  if (signatures.length === 1 && !parameter) return "none";
+  if (signatures.length === 1 && !parameter) {
+    const returns =
+      (!signatures[0].typeParameters && write(signatures[0].getReturnType())) || any();
+    const as = (name: ts.Identifier) =>
+      factory.createFunctionTypeNode(
+        undefined,
+        [
+          factory.createParameterDeclaration(
+            undefined,
+            undefined,
+            name,
+            factory.createToken(ts.SyntaxKind.QuestionToken),
+            any()
+          ),
+        ],
+        returns
+      );
+    return { type: any(), isOptional: true, as };
+  }
   const declared = parameter?.valueDeclaration;
   const isPlain =
     signatures.length === 1 &&
@@ -145,19 +167,9 @@ function inputOf(
     declared !== undefined &&
     ts.isParameter(declared) &&
     !declared.dotDotDotToken;
-  const written =
-    isPlain &&
-    typeToPortableTypeNode(
-      program,
-      checker,
-      sourceFile,
-      checker.getTypeOfSymbolAtLocation(parameter, first),
-      first
-    );
-  if (!written) {
-    return { type: ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword), isOptional: true };
-  }
-  return { type: written, isOptional: Boolean(declared.questionToken ?? declared.initializer) };
+  const type = isPlain && write(checker.getTypeOfSymbolAtLocation(parameter, first));
+  if (!type) return { type: any(), isOptional: true };
+  return { type, isOptional: Boolean(declared.questionToken ?? declared.initializer) };
 }
 
 export const composeMacro = defineExpressionMacro({
@@ -181,33 +193,35 @@ export const composeMacro = defineExpressionMacro({
     // compose(memoize(f), g) => ((_a0) => (x) => _a0(g(x)))(memoize(f))
     //   (otherwise memoize(f) would be re-evaluated on every call)
     const input = inputOf(ctx, args[args.length - 1]);
-    const questionToken =
-      input !== "none" && input.isOptional
-        ? factory.createToken(ts.SyntaxKind.QuestionToken)
-        : undefined;
     return withHoistedArgs(ctx, args, (refs) => {
       const paramName = ctx.generateUniqueName("x");
-      let passed: ts.Expression[] = input === "none" ? [] : [paramName];
+      const isOptional = input.isOptional && factory.createToken(ts.SyntaxKind.QuestionToken);
+      let body: ts.Expression = paramName;
       for (let i = refs.length - 1; i >= 0; i--) {
-        passed = [factory.createCallExpression(refs[i], undefined, passed)];
+        const isFirst = i === refs.length - 1;
+        const fn =
+          isFirst && input.as
+            ? factory.createParenthesizedExpression(
+                factory.createAsExpression(refs[i], input.as(paramName))
+              )
+            : refs[i];
+        body = factory.createCallExpression(fn, undefined, [body]);
       }
       return factory.createArrowFunction(
         undefined,
         undefined,
-        input === "none"
-          ? []
-          : [
-              factory.createParameterDeclaration(
-                undefined,
-                undefined,
-                paramName,
-                questionToken,
-                input.type
-              ),
-            ],
+        [
+          factory.createParameterDeclaration(
+            undefined,
+            undefined,
+            paramName,
+            isOptional || undefined,
+            input.type
+          ),
+        ],
         undefined,
         factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        passed[0]
+        body
       );
     });
   },
