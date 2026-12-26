@@ -32,7 +32,12 @@
  */
 
 import * as ts from "typescript";
-import { generatedValueNames, isDerivedValueExport, isDerivedValueName } from "@typesugar/macros";
+import {
+  generatedValueNames,
+  isDerivedValueExport,
+  isDerivedValueName,
+  isDerivedValueSymbol,
+} from "@typesugar/macros";
 
 interface EmitResolverLike {
   isReferencedAliasDeclaration(node: ts.Node, checkChildren?: boolean): boolean;
@@ -140,7 +145,10 @@ export function isTypePosition(node: ts.Node): boolean {
 function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefined): boolean {
   if (!checker) return false;
   try {
-    const symbol = checker.getSymbolAtLocation(id);
+    // In `{ Point }`, the name is the property's too.
+    const symbol = ts.isShorthandPropertyAssignment(id.parent)
+      ? checker.getShorthandAssignmentValueSymbol(id.parent)
+      : checker.getSymbolAtLocation(id);
     if (!symbol) return true;
     // A local that has the name of the import.
     if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
@@ -152,7 +160,7 @@ function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefine
       if (!checker.getSymbolAtLocation(read)) return true;
     }
     // `Object.keys(Shop)`, where TypeScript sees only a `const enum` in `Shop`.
-    return isDerivedValueName(checker, read);
+    return read === id ? isDerivedValueSymbol(checker, symbol) : isDerivedValueName(checker, read);
   } catch {
     return false;
   }
@@ -393,6 +401,29 @@ function valueImportNames(sourceFile: ts.SourceFile): Set<string> {
  */
 export type ReferencedImports = ReadonlySet<string | ts.Identifier>;
 
+/** The aliases of a namespace that its code, or an alias that is used or exported, uses as values. */
+function usedAliasNames(
+  statements: readonly ts.Statement[],
+  checker: ts.TypeChecker | undefined
+): Set<string> {
+  const names = statements.filter(ts.isImportEqualsDeclaration).map(({ name }) => name.text);
+  if (names.length === 0) return new Set();
+  const exported = exportedAliases(statements, checker);
+  return expandedValueReferences(statements, new Set(names), checker, exported);
+}
+
+/** `export import Item = Shop.Item`, whose companion a derive makes. */
+function exportedAliases(
+  statements: readonly ts.Statement[],
+  checker: ts.TypeChecker | undefined
+): string[] {
+  if (!checker) return [];
+  return statements
+    .filter(ts.isImportEqualsDeclaration)
+    .filter((alias) => isExported(alias) && isDerivedAlias(alias, checker))
+    .map(({ name }) => name.text);
+}
+
 /** The names of the aliases in namespaces that the code beside them uses as values. */
 function* usedAliases(
   statements: readonly ts.Statement[],
@@ -403,9 +434,9 @@ function* usedAliases(
     while (body && ts.isModuleDeclaration(body)) body = body.body as ts.ModuleDeclaration["body"];
     if (!body || !ts.isModuleBlock(body)) continue;
     const { statements: inside } = body;
-    for (const { name } of inside.filter(ts.isImportEqualsDeclaration)) {
-      if (expandedValueReferences(inside, new Set([name.text]), checker).size > 0) yield name;
-    }
+    const aliases = inside.filter(ts.isImportEqualsDeclaration).map(({ name }) => name);
+    const used = usedAliasNames(inside, checker);
+    yield* aliases.filter(({ text }) => used.has(text));
     yield* usedAliases(inside, checker);
   }
 }
@@ -460,15 +491,11 @@ function withDerivedNamespaces(
   const visitBody = (body: ts.ModuleDeclaration["body"]): ts.ModuleDeclaration["body"] => {
     if (body && ts.isModuleBlock(body)) {
       const { statements } = body;
+      const isWritten = (s: ts.Statement) => ts.getParseTreeNode(s) === s;
+      const used = usedAliasNames(statements, checker);
       const made = statements.map((s) => {
-        if (!checker || !ts.isImportEqualsDeclaration(s) || ts.getParseTreeNode(s) !== s) {
-          return visit(s);
-        }
-        const isUsed = () =>
-          expandedValueReferences(statements, new Set([s.name.text]), checker).size > 0;
-        return isDerivedAlias(s, checker) && (isExported(s) || isUsed())
-          ? aliasVariable(s, factory)
-          : s;
+        if (!checker || !ts.isImportEqualsDeclaration(s) || !isWritten(s)) return visit(s);
+        return used.has(s.name.text) && isDerivedAlias(s, checker) ? aliasVariable(s, factory) : s;
       });
       return made.every((s, i) => s === statements[i])
         ? body
@@ -560,13 +587,11 @@ export function keepMacroReferencedImports(
     if (reExports) sourceFile = context.factory.updateSourceFile(sourceFile, reExports);
     const importNames = valueImportNames(sourceFile);
     if (importNames.size === 0) return sourceFile;
-    const isExportedAlias = (s: ts.Statement): s is ts.ImportEqualsDeclaration =>
-      ts.isImportEqualsDeclaration(s) && isExported(s) && !!checker && isDerivedAlias(s, checker);
     const generated = expandedValueReferences(
       sourceFile.statements,
       importNames,
       checker,
-      sourceFile.statements.filter(isExportedAlias).map((alias) => alias.name.text)
+      exportedAliases(sourceFile.statements, checker)
     );
     // The bindings the expansion no longer references. A binding TypeScript
     // keeps that the source references by name and the expansion doesn't, at

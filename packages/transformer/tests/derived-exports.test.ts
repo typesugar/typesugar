@@ -351,6 +351,17 @@ namespace Types {
   export interface Later { l: number }
 }
 first.push(A.Later.Eq.equals({ l: 1 }, { l: 1 }));
+// The first one's \`Item\` is another.
+import Mine = Private.Item;
+namespace Private {
+  namespace Item { export const zero = 0; }
+  export const zero = Item.zero;
+}
+namespace Private {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+first.push(Mine.Eq.equals({ n: Private.zero }, { n: 0 }));
 `,
   // Only an alias in a namespace reads the import.
   "inside.ts": `import { Shop } from "./shop.js";
@@ -360,7 +371,28 @@ namespace Use {
   export import Pub = all.Shop.Item;
   export const isSame = Item.Eq.equals({ n: 1 }, { n: 1 });
 }
-export const inside = [Use.isSame, Use.Pub.Eq.equals({ n: 1 }, { n: 2 })];
+// Only an alias reads the alias.
+namespace Chain {
+  import One = Shop;
+  import Two = One;
+  export import Item = Two.Item;
+}
+export const inside = [Use.isSame, Use.Pub.Eq.equals({ n: 1 }, { n: 2 }), Chain.Item.Eq.equals({ n: 1 }, { n: 1 })];
+`,
+  // A constructor, which is a function and no namespace.
+  "point.ts": `import type { Destructure } from "@typesugar/std";
+export default Shapes.Point;
+export import Again = Shapes.Point;
+export namespace Shapes {
+  /** @derive(Destructure) */
+  export interface Point { x: number; y: number }
+}
+`,
+  // An \`export type *\` beside the way that a value comes.
+  "star.ts": `export type * from "./shop.js";
+export * from "./star-of-star.js";
+`,
+  "star-of-star.ts": `export * from "./shop.js";
 `,
   "overloads.ts": `import type { Eq } from "typesugar";
 export default function twice(a: number): number;
@@ -425,6 +457,8 @@ import Merged from "./merged.js";
 import beside from "./beside.js";
 import Beside from "./beside-class.js";
 import { "a name" as Named } from "./named.js";
+import Point, { Again as SamePoint, Shapes } from "./point.js";
+import * as star from "./star.js";
 const [a, b] = [{ n: 1 }, { n: 2 }];
 console.log(JSON.stringify({
   alias: [Item.Eq.equals(a, a), Again.Item.Eq.equals(a, b), Seen.Eq.equals(a, a), Use.Pub.Eq.equals(a, b), Use.isOne(a), Use.isOne(b)],
@@ -440,6 +474,8 @@ console.log(JSON.stringify({
   merged: [Merged.Eq.equals({ a: 1, b: 1 }, { a: 1, b: 1 }), Merged.Eq.equals({ a: 1, b: 1 }, { a: 2, b: 1 })],
   beside: [beside(), new Beside().a, Beside.Eq.equals(new Beside(), new Beside())],
   named: Named.Eq.equals(a, b),
+  points: [Point(1, 2).y, SamePoint(1, 3).y, Shapes.Point(1, 4).y],
+  star: star.Shop.Item.Eq.equals(a, a),
 }));
 `,
 };
@@ -448,8 +484,8 @@ const ALIASES_SAY = {
   early: [true, false, true],
   deep: false,
   between: [false, true, true],
-  inside: [true, false],
-  first: [true, true, true, true, false, true],
+  inside: [true, false, true],
+  first: [true, true, true, true, false, true, true],
   overloads: ["aa", true],
   member: true,
   isKind: true,
@@ -457,6 +493,8 @@ const ALIASES_SAY = {
   merged: [true, false],
   beside: [true, false, true],
   named: false,
+  points: [2, 3, 4],
+  star: true,
 };
 
 /** What TypeScript has only a type for, or another value (it stays so), and what depends on it. */
@@ -792,9 +830,17 @@ console.log(JSON.stringify([b, l]));
     expect(run(dir)).toEqual([{ x: 1 }, { x: 2 }]);
   });
 
-  it("a companion of another block of the namespace, as a value", { timeout: 60_000 }, () => {
-    const files = {
-      "main.ts": `import type { Eq } from "typesugar";
+  it(
+    "a companion of another block of the namespace or of another file, as a value",
+    { timeout: 60_000 },
+    () => {
+      const files = {
+        "far.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Far { n: number }
+`,
+        "main.ts": `import type { Eq } from "typesugar";
+import { Far } from "./far.js";
 namespace Shop {
   /** @derive(Eq) */
   export interface Item { n: number }
@@ -809,14 +855,17 @@ namespace Shop {
   export const isSame = Back.Deep.Eq.equals({ d: 1 }, { d: 1 });
 }
 const { companions: all } = Shop;
-console.log(JSON.stringify([all.Item.Eq === Shop.Item.Eq, all.Back.Deep.Eq === Shop.Back.Deep.Eq, Shop.isSame]));
+// @ts-expect-error TypeScript has only the interface.
+const far = { Far };
+console.log(JSON.stringify([all.Item.Eq === Shop.Item.Eq, all.Back.Deep.Eq === Shop.Back.Deep.Eq, Shop.isSame, far.Far.Eq.equals({ n: 1 }, { n: 2 })]));
 `,
-    };
-    const dir = makeProject(files, {});
-    expect(cli(dir, "check")).toBe("");
-    expect(cli(dir, "build")).toBe("");
-    expect(run(dir)).toEqual([true, true, true]);
-  });
+      };
+      const dir = makeProject(files, {});
+      expect(cli(dir, "check")).toBe("");
+      expect(cli(dir, "build")).toBe("");
+      expect(run(dir)).toEqual([true, true, true, false]);
+    }
+  );
 
   it.each(["module", "commonjs"])(
     "%s: what TypeScript has a type for stays one",
@@ -916,8 +965,11 @@ export const item: Shop.Item = { n: 1 };
       "star.ts": `export type * from "./plain-derived.js";
 `,
       "plain-derived.ts": `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
 /** @derive(Eq) */
 export interface Vec { v: number }
+/** @derive(Destructure) */
+export interface Point { x: number }
 `,
       "wrong4.ts": `import { Vec } from "./star.js";
 import type { Vec as V } from "./plain-derived.js";
@@ -934,6 +986,24 @@ namespace Out {
 }
 export const tooEarly = Out.It.Eq;
 `,
+      // Only the types come through the star.
+      "wrong6.ts": `import * as star from "./star.js";
+export default star.Vec;
+export const errors = [star.Vec.Eq, star.Point(1)];
+`,
+      "wrong7.ts": `import type { Eq } from "typesugar";
+namespace Shop { export type Id = number; }
+namespace Use { import Whole = Shop; export const tooEarly = Whole.Item.Eq; }
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: Id }
+}
+export const { tooEarly } = Use;
+`,
+      // An object, not a constructor.
+      "wrong8.ts": `import { Vec } from "./plain-derived.js";
+export const errors = [Vec(1), new Vec()];
+`,
     };
     const dir = makeProject(files, {});
     const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts\(\d+,\d+\): error TS\d+)/gm)];
@@ -947,10 +1017,16 @@ export const tooEarly = Out.It.Eq;
       "wrong4.ts(3,24): error TS2693",
       "wrong4.ts(3,32): error TS2693",
       "wrong5.ts(9,29): error TS2339",
+      "wrong6.ts(2,21): error TS2339",
+      "wrong6.ts(3,29): error TS2339",
+      "wrong6.ts(3,42): error TS2339",
+      "wrong7.ts(3,62): error TS2708",
+      "wrong8.ts(2,24): error TS2693",
+      "wrong8.ts(2,36): error TS2693",
     ]);
     // What follows an instance is checked with the expanded text.
     expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
-    for (const n of ["", 2, 3, 4, 5]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
+    for (const n of ["", 2, 3, 4, 5, 6, 7, 8]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });

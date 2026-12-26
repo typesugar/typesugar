@@ -535,12 +535,14 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 /**
  * Is `id` one of the names in `Point.Eq` or `Shop.Item.Eq` (in a type position
  * too: `typeof Point.Eq`), where the type derives the typeclass that follows it?
+ * Or in `Shop.Point(1, 2)`, where it derives its constructor?
  */
 function isInCompanionAccess(checker: ts.TypeChecker, id: ts.Identifier): boolean {
   const first = firstName(isMemberName(id) ? id.parent : id);
   if (!first) return false;
   // Code can't use what is there only as a type: after `import type { Point }`.
-  if (ts.isPropertyAccessExpression(first.parent) && !isInValue(checker, first)) return false;
+  const isRead = ts.isPropertyAccessExpression(first.parent) || ts.isCallExpression(first.parent);
+  if (isRead && !isInValue(checker, first)) return false;
   // Beside `export default class Shop`, the checker has the types of `namespace Shop` apart.
   return (
     leadsToCompanion(checker, first, declaredSymbolOf(checker, first)) ||
@@ -559,13 +561,19 @@ function leadsToCompanion(
     let name: ts.MemberName;
     if (ts.isPropertyAccessExpression(access) && access.expression === whole) name = access.name;
     else if (ts.isQualifiedName(access) && access.left === whole) name = access.right;
+    // `Shop.Point(1, 2)`: the constructor of a `@derive(Destructure)`.
+    else if (ts.isCallExpression(access) && access.expression === whole)
+      return !!symbol.declarations?.some(
+        (d) => isDerivableDeclaration(d) && makesOwnName(checker, d)
+      );
     // `export default Shop.Item`, which has them all.
     else return ts.isExportAssignment(access) && isDerivedValueName(checker, whole);
     if (symbol.declarations?.some((d) => deriveNamesOf(checker, d).includes(name.text)))
       return true;
     if (!(symbol.flags & ts.SymbolFlags.Namespace)) return false;
-    symbol = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
-    symbol &&= valueTargetOf(checker, symbol);
+    const member = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
+    if (!member || !canExportValue(checker, symbol, member)) return false;
+    symbol = valueTargetOf(checker, member);
     whole = access;
   }
   return false;
@@ -747,16 +755,16 @@ function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): 
  * from the annotation (syntax), as everywhere before expansion.
  */
 function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
-  const name = decl.name?.text;
-  if (!name) return false;
-  if (
+  return (
     derivedTypeclassesAt(checker, decl, undefined).some(
       (d) => hasGenericDerivation(d.typeclass) && !deriveMacroAt(checker, d.name, decl)
-    )
-  ) {
-    return true;
-  }
-  return namesGeneratedBy(checker, decl).includes(name);
+    ) || makesOwnName(checker, decl)
+  );
+}
+
+/** Does a derive macro on `decl` declare a value of its name, as `@derive(Destructure)` its constructor? */
+function makesOwnName(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
+  return !!decl.name && namesGeneratedBy(checker, decl).includes(decl.name.text);
 }
 
 /**
@@ -810,8 +818,14 @@ function valueTargetOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol | 
       if (!ts.isSourceFile(alias.parent)) inNamespace.push(alias);
     }
     target = checker.getImmediateAliasedSymbol(target);
+    const isDerived = (d: ts.Node) =>
+      isDerivableDeclaration(d) && ownNameIsDerivedValue(checker, d);
     const values = (target?.declarations ?? []).filter(
-      (d) => !isDerivableDeclaration(d) || ownNameIsDerivedValue(checker, d)
+      (d) =>
+        !(isDerivableDeclaration(d) || ts.isModuleDeclaration(d)) ||
+        // What is `declare`d has its value from elsewhere.
+        !!(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Ambient) ||
+        isCode(d, isDerived)
     );
     if (inNamespace.some((reader) => values.every((d) => isBelow(d, reader)))) return undefined;
   }
@@ -826,6 +840,47 @@ function isTypeOnlyAlias(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
     getTypeOnlyAliasDeclaration?(symbol: ts.Symbol): ts.Declaration | undefined;
   };
   return typeOnly?.(alias) !== undefined;
+}
+
+/**
+ * Could `member`, an export of `module`, be a value there? Not if it only comes through an `export
+ * type *`, of which its symbol says nothing.
+ */
+function canExportValue(
+  checker: ts.TypeChecker,
+  module: ts.Symbol,
+  member: ts.Symbol,
+  seen = new Set<ts.Symbol>()
+): boolean {
+  const stars = module.exports?.get(ts.InternalSymbolName.ExportStar)?.declarations;
+  if (!stars || module.exports?.has(member.escapedName)) return true;
+  seen.add(module);
+  return stars.some((star) => {
+    if (!ts.isExportDeclaration(star) || star.isTypeOnly || !star.moduleSpecifier) return false;
+    const from = checker.getSymbolAtLocation(star.moduleSpecifier);
+    if (!from || seen.has(from)) return false;
+    const isExport = checker.getExportsOfModule(from).includes(member);
+    return isExport && canExportValue(checker, from, member, seen);
+  });
+}
+
+/**
+ * Is there anything of a statement in the JavaScript? Not of a type, unless it `gotValue` from a
+ * derive, or of a `const enum`.
+ */
+export function isCode(s: ts.Node, gotValue: (s: ts.Node) => boolean = () => false): boolean {
+  if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return gotValue(s);
+  const has = (keyword: ts.SyntaxKind): boolean =>
+    ts.canHaveModifiers(s) && !!s.modifiers?.some((m) => m.kind === keyword);
+  if (has(ts.SyntaxKind.DeclareKeyword)) return false;
+  if (ts.isEnumDeclaration(s)) return !has(ts.SyntaxKind.ConstKeyword);
+  if (ts.isImportEqualsDeclaration(s)) return has(ts.SyntaxKind.ExportKeyword);
+  return !ts.isModuleDeclaration(s) || statementsOf(s).some((inner) => isCode(inner, gotValue));
+}
+
+/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
+export function statementsOf({ body }: ts.ModuleDeclaration): readonly ts.Node[] {
+  return !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
 }
 
 function isBelow(node: ts.Node, other: ts.Node): boolean {

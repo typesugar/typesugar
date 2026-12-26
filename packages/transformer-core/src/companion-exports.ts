@@ -17,7 +17,7 @@
  */
 
 import * as ts from "typescript";
-import { isDerivedValueName } from "@typesugar/macros";
+import { isCode, isDerivedValueName, statementsOf } from "@typesugar/macros";
 
 type Named = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclaration) & {
   readonly name: ts.Identifier;
@@ -188,22 +188,14 @@ function sourcesOf(path: Path, statements: readonly ts.Statement[]): ts.Statemen
 function makesValue(s: ts.Node, path: Path): boolean {
   const [name, ...rest] = path;
   if (ts.isImportEqualsDeclaration(s)) return !s.isTypeOnly && s.name.text === name;
+  // The constructor `Point` of a `@derive(Destructure)`. A namespace of that name adds to it.
+  if (ts.isFunctionDeclaration(s) && s.body) return rest.length === 0 && s.name?.text === name;
   if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s)) return false;
-  return rest.length === 0 || bodyOf(s).some((inner) => makesValue(inner, rest));
-}
-
-/** Is there anything of `s` in the JavaScript? Not of a type, or of a `const enum`. */
-function isCode(s: ts.Node): boolean {
-  if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return false;
-  if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
-  if (ts.isEnumDeclaration(s)) return !hasModifier(s, ts.SyntaxKind.ConstKeyword);
-  if (ts.isImportEqualsDeclaration(s)) return hasModifier(s, ts.SyntaxKind.ExportKeyword);
-  return !ts.isModuleDeclaration(s) || bodyOf(s).some(isCode);
-}
-
-/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
-function bodyOf({ body }: ts.ModuleDeclaration): readonly ts.Node[] {
-  return !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
+  const exported = statementsOf(s).filter(
+    // The `B` of `namespace A.B` has no `export`.
+    (inner) => inner === s.body || hasModifier(inner, ts.SyntaxKind.ExportKeyword)
+  );
+  return rest.length === 0 || exported.some((inner) => makesValue(inner, rest));
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
