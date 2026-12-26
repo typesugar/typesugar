@@ -29,7 +29,6 @@ export class Nodes {
   private readonly kinds7 = new Map<ts.SyntaxKind, number>();
   private readonly heritage = new Map<ts.SyntaxKind, number>();
   private readonly files = new Map<ts.SourceFile, Node7>();
-  private isBound = false;
 
   constructor(
     private readonly program: ts.Program,
@@ -47,6 +46,11 @@ export class Nodes {
     }
     for (const [kind6, name] of Object.entries(HERITAGE)) {
       this.heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
+    }
+    // The binder sets each `parent`, and the parser only a few unless it is told to. TypeScript 6
+    // binds every file when it makes a checker, and macros rely on it.
+    for (const file of program.getSourceFiles()) {
+      if (file.statements.length > 0 && !file.statements[0].parent) this.bind(file);
     }
   }
 
@@ -69,7 +73,7 @@ export class Nodes {
     if (!node) return undefined;
     const known = this.to7.get(node);
     if (known) return known;
-    const file = this.fileOf(node);
+    const file = node.getSourceFile() as ts.SourceFile | undefined;
     if (!file || (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file)) {
       const at = file ? ` at ${placeOf(file, node.pos)}` : "";
       throw this.failures.record(
@@ -124,19 +128,8 @@ export class Nodes {
     );
   }
 
-  /** The file of a node; undefined for a tree that isn't a file's. */
-  private fileOf(node: ts.Node): ts.SourceFile | undefined {
-    const file = node.getSourceFile() as ts.SourceFile | undefined;
-    if (file || this.isBound) return file;
-    // The binder sets each `parent`, and the parser only a few. TypeScript 6 binds every
-    // file when it makes a checker.
-    this.isBound = true;
-    this.program.getSourceFiles().forEach((each) => this.bind(each));
-    return node.getSourceFile() as ts.SourceFile | undefined;
-  }
-
   /** Has the binder give a file's nodes their parents, symbols and locals, unless it has. */
-  bind(file: ts.SourceFile): void {
+  private bind(file: ts.SourceFile): void {
     const { bindSourceFile } = ts as unknown as {
       bindSourceFile(file: ts.SourceFile, options: ts.CompilerOptions): void;
     };

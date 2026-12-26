@@ -32,9 +32,12 @@ import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/cor
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
+import { rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
+import { WrittenTexts } from "./written-texts.js";
 import {
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
@@ -336,8 +339,21 @@ function emitProjectDeclarations(
   }
 
   const jsOptions = withoutDeclarations({ ...parsed.options, noEmit: true }, configDir);
-  const host = createPreprocessingHost(jsOptions);
-  const program = ts.createProgram(parsed.fileNames, jsOptions, host);
+  const kinds = new Map<string, string>();
+  const served = new Map<string, string>();
+  const host = createPreprocessingHost(jsOptions, served, kinds);
+  const key = (fileName: string): string => path.resolve(fileName);
+  const { program, rewrites } = rewriteProgramTexts(
+    ts.createProgram(parsed.fileNames, jsOptions, host),
+    key,
+    (found, old) => {
+      for (const [file, { source }] of found) served.set(file, source);
+      return ts.createProgram(parsed.fileNames, jsOptions, host, old);
+    },
+    opts.verbose
+  );
+  // Everything is reported in the text as written.
+  const texts = new WrittenTexts(rewrites, kinds, key);
 
   const macroDiagnostics: ts.Diagnostic[] = [];
   const transformerFactory = macroTransformerFactory(program, {
@@ -364,7 +380,14 @@ function emitProjectDeclarations(
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
+  const diagnostics = [
+    ...texts.labelDiagnostics(program),
+    ...texts.diagnostics([
+      ...labelExpressionHints(program, opts.verbose),
+      ...withoutUsedDirectives(sourceDiagnostics),
+      ...macroDiagnostics,
+    ]),
+  ];
   const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
   if (errorsBefore.length > 0) {
     return {
@@ -399,19 +422,33 @@ function emitProjectDeclarations(
       }
     },
   });
-  diagnostics.push(...result.diagnostics);
+  for (const d of result.diagnostics) {
+    // In a file that the macros changed, it is in the text of the expansion.
+    const isExpanded = d.file && expanded.has(key(d.file.fileName));
+    diagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
+  }
   const errorCount = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error).length;
   return { files, declarationsBySource, diagnostics, errorCount };
 }
 
-/** A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. */
-function createPreprocessingHost(options: ts.CompilerOptions): ts.CompilerHost {
+/**
+ * A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. The
+ * text as written of a file that it changes goes to `kinds`; a text in `served` comes first.
+ */
+function createPreprocessingHost(
+  options: ts.CompilerOptions,
+  served: ReadonlyMap<string, string>,
+  kinds: Map<string, string>
+): ts.CompilerHost {
   const host = createProjectHost(options);
   const readFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
-    const text = readFile(fileName);
-    if (text === undefined) return text;
-    return preprocessHKTForProgram(fileName, text) ?? text;
+    const file = path.resolve(fileName);
+    const text = served.get(file) ?? readFile(fileName);
+    if (text === undefined || served.has(file)) return text;
+    const rewritten = preprocessHKTForProgram(fileName, text);
+    if (rewritten !== undefined) kinds.set(file, text);
+    return rewritten ?? text;
   };
   return host;
 }

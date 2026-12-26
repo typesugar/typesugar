@@ -1,0 +1,692 @@
+/**
+ * `= implicit()` in a call that is written as a method: `p.same(q)` is `same(p, q)`, and
+ * TypeScript decides which instance goes there, as it does for that. The call used to be
+ * rewritten without an instance, with no message, and threw when it ran.
+ */
+import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
+import { transformCode } from "@typesugar/transformer-core";
+import * as std from "@typesugar/std";
+import init from "../src/language-service.js";
+import { TransformationPipeline } from "../src/pipeline.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
+
+const OPS = `import "typesugar/required";
+import { type Eq, type Ord, type Show, implicit } from "typesugar";
+export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
+export function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
+  return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
+}
+export function sortedBy<A, B>(self: readonly A[], by: (a: A) => B, O: Ord<B> = implicit()): A[] {
+  return [...self].sort((x, y) => O.compare(by(x), by(y)));
+}
+export function shown<A>(self: A, pre = "<", S: Show<A> = implicit()): string { return pre + S.show(self); }
+export function both<A, B>(self: A, b: B, S: Show<A> = implicit(), T: Show<B> = implicit()): string {
+  return S.show(self) + "&" + T.show(b);
+}
+export function kept<A>(self: A, S: Show<A> = implicit()): A { S.show(self); return self; }
+export function words<A extends string>(self: readonly A[], S: Show<A> = implicit()): string {
+  return self.map(S.show).join();
+}
+export function by<A, B extends string>(self: A, f: (a: A) => B, S: Show<B> = implicit()): string {
+  return S.show(f(self));
+}
+/** @extension */
+export function each<A>(self: readonly A[], S: Show<A> = implicit()): string {
+  return self.length > 0 ? S.show(self[0]) + self.slice(1).each() : "";
+}
+export function with2<A>(self: A, f: (a: A) => A, S: Show<A> = implicit()): string { return S.show(f(self)); }
+export class Box<A> { constructor(readonly held: A) {} }
+export function boxed<A>(self: A, b: Box<A>, S: Show<A> = implicit()): string { return S.show(b.held); }
+export function put<A, B>(self: A, b: B, S: Show<B> = implicit()): Box<B> { S.show(b); return new Box(b); }
+export function constant<A, const B>(self: A, b: B, S: Show<B> = implicit()): string { return S.show(b); }
+export function first<A>(self: readonly A[]): A | undefined { return self[0]; }
+export function wrapped<A>(self: A): { v: A } { return { v: self }; }
+export function over<A>(self: A, by: number): A;
+export function over<A>(self: A, by: string, S?: Show<A>): A[];
+export function over(self: unknown, by: unknown): unknown { return typeof by === "number" ? self : [self]; }
+export function plus(self: number, by: number): number;
+export function plus<A>(self: A, by: A, S?: Show<A>): string;
+export function plus(self: unknown, by: unknown, S: Show<any> = implicit()): unknown { return typeof self === "number" ? self + Number(by) : S.show(self); }
+export const three = 3;
+export const ops = { eq<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); } };
+`;
+const HEAD = `import { type Eq, type Show, implicit } from "typesugar";
+import {
+  Box, both, boxed, by, constant, each, first, kept, over, plus, put, same, shown, sortedBy, three, uniq, with2, words, wrapped,
+} from "./ops.js";
+/** @extension */
+import { ops } from "./ops.js";
+/** @derive(Eq, Show) */
+export interface P { x: number; name: string }
+const p: P = { x: 1, name: "a" };
+const q: P = { x: 1, name: "a" };
+const r: P = { x: 2, name: "b" };
+/** @derive(Show) */
+interface Tall extends P { height: number }
+const tall: Tall = { x: 1, name: "t", height: 2 };
+const never = { equals: () => false, notEquals: () => true };
+/** @extension */
+function local<A>(self: A, S: Show<A> = implicit()): string { return "local " + S.show(self); }
+/** @extension */
+function named(self: P, S: Show<P> = implicit()): string { return S.show(self); }
+/** @impl Show<1> */
+const showOne: Show<1> = { show: () => "one" };
+/** @impl Show<"a"> */
+const showA: Show<"a"> = { show: () => "letter" };
+/** @impl Show<P[]> */
+const showPs: Show<P[]> = { show: (ps) => ps.map((one) => one.name).join() };
+const two = 2;
+const exact: { readonly at: 1 } = { at: 1 };
+const ignore = <T,>(t: T): T => t;
+function xOf(a: P): number;
+function xOf(a: P | string): string;
+function xOf(a: P | string): unknown { return typeof a === "string" ? a : a.name; }
+`;
+
+/** A call as a method, and the call of the function that it is. */
+const CALLS: readonly (readonly [method: string, call: string])[] = [
+  ["p.same(q)", "same(p, q)"],
+  ["p.same(r)", "same(p, r)"],
+  ["p.same(tall)", "same(p, tall)"],
+  ["p.same<P>(tall)", "same<P>(p, tall)"],
+  [`p.same({ x: 1, name: "a" })`, `same(p, { x: 1, name: "a" })`],
+  ["p.same(q, never)", "same(p, q, never)"],
+  ["p.same(...([q] as const))", "same(p, ...([q] as const))"],
+  ["p.eq(q)", "ops.eq(p, q)"],
+  ["(1).same(2)", "same((1), 2)"],
+  ["two.same(2)", "same(two, 2)"],
+  ["three.shown()", "shown(three)"],
+  ["(1).kept()", "kept((1))"],
+  ["ignore((1).kept())", "ignore(kept((1)))"],
+  ["exact.at.shown()", "shown(exact.at)"],
+  [`exact["at"].shown()`, `shown(exact["at"])`],
+  ["[p, q, r].uniq()", "uniq([p, q, r])"],
+  [`["a", "b"].words()`, `words(["a", "b"])`],
+  [`["a", "b"].map((text) => text + "!").words()`, `words(["a", "b"].map((text) => text + "!"))`],
+  ["[r, p].sortedBy((a) => a.x)", "sortedBy([r, p], (a) => a.x)"],
+  ["[r, p].sortedBy(xOf)", "sortedBy([r, p], xOf)"],
+  ["p.both(r.x)", "both(p, r.x)"],
+  ["p.shown()", "shown(p)"],
+  [`p.shown("[")`, `shown(p, "[")`],
+  ["p.local()", "local(p)"],
+  ["tall.named()", "named(tall)"],
+  [`p.by(() => "a")`, `by(p, () => "a")`],
+  ["p.with2((a) => a)", "with2(p, (a) => a)"],
+  ["p.with2(ignore)", "with2(p, ignore)"],
+  ["tall.boxed(new Box<P>(p))", "boxed(tall, new Box<P>(p))"],
+  [
+    `(() => { const box: Box<"a"> = p.put("a"); return box; })()`,
+    `(() => { const box: Box<"a"> = put(p, "a"); return box; })()`,
+  ],
+  ["p.kept().same(q)", "same(kept(p), q)"],
+  ["p.same(q.kept())", "same(p, kept(q))"],
+  ["p.same(...[q.kept()] as const)", "same(p, ...[kept(q)] as const)"],
+  ["[p, q].uniq().uniq()", "uniq(uniq([p, q]))"],
+  ["([p, q].uniq()).uniq()", "uniq((uniq([p, q])))"],
+  ["[p].uniq().map((x) => x.kept())", "uniq([p]).map((x) => kept(x))"],
+  [
+    "[p].uniq().map((x) => [x].uniq().map((y) => y.same(x)))",
+    "uniq([p]).map((x) => uniq([x]).map((y) => same(y, x)))",
+  ],
+  ["[p].first()!.shown()", "shown(first([p])!)"],
+  ["p.wrapped().v.shown()", "shown(wrapped(p).v)"],
+  ["({ v: p.kept() }).v.shown()", "shown(({ v: kept(p) }).v)"],
+  [
+    "(() => { const all = [p.kept(), q]; return all.uniq(); })()",
+    "(() => { const all = [kept(p), q]; return uniq(all); })()",
+  ],
+  [
+    "(() => { let all = [p].uniq(); all = []; return all.uniq(); })()",
+    "(() => { let all = uniq([p]); all = []; return uniq(all); })()",
+  ],
+  ["p.over(1).shown()", "shown(over(p, 1))"],
+  [`p.over("a").shown()`, `shown(over(p, "a"))`],
+  ["[p, r].each()", "each([p, r])"],
+  ["`${p.shown()} and ${r.shown()}`", "`${shown(p)} and ${shown(r)}`"],
+  [
+    "(<A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b))(p, q)",
+    "(<A,>(a: A, b: A, E: Eq<A> = implicit()) => same(a, b))(p, q)",
+  ],
+  // An error for the one is an error for the other.
+  ["(1).plus(2)", "plus((1), 2)"],
+  [`p.same("a")`, `same(p, "a")`],
+  ["tall.same(p)", "same(tall, p)"],
+  ["p.by((a) => a.x)", "by(p, (a) => a.x)"],
+  ["p.constant([p, r])", "constant(p, [p, r])"],
+  ["({ at: 1 }).shown()", "shown(({ at: 1 }))"],
+  ["p.same(JSON.parse(''))", "same(p, JSON.parse(''))"],
+];
+
+describe("= implicit() in a call that is written as a method", () => {
+  const asRow = (written: string, name: string) => `export const ${name} = () => ${written};\n`;
+  const lineOfRow = HEAD.split("\n").length;
+  const main = HEAD + CALLS.map(([m, c], i) => asRow(m, `m${i}`) + asRow(c, `c${i}`)).join("");
+  const out = transformAll({ "ops.ts": OPS, "main.ts": main });
+  const code = out.code["main.ts"].split(/^export const (?=[mc]\d+ = )/m);
+  const printed = (name: string): string =>
+    code.find((text) => text.startsWith(`${name} = `))!.slice(name.length + 3);
+  const said = (line: number): string[] =>
+    out.located["main.ts"].filter((d) => d.line === line).map((d) => d.message);
+  const errorsAt = (line: number): string[] =>
+    out.located["main.ts"]
+      .filter((d) => d.line === line && d.severity === "error")
+      .map((d) => d.message);
+  const results = run(out.code, "main.ts", { "@typesugar/std": std });
+  const resultOf = (name: string): unknown => {
+    try {
+      return results[name]();
+    } catch (error) {
+      return String(error);
+    }
+  };
+
+  it.each(CALLS.map(([method, call], i) => [method, call, i] as const))("%s", (_m, _c, i) => {
+    expect(printed(`m${i}`)).toBe(printed(`c${i}`));
+    expect(said(lineOfRow + 2 * i)).toEqual(said(lineOfRow + 2 * i + 1));
+    expect(resultOf(`m${i}`)).toEqual(resultOf(`c${i}`));
+  });
+
+  it("each has an instance, or an error", () => {
+    const rows = CALLS.map(([method], i) => ({ method, errors: errorsAt(lineOfRow + 2 * i), i }));
+    const wrong = rows.filter(({ errors }) => errors.length > 0);
+    expect(wrong.map(({ method, errors }) => [method, errors[0].split(" ")[0]])).toEqual([
+      ["(1).plus(2)", "implicit():"],
+      ["p.constant([p, r])", "[TS9001]"],
+      ["({ at: 1 }).shown()", "[TS9001]"],
+      ["p.same(JSON.parse(''))", "[TS9001]"],
+    ]);
+    const failing = rows.filter(({ i }) => /Error/.test(String(resultOf(`m${i}`))));
+    expect(failing).toEqual(wrong);
+    expect(resultOf("m0")).toBe(true);
+    expect(resultOf("m1")).toBe(false);
+  });
+
+  it("TypeScript's own errors are those of the function call", () => {
+    const errors = typecheck(out.code);
+    expect(errors).toHaveLength(4);
+    expect([errors[0], errors[2]]).toEqual([errors[1], errors[3]]);
+  });
+
+  it("nothing else is written another way", () => {
+    const files = {
+      "ops.ts": OPS,
+      "main.ts": `import { same, over, first } from "./ops.js";
+declare const any: any;
+export const kept = [any.same(1), { same: (n: number) => n }.same(1), [1].first(), (1).over(2)];
+`,
+    };
+    const { code, diagnostics } = transformAll(files);
+    expect(diagnostics["main.ts"]).toEqual([]);
+    expect(code["main.ts"]).toContain(
+      "[any.same(1), { same: (n: number) => n }.same(1), first([1]), over((1), 2)]"
+    );
+  });
+});
+
+const POINT = `import type { Eq, Show } from "typesugar";
+/** @derive(Eq, Show) */
+export interface P { x: number; name: string }
+export const p: P = { x: 1, name: "a" };
+export const q: P = { x: 1, name: "a" };
+`;
+const EQ_P = `/** @impl Eq<P> */
+export const eqP: Eq<P> = { equals: (a, b) => a.x === b.x, notEquals: (a, b) => a.x !== b.x };
+`;
+const IMPORTS = `import { type P, p, q } from "./point.js";
+import { kept, same, uniq } from "./ops.js";
+/** @extension */ import { ops } from "./ops.js";
+`;
+
+/** One line of the output for `main`, without what goes before it. */
+function builtLine(main: string): string {
+  const out = transformAll({ "ops.ts": OPS, "point.ts": POINT, "main.ts": `${IMPORTS}${main}\n` });
+  expect(transformErrors(out)).toEqual({});
+  expect(typecheck(out.code)).toEqual([]);
+  return out.code["main.ts"].slice(out.code["main.ts"].indexOf("export const result = ") + 22);
+}
+
+describe("such a call after a ?.", () => {
+  const TYPES = `const m = p as P | undefined;
+interface Holder { b: P; m(n: number): P | undefined; opt?: (n: number) => P }
+const box = { b: p, m: () => q } as Holder | undefined;
+const far = { near: box } as { near?: Holder } | undefined;
+const later = Promise.resolve(q);
+`;
+
+  it.each([
+    ["m?.same(q)", "(m == null ? undefined : same(m, q, P.Eq))"],
+    ["box?.b.same(q)", "(box == null ? undefined : same(box.b, q, P.Eq))"],
+    ["box?.b.eq(q)", "(box == null ? undefined : ops.eq(box.b, q, P.Eq))"],
+    [
+      "async () => m?.same(await later)",
+      "async () => (m == null ? undefined : same(m, await later, P.Eq))",
+    ],
+    [
+      "async () => box?.b.same(await later)",
+      "async () => (box == null ? undefined : same(box.b, await later, P.Eq))",
+    ],
+    [
+      "box?.opt?.(1).same(q)",
+      "((_it = box?.opt) == null ? undefined : same(_it.call(box, 1), q, P.Eq))",
+    ],
+    [
+      "box?.m(1)?.kept().same(q)",
+      "((_it = box?.m(1)) == null ? undefined : same(kept(_it, P.Show), q, P.Eq))",
+    ],
+    [
+      "box?.b.same(q).toString().length",
+      "(box == null ? undefined : same(box.b, q, P.Eq).toString().length)",
+    ],
+    ["far?.near?.b.same(q)", "((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq))"],
+    [
+      "[(far?.near)?.b.same(q), far?.near!.b.same(q)]",
+      "[((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq)), " +
+        "(far == null ? undefined : same(far.near!.b, q, P.Eq))]",
+    ],
+    ["m!.same(q)", "same(m!, q, P.Eq)"],
+    [`m?.["name"].same("a")`, `(m == null ? undefined : same(m["name"], "a", eqString))`],
+    [
+      "[m?.kept(), box?.b.kept()]",
+      "[(m == null ? undefined : kept(m, P.Show)), (box == null ? undefined : kept(box.b, P.Show))]",
+    ],
+  ])("%s", (call, expected) => {
+    const line = builtLine(`${TYPES}export const result = ${call};`);
+    expect(line.replaceAll(/\b__P_ts0__\b/g, "P").trim()).toBe(`${expected};`);
+  });
+
+  it("is only evaluated where the value is there, and once", () => {
+    const out = transformAll({
+      "ops.ts": OPS,
+      "point.ts": POINT,
+      "main.ts": `${IMPORTS}
+const log: string[] = [];
+const find = (name: string): P | undefined => { log.push(name); return name === "a" ? p : undefined; };
+const arg = (): P => { log.push("arg"); return q; };
+export const result = [find("a")?.same(arg()), find("b")?.same(arg()), find("a")?.kept().same(q), log];
+`,
+    });
+    expect(transformErrors(out)).toEqual({});
+    const { result } = run(out.code, "main.ts", { "@typesugar/std": std });
+    expect(result).toEqual([true, undefined, true, ["a", "arg", "b", "a"]]);
+  });
+
+  it("keeps the comments and the lines", () => {
+    const line = builtLine(`export const result = [
+  p /* one */ . /* two */ same /* three */ ( /* four */ q /* five */ ), // six
+  p
+    // seven
+    .kept()
+    .same(
+      q
+    ),
+];`);
+    for (const comment of ["one", "two", "three", "five", "six", "seven"]) {
+      expect(line).toContain(comment);
+    }
+    expect(line.replaceAll(/\/\/.*|\/\*.*?\*\/|\s/g, "")).toBe(
+      "[same(p,q,__P_ts0__.Eq),same(kept(p,__P_ts0__.Show),q,__P_ts0__.Eq),];"
+    );
+  });
+});
+
+const BAG = `import { type Eq, type Show, implicit } from "typesugar";
+/** @opaque readonly A[] */
+export interface Bag<A> { has(x: A): boolean; add(x: A): Bag<A>; text(pre?: string): string }
+export const bagOf = <A,>(...xs: A[]): Bag<A> => xs as unknown as Bag<A>;
+const listOf = <A,>(self: Bag<A>): A[] => self as unknown as A[];
+export function has<A>(self: Bag<A>, x: A, E: Eq<A> = implicit()): boolean {
+  return listOf(self).some((y) => E.equals(x, y));
+}
+export function add<A>(self: Bag<A>, x: A): Bag<A> { return bagOf(...listOf(self), x); }
+export function text<A>(self: Bag<A>, pre = "<", S: Show<A> = implicit()): string {
+  return pre + listOf(self).map((x) => S.show(x)).join();
+}
+`;
+const BAGS = `import type { Eq, Show } from "typesugar";
+import { bagOf, type Bag } from "./bag.js";
+/** @derive(Eq, Show) */
+export interface P { x: number }
+const bag = bagOf<P>({ x: 1 });
+const none = undefined as Bag<P> | undefined;
+const text = (one: Bag<P>) => one.text();
+export const result = [bag.has({ x: 1 }), bag.add({ x: 2 }).has({ x: 3 }), text(bag), bag.text("["), none?.has({ x: 1 })];
+`;
+const BAG_RESULT = [true, false, "<P(x = 1)", "[P(x = 1)", undefined];
+
+describe("= implicit() in a method of an @opaque type", () => {
+  it("is the instance that a call of the function gets", () => {
+    const out = transformAll({ "bag.ts": BAG, "main.ts": BAGS });
+    expect(transformErrors(out)).toEqual({});
+    expect(typecheck(out.code)).toEqual([]);
+    expect(run(out.code, "main.ts").result).toEqual(BAG_RESULT);
+  });
+});
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "__virtual_method_calls__");
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
+
+/** The files of a pipeline or an editor, by name, to be edited. */
+function onDisk(texts: Record<string, string>) {
+  const files = new Map(Object.entries(texts).map(([name, text]) => [path.join(ROOT, name), text]));
+  return {
+    names: [...files.keys()],
+    write: (name: string, text: string) => void files.set(path.join(ROOT, name), text),
+    readFile: (name: string) => files.get(name) ?? ts.sys.readFile(name),
+    fileExists: (name: string) => files.has(name) || ts.sys.fileExists(name),
+  };
+}
+
+describe("where the function call can't be written, an error says to write it", () => {
+  const FILES = { "ops.ts": OPS, "point.ts": POINT };
+  const errorOf = (main: string, name = "main.ts"): string => {
+    const { located } = transformAll({ ...FILES, [name]: main }, undefined, { allowJs: true });
+    const errors = located[name].filter((d) => d.severity === "error");
+    expect(errors).toHaveLength(1);
+    return `[${errors[0].text.trim()}] ${errors[0].message}`;
+  };
+
+  it("for a program that is made without it, as ts-patch's tsc does", () => {
+    const { readFile, fileExists, names } = onDisk({
+      ...FILES,
+      "main.ts": `${IMPORTS}export const result = p.same(q);\n`,
+    });
+    const host = ts.createCompilerHost(OPTIONS);
+    host.getSourceFile = (name, target) => {
+      const text = readFile(name);
+      return text === undefined ? undefined : ts.createSourceFile(name, text, target, true);
+    };
+    Object.assign(host, { readFile, fileExists, directoryExists: undefined });
+    const program = ts.createProgram(names, OPTIONS, host);
+    const main = names.at(-1)!;
+    const { diagnostics } = transformCode(readFile(main)!, { fileName: main, program });
+    const errors = diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
+    expect(errors).toEqual([
+      "'.same()' leaves 'E: Eq<A> = implicit()' of 'same' to be filled, and for a call " +
+        "written as a method it isn't known here with what. Write 'same(p, q)'.",
+    ]);
+  });
+
+  it("for a value that TypeScript has no type of, as typesugar makes it", () => {
+    const main = `import type { Clone } from "typesugar";
+import "@typesugar/std/syntax/clone";
+import { same } from "./ops.js";
+/** @derive(Clone, Eq) */
+export interface Q { x: number }
+const one: Q = { x: 1 };
+export const result = one.clone().same(one);
+`;
+    const said = errorOf(main);
+    expect(said).toContain("[one.clone().same(one)]");
+    expect(said).toContain(
+      "Write 'same(one.clone(), one)', or give the value before the '.' a type annotation."
+    );
+  });
+
+  it("for extend()", () => {
+    const main = `import { extend } from "typesugar";
+${IMPORTS}export const result = extend(p).same(q);
+`;
+    expect(errorOf(main)).toMatch(/^\[extend\(p\)\.same\(q\)\].* Write 'same\(p, q\)'\.$/);
+  });
+
+  it("in JavaScript, after a ?.", () => {
+    const main = `import { p, q } from "./point.js";
+import { same } from "./ops.js";
+export const result = p?.same(q);
+export const fine = p.same(q);
+`;
+    expect(errorOf(main, "main.js")).toMatch(/^\[p\?\.same\(q\)\].* Write 'same\(p, q\)'\.$/);
+  });
+});
+
+describe("the pipeline", () => {
+  const MAIN = `import { p, q } from "./point.js";
+import { ops } from "./ops.js";
+import { same } from "./ops.js";
+export const result = p.same(q);
+`;
+  const pipelineOf = (disk: ReturnType<typeof onDisk>, options: object = {}) =>
+    new TransformationPipeline(OPTIONS, disk.names, {
+      readFile: disk.readFile,
+      fileExists: disk.fileExists,
+      ...options,
+    });
+  const main = path.join(ROOT, "main.ts");
+
+  it("says where things are in the source", () => {
+    const text = `${MAIN}export const wrong = p.same("no"), other = [p].map((one) => one.same(q));\n`;
+    const disk = onDisk({ "ops.ts": OPS, "point.ts": POINT, "main.ts": text });
+    const pipeline = pipelineOf(disk, { strict: true });
+    const { code, mapper, original, diagnostics } = pipeline.transform(main);
+    expect(original).toBe(text);
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    for (const at of [`"no"`, "one) =>", "other =", "result"]) {
+      const to = mapper.toTransformed(text.indexOf(at))!;
+      expect(code.slice(to, to + at.length)).toBe(at);
+      expect(mapper.toOriginal(to)).toBe(text.indexOf(at));
+    }
+    const errors = pipeline.strictTypecheck();
+    expect(errors.map((d) => [text.slice(d.start, d.start + d.length), d.code])).toEqual([
+      [`"no"`, 2345],
+    ]);
+  });
+
+  it("finds the calls anew when another file changes", () => {
+    const disk = onDisk({ "ops.ts": OPS, "point.ts": POINT, "main.ts": MAIN });
+    const pipeline = pipelineOf(disk);
+    const edit = (name: string, text: string): void => {
+      disk.write(name, text);
+      pipeline.invalidate(path.join(ROOT, name));
+    };
+    const line = (): string =>
+      pipeline
+        .transform(main)
+        .code.split("\n")
+        .find((l) => l.includes("result ="))!;
+    expect(line()).toBe("export const result = same(p, q, P.Eq);");
+    // The value has the method itself.
+    edit("point.ts", POINT.replace("name: string }", "name: string; same(o: P): 1 }"));
+    expect(line()).toBe("export const result = p.same(q);");
+    edit("point.ts", POINT.replace("Eq, Show)", "Show)") + EQ_P);
+    expect(line()).toBe("export const result = same(p, q, eqP);");
+    edit("point.ts", POINT);
+    expect(line()).toBe("export const result = same(p, q, P.Eq);");
+    // The function has no such parameter any more.
+    edit(
+      "ops.ts",
+      OPS.replace(", E: Eq<A> = implicit()): boolean => E.eq", "): boolean => ops.eq")
+    );
+    expect(line()).toBe("export const result = same(p, q);");
+  });
+
+  it("with the other rewrites of the text", () => {
+    const text = `import { seq as each } from "@typesugar/std/syntax/do";
+import { p, q } from "./point.js";
+import { same, uniq } from "./ops.js";
+export interface Box<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
+export const all = each: { a << [p, q].uniq() } yield: { a.name };
+export const wrong: string = p.same(q);
+`;
+    const disk = onDisk({ "ops.ts": OPS, "point.ts": POINT, "main.ts": text });
+    const pipeline = pipelineOf(disk, { strict: true });
+    const { code, diagnostics } = pipeline.transform(main);
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(code).toMatch(/uniq\(\[p, q\], \w+\.Eq\)/);
+    const errors = pipeline.strictTypecheck();
+    expect(errors.map((d) => text.slice(d.start, d.start + d.length))).toEqual(["wrong"]);
+  });
+});
+
+describe("the editor", () => {
+  /** What tsserver has with the plugin for the files of `disk`. */
+  function editorOf(disk: ReturnType<typeof onDisk>) {
+    const versions = new Map<string, number>();
+    const host: ts.LanguageServiceHost = {
+      getCompilationSettings: () => OPTIONS,
+      getScriptFileNames: () => disk.names,
+      getScriptVersion: (name) => String(versions.get(name) ?? 1),
+      getScriptSnapshot: (name) => {
+        const text = disk.readFile(name);
+        return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+      },
+      getCurrentDirectory: () => ROOT,
+      getDefaultLibFileName: ts.getDefaultLibFilePath,
+      fileExists: disk.fileExists,
+      readFile: disk.readFile,
+    };
+    const service = init({ typescript: ts }).create({
+      languageService: ts.createLanguageService(host),
+      languageServiceHost: host,
+      project: {
+        getProjectName: () => "/method-calls/tsconfig.json",
+        getCompilerOptions: () => OPTIONS,
+        getFileNames: () => disk.names,
+        getCurrentDirectory: () => ROOT,
+        projectService: { logger: { info() {}, msg() {} } },
+        markAsDirty() {},
+      },
+      serverHost: {},
+      config: {},
+    } as unknown as ts.server.PluginCreateInfo);
+    const edit = (name: string, text: string): void => {
+      const at = path.join(ROOT, name);
+      disk.write(name, text);
+      versions.set(at, (versions.get(at) ?? 1) + 1);
+    };
+    return { service, edit };
+  }
+
+  it("has the call's type, its errors and its places", () => {
+    const text = `${IMPORTS}const m = p as P | undefined;
+export const result = p.same(q);
+export const maybe = m?.kept().same(q);
+export const wrong = [p].uniq().map((one) => one.same("no"));
+`;
+    const disk = onDisk({ "ops.ts": OPS, "point.ts": POINT, "main.ts": text });
+    const { service, edit } = editorOf(disk);
+    const main = path.join(ROOT, "main.ts");
+    const errors = (): string[] =>
+      [...service.getSyntacticDiagnostics(main), ...service.getSemanticDiagnostics(main)]
+        .filter((d) => d.category === ts.DiagnosticCategory.Error)
+        .map((d) => `${d.code} ${text.slice(d.start!, d.start! + d.length!)}`);
+    const hover = (at: string): string =>
+      ts.displayPartsToString(service.getQuickInfoAtPosition(main, text.indexOf(at))?.displayParts);
+    expect(errors()).toEqual([`2345 "no"`]);
+    expect(hover("result =")).toBe("const result: boolean");
+    expect(hover("maybe =")).toBe("const maybe: boolean | undefined");
+    expect(hover("one)")).toContain("one: P");
+    expect(hover("same(q);\nexport const maybe")).toContain("same<P>(self: P, other: P");
+    const [definition] = service.getDefinitionAtPosition(main, text.indexOf("same(q)")) ?? [];
+    expect(path.basename(definition.fileName)).toBe("ops.ts");
+    // Another file decides.
+    edit("point.ts", POINT.replace("name: string }", "name: string; same(o: P): 1 }"));
+    expect(errors()).toContain(`2345 "no"`);
+    expect(hover("result =")).toBe("const result: 1");
+  });
+});
+
+const project = cliProjects();
+
+describe.runIf(hasBuild).concurrent("a project with such calls", { timeout: CLI_TIMEOUT }, () => {
+  const PLACE = `import "typesugar/required";
+import type { Eq } from "typesugar";
+export class Place { constructor(readonly x: number) {} }
+/** @impl Eq<Place> */
+export const eqPlace: Eq<Place> = { equals: (a, b) => a.x === b.x, notEquals: (a, b) => a.x !== b.x };
+`;
+  // `eqPlace` is only used by the calls that are written as methods.
+  const MAIN = `import "typesugar/required";
+import { same } from "./ops.js";
+import { Place, eqPlace } from "./place.js";
+import { result } from "./bags.js";
+const none = undefined as Place | undefined;
+const all: readonly boolean[] = [new Place(1).same(new Place(1)), new Place(1).same(new Place(2))];
+console.log(JSON.stringify([...all, none?.same(new Place(1)), ...result]));
+`;
+  const required = `import "typesugar/required";\n`;
+  const FILES = {
+    "ops.ts": OPS,
+    "bag.ts": required + BAG,
+    "bags.ts": required + BAGS,
+    "place.ts": PLACE,
+    "main.ts": MAIN,
+  };
+  const OUTPUT = JSON.stringify([true, false, undefined, ...BAG_RESULT]);
+
+  it("checks, builds and runs", async () => {
+    const { cli, dir } = project("built", FILES, {
+      options: { noUnusedLocals: true, declaration: true, sourceMap: true },
+    });
+    for (const args of [["check"], ["check", "--strict"], ["build", "--strict"]]) {
+      expect((await cli(...args)).output).not.toMatch(/error|warning/);
+    }
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => void lines.push(line);
+    try {
+      await import(path.join(dir, "out/main.js"));
+    } finally {
+      console.log = log;
+    }
+    expect(lines).toEqual([OUTPUT]);
+    expect(fs.readFileSync(path.join(dir, "out/place.d.ts"), "utf-8")).toContain("eqPlace: Eq<");
+  });
+
+  it.each([["check"], ["check --strict"], ["build"]])(
+    "%s reports the error of an argument where it is written",
+    async (command) => {
+      const { cli } = project(`wrong ${command}`, {
+        ...FILES,
+        "main.ts": `${MAIN}export const wrong = new Place(1)\n  .same("no");\n`,
+      });
+      const { output } = await cli(...command.split(" "));
+      expect(
+        [...output.matchAll(/main\.ts\((.*?)\): error (TS\d+)/g)].map((m) => m.slice(1))
+      ).toEqual([["9,9", "TS2345"]]);
+    }
+  );
+
+  it("expand shows the call of the function", async () => {
+    const { cli } = project("expanded", FILES);
+    expect((await cli("expand", "main.ts", "--full")).output).toContain(
+      "same(new Place(1), new Place(2), eqPlace)"
+    );
+    expect((await cli("expand", "main.ts", "--ast")).output).toContain("eqPlace");
+  });
+
+  it("watch finds the calls anew when another file changes", async () => {
+    const { watch, write, dir } = project("watched", FILES);
+    const { cycle, stop } = watch();
+    const built = (): string => fs.readFileSync(path.join(dir, "out/main.js"), "utf-8");
+    try {
+      expect(await cycle()).toContain("Found 0 errors");
+      expect(built()).toContain("same(new Place(1), new Place(2), eqPlace)");
+      let next = cycle();
+      // The value has the method itself now, in a file that `main.ts` imports.
+      write("place.ts", PLACE.replace("{}", "{} same(o: Place): boolean { return o === this; }"));
+      expect(await next).toContain("Found 0 errors");
+      expect(built()).toContain("new Place(1).same(new Place(2))");
+      next = cycle();
+      write("place.ts", PLACE);
+      expect(await next).toContain("Found 0 errors");
+      expect(built()).toContain("same(new Place(1), new Place(2), eqPlace)");
+      next = cycle();
+      write("main.ts", MAIN.replace("new Place(2)", `"no"`));
+      expect(await next).toMatch(/main\.ts\(6,\d+\): error TS2345[^]*Found 1 error/);
+    } finally {
+      stop();
+    }
+  });
+});

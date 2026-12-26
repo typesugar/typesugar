@@ -166,23 +166,34 @@ export class WrittenFiles {
   serving(host: ts.CompilerHost, texts: ReadonlyMap<string, string>): ts.CompilerHost {
     const files = new Map([...this.files].filter(([key]) => texts.has(key)));
     this.files = files;
+    const written = (own: ts.SourceFile, options: Parameters<typeof host.getSourceFile>[1]) => {
+      const key = this.key(own.fileName);
+      const text = texts.get(key);
+      if (text === undefined) return own;
+      let file = files.get(key);
+      if (file?.text !== text) {
+        file = ts.createSourceFile(own.fileName, text, options, true);
+        // By which the builder knows a file that has changed.
+        Object.assign(file, { version: ts.sys.createHash?.(text) ?? text });
+        files.set(key, file);
+      }
+      this.ownFiles.set(file, own);
+      return file;
+    };
+    const { getSourceFileByPath: byPath } = host;
     return {
       ...host,
       getSourceFile: (fileName, options, ...rest) => {
         const own = host.getSourceFile(fileName, options, ...rest);
-        const key = this.key(fileName);
-        const text = texts.get(key);
-        if (text === undefined || !own) return own;
-        let file = files.get(key);
-        if (file?.text !== text) {
-          file = ts.createSourceFile(fileName, text, options, true);
-          // By which the builder knows a file that has changed.
-          Object.assign(file, { version: ts.sys.createHash?.(text) ?? text });
-          files.set(key, file);
-        }
-        this.ownFiles.set(file, own);
-        return file;
+        return own && written(own, options);
       },
+      // What TypeScript calls where there is one.
+      getSourceFileByPath:
+        byPath &&
+        ((fileName, at, options, ...rest) => {
+          const own = byPath.call(host, fileName, at, options, ...rest);
+          return own && written(own, options);
+        }),
     };
   }
 }

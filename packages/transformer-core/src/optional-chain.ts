@@ -59,7 +59,6 @@ import {
   cloneOf,
   isAccess,
   isThis,
-  readChainLink,
   type TypeOf,
 } from "./chain-start.js";
 
@@ -104,6 +103,9 @@ interface Tested {
 }
 
 const NO_LINKS: ReadonlySet<ts.Node> = new Set();
+
+const unwrapped = (e: ts.Expression): ts.Expression =>
+  ts.isParenthesizedExpression(e) && isOptionalLink(skipNonNull(e.expression)) ? e.expression : e;
 
 const all = new WeakMap<MacroContextImpl, TransformedChains>();
 
@@ -342,8 +344,8 @@ export class TransformedChains {
     visit: Visit
   ): Tested {
     const f = this.ctx.factory;
-    // The text has `it!` for it where it has the call.
-    const source = written ? (tested as ts.NonNullExpression).expression : tested;
+    // The text has `it!` for it where it has the call, and `(a?.it)!` for a chain.
+    const source = written ? unwrapped((tested as ts.NonNullExpression).expression) : tested;
     const outerCallee = this.callee;
     const callee: typeof this.callee =
       ts.isCallExpression(at) && at.expression === tested

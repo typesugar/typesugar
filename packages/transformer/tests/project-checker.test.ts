@@ -322,6 +322,25 @@ export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => 
 export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
 `;
 
+  /** Calls that are written as calls of functions, by the types that a checker has for them. */
+  const IMPLICITS = `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+/** @derive(Eq) */ export interface Place { x: number; near?: Place }
+/** @extension */
+function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+/** @extension */
+function kept<A>(self: A, E: Eq<A> = implicit()): A { E.equals(self, self); return self; }
+/** @extension */
+function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
+  return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
+}
+export const sames = (p: Place, q: Place) => [p.same(q), p.kept().same(q), (1).same(2), "a".same("b")];
+export const each = (ps: Place[]) => ps.uniq().map((p) => [p].uniq().map((q) => q.kept()));
+export const maybe = (p?: Place) => [p?.same({ x: 1 }), p?.near?.same({ x: 1 }), p?.near?.kept().same(p)];
+export const later = async (p?: { at: Place }, q?: Promise<Place>) => p?.at.same((await q)!);
+export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -339,6 +358,7 @@ export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
         "chains.ts": CHAINS,
+        "implicits.ts": IMPLICITS,
         "grows.ts": GROWS,
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,

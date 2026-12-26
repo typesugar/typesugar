@@ -88,7 +88,11 @@ export interface WrittenFile {
  * each build: what the calls are depends on every file.
  */
 export class FunctionCalls {
-  private readonly files = new Map<string, { text: string; readonly calls?: CallsOfFile }>();
+  private readonly files = new Map<
+    string,
+    /** The text that it has in the program, and what it had in the one before. */
+    { text: string; before?: string; readonly calls?: CallsOfFile }
+  >();
   private readonly mayHaveAny: boolean;
 
   constructor(
@@ -122,11 +126,17 @@ export class FunctionCalls {
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
+        if (known?.before === file.text) {
+          throw new Error(
+            `typesugar can't give TypeScript the text that it wrote for ${file.fileName}`
+          );
+        }
         known = { text: file.text, calls: CallsOfFile.in(program, file) };
         this.files.set(file.fileName, known);
       }
       const written = known.calls?.next(program, file, isLast);
       if (!written) continue;
+      known.before = known.text;
       known.text = written.source;
       found.set(file, written);
     }
@@ -418,11 +428,10 @@ class CallSearch {
     const { entry, name } = companion;
     this.signatures.set(call, companionType(program, entry, name)?.getCallSignatures() ?? []);
     if (entry.methodInlines?.has(method) || !this.leavesImplicit(call)) return "none";
+    const any = ts.SymbolFlags.Value | ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
+    const bound = checker.getSymbolsInScope(call, any).find((s) => s.getName() === name);
     const module = companionModuleSpecifier(scope, entry, name);
-    if (module) return { root: `__${name}`, from: { name, module } };
-    const bound = checker
-      .getSymbolsInScope(call, ts.SymbolFlags.Value)
-      .find((symbol) => symbol.getName() === name);
+    if (module) return { root: bound ? `__${name}` : name, from: { name, module } };
     const isOwn = bound?.declarations?.some(
       (d) => d.getSourceFile() === file && d.getSourceFile().fileName === entry.declarationFile
     );
@@ -488,15 +497,7 @@ class CallText {
       ...[...last.keys()]
         // Of a call that is written, it goes with the method's name.
         .filter((link) => !callees.has(link.parent as MethodCall) || ts.isCallExpression(link))
-        .map((link) => ({
-          start: link.expression.end,
-          end: link.questionDotToken!.end,
-          write: () => {
-            this.writeValueEnd(link);
-            this.copy(link.expression.end, link.questionDotToken!.getStart(base));
-            if (ts.isPropertyAccessExpression(link)) this.make(".", link.questionDotToken!.end);
-          },
-        })),
+        .map((link) => this.valueBefore(link)),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
     if (!this.isAsFound) this.writeRange(0, base.text.length);
   }
@@ -508,7 +509,7 @@ class CallText {
     let column = 0;
     for (const { text, from, kind } of pieces) {
       for (let i = 0; i < text.length; i++) {
-        if (kind === "made" || i === 0 || text[i - 1] === "\n" || isWordStart(text, i)) {
+        if (kind === "made" || i === 0 || text[i - 1] === "\n" || isBoundary(text, i)) {
           const { line, character } = base.getLineAndCharacterOfPosition(
             kind === "made" ? from : from + i
           );
@@ -631,6 +632,26 @@ class CallText {
     this.copy(at, to);
   }
 
+  /** `it?.` as `it!.`, where a call after it is written. */
+  private valueBefore(link: ChainLink): Change {
+    const { expression: value } = link;
+    const question = link.questionDotToken!;
+    // `a?.b!.c` is one chain, and can be missing where `a` is.
+    const isChain = isOptionalLink(skipNonNull(value));
+    const start = isChain ? value.getStart(this.base) : value.end;
+    const write = (): void => {
+      if (isChain) {
+        this.make("(", start);
+        this.writeRange(start, value.end);
+        this.make(")", value.end);
+      }
+      this.writeValueEnd(link);
+      this.copy(value.end, question.getStart(this.base));
+      if (ts.isPropertyAccessExpression(link)) this.make(".", question.end);
+    };
+    return { start, end: question.end, write };
+  }
+
   /** `it!`, for the value before the `?.` of `link`. */
   private writeValueEnd(link: ChainLink): void {
     this.make("!", link.expression.end);
@@ -697,7 +718,8 @@ class CallText {
     const at = last?.end ?? statements[0].getStart(this.base);
     const write = (): void => {
       for (const [as, { name, module }] of needed) {
-        this.make(` import { ${name} as ${as} } from ${JSON.stringify(module)};`, at);
+        const binding = as === name ? name : `${name} as ${as}`;
+        this.make(` import { ${binding} } from ${JSON.stringify(module)};`, at);
       }
       if (!last) this.make(" ", at);
     };
@@ -707,7 +729,7 @@ class CallText {
 
 type Segment = Required<Pick<DecodedSegment, "generatedColumn" | "sourceLine" | "sourceColumn">>;
 
-/** Does a word, or what is between two, start at `i`? */
-function isWordStart(text: string, i: number): boolean {
-  return /[\w$]/.test(text[i]) !== /[\w$]/.test(text[i - 1]);
+/** Can something start at `i`: not within a word or white space? */
+function isBoundary(text: string, i: number): boolean {
+  return ![/[\w$]/, /\s/].some((run) => run.test(text[i]) && run.test(text[i - 1]));
 }
