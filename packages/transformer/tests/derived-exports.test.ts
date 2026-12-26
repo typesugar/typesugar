@@ -1423,7 +1423,7 @@ export const errors = [Vec.Eq, Pair.Eq, new Vec(1).Eq, new Vec(1).b];
       "wrong.ts(7,56): error TS2339",
       "wrong.ts(8,34): error TS2339",
       // Sorted by name: 10 to 12 come before 2.
-      "wrong10.ts(1,10): error TS2459",
+      "wrong10.ts(1,10): error TS2305",
       "wrong10.ts(1,23): error TS2459",
       "wrong10.ts(3,28): error TS2339",
       "wrong10.ts(3,40): error TS2339",

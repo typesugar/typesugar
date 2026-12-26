@@ -10,6 +10,7 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as path from "node:path";
+import * as ts from "typescript";
 import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
 
 const POINT = `import type { Eq } from "typesugar";
@@ -192,12 +193,40 @@ export const /*!TS2322*/a: string = UserMeta;
 `),
 };
 
-/** A type and a value of its own, which the derived one can't be added to. */
+const VALUES = `export const P = 1;
+export default P;
+`;
+
+/** `P`, which derives `Eq`, beside `code`. An error about the derived one is at the type's name. */
+const besideType = (code: string, type = "export interface P") =>
+  deriving(`/** @derive(Eq) */
+${type} { x: number }
+${code}
+`);
+
+/** Types with a value of their own, which the derived one can't be added to. */
 const CLASHES = {
-  "own-value.ts": deriving(`/** @derive(Eq) */
-export interface /*!TS2300*/P { x: number }
-export const /*!TS2300*/P = 1;
+  "own-value.ts": besideType("export const /*!TS2300*/P = 1;", "export interface /*!TS2300*/P"),
+  "own-function.ts": besideType("export function P() {}", "export interface /*!TS2434*/P"),
+  "own-class.ts": besideType("export class P {}", "export interface /*!TS2434*/P"),
+  "own-member.ts": besideType(
+    "export namespace P { export const /*!TS2451*/Eq = 1; }",
+    "export interface /*!TS2451*/P"
+  ),
+  "own-exported.ts": besideType(
+    "export namespace /*!TS2395*/P { export const z = 1; }",
+    "interface P"
+  ),
+  "own-static.ts": deriving(`/** @derive(Eq) */
+export class /*!TS2300*/C { x = 1; static /*!TS2300*/Eq = 1; }
 `),
+  "values.ts": VALUES,
+  "imported.ts": `import { /*!TS2440*/P } from "./values.js";
+${besideType("console.log(P);", "interface P")}`,
+  "imported-default.ts": `import /*!TS2440*/P from "./values.js";
+${besideType("console.log(P);", "interface P")}`,
+  "imported-module.ts": `import * as /*!TS2440*/P from "./values.js";
+${besideType("console.log(P);", "interface P")}`,
 };
 
 /** Values from further out that a derived one hides. As written, there is no error. */
@@ -230,6 +259,11 @@ export class Sub extends /*!TS2507*/Map {}
 export interface Map { n: number }
 export const /*!TS2741*/map: typeof Map = globalThis.Map;
 `),
+  // Also if nothing else in the file uses a derived value
+  "imports-map.ts": `import type { Map } from "./hides-map.js";
+export type Own = Map;
+export const made = new /*!TS1361*//*!TS2351*/Map();
+`,
   "nested-map.ts": deriving(`export namespace A.B {
   /** @derive(Eq) */
   export interface Map { n: number }
@@ -310,6 +344,86 @@ export const /*!TS2322*/a: string = list().value + nest().value + tree().value;
 `,
 };
 
+/** Uses of what has a derived value in it, which are no error as written. */
+const SILENT = {
+  "gives.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface P { x: number }
+export const one = 1;
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+  export const two = 2;
+}
+/** @derive(Eq) */
+export class Base { n = 1; }
+`,
+  "module.ts": `import * as gives from "./gives.js";
+export const all = Object.values(gives).map((v) => v./*!TS2339*/toFixed());
+`,
+  "namespace.ts": `import { Shop } from "./gives.js";
+export const /*!TS2322*/numbers: Record<string, number> = Shop;
+export type Name = keyof typeof Shop;
+`,
+  "import-call.ts": `export const all = import("./gives.js").then((m) => {
+  const /*!TS2322*/numbers: Record<string, number> = m.Shop;
+  return numbers;
+});
+`,
+  "subclass.ts": `import { Base } from "./gives.js";
+export class /*!TS2417*/Sub extends Base { static Eq = 1; }
+`,
+  "spread.ts": `import { Shop } from "./gives.js";
+export const all = { ...Shop };
+`,
+  "uses-spread.ts": `import type { Name } from "./namespace.js";
+import { all } from "./spread.js";
+export const right: Name = "Item";
+export const same = all.Item.Eq.equals({ n: 1 }, { n: 1 });
+export const wrong = all.Item.Eq.equals(/*!TS2345*/1, { n: 1 });
+`,
+};
+
+/** Exports whose types have a derived value where only the use of the export shows it. */
+const TYPES = {
+  "types.ts": `import { Point } from "./point.js";
+export const isEq = (v: unknown): v is typeof Point.Eq => v === Point.Eq;
+export type Only<T extends typeof Point.Eq> = T;
+export function made<T = typeof Point.Eq>(v: unknown): T { return v as T; }
+export interface Table { [name: string]: typeof Point.Eq }
+export function bound(this: typeof Point.Eq): void {}
+export namespace Lib { export type E = typeof Point.Eq; }
+function pick(v: string): string;
+function pick(v: object): number;
+function pick(v: unknown): unknown { return typeof v === "string" ? v : 1; }
+export const picked = pick(Point);
+`,
+  "uses-types.ts": `import { bound, isEq, type Lib, made, type Only, picked, type Table } from "./types.js";
+export const guarded = (v: unknown) => isEq(v) && v./*!TS2339*/nope;
+export type Wrong = Only</*!TS2344*/number>;
+export const byDefault = made({})./*!TS2339*/nope;
+export const table: Table = { /*!TS2322*/a: 1 };
+bound.call(/*!TS2345*/1);
+export const /*!TS2322*/e: Lib.E = 1;
+export const text = picked./*!TS2339*/toUpperCase();
+export const right: string = picked.toFixed();
+`,
+};
+
+/** What a file gives to those that don't import it. */
+const GLOBAL = {
+  "table.ts": `export interface Table { n: number }
+`,
+  "shares.ts": `import { Point } from "./point.js";
+declare global { var shared: typeof Point; }
+declare module "./table.js" { interface Table { p: typeof Point.Eq } }
+`,
+  "uses-shared.ts": `import type { Table } from "./table.js";
+export const /*!TS2322*/a: number = shared.Eq;
+export const /*!TS2322*/b: Table["p"] = 1;
+`,
+};
+
 /** The macros have no type for a derived value yet, so they leave these, and each would throw. */
 const LEFT = {
   "extension.ts": `import type { Show } from "typesugar";
@@ -334,6 +448,19 @@ export const numV: Numeric<V> = { ...one, add: (a: V, b: V): V => ({ r: a.r + b.
 export const s: V = /*!TS2365*/V(1) + V(2);
 `,
 };
+
+/** Gives a class and a namespace that lack a derived value as written, without an error of its own. */
+const GIVES = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Box { constructor(public size: number) {} }
+export namespace Shop {
+  /** @derive(Eq) */
+  export class Item { constructor(public n: number) {} }
+}
+export const boxes = [Box] as const;
+export const items = () => [Shop] as const;
+export const hasEq = (all: readonly { Eq: Eq<Box> }[]): boolean => all.every((c) => !!c.Eq);
+`;
 
 /** Right programs, and what each prints. */
 const RIGHT: Record<string, { text: string; prints: unknown }> = {
@@ -387,6 +514,40 @@ console.log(JSON.stringify(firstNumber.first([1, 2])));
 `),
     prints: 1,
   },
+  "class-of-another.ts": {
+    text: `import { boxes, hasEq, items } from "./gives.js";
+const [Box] = boxes;
+console.log(JSON.stringify([
+  boxes[0].Eq.equals(new Box(1), new Box(1)),
+  items()[0].Item.Eq.equals({ n: 1 }, { n: 2 }),
+  hasEq(boxes),
+]));
+`,
+    prints: [true, false, true],
+  },
+  "own-class.ts": {
+    text: deriving(`/** @derive(Eq) */
+class P {
+  constructor(public x: number) {}
+  static isSame(a: P, b: P): boolean { return this.Eq.equals(a, b); }
+}
+console.log(JSON.stringify([P.isSame(new P(1), new P(1)), P.isSame(new P(1), new P(2))]));
+`),
+    prints: [true, false],
+  },
+  // The static members of a subclass must fit those of its base.
+  "subclass.ts": {
+    text: `import type { Eq } from "typesugar";
+import { Animal } from "./animal.js";
+/** @derive(Eq) */
+class Dog extends Animal { constructor(x: number, public y: number) { super(x); } }
+/** @derive(Eq) */
+class Cat extends Animal {}
+const all: (typeof Animal)[] = [Animal, Cat];
+console.log(JSON.stringify([Dog.Eq.equals(new Dog(1, 2), new Dog(1, 3)), all.length]));
+`,
+    prints: [false, 2],
+  },
   "private-field.ts": {
     text: deriving(`/** @derive(Eq) */
 export class P { constructor(private x: number) {} get() { return this.x; } }
@@ -407,6 +568,14 @@ namespace Shop {
 console.log(JSON.stringify([Item, Shop.same === Shop.Item, Shop.other === Shop.Item]));
 `),
     prints: [5, true, true],
+  },
+  // As the advice on `V(1) + V(2)` says.
+  "operator-annotated.ts": {
+    text: LEFT["operator.ts"].replace(
+      /^export const s.*$/m,
+      "const a: V = V(1), b: V = V(2);\nconsole.log(JSON.stringify(a + b));"
+    ),
+    prints: { r: 3 },
   },
   "made.ts": {
     text: `import { made, Track } from "./makes.js";
@@ -442,6 +611,7 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
     const [check, build] = [await cli("check"), await cli("build")];
     expect(errorsIn(check.output), check.output).toEqual(marked(texts));
     expect(errorsIn(build.output), build.output).toEqual(marked(texts));
+    return check.output;
   }
 
   it.each(
@@ -457,17 +627,31 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       SYNTAX,
       VARIANT,
       MADE,
+      SILENT,
+      TYPES,
+      GLOBAL,
     })
   )("has the errors that it has with the value written by hand: %s", (name, files) =>
     expectMarked(name, files)
   );
 
-  it("has an error where the macros left a call or an operator for want of a type", () =>
-    expectMarked("left", { "makes.ts": MADE["makes.ts"], ...LEFT }));
+  it("has an error where the macros left a call or an operator for want of a type", async () => {
+    const output = await expectMarked("left", { "makes.ts": MADE["makes.ts"], ...LEFT });
+    expect(output.match(/typesugar didn't call the .*$/gm)).toEqual([
+      expect.stringMatching(
+        /^typesugar didn't call the extension 'loud' here: .* a type annotation\.$/
+      ),
+      expect.stringMatching(
+        /^typesugar didn't call the extension 'twice' here: .* a type annotation\.$/
+      ),
+      expect.stringMatching(/^typesugar didn't call the instance's method .* a type annotation\.$/),
+    ]);
+  });
 
   it("is told why a value can't have the name of a type that derives", async () => {
     const plain = `${USE}export type Twice = 1;\nexport type Twice = 2;\n`;
-    const { cli } = project("clash", { ...CLASHES, "point.ts": POINT, "plain.ts": plain });
+    const own = { "own-value.ts": CLASHES["own-value.ts"] };
+    const { cli } = project("clash", { ...own, "point.ts": POINT, "plain.ts": plain });
     const { output } = await cli("check");
     const told = output.match(/^.*so no other value can have that name\.$/gm);
     const why =
@@ -507,6 +691,11 @@ console.log(summon<Show<Mine>>().show(m));
       { noUnusedLocals: true }
     ));
 
+  it("has all errors of a place, of what TypeScript can't read too", async () => {
+    const files = { "main.js": `${USE}interface /*!TS6196*//*!TS8006*/Z {}\n` };
+    await expectMarked("script", files, { allowJs: true, checkJs: true, noUnusedLocals: true });
+  });
+
   it("has the errors of its declarations, with `composite` too", () =>
     expectMarked("composite", DECLARATIONS, { declaration: undefined, composite: true }));
 
@@ -539,8 +728,50 @@ export function f(): number {
     ]);
   });
 
+  // Its static members must fit those of its base: `Sub.Eq` takes two of `Sub`, and `Base.Eq` of `Base`.
+  it("can have a class that derives all that its base does, in its declarations too", async () => {
+    const all = "Eq, Ord, Show, Hash, Clone, Debug, Json, Default, TypeGuard, Semigroup, Monoid";
+    const text = `import type { ${all} } from "typesugar";
+/** @derive(${all}) */
+export class Base { constructor(public x: number) {} }
+/** @derive(${all}) */
+export class Sub extends Base { constructor(x: number, public s: string) { super(x); } }
+/** @derive(Eq, Clone) */
+export class Node { constructor(public x: number, public next?: Node) {} }
+/** @derive(Eq, Clone) */
+export class Leaf extends Node { constructor(x: number, public last?: Leaf) { super(x); } }
+const [a, b] = [new Sub(1, "a"), new Sub(1, "b")];
+const same = Sub.Eq.equals(a, b), first = [b, a].sort(Sub.Ord.compare)[0];
+console.log(JSON.stringify([same, first, Sub.Monoid.combine(a, b), Sub.Clone.clone(a) instanceof Sub]));
+`;
+    const options = { declaration: true, skipLibCheck: false };
+    const { cli, dir } = project("classes", { "main.ts": text }, { options });
+    for (const command of [["check"], ["check", "--strict"], ["build"]]) {
+      const { output } = await cli(...command);
+      expect(errorsIn(output), output).toEqual([]);
+    }
+    const printed = execFileSync(process.execPath, [path.join(dir, "out", "main.js")]);
+    expect(JSON.parse(String(printed))).toEqual([false, { x: 1, s: "a" }, { x: 2, s: "ab" }, true]);
+    const declarations = path.join(dir, "out", "main.d.ts");
+    const read = ts.createProgram([declarations], {
+      module: ts.ModuleKind.NodeNext,
+      target: ts.ScriptTarget.ES2022,
+      strict: true,
+      types: [],
+    });
+    const wrong = ts.getPreEmitDiagnostics(read).filter((d) => d.file?.fileName === declarations);
+    expect(wrong.map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual([]);
+  });
+
   it("is right, and runs", async () => {
-    const texts: Record<string, string> = { "point.ts": POINT, "makes.ts": MADE["makes.ts"] };
+    const texts: Record<string, string> = {
+      "point.ts": POINT,
+      "makes.ts": MADE["makes.ts"],
+      "gives.ts": GIVES,
+      "animal.ts": deriving(`/** @derive(Eq) */
+export class Animal { constructor(public x: number) {} }
+`),
+    };
     for (const [file, { text }] of Object.entries(RIGHT)) texts[file] = text;
     const { cli, dir } = project("right", texts);
     const build = await cli("build");

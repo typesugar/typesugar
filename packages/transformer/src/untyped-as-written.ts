@@ -31,6 +31,12 @@ export function widestNodeAt(sf: ts.SourceFile, start: number, end: number): ts.
   return node;
 }
 
+/** The innermost statement, class member or parameter around `node`. */
+export function statementAround(node: ts.Node, sf: ts.SourceFile): ts.Node {
+  const isPart = (n: ts.Node) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n);
+  return ts.findAncestor(node, isPart) ?? sf;
+}
+
 /** Is what `d`, placed in the source as written, is about `any` there? */
 export function isUntypedAsWritten(d: ts.Diagnostic, checker: ts.TypeChecker): boolean {
   const { file: sf, start } = d;

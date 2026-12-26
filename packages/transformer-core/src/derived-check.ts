@@ -7,7 +7,8 @@
  * So these files are checked in a program whose texts have it: those of the source, with what each
  * derive made put in below its type (derived-code.ts). Everything else is as written, and an error
  * is at the same place as in the source, moved by what was put in above it. One in the derived code
- * itself is left out: a derive that can't be written says so itself.
+ * itself is left out, as a derive that can't be written says so itself, unless it is that the name is
+ * taken: that one is at the type.
  *
  * @internal Shared by the CLI's commands and the declaration emit; browser-safe.
  */
@@ -21,6 +22,9 @@ import {
   makeExpandedProgram,
   NOT_ERASABLE,
 } from "./expanded-check.js";
+
+/** What is derived and what someone wrote have one name, or can't be merged. */
+const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2440, 2451, 2567, 2652]);
 
 export interface HiddenDiagnostic {
   readonly diagnostic: ts.Diagnostic;
@@ -93,8 +97,8 @@ export function checkWithDerivedCode(
     const text = texts.get(key(file.fileName));
     if (!text) return { ...d, file };
     const start = text.toSource(d.start);
-    if (typeof start !== "number") return start;
-    return { ...d, file, ...text.spanInSource(start, d) };
+    if (typeof start === "number") return { ...d, file, ...text.spanInSource(start, d) };
+    return NAME_TAKEN.has(d.code) && start.name ? { ...d, file, ...start.name } : start;
   };
   const related = (d: ts.DiagnosticRelatedInformation): ts.DiagnosticRelatedInformation[] => {
     const placed = inSource(d);
@@ -114,10 +118,12 @@ export function checkWithDerivedCode(
 
   const { declaration, composite } = program.getCompilerOptions();
   const found: ts.Diagnostic[] = [];
+  const ofSyntax: ts.Diagnostic[] = [];
   const unused: ts.Diagnostic[] = [];
   for (const file of program.getSourceFiles()) {
     if (!files.has(key(file.fileName))) continue;
     const written = source.getSourceFile(file.fileName);
+    if (written) ofSyntax.push(...source.getSyntacticDiagnostics(written));
     // TypeScript applied those of a file that is as it was.
     const directives = written && texts.has(key(file.fileName)) && new Directives(written);
     // `namespace Shop { interface Item {} }` is erasable as written, and no longer with `Item.Eq` in it.
@@ -146,7 +152,7 @@ export function checkWithDerivedCode(
     suppressed.push({ diagnostic: placedOf.get(diagnostic) ?? diagnostic, rule });
   });
   return {
-    diagnostics: [...left.map((d) => placedOf.get(d) ?? d), ...unused],
+    diagnostics: [...ofSyntax, ...left.map((d) => placedOf.get(d) ?? d), ...unused],
     suppressed,
     placeOf({ fileName }, start) {
       const file = program.getSourceFile(fileName);

@@ -259,13 +259,14 @@ function argumentType(
 export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean | void): void {
   const stack: ts.Node[] = [root];
   const children: ts.Node[] = [];
+  const add = (child: ts.Node): void => {
+    children.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (fn(node) === false) continue;
+    if (fn(node) === false || node.kind <= ts.SyntaxKind.LastToken) continue;
     children.length = 0;
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
+    ts.forEachChild(node, add);
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
 }

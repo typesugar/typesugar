@@ -1,7 +1,6 @@
 /**
- * Which files count as using a value that a derive makes. `check` takes the errors of such a file
- * from a program that has the value, and those of any other from the source as written
- * (derived-values-check.test.ts).
+ * Which files are checked in the program that has what the derives make: those that use such a value,
+ * and all that import one of these. The others are checked as written (derived-values-check.test.ts).
  */
 
 import { describe, it, expect } from "vitest";
@@ -20,27 +19,15 @@ export interface Vec { v: number }
 /** @derive(Destructure) */
 export interface Pt { x: number }
 /** @derive(Eq) */
-export class Box { size = 1 }
+export class Box { size = 1; static zero = 0; }
 export namespace Shop {
   /** @derive(Eq) */
   export class Item { n = 1 }
+  export const open = () => new Item();
 }
 export { Shop as Store };
 export let last = 1;
-`;
-
-/** Constants with no type until the derives have run, beside others. */
-const NAMES = `import { Pt, Shop } from "./lib.js";
-export const shop = Shop;
-export const of = Pt;
-export const origin = () => Pt(0);
-export class Path { points = [Pt(0)] }
-export type Origin = ReturnType<typeof origin>;
-export const typed = (): Pt => Pt(0);
-export type List<T> = { value: T; next?: List<T[]> };
-export class Node<T> { constructor(public value: T, public next?: Node<T[]>) {} }
-export const list = (): List<number> => ({ value: 1 });
-export default [Pt(0)];
+export interface Plain { n: number }
 `;
 
 /** Code that uses one, by what it uses. */
@@ -48,21 +35,42 @@ const USES = {
   companion: `import { Vec } from "./lib.js"; export const all = Vec.Eq;`,
   "companion of a class": `import { Box } from "./lib.js"; export const all = [Box];`,
   constructor: `import { Pt } from "./lib.js"; export const all = [1].map(Pt);`,
+  "constructor, with new": `import { Pt } from "./lib.js"; export const all = new Pt(1);`,
+  "companion through a module": `import * as lib from "./lib.js"; export const all = lib.Shop.Item.Eq;`,
+  "class to extend": `import { Box } from "./lib.js"; export class All extends Box {}`,
   shorthand: `import { Pt } from "./lib.js"; export const all = { Pt };`,
   namespace: `import { Store } from "./lib.js"; export const all = { ...Store };`,
-  "member of another name": `import { shop } from "./names.js"; export const all = shop.Item;`,
-  "constant with no type yet": `import { of } from "./names.js"; export const all = of;`,
-  "what a function gives": `import { origin } from "./names.js"; export const all = origin();`,
-  "member of an instance": `import { Path } from "./names.js"; export const all = new Path();`,
-  "type made from one": `import type { Origin } from "./names.js"; export type All = Origin;`,
-  "default export": `import all from "./names.js"; export { all };`,
-  "module with one": `import * as all from "./names.js"; export { all };`,
-  "exported again with one": `export * from "./names.js";`,
-  "one exported again": `import { of } from "./exported again with one.js"; export const all = of;`,
+  "class of itself, in a static method": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Own { static all() { return [1].map(() => this.Eq); } }`,
+  "class of itself, in a static block": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Own { static { console.log(this); } }`,
+  "class of itself, when it is made": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Own { of = 1; constructor() { console.log(new.target); } }`,
   module: `import * as lib from "./lib.js"; export const all = lib;`,
   "module, when it runs": `export const all = import("./lib.js");`,
   "typeof import": `export type All = typeof import("./lib.js");`,
   typeof: `import { Vec } from "./lib.js"; export type All = typeof Vec;`,
+  "constructor of a variant, as a type": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
+export type All = Round;`,
+  "constructor of a variant, set": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
+Round = 1;`,
+  "namespace that has one of its own": `import type { Eq } from "typesugar";
+namespace Own {
+  /** @derive(Eq) */
+  interface Item { n: number }
+}
+export const all = Own;`,
+  "name of a global": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+interface Map { n: number }
+export const all = new Map();`,
   "own namespace": `import type { Eq } from "typesugar";
 export namespace Own {
   /** @derive(Eq) */
@@ -85,8 +93,14 @@ const OTHERS = {
   type: `import { Vec, Shop } from "./lib.js"; export type All = [Vec, Shop.Item];`,
   "import type": `export type All = [import("./lib.js").Vec, import("./lib.js").Shop.Item];`,
   "value beside it": `import { last } from "./lib.js"; export const all = last;`,
-  "type with no end": `import { list, Node } from "./names.js"; export const all = [list(), Node];`,
-  "value beside one with no type yet": `import { typed } from "./names.js"; export const all = typed();`,
+  "class, for what it has": `import { Box, Shop } from "./lib.js"; import * as lib from "./lib.js";
+export const all = [new Box(), new Shop.Item(), new lib.Box(), Box.zero, Shop.open(), lib.Shop.open()];
+export const is = (v: unknown) => v instanceof Box || v instanceof lib.Shop.Item;`,
+  "own class, for what it has": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Own { static zero = 0; n = this.of(); static two = () => this.zero; of() { return this.n; } }
+export const all = [new Own(), Own.zero];`,
+  "type, as a value": `import { Plain } from "./lib.js"; export const all = Plain;`,
   "exported again": `export { Vec, Pt, Shop } from "./lib.js"; export * from "./lib.js";`,
   "types that derive": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
@@ -109,13 +123,29 @@ const OPTIONS: ts.CompilerOptions = {
   noEmit: true,
 };
 
-describe("the files that use a value which a derive makes", () => {
+/** `P`, which derives, beside what has its name or the one of its member. */
+const CLASHES = {
+  constant: `export const P = 1;`,
+  "class expression": `export const P = class {};`,
+  "function declaration": `export function P() {}`,
+  import: `import { P } from "./values.js"; export { P };`,
+  "default import": `import P from "./values.js"; export { P };`,
+  "import of a module": `import * as P from "./values.js"; export { P };`,
+};
+
+describe("the files checked with what the derives make", () => {
   const project = cliProjects();
 
-  /** The program of LIB, NAMES and `texts`, which are named without their `.ts`. */
-  function programOf(name: string, texts: Record<string, string>, options: ts.CompilerOptions) {
-    const all = Object.entries({ lib: LIB, names: NAMES, ...texts });
-    const files = all.map(([file, text]) => [`${file}.ts`, text]);
+  /** The program of LIB and `texts`, which are named without their `.ts`. */
+  function programOf(
+    name: string,
+    texts: Record<string, string>,
+    options: ts.CompilerOptions = {}
+  ) {
+    const files = Object.entries({ lib: LIB, ...texts }).map(([file, text]) => [
+      `${file}.ts`,
+      text,
+    ]);
     const { dir } = project(name, Object.fromEntries(files));
     const program = ts.createProgram(
       files.map(([file]) => path.join(dir, file)),
@@ -125,26 +155,42 @@ describe("the files that use a value which a derive makes", () => {
     return program;
   }
 
-  /** The files of `program` that use a derived value, sorted. */
-  function usersOf(program: ts.Program): string[] {
+  /** Those files of `program`, sorted. */
+  function foundIn(program: ts.Program): string[] {
     registerAllDiagnosticSuppressionRules();
     const suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
-    const reported = filterDiagnostics(
+    filterDiagnostics(
       ts.getPreEmitDiagnostics(program),
       program.getTypeChecker(),
       (file) => program.getSourceFile(file),
       { program },
       (diagnostic, rule) => suppressed.push({ diagnostic, rule })
     );
-    const files = filesWithDerivedValues(suppressed, reported, program);
+    const files = filesWithDerivedValues(suppressed, program);
     return [...files].map((file) => path.basename(file, ".ts")).sort();
   }
 
-  it("are those whose code names one, or something made from one", () => {
-    const texts: Record<string, string> = {};
-    for (const [name, code] of Object.entries({ ...USES, ...OTHERS }))
-      texts[name] = `${code}\nexport const wrong: number = "text";\n`;
-    expect(usersOf(programOf("named", texts, {}))).toEqual(["names", ...Object.keys(USES)].sort());
+  it("are those whose code uses one", () => {
+    const program = programOf("uses", { ...USES, ...OTHERS });
+    expect(foundIn(program)).toEqual(Object.keys(USES).sort());
+  });
+
+  it("are those that import one of these, whatever for, directly or through others", () => {
+    const texts = {
+      origin: `import { Vec } from "./lib.js"; export const origin = () => Vec.Eq; export let n = 1;`,
+      value: `import { origin } from "./origin.js"; export const all = [origin()];`,
+      type: `import type { origin } from "./origin.js"; export type All = ReturnType<typeof origin>;`,
+      "import type": `export type All = import("./origin.js").none;`,
+      "another value": `import { n } from "./origin.js"; export const all = n;`,
+      "side effect": `import "./origin.js"; export {};`,
+      "when it runs": `export const all = async () => (await import("./origin.js")).origin;`,
+      "exported again": `export * from "./origin.js";`,
+      through: `import { origin } from "./exported again.js"; export const all = origin;`,
+      "through two": `import { all } from "./through.js"; export const two = all;`,
+      apart: `import { last } from "./lib.js"; export const all = last;`,
+    };
+    const { apart: _, ...found } = texts;
+    expect(foundIn(programOf("importers", texts))).toEqual(Object.keys(found).sort());
   });
 
   it("are those that import or export one again, though a rule hides the only error of that", () => {
@@ -158,28 +204,55 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
       "export of none": `export { Circle } from "./off.js";`,
       use: `import { Circle } from "./shapes.js"; export const all = Circle(1);`,
       "exported again": `export { Circle } from "./shapes.js"; export { Vec } from "./lib.js";`,
-      "use of that": `import { Circle } from "./exported again.js"; export const all = Circle(1);`,
       type: `import type { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
     };
     const program = programOf("imported", texts, { verbatimModuleSyntax: true });
-    expect(usersOf(program)).toEqual(["exported again", "names", "use", "use of that"]);
+    expect(foundIn(program)).toEqual(["exported again", "use"]);
   });
 
-  it("are those with a value that has the name of a type that derives, which it can't have", () => {
-    const derives = (kind: string) => `import type { Eq } from "typesugar";
-/** @derive(Eq) */
-export interface P { n: number }
-${kind}
-`;
-    const texts = {
-      constant: derives("export const P = 1;"),
-      "in a namespace": `export namespace Shop {\n${derives("export const P = 1;")}}`.replace(
-        /^(export namespace Shop \{\n)(import.*\n)/,
-        "$2$1"
-      ),
-      "of a type that derives nothing": derives("export type Q = 1;\nexport const Q = 1;"),
+  it("are all, if one of these has something for files that don't import it", () => {
+    const uses = `import { Vec } from "./lib.js"; export const all = Vec.Eq;`;
+    const other = `export const other = 1;`;
+    const ways = {
+      global: { uses: `${uses}\ndeclare global { var made: typeof all; }`, other },
+      module: {
+        uses: `${uses}\ndeclare module "./lib.js" { interface Plain { of: typeof all } }`,
+        other,
+      },
+      script: { uses: `var all = import("./lib.js");`, other },
     };
-    expect(usersOf(programOf("clash", texts, {}))).toEqual(["constant", "in a namespace", "names"]);
+    // Without it, each file here is a module.
+    const scripts = { moduleDetection: ts.ModuleDetectionKind.Legacy };
+    for (const [name, texts] of Object.entries(ways))
+      expect(foundIn(programOf(name, texts, scripts)), name).toEqual(["lib", "other", "uses"]);
+    const apart = `export {}; declare global { var one: number; }`;
+    expect(foundIn(programOf("no use", { uses, apart }))).toEqual(["uses"]);
+  });
+
+  it("are none where nothing derives", () => {
+    const pair = `export interface P { n: number }\nexport const P = { of: (n: number): P => ({ n }) };\n`;
+    const unresolved = `import { a } from "./none.js"; export const all = a;`;
+    const lib = `import type { Eq } from "typesugar";\n`;
+    expect(foundIn(programOf("none", { lib, pair, unresolved }))).toEqual([]);
+  });
+
+  it("are those with another value of the name that a derive makes", () => {
+    const type = `/** @derive(Eq) */\ninterface P { n: number }\n`;
+    const eq = `import type { Eq } from "typesugar";\n`;
+    const clashes: Record<string, string> = {
+      "in a namespace": `${eq}export namespace Shop {\n${type}export const P = 1;\n}`,
+      "member of a class": `${eq}/** @derive(Eq) */\nexport class P { static Eq = 1; }`,
+      "namespace that is exported": `${eq}${type}export namespace P { export const of = 1; }`,
+      "member of a namespace": `${eq}${type}namespace P { export const Eq = 1; }`,
+    };
+    for (const [name, code] of Object.entries(CLASHES)) clashes[name] = `${eq}${type}${code}`;
+    const others = {
+      values: `export const P = 1; export default P;`,
+      "of a type that derives nothing": `${eq}${type}export type Q = 1;\nexport const Q = 1;`,
+      "merged with it": `${eq}${type}interface P { m: number }\nnamespace P { export const of = 1; }`,
+    };
+    const program = programOf("clashes", { ...clashes, ...others });
+    expect(foundIn(program)).toEqual(Object.keys(clashes).sort());
   });
 
   it("asking doesn't make a variable used, for the program that is made of the same files", () => {
@@ -188,7 +261,7 @@ let written = 1;
 written = 2;
 export const v: Vec = Vec.Eq;
 `;
-    const program = programOf("marked", { uses }, {});
+    const program = programOf("marked", { uses });
     const unusedIn = (p: ts.Program) =>
       ts
         .getPreEmitDiagnostics(p)
@@ -196,7 +269,7 @@ export const v: Vec = Vec.Eq;
           code === 6133 && file?.text === uses ? [uses.slice(start).split(" ", 1)[0]] : []
         );
     expect(unusedIn(program)).toEqual(["written"]);
-    expect(usersOf(program)).toEqual(["names", "uses"]);
+    expect(foundIn(program)).toEqual(["uses"]);
     const host = ts.createCompilerHost(OPTIONS);
     host.getSourceFile = (file) => program.getSourceFile(file);
     const next = ts.createProgram(program.getRootFileNames(), OPTIONS, host, program);

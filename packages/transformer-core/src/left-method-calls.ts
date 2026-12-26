@@ -39,16 +39,29 @@ export interface LeftAsMethod extends ts.Diagnostic {
   readonly leftAsMethod: true;
 }
 
+const TYPE_COMES_LATER = "the value's type is known only once the code before it has been expanded";
+
 /** `d`, about a call of the extension `name` that is left as a method, with what to write. */
 export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
   const advice =
-    `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
-    `the code before it has been expanded. Call it as a function, or give the value a type ` +
-    `annotation.`;
+    `typesugar didn't call the extension '${name}' here: ${TYPE_COMES_LATER}. Call it as a ` +
+    `function, or give the value a type annotation.`;
+  return { ...withAdvice(d, advice), leftAsMethod: true };
+}
+
+/** `d`, about an operator that is left as it was though an instance is for it, with what to write. */
+export function leftOperator(d: ts.Diagnostic): ts.Diagnostic {
+  const advice =
+    `typesugar didn't call the instance's method for this operator: ${TYPE_COMES_LATER}. Put the ` +
+    `value in a variable that has a type annotation.`;
+  return withAdvice(d, advice);
+}
+
+function withAdvice(d: ts.Diagnostic, advice: string): ts.Diagnostic {
   const { code, category, messageText: text } = d;
   const messageText = ts.flattenDiagnosticMessageText(text, "\n");
   const next = [{ messageText: advice, category: ts.DiagnosticCategory.Message, code }];
-  return { ...d, messageText: { messageText, category, code, next }, leftAsMethod: true };
+  return { ...d, messageText: { messageText, category, code, next } };
 }
 
 /**

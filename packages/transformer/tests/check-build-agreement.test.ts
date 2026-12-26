@@ -1432,7 +1432,7 @@ export const size = (c: Circled) => c.z;
     it("a constructor used as a type is reported", () => {
       const { output } = cli(asType, "check");
       const reported = [...output.matchAll(/type\.ts(\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
-      expect(reported, output).toEqual(["(5,25): error TS2552", "(6,29): error TS2304"]);
+      expect(reported, output).toEqual(["(5,25): error TS2749", "(6,29): error TS2749"]);
     });
 
     it("valid code is clean in check and build, and runs", () => {

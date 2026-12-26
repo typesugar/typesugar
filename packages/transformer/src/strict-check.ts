@@ -40,6 +40,7 @@ import {
   type ExpandedCheckFile,
   type HiddenDiagnostic,
   leftAsMethod,
+  leftOperator,
   NO_SURE_VALUE,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
@@ -51,7 +52,13 @@ import {
 } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import { deepestNodeAt, isCallee, isUntypedAsWritten, widestNodeAt } from "./untyped-as-written.js";
+import {
+  deepestNodeAt,
+  isCallee,
+  isUntypedAsWritten,
+  statementAround,
+  widestNodeAt,
+} from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -483,11 +490,6 @@ function rewrittenValueRegion(node: ts.Node, sf: ts.SourceFile): [number, number
   return [around.getStart(sf), around.end];
 }
 
-function statementAround(node: ts.Node, sf: ts.SourceFile): ts.Node {
-  const isPart = (n: ts.Node) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n);
-  return ts.findAncestor(node, isPart) ?? sf;
-}
-
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
 
@@ -684,7 +686,6 @@ export function checkSource(params: {
       return filterDiagnostics(ds, checker, fileOf, { program: withDerived }, onHidden);
     },
   });
-  // The expanded check has the syntax errors of `files`, which it covers.
   const isElsewhere = ({ file }: ts.Diagnostic): boolean =>
     !file || !files.has(path.resolve(file.fileName));
   const hidden = [
@@ -731,9 +732,9 @@ export interface BlindSpots {
  * ({@link failsWhenRun}). The expansion can lose a part of its type (`Either<unknown, number>` for
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
- * And in a file with a derived value (`derived`), for which the macros had no type, what they left as
- * it was: an extension called on it as a method, and the errors of `mayBeLeft` that the expansion
- * still has (`V(1) + V(2)`).
+ * And in a file of `derived`, where the macros had no type for some values, what they left as it was:
+ * an extension called on one as a method, and the errors of `mayBeLeft` that the expansion still has
+ * (`V(1) + V(2)`).
  */
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
@@ -765,6 +766,7 @@ export function expandedCheckRegions(
       if (derived?.mayBeLeft.has(placeOf(d))) return true;
       if ("hiddenByRule" in d) return false;
       if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
+      if (derived?.files.has(file) && "leftAsMethod" in d) return true;
       if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
       if (!withMatch.has(file)) return false;
       const place = derived?.placeOf(d.file, start);
@@ -784,12 +786,6 @@ export function needsExpansion(
   return derivedFiles.size > 0 || expandedCheckRegions(suppressed, program).files.size > 0;
 }
 
-/** Is `d` in a statement that uses a value which a derive makes? */
-function isAboutDerivedValue({ file, start }: ts.Diagnostic, checker: ts.TypeChecker): boolean {
-  if (!file || start === undefined) return false;
-  return usesDerivedValue(checker, statementAround(deepestNodeAt(file, start), file));
-}
-
 /**
  * Without those of `program` that the suppression rules explain, and those of a statement that uses
  * a value which a derive makes: for code a macro discarded (policy 8), which isn't in the expansion.
@@ -803,9 +799,11 @@ export function filterByRules(
   ensureTypeRewriteProviders();
   const checker = program.getTypeChecker();
   const fileOf = (name: string) => program.getSourceFile(name);
-  return filterDiagnostics(diagnostics, checker, fileOf, { program }).filter(
-    (d) => !isAboutDerivedValue(d, checker)
-  );
+  const isAboutOne = ({ file, start }: ts.Diagnostic): boolean =>
+    !!file &&
+    start !== undefined &&
+    usesDerivedValue(checker, statementAround(deepestNodeAt(file, start), file));
+  return filterDiagnostics(diagnostics, checker, fileOf, { program }).filter((d) => !isAboutOne(d));
 }
 
 /**
@@ -815,7 +813,7 @@ export function filterByRules(
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
  * would throw when run, so it is reported, with what to write. `source` is the
  * program as written, whose imports say what an extension is. What the rules hide is marked
- * (`hiddenByRule`), for {@link BlindSpots.covers}.
+ * (`hiddenByRule`), for {@link BlindSpots.covers}, which can have an operator left in the same way.
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
@@ -831,7 +829,10 @@ export function filterExpandedDiagnostics(
     { program },
     (d, rule) => {
       if (rule === "ExtensionMethodCall") unexpanded.add(d);
-      else hidden.push(Object.assign({}, d, { hiddenByRule: true }));
+      else {
+        const error = rule === "OperatorOverload" ? leftOperator(d) : d;
+        hidden.push(Object.assign({}, error, { hiddenByRule: true }));
+      }
     }
   );
   const reported = [...rest, ...unexpanded];

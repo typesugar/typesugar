@@ -506,36 +506,164 @@ function derivedTypeclassesAt(
  * `{ ...Shop }.Item`, `[1].map(Point)[0].x`. It can't judge that code before it is expanded.
  *
  * By identity: the declarations of the symbol that the checker gives, and their `@derive` decorators
- * or JSDoc tags. What only names a type (`p: Point`), or imports or exports one, isn't such code.
+ * or JSDoc tags. What only names a type (`p: Point`), or imports or exports one, isn't such code, nor
+ * is the use of a class or namespace for what it has as written: `new Box()`, or `Shop.open()`. A type
+ * whose derive makes a value where there is one, `const Point = 1`, is.
+ *
+ * `names`, to be quicker: those of {@link namesOfDerivedValues}. No other can be one.
  */
-export function usesDerivedValue(checker: ts.TypeChecker, node: ts.Node): boolean {
+export function usesDerivedValue(
+  checker: ts.TypeChecker,
+  node: ts.Node,
+  names?: ReadonlySet<string>
+): boolean {
+  const file = node.getSourceFile();
+  if (names && node === file && !mayName(file, names)) return false;
   let isFound = false;
   const known = new Map<ts.Symbol | undefined, boolean>([[undefined, false]]);
   const isLacking = (symbol: ts.Symbol | undefined): boolean => {
     let answer = known.get(symbol);
-    if (answer === undefined) known.set(symbol, (answer = isUnfinished(checker, symbol!)));
+    if (answer === undefined) known.set(symbol, (answer = lacksDerivedValue(checker, symbol!)));
     return answer;
   };
-  forEachDescendant(node, (n) => {
-    if (isFound || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return false;
-    // `import("./shapes.js")`, and `typeof import("./shapes.js")`
-    if (ts.isStringLiteralLike(n) && !isOfType(n)) {
-      isFound = isLacking(checker.getSymbolAtLocation(n));
+  const isUse = (name: ts.Identifier, symbol: ts.Symbol | undefined): boolean =>
+    isLacking(symbol) && !isUsedAsWritten(checker, name, symbol!);
+  const isUseOfName = (n: ts.Identifier): boolean => {
+    if (isDerivableDeclaration(n.parent) && n.parent.name === n) {
+      return isMadeBesideOther(checker, n.parent);
     }
-    if (!ts.isIdentifier(n) || isDerivableDeclaration(n.parent) || isOfType(n)) return;
-    // Nor `y = 1`: to ask for its symbol would mark `y` as used.
-    if (ts.isModuleDeclaration(n.parent) || isWriteTarget(n)) return;
+    if (ts.isModuleDeclaration(n.parent)) return false;
+    if (isOfType(n) || isWriteTarget(n)) {
+      // Only the constructor of a variant, `Circle`, which isn't declared. Not by its symbol: to ask
+      // for that of the `y` in `y = 1` would mark `y` as used.
+      const { Type, Value, Namespace, Alias } = ts.SymbolFlags;
+      const isDeclared = checker.resolveName(n.text, n, Type | Value | Namespace | Alias, false);
+      return !isDeclared && isDerivedInScope(checker, n);
+    }
     const symbol = symbolReadBy(checker, n);
     // What is only a type isn't the symbol of its name where that is read as a value.
     const { Type, Alias, Namespace } = ts.SymbolFlags;
-    isFound =
-      isLacking(symbol) ||
-      isLacking(checker.resolveName(n.text, n, Type | Alias | Namespace, true)) ||
-      (!symbol && isDerivedInScope(checker, n)) ||
-      // `mk`, of `export const mk = Point;` in another file, has no type yet either.
-      (!!symbol && !!(symbol.flags & Alias) && isErrorType(checker.getTypeAtLocation(n)));
+    return (
+      isUse(n, symbol) ||
+      isUse(n, checker.resolveName(n.text, n, Type | Alias | Namespace, true)) ||
+      (!symbol && isDerivedInScope(checker, n))
+    );
+  };
+  forEachDescendant(node, (n) => {
+    if (isFound) return false;
+    switch (n.kind) {
+      case ts.SyntaxKind.ImportDeclaration:
+      case ts.SyntaxKind.ExportDeclaration:
+        return false;
+      case ts.SyntaxKind.StringLiteral:
+      case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
+        // `import("./shapes.js")`, and `typeof import("./shapes.js")`
+        if (ts.isElementAccessExpression(n.parent) || isOfType(n)) return;
+        isFound = isLacking(checker.getSymbolAtLocation(n));
+        return;
+      case ts.SyntaxKind.ThisKeyword:
+      case ts.SyntaxKind.MetaProperty:
+        isFound = isClassThatLacks(checker, n);
+        return;
+      case ts.SyntaxKind.Identifier: {
+        const name = n as ts.Identifier;
+        // `typeof this.Eq` has an identifier.
+        if (name.text === "this") isFound = isClassThatLacks(checker, n);
+        else if (!names || names.has(name.text)) isFound = isUseOfName(name);
+      }
+    }
   });
   return isFound;
+}
+
+/**
+ * Can code in `file` name one of `names`, or a module: `import("./shapes.js")`? A type that derives
+ * has its own name there, so `this` in a class that does needs no more.
+ */
+function mayName(file: ts.SourceFile, names: ReadonlySet<string>): boolean {
+  // What the parser and the program collected
+  const { identifiers, imports } = file as {
+    identifiers?: ReadonlyMap<string, string>;
+    imports?: readonly ts.StringLiteralLike[];
+  };
+  if (!identifiers || !imports) return true;
+  const isOfStatement = ({ parent }: ts.Node): boolean =>
+    ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent);
+  if (!imports.every(isOfStatement)) return true;
+  for (const name of names) if (identifiers.has(name)) return true;
+  return false;
+}
+
+/**
+ * Is `node` a class whose derives make a member, without its name, and not there for what it has as
+ * written: the `this` of a static member, or a `new.target`?
+ */
+function isClassThatLacks(checker: ts.TypeChecker, node: ts.Node): boolean {
+  const cls = classItselfAt(node);
+  if (!cls || !ts.isClassDeclaration(cls) || isReadForWhatItHas(checker, node)) return false;
+  return companionMembersOf(checker, cls).length > 0;
+}
+
+/** The class that `node`, a `this` or a `new.target`, is: not the `this` of what isn't static. */
+function classItselfAt(node: ts.Node): ts.ClassLikeDeclaration | undefined {
+  const isTarget = ts.isMetaProperty(node);
+  if (isTarget && node.keywordToken !== ts.SyntaxKind.NewKeyword) return undefined;
+  const member = ts.findAncestor(node, ts.isClassElement);
+  if (!member || !ts.isClassLike(member.parent)) return undefined;
+  const isStatic =
+    ts.isClassStaticBlockDeclaration(member) || hasModifier(member, ts.SyntaxKind.StaticKeyword);
+  return isTarget || isStatic ? member.parent : undefined;
+}
+
+/**
+ * Is there another value where a derive on `decl` makes one: `const Point = 1`, or an import, beside
+ * `interface Point`, or the `static Eq` of a class that derives `Eq`? One further out, which is hidden by it, counts too.
+ */
+function isMadeBesideOther(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
+  if (!decl.name) return false;
+  const members = companionMembersOf(checker, decl);
+  const own = checker.getSymbolAtLocation(decl.name);
+  if (members.some((m) => own?.exports?.has(ts.escapeLeadingUnderscores(m)))) return true;
+  const made = new Set(namesGeneratedBy(checker, decl));
+  if (members.length > 0) made.add(decl.name.text);
+  const isModule = ts.isExternalModule(decl.getSourceFile());
+  // What a companion is added to
+  const isMergedWith = (d: ts.Declaration): boolean =>
+    d === decl ||
+    ts.isInterfaceDeclaration(d) ||
+    ts.isTypeAliasDeclaration(d) ||
+    ts.isModuleDeclaration(d);
+  return [...made].some((name) => {
+    const { Value, Alias } = ts.SymbolFlags;
+    const other = checker.resolveName(name, decl, Value | Alias, isModule);
+    if (!other) return false;
+    // Not `own` is also `export namespace Point` beside `interface Point`, which isn't exported.
+    if (checker.getExportSymbolOfSymbol(other) !== own) return true;
+    return !other.declarations?.every(isMergedWith);
+  });
+}
+
+/**
+ * Is `symbol` a class or namespace that `name` only uses for what it has as written: `new Box()`,
+ * `box instanceof Box`, `Box.zero`?
+ */
+function isUsedAsWritten(checker: ts.TypeChecker, name: ts.Identifier, symbol: ts.Symbol): boolean {
+  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  if (!isValue(target)) return false;
+  const isMember = ts.isPropertyAccessExpression(name.parent) && name.parent.name === name;
+  return isReadForWhatItHas(checker, isMember ? name.parent : name);
+}
+
+/** Is `value`, a class or namespace, there to be made, tested for, or read a member of that it has? */
+function isReadForWhatItHas(checker: ts.TypeChecker, value: ts.Node): boolean {
+  const { parent } = value;
+  if (ts.isNewExpression(parent)) return parent.expression === value;
+  if (ts.isBinaryExpression(parent)) {
+    return parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === value;
+  }
+  // What lacks one itself, as the `Item` of `Shop.Item`, is looked at for its own name.
+  if (!ts.isPropertyAccessExpression(parent) || parent.expression !== value) return false;
+  return checker.getSymbolAtLocation(parent.name) !== undefined;
 }
 
 /** Is `name` read in a type, and not as a value: `p: Shop.Item`, but not `typeof Shop`? */
@@ -548,10 +676,69 @@ function isOfType(name: ts.Node): boolean {
 }
 
 /**
+ * The names of what {@link usesDerivedValue} looks for in the code of `program`: of the types that
+ * derive, of what is made beside them, of the namespaces around them, and of the imports and exports
+ * of any of these. Empty if nothing derives.
+ */
+export function namesOfDerivedValues(program: ts.Program): ReadonlySet<string> {
+  const checker = program.getTypeChecker();
+  const files = program.getSourceFiles().filter((file) => !file.isDeclarationFile);
+  const names = new Set<string>();
+  for (const file of files) {
+    // `@derive`, or the older `@deriving`
+    if (!file.text.includes("deriv")) continue;
+    forEachDescendant(file, (node) => {
+      if (!isDerivableDeclaration(node) || deriveNamesOf(checker, node).length === 0) return;
+      if (node.name) names.add(node.name.text);
+      for (const name of namesGeneratedBy(checker, node)) names.add(name);
+      for (let around = node.parent; around; around = around.parent) {
+        if (ts.isModuleDeclaration(around)) names.add(around.name.text);
+      }
+    });
+  }
+  if (names.size === 0) return names;
+
+  names.add(ts.InternalSymbolName.Default);
+  const known = new Map<ts.Symbol, boolean>();
+  const isLacking = (symbol: ts.Symbol): boolean => {
+    const target = checker.getAliasedSymbol(symbol);
+    let answer = known.get(target);
+    if (answer === undefined) known.set(target, (answer = lacksDerivedValue(checker, target)));
+    return answer;
+  };
+  for (const name of files.flatMap(aliasNamesIn)) {
+    if (names.has(name.text)) continue;
+    const symbol = checker.getSymbolAtLocation(name);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
+    if (isLacking(symbol)) names.add(name.text);
+  }
+  return names;
+}
+
+/** The names that `scope`, and the namespaces in it, give to what they import or export again. */
+function aliasNamesIn(scope: ts.SourceFile | ts.ModuleDeclaration): ts.Identifier[] {
+  const names: Array<ts.ModuleExportName | undefined> = [];
+  for (const statement of ts.isSourceFile(scope) ? scope.statements : statementsOf(scope)) {
+    if (ts.isImportDeclaration(statement)) {
+      const { name, namedBindings } = statement.importClause ?? {};
+      names.push(name);
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) names.push(namedBindings.name);
+      else names.push(...(namedBindings?.elements ?? []).map((element) => element.name));
+    } else if (ts.isExportDeclaration(statement)) {
+      const { exportClause } = statement;
+      if (exportClause && ts.isNamespaceExport(exportClause)) names.push(exportClause.name);
+      else names.push(...(exportClause?.elements ?? []).map((element) => element.name));
+    } else if (ts.isImportEqualsDeclaration(statement)) names.push(statement.name);
+    else if (ts.isModuleDeclaration(statement)) names.push(...aliasNamesIn(statement));
+  }
+  return names.filter((name): name is ts.Identifier => !!name && ts.isIdentifier(name));
+}
+
+/**
  * Does a derive still have to make a value of `symbol`, in it or in what it exports: the constructor
  * of a type, the `Eq` of a type or a class, or `Circle` and `Item` in a namespace or module?
  */
-function isUnfinished(
+function lacksDerivedValue(
   checker: ts.TypeChecker,
   symbol: ts.Symbol,
   seen = new Set<ts.Symbol>()
@@ -559,22 +746,15 @@ function isUnfinished(
   if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   if (seen.has(symbol)) return false;
   seen.add(symbol);
-  const isMade = (name: string): boolean => {
-    const member = symbol.exports?.get(ts.escapeLeadingUnderscores(name));
-    return member !== undefined && isValue(member);
-  };
   const isLacking = expandedDeclarations(symbol).some((d) => {
-    if (isDerivableDeclaration(d)) {
-      if (!isValue(symbol) && isNameOfDerivedValue(checker, d)) return true;
-      return companionMembersOf(checker, d).some((name) => !isMade(name));
-    }
-    if (!ts.isSourceFile(d) && !ts.isModuleDeclaration(d)) return false;
-    return [...generatedValueNames(checker, d, true)].some((name) => !isMade(name));
+    if (isDerivableDeclaration(d)) return isNameOfDerivedValue(checker, d);
+    // A namespace of types is no value, unless a derive makes one in it.
+    return generatesValue(checker, [d], undefined, isValue(symbol));
   });
   if (isLacking) return true;
   if (!(symbol.flags & ts.SymbolFlags.Module)) return false;
   return [...checker.getExportsOfModule(symbol), ...allExportedBy(checker, symbol)].some((s) =>
-    isUnfinished(checker, s, seen)
+    lacksDerivedValue(checker, s, seen)
   );
 }
 

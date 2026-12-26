@@ -919,6 +919,9 @@ function build(options: CliOptions): void {
     );
   };
 
+  let foundDerived: ReadonlySet<string> | undefined;
+  const derivedFiles = () => (foundDerived ??= filesWithDerivedValues(suppressed, program));
+
   let tsDiagnostics: readonly ts.Diagnostic[];
   let emitDiagnostics: readonly ts.Diagnostic[] = [];
   // A's diagnostics before the rules (the emit's included): W0's `aRaw`.
@@ -945,11 +948,7 @@ function build(options: CliOptions): void {
       expandedMode ||
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
-      needsExpansion(
-        suppressed,
-        filesWithDerivedValues(suppressed, tsDiagnostics, program),
-        program
-      );
+      needsExpansion(suppressed, derivedFiles(), program);
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
     const expansion = { print, after, javaScript };
@@ -1092,7 +1091,7 @@ function build(options: CliOptions): void {
       host,
       rootNames: config.fileNames,
       expanded: expandedSources,
-      derivedFiles: filesWithDerivedValues(suppressed, tsDiagnostics, program),
+      derivedFiles: derivedFiles(),
       reported: tsDiagnostics,
       suppressed,
       tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
@@ -1345,7 +1344,7 @@ function watch(options: CliOptions): void {
       program,
       host: hostOf(program),
       expanded: expandedSources,
-      derivedFiles: filesWithDerivedValues(suppressed, tsDiagnostics, program),
+      derivedFiles: filesWithDerivedValues(suppressed, program),
       reported: tsDiagnostics,
       suppressed,
       tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
