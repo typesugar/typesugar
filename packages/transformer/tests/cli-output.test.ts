@@ -1,7 +1,7 @@
 /**
  * What `typesugar check` prints is whole when it goes into a pipe that is read slowly, and is longer
  * than the pipe takes at once: `process.exit` doesn't wait for a write that isn't done, which is
- * how Node writes to a pipe on macOS and Windows.
+ * how Node writes to a pipe on macOS and Linux.
  *
  * Spawns the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
  */

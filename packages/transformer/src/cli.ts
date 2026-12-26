@@ -2341,9 +2341,9 @@ function preprocessCommand(options: CliOptions): void {
 }
 
 /**
- * On macOS and Windows a write to a pipe goes on after the call, and `process.exit` drops what is
- * left of it: `typesugar check | less` lost the last errors of a long list. So each write waits
- * until it is done, as `tsc` has it for its own output.
+ * On macOS and Linux a write to a pipe goes on after the call, and `process.exit` drops what is left
+ * of it: `typesugar check 2>&1 | less` lost the last errors of a long list. So each write waits until
+ * it is done, as `tsc` has it for its own output.
  */
 function waitForWrites(): void {
   for (const stream of [process.stdout, process.stderr]) {
