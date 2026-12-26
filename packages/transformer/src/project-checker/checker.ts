@@ -41,6 +41,12 @@ interface Internal {
 
 type Shape = Partial<ts.TypeChecker> & Internal;
 
+/** Macros look at a declaration here and there in a library, and at most of a small one. */
+const MOST_IN_A_LIBRARY = 256;
+
+const isNeverNullish = ({ flags }: ts.Type): boolean =>
+  (flags & (ts.TypeFlags.Object | ts.TypeFlags.String | ts.TypeFlags.Number)) !== 0;
+
 /**
  * The checker of `program`, whose counterpart in 7 is `program7`. `asksAhead`: will it be asked
  * about most of a file, as macros ask, once it is asked about one node? `before`: the program that
@@ -130,13 +136,15 @@ export function createChecker(
     (types) => api.process.batch(...types.map((t) => seven.getIndexInfosOfType.gen(t))),
     questions
   );
-  const isWorkedOn = (file: ts.SourceFile) => asksAhead && isProjectSource(program, file);
+  /** The most nodes in a place of a file that are asked about together. */
+  const mostIn = (file: ts.SourceFile): number =>
+    !asksAhead ? 0 : isProjectSource(program, file) ? Infinity : MOST_IN_A_LIBRARY;
   const inTheSamePlace = new InTheSamePlace(
     api,
     seven,
     nodes,
     questions,
-    isWorkedOn,
+    mostIn,
     (symbols, types) => {
       const things = symbols.filter((s) => isA(s, SymbolFlags.Alias));
       for (const list of [exported, aliases, members]) list.add({ sort: "names", things });
@@ -365,7 +373,8 @@ export function createChecker(
     ) as ts.TypeChecker["getBaseTypeOfLiteralType"],
     getWidenedType: typeOf("getWidenedType") as ts.TypeChecker["getWidenedType"],
     getAwaitedType: typeOf("getAwaitedType"),
-    getNonNullableType: typeOf("getNonNullableType") as ts.TypeChecker["getNonNullableType"],
+    getNonNullableType: (type) =>
+      isNeverNullish(type) ? type : typeOf("getNonNullableType")(type)!,
     getNullableType: (type, flags) => objects.type(of<Type7>("getNullableType", type, flags)),
     getApparentType: typeOf("getApparentType") as ts.TypeChecker["getApparentType"],
     getBaseConstraintOfType: typeOf("getBaseConstraintOfType"),

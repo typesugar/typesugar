@@ -216,14 +216,18 @@ function matchesErased(
   typeParams: Pick<ReadonlySet<ts.Type>, "has">,
   /** For the ones left in `recv`; without it, they are only what they extend. */
   standsFor: TypeArguments | undefined,
-  depth: number
+  depth: number,
+  /** Is it known that `recv` can't be passed as `param` as they are? */
+  isRefused = false
 ): boolean {
   if (depth > 8) return false;
-  if (checker.isTypeAssignableTo(recv, param)) return true;
   // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
   const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
-  const next = (r: ts.Type, p: ts.Type) =>
-    matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
+  // What can be passed as `A` can be as what `A` extends, which is asked below.
+  const isAskedBelow = typeParams.has(param) && (recv.flags & open) === 0;
+  if (!isAskedBelow && !isRefused && checker.isTypeAssignableTo(recv, param)) return true;
+  const next = (r: ts.Type, p: ts.Type, isRefused?: boolean) =>
+    matchesErased(checker, r, p, typeParams, standsFor, depth + 1, isRefused);
   if (standsFor && recv.flags & open) {
     return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
   }
@@ -237,9 +241,10 @@ function matchesErased(
     return next(recv, constraint);
   }
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
-  if (param.isUnion()) return param.types.some((t) => next(recv, t));
+  // A type that could be passed as one of them could be passed as `param`.
+  if (param.isUnion()) return param.types.some((t) => next(recv, t, true));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
-  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
+  if (recv.isIntersection()) return recv.types.some((t) => next(t, param, true));
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);

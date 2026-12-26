@@ -9,9 +9,12 @@ import type { Nodes } from "./nodes.js";
 import { placeOfSymbol } from "./one-place.js";
 import type { Questions } from "./questions.js";
 
-/** Whoever asks about more than one in so many asks about most of them. */
-const ONE_IN = 16;
-const isEnough = (asked: number, all: number): boolean => asked === Math.ceil(all / ONE_IN) + 1;
+/**
+ * Whoever asks about a second one is taken to ask about them all, and about a few without that: in a
+ * message of its own, a question costs as much as several that nobody needed.
+ */
+const isEnough = (asked: number, all: number): boolean => asked > 1 || all <= A_FEW;
+const A_FEW = 16;
 
 /** What is asked about most nodes in a place, if about any. */
 const METHODS = [
@@ -34,9 +37,9 @@ export const whereToAsk = (method: string, node: ts.Node): ts.Node =>
   method === "getSymbolAtLocation" ? placeOfSymbol(node) : node;
 
 /** Questions about a file before those that are usual for its places are asked. */
-const BEFORE_THE_USUAL = 10;
+const BEFORE_THE_USUAL = 3;
 
-/** How many of the things of one sort, over the files so far, something was asked about. */
+/** In how many of the files so far something was asked about the things of one sort. */
 interface Habit {
   asked: number;
   all: number;
@@ -93,15 +96,15 @@ const BEFORE_ASKING_AGAIN = 3;
  * asked about in one message. Where that was so in other files, the places come together.
  */
 export class InTheSamePlace {
-  /** Undefined for a file that macros don't work on. */
-  private readonly files = new Map<ts.SourceFile, AskedFile | undefined>();
+  private readonly files = new Map<ts.SourceFile, AskedFile>();
 
   constructor(
     private readonly api: Api,
     private readonly checker7: Sync.Checker,
     private readonly nodes: Nodes,
     private readonly questions: Questions,
-    private readonly isWorkedOn: (file: ts.SourceFile) => boolean,
+    /** The most nodes in a place of a file that are asked about together. */
+    private readonly mostIn: (file: ts.SourceFile) => number,
     /** For the symbols that names stand for, and the types of values, which are asked about next. */
     private readonly found: (
       symbols: readonly Symbol7[],
@@ -120,9 +123,9 @@ export class InTheSamePlace {
   beforeAsking(method: string, node: ts.Node, node7: Node7): void {
     if (!isAhead(method)) return;
     const file = this.fileOf(node);
-    const place = file?.places.get(placeOf(node));
+    const place = file.places.get(placeOf(node));
     const asked = place?.asked[method];
-    if (!file || !place || !asked || asked.has(node)) return;
+    if (!place || !asked || asked.has(node)) return;
     asked.add(node);
     file.now[method].add(node);
     file.count += 1;
@@ -131,14 +134,16 @@ export class InTheSamePlace {
     } else if (file.count === BEFORE_THE_USUAL) {
       askedBefore.set(node.getSourceFile(), file.now);
       this.askTheUsual(file);
-    } else if (file.count > BEFORE_THE_USUAL) habitOf(method, place).asked += 1;
+    } else if (file.count > BEFORE_THE_USUAL && asked.size === 1) {
+      habitOf(method, place).asked += 1;
+    }
     if (!isEnough(asked.size, place.nodes.length) || this.questions.has(method, [node7])) return;
     this.ask({ ...ofEach(() => []), [method]: place.nodes });
   }
 
   /** The type of the value in `{ x }` is about to be asked for: `x` is the name of `property`. */
   beforeTypeOfValue(property: ts.ShorthandPropertyAssignment): void {
-    const place = this.fileOf(property)?.places.get(placeOf(property));
+    const place = this.fileOf(property).places.get(placeOf(property));
     if (!place || place.typed.has(property)) return;
     place.typed.add(property);
     if (!isEnough(place.typed.size, place.nodes.length)) return;
@@ -159,14 +164,15 @@ export class InTheSamePlace {
     values.forEach((about, i) => questions.give("getTypeOfSymbolAtLocation", about, types[i]));
   }
 
-  private fileOf(node: ts.Node): AskedFile | undefined {
+  private fileOf(node: ts.Node): AskedFile {
     const file = node.getSourceFile();
-    if (!this.files.has(file)) {
-      const places = this.isWorkedOn(file) ? placesIn(file) : undefined;
+    let known = this.files.get(file);
+    if (!known) {
+      const places = placesIn(file, this.mostIn(file));
       const now = ofEach(() => new Set<ts.Node>());
-      this.files.set(file, places && { places, count: 0, before: askedBefore.get(file), now });
+      this.files.set(file, (known = { places, count: 0, before: askedBefore.get(file), now }));
     }
-    return this.files.get(file);
+    return known;
   }
 
   private askAgain(file: ts.SourceFile, before: AskedNodes): void {
@@ -179,8 +185,8 @@ export class InTheSamePlace {
       [...places.values()].flatMap((place) => {
         const habit = habitOf(method, place);
         const isWanted = isUsual(habit);
-        habit.all += place.nodes.length;
-        habit.asked += place.asked[method].size;
+        habit.all += 1;
+        if (place.asked[method].size > 0) habit.asked += 1;
         return isWanted ? place.nodes : [];
       })
     );
@@ -285,13 +291,16 @@ function childrenOf(node: ts.Node): ts.Node[] {
 /** By place, for every program that has the file. */
 const nodesOfFiles = new WeakMap<ts.SourceFile, ReadonlyMap<number, readonly ts.Node[]>>();
 
-const placesIn = (file: ts.SourceFile): Map<number, Place> =>
-  new Map(
-    [...getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))].map(([number, nodes]) => [
-      number,
-      { number, nodes, asked: ofEach(() => new Set()), typed: new Set() },
-    ])
-  );
+/** Those with at most `most` nodes. */
+function placesIn(file: ts.SourceFile, most: number): Map<number, Place> {
+  const places = new Map<number, Place>();
+  if (most === 0) return places;
+  for (const [number, nodes] of getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))) {
+    if (nodes.length > most) continue;
+    places.set(number, { number, nodes, asked: ofEach(() => new Set()), typed: new Set() });
+  }
+  return places;
+}
 
 function nodesByPlace(file: ts.SourceFile): ReadonlyMap<number, readonly ts.Node[]> {
   const places = new Map<number, ts.Node[]>();
@@ -350,7 +359,7 @@ export class InTheSameList<T extends Symbol7 | Type7> {
       if (all.length === 0) return [];
       const habit = listHabitOf(`${this.method} ${sort}`);
       const isWanted = isUsual(habit);
-      habit.all += all.length;
+      habit.all += 1;
       const list: List<T> = { all, habit, asked: new Set() };
       for (const thing of all) this.listOf.set(thing, list);
       return isWanted ? all : [];
@@ -362,7 +371,7 @@ export class InTheSameList<T extends Symbol7 | Type7> {
     const list = this.listOf.get(thing);
     if (!list || list.asked.has(thing)) return;
     list.asked.add(thing);
-    list.habit.asked += 1;
+    if (list.asked.size === 1) list.habit.asked += 1;
     if (!isEnough(list.asked.size, list.all.length) || this.isKnown(thing)) return;
     this.askAbout(list.all.filter((other) => !this.isKnown(other)));
   }
