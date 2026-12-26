@@ -508,12 +508,7 @@ export function usesDerivedValue(checker: ts.TypeChecker, node: ts.Node): boolea
   const known = new Map<ts.Symbol | undefined, boolean>([[undefined, false]]);
   const isLacking = (symbol: ts.Symbol | undefined): boolean => {
     let answer = known.get(symbol);
-    if (answer === undefined) {
-      // The file's own symbol of `export namespace Shop` has none of its exports, and the exported one
-      // of `export default function Shop` isn't that of the namespace beside it.
-      const symbols = [symbol!, checker.getExportSymbolOfSymbol(symbol!)];
-      known.set(symbol, (answer = symbols.some((s) => isUnfinished(checker, s))));
-    }
+    if (answer === undefined) known.set(symbol, (answer = isUnfinished(checker, symbol!)));
     return answer;
   };
   forEachDescendant(node, (n) => {

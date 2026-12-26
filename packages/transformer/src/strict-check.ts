@@ -39,7 +39,7 @@ import {
 import { registerAllDiagnosticSuppressionRules, usesDerivedValue } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import { deepestNodeAt, isAnyAsWritten, isUntypedAsWritten } from "./untyped-as-written.js";
+import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -640,9 +640,9 @@ const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
  * such a file come from its expansion, as `check --strict` takes those of every
  * file.
  *
- * Such a use is an error as written, so only a file with one is looked at. The
- * exception is an imported constructor: the import is the error, which the
- * DerivedDeclarationReference rule hides, and `Circle` is `any` after it.
+ * Such a use is an error as written, so only a file with one is looked at. When
+ * the import or export of one is the error, the DerivedDeclarationReference rule
+ * hides it.
  */
 function filesWithDerivedValues(
   suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
@@ -652,8 +652,7 @@ function filesWithDerivedValues(
   const checker = program.getTypeChecker();
   const found = new Set<ts.SourceFile>();
   for (const { diagnostic, rule } of suppressed) {
-    if (!diagnostic.file || rule !== "DerivedDeclarationReference") continue;
-    if (isUntypedImport(diagnostic, checker)) found.add(diagnostic.file);
+    if (diagnostic.file && rule === "DerivedDeclarationReference") found.add(diagnostic.file);
   }
   for (const file of new Set(reported.map((d) => d.file))) {
     // An error can also be in the tsconfig, which is no file of the program.
@@ -661,13 +660,6 @@ function filesWithDerivedValues(
     if (usesDerivedValue(checker, file)) found.add(file);
   }
   return found;
-}
-
-/** Is `d` about an import whose name is `any` as written? */
-function isUntypedImport({ file, start }: ts.Diagnostic, checker: ts.TypeChecker): boolean {
-  const node = file && start !== undefined ? deepestNodeAt(file, start) : undefined;
-  const specifier = node && ts.findAncestor(node, ts.isImportSpecifier);
-  return !!specifier && isAnyAsWritten(specifier.name, checker);
 }
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */

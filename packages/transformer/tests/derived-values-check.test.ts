@@ -226,10 +226,37 @@ export class A { constructor(public x: number) {} }
 export const right = Vec.Eq.equals({ v: 1 }, { v: 1 });
 export const wrong: number = "text";
 export const unfinished = ;
+export const used = [Vec.Eq, ;
 `,
     };
     const { output } = await project("syntax", files).cli("check");
-    expect(errorsIn(output), output).toEqual(["main.ts(3,14) TS2322", "main.ts(4,27) TS1109"]);
+    expect(errorsIn(output), output).toEqual([
+      "main.ts(3,14) TS2322",
+      "main.ts(4,27) TS1109",
+      "main.ts(5,30) TS1137",
+    ]);
+  });
+
+  it("code that a macro leaves out is judged as written, but for what derives and imports make", async () => {
+    const files = {
+      "lib.ts": `${LIB}/** @extension */
+export const twice = (n: number): number => n * 2;
+`,
+      "main.ts": `import { staticAssert } from "typesugar";
+import { Vec, twice } from "./lib.js";
+export const used = [Vec.Eq, (1).twice()];
+staticAssert(Vec.Eq === undefined, "derived");
+staticAssert((2).twice() === 4, "imported");
+staticAssert((3).thrice() === 9, "neither");
+`,
+    };
+    // The assertions, which can't be evaluated, and the one error in them.
+    await expectBoth(project("left-out", files), [
+      "main.ts(4,1) TS9219",
+      "main.ts(5,1) TS9219",
+      "main.ts(6,1) TS9219",
+      "main.ts(6,18) TS2339",
+    ]);
   });
 
   it("an error that is in no file of the program", async () => {

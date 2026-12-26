@@ -82,11 +82,6 @@ function holdsAny(node: ts.Node, checker: ts.TypeChecker): boolean {
   return ts.forEachChild(node, (child) => holdsAny(child, checker) || undefined) ?? false;
 }
 
-/** Is `node` itself `any`, or unknown to the checker? */
-export function isAnyAsWritten(node: ts.Node, checker: ts.TypeChecker): boolean {
-  return (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0;
-}
-
 /** Is `node` the function of a call? */
 function isCallee(node: ts.Node): boolean {
   const p = node.parent;

@@ -137,6 +137,11 @@ function run(r: Run) {
   };
 }
 
+function forEachIdentifier(node: ts.Node, visit: (id: ts.Identifier) => void): void {
+  if (ts.isIdentifier(node)) visit(node);
+  node.forEachChild((child) => forEachIdentifier(child, visit));
+}
+
 /** The origin span of `invocation` in `a`, whose output is `output` in `b`. */
 function origin(a: string, invocation: string, b: string, output: string): OriginSpan {
   const start = a.indexOf(invocation);
@@ -274,6 +279,38 @@ describe("checkExpandedProgram: policy 4, directives as written", () => {
   });
 });
 
+describe("checkExpandedProgram: policy 4, what a macro's error used and said", () => {
+  // The macro's error is over the second directive, and the expansion has none.
+  const a = `${DECL}// @ts-expect-error\nexport const v = 1;\n// @ts-expect-error\nexport const w = mac(1);\n`;
+  const b = `${DECL}export const v = 1;\nexport const w = 42;\n`;
+
+  it("is used, and said by the source check where that reports the macros' own", () => {
+    const failed = (file: ts.SourceFile): ts.Diagnostic => ({
+      category: ts.DiagnosticCategory.Error,
+      code: 9101,
+      file,
+      start: a.indexOf("mac(1)"),
+      length: 6,
+      messageText: "no",
+    });
+    const reportedWith = (extra: Partial<CheckExpandedProgramParams>) =>
+      run({
+        a,
+        b,
+        pairs: same(b, a, "mac", "v =", "w ="),
+        extra: {
+          usedDirectives: () => [a.lastIndexOf("// @ts")],
+          macroDiagnostics: [failed(ts.createSourceFile(FILE, a, ts.ScriptTarget.ES2022, true))],
+          ...extra,
+        },
+      }).result.diagnostics.map((d) => [d.code, d.start]);
+    const unused = [2578, a.indexOf("// @ts")];
+    expect(reportedWith({})).toEqual([[9101, a.indexOf("mac(1)")], unused]);
+    const whole = { keepAtProgramPosition: () => true, whole: new Set([FILE]) };
+    expect(reportedWith(whole)).toEqual([unused]);
+  });
+});
+
 describe("checkExpandedProgram: policy 4, a directive the printer moved", () => {
   // The printer kept the comment but put the `else` on its own line, so in
   // B the directive sits over the wrong line.
@@ -315,12 +352,13 @@ let taken = 1;
 let last = 1;
 function itself(): void { itself(); }
 interface List { next?: List }
+namespace Own { export const own = () => Own; }
 written = 2; [element = 0] = [1]; ({ property } = { property: 1 });
 for (loop of [1]) mac(taken = last++);
 export const v = mac(read);
 `;
     const b = a.replace("mac(read)", "42").replace("mac(taken = last++)", "42");
-    const names = "read =|written =|element =|property =|loop =|taken =|last =|itself|List";
+    const names = "read =|written =|element =|property =|loop =|taken =|last =|itself|List|Own";
     const { reported, dropped } = run({
       a,
       b,
@@ -332,6 +370,7 @@ export const v = mac(read);
       "TS6133@taken",
       "TS6133@itself",
       "TS6196@List",
+      "TS6133@Own",
     ]);
     expect(dropped).toEqual([
       "unused-binding-used-as-written:TS6133@read",
@@ -344,9 +383,21 @@ export const v = mac(read);
     const options = { ...OPTIONS, noUnusedLocals: true };
     const host = hostFor({ [FILE]: a });
     const program = ts.createProgram([FILE], options, host);
-    const [, assignment] = program.getSourceFile(FILE)!.statements;
-    const { left } = (assignment as ts.ExpressionStatement).expression as ts.BinaryExpression;
-    expect(program.getTypeChecker().getSymbolAtLocation(left)?.name).toBe("last");
+    forEachIdentifier(program.getSourceFile(FILE)!, (id) =>
+      program.getTypeChecker().getSymbolAtLocation(id)
+    );
+    const { diagnostics } = checkExpandedProgram({ program, host, options, expanded: new Map() });
+    expect(diagnostics.map((d) => [d.code, d.start])).toEqual([[6133, a.indexOf("last")]]);
+  });
+
+  it("keeps it for a parameter too, with `noUnusedParameters` alone", () => {
+    const a = "export function f(last: number): void {\n  last = 2;\n}\n";
+    const options = { ...OPTIONS, noUnusedParameters: true };
+    const host = hostFor({ [FILE]: a });
+    const program = ts.createProgram([FILE], options, host);
+    forEachIdentifier(program.getSourceFile(FILE)!, (id) =>
+      program.getTypeChecker().getSymbolAtLocation(id)
+    );
     const { diagnostics } = checkExpandedProgram({ program, host, options, expanded: new Map() });
     expect(diagnostics.map((d) => [d.code, d.start])).toEqual([[6133, a.indexOf("last")]]);
   });
@@ -354,20 +405,32 @@ export const v = mac(read);
   it("names those of several that the source as written doesn't use", () => {
     const a = `${DECL}
 import { type T, u, v as w } from "./b";
+import type { T1, T2 } from "./b";
 const used = 1, left = (x: number) => x, [{ inner }] = [{ inner: 1 }];
 const all = 1, both = 2;
+const none = (x: number) => x, neither = 2;
 const { p, q } = { p: 1, q: 2 };
-export const x = mac(u + used + all + both + p);
+export function f<A, B>(): void { mac(null! as A); }
+export const x = mac([u + used + all, { both, p }, 0 as T1]);
 `;
-    const b = a.replace("mac(u + used + all + both + p)", "42");
+    const b = a.replace("mac(null! as A)", "42").replace(/= mac\(.*\)/, "= 42");
     const { reported, dropped } = run({
       a,
       b,
-      pairs: same(b, a, ..."import|const|{ p, q }|inner".split("|")),
-      options: { noUnusedLocals: true },
-      files: { "/p/b.ts": "export type T = 1; export const u = 1, v = 2;\n" },
+      pairs: same(b, a, ..."import|const|{ p, q }|inner|<A".split("|")),
+      options: { noUnusedLocals: true, noUnusedParameters: true },
+      files: {
+        "/p/b.ts":
+          "export type T = 1; export type T1 = 1; export type T2 = 1; export const u = 1, v = 2;\n",
+      },
     });
-    expect(reported).toEqual(["T", "w", "left", "{ inner }", "q"].map((name) => `TS6133@${name}`));
+    expect(reported).toEqual([
+      ...["T", "w"].map((name) => `TS6133@${name}`),
+      "TS6196@T2",
+      ...["left", "{ inner }"].map((name) => `TS6133@${name}`),
+      "TS6199@const none = (x: number) => x, neither = 2;",
+      ...["q", "B"].map((name) => `TS6133@${name}`),
+    ]);
     expect(dropped).toEqual([
       "unused-binding-used-as-written:TS6133@used",
       "unused-binding-used-as-written:TS6199@const all = 1, both = 2;",
@@ -376,19 +439,23 @@ export const x = mac(u + used + all + both + p);
 
   it("drops it for a function or constant that a macro declares", () => {
     const a = 'type Shape = { kind: "Circle" };\nexport const shape: Shape = { kind: "Circle" };\n';
-    const b = a + "function Circle() {}\nconst makeCircle = 1;\nfunction unused() {}\n";
+    const own = "function unused() {}\nfunction moved() {}\n";
+    const b = a + `function Circle() {}\nconst makeCircle = 1;\n${own}`;
     const { reported, dropped } = run({
-      a: a + "function unused() {}\n",
+      a: a + own,
       b,
       pairs: [
         ...same(b, a, "Shape =", "kind:", "shape:"),
         [b.indexOf("Circle()"), a.indexOf('"Circle"')],
         [b.indexOf("makeCircle"), 0],
         [b.indexOf("unused"), a.length + "function ".length],
+        [b.indexOf("function moved"), a.length + own.indexOf("function moved")],
+        [b.indexOf("moved"), 0],
       ],
       options: { noUnusedLocals: true },
     });
-    expect(reported).toEqual(["TS6133@unused"]);
+    // Not one that the source binds, though the map has another name in its place.
+    expect(reported).toEqual(["TS6133@unused", "TS6133@type"]);
     expect(dropped.map((d) => d.split("@")[0])).toEqual([
       "unused-binding-of-a-macro:TS6133",
       "unused-binding-of-a-macro:TS6133",
@@ -410,6 +477,30 @@ describe("checkExpandedProgram: policy 5, an import a JSDoc @derive tag activate
     });
     expect(reported).toEqual([]);
     expect(dropped.map((x) => x.split(":")[0])).toEqual(["unused-binding-used-as-written"]);
+  });
+
+  it("is used where the derive failed, which leaves the file as it was, and only there", () => {
+    const a =
+      'import { Eq } from "./eq";\nimport { Ord } from "./eq";\n/** @derive(Eq) */\nexport interface T {}\n';
+    const options = { ...OPTIONS, noUnusedLocals: true };
+    const eq = "export interface Eq<A> { equals(x: A, y: A): boolean }\nexport type Ord = 1;\n";
+    const host = hostFor({ [FILE]: a, "/p/eq.ts": eq });
+    const program = ts.createProgram([FILE], options, host);
+    const unused = (macroDiagnostics: ts.Diagnostic[]) =>
+      checkExpandedProgram({ program, host, options, expanded: new Map(), macroDiagnostics })
+        .diagnostics.filter((d) => d.code === 6133)
+        .map((d) => d.start);
+    const [first, second] = [0, a.lastIndexOf("import")];
+    const failed: ts.Diagnostic = {
+      category: ts.DiagnosticCategory.Error,
+      code: 9101,
+      file: program.getSourceFile(FILE),
+      start: a.indexOf("@derive"),
+      length: 11,
+      messageText: "no",
+    };
+    expect(unused([])).toEqual([first, second]);
+    expect(unused([failed])).toEqual([second]);
   });
 
   it("an import no tag names is still unused", () => {
