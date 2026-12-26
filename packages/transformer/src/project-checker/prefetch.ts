@@ -88,7 +88,7 @@ type AskedNodes = Record<Ahead, Set<ts.Node>>;
 const askedBefore = new WeakMap<ts.SourceFile, AskedNodes>();
 
 /** Questions about a file before those of the last program are asked: another file can ask one. */
-const BEFORE_ASKING_AGAIN = 3;
+const BEFORE_ASKING_AGAIN = 2;
 
 /**
  * The nodes of a file that stand in the same place (the receiver of a method, the argument of a
