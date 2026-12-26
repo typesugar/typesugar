@@ -152,9 +152,10 @@ class Watch {
   private readonly child: ChildProcess;
   /** Its output and errors, in the order of writing: from two pipes, one can come late on Windows. */
   private readonly log = `${dir}.log`; // Not in the folder, which it watches.
-  private read = 0;
+  private read: number;
   constructor(...args: string[]) {
     const log = fs.openSync(this.log, "a");
+    this.read = fs.fstatSync(log).size;
     this.child = spawn(process.execPath, [cliPath, "watch", ...args], {
       cwd: dir,
       stdio: ["ignore", log, log],

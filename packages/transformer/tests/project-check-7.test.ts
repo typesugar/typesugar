@@ -18,6 +18,7 @@ import { createPipeline } from "../src/pipeline.js";
 import { stopApis } from "../src/project-checker/api.js";
 
 const GUARD = `import "typesugar/required";\n`;
+const IS_WINDOWS = process.platform === "win32";
 const project = cliProjects();
 let count = 0;
 /** One with TypeScript 7.1, unless `version` is another. */
@@ -436,7 +437,11 @@ export const broken = \`x();\n${line("AAAA")}\`;
   }
 
   const script = (text: string) => (file: string) => fs.writeFileSync(file, text, { mode: 0o755 });
-  const isPosix = process.platform !== "win32";
+  /** A program that ends with an error. */
+  const ending = (file: string) =>
+    IS_WINDOWS
+      ? fs.copyFileSync(path.join(process.env.SystemRoot!, "System32", "whoami.exe"), file)
+      : script("#!/bin/sh\nexit 3\n")(file);
   it.each([
     [
       "an API that can't be used",
@@ -454,13 +459,12 @@ export const broken = \`x();\n${line("AAAA")}\`;
       "a tsc that isn't a program",
       {},
       (file: string) => fs.writeFileSync(file, "", { mode: 0o644 }),
-      /can't be started \(EACCES/,
+      IS_WINDOWS ? /can't be started \(/ : /can't be started \(EACCES/,
     ],
-    ["a tsc that ends at once", {}, script("#!/bin/sh\nexit 3\n"), /can't be started \(/],
+    ["a tsc that ends at once", {}, ending, /can't be started \(/],
   ] as const)(
     "has one with %s checked by TypeScript 6, and says so",
     async (_, change, tsc, why) => {
-      if (!isPosix && tsc) return;
       const { dir, cli } = make({ "app.ts": "export const a: string = 1;\n" });
       installOther(dir, change, tsc);
       const { output } = await cli("check");
@@ -473,50 +477,51 @@ export const broken = \`x();\n${line("AAAA")}\`;
 
 /** Ends the TypeScript processes that this one has started, and waits until they have. */
 function endProcesses(): void {
-  const { stdout } = spawnSync("ps", ["-Ao", "pid=,ppid=,comm="], { encoding: "utf8" });
+  const list =
+    "Get-CimInstance Win32_Process | % { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.Name }";
+  const { stdout } = IS_WINDOWS
+    ? spawnSync("powershell", ["-NoProfile", "-Command", list], { encoding: "utf8" })
+    : spawnSync("ps", ["-Ao", "pid=,ppid=,comm="], { encoding: "utf8" });
   const pids = stdout
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
-    .filter(([, parent, name]) => Number(parent) === process.pid && /tsc$/.test(name))
+    .filter(([, parent, name]) => Number(parent) === process.pid && /tsc(\.exe)?$/.test(name))
     .map(([pid]) => Number(pid));
   expect(pids.length).toBeGreaterThan(0);
   for (const pid of pids) process.kill(pid, "SIGKILL");
-  spawnSync("sleep", ["0.2"]);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
 }
 
 describe("a bundler plugin's check with TypeScript 7.1", { timeout: CLI_TIMEOUT }, () => {
   afterEach(stopApis);
   afterAll(stopApis);
 
-  it.skipIf(process.platform === "win32")(
-    "sees each edit, and starts again when the process has ended",
-    () => {
-      const { dir, write } = make({
-        "app.ts": `import { one } from "./one.js";\nexport const a: number = one;\n`,
-        "one.ts": "export const one = 1;\n",
-      });
-      const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict: "incremental" });
-      const codes = () => pipeline.strictTypecheck().map((d) => d.code);
-      expect(codes()).toEqual([]);
-      write("one.ts", "export const one = `1`;\n");
-      pipeline.invalidate(path.join(dir, "one.ts"));
-      expect(codes()).toEqual([2322]);
-      // As when the system ends it. Nothing tells the API.
-      endProcesses();
-      expect(codes()).toEqual([2322]);
-      endProcesses();
-      write("one.ts", "export const one = 2;\n");
-      pipeline.invalidate(path.join(dir, "one.ts"));
-      expect(codes()).toEqual([]);
-      write("one.ts", "export const one = 3;\n");
-      pipeline.invalidate(path.join(dir, "one.ts"));
-      expect(codes()).toEqual([]);
-      fs.rmSync(path.join(dir, "one.ts"));
-      pipeline.invalidate(path.join(dir, "one.ts"));
-      expect(codes()).toContain(2307);
-      write("one.ts", "export const one = 4;\n");
-      pipeline.invalidate(path.join(dir, "one.ts"));
-      expect(codes()).toEqual([]);
-    }
-  );
+  it("sees each edit, and starts again when the process has ended", () => {
+    const { dir, write } = make({
+      "app.ts": `import { one } from "./one.js";\nexport const a: number = one;\n`,
+      "one.ts": "export const one = 1;\n",
+    });
+    const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict: "incremental" });
+    const codes = () => pipeline.strictTypecheck().map((d) => d.code);
+    expect(codes()).toEqual([]);
+    write("one.ts", "export const one = `1`;\n");
+    pipeline.invalidate(path.join(dir, "one.ts"));
+    expect(codes()).toEqual([2322]);
+    // As when the system ends it. Nothing tells the API.
+    endProcesses();
+    expect(codes()).toEqual([2322]);
+    endProcesses();
+    write("one.ts", "export const one = 2;\n");
+    pipeline.invalidate(path.join(dir, "one.ts"));
+    expect(codes()).toEqual([]);
+    write("one.ts", "export const one = 3;\n");
+    pipeline.invalidate(path.join(dir, "one.ts"));
+    expect(codes()).toEqual([]);
+    fs.rmSync(path.join(dir, "one.ts"));
+    pipeline.invalidate(path.join(dir, "one.ts"));
+    expect(codes()).toContain(2307);
+    write("one.ts", "export const one = 4;\n");
+    pipeline.invalidate(path.join(dir, "one.ts"));
+    expect(codes()).toEqual([]);
+  });
 });
