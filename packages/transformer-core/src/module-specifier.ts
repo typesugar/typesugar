@@ -19,6 +19,7 @@ import * as ts from "typescript";
 import {
   importModeOf,
   isLinkedSource,
+  isNode10Resolution,
   isProjectSource,
   isSyntheticNode,
   relativeImportStyleOf,
@@ -262,6 +263,40 @@ export function packageSpecifierResolvingTo(
     if (specifierResolvesTo(program, from, candidate, target)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * Does only `"moduleResolution": "node10"`, which doesn't read a package's `exports`, keep
+ * `target` from having a specifier? Asked as the package would import itself, under `bundler`.
+ */
+export function isHiddenByNode10(program: ts.Program, target: ts.SourceFile): boolean {
+  const host = resolutionHost();
+  if (!host || !isNode10Resolution(program.getCompilerOptions())) return false;
+  const pkg = packageOf(program, target.fileName);
+  if (!pkg || pkg.json.exports === undefined) return false;
+  const options: ts.CompilerOptions = {
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const { fileName } = target;
+  return packageCandidates(pkg, fileName).some((candidate) =>
+    ([ts.ModuleKind.ESNext, ts.ModuleKind.CommonJS] as const).some((mode) => {
+      const from = `${pkg.root}/index.ts`;
+      const { resolvedModule } = ts.resolveModuleName(
+        candidate,
+        from,
+        options,
+        host,
+        undefined,
+        undefined,
+        mode
+      );
+      return (
+        resolvedModule &&
+        normalizeSlashes(resolvedModule.resolvedFileName) === normalizeSlashes(fileName)
+      );
+    })
+  );
 }
 
 /** The module that an import or export of `consumer` names, if the checker has its source. */
