@@ -624,8 +624,11 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
   return regions;
 }
 
-/** The rules that hide the names a `match` arm binds. */
-const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
+/**
+ * The rules that hide a name whose value is `any` as written: one that a `match` arm or a step
+ * of a comprehension binds, or the comprehension's own value.
+ */
+const UNTYPED_NAME_RULES = new Set(["MacroCallChain", "MatchSwitch", "ComprehensionBlock"]);
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
 export interface BlindSpots {
@@ -639,8 +642,8 @@ export interface BlindSpots {
  * Where the expanded check reports, by default: the constructs whose bound
  * names the suppression filter hid ({@link blindSpotRegions}), the `@impl`
  * instances ({@link instanceRegions}), and, anywhere in a file where the
- * filter hid a name a `match` arm binds, code about a value that is `any` as
- * written ({@link isUntypedAsWritten}): `const rows = match(b)...`, a function
+ * filter hid a name of a {@link UNTYPED_NAME_RULES} rule, code about a value that is `any` as
+ * written ({@link isUntypedAsWritten}): `const rows = match(b)...` or `seq: { ... }`, a function
  * that returns one, and all that is made from them. What another file makes of
  * an exported one is not covered.
  */
@@ -654,7 +657,7 @@ export function expandedCheckRegions(
   }
   const untyped = new Set<string>();
   for (const { diagnostic, rule } of suppressed) {
-    if (diagnostic.file && MATCH_RULES.has(rule)) {
+    if (diagnostic.file && UNTYPED_NAME_RULES.has(rule)) {
       untyped.add(path.resolve(diagnostic.file.fileName));
     }
   }
@@ -702,8 +705,21 @@ export function filterExpandedDiagnostics(
     (fn) => program.getSourceFile(fn),
     { program },
     (d, rule) => {
-      if (rule === "ExtensionMethodCall") unexpanded.push(d);
+      if (rule === "ExtensionMethodCall") unexpanded.push(leftAsMethod(d));
     }
   );
   return [...rest, ...unexpanded];
+}
+
+/** `d`, about the name in a call of an extension that is left as a method, with what to write. */
+function leftAsMethod(d: ts.Diagnostic): ts.Diagnostic {
+  const name = d.file?.text.slice(d.start, d.start! + d.length!);
+  const advice =
+    `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
+    `the code before it has been expanded. Call it as a function, or give the value a type ` +
+    `annotation.`;
+  const { code, category, messageText: text } = d;
+  const messageText = ts.flattenDiagnosticMessageText(text, "\n");
+  const next = [{ messageText: advice, category: ts.DiagnosticCategory.Message, code }];
+  return { ...d, messageText: { messageText, category, code, next } };
 }

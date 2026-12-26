@@ -163,8 +163,10 @@ export function chainLink(
 ): ts.Expression {
   const { name } = method.expression as ts.PropertyAccessExpression;
   const root = ts.isCallExpression(value) ? rootOf(value.expression) : undefined;
-  const held = root
-    ? preserveSourceMap(f.createShorthandPropertyAssignment(cloneOf(root)), name)
+  // An error for the chain so far would be where the name is, if this had a place of its own.
+  const placeless = root && ts.setSourceMapRange(cloneOf(root), undefined);
+  const held = placeless
+    ? preserveSourceMap(f.createShorthandPropertyAssignment(placeless), name)
     : f.createPropertyAssignment(cloneOf(name), identity(f));
   // An error for the chain so far is where the source's starts, and one for the function is
   // at the method's name.

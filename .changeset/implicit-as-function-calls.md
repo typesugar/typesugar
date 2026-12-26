@@ -18,6 +18,7 @@ What can need a change in a project:
 
 - `typesugar check` and `build` report a wrong argument of an extension call, and a wrong use of its result (`const n: string = p.size()`). Only `check --strict` did before.
 - `money.pick(["clone"]).clone()` calls the value's own `clone`, because the type `Pick<Money, "clone">` has one. It called an extension `clone` before.
+- They also report a wrong use of what a comprehension gives (`const n: string = list`, after `const list = seq: { ... }`), and an extension that is called as a method on it, which failed at run time. Give `list` a type annotation, or call the extension as a function.
 - In `(user = find())?.label(user.name)`, `check` and `build` report that `user` is possibly `undefined`, as `check --strict` did. Set `user` on a line of its own.
 - `named.show().shout()`, an extension called on what a typeclass's method returns, is an error where typesugar can't tell the type of the value. It was a warning, and the call failed at run time. Call the extension as a function, or give the value a variable with a type annotation.
 - A call of an `@extension` object that runs above the object's declaration is TypeScript's error (TS2448), and not typesugar's.
