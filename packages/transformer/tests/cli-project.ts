@@ -29,7 +29,8 @@ export function linkPackagesWith7(dir: string): void {
 export function cliProjects() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-cli-")));
   fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
-  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Windows keeps the folder of a process for a moment after it has ended.
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
   return (name: string, texts: Record<string, string>, settings?: Settings): CliProject =>
     cliProject(path.join(root, name), texts, settings);
 }

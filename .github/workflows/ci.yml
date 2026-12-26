@@ -105,6 +105,67 @@ jobs:
 
       - run: node scripts/compare-test-runs.mjs test-results
 
+  # typesugar starts the project's TypeScript 7 as a process, gives it file names and compares the
+  # ones it answers with. Windows paths have drive letters, backslashes and no case.
+  test-typescript-7-windows:
+    name: TypeScript 7 on Windows
+    runs-on: windows-latest
+    needs: [build]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-dist
+          path: packages
+
+      - name: Tests of the project's TypeScript 7
+        run: pnpm --filter @typesugar/transformer exec vitest run project-check-7 cli-watch-errors checked-text-agreement project-checker
+
+  # An early warning, not a condition: it may fail without failing the workflow. Not on pull
+  # requests, where a change in TypeScript would look like a fault in the pull request.
+  test-typescript-next:
+    name: TypeScript next (may fail)
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    needs: [build]
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-dist
+          path: packages
+
+      - name: Use the next TypeScript as the project's
+        run: pnpm --filter @typesugar/transformer add --save-dev "typescript-7@npm:typescript@next"
+
+      - name: Tests of the project's TypeScript 7
+        run: pnpm --filter @typesugar/transformer exec vitest run project-check-7 cli-watch-errors checked-text-agreement project-checker
+
   lint:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
