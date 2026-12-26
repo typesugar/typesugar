@@ -278,8 +278,8 @@ export default Shop.Item;
   "early.ts": `import type { Eq } from "typesugar";
 export default Later.Item;
 export import Same = Later.Item;
-import Whole = Later;
 export import Sale = Whole.Sale;
+import Whole = Later;
 export namespace Later {
   /** @derive(Eq) */
   export interface Item { n: number }
@@ -288,6 +288,50 @@ export namespace Later {
   /** @derive(Eq) */
   export interface Sale { n: number }
 }
+`,
+  "deep.ts": `import type { Eq } from "typesugar";
+export default Deep;
+import Deep = Shop.Item;
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  // What is between the alias and the next block uses it.
+  "between.ts": `import type { Eq } from "typesugar";
+namespace Shop { export type Id = string; }
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { id: Id }
+}
+import Item = Shop.Item;
+namespace Use {
+  import Mine = Shop.Item;
+  export const isSame = Mine.Eq.equals({ id: "a" }, { id: "a" });
+}
+export const between = [Item.Eq.equals({ id: "a" }, { id: "b" }), Use.isSame];
+namespace Shop { export const next = 1; }
+between.push(Shop.next === 1);
+`,
+  // Only an alias in a namespace reads the import.
+  "inside.ts": `import { Shop } from "./shop.js";
+import * as all from "./shop.js";
+namespace Use {
+  import Item = Shop.Item;
+  export import Pub = all.Shop.Item;
+  export const isSame = Item.Eq.equals({ n: 1 }, { n: 1 });
+}
+export const inside = [Use.isSame, Use.Pub.Eq.equals({ n: 1 }, { n: 2 })];
+`,
+  "overloads.ts": `import type { Eq } from "typesugar";
+export default function twice(a: number): number;
+export default function twice(a: string): string;
+export default function twice(a: any): any { return a + a; }
+namespace twice {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+export const isSame = twice.Item.Eq.equals({ n: twice(1) }, { n: 2 });
 `,
   "const-enum.ts": `import type { Eq } from "typesugar";
 export namespace Kinds {
@@ -324,8 +368,17 @@ namespace Beside {
 interface Named { n: number }
 export { Named as "a name" };
 `,
+  // TypeScript sees only a \`const enum\` in it.
+  "whole.ts": `import { Kinds } from "./const-enum.js";
+export const hasItem = "Item" in Kinds;
+`,
   "main.ts": `import { Item, Again, Seen, Use } from "./alias.js";
 import Default, { Same, Sale } from "./early.js";
+import Deep from "./deep.js";
+import { between } from "./between.js";
+import { inside } from "./inside.js";
+import twice, { isSame } from "./overloads.js";
+import { hasItem } from "./whole.js";
 import Member from "./member.js";
 import { isKind } from "./const-enum.js";
 import Merged from "./merged.js";
@@ -336,8 +389,13 @@ const [a, b] = [{ n: 1 }, { n: 2 }];
 console.log(JSON.stringify({
   alias: [Item.Eq.equals(a, a), Again.Item.Eq.equals(a, b), Seen.Eq.equals(a, a), Use.Pub.Eq.equals(a, b), Use.isOne(a), Use.isOne(b)],
   early: [Default.Eq.equals(a, a), Same.Eq.equals(a, b), Sale.Eq.equals(a, a)],
+  deep: Deep.Eq.equals(a, b),
+  between,
+  inside,
+  overloads: [twice("a"), isSame],
   member: Member.Eq.equals(a, a),
   isKind,
+  hasItem,
   merged: [Merged.Eq.equals({ a: 1, b: 1 }, { a: 1, b: 1 }), Merged.Eq.equals({ a: 1, b: 1 }, { a: 2, b: 1 })],
   beside: [beside(), new Beside().a, Beside.Eq.equals(new Beside(), new Beside())],
   named: Named.Eq.equals(a, b),
@@ -347,8 +405,13 @@ console.log(JSON.stringify({
 const ALIASES_SAY = {
   alias: [true, false, true, false, true, false],
   early: [true, false, true],
+  deep: false,
+  between: [false, true, true],
+  inside: [true, false],
+  overloads: ["aa", true],
   member: true,
   isKind: true,
+  hasItem: true,
   merged: [true, false],
   beside: [true, false, true],
   named: false,
@@ -367,6 +430,13 @@ export default Vec;
 `,
   "type-specifier.ts": `import { type Vec } from "./types.js";
 export default Vec;
+`,
+  "type-star.ts": `export type * from "./types.js";
+`,
+  "star-default.ts": `import { Vec } from "./type-star.js";
+export default Vec;
+`,
+  "star-again.ts": `export { Vec } from "./type-star.js";
 `,
   "point.ts": `import { Point } from "./types.js";
 export default Point;
@@ -456,6 +526,8 @@ export const outer = [...Shop.values, Shop.Item.Eq.equals({ n: 1 }, { n: 1 })];
 `,
   "main.ts": `import * as typeImport from "./type-import.js";
 import * as typeSpecifier from "./type-specifier.js";
+import * as starDefault from "./star-default.js";
+import * as starAgain from "./star-again.js";
 import * as point from "./point.js";
 import * as again from "./again.js";
 import * as alias from "./alias.js";
@@ -468,7 +540,7 @@ import { kinds } from "./kind.js";
 import { mixed } from "./mixed.js";
 import { read, seven } from "./shadow.js";
 import * as made from "./made.js";
-const exported = [typeImport, typeSpecifier, point, again, alias, typeAlias, ownAlias, declared].flatMap(Object.keys);
+const exported = [typeImport, typeSpecifier, starDefault, starAgain, point, again, alias, typeAlias, ownAlias, declared].flatMap(Object.keys);
 console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer, isSame, kinds, mixed, shadow: read({ at: seven }), made: typeof Reflect.get(made, "default") }));
 `,
 };
@@ -768,6 +840,27 @@ export const isSame = Inline.Eq.equals({ x: 1 }, { x: 1 });
 export default Shop.Item;
 export const item: Shop.Item = { n: 1 };
 `,
+      "star.ts": `export type * from "./plain-derived.js";
+`,
+      "plain-derived.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Vec { v: number }
+`,
+      "wrong4.ts": `import { Vec } from "./star.js";
+import type { Vec as V } from "./plain-derived.js";
+export const errors = [Vec.Eq, V.Eq];
+export type Fine = [V, typeof V.Eq];
+`,
+      "wrong5.ts": `import type { Eq } from "typesugar";
+namespace Out {
+  export import It = Shop.Item;
+  namespace Shop {
+    /** @derive(Eq) */
+    export interface Item { n: number }
+  }
+}
+export const tooEarly = Out.It.Eq;
+`,
     };
     const dir = makeProject(files, {});
     const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts\(\d+,\d+\): error TS\d+)/gm)];
@@ -778,11 +871,13 @@ export const item: Shop.Item = { n: 1 };
       "wrong.ts(7,51): error TS2708",
       "wrong2.ts(1,10): error TS2614",
       "wrong3.ts(2,16): error TS2708",
+      "wrong4.ts(3,24): error TS2693",
+      "wrong4.ts(3,32): error TS2693",
+      "wrong5.ts(9,29): error TS2339",
     ]);
     // What follows an instance is checked with the expanded text.
     expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
-    for (const name of ["wrong.ts", "wrong2.ts", "wrong3.ts"])
-      fs.rmSync(path.join(dir, "src", name));
+    for (const n of ["", 2, 3, 4, 5]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });

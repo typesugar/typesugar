@@ -13,7 +13,7 @@
  *
  * That export is a live binding, so it can stand before the namespace. `export
  * default Point;`, `export default Shop.Item;` and `import Item = Shop.Item;` read
- * the namespace where they stand, so they go after it.
+ * the namespace where they stand, so one above it goes below it.
  */
 
 import * as ts from "typescript";
@@ -30,7 +30,7 @@ export function withCompanionExports(
   statements: ts.Statement[]
 ): ts.Statement[] {
   const separate = separateDefaultExport(factory, statements);
-  return afterNamespaces(
+  return belowWhatTheyRead(
     separate.map((s) => exportedByName(factory, checker, s)),
     checker
   );
@@ -57,8 +57,9 @@ function separateDefaultExport(
   // `export default interface A` and `export default function f` in one file are a type and a
   // value under one name, and the value has it.
   if (defaults.length === 0 || !defaults.every(isNamed)) return statements;
-  const [first] = defaults;
-  const { text } = first.name;
+  // The last one: an overload has to be right before the next one.
+  const last = defaults[defaults.length - 1];
+  const { text } = last.name;
   // The declarations of one scope: the same name is the same type.
   if (defaults.some((d) => d.name.text !== text)) return statements;
   const gotValue = (s: ts.Statement): s is ts.ModuleDeclaration =>
@@ -70,7 +71,7 @@ function separateDefaultExport(
     }
     if (!defaults.includes(s as Named)) return [s];
     const declaration = withoutModifiers(factory, s as Named);
-    return s === first ? [declaration, asDefault(factory, first.name, s)] : [declaration];
+    return s === last ? [declaration, asDefault(factory, last.name, s)] : [declaration];
   });
 }
 
@@ -119,50 +120,102 @@ function exportedByName(
 ): ts.Statement {
   if (!ts.isExportAssignment(s) || ts.getParseTreeNode(s) !== s) return s;
   const { expression: value, isExportEquals } = s;
-  if (!firstName(value) || !isDerivedValueName(checker, value)) return s;
+  if (!pathOf(value) || !isDerivedValueName(checker, value)) return s;
   const made = factory.createExportAssignment(undefined, isExportEquals, value);
   return ts.setCommentRange(ts.setSourceMapRange(made, ts.getSourceMapRange(s)), s);
 }
 
-/** Below the last `namespace Shop`: `export default Shop`, or `Shop.Item`, and `import Item = Shop.Item`. */
-function afterNamespaces(statements: ts.Statement[], checker: ts.TypeChecker): ts.Statement[] {
-  /** Where the value of a name is there: after the last block, for a namespace. */
-  const readyAt = new Map<string, number>();
-  statements.forEach((s, at) => {
-    if (ts.isModuleDeclaration(s)) readyAt.set(s.name.text, at);
-  });
-  const moved = new Map<ts.Statement, number>();
-  statements.forEach((s, at) => {
-    const read = namespaceRead(s, checker);
-    const ready = read === undefined ? undefined : readyAt.get(read);
-    if (ready === undefined || ready <= at) return;
-    moved.set(s, ready);
-    // Another alias can read this one.
-    if (ts.isImportEqualsDeclaration(s)) readyAt.set(s.name.text, ready);
-  });
-  if (moved.size === 0) return statements;
-  return statements.flatMap((s, at) => [
-    ...(moved.has(s) ? [] : [s]),
-    ...[...moved].filter(([, ready]) => ready === at).map(([m]) => m),
-  ]);
+/**
+ * `export default Shop`, or `Shop.Item`, and `import Item = Shop.Item` below the first
+ * `namespace Shop` that makes what they read a value. One that is below it stays where it is,
+ * for what uses it: a later `namespace Shop` adds to the same object.
+ */
+function belowWhatTheyRead(statements: ts.Statement[], checker: ts.TypeChecker): ts.Statement[] {
+  const reads = new Map<ts.Statement, Path>();
+  for (const s of statements) {
+    const path = pathRead(s, checker);
+    if (path) reads.set(s, path);
+  }
+  const placed = [...statements];
+  const place = (s: ts.Statement): void => {
+    const path = reads.get(s);
+    if (!path) return;
+    reads.delete(s);
+    for (const source of sourcesOf(path, statements)) {
+      // An alias, which can have to go down itself.
+      place(source);
+      const at = placed.indexOf(s);
+      const below = placed.indexOf(source);
+      if (below > at) placed.splice(below, 0, ...placed.splice(at, 1));
+    }
+  };
+  // From the last one: each goes right below what it reads, so they keep their order.
+  for (const s of [...reads.keys()].reverse()) place(s);
+  return placed;
 }
 
-/** The `Shop` whose derived companion `s` reads where it stands. */
-function namespaceRead(s: ts.Statement, checker: ts.TypeChecker): string | undefined {
+/** The names of `Shop.Item`. */
+type Path = readonly string[];
+
+/** What `s` reads where it stands, if that is a derived companion. */
+function pathRead(s: ts.Statement, checker: ts.TypeChecker): Path | undefined {
   if (ts.isExportAssignment(s) && !s.isExportEquals && ts.getParseTreeNode(s) !== s) {
-    return firstName(s.expression);
+    return pathOf(s.expression);
   }
   if (!ts.isImportEqualsDeclaration(s) || s.isTypeOnly) return undefined;
   const { moduleReference: from } = s;
   if (ts.isExternalModuleReference(from) || !isDerivedValueName(checker, from)) return undefined;
-  return firstName(from);
+  return pathOf(from);
 }
 
-/** `Shop`, of `Shop.Item`. */
-function firstName(name: ts.Node): string | undefined {
-  while (ts.isPropertyAccessExpression(name)) name = name.expression;
-  while (ts.isQualifiedName(name)) name = name.left;
-  return ts.isIdentifier(name) ? name.text : undefined;
+function pathOf(name: ts.Node): Path | undefined {
+  if (ts.isIdentifier(name)) return [name.text];
+  if (ts.isQualifiedName(name)) return within(pathOf(name.left), name.right);
+  return ts.isPropertyAccessExpression(name)
+    ? within(pathOf(name.expression), name.name)
+    : undefined;
+}
+
+function within(path: Path | undefined, member: ts.MemberName): Path | undefined {
+  return path && [...path, member.text];
+}
+
+/** The statements that have to run before `path` is a value: with `import A = Shop`, two for `A.Item`. */
+function sourcesOf(path: Path, statements: readonly ts.Statement[]): ts.Statement[] {
+  const [name, ...rest] = path;
+  // A function is there from the start.
+  const isThere = (s: ts.Statement): boolean =>
+    ts.isFunctionDeclaration(s) && s.name?.text === name;
+  if (rest.length === 0 && statements.some(isThere)) return [];
+  const source = statements.find((s) => makesValue(s, path));
+  if (!source) return [];
+  const from = ts.isImportEqualsDeclaration(source) && pathOf(source.moduleReference);
+  if (!from) return [source];
+  const others = statements.filter((s) => s !== source);
+  return [source, ...sourcesOf([...from, ...rest], others)];
+}
+
+/** Is `path` a value once `s` has run? */
+function makesValue(s: ts.Node, path: Path): boolean {
+  const [name, ...rest] = path;
+  if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
+  if (ts.isImportEqualsDeclaration(s)) return !s.isTypeOnly && s.name.text === name;
+  if (!ts.isModuleDeclaration(s) || s.name.text !== name) return false;
+  return rest.length === 0 ? isCode(s) : bodyOf(s).some((inner) => makesValue(inner, rest));
+}
+
+/** Is there anything of `s` in the JavaScript? Not of a type, or of a `const enum`. */
+function isCode(s: ts.Node): boolean {
+  if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return false;
+  if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
+  if (ts.isEnumDeclaration(s)) return !hasModifier(s, ts.SyntaxKind.ConstKeyword);
+  if (ts.isImportEqualsDeclaration(s)) return hasModifier(s, ts.SyntaxKind.ExportKeyword);
+  return !ts.isModuleDeclaration(s) || bodyOf(s).some(isCode);
+}
+
+/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
+function bodyOf({ body }: ts.ModuleDeclaration): readonly ts.Node[] {
+  return !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {

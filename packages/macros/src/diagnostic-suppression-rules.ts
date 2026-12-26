@@ -539,6 +539,8 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 function isInCompanionAccess(checker: ts.TypeChecker, id: ts.Identifier): boolean {
   const first = firstName(isMemberName(id) ? id.parent : id);
   if (!first) return false;
+  // Code can't use what is there only as a type: after `import type { Point }`.
+  if (ts.isPropertyAccessExpression(first.parent) && !isInValue(checker, first)) return false;
   // Beside `export default class Shop`, the checker has the types of `namespace Shop` apart.
   return (
     leadsToCompanion(checker, first, declaredSymbolOf(checker, first)) ||
@@ -563,9 +565,7 @@ function leadsToCompanion(
       return true;
     if (!(symbol.flags & ts.SymbolFlags.Namespace)) return false;
     symbol = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
-    const alias = symbol?.declarations?.find(ts.isImportEqualsDeclaration);
-    if (alias && !hasValue(checker, alias)) return false;
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    symbol &&= valueTargetOf(checker, symbol);
     whole = access;
   }
   return false;
@@ -637,8 +637,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
               ts.isExportAssignment(spec) ? spec.expression : spec.name
             );
           }
-          const symbol = checker.getExportSpecifierLocalTargetSymbol(spec);
-          return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
+          return isDerivedValueExport(checker, spec);
         } catch (e) {
           reportCheckerFailure("DerivedDeclarationReference", e);
           return false;
@@ -776,7 +775,7 @@ export function isDerivedValueSymbol(
   seen = new Set<ts.Symbol>()
 ): boolean {
   const target = valueTargetOf(checker, symbol);
-  if (!target || target.flags & ts.SymbolFlags.Value || seen.has(target)) return false;
+  if (!target || isValue(target) || seen.has(target)) return false;
   seen.add(target);
   const written = target.declarations?.filter((d) => !d.getSourceFile().isDeclarationFile) ?? [];
   if (written.some((d) => isDerivableDeclaration(d) && ownNameIsDerivedValue(checker, d))) {
@@ -790,32 +789,44 @@ export function isDerivedValueSymbol(
   );
 }
 
+/** Is `symbol` a value in the JavaScript as TypeScript writes it? Not a namespace with only `const enum`s. */
+function isValue(symbol: ts.Symbol): boolean {
+  // Not in TypeScript's types.
+  const { constEnumOnlyModule } = symbol as { constEnumOnlyModule?: boolean };
+  return !!(symbol.flags & ts.SymbolFlags.Value) && !constEnumOnlyModule;
+}
+
 /** What `symbol` is an alias for, if a value could come through every import and export between. */
 function valueTargetOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol | undefined {
   const seen = new Set<ts.Symbol>();
+  // `import Item = Shop.Item` in a namespace. One of the file itself is moved below `namespace Shop`.
+  const inNamespace: ts.ImportEqualsDeclaration[] = [];
   let target: ts.Symbol | undefined = symbol;
   while (target && target.flags & ts.SymbolFlags.Alias) {
-    if (seen.has(target) || target.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) {
-      return undefined;
-    }
+    if (seen.has(target) || isTypeOnlyAlias(checker, target)) return undefined;
     seen.add(target);
     const alias = target.declarations?.find(ts.isImportEqualsDeclaration);
-    if (alias && !hasValue(checker, alias)) return undefined;
+    if (alias && !ts.isExternalModuleReference(alias.moduleReference)) {
+      if (!isInValue(checker, alias.moduleReference)) return undefined;
+      if (!ts.isSourceFile(alias.parent)) inNamespace.push(alias);
+    }
     target = checker.getImmediateAliasedSymbol(target);
+    const values = (target?.declarations ?? []).filter(
+      (d) => !isDerivableDeclaration(d) || ownNameIsDerivedValue(checker, d)
+    );
+    if (inNamespace.some((reader) => values.every((d) => isBelow(d, reader)))) return undefined;
   }
   return target;
 }
 
-/** Can `import Item = Shop.Item` read a value where it stands? */
-function hasValue(checker: ts.TypeChecker, alias: ts.ImportEqualsDeclaration): boolean {
-  const { moduleReference: from } = alias;
-  if (ts.isExternalModuleReference(from)) return true;
-  if (!isInValue(checker, from)) return false;
-  // An alias of the file is moved below `namespace Shop`. One in a namespace stays above it.
-  if (ts.isSourceFile(alias.parent)) return true;
-  const first = firstName(from);
-  const declarations = (first && symbolNamedBy(checker, first)?.declarations) ?? [];
-  return !declarations.some((d) => ts.isSourceFile(d.parent) && isBelow(d, alias));
+/** `import type`, `export type { … }`, or what comes through an `export type *`. */
+function isTypeOnlyAlias(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
+  if (alias.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return true;
+  // Not in TypeScript's types. Only the checker knows of an `export type *` on the way.
+  const { getTypeOnlyAliasDeclaration: typeOnly } = checker as {
+    getTypeOnlyAliasDeclaration?(symbol: ts.Symbol): ts.Declaration | undefined;
+  };
+  return typeOnly?.(alias) !== undefined;
 }
 
 function isBelow(node: ts.Node, other: ts.Node): boolean {
@@ -826,6 +837,18 @@ function isBelow(node: ts.Node, other: ts.Node): boolean {
 export function isDerivedValueName(checker: ts.TypeChecker, name: ts.Node): boolean {
   const symbol = checker.getSymbolAtLocation(name);
   return !!symbol && isDerivedValueSymbol(checker, symbol) && isInValue(checker, name);
+}
+
+/** {@link isDerivedValueSymbol} for what `export { Point }` exports, also from another module. */
+export function isDerivedValueExport(
+  checker: ts.TypeChecker,
+  specifier: ts.ExportSpecifier
+): boolean {
+  // The target of `export { Point } from "./x.js"` doesn't say that `x.ts` has an `export type *`.
+  const exported = checker.getSymbolAtLocation(specifier.name);
+  if (exported && isTypeOnlyAlias(checker, exported)) return false;
+  const symbol = checker.getExportSpecifierLocalTargetSymbol(specifier);
+  return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
 }
 
 /** Could the `Shop` of `Shop.Item` be a value? Not after `import type { Shop }`. */

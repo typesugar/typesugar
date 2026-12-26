@@ -32,7 +32,7 @@
  */
 
 import * as ts from "typescript";
-import { generatedValueNames, isDerivedValueName, isDerivedValueSymbol } from "@typesugar/macros";
+import { generatedValueNames, isDerivedValueExport, isDerivedValueName } from "@typesugar/macros";
 
 interface EmitResolverLike {
   isReferencedAliasDeclaration(node: ts.Node, checkChildren?: boolean): boolean;
@@ -147,12 +147,15 @@ function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefine
     if (!symbol) return true;
     // A local that has the name of the import.
     if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
+    // `import Item = Shop.Item`, which is a variable now: TypeScript writes no such alias.
+    if (ts.isQualifiedName(id.parent) || ts.isImportEqualsDeclaration(id.parent)) return true;
     let read: ts.Expression = id;
     while (ts.isPropertyAccessExpression(read.parent) && read.parent.expression === read) {
       read = read.parent;
       if (!checker.getSymbolAtLocation(read)) return true;
     }
-    return false;
+    // `Object.keys(Shop)`, where TypeScript sees only a `const enum` in `Shop`.
+    return isDerivedValueName(checker, read);
   } catch {
     return false;
   }
@@ -669,7 +672,7 @@ export function keepMacroReferencedImports(
  *   exists nowhere in the source, so this is the derive's own list of names);
  * - a name that resolves, through any chain of re-exports and imports, to a
  *   type a derive makes a value: by identity, the symbol the checker resolves
- *   the specifier to ({@link isDerivedValueSymbol}).
+ *   the specifier to ({@link isDerivedValueExport}).
  *
  * The statements with those kept, or undefined if there are none.
  */
@@ -717,8 +720,7 @@ function keepDerivedReExports(
       const name = s.propertyName ?? s.name;
       if (ts.isIdentifier(name) && generatedNames.has(name.text)) return true;
       try {
-        const symbol = checker.getExportSpecifierLocalTargetSymbol(s);
-        return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
+        return isDerivedValueExport(checker, s);
       } catch (e) {
         warnReExport(stmt, `'${name.text}'`, e);
         return false;
