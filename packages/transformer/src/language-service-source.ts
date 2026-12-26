@@ -893,7 +893,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     locations: readonly ts.RenameLocation[]
   ): readonly ts.RenameLocation[] => locations.filter((at) => at.fileName === fileName);
 
-  /** Is this the name in the source's declaration of an interface, a type alias or a class? */
+  /** Is this the name in the source's declaration of an interface, a type alias, a class or an enum? */
   function isTypeDeclaration({ fileName, textSpan }: ts.RenameLocation): boolean {
     const file = sourceService().getProgram()?.getSourceFile(fileName);
     if (!file) return false;
@@ -903,7 +903,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       node !== undefined &&
       (tsModule.isInterfaceDeclaration(parent) ||
         tsModule.isTypeAliasDeclaration(parent) ||
-        tsModule.isClassDeclaration(parent)) &&
+        tsModule.isClassDeclaration(parent) ||
+        tsModule.isEnumDeclaration(parent)) &&
       parent.name === node
     );
   }

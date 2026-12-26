@@ -42,6 +42,13 @@ export interface MacroContext {
   /** Hygiene context for scoped identifier generation */
   hygiene: HygieneContext;
 
+  /**
+   * Is the code being expanded for the type check only, as the branch that `cfg()` doesn't take
+   * is? Its expansion isn't in the JavaScript, and what a macro reports in it is dropped. A macro
+   * that runs code returns its call as it is.
+   */
+  readonly isOnlyChecked?: boolean;
+
   // -------------------------------------------------------------------------
   // Node Creation Utilities
   // -------------------------------------------------------------------------

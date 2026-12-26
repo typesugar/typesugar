@@ -89,15 +89,17 @@ export function writtenStatementOf(node: ts.Node): ts.Statement | undefined {
 
 /** The expansions whose call the type check and the declarations read. As live as the erasures. */
 const checkedAsWritten = sharedAcrossBuilds(
-  "checkedAsWritten@2",
+  "checkedAsWritten@1",
   () => new WeakMap<ts.Node, LeftOut>()
 );
 
-/**
- * The arguments of a macro's call that aren't in its expansion, each with what the check reads for
- * it: the argument itself, for plain TypeScript, or an expression of the same type.
- */
-export type LeftOut = ReadonlyMap<ts.Expression, ts.Expression>;
+/** The arguments of a macro's call that aren't in its expansion. */
+export interface LeftOut {
+  /** Plain TypeScript, which the check reads as it is. */
+  readonly plain?: readonly ts.Expression[];
+  /** Code that isn't in the JavaScript: its macros are expanded for the check only. */
+  readonly unused?: readonly ts.Expression[];
+}
 
 /**
  * `expansion`, the result of an expression macro, is only for the JavaScript: the type check and the
@@ -105,12 +107,9 @@ export type LeftOut = ReadonlyMap<ts.Expression, ts.Expression>;
  * could be an error where the call is none: `pipe(1, () => 3)` is `(() => 3)(1)`, and what
  * `comptime` computed for a `Record<string, number>` is `{ a: 1 }`.
  *
- * An argument that isn't in the expansion has to be in `leftOut`: it isn't expanded.
+ * An argument that isn't in the expansion has to be in `leftOut`.
  */
-export function checkAsWritten<T extends ts.Expression>(
-  expansion: T,
-  leftOut: LeftOut = new Map()
-): T {
+export function checkAsWritten<T extends ts.Expression>(expansion: T, leftOut: LeftOut = {}): T {
   checkedAsWritten.set(expansion, leftOut);
   return expansion;
 }

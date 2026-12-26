@@ -3,9 +3,11 @@ import * as ts from "typescript";
 const {
   getEmitModuleFormatOfFileWorker: moduleFormatOf,
   importSyntaxAffectsModuleResolution: hasModes,
+  getEmitModuleResolutionKind: resolutionOf,
 } = ts as unknown as {
   getEmitModuleFormatOfFileWorker(file: ts.SourceFile, options: ts.CompilerOptions): ts.ModuleKind;
   importSyntaxAffectsModuleResolution(options: ts.CompilerOptions): boolean;
+  getEmitModuleResolutionKind(options: ts.CompilerOptions): ts.ModuleResolutionKind;
 };
 
 /**
@@ -22,4 +24,12 @@ export function importModeOf(file: ts.SourceFile, options: ts.CompilerOptions): 
   if (format === ts.ModuleKind.CommonJS) return ts.ModuleKind.CommonJS;
   const isESM = format >= ts.ModuleKind.ES2015 && format <= ts.ModuleKind.ESNext;
   return isESM || format === ts.ModuleKind.Preserve ? ts.ModuleKind.ESNext : undefined;
+}
+
+/**
+ * Are imports resolved as `"moduleResolution": "node10"` does, without reading a package's
+ * `exports`? Also where TypeScript 5.9 takes it for the default, with `"module": "commonjs"`.
+ */
+export function isNode10Resolution(options: ts.CompilerOptions): boolean {
+  return resolutionOf(options) === ts.ModuleResolutionKind.Node10;
 }

@@ -10,8 +10,10 @@ import * as ts from "typescript";
 import init from "../src/language-service.js";
 import { TransformationPipeline } from "../src/pipeline.js";
 import "@typesugar/macros";
+import { PRELUDE_SOURCE } from "./prelude-macros.js";
 
 const VDIR = path.resolve(__dirname, "__virtual_pre_merge__");
+const PRELUDE = path.join(VDIR, "prelude.ts");
 
 function createProject(files: Map<string, string>, typescript: typeof ts = ts) {
   const versions = new Map<string, number>();
@@ -67,8 +69,8 @@ function applyChanges(text: string, changes: readonly ts.TextChange[]): string {
     );
 }
 
-const MACRO_FILE = `import { fieldNames } from "@typesugar/macros";
-export const f = fieldNames<{ id: number }>();
+const MACRO_FILE = `import { keys } from "./prelude";
+export const f = keys<{ id: number }>();
 export function g() {
   const x = 1 + 2;
   return x + helper;
@@ -82,6 +84,7 @@ function macroProject() {
   const project = createProject(
     new Map([
       [other, `export const helper = 1;\n`],
+      [PRELUDE, PRELUDE_SOURCE],
       [main, MACRO_FILE],
     ])
   );
@@ -132,10 +135,11 @@ describe("code fixes next to text the transform changed", () => {
     const { proxy, served } = createProject(
       new Map([
         [other, `export const helper = 1;\n`],
+        [PRELUDE, PRELUDE_SOURCE],
         [main, code],
       ])
     );
-    expect(served(main)).not.toContain("@typesugar/macros");
+    expect(served(main)).not.toContain("./prelude");
     const at = code.lastIndexOf("helper");
     const fixes = proxy.getCodeFixesAtPosition(main, at, at + 6, [2304], FORMAT, {});
     const fix = fixes.find((f) => f.fixName === "import");
@@ -145,31 +149,31 @@ describe("code fixes next to text the transform changed", () => {
   it("offers 'Add missing import' when the removed macro import is followed by code", () => {
     const fixed = importFix(MACRO_FILE);
     expect(fixed).toContain(
-      `import { fieldNames } from "@typesugar/macros";\nimport { helper } from "./other";\n`
+      `import { keys } from "./prelude";\nimport { helper } from "./other";\n`
     );
   });
 
   it("offers 'Add missing import' when the removed macro import is followed by a comment", () => {
     // The expansion starts with the comment, which has no mapping of its own.
-    const fixed = importFix(`import { fieldNames } from "@typesugar/macros";
+    const fixed = importFix(`import { keys } from "./prelude";
 // helpers
-export const f = fieldNames<{ id: number }>();
+export const f = keys<{ id: number }>();
 export const y = helper;
 `);
-    expect(fixed).toBe(`import { fieldNames } from "@typesugar/macros";
+    expect(fixed).toBe(`import { keys } from "./prelude";
 import { helper } from "./other";
 
 // helpers
-export const f = fieldNames<{ id: number }>();
+export const f = keys<{ id: number }>();
 export const y = helper;
 `);
   });
 
   it("puts the import before a JSDoc, not between it and its declaration", () => {
-    const fixed = importFix(`import { fieldNames } from "@typesugar/macros";
+    const fixed = importFix(`import { keys } from "./prelude";
 
 /** The fields. */
-export const f = fieldNames<{ id: number }>();
+export const f = keys<{ id: number }>();
 export const y = helper;
 `);
     expect(fixed).toContain(

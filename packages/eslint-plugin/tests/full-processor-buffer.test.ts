@@ -61,13 +61,15 @@ describe("full processor lints the buffer, not the disk (tooling #5)", () => {
 
   it("--fix with real macro expansion never corrupts the buffer", () => {
     const text = [
-      `import { comptime } from "typesugar";`,
-      `var a = comptime(() => 1 + 2);`,
+      `import { comptime, invariant } from "typesugar";`,
+      `var a = () => invariant(1 > 0);`,
       // written the way the TS printer prints it, so this line survives the
       // transform verbatim (a line the printer reformats can't be proven
       // safe to fix, and its fix is dropped)
       `var b = 1;`,
-      `export { a, b };`,
+      // what a macro computed: ESLint sees the call
+      `var c = comptime(() => 1 + 2);`,
+      `export { a, b, c };`,
       ``,
     ].join("\n");
     const linter = new Linter({ configType: "flat", cwd: dir });
@@ -79,14 +81,15 @@ describe("full processor lints the buffer, not the disk (tooling #5)", () => {
     const lines = r.output.split("\n");
     // Lines the transformer left verbatim are fixed exactly as ESLint would...
     expect(lines[2]).toBe("let b = 1;");
-    // ...the macro line (expanded to `var a = 3;`) differs from the original,
-    // so its fix is dropped rather than applied at a wrong offset.
-    expect(lines[1]).toBe(`var a = comptime(() => 1 + 2);`);
+    expect(lines[3]).toBe(`let c = comptime(() => 1 + 2);`);
+    // ...a line that a macro changed differs from the original, so its fix is
+    // dropped rather than applied at a wrong offset.
+    expect(lines[1]).toBe(`var a = () => invariant(1 > 0);`);
     expect(r.messages.map((m) => `${m.line} ${m.ruleId} ${m.fix ? "fix" : "nofix"}`)).toEqual([
       "2 no-var nofix",
     ]);
-    expect(lines[0]).toBe(`import { comptime } from "typesugar";`);
-    expect(lines[3]).toBe(`export { a, b };`);
+    expect(lines[0]).toBe(`import { comptime, invariant } from "typesugar";`);
+    expect(lines[4]).toBe(`export { a, b, c };`);
   });
 });
 

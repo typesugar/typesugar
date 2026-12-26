@@ -29,6 +29,7 @@ import {
   createCodePrinter,
   eraseTo,
   checkedAsWrittenWith,
+  eraseStatement,
   type LeftOut,
   tagParts,
   decoratorMacro,
@@ -127,6 +128,7 @@ import {
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
+  reportUnreachableOpaqueMethod,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
 } from "./rewriting.js";
@@ -178,17 +180,17 @@ function isDirectiveStatement(s: ts.Statement): boolean {
 }
 
 /**
- * Does the output reference a name: some identifier in `statements` spelled
+ * Does the output reference a name: some identifier in `output` spelled
  * `name`, other than a property name after a dot (`x.name` never reads the
  * binding). Over-inclusive on purpose — a false "yes" only keeps an import.
  */
-function referencedNames(statements: readonly ts.Statement[]): (name: string) => boolean {
+function referencedNames(output: readonly ts.Node[]): (name: string) => boolean {
   const names = new Set<string>();
   // An explicit stack: an output file can hold an expression thousands of
   // levels deep. A property access contributes only its object, so a `.name`
   // is skipped by position, never by node identity (one identifier object
   // may sit in both a `.name` and a value position).
-  const stack: ts.Node[] = [...statements];
+  const stack: ts.Node[] = [...output];
   while (stack.length > 0) {
     const n = stack.pop()!;
     if (ts.isIdentifier(n)) names.add(n.text);
@@ -231,7 +233,7 @@ function leftOutOfData(expansion: ts.Expression, call: ts.CallExpression): LeftO
   if (!isSyntheticNode(expansion) || !isData(expansion) || !call.arguments.every(isData)) {
     return undefined;
   }
-  return new Map(call.arguments.map((a) => [a, a]));
+  return { plain: call.arguments };
 }
 
 /** Was `call`, whose place in the output has `output`, expanded? If not, an error was reported. */
@@ -299,6 +301,9 @@ class MacroTransformer {
 
   /** Does the type check read a macro's call where the JavaScript has its expansion (`checkAsWritten`)? */
   private keepsMacroCalls = false;
+
+  /** What {@link expandForCheck} made. */
+  private onlyChecked: ts.Expression[] = [];
 
   constructor(
     private ctx: MacroContextImpl,
@@ -395,11 +400,11 @@ class MacroTransformer {
    */
   private insertModuleAliases(
     statements: ts.Statement[],
-    hoistedDecls: readonly ts.Statement[]
+    isReferenced: (name: string) => boolean
   ): ts.Statement[] {
-    const cache = this.ctx.fileBindingCache;
-    const aliases = cache.getPendingModuleAliases(
-      referencedNames([...statements, ...hoistedDecls])
+    const isOnlyChecked = this.namesOnlyChecked(isReferenced);
+    const aliases = this.ctx.fileBindingCache.getPendingModuleAliases(
+      (name) => isReferenced(name) || isOnlyChecked(name)
     );
     if (aliases.length === 0) return statements;
     const f = this.ctx.factory;
@@ -440,7 +445,7 @@ class MacroTransformer {
         )
       );
       const list = after.get(index) ?? [];
-      list.push(decl);
+      list.push(isOnlyChecked(alias) ? eraseStatement(decl) : decl);
       after.set(index, list);
     }
     if (after.size === 0) return statements;
@@ -451,6 +456,13 @@ class MacroTransformer {
       if (extra) out.push(...extra);
     });
     return out;
+  }
+
+  /** The names that only the code of {@link onlyChecked} refers to. */
+  private namesOnlyChecked(isReferenced: (name: string) => boolean): (name: string) => boolean {
+    if (this.onlyChecked.length === 0) return () => false;
+    const isInIt = referencedNames(this.onlyChecked);
+    return (name) => isInIt(name) && !isReferenced(name);
   }
 
   private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
@@ -1372,10 +1384,14 @@ class MacroTransformer {
 
     if (ts.isSourceFile(node)) {
       const hoistedDecls = this.specCache.getHoistedDeclarations();
-      const pendingImports = this.ctx.fileBindingCache.hasPendingImports()
-        ? this.ctx.fileBindingCache.getPendingImports(
-            referencedNames([...cleanedStatements, ...hoistedDecls])
-          )
+      const isReferenced = referencedNames([...cleanedStatements, ...hoistedDecls]);
+      const isOnlyChecked = this.namesOnlyChecked(isReferenced);
+      const cache = this.ctx.fileBindingCache;
+      const pendingImports: ts.Statement[] = cache.hasPendingImports()
+        ? [
+            ...cache.getPendingImports(isReferenced),
+            ...cache.getPendingImports(isOnlyChecked).map((i) => eraseStatement(i)),
+          ]
         : [];
 
       if (pendingImports.length > 0 || hoistedDecls.length > 0) {
@@ -1422,7 +1438,7 @@ class MacroTransformer {
 
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
-      cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
+      cleanedStatements = this.insertModuleAliases(cleanedStatements, isReferenced);
     }
 
     if (ts.isSourceFile(node)) {
@@ -1741,6 +1757,12 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
+      reportUnreachableOpaqueMethod(
+        this.ctx,
+        this.resolveMacroFromSymbol.bind(this),
+        this.resolveExtensionFromImports.bind(this),
+        node
+      );
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),
@@ -2136,8 +2158,8 @@ class MacroTransformer {
     }
     // The call and the expansion have the same other arguments, each visited once.
     const args = call.arguments.map((a) => {
-      const unused = leftOut.get(a);
-      if (unused) return unused;
+      if (leftOut.plain?.includes(a)) return a;
+      if (leftOut.unused?.includes(a)) return this.expandForCheck(a);
       const visited = ts.visitNode(a, visit) as ts.Expression;
       this.preVisitedArgs.set(a, visited);
       return visited;
@@ -2156,6 +2178,31 @@ class MacroTransformer {
       }),
       source
     );
+  }
+
+  /**
+   * `e`, which isn't in the JavaScript, with its macros expanded for the type check. In a
+   * transformer and a context of their own: nothing it declares, imports or reports goes into the
+   * output, except the names of {@link onlyChecked}, for the checked text.
+   */
+  private expandForCheck(e: ts.Expression): ts.Expression {
+    const { program, typeChecker, sourceFile, factory, transformContext, hygiene } = this.ctx;
+    const ctx = new MacroContextImpl(
+      program,
+      typeChecker,
+      sourceFile,
+      factory,
+      transformContext,
+      hygiene,
+      this.ctx.fileBindingCache,
+      false,
+      true
+    );
+    const inner = new MacroTransformer(ctx, false);
+    inner.implicitScopeStack = [...this.implicitScopeStack];
+    const expanded = ts.visitNode(e, inner.visit.bind(inner)) as ts.Expression;
+    this.onlyChecked.push(expanded, ...inner.onlyChecked);
+    return expanded;
   }
 
   /**

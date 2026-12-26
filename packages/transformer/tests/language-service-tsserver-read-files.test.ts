@@ -47,12 +47,43 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
       path.join(root, "node_modules/@typesugar/macros"),
       "junction"
     );
+    // The program must have what is in the file. Data stays a call there, so the macro makes a cast.
+    const macro = "node_modules/text-macros";
+    write(
+      `${macro}/package.json`,
+      JSON.stringify({
+        name: "text-macros",
+        version: "1.0.0",
+        exports: {
+          ".": { types: "./index.d.ts", default: "./macros.cjs" },
+          "./macros": "./macros.cjs",
+        },
+        typesugar: { macros: "./macros" },
+      })
+    );
+    write(`${macro}/index.d.ts`, "export declare function textOf(file: string): string;\n");
+    write(
+      `${macro}/macros.cjs`,
+      `const fs = require("fs"), path = require("path");
+       exports.__typesugar_macros__ = [{ kind: "expression", name: "textOf", module: "text-macros", description: "",
+         expand(ctx, call, [name]) {
+           const file = path.resolve(path.dirname(ctx.sourceFile.fileName), name.text), f = ctx.factory;
+           ctx.addDependency(file);
+           if (!fs.existsSync(file)) { ctx.reportError(call, "textOf: no " + file); return call; }
+           const value = f.createStringLiteral(fs.readFileSync(file, "utf-8"));
+           return f.createAsExpression(value, f.createLiteralTypeNode(f.createStringLiteral(value.text)));
+         } }];`
+    );
+    write(
+      ".typesugarrc.json",
+      JSON.stringify({ security: { allowedMacroPackages: ["text-macros"] } })
+    );
     write("tsconfig.json", JSON.stringify(TSCONFIG));
     write("src/mode.txt", "one");
     main = write(
       "src/main.ts",
-      `import { includeStr } from "@typesugar/macros";\n` +
-        `const mode = includeStr("./mode.txt");\nexport const check: "one" = mode;\n`
+      `import { textOf } from "text-macros";\n` +
+        `const mode = textOf("./mode.txt");\nexport const check: "one" = mode;\n`
     );
     // Changes mode.txt between the macro's read of it and whatever comes next.
     const hook = write(
@@ -130,7 +161,7 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
   it("doesn't rebuild the project on every request once a reader of it is gone", async () => {
     const other = write(
       "src/other.ts",
-      `import { includeStr } from "@typesugar/macros";\nexport const o = includeStr("./mode.txt");\n`
+      `import { textOf } from "text-macros";\nexport const o = textOf("./mode.txt");\n`
     );
     const updates = () => server.log().match(/Starting updateGraphWorker/g)?.length ?? 0;
     // tsserver notices a new or deleted file a moment later.
@@ -158,8 +189,8 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
   it("is seen when it is created", async () => {
     const late = write(
       "src/late.ts",
-      `import { includeStr } from "@typesugar/macros";\n` +
-        `export const late: "now" = includeStr("./late.txt");\n`
+      `import { textOf } from "text-macros";\n` +
+        `export const late: "now" = textOf("./late.txt");\n`
     );
     server.open(late);
     const lateErrors = async () =>
