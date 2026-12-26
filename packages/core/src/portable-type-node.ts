@@ -15,6 +15,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { hasNodeSpecifiers } from "./import-mode.js";
 import { leftmostIdentifier } from "./type-node-scope.js";
 
@@ -134,7 +135,7 @@ class SpecifierResolver {
       }
     }
     // A source file of this program: a relative path, in this file's style.
-    const declarationFile = target.declarations?.[0]?.getSourceFile();
+    const declarationFile = declaringFiles(target)[0];
     if (
       !declarationFile ||
       declarationFile.isDeclarationFile ||

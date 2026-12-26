@@ -210,9 +210,12 @@ describe("multiple @op tags per method", () => {
     `}`,
   ].join("\n");
 
-  function program(): { program: ts.Program; members: Map<string, ts.TypeElement> } {
+  function program(source = SOURCE): {
+    program: ts.Program;
+    members: Map<string, ts.TypeElement>;
+  } {
     const fileName = "/virtual/same.ts";
-    const sf = ts.createSourceFile(fileName, SOURCE, ts.ScriptTarget.ES2020, true);
+    const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true);
     const host = ts.createCompilerHost({});
     const getSourceFile = host.getSourceFile.bind(host);
     host.getSourceFile = (name, ...rest) => (name === fileName ? sf : getSourceFile(name, ...rest));
@@ -249,6 +252,15 @@ describe("multiple @op tags per method", () => {
     const same = info.def!.methods.find((m) => m.name === "same")!;
     expect(same.operatorSymbol).toBe("===");
     expect(same.operatorSymbols).toEqual(["===", "=="]);
+  });
+
+  it("the typeclass index has no interface whose comment only speaks of the tag", () => {
+    const { program: prog } = program(
+      `/** @typeclass */ export interface Real<A> { real(a: A): A }\n` +
+        SOURCE.replace("/** @typeclass */", "/** What a @typeclass interface has. */")
+    );
+    expect(getOpMapForTypeclass(prog, "Real")?.def).toBeDefined();
+    expect(getOpMapForTypeclass(prog, "Same")).toBeUndefined();
   });
 
   it("operator candidates resolve both spellings to the same method", () => {

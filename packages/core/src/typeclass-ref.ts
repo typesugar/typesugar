@@ -212,8 +212,8 @@ export function typeclassKeyName(
   const own = resolved.name;
   const renamed = /^(.+)\$\d+$/.exec(own);
   if (!renamed) return own;
-  if (!resolved.declarations?.length) return own;
-  if (!resolved.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return own;
+  const files = declaringFiles(resolved);
+  if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return own;
   let sym = start;
   for (let i = 0; i < 16 && sym && sym.flags & ts.SymbolFlags.Alias; i++) {
     for (const d of sym.declarations ?? []) {

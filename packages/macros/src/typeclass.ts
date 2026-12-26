@@ -127,7 +127,12 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
+import {
+  declaringFiles,
+  getSuggestionsForTypeclass,
+  recordUndo,
+  sharedAcrossBuilds,
+} from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -3989,7 +3994,7 @@ function declaringPackageExport(
 ): { module: string; name: string } | undefined {
   const { name, symbol } = typeclass;
   if (!symbol) return typeclass.module ? { module: typeclass.module, name } : undefined;
-  const declFile = symbol.declarations?.[0]?.getSourceFile();
+  const declFile = declaringFiles(symbol)[0];
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
   const root = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);

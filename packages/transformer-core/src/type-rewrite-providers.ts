@@ -32,6 +32,7 @@ import {
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
+  mayHaveTag,
   onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
@@ -141,7 +142,7 @@ const adtProvider: TypeRewriteProvider = {
 const dtsOpaqueProvider: TypeRewriteProvider = {
   name: "@opaque (.d.ts)",
   fallback: true,
-  mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && mentions(sourceFile, "@opaque"),
+  mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && mayHaveTag(sourceFile, "@opaque"),
   derive(declaration, program) {
     const dtsFile = declaration.getSourceFile();
     const underlying = dtsOpaqueTagType(declaration);

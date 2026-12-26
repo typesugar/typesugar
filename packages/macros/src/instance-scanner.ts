@@ -25,7 +25,9 @@ import {
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
+  declaringFiles,
   keepFor,
+  mayHaveTag,
   fileOfModule,
   recordUndo,
 } from "@typesugar/core";
@@ -45,6 +47,18 @@ interface VariablePlace {
   readonly fileName: string;
   readonly statement: number;
   readonly declaration: number;
+}
+
+/**
+ * Is `symbol` a type of declaration files, with no value in a namespace of its name and no
+ * `@derive` that could give it companions? Its declarations have no instance then, and their files
+ * aren't parsed to see that (PEP-072).
+ */
+function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
+  if (symbol.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.ValueModule)) return false;
+  const mayDerive = (file: ts.SourceFile) =>
+    !file.isDeclarationFile || mayHaveTag(file, "@derive") || mayHaveTag(file, "@deriving");
+  return !declaringFiles(symbol).some(mayDerive);
 }
 
 function placeOfVariable(decl: ts.Node): VariablePlace | undefined {
@@ -554,6 +568,7 @@ export class InstanceScanner {
     // anything else aren't read, for which their file may have to be parsed (PEP-072).
     const { Variable, Type, Namespace } = ts.SymbolFlags;
     if (!(resolvedSym.flags & (Variable | Type | Namespace))) return { instances: results };
+    if (isTypeWithoutInstances(resolvedSym)) return { instances: results };
     const declarations = resolvedSym.getDeclarations();
     if (!declarations || declarations.length === 0) return { instances: results };
 

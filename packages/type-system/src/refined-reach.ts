@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import {
   declaresGlobals,
   getOrCreateWeak,
+  isInCommentLine,
   isSyntheticNode,
   packageNameOfFile,
 } from "@typesugar/core";
@@ -65,8 +66,8 @@ function filesReachingBrand(program: ts.Program): ReadonlySet<ts.SourceFile> | "
 function mayDeclareBrand({ text, isDeclarationFile }: ts.SourceFile): boolean {
   for (let at = text.indexOf(BRAND); at >= 0; at = text.indexOf(BRAND, at + 1)) {
     const line = text.slice(text.lastIndexOf("\n", at) + 1, at);
-    // In a declaration file no other line starts like that. A file isn't parsed for this.
-    const isComment = /^\s*(\*|\/\/)/.test(line) && !/\*\/|[\r\u2028\u2029]/.test(line);
+    // A file isn't parsed for this.
+    const isComment = isInCommentLine(line);
     if (!isDeclarationFile || !isComment) return true;
   }
   return false;
@@ -138,7 +139,53 @@ function isExportedAgain(file: ts.SourceFile, specifier: ts.StringLiteralLike): 
   if (!parent || ts.isLiteralTypeNode(parent) || ts.isCallExpression(parent)) return false;
   if (!ts.isImportDeclaration(parent)) return true;
   const names = namesImported(specifier, "all");
-  return names === "all" || [...names].some((name) => partsOf(file).exported.has(name));
+  if (names === "all") return true;
+  const exported = getOrCreateWeak(
+    exportedAgain,
+    file,
+    () => (file.isDeclarationFile && readExportedAgain(file.text)) || partsOf(file).exported
+  );
+  return [...names].some((name) => exported.has(name));
+}
+
+/** By file: the names that it exports, or gives another name to, though it declares them elsewhere. */
+const exportedAgain = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+
+/** An `export` before a declaration that it belongs to, or before a `*`. */
+const OF_DECLARATION =
+  /^[ \t]+(declare|const|let|var|function|class|abstract|interface|enum|namespace|module)[ \t]|^[ \t]+type[ \t]+[\w$]+[ \t]*[<=]|^[ \t]*\*/;
+
+/**
+ * What `Parts.exported` has of a declaration file, read from its text: the names in every
+ * `export {…}`. Undefined where another form exports something, or may. `effect`'s `Effect.d.ts`,
+ * which other files add to, is 1 MB, and is parsed for nothing else (PEP-072).
+ */
+function readExportedAgain(text: string): ReadonlySet<string> | undefined {
+  const found = new Set<string>();
+  const words = /\b(?:export|import)\b/g;
+  let scanner: ts.Scanner | undefined;
+  for (let word = words.exec(text); word; word = words.exec(text)) {
+    const { index } = word;
+    if (isInCommentLine(text.slice(text.lastIndexOf("\n", index) + 1, index))) continue;
+    const rest = text.slice(words.lastIndex, words.lastIndex + 200);
+    if (word[0] === "import") {
+      // `import x = A.B` gives something else a name. The others don't export.
+      if (/^\s*(?:type\s+)?[^\s{}*"',;()=/]*\s*[=/]/.test(rest)) return undefined;
+      continue;
+    }
+    if (OF_DECLARATION.test(rest)) continue;
+    const open = /^\s*(?:type\s*)?\{/.exec(rest);
+    if (!open) return undefined;
+    scanner ??= ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true);
+    scanner.setText(text, words.lastIndex + open[0].length);
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.CloseBraceToken; ) {
+      if (token === ts.SyntaxKind.EndOfFileToken) return undefined;
+      if (scanner.isIdentifier() || scanner.isReservedWord()) found.add(scanner.getTokenValue());
+      token = scanner.scan();
+    }
+    words.lastIndex = scanner.getTokenEnd();
+  }
+  return found;
 }
 
 /** Of a CommonJS module, these can be all that it exports. */

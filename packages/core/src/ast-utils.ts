@@ -765,6 +765,40 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   return jsDocTagPosition(tag) === "line start";
 }
 
+const mayHave = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+
+/**
+ * Can `file` have `tag` ("@opaque") at a real tag position ({@link isJSDocTagAtLineStart})? Only
+ * its text is read, so ask it before `file.statements`, for which a declaration file may have to be
+ * parsed (PEP-072). It can be true of a file without one: in a string, or in a fenced example.
+ */
+export function mayHaveTag(file: ts.SourceFile, tag: `@${string}`): boolean {
+  let known = mayHave.get(file);
+  if (!known) mayHave.set(file, (known = new Map()));
+  let answer = known.get(tag);
+  if (answer === undefined) known.set(tag, (answer = findsTag(file.text, tag)));
+  return answer;
+}
+
+function findsTag(text: string, tag: string): boolean {
+  for (let at = text.indexOf(tag); at >= 0; at = text.indexOf(tag, at + 1)) {
+    const before = text.slice(text.lastIndexOf("\n", at) + 1, at);
+    if (/^[ \t]*\*?[ \t]*$/.test(before)) return true;
+    // On the line that opens the comment, which isn't itself in one. (After a `*` that is a
+    // product, TypeScript gives the comment to no declaration.)
+    if (/\/\*\*[ \t]*$/.test(before) && !isInCommentLine(before)) return true;
+  }
+  return false;
+}
+
+/**
+ * Is what comes after `before`, the start of its line, in a comment that the line starts in or goes
+ * on with? Of a declaration file only: in other code, a `*` there can be a product.
+ */
+export function isInCommentLine(before: string): boolean {
+  return /^\s*(\*|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
+}
+
 /**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text

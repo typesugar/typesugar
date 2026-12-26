@@ -45,6 +45,7 @@ import {
   type AttributeMacro,
   type ExpressionMacro,
   type MacroContext,
+  declaringFiles,
   defineExpressionMacro,
   defineRetiredDecorator,
   isSyntheticNode,
@@ -127,7 +128,7 @@ function moduleFileOf(
  * `Clock` in an exported namespace, nor with `export { Clock as Watch }`.
  */
 function isExportedByItsName(checker: ts.TypeChecker, service: ts.Symbol): boolean {
-  const file = service.declarations?.[0]?.getSourceFile();
+  const file = declaringFiles(service)[0];
   const exported = file && checker.getSymbolAtLocation(file)?.exports?.get(service.escapedName);
   // An alias for `export { Clock }`, as every bundled `.d.ts` has it.
   return !!exported && serviceKey(aliasTarget(checker, exported)) === serviceKey(service);
@@ -158,7 +159,7 @@ function reachableTagValue(
   form: "value" | "namespace-tag"
 ): ts.Expression | undefined {
   const checker = ctx.typeChecker;
-  const declaringFile = service.declarations?.[0]?.getSourceFile();
+  const declaringFile = declaringFiles(service)[0];
   if (!declaringFile || !isExportedByItsName(checker, service)) return undefined;
   const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
 

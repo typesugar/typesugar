@@ -1577,7 +1577,7 @@ function shippingPackages(
   tc: TypeclassRef
 ): Array<{ module: string; entry: ts.SourceFile; symbol: ts.Symbol }> {
   const packages = new Set<string>();
-  const declFile = tc.symbol?.declarations?.[0]?.getSourceFile();
+  const declFile = tc.symbol && declaringFiles(tc.symbol)[0];
   const home = declFile && packageNameOfSourceFile(declFile);
   if (home) packages.add(home);
   for (const sf of ctx.program.getSourceFiles()) {
