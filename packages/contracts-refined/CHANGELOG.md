@@ -1,5 +1,16 @@
 # @typesugar/contracts-refined
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [f89bf7f]
+- Updated dependencies [396ed76]
+- Updated dependencies [1efecb3]
+- Updated dependencies [077a996]
+  - @typesugar/contracts@0.5.0
+
 ## 0.3.0
 
 ### Minor Changes

@@ -66,7 +66,7 @@ bun dist/index.js
     "start": "bun dist/index.js"
   },
   "devDependencies": {
-    "@typesugar/transformer": "^0.5.0",
+    "@typesugar/transformer": "^0.6.0",
     "typescript": "^6.0.0"
   }
 }
