@@ -408,6 +408,17 @@ function text(x: Amount): string;
 function text(x: Cents | Amount): string { return String(x); }
 declare const print: (x: Cents | Amount) => void;
 export const overloaded = (c: Cents) => [pipe(c, text), give(c, text), on("x", c, text), give(c, print)];
+function shown(x: Amount): string; function shown(x: string): string;
+function shown(x: unknown): string { return String(x); }
+function further(x: Amount): string; function further(x: Amount, y?: string): string;
+function further(x: unknown): string { return String(x); }
+const each = (f: (c: Cents) => string) => f; class Till { constructor(readonly at: Amount) {} }
+declare function listing<T extends readonly Amount[]>(xs: T): void; declare function row(x: { price: Amount } | { price: Amount; note?: string }): void;
+export const several = (c: Cents, cs: Cents[]) => {
+  each([TS9230]shown); each([TS9230]further); each(text); cs.forEach([TS9230]shown); listing([TS9230]cs);
+  const line = { price: c }, make: new (x: Cents) => Till = [TS9230]Till;
+  row([TS9230]line); each((x: { value?: number } | string) => ""); each(<T,>(x: T) => ""); return make;
+};
 export const right = (c: Cents) => [
   pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
   pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),
