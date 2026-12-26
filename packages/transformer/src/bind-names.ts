@@ -20,19 +20,13 @@
  */
 
 import * as ts from "typescript";
-import { symbolReadBy } from "@typesugar/core";
 import { holdsOnlyTypes, isNameNotReference, isTypePosition } from "./keep-imports.js";
 
 /** What a scope says a name is: a variable of the output, or one of the names that have none. */
 type Binding = { readonly name: ts.Identifier } & (
   | { readonly kind: "variable" }
   | { readonly kind: "import"; readonly declaration: ts.ImportSpecifier | ts.ImportClause }
-  | {
-      readonly kind: "export";
-      readonly from: ts.SourceFile | ts.ModuleDeclaration;
-      /** Declared in another block of the namespace. */
-      readonly isElsewhere?: boolean;
-    }
+  | { readonly kind: "export"; readonly from: ts.SourceFile | ts.ModuleDeclaration }
 );
 type Scope = ReadonlyMap<string, Binding>;
 
@@ -52,7 +46,7 @@ export function bindGeneratedNames(program: ts.Program): ts.TransformerFactory<t
     if (!written || written === sourceFile) return sourceFile;
     const hasExportsObject = emitsExportsObject(program, written);
     if (!hasExportsObject && !sourceFile.statements.some(ts.isModuleDeclaration)) return sourceFile;
-    return bindNames(sourceFile, written, context, program, hasExportsObject);
+    return bindNames(sourceFile, written, context, hasExportsObject);
   };
 }
 
@@ -68,7 +62,6 @@ function bindNames(
   sourceFile: ts.SourceFile,
   written: ts.SourceFile,
   context: ts.TransformationContext,
-  program: ts.Program,
   hasExportsObject: boolean
 ): ts.SourceFile {
   const { factory } = context;
@@ -94,8 +87,6 @@ function bindNames(
     // TypeScript knows all of the source: a namespace's other blocks, an import
     // that is only a type. What it can't know is what a macro declares.
     if (own && isDeclaredInSource(binding.name)) return id;
-    // Nor does what a macro declares in another block hide a value that the name has here.
-    if (own && binding.kind === "export" && binding.isElsewhere && isValue(own)) return id;
     if (binding.kind === "variable") {
       if (!own) return id;
       return ts.setEmitFlags(copyOf(id), internal.getEmitFlags(id) | ts.EmitFlags.LocalName);
@@ -123,14 +114,6 @@ function bindNames(
   const isDeclaredInSource = (name: ts.Identifier): boolean => {
     const node = inSource(name);
     return node !== undefined && isValueDeclaration(node.parent) && node.parent.name === node;
-  };
-
-  /** Does the source have a value for its identifier `id`? */
-  const isValue = (id: ts.Identifier): boolean => {
-    const checker = program.getTypeChecker();
-    let symbol = symbolReadBy(checker, id);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Value) !== 0;
   };
 
   /** A node of our own: a macro may use one identifier in two places, and the source's isn't ours. */
@@ -393,11 +376,10 @@ function scopeOf(node: ts.Node, parent: ts.Node): Scope {
 function addExported(
   scope: Map<string, Binding>,
   stmt: ts.VariableStatement,
-  from: ts.SourceFile | ts.ModuleDeclaration,
-  isElsewhere = false
+  from: ts.SourceFile | ts.ModuleDeclaration
 ): void {
   for (const name of boundNames(stmt.declarationList.declarations)) {
-    scope.set(name.text, { kind: "export", name, from, isElsewhere });
+    scope.set(name.text, { kind: "export", name, from });
   }
 }
 
@@ -412,10 +394,10 @@ function exportedByOthers(
     const isDotted = block.body && ts.isModuleDeclaration(block.body);
     for (const s of statementsOf(block)) {
       if (ts.isVariableStatement(s)) {
-        if (isExported(s)) addExported(scope, s, node, true);
+        if (isExported(s)) addExported(scope, s, node);
       } else if (isNamedDeclaration(s) && s.name && ts.isIdentifier(s.name)) {
         if (isDotted || isExported(s)) {
-          scope.set(s.name.text, { kind: "export", name: s.name, from: node, isElsewhere: true });
+          scope.set(s.name.text, { kind: "export", name: s.name, from: node });
         }
       }
     }

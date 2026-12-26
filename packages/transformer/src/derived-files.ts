@@ -5,7 +5,12 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { commentDirectives, isErrorType, isProjectSource } from "@typesugar/core";
+import {
+  commentDirectives,
+  forEachDescendant,
+  isErrorType,
+  isProjectSource,
+} from "@typesugar/core";
 import type { HiddenDiagnostic } from "@typesugar/transformer-core";
 import { usesDerivedValue } from "@typesugar/macros";
 
@@ -16,9 +21,10 @@ import { usesDerivedValue } from "@typesugar/macros";
  * as written either: `export const origin = () => Point(0, 0)`.
  *
  * Such a use is an error as written, so only a file with one is looked at, or with a directive that
- * could accept one, or with a value that has the name of a type: what is derived for `Point` is an
- * error beside `const Point = 1`. When the import or export of one is the error, the
- * DerivedDeclarationReference rule hides it.
+ * could accept one, or where the name of a type is a value too. What is derived for `Point` is an
+ * error beside `const Point = 1`, and hides a `Point` from further out: `new Map()` in a file with a
+ * `Map` of its own. When the import or export of one is the error, the DerivedDeclarationReference
+ * rule hides it.
  */
 export function filesWithDerivedValues(
   suppressed: readonly HiddenDiagnostic[],
@@ -60,21 +66,31 @@ export function filesWithDerivedValues(
 /** How often one type may be inside another of the same declaration. TypeScript's own limit is 3. */
 const MAX_NESTED = 3;
 
-/** Does a variable have the name of a type, in a module or in one of its namespaces? */
-function namesTypeAndValue({ statements }: ts.SourceFile | ts.ModuleBlock): boolean {
+/** Does `file` read or declare a value with the name of a type that it declares? */
+function namesTypeAndValue(file: ts.SourceFile): boolean {
   const types = new Set<string>();
-  const variables: ts.VariableDeclaration[] = [];
-  for (const statement of statements) {
-    if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
-      types.add(statement.name.text);
-    } else if (ts.isVariableStatement(statement)) {
-      variables.push(...statement.declarationList.declarations);
-    } else if (ts.isModuleDeclaration(statement)) {
-      const { body } = statement;
-      if (body && ts.isModuleBlock(body) && namesTypeAndValue(body)) return true;
+  const addTypes = ({ statements }: ts.SourceFile | ts.ModuleBlock): void => {
+    for (const statement of statements) {
+      if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
+        types.add(statement.name.text);
+      } else if (ts.isModuleDeclaration(statement)) {
+        let { body } = statement;
+        while (body && ts.isModuleDeclaration(body)) ({ body } = body);
+        if (body && ts.isModuleBlock(body)) addTypes(body);
+      }
     }
-  }
-  return variables.some(({ name }) => ts.isIdentifier(name) && types.has(name.text));
+  };
+  addTypes(file);
+  if (types.size === 0) return false;
+  let isFound = false;
+  forEachDescendant(file, (node) => {
+    if (isFound) return false;
+    if (!ts.isIdentifier(node) || !types.has(node.text)) return;
+    const { parent } = node;
+    if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) return;
+    isFound = !ts.isPartOfTypeNode(node);
+  });
+  return isFound;
 }
 
 /** Of each file, those of `files` that import or export from it. */

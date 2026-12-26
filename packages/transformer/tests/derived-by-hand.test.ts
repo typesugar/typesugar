@@ -151,6 +151,41 @@ export const /*!TS2300*/P = 1;
 `),
 };
 
+/** Values from further out that a derived one hides. As written, there is no error. */
+const HIDDEN = {
+  "one.ts": `export const one = 1;
+`,
+  "hides.ts": deriving(`import { one as Price } from "./one.js";
+function Sale(n: number) { return n + 1; }
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Price { n: number }
+  /** @derive(Eq) */
+  export interface Sale { n: number }
+  export const /*!TS2322*/same: number = Price;
+}
+export namespace Shop {
+  export const /*!TS2322*/other: number = Price;
+  export const sold = /*!TS2349*/Sale(3);
+}
+`),
+  "hides-map.ts": deriving(`/** @derive(Eq) */
+export interface Map { n: number }
+export const made = new /*!TS2351*/Map();
+`),
+  "extends-map.ts": deriving(`/** @derive(Eq) */
+export interface Map { n: number }
+export class Sub extends /*!TS2507*/Map {}
+`),
+  "typeof-map.ts": deriving(`namespace A.B {
+  /** @derive(Eq) */
+  export interface Map { n: number }
+  export const /*!TS2741*/map: typeof Map = {};
+}
+export const { map } = A.B;
+`),
+};
+
 /** What is made from a derived value, in a file that uses none. */
 const MADE = {
   "makes.ts": `import type { Destructure } from "@typesugar/std";
@@ -234,6 +269,20 @@ console.log(JSON.stringify([P.Eq.equals(new P(1), new P(1)), P.Eq.equals(new P(1
 `),
     prints: [true, false],
   },
+  "hidden.ts": {
+    text: deriving(`const Item = 5;
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+  export const same = Item;
+}
+namespace Shop {
+  export const other = Item;
+}
+console.log(JSON.stringify([Item, Shop.same === Shop.Item, Shop.other === Shop.Item]));
+`),
+    prints: [5, true, true],
+  },
   "made.ts": {
     text: `import { made, Track } from "./makes.js";
 console.log(JSON.stringify([made(1), new Track().points.length]));
@@ -270,7 +319,7 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
     expect(errorsIn(build.output), build.output).toEqual(marked(texts));
   }
 
-  it.each(Object.entries({ DECLARATIONS, TAKEN_OUT, PLACES, DIRECTIVES, CLASHES, MADE }))(
+  it.each(Object.entries({ DECLARATIONS, TAKEN_OUT, PLACES, DIRECTIVES, CLASHES, HIDDEN, MADE }))(
     "has the errors that it has with the value written by hand: %s",
     (name, files) => expectMarked(name, files)
   );

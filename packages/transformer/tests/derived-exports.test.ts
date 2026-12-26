@@ -663,19 +663,19 @@ export default Made;
 /** @derive(Destructure) */
 interface Made { x: number }
 `,
-  // Values with the names of what a derive declares in another block.
-  // Nothing here reads a companion, so `check` reads it as written, and `Sale` is the function.
+  // Another block of the namespace doesn't see what this one doesn't export.
   "outer.ts": `import type { Eq } from "typesugar";
 import { one as Price } from "./values.js";
 const Item = 5;
 function Sale(n: number) { return n + 1; }
 export namespace Shop {
   /** @derive(Eq) */
-  export interface Item { n: number }
+  interface Item { n: number }
   /** @derive(Eq) */
-  export interface Price { n: number }
+  interface Price { n: number }
   /** @derive(Eq) */
-  export interface Sale { n: number }
+  interface Sale { n: number }
+  export const own = [Item, Price, Sale].map((made) => "Eq" in made);
 }
 export namespace Shop {
   export const values = [Item, Price, Sale(3), { Item }.Item];
@@ -703,12 +703,12 @@ import { early } from "./own-early.js";
 import { second } from "./declared-first.js";
 import * as made from "./made.js";
 const exported = [typeImport, typeSpecifier, starDefault, starAgain, point, again, alias, typeAlias, ownAlias, declared, plainAlias].flatMap(Object.keys);
-console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer: [...Shop.values, Shop.Item.Eq.equals({ n: 1 }, { n: 1 })], isSame, kinds, mixed, shadow: read({ at: seven }), early, second, made: typeof Reflect.get(made, "default") }));
+console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer: [...Shop.values, ...Shop.own], isSame, kinds, mixed, shadow: read({ at: seven }), early, second, made: typeof Reflect.get(made, "default") }));
 `,
 };
 const PLAIN_SAY = {
   exported: ["one", "two"],
-  outer: [5, 1, 4, 5, true],
+  outer: [5, 1, 4, 5, true, true, true],
   isSame: true,
   kinds: [1, 2],
   mixed: [3, true, false],
