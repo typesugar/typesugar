@@ -197,9 +197,9 @@ Use `"nodenext"`, `"node16"` or `"bundler"`. For a project whose output is Commo
   `package.json`;
 - `"module": "commonjs", "moduleResolution": "bundler"`, from TypeScript 6 on, where it is the default.
 
-`"node10"` doesn't read the `exports` of a package. typesugar then has no module to import the function from that a
-method of a package's `@opaque` type becomes, such as `Option`'s `.map()`: each call of one is an error,
-[TS9228](../errors/TS9228.md). TypeScript doesn't find entries such as `@typesugar/fp/io` either (TS2307).
+`"node10"` doesn't read the `exports` of a package. Unless the package's main entry exports it, typesugar then has no
+module to import the function from that a method of the package's `@opaque` type becomes, such as `Option`'s `.map()`:
+each call of such a method is an error, [TS9228](../errors/TS9228.md). TypeScript doesn't find entries such as `@typesugar/fp/io` either (TS2307).
 
 ### Transformer Plugin
 
