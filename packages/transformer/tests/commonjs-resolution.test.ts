@@ -46,7 +46,7 @@ console.log(next(Some(1)), next(None));
   it(
     "reports each method call that node10 resolution leaves in the code",
     async () => {
-      const { cli, dir } = project(
+      const { cli, dir, watch, write } = project(
         "node10",
         {
           "a.ts": `import "typesugar/required";
@@ -54,21 +54,69 @@ import { type Option } from "@typesugar/fp";
 export const next = (o: Option<number>) => o.map((v) => v + 1).getOrElse(() => 0);
 export const lengths = (all: string[]) => all.map((s) => s.length);
 // @ts-expect-error
-export const silenced = (o: Option<number>) => o.isSome();
+export const silenced = (o: Option<number>) => o.toArray();
+import { firstOf } from "./ext";
+export const viaExtension = [1, 2].firstOf().toArray();
+const first = [1, 2].firstOf();
+export const viaVariable = first.getOrElse(() => 0);
+import { type Show } from "@typesugar/std";
+/** @impl Show<Option<number>> */
+export const shown: Show<Option<number>> = { show: (o) => String(o.getOrElse(() => 0)) };
+import { metres } from "two-builds";
+export const sum = metres(1).plus(metres(2));
+`,
+          "ext.ts": `import "typesugar/required";
+import { None, Some, type Option } from "@typesugar/fp";
+/** @extension */
+export function firstOf<A>(xs: readonly A[]): Option<A> {
+  return xs.length > 0 ? Some(xs[0]!) : None;
+}
 `,
         },
         { options: node10 }
       );
+      // Where `exports` offers other declaration files than node10 finds.
+      const library = {
+        name: "two-builds",
+        version: "1.0.0",
+        types: "./index.d.ts",
+        exports: { ".": "./esm/index.js", "./units": "./esm/length.js" },
+      };
+      const declarations = `/** @opaque number */
+export interface Metres { plus(other: Metres): Metres; }
+export declare function metres(n: number): Metres;
+export declare function plus(a: Metres, b: Metres): Metres;
+`;
+      fs.mkdirSync(path.join(dir, "node_modules/two-builds/esm"), { recursive: true });
+      write("node_modules/two-builds/package.json", JSON.stringify(library));
+      for (const folder of ["", "esm/"]) {
+        write(`node_modules/two-builds/${folder}length.d.ts`, declarations);
+        write(
+          `node_modules/two-builds/${folder}index.d.ts`,
+          `export { metres } from "./length";\n`
+        );
+      }
+      const watched = async () => {
+        const watcher = watch();
+        const output = await watcher.cycle();
+        watcher.stop();
+        return { output };
+      };
       const runs = await Promise.all([
         cli("check"),
         cli("check", "--check=expanded"),
         cli("build"),
+        watched(),
       ]);
       for (const { output } of runs) {
         const places = [...output.matchAll(/a\.ts[:(](\d+)[:,](\d+).*?TS(\d+)/g)];
         expect(places.map(([, line, column, code]) => `${line}:${column} ${code}`).sort()).toEqual([
+          "10:34 9228",
+          "13:68 9228",
+          "15:30 9228",
           "3:46 9228",
           "3:64 9228",
+          "8:46 9228",
         ]);
         expect(output).toContain(`"node10" doesn't read the "exports" of '@typesugar/fp'`);
         expect(output).toContain(`"nodenext"`);
@@ -78,12 +126,14 @@ export const silenced = (o: Option<number>) => o.isSome();
       const file = path.join(dir, "a.ts");
       const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict: true });
       const found = [...pipeline.transform(file).diagnostics, ...pipeline.strictTypecheck()];
-      expect(found.map((d) => d.code)).toEqual([9228, 9228]);
+      expect(found.map((d) => d.code)).toEqual(Array(6).fill(9228));
       const server = new TsServer(dir, writePluginProbe(dir));
       try {
         server.open(file);
         const shown = await server.semanticDiagnostics(file);
-        expect(shown.map((d) => `${d.start.line} ${d.code}`)).toEqual(["3 9228", "3 9228"]);
+        expect(shown.map((d) => `${d.start.line} ${d.code}`)).toEqual(
+          [3, 3, 8, 10, 13, 15].map((line) => `${line} 9228`)
+        );
       } finally {
         await server.exit();
       }

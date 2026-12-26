@@ -105,6 +105,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  TS9228,
   TS9706,
   TS9232,
   isLinkedSource,
@@ -538,6 +539,11 @@ function notReportedAsWritten(
   };
   const reported = new Set(writtenTs.flatMap(sameError));
   return expanded.filter((d) => !sameError(d).some((k) => reported.has(k)));
+}
+
+/** The members the macros reported as left in the code, which the expanded check finds there too. */
+function unerasedMembers(macroDiagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
+  return macroDiagnostics.filter((d) => d.code === TS9228.code);
 }
 
 /**
@@ -1104,11 +1110,12 @@ function build(options: CliOptions): void {
     // already reports is not repeated by the expanded check: not at the same
     // place, nor with the same message on the same line.
     const writtenTs = texts.diagnostics(tsDiagnostics);
+    const writtenMacro = texts.diagnostics(macroDiagnostics);
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
       ...writtenTs,
-      ...notReportedAsWritten(writtenTs, strictDiagnostics),
-      ...texts.diagnostics(macroDiagnostics),
+      ...notReportedAsWritten([...writtenTs, ...unerasedMembers(writtenMacro)], strictDiagnostics),
+      ...writtenMacro,
       ...declarationDiagnostics,
     ]);
   }
@@ -1275,7 +1282,8 @@ function watch(options: CliOptions): void {
   let suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReadonlySet<string>>();
-  let printedTs: ts.Diagnostic[] = [];
+  // What this cycle printed that its expanded check may find again.
+  let alreadyPrinted: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Keeps what the macros reported in a file until it is expanded again.
   const crossFileEmitter = new CrossFileEmitter(() => transformerState.takeDiagnostics());
@@ -1363,7 +1371,7 @@ function watch(options: CliOptions): void {
         if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
         return result.diagnostics;
       }
-      return notReportedAsWritten(printedTs, result.diagnostics);
+      return notReportedAsWritten(alreadyPrinted, result.diagnostics);
     } catch (e: unknown) {
       // Watch keeps running; say what this cycle didn't check.
       console.error(
@@ -1503,7 +1511,7 @@ function watch(options: CliOptions): void {
       for (const d of kept.slice(1)) {
         const extra = texts.diagnostic(d);
         if (extra) {
-          printedTs.push(extra);
+          alreadyPrinted.push(extra);
           report([extra]);
         }
       }
@@ -1511,7 +1519,7 @@ function watch(options: CliOptions): void {
       // Undefined for one on the comprehension preprocessor's own tag.
       const written = texts.diagnostic(diagnostic);
       if (written) {
-        printedTs.push(written);
+        alreadyPrinted.push(written);
         report([written]);
       }
     },
@@ -1521,7 +1529,7 @@ function watch(options: CliOptions): void {
       if (diagnostic.code === 6031 || diagnostic.code === 6032) {
         reportedErrors = 0;
         suppressed = [];
-        printedTs = [];
+        alreadyPrinted = [];
       }
       // TypeScript's summary, "Found N errors. Watching for file changes."
       // (6193 / 6194): replaced by the count of what was printed. It comes
@@ -1634,14 +1642,13 @@ function watch(options: CliOptions): void {
       // program's rewritten files; the summary counts both.
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
-      const macroErrors = crossFileEmitter.diagnostics();
+      const macroErrors = texts.diagnostics(expandedMode ? [] : crossFileEmitter.diagnostics());
+      alreadyPrinted.push(...unerasedMembers(macroErrors));
       report(
         dedupeDiagnostics([
           ...texts.labelDiagnostics(program),
-          ...texts.diagnostics([
-            ...labelExpressionHints(program, options.verbose),
-            ...(expandedMode ? [] : macroErrors),
-          ]),
+          ...texts.diagnostics(labelExpressionHints(program, options.verbose)),
+          ...macroErrors,
         ])
       );
       return result;

@@ -266,37 +266,13 @@ export function packageSpecifierResolvingTo(
 }
 
 /**
- * Does only `"moduleResolution": "node10"`, which doesn't read a package's `exports`, keep
- * `target` from having a specifier? Asked as the package would import itself, under `bundler`.
+ * Is `target`, which no specifier was found for, in a package whose `exports` this program doesn't
+ * read (`"moduleResolution": "node10"`)? Another setting may take other declaration files from the
+ * package, so whether it would give one can't be asked about `target`.
  */
 export function isHiddenByNode10(program: ts.Program, target: ts.SourceFile): boolean {
-  const host = resolutionHost();
-  if (!host || !isNode10Resolution(program.getCompilerOptions())) return false;
-  const pkg = packageOf(program, target.fileName);
-  if (!pkg || pkg.json.exports === undefined) return false;
-  const options: ts.CompilerOptions = {
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-  };
-  const { fileName } = target;
-  return packageCandidates(pkg, fileName).some((candidate) =>
-    ([ts.ModuleKind.ESNext, ts.ModuleKind.CommonJS] as const).some((mode) => {
-      const from = `${pkg.root}/index.ts`;
-      const { resolvedModule } = ts.resolveModuleName(
-        candidate,
-        from,
-        options,
-        host,
-        undefined,
-        undefined,
-        mode
-      );
-      return (
-        resolvedModule &&
-        normalizeSlashes(resolvedModule.resolvedFileName) === normalizeSlashes(fileName)
-      );
-    })
-  );
+  if (!isNode10Resolution(program.getCompilerOptions())) return false;
+  return packageOf(program, target.fileName)?.json.exports !== undefined;
 }
 
 /** The module that an import or export of `consumer` names, if the checker has its source. */

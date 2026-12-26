@@ -2162,6 +2162,18 @@ function isTakenWhole(
     });
 }
 
+/** What `call` is called on; undefined when it can't be told. */
+function writtenReceiverType(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  call: MethodCall
+): ts.Type | undefined {
+  const type = receiverTypeAt(ctx, call);
+  if (ctx.isTypeReliable(type)) return type;
+  // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
+  return sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, call).type;
+}
+
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -2189,9 +2201,9 @@ export function tryRewriteOpaqueMethodCall(
   // The checker can't type a macro-synthesized receiver (CLAUDE.md).
   if (!isProgramNode(receiver)) return undefined;
 
-  let receiverType: ts.Type;
+  let receiverType: ts.Type | undefined;
   try {
-    receiverType = receiverTypeAt(ctx, node as MethodCall);
+    receiverType = writtenReceiverType(ctx, resolveExtensionFromImports, node as MethodCall);
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -2199,12 +2211,7 @@ export function tryRewriteOpaqueMethodCall(
     );
     return undefined;
   }
-  // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
-  if (!ctx.isTypeReliable(receiverType)) {
-    const { type } = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
-    if (!type) return undefined;
-    receiverType = type;
-  }
+  if (!receiverType) return undefined;
 
   // Matched by the declarations the receiver's type resolves to, not by name:
   // an unrelated `class Option` is never rewritten.
@@ -2318,6 +2325,7 @@ export function tryRewriteOpaqueMethodCall(
 export function reportUnreachableOpaqueMethod(
   ctx: MacroContextImpl,
   resolveMacroFromSymbol: ResolveMacroFn,
+  resolveExtensionFromImports: ResolveExtensionFn,
   node: ts.CallExpression
 ): void {
   if (!ts.isPropertyAccessExpression(node.expression)) return;
@@ -2329,8 +2337,8 @@ export function reportUnreachableOpaqueMethod(
 
   let entry: TypeRewriteEntry | undefined;
   try {
-    const type = receiverTypeAt(ctx, node as MethodCall);
-    [entry] = getMemberRewrites(ctx.program, type, method, isUnreachable);
+    const type = writtenReceiverType(ctx, resolveExtensionFromImports, node as MethodCall);
+    if (type) [entry] = getMemberRewrites(ctx.program, type, method, isUnreachable);
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -2350,7 +2358,8 @@ export function reportUnreachableOpaqueMethod(
     )
     .help(
       `In tsconfig.json, set "module" and "moduleResolution" to "nodenext" or "node16" (both fit a CommonJS project)`,
-      `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`
+      `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`,
+      `If '.${method}()' is still an error or fails at run time after that, no entry of '${library}' exports its function: tell its author`
     )
     .emit();
 }

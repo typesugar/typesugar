@@ -1701,7 +1701,12 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
-      reportUnreachableOpaqueMethod(this.ctx, this.resolveMacroFromSymbol.bind(this), node);
+      reportUnreachableOpaqueMethod(
+        this.ctx,
+        this.resolveMacroFromSymbol.bind(this),
+        this.resolveExtensionFromImports.bind(this),
+        node
+      );
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),
