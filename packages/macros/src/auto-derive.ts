@@ -316,15 +316,16 @@ export interface GenericDerivation {
    * Whether the strategy can build a field of this type, by running its own
    * field generator without side effects. Consulted when
    * {@link hasFieldInstance} rejects the field's type text (an alias of
-   * `number[]`, a type with an instance in scope). @internal
+   * `number[]`, a type with an instance in scope). As for the generator, the
+   * `undefined` of an `optional` field isn't part of the type written for it. @internal
    */
-  probeField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+  probeField?(ctx: MacroContext, fieldType: ts.Type, optional?: boolean): boolean;
 
   /**
    * As `probeField`, for a strategy that looks up instances only for primitives,
    * arrays and tuples: a field of any other type is refused by its text. @internal
    */
-  probeOwnField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+  probeOwnField?(ctx: MacroContext, fieldType: ts.Type, optional?: boolean): boolean;
 
   /**
    * The strategy uses generic instances (`eqSet`, for a `Set<Money>`). This is what
@@ -993,6 +994,7 @@ function deriveViaGeneric(
     fieldName: string,
     fieldType: string,
     fieldTsType: ts.Type | undefined,
+    optional: boolean | undefined,
     variant?: string
   ): boolean => {
     const tc = strategy.fieldTypeclass!;
@@ -1005,7 +1007,7 @@ function deriveViaGeneric(
       deriveState.lacking = undefined;
       let failure: Failure | undefined;
       try {
-        hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType));
+        hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType, optional));
         failure = deriveState.lacking && lastMissed(deriveState.lacking);
       } catch (e) {
         if (!isFieldFailure(e)) throw e;
@@ -1018,7 +1020,7 @@ function deriveViaGeneric(
       if (ref) via = ` (instance ${ref})`;
     }
     if (!hasInstance && fieldTsType && strategy.probeOwnField) {
-      hasInstance = inField(fieldName, () => strategy.probeOwnField!(ctx, fieldTsType));
+      hasInstance = inField(fieldName, () => strategy.probeOwnField!(ctx, fieldTsType, optional));
       if (hasInstance) noteFirstDerived();
     }
     genericMetaAttempt.children!.push({
@@ -1039,14 +1041,17 @@ function deriveViaGeneric(
   if (strategy.fieldTypeclass && meta.kind === "product" && meta.fieldTypes && meta.fieldNames) {
     let allFieldsOk = true;
     for (let i = 0; i < meta.fieldTypes.length; i++) {
-      if (!checkField(meta.fieldNames[i], meta.fieldTypes[i], types?.fieldTypes[i])) {
+      const [type, optional] = [types?.fieldTypes[i], types?.optional[i]];
+      if (!checkField(meta.fieldNames[i], meta.fieldTypes[i], type, optional)) {
         allFieldsOk = false;
       }
     }
     for (const f of strategy.handles?.product?.includes("named-symbol")
       ? unlistedSymbols(ctx, meta)
       : []) {
-      if (!checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type)) allFieldsOk = false;
+      if (!checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, f.optional)) {
+        allFieldsOk = false;
+      }
     }
     if (!allFieldsOk) {
       genericMetaAttempt.result = "rejected";
@@ -1073,7 +1078,8 @@ function deriveViaGeneric(
       if (variantInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
       const variant = meta.variants?.[vi]?.typeName;
       const missing = variantFields(ctx, vt, meta.discriminant!).filter(
-        (f) => !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, variant)
+        (f) =>
+          !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, f.optional, variant)
       );
       if (missing.length > 0) allFieldsOk = false;
       else deriveState.passedOver.length = passedOver;
@@ -1570,11 +1576,12 @@ function functionFieldsIn(
     .map((p) => ({
       name: unnamedProperty(p) ? checker.symbolToString(p) : p.name,
       type: checker.getTypeOfSymbol(p),
+      isOptional: !!(p.flags & ts.SymbolFlags.Optional),
     }))
     .filter((p) => holdsFunction(ctx, p.type))
     .flatMap((p) => {
       const before = deriveState.passedOver.length;
-      const hasInstance = strategy.probeField?.(ctx, p.type);
+      const hasInstance = strategy.probeField?.(ctx, p.type, p.isOptional);
       const passedOver = deriveState.passedOver.splice(before);
       return hasInstance
         ? []
@@ -2264,7 +2271,7 @@ function eqExpr(
   const nullable = isNullable || optional;
   const own = ownRef(ctx, STD_EQ, t, {
     ...options,
-    inPlace: () => inPlaceOnly(() => eqExpr(ctx, t, x, y, { probe: true }) !== null),
+    inPlace: () => inPlaceOnly(() => eqExpr(ctx, t, x, y, { probe: true, optional }) !== null),
   });
   if (own) {
     const call = `${own.ref}.equals(${x}, ${y})`;
@@ -2616,7 +2623,7 @@ registerBuiltinDerivation("Show", {
   handles: { product: ["named-symbol", "call"], variant: ["index"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
-  probeOwnField: (ctx, t) => showExprOf(ctx, t, "a", { probe: true }) !== null,
+  probeOwnField: (ctx, t, optional) => showExprOf(ctx, t, "a", { probe: true, optional }) !== null,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
@@ -2661,7 +2668,7 @@ registerBuiltinDerivation("Eq", {
   fieldTypeclass: STD_EQ,
   rejectsFunctionFields: true,
   handles: { product: ["named-symbol"], variant: ["named-symbol"] },
-  probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", { probe: true }) !== null,
+  probeField: (ctx, t, optional) => eqExpr(ctx, t, "a", "b", { probe: true, optional }) !== null,
   probesSumFields: true,
   takeApart: eqApart,
 
@@ -2820,7 +2827,7 @@ registerBuiltinDerivation("Hash", {
   handles: { product: ["named-symbol"], variant: ["named-symbol"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
-  probeOwnField: (ctx, t) => hashExprOf(ctx, t, "a", { probe: true }) !== null,
+  probeOwnField: (ctx, t, optional) => hashExprOf(ctx, t, "a", { probe: true, optional }) !== null,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
@@ -4768,7 +4775,8 @@ registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: STD_SEMIGROUP,
   rejectsFunctionFields: true,
-  probeField: (ctx, t) => combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", { probe: true }) !== null,
+  probeField: (ctx, t, optional) =>
+    combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", { probe: true, optional }) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {
@@ -4806,9 +4814,9 @@ registerBuiltinDerivation("Monoid", {
   fieldTypeclass: STD_MONOID,
   dependsOn: [STD_SEMIGROUP],
   rejectsFunctionFields: true,
-  probeField: (ctx, t) =>
-    combineExpr(ctx, STD_MONOID, t, "a", "b", { probe: true }) !== null &&
-    emptyExpr(ctx, t, { probe: true }) !== null,
+  probeField: (ctx, t, optional) =>
+    combineExpr(ctx, STD_MONOID, t, "a", "b", { probe: true, optional }) !== null &&
+    emptyExpr(ctx, t, { probe: true, optional }) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {

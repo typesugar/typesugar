@@ -870,3 +870,40 @@ export { eqAnyPair };
   expect(said).toBe("");
   expect(code).toMatch(/is = same\(row\.names, row\.names, \w*Names\w*\.Eq\)/);
 });
+
+describe("an optional field, whose type is the one written for it", () => {
+  const maybe = (tc: string, type: string): string =>
+    `/** @impl */ const maybe: ${tc}<${type} | undefined> = {} as any;`;
+  const said = (tc: string, type: string, uses: string): string =>
+    mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { ${tc} } from "@typesugar/std";
+export interface X { run: { n: number } }
+${maybe(tc, type)}
+/** @derive(${tc}) */ export ${uses}
+`,
+    }).said;
+
+  // `undefined` isn't part of the field's type, so this is no instance for it: TS9106 names the one to have.
+  it.each([
+    ["Eq", "X", "interface W { a?: X }"],
+    ["Eq", "X", `type W = { kind: "a"; a?: X } | { kind: "b" };`],
+  ])("a derived %s has no use for an instance for %s | undefined: %s", (tc, type, uses) => {
+    expect(said(tc, type, uses)).toContain(`: ${tc}<${type}> — no instance in scope`);
+  });
+
+  it.each([
+    ["Semigroup", "X"],
+    ["Monoid", "X"],
+    ["Show", "[number, X]"],
+    ["Hash", "[number, X]"],
+  ])("nor has a derived %s for %s | undefined", (tc, type) => {
+    const text = said(tc, type, `interface W { a?: ${type} }`);
+    expect(text).toContain(`Cannot derive ${tc} for 'W'`);
+    expect(text).not.toContain("strategy returned null");
+  });
+
+  it("but one whose type is written with undefined does", () => {
+    expect(said("Eq", "X", "interface W { a: X | undefined }")).toBe("");
+  });
+});
