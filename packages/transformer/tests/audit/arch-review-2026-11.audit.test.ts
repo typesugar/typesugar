@@ -154,7 +154,7 @@ import { derive, Eq } from "@typesugar/std";
 @derive(Eq)
 export class P { x = 1; }
 `);
-    expect(r.code).not.toMatch(/namespace P|P\.Eq|equals:/);
+    expect(r.code).not.toMatch(/namespace P|P\.Eq|equals\(/);
   });
 
   it("derive: the JSDoc @derive tag is not expanded either", () => {
@@ -163,7 +163,7 @@ import { Eq } from "@typesugar/std";
 /** @derive Eq */
 export interface P { x: number; }
 `);
-    expect(r.code).not.toMatch(/namespace P|equals:/);
+    expect(r.code).not.toMatch(/namespace P|equals\(/);
   });
 
   it("typeclasses: summon() stays a call", () => {

@@ -125,12 +125,12 @@ export const eq = summon<Eq<Names>>();`;
         `import { Eq, eqString } from "@typesugar/std";\n${CASELESS}\nexport { eqString, caseless };\n${DERIVED}`
       )
     );
-    const eqOf = (code: string) =>
-      /^.*\bequals: .*$/m.exec(code.slice(code.indexOf("Names.Eq")))?.[0];
+    const eqOf = (code: string) => /\bequals\(a: Names[^]*?\bnotEquals\(/.exec(code)?.[0];
     expect(transformErrors(plain)).toEqual({});
     expect(transformErrors(untagged)).toEqual({});
     expect(untagged.code["main.ts"]).toContain(`a.name === b.name`);
     expect(untagged.code["main.ts"]).toContain(`!(__e0 === b.names[__i0])`);
+    expect(eqOf(plain.code["main.ts"])).toContain("a.name === b.name");
     expect(eqOf(untagged.code["main.ts"])).toBe(eqOf(plain.code["main.ts"]));
   });
 

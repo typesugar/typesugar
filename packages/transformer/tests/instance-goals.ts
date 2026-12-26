@@ -193,7 +193,7 @@ export function answersOf(name: string, use: Use): (GoalAnswer & { raw: string[]
   return goals.map(({ name: goal, type, expected }) => {
     const { failed, more, raw } = saidOf(said, goal);
     const made = output.get(goal) ?? "nothing";
-    const isCopy = made.includes("=>") || made.startsWith("{");
+    const isCopy = made.includes("=>") || /^\(?\{/.test(made);
     const actual = [failed ?? (isCopy ? `no instance: ${type}` : made), ...new Set(more)].join(
       " | "
     );
@@ -298,7 +298,7 @@ export function usesIn(
         ts.isPropertyAccessExpression(node) && node.expression.getText() === "a" && node.name.text;
       if (field) {
         let whole: ts.Node = node;
-        while (!ts.isArrowFunction(whole.parent) && !isFieldEnd(whole)) whole = whole.parent;
+        while (!isResult(whole) && !isFieldEnd(whole)) whole = whole.parent;
         if (!uses.has(field)) uses.set(field, useOf(whole));
         return;
       }
@@ -311,15 +311,21 @@ export function usesIn(
         parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
       let top: ts.Node = node;
       while (ts.isBinaryExpression(top.parent)) top = top.parent;
-      return (isAnd && ts.isArrowFunction(top.parent)) || ts.isPropertyAssignment(parent);
+      return (isAnd && isResult(top)) || ts.isPropertyAssignment(parent);
     };
+    const isResult = ({ parent }: ts.Node): boolean =>
+      ts.isReturnStatement(parent) || ts.isArrowFunction(parent);
     const method = methodOf(instance);
     if (method) read(method);
     return uses;
   };
+  /** A function apart gives its instance as arrow functions, a companion as methods. */
   const methodOf = (instance: ts.Node): ts.Node | undefined =>
-    ts.isPropertyAssignment(instance) && /^(equals|clone)$/.test(instance.name.getText())
-      ? instance.initializer
+    (ts.isPropertyAssignment(instance) || ts.isMethodDeclaration(instance)) &&
+    /^(equals|clone)$/.test(instance.name.getText())
+      ? ts.isMethodDeclaration(instance)
+        ? instance.body
+        : instance.initializer
       : ts.forEachChild(instance, methodOf);
   return (name, typeclass, fields) => {
     const companion = companions.get(`${name}.${typeclass}`);
