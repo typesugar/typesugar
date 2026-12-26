@@ -14,17 +14,28 @@ import { describe, it, expect } from "vitest";
 import type { MacroContext } from "@typesugar/core";
 import { pipeMacro, composeMacro } from "./operators.js";
 
-function stubCtx(): MacroContext {
+/** What the macros use of a context, for a program of the one file. */
+function contextOf(program: ts.Program): MacroContext {
   let n = 0;
   return {
+    program,
+    typeChecker: program.getTypeChecker(),
+    sourceFile: program.getSourceFile("a.ts"),
     factory: ts.factory,
     reportError() {},
     generateUniqueName: (p: string) => ts.factory.createIdentifier(`${p}_${++n}`),
   } as unknown as MacroContext;
 }
 
-function parseArgs(src: string): ts.Expression[] {
-  const sf = ts.createSourceFile("a.ts", `f(${src});`, ts.ScriptTarget.Latest, true);
+function programOf(code: string): ts.Program {
+  const options = { noLib: true, types: [] };
+  const host = ts.createCompilerHost(options, true);
+  host.getSourceFile = (name, version) =>
+    name === "a.ts" ? ts.createSourceFile(name, code, version, true) : undefined;
+  return ts.createProgram(["a.ts"], options, host);
+}
+
+function argumentsIn(sf: ts.SourceFile): ts.Expression[] {
   const call = (sf.statements[0] as ts.ExpressionStatement).expression as ts.CallExpression;
   return [...call.arguments];
 }
@@ -35,9 +46,10 @@ function run(
   argsSrc: string,
   env: Record<string, unknown>
 ): { value: unknown; printed: string } {
-  const args = parseArgs(argsSrc);
+  const ctx = contextOf(programOf(`f(${argsSrc});`));
+  const args = argumentsIn(ctx.sourceFile);
   const call = ts.factory.createCallExpression(ts.factory.createIdentifier("m"), undefined, args);
-  const out = macro.expand(stubCtx(), call, args);
+  const out = macro.expand(ctx, call, args);
   const printed = ts
     .createPrinter()
     .printNode(
