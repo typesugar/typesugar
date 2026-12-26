@@ -107,6 +107,8 @@ function filesOf(folder: string, under = ""): Record<string, string> {
 
 interface Run {
   code: number | null;
+  stdout: string;
+  /** What it wrote to stdout, then to stderr. */
   output: string;
 }
 
@@ -117,11 +119,12 @@ function runCli(dir: string, args: string[], env: Record<string, string> = {}): 
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
+    // One after the other: what comes first from two pipes is up to the system.
+    let [stdout, stderr] = ["", ""];
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("close", (code) => resolve({ code, stdout, output: stdout + stderr }));
   });
 }
 
@@ -1019,7 +1022,7 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       expect(code).toBe(1);
     }
     expect(runs[0].output).toContain("error TS9706");
-    const { diagnostics } = JSON.parse(runs[1].output.replace(/^[^{]*/, ""));
+    const { diagnostics } = JSON.parse(runs[1].stdout);
     expect(diagnostics).toEqual([expect.objectContaining({ code: "TS9706", severity: "error" })]);
     // Nothing is written from what the macro made: no output, declarations or cache.
     const written = ["out", "cache", ".typesugar-cache"]
