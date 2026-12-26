@@ -444,6 +444,16 @@ import { first, mapTo } from "./generic-ext";
 [1, 2, 3].mapTo("x"); // ["x", "x", "x"]
 ```
 
+An extension can take a typeclass instance that is [filled in at each call](./typeclasses.md#generic-functions-implicit). The method call gets the instance that the function call gets:
+
+```typescript
+export function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
+  return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
+}
+
+users.uniq(); // uniq(users, User.Eq)
+```
+
 ### Chains through generic extensions
 
 A chain such as `users.sortBy(byScore).groupBy(byGroup)` is rewritten from the inside out:

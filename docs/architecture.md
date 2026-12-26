@@ -124,6 +124,8 @@ visit(node)
 
 For `CallExpression` nodes, the order of checks matters: expression macros are checked first, then `= implicit()` parameter resolution, then extension methods, then auto-specialization.
 
+An extension call that leaves an `= implicit()` parameter doesn't reach the visitor as a method call. The instance depends on the type arguments TypeScript infers, and TypeScript infers none for a method it doesn't know, or for a call the transformer makes. So `FunctionCalls` (`packages/transformer-core/src/function-calls.ts`) writes `p.same(q)` as `same(p, q)` in the text, and the build continues with a program of that text. A source map leads back to the code as written. A project without such calls keeps its first program.
+
 ### Key Methods
 
 | Method                        | Purpose                                            |
