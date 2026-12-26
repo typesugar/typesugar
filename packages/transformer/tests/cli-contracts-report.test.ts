@@ -37,6 +37,16 @@ export function total(xs: Vec<Positive, number>): number {
   requires: forall(xs, (x) => x > 0);
   return xs.reduce((sum, x) => sum + x, 0);
 }
+
+import { cfg } from "typesugar";
+// Not in the JavaScript, so not in the report.
+export const debug = cfg("nope", () => {
+  function half(n: number): number {
+    requires: n > 7;
+    return n / 2;
+  }
+  return half(unsafeRefine<Positive>(8));
+}, null);
 `;
 
 describe.runIf(hasBuild)("typesugar check --contracts-report", () => {

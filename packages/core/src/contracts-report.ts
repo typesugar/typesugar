@@ -10,6 +10,7 @@
  */
 
 import type * as ts from "typescript";
+import { recordUndo } from "./pass-state.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
 /** A place in a program's source file. */
@@ -134,17 +135,28 @@ function storeFor(program: ts.Program): ReportStore {
   return store;
 }
 
+/** Taken back for code that isn't in the JavaScript, whose checks nothing runs. */
+function record<T>(records: Map<string, T>, key: string, value: T): void {
+  const before = records.get(key);
+  records.set(key, value);
+  recordUndo(() => {
+    if (before === undefined) records.delete(key);
+    else records.set(key, before);
+  });
+}
+
 /** Keyed by place, so transforming a file twice records it once. */
 const siteKey = (site: ReportSite, what: string) => `${site.file.fileName}\0${site.start}\0${what}`;
 
 export function recordContractCondition(
   program: ts.Program,
-  record: ContractConditionRecord
+  condition: ContractConditionRecord
 ): void {
   // Conditions made by another macro share a place: their owner's. Two with one
   // text can end differently, and the kept one must not hide the removed one.
-  const what = [record.kind, record.owner, record.condition, record.outcome].join("\0");
-  storeFor(program).conditions.set(siteKey(record, what), record);
+  const { kind, owner, outcome } = condition;
+  const what = [kind, owner, condition.condition, outcome].join("\0");
+  record(storeFor(program).conditions, siteKey(condition, what), condition);
 }
 
 const writtenKey = (at: { file: string; start: number }): string => `${at.file}\0${at.start}`;
@@ -157,9 +169,9 @@ export function countContractCalls(
   storeFor(program).counted.add(writtenKey(condition));
 }
 
-export function recordContractCall(program: ts.Program, record: ContractCallRecord): void {
-  const what = record.written ? writtenKey(record.written) : record.condition;
-  storeFor(program).calls.set(siteKey(record, what), record);
+export function recordContractCall(program: ts.Program, call: ContractCallRecord): void {
+  const what = call.written ? writtenKey(call.written) : call.condition;
+  record(storeFor(program).calls, siteKey(call, what), call);
 }
 
 function countsOf(calls: readonly ContractCallRecord[]): CallSiteCounts {
@@ -186,8 +198,8 @@ function publishedRequires(calls: readonly ContractCallRecord[]): PublishedRequi
     }));
 }
 
-export function recordUncheckedRoute(program: ts.Program, record: UncheckedRouteRecord): void {
-  storeFor(program).uncheckedRoutes.set(siteKey(record, record.route), record);
+export function recordUncheckedRoute(program: ts.Program, route: UncheckedRouteRecord): void {
+  record(storeFor(program).uncheckedRoutes, siteKey(route, route.route), route);
 }
 
 /** Everything recorded for `program`, in file and source order. */

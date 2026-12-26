@@ -290,11 +290,11 @@ The expanded code is type-checked, and declarations are written from it. An expa
 import { checkAsWritten } from "@typesugar/core";
 
 expand(ctx, callExpr, args) {
-  return checkAsWritten(compute(args[0]));
+  return checkAsWritten(compute(args[0]), { unused: [args[0]] });
 }
 ```
 
-If the expansion leaves out an argument, list it in the second parameter:
+List every argument that isn't in the expansion in the second parameter, as `args[0]` is here:
 
 | Field    | For an argument that is                      | What the check reads                   |
 | -------- | -------------------------------------------- | -------------------------------------- |
