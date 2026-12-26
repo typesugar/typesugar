@@ -62,6 +62,7 @@ import {
   type StandaloneExtensionInfo,
   declaresGlobals,
   declaringFiles,
+  forEachDescendant,
   isDeclaredOnlyInDefaultLib,
   type TypeArguments,
 } from "@typesugar/core";
@@ -1171,6 +1172,43 @@ export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
     }
     return false;
   });
+}
+
+/**
+ * Can a member `name` be one of those ({@link isGlobalAugmentationStub})? By the names in the
+ * `declare global` blocks of the program, which few methods have, and without the checker.
+ */
+export function mayBeGlobalAugmentationStub(program: ts.Program, name: string): boolean {
+  const files = getOrCreateWeak(filesWithGlobals, program, () =>
+    program
+      .getSourceFiles()
+      .filter((file) => !program.isSourceFileDefaultLibrary(file) && declaresGlobals(file))
+  );
+  // A file's syntax is only read where its text has the name (PEP-072).
+  return files.some(
+    (file) =>
+      file.text.includes(name) &&
+      getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file)).has(name)
+  );
+}
+
+const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();
+const namesInGlobals = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+
+function findNamesInGlobals(file: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (statement: ts.Statement): void => {
+    if (!ts.isModuleDeclaration(statement)) return;
+    if (statement.flags & ts.NodeFlags.GlobalAugmentation) {
+      forEachDescendant(statement, (node) => {
+        if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) names.add(node.text);
+      });
+    } else if (statement.body && ts.isModuleBlock(statement.body)) {
+      statement.body.statements.forEach(visit); // `declare module "x" { global { … } }`
+    }
+  };
+  file.statements.forEach(visit);
+  return names;
 }
 
 /**

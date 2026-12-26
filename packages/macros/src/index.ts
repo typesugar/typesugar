@@ -334,6 +334,7 @@ export {
   type ExtensionImportUses,
   checkImportedSymbolForExtension,
   isGlobalAugmentationStub,
+  mayBeGlobalAugmentationStub,
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";

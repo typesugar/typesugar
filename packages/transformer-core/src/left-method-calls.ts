@@ -23,6 +23,7 @@ import {
   findLocalExtensionMatches,
   hasExtensionNamed,
   isGlobalAugmentationStub,
+  mayBeGlobalAugmentationStub,
   operatorActivation,
 } from "@typesugar/macros";
 
@@ -75,17 +76,20 @@ export function leftGlobalCalls(params: {
     const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };
     const expanded = { checker, program: B, sourceFile: file, warn };
     const named = new Map<string, boolean>();
-    /** Few names are an extension's: that is asked first, once, as each method is a question to the checker. */
-    const isExtensions = (name: string): boolean => {
-      if (!named.has(name)) named.set(name, hasExtensionNamed(written, name));
-      return named.get(name)!;
+    /** Few names are both. That is asked first, and once, as each method is a question to the checker. */
+    const canBeLeft = (name: string): boolean => {
+      const known = named.get(name);
+      if (known !== undefined) return known;
+      const can = mayBeGlobalAugmentationStub(B, name) && hasExtensionNamed(written, name);
+      named.set(name, can);
+      return can;
     };
     forEachDescendant(file, (node) => {
       if (!ts.isCallExpression(node)) return;
       const callee = skipWrappers(node.expression);
       if (!ts.isPropertyAccessExpression(callee)) return;
       const { name, expression: value } = callee;
-      if (!isExtensions(name.text)) return;
+      if (!canBeLeft(name.text)) return;
       const method = checker.getSymbolAtLocation(name);
       if (!method || !isGlobalAugmentationStub(method)) return;
 
