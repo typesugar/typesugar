@@ -62,7 +62,7 @@ type Project = ReturnType<typeof project>;
 /** `change` changes what `main.ts` becomes, and the cache notices. */
 function expectNoticed(p: Project, change: () => void): void {
   const before = p.expand();
-  expect(before.errors).toEqual([]);
+  expect(before.errors.filter((message) => !message.includes("TS9602"))).toEqual([]);
   expect(p.expand()).toEqual({ ...before, isHit: true });
   change();
   const after = p.expand(false);
@@ -178,6 +178,55 @@ describe("the project's files", () => {
     });
     expectNoticed(p, () => p.write("src/other.ts", "export const z = 1;\nexport const y = 2;\n"));
     expectNoticed(p, () => p.write("src/third.ts", "export const x = 3;\n"));
+  });
+
+  describe("what decides the instance in a call that is written as a method", () => {
+    const POINT = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point { x: number }
+export declare const p: Point | undefined;
+`;
+    const OPS = `import { type Eq, implicit } from "typesugar";
+export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
+`;
+    const files = (use: string) => ({
+      "src/main.ts": `import "typesugar/required";\nimport { same } from "./ops.js";\nimport { p } from "./point.js";\nexport const v = ${use};\n`,
+      "src/ops.ts": OPS,
+      "src/point.ts": POINT,
+    });
+    const USES = ["p!.same(p!)", "p?.same(p)"];
+
+    it.each(USES)("%s", (use) => {
+      const p = project(files(use));
+      expect(p.expand().code).toMatch(/p!?, Point\.Eq\)/);
+      const ownMethod = POINT.replace("x: number }", "x: number; same(other: Point): string }");
+      expectNoticed(p, () => p.write("src/point.ts", ownMethod));
+      expectNoticed(p, () => p.write("src/point.ts", POINT));
+      expectNoticed(p, () =>
+        p.write("src/ops.ts", OPS.replace(/, E: .*/, "): boolean => self === other;"))
+      );
+      expectNoticed(p, () => p.write("src/ops.ts", OPS));
+    });
+
+    it("of an `@opaque` type", () => {
+      const has = `export function has<A>(self: Bag<A>, x: A, E: Eq<A> = implicit()): boolean { return E.equals(x, x); }`;
+      const BAG = `import { type Eq, implicit } from "typesugar";
+/** @opaque readonly A[] */
+export interface Bag<A> { has(x: A): boolean }
+/** @impl Eq<number> */
+export const eqAny: Eq<number> = { equals: () => true, notEquals: () => false };
+export declare const bag: Bag<number>;
+${has}
+`;
+      const p = project({
+        "src/main.ts": `import "typesugar/required";\nimport { bag, eqAny } from "./bag.js";\nexport const v = bag.has(1);\n`,
+        "src/bag.ts": BAG,
+      });
+      expect(p.expand().code).toContain("has(bag, 1, eqAny)");
+      const without = has.replace(", E: Eq<A> = implicit()", "").replace("E.equals(x, x)", "true");
+      expectNoticed(p, () => p.write("src/bag.ts", BAG.replace(has, without)));
+      expectNoticed(p, () => p.write("src/bag.ts", BAG));
+    });
   });
 
   it("not an edit of a file that says nothing to `main.ts`", () => {

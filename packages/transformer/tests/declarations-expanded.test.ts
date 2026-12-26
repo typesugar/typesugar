@@ -109,6 +109,19 @@ function expectLibraryDeclarations(dts: string): void {
   expect(dts).not.toMatch(/typesugar|FluentMatch|\bany\b/);
 }
 
+/** Text that is rewritten before TypeScript parses it: `F<A>`, a label and a call as a method. */
+const REWRITTEN = `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+import { seq } from "@typesugar/std/syntax/do";
+/** @extension */
+export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean {
+  return E.equals(self, other);
+}
+export interface Mapper<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
+export const lengths = (xs: string[]) => seq: { x << xs } yield: { x.length };
+export const alike = (n?: number) => n?.same(2);
+`;
+
 /** The files in which `tsc` records what it built. */
 function buildInfo(dir: string): string[] {
   const files = [...fs.readdirSync(dir), ...fs.readdirSync(path.join(dir, "out"))];
@@ -304,6 +317,26 @@ export function size(geom: Geometry) {
       const result = emitDeclarations({ cwd: dir });
       expect(result.files).toEqual([path.join(dir, "out", "index.d.ts")]);
       expect(buildInfo(dir)).toEqual([]);
+    });
+
+    it("has the types of text that is rewritten before it is parsed", () => {
+      const dir = makeProject({}, { "src/index.ts": REWRITTEN });
+      const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
+      expect(result.diagnostics.map((d) => d.messageText)).toEqual([]);
+      const dts = read(dir, "dts/index.d.ts");
+      expect(dts).toContain("export declare const lengths: (xs: string[]) => number[];");
+      expect(dts).toContain("export declare const alike: (n?: number) => boolean | undefined;");
+    });
+
+    it("reports the errors in such text where they are written", () => {
+      const wrong = `${REWRITTEN}export const no = (1).same("a");\nexport const bad: number = "b";\n`;
+      const { diagnostics } = emitDeclarations({
+        cwd: makeProject({}, { "src/index.ts": wrong }),
+        declarationDir: "dts",
+      });
+      const places = diagnostics.map((d) => d.file!.text.slice(d.start!, d.start! + d.length!));
+      expect(places).toEqual(['"a"', "bad"]);
+      expect(diagnostics.map((d) => d.file!.text)).toEqual([wrong, wrong]);
     });
 
     it("returns errors (and writes nothing) for a real type error", () => {

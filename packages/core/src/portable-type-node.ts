@@ -15,6 +15,7 @@
  */
 
 import * as ts from "typescript";
+import { hasNodeSpecifiers } from "./import-mode.js";
 import { leftmostIdentifier } from "./type-node-scope.js";
 
 /** Flags for a type node that is written into code (not a hover). */
@@ -204,10 +205,8 @@ export function sourceSpecifierExtension(
     (options as { rewriteRelativeImportExtensions?: boolean }).rewriteRelativeImportExtensions ===
       true;
   if (style === ".ts" && tsExtensionsAllowed) return own;
-  const nodeEsm =
-    options.moduleResolution === ts.ModuleResolutionKind.Node16 ||
-    options.moduleResolution === ts.ModuleResolutionKind.NodeNext;
-  if (style === ".js" || style === ".ts" || (style === undefined && nodeEsm)) return output;
+  if (style === ".js" || style === ".ts") return output;
+  if (style === undefined && hasNodeSpecifiers(options)) return output;
   return output === ".js" ? "" : output;
 }
 

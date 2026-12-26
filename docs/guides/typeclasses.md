@@ -157,6 +157,21 @@ nothing says that it is an `A`. When something else could be meant too (a second
 
 The type is the one TypeScript infers for the call, wherever it comes from: an argument, a property of one (`f<A>(o: { v: A }, S: Show<A> = implicit())`), a callback's return type, or the type the result is assigned to. `S` can also ask for a type built from the parameter, such as `Show<A[]>`.
 
+An [extension](./extension-methods.md#generic-extensions) gets its instance too when you call it as a method: `x.f(y)` always means `f(x, y)`. typesugar gives TypeScript the function call to check, so the inferred type, the instance and the errors are the ones of the function call. That includes a method of an [`@opaque` type](./extension-methods.md#opaque-type-macros-pep-012) and a call after a `?.`. With an extension `same<A>(self: A, other: A, E: Eq<A> = implicit())` and an `Admin` that extends `User`:
+
+```typescript
+user.same(admin); // same(user, admin, User.Eq)
+admin.same(user); // same(admin, user, User.Eq): TypeScript infers User for A
+maybeUser?.same(user); // same(maybeUser, user, User.Eq) if there is one
+```
+
+Where TypeScript can't be given the function call, the method call is an error that says what to write instead:
+
+- a build with a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc), or the `@typesugar/playground` package: the function call;
+- a value whose type only typesugar knows, such as the result of a typeclass method (`user.clone().same(user)`): a variable for it with a type annotation, `const copy: User = user.clone()`;
+- after `extend()`: the function call;
+- after a `?.` in a JavaScript file: the function call.
+
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
 A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. Two that fit equally well are an error.

@@ -30,6 +30,7 @@ import {
 } from "./assignment-targets.js";
 import { forEachDescendant } from "./ast-utils.js";
 import { packageNameOfFile } from "./package-identity.js";
+import { sourceTextOf } from "./source-text.js";
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(" "));
 
@@ -151,7 +152,7 @@ export class ConstReads {
     for (const node of thisIn(initializer)) {
       const use = this.useOf(node, UNKNOWN);
       if (use === "writes") {
-        return `${lineOf(node)} changes it through '${node.getText(file)}'; move the value into a constant of its own`;
+        return `${lineOf(node)} changes it through '${sourceTextOf(node, file)}'; move the value into a constant of its own`;
       }
       if (use === "other") other ??= node;
     }

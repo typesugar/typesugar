@@ -17,7 +17,12 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext, type TypeclassRefSet } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  type MacroContext,
+  sourceTextOf,
+  type TypeclassRefSet,
+} from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import {
@@ -270,7 +275,7 @@ function chainLeafType(
   } catch (error) {
     hooks.warn(
       leaf,
-      `typesugar could not resolve the type of '${leaf.getText()}' at the start of an ` +
+      `typesugar could not resolve the type of '${sourceTextOf(leaf)}' at the start of an ` +
         `operator chain (${error}); the chain's operators stay native.`
     );
     return null;
@@ -335,7 +340,7 @@ export function declaredOperandType(
   } catch (error) {
     hooks.warn(
       operand,
-      `typesugar could not read the declared type of '${e.getText()}' for an operator ` +
+      `typesugar could not read the declared type of '${sourceTextOf(e)}' for an operator ` +
         `rewrite (${error}); its narrowed type is used.`
     );
     return undefined;
@@ -460,7 +465,7 @@ function operatorRewriteStep(
   } catch (error) {
     hooks.warn(
       node,
-      `typesugar could not check the operator chain at '${node.getText()}' (${error}); ` +
+      `typesugar could not check the operator chain at '${sourceTextOf(node)}' (${error}); ` +
         `the operators it is an operand of stay native.`
     );
     return undefined;

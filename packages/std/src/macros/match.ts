@@ -41,6 +41,7 @@ import {
   type MacroContext,
   typeToPortableTypeNode,
   TS9226,
+  sourceTextOf,
 } from "@typesugar/core";
 import { warnConstantNames } from "./match-constant-names.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
@@ -717,7 +718,7 @@ function constantPattern(pattern: ts.Expression): PatternInfo | undefined {
   } catch (e) {
     ctx.reportWarning(
       pattern,
-      `match: could not read the type of constant pattern '${pattern.getText()}' ` +
+      `match: could not read the type of constant pattern '${sourceTextOf(pattern)}' ` +
         `(${e instanceof Error ? e.message : String(e)}); it is treated as unsupported.`
     );
     return undefined;
@@ -2993,7 +2994,7 @@ function expandFluentMatchInner(
     for (const part of arm.asPattern ? notOnlyNames(arm.asPattern) : []) {
       ctx.reportError(
         part,
-        `match: .as() only names what matched, so it can't test \`${part.getText()}\`. Put the test in .case()`
+        `match: .as() only names what matched, so it can't test \`${sourceTextOf(part)}\`. Put the test in .case()`
       );
       nestedUnsupported = true;
     }

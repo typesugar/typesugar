@@ -52,11 +52,17 @@ import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
-  rewriteLabelExpressions,
-  rewriteProgramLabelExpressions,
   labelExpressionHints,
-  type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
+import {
+  keepParsedFiles,
+  rewriteLabelExpressions,
+  rewriteProgramTexts,
+  type TextRewrite,
+  type TextRewrites,
+  writeProgramCalls,
+  WrittenFiles,
+} from "./program-texts.js";
 import {
   createProjectHost,
   errorsInProject,
@@ -64,6 +70,7 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import { writeWithMaps } from "./output-maps.js";
 import { outputsOf, writeOutput, writeOutputs } from "./project-output.js";
 import {
   type OutputOf7,
@@ -668,20 +675,33 @@ function nothingChecked(project: string, references: readonly string[]): ts.Diag
   };
 }
 
-/** Makes programs whose macros ask the checker that the project's config names, each added to `made`. */
-const createPrograms =
-  (
-    files: readonly string[],
-    options: ts.CompilerOptions,
-    host: ts.CompilerHost,
-    made: ts.Program[]
-  ) =>
-  (old?: ts.Program): ts.Program => {
-    const program = ts.createProgram(files, options, withLazyFiles(host, options), old);
-    useProjectChecker(program);
+/** What TypeScript's own types leave out of a builder. */
+interface ResumedBuilder {
+  /** Undefined where the builder comes from a `.tsbuildinfo`: its `getProgram` throws. */
+  getProgramOrUndefined(): ts.Program | undefined;
+}
+
+/**
+ * What makes the programs of a command, whose macros ask the checker that the project's config
+ * names. Each is added to `made`. After the first, one is made of the last one and the full names of
+ * the files that `host` has another text for.
+ */
+function createPrograms(
+  files: readonly string[],
+  options: ts.CompilerOptions,
+  host: ts.CompilerHost,
+  made: ts.Program[]
+): (last?: ts.Program, changed?: Iterable<string>) => ts.Program {
+  const lazy = withLazyFiles(host, options);
+  const forget = keepParsedFiles(lazy, (f) => path.resolve(f));
+  return (last, changed = []) => {
+    forget(changed);
+    const program = ts.createProgram(files, options, lazy, last);
+    useProjectChecker(program, { last });
     made.push(program);
     return program;
   };
+}
 
 /**
  * Ends the command with TS9706 if the project's checker couldn't answer a macro. What the
@@ -844,23 +864,23 @@ function build(options: CliOptions): void {
   }
 
   // Stage 2b: expression-position labeled blocks (`(id) => seq: {...} yield:
-  // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
-  // file's activation scan, so it runs on the parsed program, and the
-  // rewritten text is served through the host to a rebuilt program, whose
+  // ...`) and calls of extensions, the pipeline's text rewrites (program-texts.ts):
+  // they need the program's imports and types, so they run on the parsed program,
+  // and the rewritten text is served through the host to a rebuilt program, whose
   // diagnostics are mapped back to the positions the user wrote.
-  profiler.start("cli.build.comprehensions");
-  const { program, rewrites: comprehensionRewrites } = rewriteProgramLabelExpressions(
+  profiler.start("cli.build.rewriteTexts");
+  const { program, rewrites } = rewriteProgramTexts(
     programAsRead,
     (f) => path.resolve(f),
     (found, old) => {
       for (const [resolved, rw] of found) preprocessedFiles.set(resolved, rw.source);
-      return createProgram(old);
+      return createProgram(old, found.keys());
     },
     options.verbose
   );
-  profiler.end("cli.build.comprehensions");
+  profiler.end("cli.build.rewriteTexts");
   // Everything is reported in the text as written.
-  const texts = new WrittenTexts(comprehensionRewrites, hktSources, (f) => path.resolve(f));
+  const texts = new WrittenTexts(rewrites, hktSources, (f) => path.resolve(f));
 
   // Macro diagnostics side channel. TypeScript drops diagnostics a `before`
   // transformer reports via context.addDiagnostic during program.emit(), so
@@ -964,7 +984,9 @@ function build(options: CliOptions): void {
     );
   } else {
     profiler.start("cli.build.emit");
-    const emitResult = program.emit(undefined, holdEmit ? holdWrite : undefined, undefined, false, {
+    const writeNow: ts.WriteFileCallback = (...args) => host.writeFile(...args);
+    const write = writeWithMaps(holdEmit ? holdWrite : writeNow, texts, projectOptions);
+    const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
         captureExpandedSource(program, expandedSources),
@@ -1104,7 +1126,7 @@ function build(options: CliOptions): void {
         filterRaw: (ds, p) => {
           if (getDiagnosticSuppressionRules().length === 0) return ds;
           ensureTypeRewriteProviders();
-          return filterExpandedDiagnostics(ds, p);
+          return filterExpandedDiagnostics(ds, p, program);
         },
         keepAtProgramPosition: (d) => blindSpots.covers(d),
       });
@@ -1283,9 +1305,15 @@ function watch(options: CliOptions): void {
     const resolved = path.resolve(fileName);
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
-  const comprehensionRewrites = new Map<string, ProgramLabelRewrite>();
+  const comprehensionRewrites = new Map<string, TextRewrite>();
+  // Those of the current program's files with calls of extensions written as calls of
+  // functions, which the types of the whole program decide: made anew for each one.
+  let callRewrites: TextRewrites = new Map();
+  const rewrites: Pick<TextRewrites, "get"> = {
+    get: (key) => callRewrites.get(key) ?? comprehensionRewrites.get(key),
+  };
   const hktSources = new Map<string, string>();
-  const texts = new WrittenTexts(comprehensionRewrites, hktSources, canonical);
+  const texts = new WrittenTexts(rewrites, hktSources, canonical);
 
   // The expanded check `build` and `check` run (strict-check.ts), once per
   // cycle (review 8: watch skipped it, so `user.nme` in a comprehension was
@@ -1309,12 +1337,13 @@ function watch(options: CliOptions): void {
   const heldWrites = new Map<string, Parameters<ts.WriteFileCallback>>();
   let holdsOutput = false;
   let compilerHost: ts.CompilerHost | undefined;
+  const writeNow: ts.WriteFileCallback = (...args) => compilerHost?.writeFile(...args);
   const writeHeld = (): void => {
     for (const args of heldWrites.values()) {
       const [, , , , sources] = args;
       // Not that of a file which has gone since.
       const isLive = sources?.every((f) => currentProgram?.getSourceFile(f.fileName)) ?? true;
-      if (isLive) compilerHost?.writeFile(...args);
+      if (isLive) writeNow(...args);
     }
     heldWrites.clear();
   };
@@ -1365,7 +1394,7 @@ function watch(options: CliOptions): void {
               filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
-                  : filterExpandedDiagnostics(ds, p),
+                  : filterExpandedDiagnostics(ds, p, program),
               keepAtProgramPosition: (d: ts.Diagnostic) => blindSpots.covers(d),
             }
           : {
@@ -1519,7 +1548,7 @@ function watch(options: CliOptions): void {
     else hktSources.set(canonical(fileName), source);
     const hkt = kinds ?? source;
     // Expression-position labeled blocks, as `build` rewrites them
-    // (label-expression-gate.ts).
+    // (program-texts.ts).
     comprehensionRewrites.delete(canonical(fileName));
     if (!mayContainLabelExpression(hkt) || !/\.[cm]?[jt]sx?$/.test(fileName)) return hkt;
     const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
@@ -1612,13 +1641,14 @@ function watch(options: CliOptions): void {
   const saySummary = (errors: number): void =>
     console.log(`🧊 Found ${errors} error${errors === 1 ? "" : "s"}. Watching for file changes.`);
 
+  const makeBuilder = makeProgram
+    ? createPlainBuilder
+    : (ts.createEmitAndSemanticDiagnosticsBuilderProgram as MakeBuilder);
   const host = ts.createWatchCompilerHost<ts.BuilderProgram>(
     configPath,
     {},
     watchSystem,
-    makeProgram
-      ? createPlainBuilder
-      : (ts.createEmitAndSemanticDiagnosticsBuilderProgram as ts.CreateProgram<ts.BuilderProgram>),
+    makeBuilder,
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
@@ -1689,6 +1719,7 @@ function watch(options: CliOptions): void {
   stayInProject(configPath);
 
   const origCreateProgram = host.createProgram;
+  const writtenFiles = new WrittenFiles(canonical);
   host.createProgram = (rootNames, opts, hostObj, oldProgram, configErrors = []) => {
     if (options.verbose) {
       console.log("🧊 Recompiling...");
@@ -1706,10 +1737,40 @@ function watch(options: CliOptions): void {
       programOptionsOf.set(opts, programOptions);
     }
     const errors = errorsInProject(configErrors, configPath);
-    const builder = origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
-    // Not `oldProgram`'s: one read from a .tsbuildinfo has none.
-    useProjectChecker(builder.getProgram(), { last: currentProgram });
-    return builder;
+    // The same program with other errors of the config.
+    if (!rootNames || !programOptions || !hostObj) {
+      return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
+    }
+    const create = (
+      programHost: ts.CompilerHost,
+      old?: ts.Program,
+      // Not always `old`: one read from a .tsbuildinfo is no program of a cycle before.
+      last = old
+    ): ts.Program => {
+      const program = ts.createProgram({
+        rootNames,
+        options: programOptions,
+        host: programHost,
+        oldProgram: old,
+        configFileParsingDiagnostics: errors,
+      });
+      useProjectChecker(program, { last });
+      return program;
+    };
+    const served = new Map<string, string>();
+    const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
+    const written = writeProgramCalls(
+      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
+      canonical,
+      comprehensionRewrites,
+      (found, old) => {
+        for (const [key, { source }] of found) served.set(key, source);
+        return create(writtenFiles.serving(hostObj, served), old);
+      },
+      options.verbose
+    );
+    callRewrites = written.rewrites;
+    return makeBuilder(written.program, hostObj, oldProgram, errors);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;
@@ -1764,7 +1825,11 @@ function watch(options: CliOptions): void {
       const holdWrite: ts.WriteFileCallback = (...args) => {
         heldWrites.set(args[0], args);
       };
-      const write = writeFile ?? (holdsOutput ? holdWrite : undefined);
+      const write = writeWithMaps(
+        writeFile ?? (holdsOutput ? holdWrite : writeNow),
+        texts,
+        program.getCompilerOptions()
+      );
       const emit = (target?: ts.SourceFile): ts.EmitResult =>
         origEmit(target, write, cancellationToken, emitOnlyDtsFiles, transformers);
       const expand = (file: ts.SourceFile): void => {
@@ -1810,7 +1875,7 @@ function watch(options: CliOptions): void {
  * TypeScript's builder that keeps nothing between programs. The other ones ask the checker
  * where each import of each file leads, after every edit.
  */
-const createPlainBuilder: ts.CreateProgram<ts.BuilderProgram> = (...args) => {
+const createPlainBuilder: MakeBuilder = (...args: unknown[]) => {
   const builder = ts.createAbstractBuilder(
     ...(args as Parameters<typeof ts.createAbstractBuilder>)
   );
@@ -1819,6 +1884,14 @@ const createPlainBuilder: ts.CreateProgram<ts.BuilderProgram> = (...args) => {
     (builder.getProgram() as InternalProgram).getSourceFileByPath(path);
   return Object.assign(builder, { getSourceFileByPath });
 };
+/** Makes a builder, and its program where it isn't given one. */
+type MakeBuilder = ts.CreateProgram<ts.BuilderProgram> &
+  ((
+    program: ts.Program,
+    host: ts.BuilderProgramHost,
+    old?: ts.BuilderProgram,
+    configErrors?: readonly ts.Diagnostic[]
+  ) => ts.BuilderProgram);
 type InternalProgram = ts.Program & {
   getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
 };
@@ -1924,7 +1997,7 @@ function expand(options: CliOptions): void {
     const host = new VirtualCompilerHost({ compilerOptions });
     const programs: ts.Program[] = [];
     const createProgram = createPrograms([filePath], compilerOptions, host, programs);
-    const { program } = rewriteProgramLabelExpressions(
+    const { program } = rewriteProgramTexts(
       createProgram(),
       (f) => path.resolve(f),
       (found, old) => {
@@ -1932,7 +2005,7 @@ function expand(options: CliOptions): void {
           const rw = found.get(path.resolve(sf.fileName));
           if (rw) host.setContentOverride(sf.fileName, rw.source);
         }
-        return createProgram(old);
+        return createProgram(old, found.keys());
       },
       options.verbose
     );

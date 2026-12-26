@@ -42,6 +42,7 @@ import {
   globalRegistry,
   isSyntheticNode,
   MacroContext,
+  sourceTextOf,
 } from "@typesugar/core";
 import { canBeNullish, isField } from "../prover/stability.js";
 
@@ -100,7 +101,7 @@ export function extractOldCaptures(
       const suspends = isSuspending(arg);
       if (suspends && isInFunction(node, expression)) return arg;
       const varName = ctx.generateUniqueName("old");
-      const sourceText = arg.getText?.() ?? "expr";
+      const sourceText = sourceTextOf(arg);
       const mayThrow = !suspends && !(guarded ? isName(arg) : onlyReadsFields(ctx, arg));
 
       captures.push({

@@ -29,6 +29,7 @@ import {
   recordCrossFileRead,
   type MacroContext,
   type TrustedFact,
+  sourceTextOf,
 } from "@typesugar/core";
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import type { ContractCondition } from "../parser/predicate.js";
@@ -364,7 +365,7 @@ export class BodyFacts {
     if (!state) return undefined;
     const next = new Map(state);
     const here: Place = { ...place, holds: (predicate) => state.has(predicate) };
-    const text = condition.getText();
+    const text = sourceTextOf(condition);
     for (const term of this.terms.condition(condition, truth, here)) {
       if (!term || term.variables.size === 0) continue;
       this.add(next, this.factOf(term, truth ? text : `!(${text})`, trusts));

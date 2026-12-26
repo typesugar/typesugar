@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { transformCode } from "@typesugar/transformer-core";
 // Registers the built-in macros (summon, implicit, @derive, ...).
 import "@typesugar/macros";
+import { writeProgramCalls } from "../src/program-texts.js";
 import { createSharedSourceFile } from "../src/virtual-host.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -110,18 +111,29 @@ export function transformAll(
   only?: string[],
   options: ts.CompilerOptions = {}
 ): Transformed {
-  const program = createProgram(files, { ...compilerOptions, ...options });
+  const texts = { ...files };
+  const makeProgram = () => createProgram(texts, { ...compilerOptions, ...options });
+  const { program, rewrites } = writeProgramCalls(
+    makeProgram(),
+    (fileName) => path.relative(ROOT, fileName),
+    new Map(),
+    (found) => {
+      for (const [f, { source }] of found) texts[f] = source;
+      return makeProgram();
+    }
+  );
   const out: Transformed = { code: {}, diagnostics: {}, located: {} };
   for (const f of only ?? Object.keys(files)) {
-    const r = transformCode(files[f], { fileName: path.join(ROOT, f), program });
+    const r = transformCode(texts[f], { fileName: path.join(ROOT, f), program });
+    const asWritten = (at: number): number => rewrites.get(f)?.mapper.toOriginal(at) ?? at;
     out.code[f] = r.code;
     const ds = r.diagnostics ?? [];
     out.diagnostics[f] = ds.map((d) => `${String(d.severity)}: ${d.message}`);
     out.located[f] = ds.map((d) => ({
       severity: String(d.severity),
       message: d.message,
-      line: files[f].slice(0, d.start).split("\n").length,
-      text: files[f].slice(d.start, d.start + d.length),
+      line: files[f].slice(0, asWritten(d.start)).split("\n").length,
+      text: files[f].slice(asWritten(d.start), asWritten(d.start + d.length)),
     }));
   }
   return out;

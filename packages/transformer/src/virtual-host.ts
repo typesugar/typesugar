@@ -15,7 +15,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import { importModeOf, type RawSourceMap } from "@typesugar/core";
-import { copyCompilerOptions } from "@typesugar/transformer-core";
+import { copyCompilerOptions, type WrittenFile } from "@typesugar/transformer-core";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createProjectHost } from "./project-typescript.js";
 
@@ -237,6 +237,25 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     else this.contentOverrides.set(fileName, { code, of });
   }
 
+  /**
+   * The texts with calls of extensions written as calls of functions (function-calls.ts),
+   * made from what is served without them, and only served while that is so.
+   */
+  private callTexts: ReadonlyMap<string, WrittenFile> = new Map();
+
+  setCallTexts(texts: ReadonlyMap<string, WrittenFile>): void {
+    this.callTexts = texts;
+  }
+
+  getCallText(fileName: string): WrittenFile | undefined {
+    const text = this.callTexts.get(fileName);
+    return text && text.original === this.textBeforeCalls(fileName) ? text : undefined;
+  }
+
+  private textBeforeCalls(fileName: string): string | undefined {
+    return this.getContentOverride(fileName) ?? this.textBeforeOverride(fileName);
+  }
+
   /** The override served for `fileName` now. */
   getContentOverride(fileName: string): string | undefined {
     const override = this.contentOverrides.get(fileName);
@@ -352,7 +371,10 @@ export class VirtualCompilerHost implements ts.CompilerHost {
       typeof languageVersionOrOptions === "number"
         ? { languageVersion: languageVersionOrOptions }
         : languageVersionOrOptions;
-    const key = `${options.languageVersion}:${options.impliedNodeFormat ?? ""}:${fileName}`;
+    // A build has both, one after the other.
+    const isWithCalls = this.callTexts.get(fileName)?.source === text;
+    const format = `${options.languageVersion}:${options.impliedNodeFormat ?? ""}`;
+    const key = `${format}:${isWithCalls ? "calls:" : ""}${fileName}`;
     const hit = this.sourceFileCache.get(key);
     if (hit && hit.text === text && !shouldCreateNewSourceFile) return hit.sf;
     const sf = shouldCreateNewSourceFile
@@ -391,9 +413,12 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return this.customFileExists(fileName);
   }
 
-  /** The text that TypeScript is given: override > HKT-preprocessed > custom reader content. */
+  /**
+   * The text that TypeScript is given: override > HKT-preprocessed > custom reader content,
+   * with the calls of extensions that are written in it.
+   */
   readFile(fileName: string): string | undefined {
-    return this.getContentOverride(fileName) ?? this.textBeforeOverride(fileName);
+    return this.getCallText(fileName)?.source ?? this.textBeforeCalls(fileName);
   }
 
   // Optional methods delegated to base host
@@ -592,6 +617,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   invalidateAll(): void {
     this.preprocessedFiles.clear();
     this.contentOverrides.clear();
+    this.callTexts = new Map();
   }
 
   /**

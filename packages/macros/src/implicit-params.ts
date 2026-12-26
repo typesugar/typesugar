@@ -359,6 +359,25 @@ export function spreadWrittenOut(
 }
 
 /**
+ * The first `= implicit()` parameter that a call of a function with `signature` leaves for
+ * typesugar to fill, where its first `before` arguments aren't in `call` (`same(p, q)` for
+ * `p.same(q)`).
+ */
+export function implicitLeft(
+  checker: ts.TypeChecker,
+  signature: ts.Signature,
+  before: number,
+  call: ts.CallExpression
+): ts.ParameterDeclaration | undefined {
+  const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+  if (!decl?.parameters) return undefined;
+  const filled = filledArguments(checker, call.arguments).count;
+  return valueParameters(decl)
+    .slice(before + filled)
+    .find((parameter) => isImplicitDefault(parameter.initializer, checker));
+}
+
+/**
  * How many leading parameters a call's arguments are sure to fill, and
  * whether they fill no more than that. A spread argument (`f(...args)`) fills
  * as many as its tuple type's required elements, not one: TypeScript only

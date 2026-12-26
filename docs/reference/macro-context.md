@@ -36,8 +36,11 @@ The current source file being processed.
 
 ```typescript
 const fileName = ctx.sourceFile.fileName;
-const text = node.getText(ctx.sourceFile);
 ```
+
+For the source text of an argument, use `sourceTextOf(node)` from `@typesugar/core`. It gives what
+the user wrote. `node.getText()` gives `same(p, q)` for a call `p.same(q)` that typesugar
+[passed to TypeScript as a function call](../guides/typeclasses.md#generic-functions-implicit).
 
 ### factory
 
