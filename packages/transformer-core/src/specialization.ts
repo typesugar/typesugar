@@ -64,6 +64,7 @@ import {
   typeArgumentFor,
   typesOfCopy,
   callTypeInCopy,
+  guardInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
@@ -1135,7 +1136,10 @@ export function rewriteDictCallsForAutoSpec(
         if (isFree && enclosing.bindings.has(name)) return undefined;
       }
     }
-    const inlined = inlineMethod(ctx, method, args, { methodsOf: instanceMethodsOf(ctx) });
+    const guard =
+      typeArguments && guardInCopy(ctx, site, method.declaration ?? method.node, typeArguments);
+    const names = guard?.parameters.map(() => ctx.generateUniqueName("v"));
+    const inlined = inlineMethod(ctx, method, names ?? args, { methodsOf: instanceMethodsOf(ctx) });
     // A type the body names that can't be written at the call site:
     // the call stays a dictionary call (and the leftover-use check of
     // inlineAutoSpecializeForHoisting then declines the specialization).
@@ -1146,12 +1150,36 @@ export function rewriteDictCallsForAutoSpec(
     const reexpressed =
       inlined && reexpressInlinedTypes(ctx, inlined, method, location, site)?.expr;
     if (!reexpressed) return undefined;
+    if (guard && names) {
+      // `if (M.is(x))` becomes `if (((v: unknown): v is Point => …)(x))`, which narrows `x`.
+      const parameters = names.map((name, i) =>
+        factory.createParameterDeclaration(
+          undefined,
+          undefined,
+          name,
+          undefined,
+          guard.parameters[i]
+        )
+      );
+      const says = factory.createTypePredicateNode(undefined, names[guard.index], guard.type);
+      const arrow = factory.createArrowFunction(
+        undefined,
+        undefined,
+        parameters,
+        says,
+        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        reexpressed
+      );
+      const callee = factory.createParenthesizedExpression(arrow);
+      return preserveSourceMap(factory.createCallExpression(callee, undefined, args), site);
+    }
     // `let r = M.empty()` becomes `let r = { kind: "none" } as Shape`.
     const type =
       typeArguments &&
       callTypeInCopy(
         ctx,
         site,
+        reexpressed,
         binding ? { binding, method: methodName } : undefined,
         typeArguments
       );
