@@ -276,6 +276,25 @@ export const found: Id = at;
       expect(read(dir, "out/index.js")).toContain("export const one = 1;");
     });
 
+    it("what `validate<T>()` gives is a ValidatedNel, and not the object that is one at run time", () => {
+      const dir = makeProject(
+        { declaration: true, outDir: "out" },
+        {
+          "src/index.ts": `import { is, validate } from "@typesugar/validate";
+export interface User { id: number }
+export const checkUser = validate<User>();
+export const isUser = is<User>();
+`,
+        }
+      );
+      expect(runCli(["build"], dir)).toEqual({ status: 0, output: "" });
+      const dts = read(dir, "out/index.d.ts");
+      expect(dts).toMatch(
+        /checkUser: \(value: unknown\) => .*ValidatedNel<.*ValidationError, User>;/
+      );
+      expect(dts).toContain("isUser: (value: unknown) => value is User;");
+    });
+
     it.each([
       [{ declaration: true, incremental: true }],
       [{ composite: true }],

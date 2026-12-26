@@ -7,6 +7,9 @@
  * in the `./macros` entry, loaded by the transformer at build time.
  */
 
+/** What `validate<T>()` returns, so that a project's `.d.ts` can name it without `@typesugar/fp`. */
+export type { ValidatedNel } from "@typesugar/fp";
+
 const NEEDS_TRANSFORMER =
   "is a compile-time macro and requires the typesugar transformer. " +
   "See https://github.com/typesugar/typesugar for setup instructions.";

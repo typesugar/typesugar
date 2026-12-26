@@ -403,7 +403,6 @@ export const packExistsMacro = defineExpressionMacro({
     // `packExists(openConnection())` opened a connection per use). Keeping it
     // in argument position (rather than a `const` inside an IIFE body) also
     // keeps any `await`/`yield` in the witness in its original function.
-    //
     const factory = _ctx.factory;
     const fIdent = _ctx.generateUniqueName("f");
     const wIdent = _ctx.generateUniqueName("w");
