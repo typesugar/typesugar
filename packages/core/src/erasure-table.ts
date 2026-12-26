@@ -68,6 +68,25 @@ export function isJavaScriptOnly(node: ts.Node): boolean {
   return javaScriptOnly.has(node);
 }
 
+/** What a statement was that the JavaScript has less of, or nothing. As live as the erasures. */
+const writtenStatements = sharedAcrossBuilds(
+  "writtenStatements@1",
+  () => new WeakMap<ts.Node, ts.Statement>()
+);
+
+export function recordWrittenStatement(left: ts.Statement, written: ts.Statement): void {
+  writtenStatements.set(left, written);
+}
+
+/** Through an update of it, as {@link erasureOf}. */
+export function writtenStatementOf(node: ts.Node): ts.Statement | undefined {
+  for (let n: ts.Node | undefined = node; n; n = (n as { original?: ts.Node }).original) {
+    const found = writtenStatements.get(n);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** `clone`, a copy of `node` with no positions and no link to it, stands for the same. */
 export function copyErasure(node: ts.Node, clone: ts.Node): void {
   const found = erasureOf(node);

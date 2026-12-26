@@ -94,6 +94,20 @@ console.log(nested(), compose(double, seven)(5));
 `;
     const { dir, cli } = make({ "app.ts": text }, { declaration: true });
     expect((await cli("build")).output).toBe("");
+    // A JavaScript file can't hold the type.
+    const js = `${GUARD}import { compose } from "typesugar";
+/** @param {number} x */
+const double = (x) => x * 2;
+export const nothing = compose(double, () => 3);
+/** @type {string} */
+export const wrong = compose(double, double)(1);
+/** @type {string} */
+export const mine = double(1);
+`;
+    const { output } = await make({ "plain.js": js }, { allowJs: true, checkJs: true }).cli(
+      "check"
+    );
+    expect(found(output)).toEqual(["plain.js(7,14) TS2322", "plain.js(9,14) TS2322"]);
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
     expect(stdout).toBe("4 6 8 6 14 2 14\n6 10\n");
     const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
@@ -150,13 +164,20 @@ console.log(...out);
     expect(run()).toBe("5 false true 8 4 false false 9 true false 0\n");
   });
 
-  it("gives a function that takes a call's place the types it had there", async () => {
+  it("checks an inlined call as the call that was written", async () => {
     const text = `${GUARD}/** @typeclass */
 interface Make<A> {
   adder(a: A): (x: number) => number;
   curried(a: A): (x: number, ...more: string[]) => (y?: A) => string;
   record(a: A): { run: (x: number) => number; readonly extra?: 1 };
   generic(a: A): <T>(x: T) => [T, A];
+  width(a: A): (width?: number) => string;
+  on(a: A): (event: string) => number;
+  checks(a: A): Array<(x: A) => boolean>;
+  maybe(a: A): ((x: A) => A) | undefined;
+  same(a: A, b: A): boolean;
+  or(a: A | undefined, b: A): A;
+  negated(a: A): A;
 }
 /** @impl Make<number> */
 const M: Make<number> = {
@@ -164,6 +185,13 @@ const M: Make<number> = {
   curried: (a) => (x, ...more) => (y) => [a, x, ...more, y].join(),
   record: (a) => ({ run: (x) => x * a, more: 2 }),
   generic: (a) => (x) => [x, a],
+  width: (a) => (width) => String(a).padStart(width ?? 0, "0"),
+  on: (a) => () => a,
+  checks: (a) => [(x) => x > a],
+  maybe: (a) => (x) => x + a,
+  same: (a, b) => a === b,
+  or: (a, b) => a ?? b,
+  negated: (a) => -a,
 };
 const add = M.adder(3);
 const list = [M.adder(1), M.adder(2)];
@@ -179,13 +207,23 @@ function inCopy<A>(a: A, make: Make<A>): number {
 }
 console.log(add(1), list.map((f) => f(1)), later(2)(3), join(2, "a")(3), record.run(2), pair("b"), mapped);
 console.log(typeof wide, inCopy(7, M));
+const [OK, GONE] = [200, 410] as const;
+const [first] = M.checks(1);
+let maybe = M.maybe(1);
+const one = maybe?.(1);
+maybe = undefined;
+let five = 5;
+console.log(M.width(5)(), M.on(6)("click"), first(2), one, M.same(OK, GONE), M.or(3, 5));
+console.log(-(M.negated(five) as number), (M.negated(five) as number) ** 2, five);
 `;
     const { dir, cli } = make({ "app.ts": text });
     expect((await cli("build")).output).toBe("");
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
-    expect(stdout).toBe("4 [ 2, 3 ] 5 1,2,a,3 10 [ 'b', 6 ] [ 4, 5 ]\nfunction 22\n");
+    expect(stdout).toBe(
+      "4 [ 2, 3 ] 5 1,2,a,3 10 [ 'b', 6 ] [ 4, 5 ]\nfunction 22\n5 6 true 2 false 3\n5 25 5\n"
+    );
     const js = fs.readFileSync(path.join(dir, "out", "app.js"), "utf8");
-    expect(js).toMatch(/const add = \(x\) => x \+ 3/);
+    expect(js).toMatch(/const add = \(?x\)? => x \+ 3/);
   });
 
   it("reports what stops a declaration from being written where the code is written", async () => {

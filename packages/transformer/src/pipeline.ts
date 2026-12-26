@@ -46,6 +46,7 @@ import {
   acceptsError,
   type ErasedReads,
   withKeptForms,
+  typeScriptParentheses,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -1271,7 +1272,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
-    transformers: { before: [bareWriteTargets()] },
+    transformers: { before: [bareWriteTargets()], after: [typeScriptParentheses()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,

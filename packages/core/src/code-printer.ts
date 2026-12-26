@@ -117,6 +117,20 @@ function withoutBareIn(initializer: ts.ForInitializer): ts.ForInitializer {
   return visit(initializer) as ts.ForInitializer;
 }
 
+/**
+ * An `after` transformer: the JavaScript is parsed as TypeScript by a bundler that goes by the
+ * file's name. TypeScript's emit drops the parentheses around an assertion with it, also in code
+ * that the user wrote: `f((a < b) as boolean, c > (d))` became a call with type arguments.
+ */
+export function typeScriptParentheses(): ts.TransformerFactory<ts.SourceFile> {
+  return (context) => (file) => {
+    // Where the emit changed nothing, neither did it drop any.
+    const visit = (node: ts.Node): ts.Node =>
+      isAsParsed(node) ? node : withTypeScriptParentheses(ts.visitEachChild(node, visit, context));
+    return ts.visitEachChild(file, visit, context);
+  };
+}
+
 /** `node` with the parentheses that only TypeScript's syntax needs, for its types. */
 function withTypeScriptParentheses(node: ts.Node): ts.Node {
   const { factory } = ts;

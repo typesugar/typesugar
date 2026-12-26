@@ -58,6 +58,9 @@ import {
   resolveModuleInProgram,
   TS9602,
   type MacroDefinition,
+  eraseStatement,
+  eraseTo,
+  recordJavaScriptOnly,
 } from "@typesugar/core";
 import {
   isDeclaredInside,
@@ -67,7 +70,6 @@ import {
   guardInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
-import { withParameterTypes } from "./parameter-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
@@ -2753,13 +2755,9 @@ export function tryInlineDerivedInstanceCall(
   // unknown[]).map((x: number) => …)` is an error): the call goes through
   // the instance.
   const typed = reexpressInlinedTypes(ctx, inlined, method, location, node);
-  const named = typed && !typed.approximated ? typed.expr : undefined;
-  const site = location ?? node;
-  const reexpressed =
-    named && !isSyntheticNode(site) && ts.isExpression(site)
-      ? withParameterTypes(ctx, named, site, (type) => typeNodeResolvesAt(ctx, type, site))
-      : named;
+  const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
   if (!reexpressed) return undefined;
+  for (const statement of pending) recordJavaScriptOnly(statement);
   temps?.declarations.push(...pending);
 
   const result = recursivelyInlineInstanceCalls(ctx, reexpressed, 0, location);
@@ -2769,7 +2767,31 @@ export function tryInlineDerivedInstanceCall(
   // trivia from the instance declaration (e.g. JSDoc), which the printer
   // would otherwise emit at the call site. (Behavior unified from the legacy
   // transformer in PEP-053 Wave 3.)
-  return preserveSourceMap(cloneWithoutComments(result), node);
+  //
+  // The type check reads the call: the body in its place can have another type
+  // (`(a) => (width) => …` for a declared `(width?: number) => string`), or be
+  // an error where the method isn't one (`200 === 410` for `E.equals(OK, GONE)`).
+  const code = preserveSourceMap(cloneWithoutComments(result), node);
+  return preserveSourceMap(
+    eraseTo(ctx.factory, code, () => node, { isAlone: isAloneAt(location) }),
+    node
+  );
+}
+
+/** Is `e` all there is of an initializer, an argument, an element or what is returned? */
+function isAloneAt(e: ts.Node | undefined): boolean {
+  const { parent } = e ?? {};
+  if (!parent) return false;
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== e;
+  return (
+    ts.isVariableDeclaration(parent) ||
+    ts.isPropertyAssignment(parent) ||
+    ts.isArrayLiteralExpression(parent) ||
+    ts.isParenthesizedExpression(parent) ||
+    ts.isReturnStatement(parent) ||
+    ts.isArrowFunction(parent) ||
+    ts.isTemplateSpan(parent)
+  );
 }
 
 /**
@@ -3289,6 +3311,8 @@ function valueSymbolOf(ctx: MacroContextImpl, id: ts.Identifier): ts.Symbol | un
  * sibling declarators in the same statement (`const a = {...}, VERSION = 3`
  * loses only `a`), and object literals whose evaluation could have side
  * effects (calls, spreads, computed keys …).
+ *
+ * The type check still has them: there the inlined calls are as written.
  */
 export function eliminateDeadDerivedInstances(
   statements: ts.Statement[],
@@ -3379,19 +3403,26 @@ export function eliminateDeadDerivedInstances(
 
   const out: ts.Statement[] = [];
   for (let i = 0; i < statements.length; i++) {
-    if (removeStatements.has(i)) continue;
     const stmt = statements[i];
+    if (removeStatements.has(i)) {
+      out.push(eraseStatement(stmt));
+      continue;
+    }
     if (
       ts.isVariableStatement(stmt) &&
       stmt.declarationList.declarations.some((d) => deadDecls.has(d))
     ) {
       const kept = stmt.declarationList.declarations.filter((d) => !deadDecls.has(d));
-      if (kept.length === 0) continue;
       out.push(
-        ts.factory.updateVariableStatement(
+        eraseStatement(
           stmt,
-          stmt.modifiers,
-          ts.factory.updateVariableDeclarationList(stmt.declarationList, kept)
+          kept.length > 0
+            ? ts.factory.updateVariableStatement(
+                stmt,
+                stmt.modifiers,
+                ts.factory.updateVariableDeclarationList(stmt.declarationList, kept)
+              )
+            : undefined
         )
       );
       continue;
