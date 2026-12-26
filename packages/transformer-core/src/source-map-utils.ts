@@ -214,25 +214,32 @@ function encodeVLQ(value: number): string {
   return out;
 }
 
-/** VLQ-encoded mappings of one source: the reverse of {@link decodeMappings}, without names. */
-export function encodeMappings(
-  lines: readonly (readonly Required<
-    Pick<DecodedSegment, "generatedColumn" | "sourceLine" | "sourceColumn">
-  >[])[]
-): string {
+/** A segment of a map of one source. */
+export type SourceSegment = Required<
+  Pick<DecodedSegment, "generatedColumn" | "sourceLine" | "sourceColumn">
+> &
+  Pick<DecodedSegment, "nameIndex">;
+
+/** VLQ-encoded mappings of one source: the reverse of {@link decodeMappings}. */
+export function encodeMappings(lines: readonly (readonly SourceSegment[])[]): string {
   let sourceLine = 0;
   let sourceColumn = 0;
+  let nameIndex = 0;
   return lines
     .map((line) => {
       let generatedColumn = 0;
       return line
         .map((segment) => {
-          const encoded =
+          let encoded =
             encodeVLQ(segment.generatedColumn - generatedColumn) +
             encodeVLQ(0) +
             encodeVLQ(segment.sourceLine - sourceLine) +
             encodeVLQ(segment.sourceColumn - sourceColumn);
           ({ generatedColumn, sourceLine, sourceColumn } = segment);
+          if (segment.nameIndex !== undefined) {
+            encoded += encodeVLQ(segment.nameIndex - nameIndex);
+            nameIndex = segment.nameIndex;
+          }
           return encoded;
         })
         .join(",");

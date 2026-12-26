@@ -230,7 +230,10 @@ export class TransformedChains {
     if (!callee) return this.finishCall(node, visit(node));
     const f = this.ctx.factory;
     const made = f.createCallExpression(callee, node.typeArguments, node.arguments);
-    return this.finishCall(node, visit(ts.setTextRange(ts.setOriginalNode(made, node), node)));
+    ts.setTextRange(ts.setOriginalNode(made, node), node);
+    // What a name means there is looked up by it: the `E` of the function around the call.
+    (made as { parent: ts.Node }).parent = parsed(node).parent;
+    return this.finishCall(node, visit(made));
   }
 
   /**

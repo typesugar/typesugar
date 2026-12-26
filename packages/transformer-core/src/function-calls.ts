@@ -48,7 +48,7 @@ import {
   companionType,
   programTypeRewrites,
 } from "./rewriting.js";
-import { type DecodedSegment, encodeMappings } from "./source-map-utils.js";
+import { encodeMappings, type SourceSegment } from "./source-map-utils.js";
 import { recordWrittenCalls, type WrittenChain } from "./written-calls.js";
 
 /** The function that a call is written as one of. */
@@ -505,15 +505,21 @@ class CallText {
   written(): { readonly source: string; readonly sourceMap: RawSourceMap } {
     const { base, pieces } = this;
     const source = pieces.map(({ text }) => text).join("");
-    const lines: Segment[][] = [[]];
+    const names = new Map<string, number>();
+    const lines: SourceSegment[][] = [[]];
     let column = 0;
     for (const { text, from, kind } of pieces) {
+      const isMade = kind === "made";
+      // Without a name, a map that this one is composed with has a single segment for what is
+      // made and for a copy after it from the same place, and what is in the copy is misplaced.
+      const name = isMade ? nameAt(base.text, from) : undefined;
+      if (name !== undefined && !names.has(name)) names.set(name, names.size);
+      const nameIndex = name === undefined ? undefined : names.get(name);
       for (let i = 0; i < text.length; i++) {
-        if (kind === "made" || i === 0 || text[i - 1] === "\n" || isBoundary(text, i)) {
-          const { line, character } = base.getLineAndCharacterOfPosition(
-            kind === "made" ? from : from + i
-          );
-          const segment = { generatedColumn: column, sourceLine: line, sourceColumn: character };
+        if (isMade || i === 0 || isBoundary(text, i)) {
+          const at = base.getLineAndCharacterOfPosition(isMade ? from : from + i);
+          const { line: sourceLine, character: sourceColumn } = at;
+          const segment = { generatedColumn: column, sourceLine, sourceColumn, nameIndex };
           lines[lines.length - 1].push(segment);
         }
         column++;
@@ -527,7 +533,7 @@ class CallText {
       version: 3,
       sources: [base.fileName],
       sourcesContent: [base.text],
-      names: [],
+      names: [...names.keys()],
       mappings: encodeMappings(lines),
     };
     return { source, sourceMap };
@@ -727,7 +733,10 @@ class CallText {
   }
 }
 
-type Segment = Required<Pick<DecodedSegment, "generatedColumn" | "sourceLine" | "sourceColumn">>;
+/** The name in the source at `position`, or the character there. */
+function nameAt(source: string, position: number): string {
+  return /^[\w$]+/.exec(source.slice(position, position + 80))?.[0] ?? source[position] ?? "";
+}
 
 /** Can something start at `i`: not within a word or white space? */
 function isBoundary(text: string, i: number): boolean {

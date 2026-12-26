@@ -12,6 +12,7 @@ import { transformCode } from "@typesugar/transformer-core";
 import * as std from "@typesugar/std";
 import init from "../src/language-service.js";
 import { TransformationPipeline } from "../src/pipeline.js";
+import { rewriteProgramTexts } from "../src/program-texts.js";
 import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
@@ -250,52 +251,55 @@ function builtLine(main: string): string {
   return out.code["main.ts"].slice(out.code["main.ts"].indexOf("export const result = ") + 22);
 }
 
-describe("such a call after a ?.", () => {
-  const TYPES = `const m = p as P | undefined;
-interface Holder { b: P; m(n: number): P | undefined; opt?: (n: number) => P }
+/** What the calls after a `?.` are of, and those as they come out. */
+const CHAIN_VALUES = `interface Holder { b: P; m(n: number): P | undefined; opt?: (n: number) => P }
 const box = { b: p, m: () => q } as Holder | undefined;
 const far = { near: box } as { near?: Holder } | undefined;
 const later = Promise.resolve(q);
 `;
+const CHAINS: readonly (readonly [chain: string, code: string])[] = [
+  ["m?.same(q)", "(m == null ? undefined : same(m, q, P.Eq))"],
+  ["box?.b.same(q)", "(box == null ? undefined : same(box.b, q, P.Eq))"],
+  ["box?.b.eq(q)", "(box == null ? undefined : ops.eq(box.b, q, P.Eq))"],
+  [
+    "async () => m?.same(await later)",
+    "async () => (m == null ? undefined : same(m, await later, P.Eq))",
+  ],
+  [
+    "async () => box?.b.same(await later)",
+    "async () => (box == null ? undefined : same(box.b, await later, P.Eq))",
+  ],
+  [
+    "box?.opt?.(1).same(q)",
+    "((_it = box?.opt) == null ? undefined : same(_it.call(box, 1), q, P.Eq))",
+  ],
+  [
+    "box?.m(1)?.kept().same(q)",
+    "((_it = box?.m(1)) == null ? undefined : same(kept(_it, P.Show), q, P.Eq))",
+  ],
+  [
+    "box?.b.same(q).toString().length",
+    "(box == null ? undefined : same(box.b, q, P.Eq).toString().length)",
+  ],
+  ["far?.near?.b.same(q)", "((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq))"],
+  [
+    "[(far?.near)?.b.same(q), far?.near!.b.same(q)]",
+    "[((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq)), " +
+      "(far == null ? undefined : same(far.near!.b, q, P.Eq))]",
+  ],
+  ["m!.same(q)", "same(m!, q, P.Eq)"],
+  [`m?.["name"].same("a")`, `(m == null ? undefined : same(m["name"], "a", eqString))`],
+  [
+    "[m?.kept(), box?.b.kept()]",
+    "[(m == null ? undefined : kept(m, P.Show)), (box == null ? undefined : kept(box.b, P.Show))]",
+  ],
+];
 
-  it.each([
-    ["m?.same(q)", "(m == null ? undefined : same(m, q, P.Eq))"],
-    ["box?.b.same(q)", "(box == null ? undefined : same(box.b, q, P.Eq))"],
-    ["box?.b.eq(q)", "(box == null ? undefined : ops.eq(box.b, q, P.Eq))"],
-    [
-      "async () => m?.same(await later)",
-      "async () => (m == null ? undefined : same(m, await later, P.Eq))",
-    ],
-    [
-      "async () => box?.b.same(await later)",
-      "async () => (box == null ? undefined : same(box.b, await later, P.Eq))",
-    ],
-    [
-      "box?.opt?.(1).same(q)",
-      "((_it = box?.opt) == null ? undefined : same(_it.call(box, 1), q, P.Eq))",
-    ],
-    [
-      "box?.m(1)?.kept().same(q)",
-      "((_it = box?.m(1)) == null ? undefined : same(kept(_it, P.Show), q, P.Eq))",
-    ],
-    [
-      "box?.b.same(q).toString().length",
-      "(box == null ? undefined : same(box.b, q, P.Eq).toString().length)",
-    ],
-    ["far?.near?.b.same(q)", "((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq))"],
-    [
-      "[(far?.near)?.b.same(q), far?.near!.b.same(q)]",
-      "[((_it = far?.near) == null ? undefined : same(_it.b, q, P.Eq)), " +
-        "(far == null ? undefined : same(far.near!.b, q, P.Eq))]",
-    ],
-    ["m!.same(q)", "same(m!, q, P.Eq)"],
-    [`m?.["name"].same("a")`, `(m == null ? undefined : same(m["name"], "a", eqString))`],
-    [
-      "[m?.kept(), box?.b.kept()]",
-      "[(m == null ? undefined : kept(m, P.Show)), (box == null ? undefined : kept(box.b, P.Show))]",
-    ],
-  ])("%s", (call, expected) => {
-    const line = builtLine(`${TYPES}export const result = ${call};`);
+describe("such a call after a ?.", () => {
+  it.each(CHAINS)("%s", (call, expected) => {
+    const line = builtLine(
+      `const m = p as P | undefined;\n${CHAIN_VALUES}export const result = ${call};`
+    );
     expect(line.replaceAll(/\b__P_ts0__\b/g, "P").trim()).toBe(`${expected};`);
   });
 
@@ -313,6 +317,48 @@ export const result = [find("a")?.same(arg()), find("b")?.same(arg()), find("a")
     expect(transformErrors(out)).toEqual({});
     const { result } = run(out.code, "main.ts", { "@typesugar/std": std });
     expect(result).toEqual([true, undefined, true, ["a", "arg", "b", "a"]]);
+  });
+
+  it("passes on the instance of the function that it is in", () => {
+    const out = transformAll({
+      "ops.ts": OPS,
+      "point.ts": POINT,
+      "main.ts": `import { type Eq, implicit } from "typesugar";
+${IMPORTS}
+function alike<A>(a: A | undefined, b: { v?: A }, E: Eq<A> = implicit()): unknown {
+  return [a?.same(a), [b].map((one) => one.v?.same(a!))];
+}
+const short = <A,>(a: { v?: { w?: A } } | undefined, b: A, E: Eq<A> = implicit()) => a?.v?.w?.same(b);
+export const result = [alike(p, { v: p }), short({ v: { w: p } }, q), short(undefined, q), short({ v: { w: 1 } }, 2)];
+`,
+    });
+    expect(transformErrors(out)).toEqual({});
+    expect(typecheck(out.code)).toEqual([]);
+    expect(out.code["main.ts"].match(/same\([^()]*, E\)/g)).toHaveLength(3);
+    const { result } = run(out.code, "main.ts", { "@typesugar/std": std });
+    expect(result).toEqual([[true, [true]], true, undefined, false]);
+  });
+
+  it("is copied with the function that it is in", () => {
+    const out = transformAll({
+      "main.ts": `import { implicit } from "typesugar";
+/** @typeclass */
+interface Eq<A> { equals(a: A, b: A): boolean }
+/** @impl Eq<number> */
+const eqNumber: Eq<number> = { equals: (a, b) => a === b };
+/** @extension */
+function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+function pick<A>(a: A, c: { v?: { w: number } }, E: Eq<A>): unknown { return [E.equals(a, a), c.v?.w.same(1)]; }
+export const result = [pick("a", { v: { w: 1 } }, { equals: () => false }), pick(1, { v: { w: 2 } }, eqNumber), pick(1, {}, eqNumber)];
+`,
+    });
+    expect(transformErrors(out)).toEqual({});
+    expect(typecheck(out.code)).toEqual([]);
+    expect(run(out.code, "main.ts").result).toEqual([
+      [false, true],
+      [true, false],
+      [true, undefined],
+    ]);
   });
 
   it("keeps the comments and the lines", () => {
@@ -481,6 +527,46 @@ export const result = p.same(q);
     expect(errors.map((d) => [text.slice(d.start, d.start + d.length), d.code])).toEqual([
       [`"no"`, 2345],
     ]);
+  });
+
+  it("has each word of what it writes at its place, in a file with labels too", () => {
+    const calls = CALLS.map(([method]) => `  () => ${method},\n`).join("");
+    const chains = CHAINS.map(([chain]) => `  ${chain},\n`).join("");
+    const text = `import "typesugar/required";
+import { seq } from "@typesugar/std/syntax/do";
+${HEAD}
+import { plus } from "./ops.js";
+const m = p as P | undefined;
+${CHAIN_VALUES}
+export const block = seq: { a << [p, q].uniq() } yield: { a.name };
+export const all = [
+${calls}${chains}];
+`;
+    const disk = onDisk({ "ops.ts": OPS, "main.ts": text });
+    const host: ts.CompilerHost = { ...ts.createCompilerHost(OPTIONS), directoryExists: undefined };
+    const texts = new Map<string, string>();
+    const readFile = (name: string) => texts.get(name) ?? disk.readFile(name);
+    host.fileExists = disk.fileExists;
+    host.getSourceFile = (name, options) =>
+      ts.createSourceFile(name, readFile(name) ?? "", options, true);
+    const make = () => ts.createProgram(disk.names, OPTIONS, host);
+    const { rewrites } = rewriteProgramTexts(
+      make(),
+      (name) => name,
+      (found) => {
+        for (const [name, { source }] of found) texts.set(name, source);
+        return make();
+      }
+    );
+    const { source, mapper } = rewrites.get(main)!;
+    const wordsOf = (code: string) => {
+      const start = code.indexOf("export const all");
+      const found = [...code.slice(start).matchAll(/"\w*"|[\w$]+/g)];
+      return found.map(({ 0: word, index }) => ({ word, at: start + index }));
+    };
+    const placed = wordsOf(source).map(({ word, at }) => `${word} ${mapper.toOriginal(at)}`);
+    const lost = wordsOf(text).filter(({ word, at }) => !placed.includes(`${word} ${at}`));
+    expect(lost).toEqual([]);
   });
 
   it("finds the calls anew when another file changes", () => {
