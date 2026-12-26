@@ -16,6 +16,15 @@ import {
   TS9053,
   topLevelNames,
 } from "@typesugar/core";
+import {
+  adviceFor,
+  declarationOf,
+  isOfProject,
+  isSameTarget,
+  type Advice,
+  type Target,
+  type Use,
+} from "./advice.js";
 import { freeInstanceName } from "./derived-in-place.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
@@ -31,6 +40,8 @@ import {
   fitsBetter,
   foundText,
   isDefaultExport,
+  isFound,
+  lookUp,
   nameOf,
   newSearch,
   placed,
@@ -38,6 +49,7 @@ import {
   type BroughtIn,
   type Failure,
   type Without,
+  type Fitting,
   type Found,
   type PlacedInstance,
   type Step,
@@ -66,20 +78,6 @@ export function typesText(
 // ============================================================================
 // Words for an instance
 // ============================================================================
-
-/** The line that makes `value` the instance of the file for a type. */
-export function declarationOf(
-  ctx: MacroContext,
-  typeclass: Pick<TypeclassRef, "name">,
-  type: string,
-  value: string,
-  /** Names that the message uses for something else. */
-  taken: readonly string[] = [value]
-): string {
-  let name = freeInstanceName(ctx, typeclass.name, type);
-  if (taken.includes(name)) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
-  return `/** @impl */ const ${name}: ${typeclass.name}<${type}> = ${value};`;
-}
 
 /** Where a declaration is: `main.ts:3`. */
 export function lineOf(origin: ts.Node): string {
@@ -172,6 +170,16 @@ export function reportAmbiguous(
   builder.note(`${names} are ${areFor}, and ${all} ${came}`).help(help).emit();
 }
 
+/** `eqMaybe ("./maybe.js") is for X | undefined`. */
+export function isForText(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  instance: PlacedInstance
+): string {
+  const types = ownTypes(ctx, typeclass, instance).join(", ");
+  return `${nameOf(instance)} (${placeOf(instance)}) is for ${types}`;
+}
+
 /** What an instance says that it is for: each type, where the typeclass is applied to several. */
 function ownTypes(
   { typeChecker: checker }: MacroContext,
@@ -193,22 +201,15 @@ function ownTypes(
 // TS9053
 // ============================================================================
 
-/** How to keep an instance that came with an import made for something else. */
-export function keepBroughtIn(
-  ctx: MacroContext,
-  { resolved }: PlacedInstance,
-  name: string
-): { help: string; fix?: DiagnosticFix } {
-  const { exportName, importSpecifier } = resolved;
-  const isDefault = isDefaultExport(resolved);
-  const imported = isDefault ? name : exportName.split(".")[0];
-  return {
-    help:
-      isDefault && importSpecifier
-        ? `To keep it, import it: import ${imported} from "${importSpecifier}"`
-        : `To keep it, import ${imported} by name`,
-    fix: importSpecifier ? importByName(ctx, imported, importSpecifier, isDefault) : undefined,
-  };
+/** How to keep `target`, which came with an import made for something else. */
+export function keepBroughtIn(ctx: MacroContext, use: Use, target: Target): Advice | undefined {
+  const { instance } = target;
+  const advice = adviceFor(ctx, use, target, { to: "To keep it" }, ["import", "declare"]);
+  const { exportName, importSpecifier } = instance.resolved;
+  if (advice?.way !== "import" || !importSpecifier) return advice;
+  const isDefault = isDefaultExport(instance.resolved);
+  const name = isDefault ? nameOf(instance) : exportName.split(".")[0];
+  return { ...advice, fix: importByName(ctx, name, importSpecifier, isDefault) };
 }
 
 function importByName(
@@ -243,9 +244,14 @@ export function reportBroughtInParts(
   const others: PlacedInstance["identity"][] = [];
   const searchWithout = (without: Without) => newSearch({ without: eitherOf(left, without), at });
   for (const part of broughtIn(ctx, found, searchWithout)) {
-    const { identity } = part.found.instance;
-    if (!reported.has(identity)) reportBroughtInPart(ctx, at, part);
-    reported.add(identity);
+    const { sought, instance } = part.found;
+    const again = (target?: Target): boolean => {
+      const then = lookUp(ctx, sought, newSearch({ without: left, at }));
+      if (!target || !isFound(then) || !isSameTarget(then, target)) return false;
+      return !broughtIn(ctx, then, searchWithout).some((p) => p.found === then);
+    };
+    if (!reported.has(instance.identity)) reportBroughtInPart(ctx, at, part, again);
+    reported.add(instance.identity);
     if (!isTakenApart(part.instead)) others.push(part.instead.instance.identity);
   }
   return others;
@@ -255,21 +261,19 @@ export function reportBroughtInPart(
   ctx: MacroContext,
   at: ts.Node,
   { found, instead, parent }: BroughtIn,
+  gets: Use["gets"],
   notes: readonly string[] = []
 ): void {
   const { instance, sought } = found;
   const what = soughtText(ctx, sought);
-  const type = typesText(ctx, sought);
   const isApart = isTakenApart(instead);
   const other = isApart ? "one that the derive writes" : foundText(instead);
   const isBetter = isApart || isBetterMatch(found, instead);
-  const { help, fix } = keepBroughtIn(ctx, instance, nameOf(instance));
-  // As near as it can be by an import, and no better a match: then its name is enough.
-  const isEnough =
-    !isBetter && !isApart && instead.instance.place > 2 && !instead.instance.resolved.generic;
-  const toUseOther = isEnough
-    ? `To use ${other}, import it by name`
-    : `To use ${other}, declare: ${declarationOf(ctx, sought.typeclass, type, other)}`;
+  const { typeclass, type, others } = sought;
+  const use: Use = { typeclass, types: [type, ...(others?.types ?? [])], others, gets };
+  const keep = keepBroughtIn(ctx, use, found);
+  const words = { to: `To use ${other}`, now: instance };
+  const back = isApart ? undefined : adviceFor(ctx, use, instead, words);
   const builder = ctx
     .diagnostic(TS9053)
     .at(at)
@@ -287,13 +291,13 @@ export function reportBroughtInPart(
         ? betterMatchNote(ctx, found)
         : `It is as good a match as ${isApart ? other : nameOf(instead.instance)}, and nearer`
     )
-    .help(help, ...(isApart ? [] : [toUseOther]))
-    .fix(fix)
+    .help(...[keep, back].flatMap((advice) => advice?.help ?? []))
+    .fix(keep?.fix)
     .emit();
 }
 
 /** Why `found` won, where the match decided. */
-export function betterMatchNote({ typeChecker }: MacroContext, found: Found): string {
+export function betterMatchNote({ typeChecker }: MacroContext, found: Fitting): string {
   const { instance, fit, otherFits } = found;
   const { generic, forType } = instance.resolved;
   if (otherFits) {
@@ -563,11 +567,6 @@ function declareHelp(
 }
 
 const article = (word: string): string => (/^[AEIOU]/.test(word) ? "an" : "a");
-
-export function isOfProject({ program }: MacroContext, origin: ts.Node): boolean {
-  const file = origin.getSourceFile();
-  return !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
-}
 
 /** The package of typesugar's own that declares the instance, if it is from before its instances had tags. */
 export function oldPackageOf(

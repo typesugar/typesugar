@@ -38,6 +38,7 @@ import {
   typeclassRefFromTypeName,
   type TypeclassRef,
 } from "./typeclass-identity.js";
+import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
@@ -162,9 +163,19 @@ export function isAutomatic({ detectedVia }: Pick<ScannedInstance, "detectedVia"
   return detectedVia !== "type-annotation";
 }
 
+/** What a JSDoc tag of a declaration is on: the statement, for a constant. */
+const taggedNode = (target: ts.Node): ts.Node =>
+  (ts.isVariableDeclaration(target) && target.parent?.parent) || target;
+
+/** Whether a declaration has an `@impl` tag, or would have with what is {@link supposed}. */
+export function hasImplTag(target: ts.Node): boolean {
+  const { on, isThere } = supposed()?.tag ?? {};
+  return on && taggedNode(on) === taggedNode(target) ? !!isThere : !!implTagOf(target);
+}
+
 /** The `@impl` tag of a declaration: on the statement, for a constant. */
 export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
-  const statement = ts.isVariableDeclaration(target) ? target.parent?.parent : target;
+  const statement = taggedNode(target);
   return (
     statement &&
     ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
@@ -438,7 +449,10 @@ export class InstanceScanner {
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
     return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      this.asSupposed(
+        typeChecker,
+        this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      )
     );
   }
 
@@ -495,7 +509,10 @@ export class InstanceScanner {
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
     return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      this.asSupposed(
+        typeChecker,
+        this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      )
     );
   }
 
@@ -775,7 +792,7 @@ export class InstanceScanner {
     const results: ScannedInstance[] = [];
 
     if (ts.isFunctionDeclaration(decl)) {
-      return implTagOf(decl) ? this.readFunction(typeChecker, decl, exportName, resolvedPath) : [];
+      return hasImplTag(decl) ? this.readFunction(typeChecker, decl, exportName, resolvedPath) : [];
     }
     if (!ts.isVariableDeclaration(decl) && !ts.isVariableStatement(decl)) return results;
 
@@ -829,7 +846,7 @@ export class InstanceScanner {
     // without any.
     if (typeResult) {
       if (doMeta) typeResult.doMeta = doMeta;
-      if (implTagOf(stmtNode)) typeResult.detectedVia = "impl-tag";
+      if (hasImplTag(stmtNode)) typeResult.detectedVia = "impl-tag";
       // `const x: TC<T> = derived()`: the annotation says what the instance
       // is, and the initializer that it is derived (so a resolver can drop it
       // when its derivation fails, as for `derived<TC<T>>()`).
@@ -996,8 +1013,20 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanLocalFileImpl(typeChecker, sourceFile, program)
+    return this.withFailureSink(onCheckerFailure, program, () => {
+      const scanned = this.scanLocalFileImpl(typeChecker, sourceFile, program);
+      const { file, declares } = supposed() ?? {};
+      const all = this.asSupposed(typeChecker, scanned);
+      return declares && file === sourceFile ? [...all, declares] : all;
+    });
+  }
+
+  /** `scanned`, with the constant whose tag is {@link supposed} to be there, or not, read again. */
+  private asSupposed(checker: ts.TypeChecker, scanned: ScannedInstance[]): ScannedInstance[] {
+    const { on } = supposed()?.tag ?? {};
+    if (!on) return scanned;
+    return scanned.flatMap((i) =>
+      i.origin === on ? this.scanDeclaration(checker, on, i.exportName, i.sourceModule) : i
     );
   }
 
@@ -1162,6 +1191,7 @@ export class InstanceScanner {
     exportName: string,
     resolvedPath: string
   ): ScannedInstance | "skipped" | null {
+    if (!hasImplTag(node)) return null;
     const tags = ts.getJSDocTags(node);
     for (const tag of tags) {
       const tagName = tag.tagName.text;
@@ -1235,7 +1265,7 @@ export class InstanceScanner {
     const applied = appliedName(typeNode);
     if (!applied) return null;
 
-    if (!implTagOf(decl)) {
+    if (!hasImplTag(decl)) {
       // Without a tag, only what looks like a typeclass applied to a type.
       const { typeName, typeArguments: typeArgs } = applied;
       if (!ts.isTypeReferenceNode(typeNode)) return null;

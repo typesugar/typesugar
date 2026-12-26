@@ -534,7 +534,9 @@ class Coin { constructor(readonly n: number) {} }
   expect(said).toContain(
     "[TS9054] `two` is now copied by cloneMaybe. typesugar 0.5 used cloneCoin"
   );
-  expect(said).toContain("const cloneCoinNull: Clone<Coin | null> = cloneCoin;");
+  // Not `const cloneCoinNull: Clone<Coin | null> = cloneCoin`, which would throw for null.
+  expect(said).toContain("= help: To use cloneCoin, remove the @impl tag from cloneMaybe");
+  expect(said).not.toContain("declare:");
   expect(code).toContain("one: cloneMaybe.clone(a.one)");
   expect(code).toContain("two: cloneMaybe.clone(");
   expect(code).toContain("three: cloneCoin.clone(");

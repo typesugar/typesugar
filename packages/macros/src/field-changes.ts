@@ -7,15 +7,19 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, TS9054 } from "@typesugar/core";
-import type { FieldChange, FieldUse } from "./field-instances.js";
+import { adviceFor, alone, type Target, type Use } from "./advice.js";
+import { typeOfGoal, type FieldChange, type FieldUse } from "./field-instances.js";
 import {
   byInstance,
   declareShipped,
   fieldsAre,
+  fieldsGet,
   handledBy,
+  isChanged,
   isComparedWhole,
+  type FieldReport,
 } from "./field-warnings.js";
-import { foundText, nameOf } from "./instance-lookup.js";
+import { fittingInstances, foundText, nameOf } from "./instance-lookup.js";
 import { allOf } from "./instance-messages.js";
 import { changeText, type ChangeText } from "./previous-answers.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -25,14 +29,14 @@ export function reportFieldChanges(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
-  uses: readonly FieldUse[],
-  others: readonly FieldChange[]
+  report: FieldReport
 ): void {
+  const { fieldUses: uses = [] } = report;
   // TS9053 names the instance of the others already.
   const changed = uses.filter((u) => u.isNew && !u.instead);
   const groups = byInstance(changed);
   const by = handledBy(typeclass);
-  const replaced = replacedInstances(ctx, typeclass, uses, others, groups.length);
+  const replaced = replacedInstances(ctx, typeclass, report, groups.length);
   const [first, ...rest] = [
     ...groups.map((group) => {
       const answer = `${by} ${nameOf(group[0].instance)}`;
@@ -58,7 +62,7 @@ export function reportFieldChanges(
       ? [`To keep the new ${form}, do nothing. This warning goes in a later release`]
       : []),
     ...groups.flatMap((group) => declareAbove(ctx, at, typeclass, group[0]) ?? []),
-    ...groups.flatMap((group) => goBack(ctx, typeclass, group) ?? []),
+    ...groups.flatMap((group) => goBack(ctx, typeclass, group, report) ?? []),
     ...new Set(replaced.flatMap((r) => r.change.helps)),
   ];
   builder
@@ -79,35 +83,56 @@ interface Replaced {
 function replacedInstances(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  uses: readonly FieldUse[],
-  changes: readonly FieldChange[],
+  report: FieldReport,
   /** How many other changes the message tells of. */
   others: number
 ): Replaced[] {
+  const { fieldUses: uses = [], fieldChanges = [] } = report;
   const groups = new Map<string, FieldChange[]>();
-  for (const change of changes) {
+  for (const change of fieldChanges) {
     const use = uses.find((u) => u.field === change.field);
     const { instead } = use ?? {};
     if (typeof instead === "object" && instead.instance.identity === change.previous.identity) {
       continue;
     }
-    // One for `A | null` gave way to that for `A`.
+    if (!isChanged(change, uses)) continue;
     const now = change.now ?? use?.found;
-    if (now?.instance.identity === change.previous.identity) continue;
     const by = now ? foundText(now) : (change.nowText ?? "the derive itself");
     const key = `${by}\0${nameOf(change.previous)}`;
     groups.set(key, [...(groups.get(key) ?? []), { ...change, now }]);
   }
   const isAlone = groups.size + others === 1;
   return [...groups].map(([key, fields]) => {
-    const [{ type, typeText, previous, now, nowText }] = fields;
+    const [{ type, goal, previous, now, nowText }] = fields;
+    // `Money.Eq`, which the derive writes without looking for an instance.
+    const own = nowText
+      ? fittingInstances(ctx, typeclass, goal).find((f) => nameOf(f.instance) === nowText)
+      : undefined;
+    const target: Target | undefined = now ?? (own && alone(own.instance));
+    const known = [previous, target?.instance];
+    const use: Use = {
+      typeclass,
+      types: [typeOfGoal(ctx, goal, type, known)],
+      gets: (wanted) => {
+        const other = wanted?.instance.identity === previous.identity ? target : alone(previous);
+        return fieldsGet(report, fields, other?.instance.identity, isStillChanged)(wanted);
+      },
+    };
     return {
       fields,
       answer: `${handledBy(typeclass)} ${key.split("\0")[0]}`,
       before: `used ${nameOf(previous)}`,
-      change: changeText(ctx, { typeclass, type }, previous, now, { nowText, typeText, isAlone }),
+      change: changeText(ctx, use, previous, target, { isAlone }),
     };
   });
+}
+
+/** Would there still be a warning for `field`? */
+function isStillChanged(
+  { fieldUses = [], fieldChanges = [] }: FieldReport,
+  field: string
+): boolean {
+  return fieldChanges.some((c) => c.field === field && isChanged(c, fieldUses));
 }
 
 /**
@@ -138,19 +163,23 @@ function declareAbove(
 }
 
 /** How to have the fields of `group` handled as they were, or undefined if there is no short way. */
-function goBack(ctx: MacroContext, typeclass: TypeclassRef, [use]: FieldUse[]): string | undefined {
-  const { instance } = use;
-  const isElement = !isComparedWhole(ctx, instance.resolved.declaredFor ?? use.type);
+function goBack(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  group: readonly FieldUse[],
+  report: FieldReport
+): string | undefined {
+  const [{ instance, type }] = group;
+  const isElement = !isComparedWhole(ctx, instance.resolved.declaredFor ?? type);
   const to =
     typeclass.name === "Eq"
       ? `To go back to ${isElement ? "comparing each element" : "==="}`
       : typeclass.name === "Json"
         ? "To go back to the old form"
         : "To go back";
-  const file = instance.resolved.origin?.getSourceFile();
-  const isOfProject =
-    !!file && !file.isDeclarationFile && !ctx.program.isSourceFileFromExternalLibrary(file);
-  if (isOfProject) return `${to}, remove the @impl tag from ${nameOf(instance)}`;
-  const declare = declareShipped(ctx, typeclass, instance);
-  return declare && `${to}, ${declare}`;
+  const gets = fieldsGet(report, group, instance.identity, isStillChanged);
+  const untag = adviceFor(ctx, { typeclass, types: [], gets }, undefined, { to, now: instance }, [
+    "untag",
+  ]);
+  return untag?.help ?? declareShipped(ctx, typeclass, instance, to, gets);
 }

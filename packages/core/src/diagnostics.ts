@@ -648,8 +648,8 @@ fields it names. Without that import another instance would be used. The warning
 names both.
 
 To keep the instance, import it by name, or a default export under any name:
-\`typesugar fix\` does that. To use the other one, declare it in the file, as the help
-shows.
+\`typesugar fix\` does that. The help also says how to use the other one, if one line in
+the project can do that.
 
 An instance that comes with its own type is expected: no warning for \`eqColor\` when
 \`import { Color } from "./color.js"\` brings both.`,
@@ -678,8 +678,13 @@ answer, declare that one. For an operator that is meant to compare references, w
 
 2. Another instance is a better match. 0.5 used the nearest, and now the best match
 comes first: \`Eq<Pair<A, string>>\` before one for a type with the same fields. To use
-the other one, declare it for this type. A derived \`Clone\` could also copy a field with
-the instance of a type that is only similar, and lose what that type doesn't have.
+the other one, declare it for this type, or remove the tag from the new one. The help
+shows the line. If no line would do it, a note says what type each instance is for. A
+derived \`Clone\` could also copy a field with the instance of a type that is only
+similar, and lose what that type doesn't have.
+
+An optional field uses the instance for the type as written: \`a?: X\` the \`Eq<X>\`, and
+no longer an \`Eq<X | undefined>\`.
 
 3. A derived field uses an instance that 0.5 ignored. For a field that is a primitive,
 a literal, an enum, a brand, an array or a tuple, 0.5 wrote the code itself, whatever

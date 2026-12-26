@@ -445,7 +445,6 @@ function reportOther(
   reportOtherNamed(ctx, name, {
     text: call ? `${name.text}(...)` : name.text,
     typeclass: STD_DESTRUCTURE,
-    typeText: previous.declaration.type?.getText().replace(/^[^<]*<([^]*)>$/, "$1"),
     previous,
     now,
     native: call ? `tests for the class ${name.text}` : "matches every value",

@@ -43,6 +43,7 @@ import {
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
+import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
 import {
   aliasUsesOf,
@@ -231,11 +232,11 @@ interface Pools {
   readonly namespaced: () => readonly PlacedInstance[];
 }
 
-const pools = new WeakMap<ts.Program, Map<string, Pools>>();
+const pools = new WeakMap<object, Map<string, Pools>>();
 
 function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
   const { program, sourceFile } = ctx;
-  const byFile = getOrCreateWeak(pools, program, () => new Map<string, Pools>());
+  const byFile = getOrCreateWeak(pools, keptBy(program), () => new Map<string, Pools>());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(tc)}`;
   const made = instanceScanner.getSynthesized(program, sourceFile.fileName).length;
   const known = byFile.get(key);
@@ -314,10 +315,13 @@ function isComing(ctx: MacroContext, { resolved }: PlacedInstance): boolean {
 }
 
 /** Is it a constant of the file, which has no value until the file gets there? */
-function isLocalConstant({ resolved: { source, origin } }: PlacedInstance): boolean {
+function isLocalConstant(
+  { sourceFile }: MacroContext,
+  { resolved: { source, origin } }: PlacedInstance
+): boolean {
   return (
     source === "local-scope" &&
-    !!origin &&
+    origin?.getSourceFile() === sourceFile &&
     ts.isVariableDeclaration(origin) &&
     !(ts.getCombinedModifierFlags(origin) & ts.ModifierFlags.Ambient)
   );
@@ -598,7 +602,7 @@ export interface TakenApart {
 /** What a generic instance is given for a parameter. */
 export type Part = Found | TakenApart;
 
-export function isTakenApart(part: Part): part is TakenApart {
+export function isTakenApart(part: object): part is TakenApart {
   return "apart" in part;
 }
 
@@ -705,6 +709,20 @@ export interface ForArguments {
   readonly unread?: readonly ScannedInstance[];
 }
 
+/** The second and later of the `wanted` types, if there are any. */
+export function othersOf(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  target: ts.Type | undefined
+): OtherTypes | undefined {
+  if (wanted.length < 2) return undefined;
+  return {
+    types: wanted.slice(1).map((w) => w.type),
+    fitsOf: (instance) => otherFits(ctx, tc, instance, wanted, target),
+  };
+}
+
 /**
  * The instance of `tc` for all the types that it is applied to: `summon` and
  * `implicit()` both ask this. `types` are those to try for the first: `"a"` and
@@ -719,13 +737,7 @@ export function findForArguments(
   at: ts.Node,
   { exclude, target }: { readonly exclude?: string; readonly target?: ts.Type } = {}
 ): ForArguments {
-  const others: OtherTypes | undefined =
-    wanted.length > 1
-      ? {
-          types: wanted.slice(1).map((w) => w.type),
-          fitsOf: (instance) => otherFits(ctx, tc, instance, wanted, target),
-        }
-      : undefined;
+  const others = othersOf(ctx, tc, wanted, target);
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
   let failure: Failure | undefined;
   for (const type of new Set(types)) {
@@ -868,7 +880,7 @@ function tooEarly(
   seen = new Set<Found>()
 ): Failure | undefined {
   const { origin } = instance.resolved;
-  const isHandWritten = isLocalConstant(instance);
+  const isHandWritten = isLocalConstant(ctx, instance);
   if (
     origin &&
     (isHandWritten || isComing(ctx, instance)) &&
@@ -889,7 +901,7 @@ function tooEarly(
 }
 
 /** `eqSet(eqString)`, for a message. */
-export function foundText(part: Part): string {
+export function foundText(part: Pick<Found, "instance" | "needs"> | TakenApart): string {
   if (isTakenApart(part)) return "…";
   const { instance, needs } = part;
   const name = nameOf(instance);

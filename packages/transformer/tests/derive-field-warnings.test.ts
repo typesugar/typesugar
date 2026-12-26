@@ -181,7 +181,7 @@ export { helper };`,
       `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not with eqTuple
   = note: eqPair is for exactly [string, number]. The best match wins, however it was imported
   = help: To keep it, import eqPair by name
-  = help: To use eqTuple, declare: /** @impl */ const eqStringNumber: Eq<[string, number]> = eqTuple(eqString, eqNumber);`,
+  = help: To use eqTuple(eqString, eqNumber), import { eqTuple, eqString, eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqStringNumber: Eq<[string, number]> = eqTuple(eqString, eqNumber);`,
       `warning: [TS9053] \`name\` compares with loose, which "./bag.js" also exports, not with eqString
   = note: A derive uses the instance in scope for a field, however it was imported
   = help: To keep it, import loose by name

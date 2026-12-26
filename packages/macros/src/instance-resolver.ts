@@ -60,7 +60,7 @@ export {
 import {
   InstanceScanner,
   instanceScanner as defaultScanner,
-  implTagOf,
+  hasImplTag,
   isAutomatic,
   wholeInstance,
   type ScannedInstance,
@@ -69,6 +69,7 @@ import {
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
+import { keptBy, supposed, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import type { Fit } from "./type-matching.js";
 import {
@@ -161,10 +162,10 @@ export interface ImportMapEntry {
 // Keyed per program (and per file within a program) so watch/LSP rebuilds — which
 // produce a fresh program — invalidate automatically and never serve a stale map
 // for an edited file.
-const importMapCache = new WeakMap<ts.Program, Map<string, ImportMapEntry[]>>();
+const importMapCache = new WeakMap<object, Map<string, ImportMapEntry[]>>();
 
 function importMapCacheFor(program: ts.Program): Map<string, ImportMapEntry[]> {
-  return getOrCreateWeak(importMapCache, program, () => new Map());
+  return getOrCreateWeak(importMapCache, keptBy(program), () => new Map());
 }
 
 function getImportMap(
@@ -217,9 +218,30 @@ function getImportMap(
     };
     entries.push({ specifier, resolvedPath, module, namedImports, defaultImport });
   }
+  const { file, imports = [] } = supposed() ?? {};
+  for (const added of file === ctx.sourceFile ? imports : []) addImport(ctx, entries, added);
 
   cache.set(key, entries);
   return entries;
+}
+
+/** Adds the import to `entries`. */
+function addImport(
+  ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">,
+  entries: ImportMapEntry[],
+  { name, module: specifier, isDefault }: ImportedName
+): void {
+  let entry = entries.find((e) => e.specifier === specifier);
+  if (!entry) {
+    const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
+    if (!file) return;
+    const module = ctx.typeChecker.getSymbolAtLocation(file);
+    entry = { specifier, resolvedPath: file.fileName, module, namedImports: [] };
+    entries.push(entry);
+  }
+  const binding = { exportName: isDefault ? "default" : name, localName: name, typeOnly: false };
+  if (isDefault) entry.defaultImport ??= binding;
+  else entry.namedImports.unshift(binding);
 }
 
 /**
@@ -401,12 +423,12 @@ export function withoutTags<T>(ask: () => T): T {
   }
 }
 
-const untagged = new WeakMap<ts.Program, Map<string, boolean>>();
+const untagged = new WeakMap<object, Map<string, boolean>>();
 
 /** Does the file, or a module that it imports, have an instance of `tc` that lacks only the tag? */
 export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
   const { typeChecker, sourceFile, program } = ctx;
-  const byFile = getOrCreateWeak(untagged, program, () => new Map<string, boolean>());
+  const byFile = getOrCreateWeak(untagged, keptBy(program), () => new Map<string, boolean>());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(tc)}`;
   const known = byFile.get(key);
   if (known !== undefined) return known;
@@ -686,7 +708,7 @@ export function resolveDictionaryInScope(
       whole = whole.parent;
     }
     // A parameter was asked for as an instance; a constant is one only with a tag.
-    if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded && !implTagOf(whole))))
+    if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded && !hasImplTag(whole))))
       continue;
     if (
       isDictionaryType(checker, checker.getTypeOfSymbolAtLocation(symbol, useSite), ref, typeParam)
@@ -1548,7 +1570,7 @@ export function importedModules(
 }
 
 /** {@link instancesInScope} without the companions of this pass, per program, file and typeclass. */
-const scopeInstances = new WeakMap<ts.Program, Map<string, ScopeInstance[]>>();
+const scopeInstances = new WeakMap<object, Map<string, ScopeInstance[]>>();
 
 /**
  * Every instance of `tc` in `ctx`'s file that may be used by itself ({@link
@@ -1572,7 +1594,7 @@ export function instancesInScope(
     source: ResolutionSource,
     entry?: ImportMapEntry
   ): ScopeInstance[] => asScopeInstances(ctx, scanned.filter(isAutomatic), ref, source, entry);
-  const byFile = getOrCreateWeak(scopeInstances, program, () => new Map());
+  const byFile = getOrCreateWeak(scopeInstances, keptBy(program), () => new Map());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(ref)}`;
   let declared = byFile.get(key);
   if (!declared) {
@@ -1693,6 +1715,7 @@ export function resolveFromTypeclassHome(
 export interface ShippedInstance {
   name: string;
   module: string;
+  resolved: ResolvedInstance;
 }
 
 /**
@@ -1757,7 +1780,7 @@ export function findShippedInstance(
     if (!picked || picked.exportName.includes(".")) continue;
     // One instance a second package re-exports is still one.
     const key = picked.origin ?? `${module} ${picked.exportName}`;
-    if (!found.has(key)) found.set(key, { name: picked.exportName, module });
+    if (!found.has(key)) found.set(key, { name: picked.exportName, module, resolved: picked });
   }
   return found.size === 1 ? found.values().next().value : undefined;
 }
@@ -1896,7 +1919,7 @@ export function findInstanceForArguments(
   if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
-    if (isTagNeeded) {
+    if (isTagNeeded && !supposed()) {
       reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     }
     return { ambiguous: true, unread: [] };
@@ -2376,7 +2399,7 @@ export interface ResolvedDoNotationInstance {
 // keying invalidates automatically across watch/LSP rebuilds. Misses are
 // cached too (null) — the miss path is the expensive one (full import walk).
 const doNotationResolutionCache = new WeakMap<
-  ts.Program,
+  object,
   Map<
     string,
     Map<ts.Type | undefined, ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | null>
@@ -2452,11 +2475,7 @@ function resolveDoNotationInstanceCached(
   if (scanner !== defaultScanner) {
     return resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
   }
-  let cache = doNotationResolutionCache.get(ctx.program);
-  if (!cache) {
-    cache = new Map();
-    doNotationResolutionCache.set(ctx.program, cache);
-  }
+  const cache = getOrCreateWeak(doNotationResolutionCache, keptBy(ctx.program), () => new Map());
   // The typeclass is keyed by its declaration when it has one (a per-program
   // id, like the type's), else by (module, name).
   const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;

@@ -65,7 +65,7 @@ describe("summon and implicit()", () => {
         "warning: [TS9054] This Eq<Money> is now Money.Eq. typesugar 0.5 used eqMine
         = note: eqMine (main.ts:9) has no @impl tag
         = help: To use it, add /** @impl */ above it
-        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+        = help: To keep Money.Eq, import Money without \`type\` and declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
       ]
     `);
   });
@@ -77,7 +77,7 @@ describe("summon and implicit()", () => {
         "warning: [TS9054] This Eq<Color> is now eqNumber. typesugar 0.5 used close
         = note: close (main.ts:10) has no @impl tag
         = help: To use it, add /** @impl */ above it
-        = help: To keep eqNumber, declare: /** @impl */ const eqColor: Eq<Color> = eqNumber;",
+        = help: To keep eqNumber, import { eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqColor: Eq<Color> = eqNumber;",
       ]
     `);
   });
@@ -173,7 +173,7 @@ export const eq = summon<Eq<Row<number, string>>>();`;
         "warning: [TS9054] This Eq<Row<number, string>> is now eqRow(eqNumber). typesugar 0.5 used eqPair
         = note: eqRow is for Row<A, string>. The best match wins, however it was imported
         = help: To use eqPair here, declare: /** @impl */ const eqRowNumberString: Eq<Row<number, string>> = eqPair;
-        = help: To keep eqRow(eqNumber), declare: /** @impl */ const eqRowNumberString: Eq<Row<number, string>> = eqRow(eqNumber);",
+        = help: To keep eqRow(eqNumber), import { eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqRowNumberString: Eq<Row<number, string>> = eqRow(eqNumber);",
       ]
     `);
   });
@@ -202,7 +202,7 @@ describe("operators and methods", () => {
         "warning: [TS9054] This === now uses Money.Eq. typesugar 0.5 used eqMine
         = note: eqMine (main.ts:9) has no @impl tag
         = help: To use it, add /** @impl */ above it
-        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+        = help: To keep Money.Eq, import Money without \`type\` and declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
       ]
     `);
   });
@@ -248,7 +248,7 @@ describe("derived fields", () => {
         = help: To keep the new comparison, do nothing. This warning goes in a later release
         = help: To go back to ===, remove the @impl tag from caseless
         = help: To use eqMine, add /** @impl */ above it
-        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+        = help: To keep Money.Eq, import Money without \`type\` and declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
       ]
     `);
   });

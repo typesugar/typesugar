@@ -8,13 +8,26 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { TS9053, TS9109, topLevelNames } from "@typesugar/core";
+import { TS9053, TS9109 } from "@typesugar/core";
+import { adviceFor, alone, isSameTarget, type Target, type Use } from "./advice.js";
 import { reportFieldChanges } from "./field-changes.js";
-import type { AmbiguousField, FieldChange, FieldUse } from "./field-instances.js";
-import { foundText, nameOf, type PlacedInstance } from "./instance-lookup.js";
+import {
+  typeOfGoal,
+  type AmbiguousField,
+  type FieldChange,
+  type FieldUse,
+} from "./field-instances.js";
+import {
+  foundText,
+  isTakenApart,
+  nameOf,
+  placed,
+  type BroughtIn,
+  type Part,
+  type PlacedInstance,
+} from "./instance-lookup.js";
 import {
   betterMatchNote,
-  declarationOf,
   isBetterMatch,
   keepBroughtIn,
   listed,
@@ -23,8 +36,8 @@ import {
   reportBroughtInPart,
   stepNotes,
 } from "./instance-messages.js";
-import { findShippedInstance } from "./instance-resolver.js";
-import type { TypeclassRef } from "./typeclass-identity.js";
+import { findShippedInstance, instancesInScope } from "./instance-resolver.js";
+import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /** How the messages say that a typeclass's instance handles a field. Only words: by its name. */
 const HANDLED: Partial<Record<string, string>> = {
@@ -58,6 +71,60 @@ export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): b
   return !members.some((t) => typeChecker.isArrayType(t) || typeChecker.isTupleType(t));
 }
 
+/** What a derivation says of the instances that its fields use. */
+export interface FieldReport {
+  readonly fieldUses?: readonly FieldUse[];
+  readonly fieldChanges?: readonly FieldChange[];
+  /** Derives it again. Undefined if that fails. */
+  readonly again?: () => FieldReport | undefined;
+}
+
+/** Another instance than 0.5 used, one that isn't the same under another name. */
+export function isChanged(change: FieldChange, uses: readonly FieldUse[]): boolean {
+  // One for `A | null` gave way to that for `A`.
+  const now = change.now ?? uses.find((u) => u.field === change.field)?.found;
+  return now?.instance.identity !== change.previous.identity;
+}
+
+/**
+ * Asks the derivation again, with a line that a message would give: do `fields` use `target` then,
+ * and not `now`? Without a target, or with std's own, the derive handles their values in place.
+ */
+export function fieldsGet(
+  { fieldUses: before = [], again }: FieldReport,
+  fields: readonly { readonly field: string }[],
+  now: PlacedInstance["identity"] | undefined,
+  /** Is there still something to say of the field? */
+  isLeft: (then: FieldReport, field: string, target?: Target) => boolean
+): Use["gets"] {
+  return (target) => {
+    const then = again?.();
+    if (!then) return false;
+    const { fieldUses: uses = [] } = then;
+    return fields.every(({ field }) => {
+      const own = uses.filter((u) => u.field === field);
+      const had = new Set(before.flatMap((u) => (u.field === field ? u.instance.identity : [])));
+      const isInPlace = own.every(
+        ({ instance: { identity } }) => identity !== now && had.has(identity)
+      );
+      const has =
+        (!!target && own.some((u) => isSameTarget(u.found, target))) ||
+        ((!target || target.instance.isStd) && isInPlace);
+      return has && !isLeft(then, field, target);
+    });
+  };
+}
+
+/** Would TS9053 say that `field` uses `target`, and that it came with another import? */
+const isBroughtIn = (
+  { fieldUses = [] }: FieldReport,
+  field: string,
+  target: Target | undefined
+): boolean =>
+  fieldUses.some(
+    (u) => u.field === field && !!u.instead && u.instance.identity === target?.instance.identity
+  );
+
 /**
  * How to go back to what the derive does in place for the type that `instance`
  * is for: with std's own instance, if it has one. Undefined if it doesn't.
@@ -65,14 +132,17 @@ export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): b
 export function declareShipped(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  { resolved }: PlacedInstance
+  { resolved }: PlacedInstance,
+  to: string,
+  gets: Use["gets"]
 ): string | undefined {
   const type = resolved.declaredFor ?? resolved.forType;
-  const shipped = findShippedInstance(ctx, typeclass, type);
+  const shipped = findShippedInstance(ctx, typeclass, type)?.resolved;
   if (!shipped) return undefined;
-  const line = declarationOf(ctx, typeclass, ctx.typeChecker.typeToString(type), shipped.name);
-  const isImported = topLevelNames(ctx.sourceFile).has(shipped.name);
-  return `${isImported ? "" : `import { ${shipped.name} } from "${shipped.module}" and `}declare: ${line}`;
+  const inScope = instancesInScope(ctx, typeclass).find((i) => i.origin === shipped.origin);
+  const target = placed(ctx, typeclass, inScope ?? { detectedVia: "impl-tag", ...shipped });
+  return adviceFor(ctx, { typeclass, types: [type], gets }, alone(target), { to }, ["declare"])
+    ?.help;
 }
 
 const fieldIs = (field: string): string => `The field is \`${field}\``;
@@ -133,60 +203,88 @@ function isFirstReport(ctx: MacroContext, typeclass: TypeclassRef, type: ts.Type
   return true;
 }
 
-/** What a derivation says of the instances that its fields use. */
-export interface FieldReport {
-  readonly fieldUses?: readonly FieldUse[];
-  readonly fieldChanges?: readonly FieldChange[];
-}
-
 /** The warnings for a derived instance of `typeclass` for `type`: once in a file. */
 export function reportFieldUses(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
   type: ts.Type,
-  { fieldUses: uses = [], fieldChanges = [] }: FieldReport
+  report: FieldReport
 ): void {
+  const { fieldUses: uses = [] } = report;
   if (!isFirstReport(ctx, typeclass, type)) return;
   const broughtIn = uses.filter((u) => u.instead);
-  for (const group of byInstance(broughtIn)) reportBroughtIn(ctx, at, typeclass, group);
+  for (const group of byInstance(broughtIn)) reportBroughtIn(ctx, at, typeclass, group, report);
   const parts = new Set(broughtIn.map((u) => u.instance.identity));
   for (const { field, parts: all } of uses) {
     for (const part of all) {
       const { identity } = part.found.instance;
-      if (!parts.has(identity)) reportBroughtInPart(ctx, at, part, [fieldIs(field)]);
+      const gets = partGets(report, field, part);
+      if (!parts.has(identity)) reportBroughtInPart(ctx, at, part, gets, [fieldIs(field)]);
       parts.add(identity);
     }
   }
   // remove-in 0.7.0: this call, with TS9054 for derived fields
-  reportFieldChanges(ctx, at, typeclass, uses, fieldChanges);
+  reportFieldChanges(ctx, at, typeclass, report);
   reportHashApart(ctx, at, typeclass, type, uses);
+}
+
+/** Asks the derivation again: is `target` the part of `field` that `part` is now? */
+function partGets({ again }: FieldReport, field: string, { found }: BroughtIn): Use["gets"] {
+  const { typeclass, type } = found.sought;
+  const isIt = (part: Part): boolean =>
+    !isTakenApart(part) &&
+    part.sought.type === type &&
+    sameTypeclassRef(part.sought.typeclass, typeclass);
+  const all = (part: Part): Part[] => [
+    part,
+    ...(isTakenApart(part) ? [] : part.needs.flatMap(all)),
+  ];
+  return (target) => {
+    const uses = again?.()?.fieldUses?.filter((u) => u.field === field) ?? [];
+    const now = uses.flatMap((u) => all(u.found)).filter(isIt);
+    const isLeft = uses.some((u) => u.parts.some((p) => isIt(p.found)));
+    return !!target && !isLeft && now.length > 0 && now.every((part) => isSameTarget(part, target));
+  };
 }
 
 /** What the derive would do for a field without the import, and how to have that. */
 function insteadOf(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  use: FieldUse
+  use: FieldUse,
+  report: FieldReport
 ): { not: string; help?: string } {
-  const { found, instance, instead } = use;
+  const { instance, instead } = use;
   const isEq = typeclass.name === "Eq";
+  const gets = fieldsGet(report, [use], instance.identity, isBroughtIn);
   if (instead === undefined || instead === "in place") {
     const isWhole = isComparedWhole(ctx, use.type);
-    const declare = declareShipped(ctx, typeclass, instance);
+    const to = `To use ${isEq ? "===" : "that"}`;
     return {
       not: !isEq ? "by the derive itself" : isWhole ? "with ===" : "element by element",
-      help: declare && `To use ${isEq ? "===" : "that"}, ${declare}`,
+      help:
+        declareShipped(ctx, typeclass, instance, to, gets) ??
+        adviceFor(ctx, { typeclass, types: [], gets }, undefined, { to, now: instance }, ["untag"])
+          ?.help,
     };
   }
-  const other = nameOf(instead.instance);
-  const isFarther = !isBetterMatch(found, instead.found) && instead.instance.place > 2;
+  const words = { to: `To use ${foundText(instead.found)}`, now: instance };
   return {
-    not: `${isEq ? "with" : "by"} ${other}`,
-    help: isFarther
-      ? `To use ${other}, import it by name`
-      : `To use ${other}, declare: ${declarationOf(ctx, typeclass, fieldTypeText(ctx, use), foundText(instead.found))}`,
+    not: `${isEq ? "with" : "by"} ${nameOf(instead.instance)}`,
+    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead.found, words)?.help,
   };
+}
+
+/** The lookup of `use`, for a line that says what to write instead. */
+function useOf(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  { type, goal, instance, instead }: FieldUse,
+  gets: Use["gets"]
+): Use {
+  const known = [instance, typeof instead === "object" ? instead.instance : undefined];
+  return { typeclass, types: [typeOfGoal(ctx, goal, type, known)], gets };
 }
 
 /** TS9053: one instance came with an import made for something else, and changes these fields. */
@@ -194,16 +292,19 @@ function reportBroughtIn(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
-  uses: readonly FieldUse[]
+  uses: readonly FieldUse[],
+  report: FieldReport
 ): void {
-  const [{ found, instance, instead }] = uses;
-  const { help, fix } = keepBroughtIn(ctx, instance, nameOf(instance));
+  const [first] = uses;
+  const { found, instance, instead } = first;
+  const gets = fieldsGet(report, uses, undefined, isBroughtIn);
+  const keep = keepBroughtIn(ctx, useOf(ctx, typeclass, first, gets), found);
   const { names, isOne } = fieldNames(uses);
   const verb =
     typeclass.name === "Eq"
       ? `${isOne ? "compares" : "compare"} with`
       : `${isOne ? "is" : "are"} ${handledBy(typeclass)}`;
-  const all = uses.map((use) => ({ use, ...insteadOf(ctx, typeclass, use) }));
+  const all = uses.map((use) => ({ use, ...insteadOf(ctx, typeclass, use, report) }));
   const [{ not }] = all;
   const builder = ctx
     .diagnostic(TS9053)
@@ -226,8 +327,8 @@ function reportBroughtIn(
         ? betterMatchNote(ctx, found)
         : `A derive uses the instance in scope for a field, however it was imported`
     )
-    .help(help, ...new Set(all.flatMap((a) => a.help ?? [])))
-    .fix(fix)
+    .help(...new Set([keep, ...all].flatMap((a) => a?.help ?? [])))
+    .fix(keep?.fix)
     .emit();
 }
 

@@ -80,7 +80,12 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, mappedTypeSource, typeclassModuleOf } from "@typesugar/core";
-import { sharedAcrossBuilds } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  HygieneContext,
+  MacroContextImpl,
+  sharedAcrossBuilds,
+} from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
@@ -125,6 +130,7 @@ import { buildFound, writtenType } from "./instance-emission.js";
 import { foundText, isTakenApart } from "./instance-lookup.js";
 import type { Failure, Found, Part, TakenApart } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
+import { keptBy } from "./supposed.js";
 import { primitiveKindOf } from "./type-matching.js";
 import {
   sameTypeclassRef,
@@ -225,6 +231,8 @@ export interface DerivationResult {
   fieldUses?: readonly FieldUse[];
   /** The fields that 0.5.0 handled by another instance. */
   fieldChanges?: readonly FieldChange[];
+  /** Derives it again, for a message: with what is supposed then ({@link supposing}). */
+  again?: () => DerivationResult | undefined;
 }
 
 // ============================================================================
@@ -529,15 +537,11 @@ interface DerivationCaches {
   derivation: Map<string, string>;
 }
 
-let cachesByProgram = new WeakMap<ts.Program, DerivationCaches>();
+let cachesByProgram = new WeakMap<object, DerivationCaches>();
 
 function cachesFor(program: ts.Program): DerivationCaches {
-  let c = cachesByProgram.get(program);
-  if (!c) {
-    c = { mirror: new Map(), derivation: new Map() };
-    cachesByProgram.set(program, c);
-  }
-  return c;
+  const make = (): DerivationCaches => ({ mirror: new Map(), derivation: new Map() });
+  return getOrCreateWeak(cachesByProgram, keptBy(program), make);
 }
 
 /**
@@ -687,8 +691,14 @@ export function tryDeriveViaGeneric(
       apart: takesApartFor(ref),
       at: within,
     });
-    if (result.expression) Object.assign(result, { fieldUses: uses, fieldChanges: changes });
-    else {
+    if (result.expression) {
+      const again = (): DerivationResult | undefined => {
+        const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
+        const then = tryDeriveViaGeneric(unheard(ctx), ...args);
+        return then.expression ? then : undefined;
+      };
+      Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
+    } else {
       for (const reason of new Set(deriveState.passedOver)) {
         result.trace.push({
           step: "explicit-instance",
@@ -703,6 +713,13 @@ export function tryDeriveViaGeneric(
     derivingTypeclass = outer;
     Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt, within: outerWithin });
   }
+}
+
+/** `ctx` for code that nobody writes: its messages, imports and names go nowhere. */
+function unheard(ctx: MacroContext): MacroContext {
+  const { program, typeChecker, sourceFile, factory, transformContext } = ctx;
+  const hygiene = new HygieneContext();
+  return new MacroContextImpl(program, typeChecker, sourceFile, factory, transformContext, hygiene);
 }
 
 /** What the strategy for `typeclass` does with the requirements of a generic instance, if it uses those. */

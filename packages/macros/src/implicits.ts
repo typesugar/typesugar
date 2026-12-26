@@ -924,7 +924,8 @@ export function transformImplicitsCall(
         wanted[0].by === "written"
           ? [concreteTsType]
           : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
-      const result = findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+      const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+      const result = again();
       if (result.ambiguous) return undefined;
       const { found } = result;
       const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
@@ -936,6 +937,7 @@ export function transformImplicitsCall(
         known,
         target,
         isWidened: true,
+        again,
       });
       ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance

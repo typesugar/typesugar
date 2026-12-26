@@ -14,15 +14,24 @@
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { packageNameOfSourceFile, TS9054 } from "@typesugar/core";
-import type { InstanceType } from "./generic-instance.js";
-import { addTagFix } from "./instance-fixes.js";
 import {
-  choose,
+  adviceFor,
+  alone,
+  isOfProject,
+  isSameTarget,
+  type Target,
+  type Use,
+  type Way,
+} from "./advice.js";
+import type { InstanceType } from "./generic-instance.js";
+import {
+  fitsBetter,
   fittingFor,
+  foundText,
   isNearest,
   isReadable,
-  foundText,
   nameOf,
+  othersOf,
   placed,
   type ForArguments,
   type Found,
@@ -30,9 +39,9 @@ import {
 } from "./instance-lookup.js";
 import {
   betterMatchNote,
-  declarationOf,
-  isOfProject,
+  isForText,
   lineOf,
+  listed,
   oldPackageOf,
   placeOf,
   soughtText,
@@ -41,6 +50,7 @@ import {
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
+  resolveDoNotationInstance,
   resolveFromTypeclassHome,
   resolveInstance,
   resolveOperatorInstance,
@@ -134,35 +144,27 @@ export interface ChangeText {
   readonly fix?: DiagnosticFix;
 }
 
-/** Why `previous` isn't used any more, and how to have it, or to keep `now`. */
+/** Why `previous` isn't used any more, and how to have it, or to keep `now`, where a line does that. */
 export function changeText(
   ctx: MacroContext,
-  sought: InstanceType,
+  use: Use,
   previous: PlacedInstance,
-  now: Found | undefined,
+  now: Target | undefined,
   {
-    nowText,
-    typeText = ctx.typeChecker.typeToString(sought.type),
-    isTagEnough = !now || winsWithTag(ctx, sought, previous, now),
     isAlone = true,
+    ways,
   }: {
-    /** For something that isn't found by the lookup of instances: `Money.Eq`. */
-    readonly nowText?: string;
-    /** For a typeclass that is applied to several types: all of them. */
-    readonly typeText?: string;
-    /** A tag is all that `previous` lacks to be used. */
-    readonly isTagEnough?: boolean;
     /** The message is about this change only, so "it" says which instance is meant. */
     readonly isAlone?: boolean;
+    /** The ways to have `previous`, if not all can be tried. */
+    readonly ways?: readonly Way[];
   } = {}
 ): ChangeText {
-  const { typeclass } = sought;
+  const { typeclass } = use;
   const { resolved } = previous;
   const { origin } = resolved;
   const name = nameOf(previous);
-  const used = nowText ?? (now && foundText(now));
-  const declare = (value: string): string =>
-    declarationOf(ctx, typeclass, typeText, value, [name, ...(used ? [used] : [])]);
+  const used = now && foundText(now);
   const old = oldPackageOf(ctx, previous);
   if (old) {
     return {
@@ -181,37 +183,41 @@ export function changeText(
           ? `${name} (${lineOf(origin)}) has no @impl tag`
           : `${name} in ${placeOf(previous)} has no @impl tag, and only its author can add one`,
       ];
-  const takesTag = !isTagged && isOurs && isTagEnough;
-  if (now && !isTagEnough) notes.push(betterMatchNote(ctx, now));
-  const it = isTagged || !isAlone ? name : "it";
-  const helps = [
-    takesTag
-      ? `To use ${it}, add /** @impl */ above it`
-      : `To use ${it} here, declare: ${declare(name)}`,
-  ];
-  if (nowText) helps.push(`To keep ${nowText}, declare: ${declare(nowText)}`);
-  if (now) {
-    const { instance } = now;
-    const isEnough = previous.place > 1 && instance.place > 2 && !instance.resolved.generic;
-    const keep = foundText(now);
-    helps.push(
-      isEnough ? `To keep ${keep}, import it by name` : `To keep ${keep}, declare: ${declare(keep)}`
-    );
+  const taken = [name, ...(used ? [used] : [])];
+  const to = `To use ${isTagged || !isAlone ? name : "it"}`;
+  const back = adviceFor(
+    ctx,
+    use,
+    alone(previous),
+    { to, where: "here", taken, now: now?.instance },
+    ways
+  );
+  if (!back) {
+    // Nothing says what to write, so what each is for has to say why.
+    const each = [previous, ...(now ? [now.instance] : [])];
+    notes.push(listed(each.map((i) => isForText(ctx, typeclass, i))));
+  } else if (now && back.way !== "tag") {
+    notes.push(...isBetter(ctx, use, previous, now));
   }
-  return { notes, helps, fix: takesTag ? addTagFix(previous) : undefined };
+  const keep =
+    now && adviceFor(ctx, use, now, { to: `To keep ${used}`, taken }, ["import", "declare"]);
+  return {
+    notes,
+    helps: [back, keep].flatMap((advice) => advice?.help ?? []),
+    fix: back?.fix,
+  };
 }
 
-/** Would `previous` be used in place of `now` if it had a tag? */
-function winsWithTag(
+/** Says that `now` is a better match than `previous`, if it is. */
+function isBetter(
   ctx: MacroContext,
-  sought: InstanceType,
+  { typeclass, types: [type], others }: Use,
   previous: PlacedInstance,
-  now: Found
-): boolean {
-  const fitting = fittingFor(ctx, sought, previous);
-  if (!fitting) return false;
-  const { best, tie } = choose(ctx, [fitting, now]);
-  return !tie && best.instance === previous;
+  now: Target
+): string[] {
+  const fits = (i: PlacedInstance) => type && fittingFor(ctx, { typeclass, type, others }, i);
+  const [before, after] = [fits(previous), fits(now.instance)];
+  return after && (!before || fitsBetter(after, before)) ? [betterMatchNote(ctx, after)] : [];
 }
 
 // ============================================================================
@@ -228,63 +234,71 @@ export interface Asked {
   readonly exclude?: string;
   readonly target?: ts.Type;
   readonly isWidened?: boolean;
+  /** Looks for it again. */
+  readonly again: () => ForArguments;
 }
 
 /** TS9054 for a `summon` or an `implicit()` at `at`. */
-export function reportOtherInstance(
+export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked): void {
+  const { typeclass, wanted, result, known, target } = asked;
+  const { previous, now } = previousFor(ctx, at, asked, result);
+  if (!previous || !now || known.includes(previous.identity)) return;
+  const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
+  const typeText = result.found && wanted.length === 1 ? undefined : all.join(", ");
+  const use: Use = {
+    typeclass,
+    types: [now.sought.type, ...wanted.slice(1).map((w) => w.type)],
+    others: othersOf(ctx, typeclass, wanted, target),
+    gets: (one) => {
+      const then = previousFor(ctx, at, asked, asked.again());
+      return !!one && !!then.now && !then.previous && isSameTarget(then.now, one);
+    },
+  };
+  report(ctx, at, changeText(ctx, use, previous, now), {
+    subject: `This ${typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, now.sought)} is`,
+    answer: foundText(now),
+    before: `used ${nameOf(previous)}`,
+  });
+}
+
+/** What the lookup of `asked` found, and what 0.5 did, if that is another. */
+function previousFor(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclass, wanted, result, known, exclude, target, isWidened }: Asked
-): void {
+  { typeclass, wanted, exclude, target, isWidened }: Omit<Asked, "again" | "result" | "known">,
+  result: ForArguments
+): { readonly now?: Found; readonly previous?: PlacedInstance } {
   const { found, whole } = result;
   const type = found?.sought.type ?? wanted[0].type;
-  if (!type || (!found && !whole)) return;
+  if (!type || (!found && !whole)) return {};
   const sought: InstanceType = { typeclass, type };
-  const isSeveral = wanted.length > 1;
-  const byFirst = (): PlacedInstance | undefined => {
-    const isUnsettled = isSeveral || !!whole;
-    const options = { exclude, useSite: at, isWidened, isUnsettled };
-    const answer = previousInstance(ctx, sought, found, options);
-    return whole && answer?.identity === asPlaced(ctx, typeclass, whole).identity
-      ? undefined
-      : answer;
-  };
-  const byAll = (): PlacedInstance | undefined =>
-    previousForAll(ctx, at, { typeclass, wanted, result, known, exclude, target });
-  // Of several types, 0.5's `summon` looked for the first alone, and `implicit()` for all of them
-  // before that. A tag that gave no type was only asked for all.
-  const previous = isSeveral
-    ? ((isWidened ? byAll() : undefined) ?? byFirst())
-    : (byFirst() ?? (whole ? byAll() : undefined));
-  if (!previous || known.includes(previous.identity)) return;
   const now: Found = found ?? {
     sought,
     instance: asPlaced(ctx, typeclass, whole!),
     fit: 3,
     needs: [],
   };
-  const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
-  const typeText = found && wanted.length === 1 ? undefined : all.join(", ");
-  report(ctx, at, changeText(ctx, sought, previous, now, { typeText }), {
-    subject: `This ${typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, sought)} is`,
-    answer: foundText(now),
-    before: `used ${nameOf(previous)}`,
-  });
-}
-
-/** {@link previousInstance} for a typeclass that is applied to several types. */
-function previousForAll(
-  ctx: MacroContext,
-  at: ts.Node,
-  { typeclass: tc, wanted, result, exclude, target }: Asked
-): PlacedInstance | undefined {
-  const { found } = withoutTags(() =>
-    findInstanceForArguments(ctx, tc, wanted, at, target, exclude)
-  );
-  if (!found || !isReadable(ctx, found.resolved, at)) return undefined;
-  const previous = asPlaced(ctx, tc, found.resolved);
-  const now = result.whole ? asPlaced(ctx, tc, result.whole) : result.found?.instance;
-  return previous.identity === now?.identity ? undefined : previous;
+  const isSeveral = wanted.length > 1;
+  const byFirst = (): PlacedInstance | undefined => {
+    const isUnsettled = isSeveral || !!whole;
+    const options = { exclude, useSite: at, isWidened, isUnsettled };
+    const answer = previousInstance(ctx, sought, found, options);
+    return whole && answer?.identity === now.instance.identity ? undefined : answer;
+  };
+  const byAll = (): PlacedInstance | undefined => {
+    const before = withoutTags(() =>
+      findInstanceForArguments(ctx, typeclass, wanted, at, target, exclude)
+    ).found;
+    if (!before || !isReadable(ctx, before.resolved, at)) return undefined;
+    const previous = asPlaced(ctx, typeclass, before.resolved);
+    return previous.identity === now.instance.identity ? undefined : previous;
+  };
+  // Of several types, 0.5's `summon` looked for the first alone, and `implicit()` for all of them
+  // before that. A tag that gave no type was only asked for all.
+  const previous = isSeveral
+    ? ((isWidened ? byAll() : undefined) ?? byFirst())
+    : (byFirst() ?? (whole ? byAll() : undefined));
+  return { now, previous };
 }
 
 function report(
@@ -321,11 +335,52 @@ export function reportOtherUse(
   ctx: MacroContext,
   at: ts.Node,
   node: ts.Expression,
-  { text, candidates, types, native = "has no instance", keep, fits }: OtherUse
+  asked: OtherUse
 ): void {
+  const { text, candidates, types, native = "has no instance", keep } = asked;
   const isAsked = (tc: TypeclassRef): boolean =>
     types.some((t) => t.flags & ts.TypeFlags.TypeParameter) || hasUntagged(ctx, tc);
   if (!candidates.some((c) => isAsked(c.typeclass))) return;
+  const { typeclass, type, previous, now } = usedBy(ctx, node, asked) ?? {};
+  if (!typeclass || !type || !previous || now?.identity === previous.identity) return;
+  const use: Use = {
+    typeclass,
+    types: [type],
+    gets: (one) => {
+      const answer = resolveOperatorInstance(ctx, typeclass, type, node);
+      if (answer?.kind !== "resolved") return false;
+      const then = asPlaced(ctx, typeclass, answer).identity;
+      const before = usedBy(ctx, node, asked)?.previous.identity ?? then;
+      return then === one?.instance.identity && before === then;
+    },
+  };
+  const change = changeText(ctx, use, previous, now && alone(now));
+  const helps = [...change.helps, ...(!now && keep ? [keep] : [])];
+  report(
+    ctx,
+    at,
+    { ...change, helps },
+    {
+      subject: `This ${text}`,
+      answer: now ? `uses ${nameOf(now)}` : native,
+      before: `used ${nameOf(previous)}`,
+    }
+  );
+}
+
+/** What an operator or a method uses, and what it did. Undefined where either is refused. */
+function usedBy(
+  ctx: MacroContext,
+  node: ts.Expression,
+  { candidates, types, fits }: OtherUse
+):
+  | {
+      readonly typeclass: TypeclassRef;
+      readonly type: ts.Type;
+      readonly previous: PlacedInstance;
+      readonly now?: PlacedInstance;
+    }
+  | undefined {
   const look = (tc: TypeclassRef): { type: ts.Type; answer: NonNullable<ResolutionResult> }[] => {
     for (const type of types) {
       const answer = resolveOperatorInstance(ctx, tc, type, node);
@@ -338,33 +393,13 @@ export function reportOtherUse(
   );
   // Two typeclasses with an instance, or two instances: 0.5 refused that.
   const [first, ...others] = before;
-  if (!first || others.length > 0 || first.answer.kind !== "resolved") return;
-  if (fits && !fits(first.i, first.answer)) return;
+  if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
+  if (fits && !fits(first.i, first.answer)) return undefined;
   const { typeclass, type } = first;
-  const previous = asPlaced(ctx, typeclass, first.answer);
   const [now] = look(typeclass);
-  if (now?.answer.kind === "ambiguous") return;
-  const other = now && asPlaced(ctx, typeclass, now.answer);
-  if (other?.identity === previous.identity) return;
-  const sought: InstanceType = { typeclass, type };
-  const change = changeText(
-    ctx,
-    sought,
-    previous,
-    other && { sought, instance: other, fit: 1, needs: [] },
-    { isTagEnough: true }
-  );
-  const helps = [...change.helps, ...(!other && keep ? [keep] : [])];
-  report(
-    ctx,
-    at,
-    { ...change, helps },
-    {
-      subject: `This ${text}`,
-      answer: other ? `uses ${nameOf(other)}` : native,
-      before: `used ${nameOf(previous)}`,
-    }
-  );
+  if (now?.answer.kind === "ambiguous") return undefined;
+  const previous = asPlaced(ctx, typeclass, first.answer);
+  return { typeclass, type, previous, now: now && asPlaced(ctx, typeclass, now.answer) };
 }
 
 /** TS9054 for a comprehension that combines its steps with another instance than it did, or none.
@@ -394,17 +429,28 @@ export function reportOtherInDo(
   if (now?.resolved && asPlaced(ctx, typeclass, now.resolved).identity === previous.identity) {
     return false;
   }
-  const { notes, helps, fix } = changeText(
-    ctx,
-    { typeclass, type: answer.forType },
-    previous,
-    undefined
-  );
+  const use: Use = {
+    typeclass,
+    types: [answer.forType],
+    gets: (one) => {
+      const then = resolveDoNotationInstance(
+        ctx,
+        typeclass,
+        brand,
+        undefined,
+        undefined,
+        valueType
+      );
+      const { resolved } = (then && "resolved" in then && then) || {};
+      return !!resolved && asPlaced(ctx, typeclass, resolved).identity === one?.instance.identity;
+    },
+  };
+  const { notes, helps, fix } = changeText(ctx, use, previous, undefined, { ways: ["tag"] });
   const keep = `To keep ${now?.exportName ?? "this"}, do nothing. This warning goes in a later release`;
   report(
     ctx,
     at,
-    { notes, helps: [...(fix ? helps : []), keep], fix },
+    { notes, helps: [...helps, keep], fix },
     {
       subject: `This ${text}`,
       answer: now ? `uses ${now.exportName}` : `has no ${typeclass.name}`,
@@ -427,7 +473,6 @@ export function reportOtherNamed(
   {
     text,
     typeclass,
-    typeText,
     previous,
     now,
     native,
@@ -435,33 +480,31 @@ export function reportOtherNamed(
     /** `Point(...)` */
     readonly text: string;
     readonly typeclass: TypeclassRef;
-    /** What the typeclass is applied to, as the instance's annotation has it. */
-    readonly typeText?: string;
+    /** The first that there is, with a tag or without. */
     readonly previous: NamedInstance;
+    /** The first with a tag. */
     readonly now?: NamedInstance;
     /** What happens without an instance. */
     readonly native: string;
   }
 ): void {
-  const type = ctx.typeChecker.getTypeAtLocation(at);
-  const sought: InstanceType = { typeclass, type };
-  const asInstance = ({ exportName, declaration }: NamedInstance): PlacedInstance => {
-    const file = declaration.getSourceFile();
-    return asPlaced(ctx, typeclass, {
-      kind: "resolved",
-      typeclassName: typeclass.name,
-      forType: type,
-      forTypeString: typeText ?? text,
-      exportName,
-      sourceModule: file.fileName,
-      source: file === ctx.sourceFile ? "local-scope" : "module-scan",
-      importSpecifier: packageNameOfSourceFile(file),
-      origin: declaration,
-    });
-  };
-  const { notes, helps, fix } = changeText(ctx, sought, asInstance(previous), undefined, {
-    typeText,
+  const { exportName, declaration } = previous;
+  const forType = ctx.typeChecker.getTypeAtLocation(at);
+  const file = declaration.getSourceFile();
+  const instance = asPlaced(ctx, typeclass, {
+    kind: "resolved",
+    typeclassName: typeclass.name,
+    forType,
+    forTypeString: text,
+    exportName,
+    sourceModule: file.fileName,
+    source: file === ctx.sourceFile ? "local-scope" : "module-scan",
+    importSpecifier: packageNameOfSourceFile(file),
+    origin: declaration,
   });
+  // With a tag it is the first that has one. No other line can be tried from here.
+  const use: Use = { typeclass, types: [forType], gets: () => true };
+  const { notes, helps, fix } = changeText(ctx, use, instance, undefined, { ways: ["tag"] });
   const keep = `To keep ${now?.exportName ?? "this"}, do nothing. This warning goes in a later release`;
   report(
     ctx,
@@ -470,7 +513,7 @@ export function reportOtherNamed(
     {
       subject: `This ${text}`,
       answer: now ? `uses ${now.exportName}` : native,
-      before: `used ${previous.exportName}`,
+      before: `used ${exportName}`,
     }
   );
 }
