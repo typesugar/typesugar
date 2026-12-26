@@ -1394,9 +1394,7 @@ The uses typesugar doesn't rewrite:
    With a type that has the member at run time (Box<number> | { value: number },
    or the same with &) no single read is right: a cast would give the wrong
    value for the other type. Make both values the same type first.
-5. A method call after a ?. (o?.total.plus(m)). Test the value first:
-     o && o.total.plus(m)
-6. A value whose type is known only once a macro has run. Give it a type, then
+5. A value whose type is known only once a macro has run. Give it a type, then
    read it:
      const b: Box<number> = match(job)...; b.value  // also what match, seq: bind
      const c: Num = a + b; c.value                  // an operator with an @op
@@ -1407,9 +1405,9 @@ The uses typesugar doesn't rewrite:
    code inside is typed by that variable: a member can be erased by the wrong
    type, and one of a narrowed or branded value is left. Rename one of them:
      seq: { b << records; } yield: b.value  // and const b = Box(1) outside
-7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+6. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
    delete b.value. Or a member of super.
-8. A method of a library's type that no import specifier reaches: the library's
+7. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
 
@@ -1534,6 +1532,43 @@ Decorators:
 Forms:
 - match(value, { a: f })     -> match(value).case("a").then(...)`,
   seeAlso: "https://typesugar.org/errors/TS9232",
+};
+
+export const TS9233: DiagnosticDescriptor = {
+  code: 9233,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "This ?. can't be kept: {why}",
+  explanation: `A ?. before a call that typesugar rewrites (an extension, a typeclass method,
+a method of an @opaque or @adt type) means what it means in JavaScript: when the
+value is missing, nothing after the ?. runs, the arguments included, and the
+whole chain is undefined. In two forms that can't be done, and the call would
+do something else without a word:
+
+1. A missing value and a value of the type are the same at run time. An
+   Option<User> on @opaque User | null is null when it is None, so in an
+   Option<User> | null nothing can tell None from a missing one:
+
+     declare const boss: Option<User> | null;
+     boss?.map((u) => u.name);          // error
+     declare const boss: Option<User> | undefined;
+     boss?.map((u) => u.name);          // undefined, None or a name
+
+   Use the other one of null and undefined for a missing value, or None alone.
+   Only None alone will do for an Option<string | undefined>, which can be
+   either one itself. A box?.value.k on a Box<User | null> | null is the same.
+
+   The types decide this. They don't say that a value can be missing or null
+   with strictNullChecks off, for an element past the end of an array (without
+   noUncheckedIndexedAccess), and in a function for any T, called with a T that
+   can be null or undefined. There is no error there.
+
+2. A method called through parentheses around the chain. They end the chain, and
+   the method would lose its object:
+
+     (user?.profile().save)();          // error
+     user?.profile().save();`,
+  seeAlso: "https://typesugar.org/errors/TS9233",
 };
 
 // ============================================================================
@@ -2150,6 +2185,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9230, TS9230],
   [9231, TS9231],
   [9232, TS9232],
+  [9233, TS9233],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

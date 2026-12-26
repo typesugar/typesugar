@@ -56,8 +56,21 @@ export function erasureOf(node: ts.Node): Erasure | undefined {
   return undefined;
 }
 
+/** Statements that only the JavaScript has, as live as the erasures. */
+const javaScriptOnly = sharedAcrossBuilds("javaScriptOnly@1", () => new WeakSet<ts.Node>());
+
+/** `statement`, a declaration the expansion needs and the source has none of, isn't in the checked text. */
+export function recordJavaScriptOnly(statement: ts.Statement): void {
+  javaScriptOnly.add(statement);
+}
+
+export function isJavaScriptOnly(node: ts.Node): boolean {
+  return javaScriptOnly.has(node);
+}
+
 /** `clone`, a copy of `node` with no positions and no link to it, stands for the same. */
 export function copyErasure(node: ts.Node, clone: ts.Node): void {
   const found = erasureOf(node);
   if (found) erasures.set(clone, { ...found, detached: true });
+  if (javaScriptOnly.has(node)) javaScriptOnly.add(clone);
 }
