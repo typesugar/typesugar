@@ -274,7 +274,14 @@ export class TransformedChains {
       this.callee = outerCallee;
     }
     const start = rewritten && this.checkedStart(rewritten, source, typeOf);
-    const kept = (): ts.Expression => (start ? f.createNonNullChain(value) : value);
+    // A `!` has to be on the line where its value ends, which a comment after that can end.
+    const isBeforeComment =
+      !isSyntheticNode(source) &&
+      ts.getTrailingCommentRanges(source.getSourceFile().text, source.end) !== undefined;
+    const kept = (): ts.Expression =>
+      start
+        ? f.createNonNullChain(isBeforeComment ? f.createParenthesizedExpression(value) : value)
+        : value;
     const on = callee?.on;
     const nullish = this.nullishTested(at, typeOf);
     // Each value it can have is one of the type's own: `?.` never finds it missing.

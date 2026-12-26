@@ -373,6 +373,22 @@ const CASES: Record<string, string> = {
     const made = () => { try { return new R().stop(); } catch (e) { return e; } };
     return [new R().go(), R.last(0), R.last(1), made(), ...new R().each()];`,
   this: `class Q { u = it; go() { return this.u?.label(this.u.name); } } return new Q().go();`,
+  "a comment before the ?.": `
+    const o = { it, none, find: () => it };
+    return [
+      it // a name
+        ?.label(it.name),
+      o.it /* a
+        property */ ?.label("!"),
+      o.find() // a call
+        // of two lines
+        ?.friend() // a link
+        ?.label(),
+      (none ?? it) // in parentheses
+        ?.label(),
+      none // missing
+        ?.label(),
+    ];`,
   "a closure in the arguments": `const call = (f: () => string) => f(); return it?.label(call(() => it.label()));`,
   recursion: `
     const up = (u: User | undefined, n: number): string | undefined => n > 3 ? "." : say("u" + n, u)?.label(up(u?.chief(), n + 1));
