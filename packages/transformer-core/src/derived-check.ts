@@ -27,6 +27,9 @@ import { leftOperators } from "./left-method-calls.js";
 /** What is derived and what someone wrote have one name, or can't be merged. */
 const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2451]);
 
+/** TypeScript's errors about the operands of an operator. The place starts with the left one's. */
+const OF_OPERANDS: ReadonlySet<number> = new Set([2362, 2365, 2367]);
+
 export interface HiddenDiagnostic {
   readonly diagnostic: ts.Diagnostic;
   /** The suppression rule that hides it. */
@@ -85,8 +88,8 @@ export function checkWithDerivedCode(
     options: source.getCompilerOptions(),
     host,
     expandedText: textOf,
-    // Applied below, by the lines of the source.
-    withoutDirectives: (fileName) => texts.has(key(fileName)),
+    // Applied below, by the lines of the source, and also to what `leftOperators` finds.
+    withoutDirectives: (fileName) => files.has(key(fileName)),
     isWhole: (fileName) => files.has(key(fileName)),
     reuse: source.getSourceFiles().every(isOwnSourceFile) ? source : undefined,
   });
@@ -126,8 +129,7 @@ export function checkWithDerivedCode(
     if (!files.has(key(file.fileName))) continue;
     const written = source.getSourceFile(file.fileName);
     if (written) ofSyntax.push(...source.getSyntacticDiagnostics(written));
-    // TypeScript applied those of a file that is as it was.
-    const directives = written && texts.has(key(file.fileName)) && new Directives(written);
+    const directives = written && new Directives(written);
     // `namespace Shop { interface Item {} }` is erasable as written, and no longer with `Item.Eq` in it.
     const isOwn = ({ code, start }: ts.Diagnostic): boolean =>
       code !== NOT_ERASABLE ||
@@ -135,7 +137,7 @@ export function checkWithDerivedCode(
       source.getSemanticDiagnostics(written).some((w) => w.code === code && w.start === start);
     for (const d of program.getSemanticDiagnostics(file)) {
       const placed = place(d);
-      if (!placed || !isOwn(placed) || (directives && directives.accept(placed))) continue;
+      if (!placed || !isOwn(placed) || directives?.accept(placed)) continue;
       placedOf.set(d, placed);
       found.push(d);
     }
@@ -143,10 +145,9 @@ export function checkWithDerivedCode(
       const text = texts.get(key(file.fileName));
       const isWritten = (node: ts.Node) => typeof text?.toSource(node.getStart(file)) !== "object";
       const left = leftOperators({ program: source, file: written }, { program, file, isWritten });
-      const over = directives || new Directives(written);
-      operators.push(...left.filter((d) => !over.accept(d)));
+      operators.push(...left.filter((d) => !directives?.accept(d)));
     }
-    if (directives) unused.push(...directives.unused());
+    unused.push(...(directives?.unused() ?? []));
     if (!declaration && !composite) continue;
     for (const d of program.getDeclarationDiagnostics(file)) {
       const placed = place(d);
@@ -157,11 +158,20 @@ export function checkWithDerivedCode(
   }
 
   const suppressed: HiddenDiagnostic[] = [];
-  const left = params.filter(found, program, (diagnostic, rule) => {
+  const filtered = params.filter(found, program, (diagnostic, rule) => {
     suppressed.push({ diagnostic: placedOf.get(diagnostic) ?? diagnostic, rule });
   });
+  // A rule can put an error of its own in place of one that it hides.
+  const ofTypes = filtered.flatMap((d) => placedOf.get(d) ?? place(d) ?? []);
+  const isSaid = (operator: ts.Diagnostic): boolean =>
+    ofTypes.some(
+      (d) =>
+        OF_OPERANDS.has(d.code) &&
+        d.file?.fileName === operator.file?.fileName &&
+        d.start === operator.start
+    );
   return {
-    diagnostics: [...ofSyntax, ...left.map((d) => placedOf.get(d) ?? d), ...operators, ...unused],
+    diagnostics: [...ofSyntax, ...ofTypes, ...operators.filter((d) => !isSaid(d)), ...unused],
     suppressed,
     placeOf({ fileName }, start) {
       const file = program.getSourceFile(fileName);

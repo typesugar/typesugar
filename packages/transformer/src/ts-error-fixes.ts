@@ -12,6 +12,7 @@ import * as ts from "typescript";
 import {
   addImportFixes,
   deriveNamesOf,
+  forEachDescendant,
   packageNameOfFile,
   topLevelNames,
   type DiagnosticFix,
@@ -85,26 +86,29 @@ export function tsErrorHelp(
   const file = program.getSourceFile(sourceFile.fileName);
   if (!file || !node || !ts.isIdentifier(node)) return undefined;
   const checker = program.getTypeChecker();
-  const declarations = file.statements.filter(
-    (s) =>
-      (ts.isInterfaceDeclaration(s) ||
-        ts.isTypeAliasDeclaration(s) ||
-        (isClash && ts.isClassDeclaration(s))) &&
-      s.name?.text === node.text
-  );
-  if (declarations.length === 0) return undefined;
-  const derived = declarations.flatMap((declaration) => deriveNamesOf(checker, declaration));
+  const isNamed = (s: ts.Node): boolean =>
+    (ts.isInterfaceDeclaration(s) ||
+      ts.isTypeAliasDeclaration(s) ||
+      (isClash && ts.isClassDeclaration(s))) &&
+    s.name?.text === node.text;
   if (isClash) {
-    if (derived.length === 0) return undefined;
     // Not of one that is there without the derive.
     const asWritten = program.getSemanticDiagnostics(file);
     if (asWritten.some((d) => d.code === code && d.start === start)) return undefined;
-    const members = derived.map((name) => `\`${name}\``).join(", ");
+    // In a namespace or a function too.
+    const derived: string[] = [];
+    forEachDescendant(file, (n) => {
+      if (isNamed(n)) derived.push(...deriveNamesOf(checker, n));
+    });
+    if (derived.length === 0) return undefined;
     return (
-      `\`@derive(${derived.join(", ")})\` makes a \`namespace ${node.text}\` with ${members} in ` +
-      `it, and TypeScript can't merge it with the other declaration.`
+      `\`@derive(${derived.join(", ")})\` makes a \`namespace ${node.text}\` for what it derives, ` +
+      `and TypeScript can't merge it with the other declaration.`
     );
   }
+  const declarations = file.statements.filter(isNamed);
+  if (declarations.length === 0) return undefined;
+  const derived = declarations.flatMap((declaration) => deriveNamesOf(checker, declaration));
   const access = node.parent;
   if (!ts.isPropertyAccessExpression(access)) return undefined;
   const member = access.name.text;

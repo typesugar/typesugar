@@ -18,6 +18,10 @@ const POINT = `import type { Eq } from "typesugar";
 export interface Point { x: number }
 `;
 
+const OPERATORS = ["eq", "ord", "semigroup"]
+  .map((name) => `import "@typesugar/std/syntax/${name}/ops";\n`)
+  .join("");
+
 /** Makes the file one that uses a derived value, and uses it rightly. */
 const USE = `import { Point } from "./point.js";
 Point.Eq.equals({ x: 1 }, { x: 1 });
@@ -64,6 +68,14 @@ export const extra = (): never => unreachable(undefined as never, /*!TS2554*/2);
 
 /** The place of the derived code. */
 const PLACES = {
+  // An error of an operator's result, which typesugar gives in place of TypeScript's.
+  "result.ts": `import type { Eq, Semigroup } from "@typesugar/std";
+${OPERATORS}/** @derive(Eq, Semigroup) */
+export interface Sum { n: number }
+const a: Sum = { n: 1 }, b: Sum = { n: 2 };
+Sum.Eq.equals(a, b);
+export const n: number = /*!TS2322*/a + b;
+`,
   "one-line.ts":
     deriving(`/** @derive(Eq) */ export interface P { x: number } export const /*!TS2322*/s: string = 1;
 P.Eq.equals(/*!TS2345*/1, { x: 1 });
@@ -225,6 +237,12 @@ export interface P { x: number }
     "namespace /*!TS2395*/P { export const z = 1; }",
     "export interface P"
   ),
+  "own-nested.ts": deriving(`export namespace Shop {
+  /** @derive(Eq) */
+  export interface /*!TS2300*/P { x: number }
+  export const /*!TS2300*/P = 1;
+}
+`),
   "own-static.ts": deriving(`/** @derive(Eq) */
 export class /*!TS2300*/C { x = 1; static /*!TS2300*/Eq = 1; }
 `),
@@ -505,6 +523,57 @@ import "@typesugar/std/syntax/ord/ops";
 export interface Unchecked { n: number }
 export const less = Unchecked(1) < Unchecked(2);
 `,
+  // Also in a file with no derive of its own.
+  "ignored-far.ts": `import { Version } from "./compared.js";
+import "@typesugar/std/syntax/ord/ops";
+// @ts-expect-error
+export const less = Version(1) < Version(2);
+`,
+  "in-block.ts": `import type { Destructure, Eq, Ord } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/ord/ops";
+export namespace Shop {
+  /** @derive(Eq, Ord, Destructure) */
+  export interface Item { price: number }
+  export const same = /*!TS2365*/Item(1) === Item(1);
+}
+export const sorted = [3, 1, 2].map(Shop.Item).sort((a, b) => (/*!TS2365*/a < b ? -1 : 1));
+export function isLess(): boolean {
+  /** @derive(Ord, Destructure) */
+  interface Local { n: number }
+  return /*!TS2365*/Local(1) < Local(2);
+}
+`,
+  // The right operand doesn't fit, or two instances do: also an error, and one.
+  "unfit.ts": `import type { Destructure, Eq, Ord, Semigroup } from "@typesugar/std";
+${OPERATORS}/** @derive(Eq, Ord, Semigroup, Destructure) */
+export interface W { n: number }
+const all = [1, 2].map(W);
+export const five = /*!TS2365*/all[0] + 5;
+export const few = all.filter((v) => /*!TS2365*/v < 2);
+export const same = /*!TS2367*/W(1) === 5;
+export const own = /*!TS2365*/all[0] + all[1]; // @ts-no-typesugar operators
+/** @derive(Destructure) */
+export interface Two { n: number }
+/** @impl Ord<Two> */
+export const up: Ord<Two> = { ...({} as Ord<Two>), compare: (a, b) => (a.n < b.n ? -1 : 1) };
+/** @impl Ord<Two> */
+export const down: Ord<Two> = { ...({} as Ord<Two>), compare: (a, b) => up.compare(b, a) };
+export const less = /*!TS2365*/Two(1) < Two(2);
+`,
+  "unary.ts": `import type { Destructure } from "@typesugar/std";
+/** @typeclass */
+export interface Neg<A> {
+  /** @op - */
+  neg(a: A): A;
+}
+/** @derive(Destructure) */
+export interface Sum { n: number }
+/** @impl Neg<Sum> */
+export const negSum: Neg<Sum> = { neg: (a) => ({ n: -a.n }) };
+export const less = [1].map(Sum).map((v) => /*!TS2736*/-v);
+export const typed = (v: Sum) => -v;
+`,
   // An `Option` has no methods at run time.
   "opaque.ts": `import type { Destructure } from "@typesugar/std";
 import { Some, type Option } from "@typesugar/fp";
@@ -682,6 +751,27 @@ console.log(JSON.stringify([Item, Shop.same === Shop.Item, Shop.other === Shop.I
 `),
     prints: [5, true, true],
   },
+  // An operator finds the instance of a type in a block, and names it as its place can.
+  "operator-in-block.ts": {
+    text: `import type { Eq, Ord, Semigroup } from "@typesugar/std";
+${OPERATORS}export const above = () => a < b;
+export namespace Shop {
+  /** @derive(Eq, Ord, Semigroup) */
+  export interface Item { price: number }
+}
+/** @derive(Eq) */
+interface Item { name: string }
+const a: Shop.Item = { price: 1 }, b: Shop.Item = { price: 2 }, c: Item = { name: "c" }, d: Item = { name: "c" };
+function inFunction(): boolean[] {
+  /** @derive(Eq) */
+  type Pay = { kind: "card"; no: number } | { kind: "cash" };
+  const card: Pay = { kind: "card", no: 1 }, cash: Pay = { kind: "cash" };
+  return [card === cash, card !== cash];
+}
+console.log(JSON.stringify([a === b, above(), a + b, c === d, inFunction()]));
+`,
+    prints: [false, true, { price: 3 }, true, [false, true]],
+  },
   // As the advice on `V(1) + V(2)` says.
   "operator-annotated.ts": {
     text: LEFT["operator.ts"].replace(
@@ -762,8 +852,10 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
-      ...Array(7).fill(about("instance's method for this operator:")),
+      ...Array(14).fill(about("instance's method for this operator:")),
     ]);
+    expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
+    expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
     expect(output).toContain(
       `Operator '===' cannot be applied to types 'Version' and 'Version & { beta: true; }'.`
     );
@@ -781,8 +873,8 @@ export type Twice = { n: 2 };
     const { "values.ts": _, ...clashing } = CLASHES;
     expect(new Set(told.map(([, file]) => file)), output).toEqual(new Set(Object.keys(clashing)));
     const why = (name: string) =>
-      `\`@derive(Eq)\` makes a \`namespace ${name}\` with \`Eq\` in it, and TypeScript can't merge ` +
-      `it with the other declaration.`;
+      `\`@derive(Eq)\` makes a \`namespace ${name}\` for what it derives, and TypeScript can't ` +
+      `merge it with the other declaration.`;
     expect(new Set(told.map(([, , text]) => text))).toEqual(new Set([why("C"), why("P")]));
   });
 
@@ -814,8 +906,35 @@ import { type Mine, /*!TS6133*/other, showMine } from "./mine.js";
 const m: Mine = { n: 1 };
 console.log(summon<Show<Mine>>().show(m));
 `),
+        // `Eq` is the number there, for a value.
+        "nearer.ts": `import type { Eq } from "typesugar";
+export function same(Eq: number): boolean {
+  /** @derive(Eq) */
+  interface A { x: number }
+  return A.Eq.equals({ x: Eq }, { x: 1 });
+}
+`,
       },
       { noUnusedLocals: true }
+    ));
+
+  it("has none in JavaScript that TypeScript doesn't check", () =>
+    expectMarked(
+      "javascript",
+      {
+        "version.ts": `import type { Destructure, Eq } from "@typesugar/std";
+/** @derive(Eq, Destructure) */
+export interface Version { n: number }
+`,
+        "same.js": `import { Version } from "./version.js";
+${OPERATORS}export const same = Version(1) === Version(1);
+`,
+        "checked.js": `// @ts-check
+import { Version } from "./version.js";
+${OPERATORS}export const same = /*!TS2365*/Version(1) === Version(1);
+`,
+      },
+      { allowJs: true }
     ));
 
   it("has all errors of a place, of what TypeScript can't read too", async () => {

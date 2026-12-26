@@ -35,7 +35,10 @@ const VALUE_NAME = ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
 function namesInTag(tag: ts.JSDocTag): NameInTag[] {
   const macro = tag.tagName.text;
   if (macro === "derive" || macro === "deriving") {
-    return deriveTagNames(tag).map((name) => ({ name, meaning: TYPE_NAME | VALUE_NAME }));
+    // A typeclass, or a macro of the user's. Each by itself: a nearer value `Eq` hides no type.
+    return deriveTagNames(tag).flatMap((name) =>
+      [TYPE_NAME, VALUE_NAME].map((meaning) => ({ name, meaning }))
+    );
   }
   if (macro !== "impl") return [];
   const comment =

@@ -62,6 +62,7 @@ import {
   instanceScanner as defaultScanner,
   hasImplTag,
   isAutomatic,
+  isTypeDeclaration,
   wholeInstance,
   type ScannedInstance,
   type DoNotationMeta,
@@ -971,21 +972,23 @@ function resolveFromLocalScope(
   // Also check instances synthesized during THIS transform pass (e.g. a
   // `@derive(Eq)` companion) — invisible to the scan above, since that reads
   // the pre-transform source text and the companion doesn't exist there yet.
-  const synthesized = scanner.getSynthesized(ctx.program, sourceFile.fileName);
+  const canRead = (inst: ScannedInstance): boolean =>
+    !useSite || isReadable(ctx, { ...inst, source: "local-scope" }, useSite);
+  const synthesized = scanner.getSynthesized(ctx.program, sourceFile.fileName).filter(canRead);
   // And, for a use site, the companions this file's `@derive` annotations
   // will generate, so a use ABOVE the declaration (visited before the derive
   // expands) finds `P.Eq` as a use below it does. One already synthesized is
   // the same instance: not added twice.
   const annotated = useSite
     ? scanner
-        .scanLocalDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
+        .scanDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
         .filter(
           (inst) =>
             isSameTypeclass(inst, ref) &&
             !synthesized.some(
-              (s) =>
-                s.exportName === inst.exportName && isSameTypeclass(s, instanceTypeclassRef(inst))
+              (s) => s.origin === inst.origin && isSameTypeclass(s, instanceTypeclassRef(inst))
             ) &&
+            canRead(inst) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
         )
@@ -2121,7 +2124,11 @@ export function buildInstanceReference(
 }
 
 /** Is it the companion of a type that a function or a namespace of the file declares? */
-export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInstance): boolean {
+export function isCompanionOfBlock({
+  source,
+  detectedVia,
+  origin,
+}: Pick<ResolvedInstance, "source" | "detectedVia" | "origin">): boolean {
   return (
     source === "local-scope" &&
     detectedVia === "derived" &&
@@ -2165,6 +2172,20 @@ export function typeNameAt(
     return outer && `${outer}.${name}`;
   };
   return nameOf(declaration);
+}
+
+/**
+ * Can `at` read `instance`? Always, but for the companion of a type that a block declares, which
+ * needs a name for the type there ({@link typeNameAt}).
+ */
+export function isReadable(
+  ctx: Pick<MacroContext, "typeChecker" | "sourceFile">,
+  instance: Pick<ResolvedInstance, "source" | "detectedVia" | "origin">,
+  at: ts.Node | undefined
+): boolean {
+  const { origin } = instance;
+  if (!isCompanionOfBlock(instance) || !origin || !isTypeDeclaration(origin)) return true;
+  return typeNameAt(ctx, origin, at) !== undefined;
 }
 
 /** `Item.Eq`, or `Shop.Item.Eq` where only the namespace is in scope. */

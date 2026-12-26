@@ -25,14 +25,17 @@ import {
   hasExtensionNamed,
   isGlobalAugmentationStub,
   operatorActivation,
-  operatorRewritesIn,
+  operatorTypeclassesIn,
 } from "@typesugar/macros";
 
 /** TypeScript's "Property '{0}' does not exist on type '{1}'." */
 const NO_SUCH_PROPERTY = 2339;
 
 /** TypeScript's "Operator '{0}' cannot be applied to types '{1}' and '{2}'." */
-const OPERATOR_CANNOT_BE_APPLIED = 2365;
+const CANNOT_BE_APPLIED_TO_TYPES = 2365;
+
+/** TypeScript's "Operator '{0}' cannot be applied to type '{1}'." */
+const CANNOT_BE_APPLIED_TO_TYPE = 2736;
 
 /** TypeScript's errors about a value that a method is called on and that may be missing or anything. */
 export const NO_SURE_VALUE: ReadonlySet<number> = new Set([
@@ -54,8 +57,10 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
   return { ...withAdvice(d, advice), leftAsMethod: true };
 }
 
+type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
+
 /**
- * An error for each operator of `written.file` that has an instance only with the types of `derived`:
+ * An error for each operator of `written.file` that a typeclass has only by the types of `derived`:
  * the same file with what the derives make in it, which the macros don't have. They left `V(1) + V(2)`
  * and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
  */
@@ -69,38 +74,46 @@ export function leftOperators(
   }
 ): ts.Diagnostic[] {
   const { file } = written;
-  const hasInstance = operatorRewritesIn(derived.program, derived.file);
-  if (!hasInstance || isUnchecked(file)) return [];
-  const isRewritten = operatorRewritesIn(written.program, file);
-  const operationsIn = (from: ts.SourceFile): ts.BinaryExpression[] => {
-    const found: ts.BinaryExpression[] = [];
-    forEachDescendant(from, (n) => void (ts.isBinaryExpression(n) && found.push(n)));
+  const operandsOf = operatorTypeclassesIn(derived.program, derived.file);
+  if (!operandsOf || isUnchecked(file, written.program.getCompilerOptions())) return [];
+  const operandsAsWritten = operatorTypeclassesIn(written.program, file);
+  const operationsIn = (from: ts.SourceFile): Operation[] => {
+    const found: Operation[] = [];
+    forEachDescendant(from, (n) => {
+      if (ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n)) found.push(n);
+    });
     return found;
   };
-  const operations = operationsIn(file);
   const typed = operationsIn(derived.file).filter(derived.isWritten);
-  const isLeft = (_: ts.Node, i: number) => hasInstance(typed[i]) && !isRewritten?.(operations[i]);
-  const left = operations.filter(isLeft);
+  const left = operationsIn(file).flatMap((operation, i) => {
+    const operands = operandsOf(typed[i]);
+    return operands && !operandsAsWritten?.(operation) ? [{ operation, operands }] : [];
+  });
   const checker = derived.program.getTypeChecker();
-  const nameOfType = (node: ts.Node) => checker.typeToString(checker.getTypeAtLocation(node));
+  // As TypeScript does: `number`, not `5`.
+  const nameOf = (type: ts.Type) => checker.typeToString(checker.getBaseTypeOfLiteralType(type));
   const advice =
     `typesugar didn't call the instance's method for this operator: ${TYPE_COMES_LATER}. Give the ` +
     `value a type annotation, or put it in a variable that has one.`;
-  return left.flatMap((operation) => {
+  return left.flatMap(({ operation, operands }) => {
+    const isBinary = ts.isBinaryExpression(operation);
     // Of `a + b + c`, the inner one says it.
-    const parts = [operation.left, operation.right].map((part) => skipWrappers(part));
-    if (left.some((l) => parts.includes(l))) return [];
-    const { operatorToken, left: a, right: b } = typed[operations.indexOf(operation)];
+    const parts: ts.Node[] = isBinary
+      ? [skipWrappers(operation.left), skipWrappers(operation.right)]
+      : [skipWrappers(operation.operand)];
+    if (left.some((l) => parts.includes(l.operation))) return [];
+    const operator = isBinary ? operation.operatorToken.kind : operation.operator;
+    const types = operands.map((type) => `'${nameOf(type)}'`).join(" and ");
     const start = operation.getStart(file);
     const error = {
       file,
       start,
       length: operation.end - start,
-      code: OPERATOR_CANNOT_BE_APPLIED,
+      code: isBinary ? CANNOT_BE_APPLIED_TO_TYPES : CANNOT_BE_APPLIED_TO_TYPE,
       category: ts.DiagnosticCategory.Error,
       messageText:
-        `Operator '${ts.tokenToString(operatorToken.kind)}' cannot be applied to types ` +
-        `'${nameOfType(a)}' and '${nameOfType(b)}'.`,
+        `Operator '${ts.tokenToString(operator)}' cannot be applied to ` +
+        `type${isBinary ? "s" : ""} ${types}.`,
     };
     return [withAdvice(error, advice)];
   });
@@ -131,7 +144,7 @@ export function leftGlobalCalls(params: {
   for (const file of B.getSourceFiles()) {
     if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
     const sourceFile = A.getSourceFile(file.fileName);
-    if (!sourceFile || isUnchecked(sourceFile)) continue;
+    if (!sourceFile || isUnchecked(sourceFile, A.getCompilerOptions())) continue;
     // The expansion asked the same, and says what failed.
     const warn = () => {};
     const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };

@@ -529,6 +529,8 @@ export function makeExpandedProgram(request: ExpandedProgramRequest): ExpandedPr
     !!(options.noUnusedLocals || options.noUnusedParameters) &&
     !file.isDeclarationFile &&
     request.isWhole(file.fileName);
+  const hasIdleDirectives = (file: ts.SourceFile): boolean =>
+    request.withoutDirectives(file.fileName) && commentDirectives(file).length > 0;
   const host: ts.CompilerHost = Object.create(base);
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
     const text = base.readFile(fileName);
@@ -538,10 +540,10 @@ export function makeExpandedProgram(request: ExpandedProgramRequest): ExpandedPr
       return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
     }
     const old = reuse && reusableSourceFile(reuse, fileName);
-    if (old?.text === text && !hasOwnSymbols(old)) return old;
+    if (old?.text === text && !hasOwnSymbols(old) && !hasIdleDirectives(old)) return old;
     const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
     // On a SourceFile made here, never on one that A owns.
-    if (request.withoutDirectives(fileName) && commentDirectives(sf).length > 0) {
+    if (hasIdleDirectives(sf)) {
       (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
     }
     return sf;

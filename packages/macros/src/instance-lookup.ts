@@ -20,13 +20,12 @@ import {
   findInstanceForArguments,
   importedModules,
   instancesInScope,
-  isCompanionOfBlock,
   isNamedOnly,
+  isReadable,
   isTypeMatch,
   isWorkingInstance,
   otherFits,
   scanWarnings,
-  typeNameAt,
   type ResolvedInstance,
   type ScopeInstance,
 } from "./instance-resolver.js";
@@ -34,7 +33,6 @@ import {
   derivedTypeclassesOf,
   exportedCompanionOwner,
   instanceScanner,
-  isTypeDeclaration,
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
@@ -266,7 +264,7 @@ export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedI
 function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
   const coming = instanceScanner
-    .scanAllDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
+    .scanDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
     .filter((i) => !isMade(ctx, i));
   return asScopeInstances(ctx, coming, tc, "local-scope");
 }
@@ -279,20 +277,6 @@ function isMade(
   return instanceScanner
     .getSynthesized(program, sourceFile.fileName)
     .some((made) => made.exportName === exportName && made.origin === origin);
-}
-
-/**
- * Can `at` read `instance`? Always, but for the companion of a type that a block declares, which
- * needs a name for the type there ({@link typeNameAt}).
- */
-export function isReadable(
-  ctx: MacroContext,
-  resolved: ResolvedInstance,
-  at: ts.Node | undefined
-): boolean {
-  const { origin } = resolved;
-  if (!isCompanionOfBlock(resolved) || !origin || !isTypeDeclaration(origin)) return true;
-  return typeNameAt(ctx, origin, at) !== undefined;
 }
 
 /** Will a `@derive` of the file make `instance`, later in this pass? */

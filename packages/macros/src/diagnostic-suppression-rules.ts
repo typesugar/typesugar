@@ -76,6 +76,8 @@ import {
   chainBinary,
   isPrimitiveByFlags,
   PRIMITIVE_RESULT_OPERATORS,
+  isDerivedFor,
+  operandsOfTypeclass,
   operatorRewriteResult,
   rewrittenOperandType,
   type OperatorChainHooks,
@@ -3968,19 +3970,21 @@ function filterChainHooks(
 }
 
 /**
- * Which operators of `sourceFile` typesugar rewrites, going by the types that `program` has. Undefined
- * if the file activates none.
+ * Which operators of `sourceFile` a typeclass has, going by the types that `program` has
+ * ({@link operandsOfTypeclass}). Undefined if the file activates none.
  */
-export function operatorRewritesIn(
+export function operatorTypeclassesIn(
   program: ts.Program,
   sourceFile: ts.SourceFile
-): ((operation: ts.BinaryExpression) => boolean) | undefined {
+):
+  | ((operation: ts.BinaryExpression | ts.PrefixUnaryExpression) => readonly ts.Type[] | undefined)
+  | undefined {
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
   const typeChecker = program.getTypeChecker();
   const ctx = { typeChecker, program, sourceFile } as unknown as MacroContext;
   const hooks = filterChainHooks(sourceFile, tracker, "OperatorOverload");
-  return (operation) => operatorRewriteResult(ctx, operation, activated, hooks) !== undefined;
+  return (operation) => operandsOfTypeclass(ctx, operation, activated, hooks);
 }
 
 /**
@@ -4094,17 +4098,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       // types for a narrowed operand, and a right operand that fits.
       const { tracker } = operatorActivation(program, sourceFile);
       const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
-      if (
-        operatorRewriteResult(
-          ctx,
-          binary,
-          activated,
-          filterChainHooks(sourceFile, tracker, "OperatorOverload")
-        ) !== undefined
-      ) {
-        return true;
-      }
-      if (diagnostic.code === NO_OVERLAP) return false;
+      const hooks = filterChainHooks(sourceFile, tracker, "OperatorOverload");
+      if (operatorRewriteResult(ctx, binary, activated, hooks) !== undefined) return true;
+      if (diagnostic.code === NO_OVERLAP || hooks.optedOut(binary)) return false;
 
       // Not rewritten, but the left operand's type DECLARES `@derive(TC)` for
       // a candidate: the rewrite reports TS9001 at the operator instead
@@ -4116,13 +4112,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         if ((leftType.flags & nullish) !== 0 || (rightType.flags & nullish) !== 0) return false;
         // Primitive by the type's flags, not its printed name (CLAUDE.md).
         if (isPrimitiveByFlags(leftType) || !(leftType.flags & ts.TypeFlags.Object)) return false;
-        // The derived typeclasses by declaration (PEP-060 item 13).
-        const declared = new TypeclassRefSet();
-        const symbol = leftType.getSymbol() ?? leftType.aliasSymbol;
-        for (const decl of symbol?.getDeclarations() ?? []) {
-          for (const d of derivedTypeclassesAt(checker, decl, program)) declared.add(d.typeclass);
-        }
-        return candidates.some((c) => declared.has(c.typeclass));
+        return isDerivedFor(ctx, leftType, candidates, (e) =>
+          reportCheckerFailure("DeriveAnnotation", e)
+        );
       } catch (e) {
         reportCheckerFailure("OperatorOverload", e);
         return false;

@@ -631,7 +631,7 @@ export declare function impl<T>(desc: string, body: T): T;
   });
 });
 
-describe("scanLocalDeriveCompanions: a checker failure is reported, not swallowed", () => {
+describe("scanDeriveCompanions: a checker failure is reported, not swallowed", () => {
   it("calls onCheckerFailure with the declaration it skipped", () => {
     const mod = createTestModule(
       `/** @derive(Eq) */\nexport interface P { x: number }\nexport const n = 1;\n`
@@ -651,7 +651,7 @@ describe("scanLocalDeriveCompanions: a checker failure is reported, not swallowe
       },
     });
     const failures: string[] = [];
-    const result = new InstanceScanner().scanLocalDeriveCompanions(
+    const result = new InstanceScanner().scanDeriveCompanions(
       throwing,
       sf,
       mod.program,

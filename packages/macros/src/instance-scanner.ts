@@ -1094,20 +1094,21 @@ export class InstanceScanner {
   }
 
   /**
-   * The `@derive` companions of this file's own top-level type declarations
-   * (`/** @derive(Eq) *\/ interface P` → `P.Eq`), exported or not, read from
-   * the annotations as {@link scanModule} reads another file's
-   * ({@link deriveCompanionInstances}).
+   * The `@derive` companions of the types that this file declares
+   * (`/** @derive(Eq) *\/ interface P` → `P.Eq`), exported or not, in its
+   * functions and namespaces too, read from the annotations as {@link
+   * scanModule} reads another file's ({@link deriveCompanionInstances}).
    *
    * Registry shape (CLAUDE.md "Resolving things a macro just generated"):
    * this reads the pass-start source, which is enough here because the
    * `@derive` annotation is there before the pass starts and the companion's
    * name and type follow from it; a use ABOVE the declaration is visited
    * before the derive expands, so the live `getSynthesized` table can't
-   * have it yet. Whether the companion is assigned when the use runs is the
-   * caller's question (see `resolveInstance`'s `useSite`).
+   * have it yet. Whether the companion is assigned when the use runs, and
+   * whether the use can name it, is the caller's question (see
+   * `resolveInstance`'s `useSite`).
    */
-  scanLocalDeriveCompanions(
+  scanDeriveCompanions(
     typeChecker: ts.TypeChecker,
     sourceFile: ts.SourceFile,
     program?: ts.Program,
@@ -1118,50 +1119,21 @@ export class InstanceScanner {
      */
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
-      this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
-    );
-  }
-
-  /** {@link scanLocalDeriveCompanions}, with those of the types that its functions and namespaces declare. */
-  scanAllDeriveCompanions(
-    typeChecker: ts.TypeChecker,
-    sourceFile: ts.SourceFile,
-    program: ts.Program,
-    onCheckerFailure?: ScannerCheckerFailure
-  ): ScannedInstance[] {
     return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
       const cache = this.cacheFor(program);
-      const cacheKey = sourceFile.fileName + "::all-derive";
+      const cacheKey = sourceFile.fileName + "::derive";
       const cached = cache.get(cacheKey);
       if (cached) return cached;
-      const results = [...this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)];
+      const results: ScannedInstance[] = [];
       const visit = (node: ts.Node): void => {
-        if (isTypeDeclaration(node) && !ts.isSourceFile(node.parent)) {
-          results.push(...this.deriveCompanionsOf(typeChecker, node));
-        }
+        if (isTypeDeclaration(node)) results.push(...this.deriveCompanionsOf(typeChecker, node));
         ts.forEachChild(node, visit);
       };
-      if (sourceFile.text.includes("@derive")) visit(sourceFile);
+      // `@derive`, `@deriving`, and `@d` with `import { derive as d }`.
+      if (sourceFile.text.includes("deriv")) visit(sourceFile);
       cache.set(cacheKey, results);
       return results;
     });
-  }
-
-  private scanLocalDeriveCompanionsImpl(
-    typeChecker: ts.TypeChecker,
-    sourceFile: ts.SourceFile,
-    program?: ts.Program
-  ): ScannedInstance[] {
-    const cache = this.cacheFor(program);
-    const cacheKey = sourceFile.fileName + "::local-derive";
-    const cached = cache.get(cacheKey);
-    if (cached) return cached;
-    const results = sourceFile.statements
-      .filter(isTypeDeclaration)
-      .flatMap((stmt) => this.deriveCompanionsOf(typeChecker, stmt));
-    cache.set(cacheKey, results);
-    return results;
   }
 
   private deriveCompanionsOf(
