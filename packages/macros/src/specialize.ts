@@ -2653,7 +2653,7 @@ function inlineFromNode(
   const fn = asInlineableFunction(methodNode);
   const body = fn?.body;
   if (!fn || !body) return undefined;
-  const taken = argumentsTaken(fn, callArgs);
+  const taken = argumentsTaken(ctx, fn, callArgs);
   if (!taken) return undefined;
   callArgs = taken;
 
@@ -2790,20 +2790,44 @@ function inlineFromNode(
  * The arguments to apply `fn` to in place of the call. An instance's method may take fewer than
  * its typeclass gives it (`equals: () => true`), and TypeScript refuses a function applied to too
  * many. One it doesn't take, and that does nothing, is left out. Undefined where the call has to
- * stay: `m(x, next())`, whose `next()` must still run, and a spread that isn't passed to a rest
- * parameter, since how many it holds isn't known.
+ * stay: `m(x, next())`, whose `next()` must still run, and a spread that may hold more than `fn`
+ * takes, or fewer than it asks for.
  */
 function argumentsTaken(
+  ctx: MacroContext,
   fn: InlineableFunction,
   callArgs: ts.Expression[]
 ): ts.Expression[] | undefined {
   const parameters = fn.parameters.filter((p) => !isThisParameter(p));
-  const rest = parameters.findIndex((p) => p.dotDotDotToken);
-  const spread = callArgs.findIndex(ts.isSpreadElement);
-  if (spread >= 0) return rest >= 0 && spread >= rest ? callArgs : undefined;
-  if (rest >= 0 || callArgs.length <= parameters.length) return callArgs;
-  if (!callArgs.slice(parameters.length).every(isPlainValue)) return undefined;
-  return callArgs.slice(0, parameters.length);
+  const hasRest = parameters.some((p) => p.dotDotDotToken);
+  const taken = parameters.length - (hasRest ? 1 : 0);
+  let given = 0;
+  let hasSpread = false;
+  for (const argument of callArgs) {
+    const isSpread = ts.isSpreadElement(argument);
+    const length = isSpread ? tupleLength(ctx, argument.expression) : 1;
+    // What a rest parameter takes may have any length.
+    if (length === undefined) return hasRest && given >= taken ? callArgs : undefined;
+    given += length;
+    hasSpread ||= isSpread;
+  }
+  if (hasRest || given <= taken) return callArgs;
+  if (hasSpread || !callArgs.slice(taken).every(isPlainValue)) return undefined;
+  return callArgs.slice(0, taken);
+}
+
+/** How many elements `spread` has, if its type says so: 2 for a `[number, number]`. */
+function tupleLength(ctx: MacroContext, spread: ts.Expression): number | undefined {
+  const written = ts.getOriginalNode(spread) as ts.Expression;
+  if (isSyntheticNode(written)) return undefined;
+  const { typeChecker: checker } = ctx;
+  const type = checker.getTypeAtLocation(written);
+  if (!checker.isTupleType(type)) return undefined;
+  const { elementFlags } = (type as ts.TupleTypeReference).target;
+  // `[number, number?]` and `[number, ...string[]]` have no one length.
+  return elementFlags.every((f) => f === ts.ElementFlags.Required)
+    ? elementFlags.length
+    : undefined;
 }
 
 /**

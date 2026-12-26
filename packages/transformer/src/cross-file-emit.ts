@@ -45,7 +45,7 @@ import {
   isLinkedSource,
   isProjectSource,
 } from "@typesugar/core";
-import { declaresForOthers, filesForAll } from "./module-graph.js";
+import { declaresForOthers, filesForAll, namedInComments } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -228,23 +228,32 @@ export class CrossFileEmitter {
     { isAlone, isExpanded }: Staleness
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
+    const program = builder.getProgram();
     const before = this.last.files;
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
-    const typed = this.otherTypes(changes, files, builder.getProgram().getTypeChecker());
+    const typed = this.otherTypes(changes, files, program.getTypeChecker());
     const isAnywhere =
       changes.isReshaped ||
       [...typed].some((name) =>
         [before.get(name), files.get(name)].some((f) => f && declaresForOthers(f))
       ) ||
-      (typed.size > 0 && [...filesForAll(builder.getProgram())].some((f) => typed.has(f.fileName)));
+      (typed.size > 0 && [...filesForAll(program)].some((f) => typed.has(f.fileName)));
 
     const behind = new Map<string, ReadonlySet<string>>();
-    /** Everything `name` imports, directly or not, and itself. */
+    /** Everything `name` imports or names in a comment, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
-      let found = behind.get(name);
-      if (!found) behind.set(name, (found = new Set(builder.getAllDependencies(files.get(name)!))));
+      const known = behind.get(name);
+      if (known) return known;
+      const found = new Set(builder.getAllDependencies(files.get(name)!));
+      for (const from of found) {
+        const file = files.get(from);
+        for (const to of file ? namedInComments(program, file) : []) {
+          builder.getAllDependencies(to).forEach((f) => found.add(f));
+        }
+      }
+      behind.set(name, found);
       return found;
     };
     const erased = new Set(

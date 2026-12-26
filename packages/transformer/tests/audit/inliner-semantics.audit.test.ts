@@ -377,11 +377,12 @@ export const r = nearNum.near(x, y, 0.1);
 describe("a method with fewer parameters than its typeclass gives it", () => {
   const code = transformOne(`
 /** @typeclass */
-interface Tag<A> { is(a: A, b: A): boolean; add(a: A, ...more: number[]): number; later(a: A, b: A): Promise<string>; }
+interface Tag<A> { is(a: A, b: A): boolean; add(a: A, ...more: number[]): number; both(a: A, b?: A): number; later(a: A, b: A): Promise<string>; }
 /** @impl Tag<number> */
 const tagNum: Tag<number> = {
   is: () => true,
   add: (a) => a,
+  both: (a, b = 1) => a + b,
   later: async (a) => { await null; return "a" + a; },
 };
 export const log: string[] = [];
@@ -391,6 +392,11 @@ export const called = tagNum.is(say(1), say(2));
 export const more = tagNum.add(3, say(4), 5);
 export const spread = (ns: number[]) => tagNum.add(6, ...ns);
 export const later = tagNum.later(7, say(8));
+const two: [number, number] = [9, 10], one: [number] = [11], some: [number, number?] = [12];
+export const both = tagNum.both(...two);
+export const alone = tagNum.add(...one);
+export const tooMany = tagNum.add(...two);
+export const unsure = tagNum.both(...some);
 `).code;
 
   it("is given no more arguments than it takes, as TypeScript asks", () => {
@@ -407,6 +413,14 @@ export const later = tagNum.later(7, say(8));
     expect(exportLine(code, "plain")).toBe("export const plain = true;");
     // Nothing takes `say(2)`, but it must run: the method is called.
     expect(exportLine(code, "called")).toBe("export const called = tagNum.is(say(1), say(2));");
+    // A tuple says how many a spread holds.
+    const isCalled = (name: string) => exportLine(code, name)!.includes("tagNum.");
+    expect(["both", "alone", "tooMany", "unsure"].map(isCalled)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
   });
 
   it("still has every argument evaluated, once and in order", async () => {
@@ -420,5 +434,6 @@ export const later = tagNum.later(7, say(8));
       6,
       "a7",
     ]);
+    expect([made.both, made.alone, made.tooMany, made.unsure]).toEqual([19, 11, 9, 13]);
   });
 });

@@ -378,6 +378,85 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     expect(await next()).toEqual(["use.ts TS2322"]);
   }, 60_000);
 
+  it.each([{}, { with7: true as const }])(
+    "after an edit behind a module that only an @impl tag names: %j",
+    async (typescript) => {
+      begin({}, typescript);
+      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      const base = (
+        more: string
+      ): string => `${GUARD}import type { Kind } from "@typesugar/type-system";
+/** @typeclass */
+export interface Base<F> {
+  of<A>(a: A): Kind<F, A>;${more}
+}
+`;
+      write("base.ts", base(""));
+      write(
+        "boxes.ts",
+        `${GUARD}import type { Base } from "./base.js";
+/** @typeclass */
+export interface Boxes<F> extends Base<F> {}
+`
+      );
+      write(
+        "arrays.ts",
+        `${GUARD}/** @impl import("./boxes.js").Boxes<Array> */
+export const arrays = { of: <A>(a: A): A[] => [a] };
+`
+      );
+      watch = new Watch();
+      const step = async (expected: string[]): Promise<void> => {
+        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+        expect(report).toEqual(fresh);
+        expect(codes(report)).toEqual(expected);
+      };
+      await step([]);
+      write("base.ts", base("\n  size<A>(xs: Kind<F, A>): number;"));
+      await step(["arrays.ts TS1360"]);
+      write("base.ts", base(""));
+      await step([]);
+    },
+    60_000
+  );
+
+  it.each([{}, { with7: true as const }])(
+    "after an edit to a typeclass that only an @impl tag elsewhere names: %j",
+    async (typescript) => {
+      begin({}, typescript);
+      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      const typeclass = (name: string): string =>
+        `${GUARD}/** @typeclass */\nexport interface ${name}<A> { show(a: A): string }\n`;
+      write("tc.ts", typeclass("Show"));
+      write(
+        "shapes.ts",
+        `${GUARD}export interface Dot { x: number }
+export const origin: Dot = { x: 0 };
+/** @impl import("./tc.js").Show<Dot> */
+export const showDot = { show: (d: Dot) => "dot " + d.x };
+`
+      );
+      write(
+        "use.ts",
+        `${GUARD}import { origin, showDot } from "./shapes.js";\nexport const text = origin.show();\nexport { showDot };\n`
+      );
+      watch = new Watch();
+      const step = async (expected: string[]): Promise<void> => {
+        // Without the warnings that the instance is skipped: `check` prints one of them otherwise.
+        const errors = (report: Report) => codes(report).filter((c) => !c.endsWith("TS9999"));
+        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+        expect(errors(report)).toEqual(expected);
+        expect(errors(fresh)).toEqual(expected);
+      };
+      await step([]);
+      write("tc.ts", typeclass("Display"));
+      await step(["use.ts TS2339"]);
+      write("tc.ts", typeclass("Show"));
+      await step([]);
+    },
+    60_000
+  );
+
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",
     async (proved) => {

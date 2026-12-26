@@ -121,6 +121,7 @@ import {
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,
+  modulesInComments,
 } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
@@ -3235,11 +3236,12 @@ export class TransformationPipeline {
         const mode = ts.getModeForUsageLocation(sf, literal, this.compilerOptions);
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
-      const jsx = jsxRuntimeOf(sf, this.compilerOptions);
-      if (jsx) {
-        const mode = sf.impliedNodeFormat;
-        byKey.set(importKey(jsx, mode), { text: jsx, mode, target: undefined });
+      const mode = sf.impliedNodeFormat;
+      for (const text of modulesInComments(sf)) {
+        byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
+      const jsx = jsxRuntimeOf(sf, this.compilerOptions);
+      if (jsx) byKey.set(importKey(jsx, mode), { text: jsx, mode, target: undefined });
       this.specifiers.set(sf, (found = [...byKey.values()]));
     }
     return found;
