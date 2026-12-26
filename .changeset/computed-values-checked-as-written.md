@@ -1,6 +1,7 @@
 ---
 "@typesugar/core": minor
 "@typesugar/macros": patch
+"@typesugar/std": patch
 "@typesugar/transformer-core": patch
 "@typesugar/transformer": patch
 ---

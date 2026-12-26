@@ -28,6 +28,7 @@ import {
 import {
   createCodePrinter,
   eraseTo,
+  undoAfter,
   checkedAsWrittenWith,
   eraseStatement,
   type LeftOut,
@@ -302,7 +303,10 @@ class MacroTransformer {
   /** Does the type check read a macro's call where the JavaScript has its expansion (`checkAsWritten`)? */
   private keepsMacroCalls = false;
 
-  /** What {@link expandForCheck} made. */
+  /** Each expands an expression that isn't in the JavaScript, once (`expandLast`). */
+  private readonly leftForLast: (() => ts.Expression)[] = [];
+
+  /** What {@link leftForLast} made. */
   private onlyChecked: ts.Expression[] = [];
 
   constructor(
@@ -1383,6 +1387,8 @@ class MacroTransformer {
     }
 
     if (ts.isSourceFile(node)) {
+      // It is the last of this file, and the names in another are in a scope of their own.
+      this.ctx.hygiene.withoutCounting(() => this.expandLeft());
       const hoistedDecls = this.specCache.getHoistedDeclarations();
       const isReferenced = referencedNames([...cleanedStatements, ...hoistedDecls]);
       const isOnlyChecked = this.namesOnlyChecked(isReferenced);
@@ -2158,22 +2164,29 @@ class MacroTransformer {
     }
     // The call and the expansion have the same other arguments, each visited once.
     const args = call.arguments.map((a) => {
-      if (leftOut.plain?.includes(a)) return a;
-      if (leftOut.unused?.includes(a)) return this.expandForCheck(a);
+      if (leftOut.plain?.includes(a)) return () => a;
+      if (leftOut.unused?.includes(a)) return this.expandLast(a);
       const visited = ts.visitNode(a, visit) as ts.Expression;
       this.preVisitedArgs.set(a, visited);
-      return visited;
+      return () => visited;
     });
     const value = ts.visitNode(expansion, visit) as ts.Expression;
     this.forgetPreVisitedArgs(call);
     this.keepsMacroCalls = true;
     const { factory } = this.ctx;
-    const written = preserveSourceMap(
-      factory.updateCallExpression(call, call.expression, call.typeArguments, args),
-      source
-    );
+    let written: ts.Expression | undefined;
+    const keep = () =>
+      (written ??= preserveSourceMap(
+        factory.updateCallExpression(
+          call,
+          call.expression,
+          call.typeArguments,
+          args.map((arg) => arg())
+        ),
+        source
+      ));
     return preserveSourceMap(
-      eraseTo(factory, preserveSourceMap(value, source), () => written, {
+      eraseTo(factory, preserveSourceMap(value, source), keep, {
         isAlone: isAloneAt(source),
       }),
       source
@@ -2181,11 +2194,28 @@ class MacroTransformer {
   }
 
   /**
-   * `e`, which isn't in the JavaScript, with its macros expanded for the type check. In a
-   * transformer and a context of their own: nothing it declares, imports or reports goes into the
-   * output, except the names of {@link onlyChecked}, for the checked text.
+   * `e`, which isn't in the JavaScript, with its macros expanded for the type check: when the rest
+   * of the file is done, so that a name, an import or a report of the rest never depends on it.
    */
-  private expandForCheck(e: ts.Expression): ts.Expression {
+  private expandLast(e: ts.Expression): () => ts.Expression {
+    const scopes = [...this.implicitScopeStack];
+    let expanded: ts.Expression | undefined;
+    const expand = () => (expanded ??= undoAfter(() => this.expandForCheck(e, scopes)));
+    this.leftForLast.push(expand);
+    return expand;
+  }
+
+  /** Expands what {@link expandLast} left. */
+  private expandLeft(): void {
+    for (const expand of this.leftForLast) this.onlyChecked.push(expand());
+  }
+
+  /**
+   * In a transformer and a context of their own: nothing it declares, imports or reports goes into
+   * the output, except the names of {@link onlyChecked}, for the checked text. What it registers for
+   * the code after it is undone (`undoAfter`).
+   */
+  private expandForCheck(e: ts.Expression, scopes: ImplicitScope[]): ts.Expression {
     const { program, typeChecker, sourceFile, factory, transformContext, hygiene } = this.ctx;
     const ctx = new MacroContextImpl(
       program,
@@ -2199,9 +2229,10 @@ class MacroTransformer {
       true
     );
     const inner = new MacroTransformer(ctx, false);
-    inner.implicitScopeStack = [...this.implicitScopeStack];
+    inner.implicitScopeStack = scopes;
     const expanded = ts.visitNode(e, inner.visit.bind(inner)) as ts.Expression;
-    this.onlyChecked.push(expanded, ...inner.onlyChecked);
+    inner.expandLeft();
+    this.onlyChecked.push(...inner.onlyChecked);
     return expanded;
   }
 
