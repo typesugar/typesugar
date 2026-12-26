@@ -313,6 +313,45 @@ export const between = [Item.Eq.equals({ id: "a" }, { id: "b" }), Use.isSame];
 namespace Shop { export const next = 1; }
 between.push(Shop.next === 1);
 `,
+  // A block of only types, of a `const enum` or of an alias makes no object, so the alias is
+  // read from the next one; a third one adds to the same object.
+  "first.ts": `import type { Eq } from "typesugar";
+namespace Types { export interface Id { id: number } export type Name = string; }
+import A = Types;
+namespace Types {
+  /** @derive(Eq) */
+  export interface Item { id: Id["id"] }
+}
+namespace Enums { export const enum Kind { A = 1 } }
+import B = Enums;
+namespace Enums {
+  /** @derive(Eq) */
+  export interface Item { id: Kind }
+}
+namespace Aliases { import Mine = Types.Item; export type Own = Mine; }
+import C = Aliases;
+namespace Aliases {
+  /** @derive(Eq) */
+  export interface Item { id: Own["id"] }
+}
+import Leaf = Dot.Ted.Leaf;
+namespace Dot.Ted {
+  /** @derive(Eq) */
+  export interface Leaf { l: number }
+}
+namespace Use {
+  import Mine = Types;
+  export const isSame = Mine.Item.Eq.equals({ id: 1 }, { id: 1 });
+}
+const one = { id: 1 };
+export const first = [A.Item.Eq.equals(one, one), B.Item.Eq.equals(one, one), C.Item.Eq.equals(one, one)];
+first.push(Use.isSame, Leaf.Eq.equals({ l: 1 }, { l: 2 }));
+namespace Types {
+  /** @derive(Eq) */
+  export interface Later { l: number }
+}
+first.push(A.Later.Eq.equals({ l: 1 }, { l: 1 }));
+`,
   // Only an alias in a namespace reads the import.
   "inside.ts": `import { Shop } from "./shop.js";
 import * as all from "./shop.js";
@@ -377,6 +416,7 @@ import Default, { Same, Sale } from "./early.js";
 import Deep from "./deep.js";
 import { between } from "./between.js";
 import { inside } from "./inside.js";
+import { first } from "./first.js";
 import twice, { isSame } from "./overloads.js";
 import { hasItem } from "./whole.js";
 import Member from "./member.js";
@@ -392,6 +432,7 @@ console.log(JSON.stringify({
   deep: Deep.Eq.equals(a, b),
   between,
   inside,
+  first,
   overloads: [twice("a"), isSame],
   member: Member.Eq.equals(a, a),
   isKind,
@@ -408,6 +449,7 @@ const ALIASES_SAY = {
   deep: false,
   between: [false, true, true],
   inside: [true, false],
+  first: [true, true, true, true, false, true],
   overloads: ["aa", true],
   member: true,
   isKind: true,
@@ -468,11 +510,29 @@ namespace Below {
 const above: Above.Item = { n: 1 };
 export const isSame = Below.Item.Eq.equals(above, { n: 1 });
 `,
+  // TypeScript reads this alias where it is.
+  "own-early.ts": `import Early = Own;
+namespace Own { export const one = 1; }
+export const early = typeof Early;
+`,
   "declared.ts": `import type { Eq } from "typesugar";
 export declare namespace Declared {
   /** @derive(Eq) */
   export interface Item { n: number }
 }
+`,
+  // The first block is no code, so the alias goes below the second one.
+  "declared-first.ts": `import type { Eq } from "typesugar";
+declare namespace Part {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+import Whole = Part;
+namespace Part {
+  /** @derive(Eq) */
+  export interface Own { n: number }
+}
+export const second = Whole.Own.Eq.equals({ n: 1 }, { n: 1 });
 `,
   // TypeScript writes the values of a `const enum` in place, and nothing of the enum.
   "kinds.ts": `import type { Eq } from "typesugar";
@@ -539,9 +599,11 @@ import { isSame } from "./above.js";
 import { kinds } from "./kind.js";
 import { mixed } from "./mixed.js";
 import { read, seven } from "./shadow.js";
+import { early } from "./own-early.js";
+import { second } from "./declared-first.js";
 import * as made from "./made.js";
 const exported = [typeImport, typeSpecifier, starDefault, starAgain, point, again, alias, typeAlias, ownAlias, declared].flatMap(Object.keys);
-console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer, isSame, kinds, mixed, shadow: read({ at: seven }), made: typeof Reflect.get(made, "default") }));
+console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer, isSame, kinds, mixed, shadow: read({ at: seven }), early, second, made: typeof Reflect.get(made, "default") }));
 `,
 };
 const PLAIN_SAY = {
@@ -551,6 +613,8 @@ const PLAIN_SAY = {
   kinds: [1, 2],
   mixed: [3, true, false],
   shadow: 7,
+  early: "undefined",
+  second: true,
   made: "function",
 };
 
@@ -675,6 +739,8 @@ console.log(JSON.stringify([Basket.Eq.equals(basket(1, 1), basket(1, 1)), Basket
     expect(built("shop.js").match(/It holds only types/g)).toHaveLength(1);
     // TypeScript keeps every alias under this option.
     if (!options.verbatimModuleSyntax) expect(built("alias.js")).not.toContain("OnlyType");
+    // They go down in the order they have.
+    expect(built("early.js")).toMatch(/default (= )?Later\.Item;\n.*Same = Later\.Item;\n/);
     // The text that the other hosts compile.
     expect(JSON.parse(cli(dir, "run", "src/main.ts"))).toEqual(ALIASES_SAY);
   });
@@ -708,15 +774,22 @@ console.log(JSON.stringify([Whole.Eq.equals(w, { x: 1 }), Whole.Eq.equals(w, { x
 export default interface Both { x: number }
 export default function make(x: number) { return { x }; }
 `,
+      // The type is the last one.
+      "last.ts": `import type { Eq } from "typesugar";
+export default function make(x: number) { return { x }; }
+/** @derive(Eq) */
+export default interface Last { x: number }
+`,
       "main.ts": `import Both from "./both.js";
-const b: Both = Both(1);
-console.log(JSON.stringify(b));
+import Last from "./last.js";
+const [b, l]: [Both, Last] = [Both(1), Last(2)];
+console.log(JSON.stringify([b, l]));
 `,
     };
     const dir = makeProject(files, {});
     expect(cli(dir, "check")).toBe("");
     expect(cli(dir, "build")).toBe("");
-    expect(run(dir)).toEqual({ x: 1 });
+    expect(run(dir)).toEqual([{ x: 1 }, { x: 2 }]);
   });
 
   it("a companion of another block of the namespace, as a value", { timeout: 60_000 }, () => {

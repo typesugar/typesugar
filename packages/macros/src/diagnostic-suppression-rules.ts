@@ -807,7 +807,6 @@ function valueTargetOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol | 
     seen.add(target);
     const alias = target.declarations?.find(ts.isImportEqualsDeclaration);
     if (alias && !ts.isExternalModuleReference(alias.moduleReference)) {
-      if (!isInValue(checker, alias.moduleReference)) return undefined;
       if (!ts.isSourceFile(alias.parent)) inNamespace.push(alias);
     }
     target = checker.getImmediateAliasedSymbol(target);
@@ -836,7 +835,7 @@ function isBelow(node: ts.Node, other: ts.Node): boolean {
 /** {@link isDerivedValueSymbol} for what a name means: `Point`, or `Shop.Item`. */
 export function isDerivedValueName(checker: ts.TypeChecker, name: ts.Node): boolean {
   const symbol = checker.getSymbolAtLocation(name);
-  return !!symbol && isDerivedValueSymbol(checker, symbol) && isInValue(checker, name);
+  return !!symbol && isDerivedValueSymbol(checker, symbol);
 }
 
 /** {@link isDerivedValueSymbol} for what `export { Point }` exports, also from another module. */

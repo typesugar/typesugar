@@ -137,20 +137,14 @@ function belowWhatTheyRead(statements: ts.Statement[], checker: ts.TypeChecker):
     if (path) reads.set(s, path);
   }
   const placed = [...statements];
-  const place = (s: ts.Statement): void => {
-    const path = reads.get(s);
-    if (!path) return;
-    reads.delete(s);
+  // From the last one: each goes right below what it reads, so they keep their order.
+  for (const [s, path] of [...reads].reverse()) {
     for (const source of sourcesOf(path, statements)) {
-      // An alias, which can have to go down itself.
-      place(source);
       const at = placed.indexOf(s);
       const below = placed.indexOf(source);
       if (below > at) placed.splice(below, 0, ...placed.splice(at, 1));
     }
-  };
-  // From the last one: each goes right below what it reads, so they keep their order.
-  for (const s of [...reads.keys()].reverse()) place(s);
+  }
   return placed;
 }
 
@@ -182,26 +176,20 @@ function within(path: Path | undefined, member: ts.MemberName): Path | undefined
 
 /** The statements that have to run before `path` is a value: with `import A = Shop`, two for `A.Item`. */
 function sourcesOf(path: Path, statements: readonly ts.Statement[]): ts.Statement[] {
-  const [name, ...rest] = path;
-  // A function is there from the start.
-  const isThere = (s: ts.Statement): boolean =>
-    ts.isFunctionDeclaration(s) && s.name?.text === name;
-  if (rest.length === 0 && statements.some(isThere)) return [];
   const source = statements.find((s) => makesValue(s, path));
   if (!source) return [];
   const from = ts.isImportEqualsDeclaration(source) && pathOf(source.moduleReference);
   if (!from) return [source];
   const others = statements.filter((s) => s !== source);
-  return [source, ...sourcesOf([...from, ...rest], others)];
+  return [source, ...sourcesOf([...from, ...path.slice(1)], others)];
 }
 
 /** Is `path` a value once `s` has run? */
 function makesValue(s: ts.Node, path: Path): boolean {
   const [name, ...rest] = path;
-  if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
   if (ts.isImportEqualsDeclaration(s)) return !s.isTypeOnly && s.name.text === name;
-  if (!ts.isModuleDeclaration(s) || s.name.text !== name) return false;
-  return rest.length === 0 ? isCode(s) : bodyOf(s).some((inner) => makesValue(inner, rest));
+  if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s)) return false;
+  return rest.length === 0 || bodyOf(s).some((inner) => makesValue(inner, rest));
 }
 
 /** Is there anything of `s` in the JavaScript? Not of a type, or of a `const enum`. */

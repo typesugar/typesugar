@@ -79,8 +79,8 @@ function expandedValueReferences(
       aliases.push(node);
       return;
     }
-    // TypeScript decides whether the source exports a value or a type (`export { P }`, `export
-    // default P`). It leaves out no export that a macro wrote.
+    // TypeScript decides whether the source's `export { P }` is of a value or a type. It leaves
+    // out no export that a macro wrote.
     const exported = exportedLocals(node);
     if (exported) {
       const isMade = ts.getParseTreeNode(node) !== node;
@@ -108,11 +108,8 @@ function expandedValueReferences(
   return names;
 }
 
-/** The names of the file that `export { a, b as c }` or `export default a` exports, for one of those. */
+/** The names of the file that `export { a, b as c }` exports, for one of those. */
 function exportedLocals(node: ts.Node): string[] | undefined {
-  if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) {
-    return [node.expression.text];
-  }
   if (!ts.isExportDeclaration(node)) return undefined;
   const { exportClause: clause, moduleSpecifier } = node;
   if (moduleSpecifier || node.isTypeOnly || !clause || !ts.isNamedExports(clause)) return [];
