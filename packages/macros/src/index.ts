@@ -171,7 +171,11 @@ export {
 } from "./instance-extraction.js";
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
-export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
+export {
+  activatedMethodTypeclasses,
+  activatedOperatorTypeclasses,
+  operatorActivation,
+} from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
@@ -309,6 +313,20 @@ export {
   type TypeclassArg,
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
+export {
+  constantOf,
+  hasMethodInstance,
+  instanceForMethod,
+  isBuiltinMethodReceiver,
+  isOfferedInstance,
+  methodInstanceReference,
+  nearestOf,
+  offeredInstance,
+  previousMethod,
+  type MethodInstance,
+} from "./method-instance.js";
+export type { Place } from "./instance-lookup.js";
+export { askingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,

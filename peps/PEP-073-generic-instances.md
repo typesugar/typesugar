@@ -171,7 +171,7 @@ The functions:
 
 ## Finding one
 
-**There is one lookup rule**, for every typeclass and every use: a derive, `summon`, `implicit()` and operators. For a goal such as `Eq<Set<string>>`, typesugar collects the instances that fit it, concrete and generic, from four places. From the nearest to the farthest:
+**There is one lookup rule**, for every typeclass and every use: a derive, `summon`, `implicit()`, methods and operators. For a goal such as `Eq<Set<string>>`, typesugar collects the instances that fit it, concrete and generic, from four places. From the nearest to the farthest:
 
 1. the file
 2. the names it imports
@@ -264,6 +264,8 @@ The winner is final. If one of its requirements is missing, that is an error, an
 
 **Operators keep 0.5.0's lookup until Wave 5**: no generic instances, no narrower primitives and no place 4. Only the need for a tag comes with Wave 1.
 
+**A method has the rule from Wave 1**: `a.equals(b)` and `extend(a).equals(b)` run the instance that `summon` gives for the type of `a`, or give its error. That an instance is imported says only that `a` has the method. With `/** @extension */` on the import, the call is one of that object.
+
 ### When the typeclass's package can't be imported
 
 With pnpm and only `typesugar` installed, the user's file can't import `@typesugar/std`, and even `summon<Eq<Date>>()` gives TS9001. So any package that re-exports typeclasses can have an **`/instances` entry**, which is another path to the instances of the typeclass's package:
@@ -284,7 +286,7 @@ With pnpm and only `typesugar` installed, the user's file can't import `@typesug
 
 | Declared below the use                              | Result                                                                                                               |
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| A derived type, asked for directly: `Eq<Tree>`      | As today. `summon` and `implicit()` derive a copy, with TS9009. An operator gives TS9001                             |
+| A derived type, asked for directly: `Eq<Tree>`      | As today. `summon` and `implicit()` derive a copy, with TS9009. An operator or a method gives TS9001                 |
 | A derived type, as a requirement: `Eq<Set<Tree>>`   | TS9001: move the declaration up                                                                                      |
 | A hand-written constant that the emitted code reads | TS9001. Today it passes `check` and throws at load. Where the instance is inlined, as `===` often is, it still works |
 

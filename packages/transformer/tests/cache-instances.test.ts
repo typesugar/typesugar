@@ -546,6 +546,89 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
     before: "error 9001:",
     after: '"a", plain)',
   },
+  // Methods of an instance, which ask the lookup of `summon`.
+  "a constant gets a tag, for a method of an instance": {
+    files: {
+      "src/main.ts": `import "typesugar/required";
+import "@typesugar/std/syntax/eq";
+import { eqString } from "@typesugar/std";
+import "./by.js";
+void eqString;
+export const eq = "a".equals("b");
+`,
+      "src/by.ts": `${EQ}export const other: Eq<Date> = ${SAME};\n`,
+    },
+    edit: { "src/by.ts": `${EQ}${TAG}export const only: Eq<"a"> = ${SAME};\n` },
+    before: 'eqString.equals("a", "b")',
+    after: 'only.equals("a", "b")',
+  },
+  "the import that offers a method loses its tag": {
+    files: {
+      "src/main.ts": `import "typesugar/required";
+import { sameBox, type Box } from "./by.js";
+declare const box: Box;
+export const eq = box.equals(box);
+void sameBox;
+`,
+      "src/by.ts": `${EQ}export interface Box { n: number }
+${TAG}export const sameBox: Eq<Box> = ${SAME};
+`,
+    },
+    edit: {
+      "src/by.ts": `${EQ}export interface Box { n: number }
+export const sameBox: Eq<Box> = ${SAME};
+`,
+    },
+    before: "const eq = true",
+    after: "eq = box.equals(box)",
+  },
+  "the function that offers a method gets a tag": {
+    files: {
+      "src/main.ts": `import "typesugar/required";
+import { sameBox, type Box } from "./by.js";
+declare const box: Box<string>;
+export const eq = box.equals(box);
+void sameBox;
+`,
+      "src/by.ts": `${EQ}export interface Box<A> { a: A }
+export function sameBox<A>(E: Eq<A>): Eq<Box<A>> { return { equals: (a, b) => E.equals(a.a, b.a), notEquals: () => false }; }
+`,
+    },
+    edit: {
+      "src/by.ts": `${EQ}export interface Box<A> { a: A }
+${TAG}export function sameBox<A>(E: Eq<A>): Eq<Box<A>> { return { equals: (a, b) => E.equals(a.a, b.a), notEquals: () => false }; }
+`,
+    },
+    before: "box.equals(box)",
+    after: "sameBox(eqString)",
+  },
+  "another file starts to import the typeclass's package, for `extend(x).m()`": {
+    files: {
+      ...LIB,
+      "../lib/index.ts": label("plain"),
+      "src/main.ts": `import { extend } from "typesugar";
+import type { Label } from "lib/tc";
+export const l = extend("a").of();
+export type L = Label<string>;
+`,
+      "src/other.ts": "export const z = 1;\n",
+    },
+    links: LINK,
+    edit: { "src/other.ts": 'export * from "lib";\n' },
+    before: "there is no Label instance",
+    after: 'plain.of("a")',
+  },
+  "another file declares a typeclass with the method, for `extend(x).m()`": {
+    files: {
+      "src/main.ts": `import { extend } from "typesugar";
+export const l = extend("a").of();
+`,
+      "src/other.ts": "export const z = 1;\n",
+    },
+    edit: { "src/other.ts": "/** @typeclass */ export interface Tag<A> { of(a: A): string }\n" },
+    before: "there is no extension 'of'",
+    after: "there is no Tag instance",
+  },
   // Declarations that no import leads to.
   "a file adds an instance to a module": {
     files: {

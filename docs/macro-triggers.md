@@ -352,9 +352,9 @@ This enables Scala 3-style implicit extension methods. When the transformer sees
 
 **Requirements:**
 
-- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `…/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
+- Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `…/show`, …) or declare the typeclass in the same file. An import of an instance also has its methods. Without any of these the call is left alone and fails at runtime.
 - For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough).
-- The type has an instance in scope (`@derive`, an explicit `@impl`, or a `derived<TC<T>>()` const). Instances are never ambient.
+- `summon` finds an instance for the type (`@derive`, `@impl`, or a `derived<TC<T>>()` const). That one is called.
 - The method is declared in the typeclass.
 
 **Transformer Location:** `tryRewriteExtensionMethod()` in `packages/transformer-core/src/rewriting.ts`

@@ -22,6 +22,7 @@ import {
   buildImplicitScopeFromDecl,
   SpecializationCache,
   type ImplicitScope,
+  isExtendFallbackCall,
   isImportExtensionInScopeAt,
 } from "@typesugar/macros";
 
@@ -81,6 +82,7 @@ import {
   unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
+  errorCount,
 } from "./label-value.js";
 import { reportRetiredDirective, reportRetiredImports } from "./retired-names.js";
 
@@ -129,6 +131,7 @@ import {
   tryExpandTaggedTemplate as tryExpandTaggedTemplateFn,
   tryExpandTypeMacro as tryExpandTypeMacroFn,
   tryRewriteExtensionMethod as tryRewriteExtensionMethodFn,
+  reportNothingExtends,
   reportUnrewrittenSugaredReceiverCall,
   tryTransformHKTDeclaration as tryTransformHKTDeclarationFn,
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
@@ -1782,6 +1785,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const errorsBefore = isExtendFallbackCall(node) ? errorCount(this.ctx) : undefined;
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
@@ -1865,6 +1869,10 @@ class MacroTransformer {
         this.resolveExtensionFromImports.bind(this),
         node
       );
+      // `extend(x).m()`: what is reported by now is why nothing was found.
+      if (errorsBefore === errorCount(this.ctx)) {
+        reportNothingExtends(this.ctx, this.resolveExtensionFromImports.bind(this), node);
+      }
     }
 
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
@@ -2585,7 +2593,14 @@ class MacroTransformer {
       }
 
       if (result === (node as ts.Expression)) {
-        return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+        // The macro has said what is wrong with the chain: its own call isn't expanded again alone.
+        const visitInChain = (n: ts.Node): ts.VisitResult<ts.Node | undefined> => {
+          const isPart = n === rootCall || (n.pos === node.pos && n.end >= rootCall.end);
+          if (!isPart) return this.visit(n);
+          const visit = n === rootCall ? this.visit.bind(this) : visitInChain;
+          return ts.visitEachChild(n, visit, this.ctx.transformContext);
+        };
+        return visitInChain(node) as ts.Expression;
       }
       const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
       return preserveSourceMap(visited, node);

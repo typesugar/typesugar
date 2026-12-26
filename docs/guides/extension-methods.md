@@ -104,8 +104,8 @@ an extension (as in Scala 3): `log.info` takes `unknown`, so it accepts every re
 without the opt-in any imported helper object would quietly take over calls that are really
 typos. The tag covers every name the import declaration binds, so keep extension objects in
 an import of their own. It works on named and default imports; `import * as X` needs none (the namespace
-import is the opt-in), and neither does a typeclass instance, with an `/** @impl */` tag or made by
-`derived<TC<T>>()`: it supplies its methods for its own type.
+import is the opt-in), and neither does a [typeclass instance](#typeclass-extensions), with an
+`/** @impl */` tag or made by `derived<TC<T>>()`: it supplies its methods for its own type.
 An `/** @extension */` tag on the object or namespace in the providing module
 does not stand in for the tag on the import: a published `.d.ts` can lose it, so the call would work from
 source and stop working from `dist/`. The tag also keeps the decision next to the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is
@@ -274,8 +274,8 @@ When the transformer encounters `value.method()`:
 1. **Native method**: If `value` has a callable property `method`, use it. No import replaces it: with `import { match } from "ts-pattern"` (or typesugar's `match` macro) in scope, neverthrow's `result.match(onOk, onErr)` is still neverthrow's method. A property that can't be called (a `step: number` field) doesn't block an imported function `step(value, n)`.
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
 3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
-4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), and members of imported `@impl` instances, whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
-5. **Typeclass methods**: Rewritten to a call on the instance in scope (an `@impl` or `derived<TC<T>>()` value, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
+4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
+5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
 The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
 
@@ -384,8 +384,8 @@ point.equals(other); // → Point.Eq.equals(point, other)
 ```
 
 The activation modules are `@typesugar/std/syntax/<typeclass>` (`eq`, `ord`, `clone`, `debug`,
-`default`, `json`, …). Method sugar is not provided for primitives: `(42).equals(42)` is not
-rewritten.
+`default`, `json`, …). Primitives have the methods too: `(42).equals(42)` calls std's `eqNumber`, if
+something in the program imports from `@typesugar/std` itself, such as `Eq`.
 
 When you define a typeclass and an instance in your own code, its methods become callable as
 extensions with no activation import:
@@ -408,6 +408,27 @@ const printableMoney: Printable<Money> = {
 const price: Money = { cents: 1999 };
 price.print(); // → printableMoney.print(price) → "$19.99"
 ```
+
+An instance that you import brings its methods with it, also without the activation module. The import only
+says that there is such a method. Which instance the call runs is
+[what `summon` gives](./typeclasses.md#which-instance), so a nearer one in the file is used, and
+two that fit equally well are an error:
+
+```typescript
+import { eqNumber, type Eq } from "@typesugar/std"; // numbers now have .equals()
+
+/** @impl */
+const eqRounded: Eq<number> = {
+  equals: (a, b) => Math.round(a) === Math.round(b),
+  notEquals: (a, b) => Math.round(a) !== Math.round(b),
+};
+
+const price: number = 1.1;
+price.equals(1.2); // → eqRounded.equals(price, 1.2) → true
+eqNumber.equals(price, 1.2); // false
+```
+
+To choose the object that is called, call it as here, or put `/** @extension */` on its import.
 
 An instance is used only for the type it is declared for, or [one with exactly the same fields](./typeclasses.md#which-types-an-instance-serves). If you import
 `showColor` (an `@impl Show<Color>` for a numeric enum `Color`), `color.show()` becomes
@@ -554,7 +575,8 @@ parentheses around the chain. typesugar knows the first from the types, so `stri
 ## When to Use `extend()`
 
 `extend(value).method(args)` is rarely needed. It calls `method` on `value` through a typeclass
-instance or an extension, the same as method syntax does:
+instance or an extension, the same as method syntax does. The instance is the one that
+`summon` gives for the type, and it needs no activation module:
 
 ```typescript
 import "@typesugar/std/syntax/eq";
@@ -577,6 +599,10 @@ itself, `const E = summon<Eq<Point>>(); E.equals(point, other)`.
 What follows is called on the result, as after `point.show()`: `extend(point).show().length`.
 Another extension after a typeclass's method can be an error, as typesugar can't always tell what the
 method returns. Call it as a function then: `shout(extend(point).show())`.
+
+Where `summon` gives an error, such as for two instances that fit equally well, `extend(value).method()` gives
+the same one. Where there is neither an instance nor an extension, it calls the value's own `method`. If the
+value has none, or typesugar can't tell its type (`any`), the call is an error that says what is missing.
 
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a

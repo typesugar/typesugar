@@ -232,6 +232,7 @@ describe("operators and methods", () => {
         "warning: [TS9054] This show() now has no instance. typesugar 0.5 used showBox
         = note: showBox (main.ts:9) has no @impl tag
         = help: To use it, add /** @impl */ above it",
+        "error: extend(box).show(): 'Box' has no method 'show', and there is no Show instance for it in scope and no extension 'show' that takes it, so the call would fail when it runs. Import the instance or the extension that you mean, or declare the instance (@derive(Show) on the type, or @impl).",
       ]
     `);
   });

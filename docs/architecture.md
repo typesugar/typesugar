@@ -393,11 +393,13 @@ When the transformer encounters `value.method(args)`, it resolves the method thr
    activated the declaring typeclass's method syntax, either by importing its
    `@syntax-methods <TC>` (or `@syntax-operators <TC>`, which implies methods)
    marker module, or by declaring the typeclass itself ("you don't import what
-   you define"). No activation → the call is left unrewritten. Once activated,
-   candidates come from the registry-free op-index (`getMethodCandidates`,
-   scoped to the activated typeclass set), and the instance is resolved purely
-   from scope (an imported/local `@impl` value, or a `@derive(TC)`
-   companion on the receiver's type) — no process-global instance registry.
+   you define"). An import of an instance without `@extension` offers its methods
+   too (`StandaloneExtensionInfo.offers`). Otherwise the call is left unrewritten.
+   Candidates come from the registry-free op-index (`getMethodCandidates`,
+   scoped to the activated typeclass set) or from that import. Which instance is
+   called is the answer of `summon`: `instanceForMethod` in `method-instance.ts`
+   asks `findForArguments`, for this rewrite, for the `extend` macro, for the type of
+   the call and for the rules that hide TypeScript's errors.
 
 ### Operator Overloading
 

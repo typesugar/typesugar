@@ -15,6 +15,9 @@
  * literal in a class member's computed name. Those lose the erasures around
  * them, and keep their parentheses.
  *
+ * An exported variable keeps the name of the function or class it is set to (`exports.f = f;`) only if
+ * that is the whole initializer, so there too the erasures around it go.
+ *
  * It also writes an inlined `-a` in `f(a) ** b`, and an `in` at the start of a `for`, without the
  * parentheses they need there; the tree gets those too (core's code-printer.ts).
  */
@@ -54,6 +57,11 @@ export function bareWriteTargets(): ts.TransformerFactory<ts.SourceFile> {
       }
       if (ts.isComputedPropertyName(n)) {
         return factory.updateComputedPropertyName(n, unerased(n.expression));
+      }
+      if (ts.isVariableDeclaration(n) && n.initializer) {
+        const { name, exclamationToken, type } = n;
+        const value = namedByVariable(n) ?? n.initializer;
+        return factory.updateVariableDeclaration(n, name, exclamationToken, type, value);
       }
       if (ts.isCallExpression(n)) {
         const callee = unerased(n.expression) as ts.LeftHandSideExpression;
@@ -165,10 +173,23 @@ function isHidden(e: ts.Expression): boolean {
   return ts.isPartiallyEmittedExpression(e);
 }
 
+/** The function or class that `declaration` sets its variable to, without what is around it. */
+function namedByVariable({ initializer }: ts.VariableDeclaration): ts.Expression | undefined {
+  let value = initializer;
+  while (value && (ts.isPartiallyEmittedExpression(value) || ts.isParenthesizedExpression(value))) {
+    value = value.expression;
+  }
+  const isNamed =
+    value &&
+    (ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isClassExpression(value));
+  return isNamed ? value : undefined;
+}
+
 function syntaxOf(n: ts.Node): ts.Expression | undefined {
   if (ts.isDeleteExpression(n) || ts.isComputedPropertyName(n)) return n.expression;
   // `(q?.b.m)?.()` and `(q?.b.m)()` call it with `q?.b` as `this`.
   if (ts.isCallExpression(n) && ts.isParenthesizedExpression(n.expression)) return n.expression;
+  if (ts.isVariableDeclaration(n) && namedByVariable(n)) return n.initializer;
   return undefined;
 }
 

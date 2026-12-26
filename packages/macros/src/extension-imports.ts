@@ -54,8 +54,11 @@ import {
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
   type MacroContext,
+  type OfferedMethod,
   type StandaloneExtensionInfo,
   type TypeArguments,
+  type TypeclassRef,
+  TypeclassRefSet,
 } from "@typesugar/core";
 import { isDefaultLibMember } from "./default-lib-member.js";
 import {
@@ -64,12 +67,17 @@ import {
   sameExtensionTarget,
   type ExtensionTarget,
 } from "./extension-target.js";
+import type { GenericInstance } from "./generic-instance.js";
 import {
+  hasImplTag,
+  hasLongTag,
   instanceScanner,
   isAutomatic,
   wholeInstance,
   type ScannedInstance,
+  type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+import { bindingsFor } from "./type-matching.js";
 import {
   getTypeclassesDeclaringMethod,
   isHktTypeclass,
@@ -114,6 +122,103 @@ export interface ImportedExtensionMatch {
   target: ExtensionTarget | undefined;
 }
 
+/** The typeclass whose method the `method` of `typeclass` is: `Eq`, for the `equals` of an `Ord`. */
+function declaringTypeclass(
+  { checker, program }: ExtensionImportEnv,
+  { symbol }: TypeclassRef,
+  method: string
+): TypeclassRef | undefined {
+  const member = symbol && checker.getDeclaredTypeOfSymbol(symbol).getProperty(method);
+  if (!member || !program) return undefined;
+  const isIn = (tc: TypeclassRef): boolean =>
+    !!tc.symbol?.declarations?.some((d) => member.declarations?.some((m) => m.parent === d));
+  return getTypeclassesDeclaringMethod(program, method).find((c) => isIn(c.typeclass))?.typeclass;
+}
+
+/** What `instances` say of a call of their `method`: whose instance the lookup is to find. */
+function offersOf(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier,
+  method: string,
+  instances: readonly ScannedInstance[],
+  receiverType: ts.Type
+): OfferedMethod | undefined {
+  const { program } = env;
+  const own = instances.map(instanceTypeclassRef);
+  // No type of a value names what a `Functor<OptionF>` is for: such an import is called itself.
+  if (!program || own.some((tc) => isHktTypeclass(program, tc))) return undefined;
+  // As `extend(x).equals(y)`, which asks for an `Eq`. A type can have only an `Ord`.
+  const typeclasses = new TypeclassRefSet([
+    ...own.flatMap((tc) => declaringTypeclass(env, tc, method) ?? []),
+    ...own,
+  ]);
+  // remove-in 0.7.0: `imported`, with TS9054. In 0.5 only a long tag offered the methods.
+  const origin = instances.find(({ origin: from }) => from && hasLongTag(from))?.origin;
+  const imported =
+    origin && ts.isVariableDeclaration(origin)
+      ? { exportName: ident.text, declaration: origin }
+      : undefined;
+  const union = instances
+    .map((inst) => wholeInstance(inst).forType)
+    .find((type) => type && isPartOfUnion(env.checker, receiverType, type));
+  return { typeclasses: [...typeclasses], union, imported };
+}
+
+/** The generic instance that `ident` imports: a function with an `@impl` tag. */
+function importedMaker(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier
+): (ScannedInstance & { readonly generic: GenericInstance }) | undefined {
+  const { checker, program } = env;
+  let symbol = checker.getSymbolAtLocation(ident);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const decl = symbol?.declarations?.find(ts.isFunctionDeclaration);
+  if (!program || !decl || !hasImplTag(decl)) return undefined;
+  const warn: ScannerCheckerFailure = (node, error, what) =>
+    env.warn(
+      ident,
+      `typesugar skipped ${what} while checking the import '${ident.text}': ${error}.`
+    );
+  const [made] = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
+  return made?.generic && { ...made, generic: made.generic };
+}
+
+/**
+ * The method that a generic instance offers for a receiver of its type: `box.clone()` with
+ * `cloneBox<A>(C: Clone<A>): Clone<Box<A>>` imported. The function has no such member itself.
+ */
+function offeredByMaker(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier,
+  methodName: string,
+  receiverType: ts.Type,
+  argumentCount: number | undefined
+): Pick<ImportedExtensionMatch, "ext" | "target"> | undefined {
+  const { checker } = env;
+  const made = importedMaker(env, ident);
+  if (!made?.forType) return undefined;
+  const { symbol } = instanceTypeclassRef(made);
+  const member = symbol && checker.getDeclaredTypeOfSymbol(symbol).getProperty(methodName);
+  if (!member) return undefined;
+  const signatures = checker.getTypeOfSymbolAtLocation(member, ident).getCallSignatures();
+  if (
+    argumentCount !== undefined &&
+    !signatures.some((signature) => acceptsArgumentCount(signature, argumentCount))
+  ) {
+    return undefined;
+  }
+  // `any`: asked for every value ({@link hasExtensionNamed}).
+  const isFor =
+    receiverType.flags & ts.TypeFlags.Any ||
+    bindingsFor(checker, { type: made.forType, params: made.generic.params }, receiverType);
+  const offers = isFor && offersOf(env, ident, methodName, [made], receiverType);
+  if (!offers) return undefined;
+  return {
+    ext: { methodName, forType: "", qualifier: ident.text, offers },
+    target: functionTarget(env, member, ident),
+  };
+}
+
 /**
  * Every import of `env.sourceFile` that provides `methodName` for
  * `receiverType`, in import order (see the module comment for the rules).
@@ -136,6 +241,7 @@ export function findImportedExtensionMatches(
     let ext: StandaloneExtensionInfo | undefined;
     let target: ExtensionTarget | undefined;
     let isInstance = false;
+    let offers: OfferedMethod | undefined;
     try {
       ext = checkImportedSymbolForExtension(
         checker,
@@ -146,7 +252,12 @@ export function findImportedExtensionMatches(
         argumentCount,
         env.standsFor
       );
-      if (!ext) return;
+      if (!ext) {
+        const made =
+          !hasNativeMember && offeredByMaker(env, ident, methodName, receiverType, argumentCount);
+        if (made) matches.push({ ...made, importSource, ident });
+        return;
+      }
       if (hasNativeMethod) return;
       if (ext.qualifier !== undefined) {
         // A member of an imported object never replaces a native member,
@@ -159,6 +270,7 @@ export function findImportedExtensionMatches(
         if (!optedIn && !instances?.some(isAutomatic)) return;
         if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
         isInstance = instances !== undefined && instances.length > 0;
+        if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? [], receiverType);
       }
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
@@ -169,7 +281,7 @@ export function findImportedExtensionMatches(
       );
       return;
     }
-    matches.push({ ext, importSource, ident, target });
+    matches.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
   };
 
   for (const stmt of sourceFile.statements) {
@@ -194,6 +306,11 @@ export function findImportedExtensionMatches(
     }
     if (clause.name) consider(clause.name, importSource, tagged);
   }
+  // Of two that offer it, the call is decided by the first, and 0.5 called the first with a long tag.
+  const offers = matches.flatMap(({ ext }) => ext.offers ?? []);
+  const imported = offers.find((o) => o.imported)?.imported;
+  const union = offers.find((o) => o.union)?.union;
+  for (const { ext } of matches) if (ext.offers) ext.offers = { ...ext.offers, union, imported };
   return matches;
 }
 
@@ -305,7 +422,11 @@ export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext
   const first = matches[0].target;
   if (first && matches.every((m) => m.target && sameExtensionTarget(m.target, first))) {
     return {
-      match: matches.find((m) => m.ext.qualifier === undefined) ?? matches[0],
+      match:
+        matches.find((m) => m.ext.qualifier === undefined) ??
+        // An import with `@extension` names what is called.
+        matches.find((m) => !m.ext.offers) ??
+        matches[0],
       ambiguous: false,
     };
   }
@@ -454,6 +575,13 @@ export function extensionImportUses(
         const sym = checker.getSymbolAtLocation(ident);
         if (!sym) continue;
         for (const prop of checker.getTypeOfSymbolAtLocation(sym, ident).getProperties()) {
+          candidates.add(prop.name);
+        }
+        const made = importedMaker(env, ident);
+        const typeclass = made && instanceTypeclassRef(made).symbol;
+        for (const prop of typeclass
+          ? checker.getDeclaredTypeOfSymbol(typeclass).getProperties()
+          : []) {
           candidates.add(prop.name);
         }
       } catch (error) {
@@ -1204,13 +1332,18 @@ function instancesServeReceiver(
     if (env.program && isHktTypeclass(env.program, tc)) return true;
     const { forType } = wholeInstance(inst);
     if (forType === undefined) return false;
-    if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;
-    // A narrowed union receiver: every member of it is a member of the
-    // instance's union type, by identity.
-    if (!forType.isUnion()) return false;
-    const members = receiver.isUnion() ? receiver.types : [receiver];
-    return members.every((m) => forType.types.some((u) => isSameTypeByIdentity(checker, m, u, 0)));
+    return (
+      isSameTypeByIdentity(checker, receiver, forType, 0) ||
+      isPartOfUnion(checker, receiver, forType)
+    );
   });
+}
+
+/** Is every member of `type` (a union, or one type) a member of `union`, by identity? */
+function isPartOfUnion(checker: ts.TypeChecker, type: ts.Type, union: ts.Type): boolean {
+  if (!union.isUnion()) return false;
+  const members = type.isUnion() ? type.types : [type];
+  return members.every((m) => union.types.some((u) => isSameTypeByIdentity(checker, m, u, 0)));
 }
 
 /** A literal type (or a union of literals) widened to its base type by the checker. */

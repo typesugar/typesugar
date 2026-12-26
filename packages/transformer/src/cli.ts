@@ -609,6 +609,13 @@ function reportExpandedCheckSummary(result: CheckExpandedProgramResult, elapsedM
 
 function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.Program): number {
   let errorCount = 0;
+  // The errors of a file come together, so one is enough.
+  let parsed: ts.SourceFile | undefined;
+  const asWritten = ({ fileName, text }: ts.SourceFile): ts.SourceFile => {
+    if (parsed?.fileName !== fileName || parsed.text !== text)
+      parsed = parseWritten(fileName, text);
+    return parsed;
+  };
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
     const prefix = severityOf(diagnostic);
@@ -620,12 +627,7 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
       console.error(`${fileName}(${line + 1},${character + 1}): ${coded}`);
       const help =
         program && !isTypesugar(diagnostic)
-          ? tsErrorHelp(
-              diagnostic.code,
-              diagnostic.start,
-              parseWritten(fileName, diagnostic.file.text),
-              program
-            )
+          ? tsErrorHelp(diagnostic.code, diagnostic.start, asWritten(diagnostic.file), program)
           : undefined;
       if (help) console.error(`  = help: ${help}`);
     } else {
@@ -2312,7 +2314,20 @@ function preprocessCommand(options: CliOptions): void {
   }
 }
 
+/**
+ * On macOS and Linux a write to a pipe goes on after the call, and `process.exit` drops what is left
+ * of it: `typesugar check 2>&1 | less` lost the last errors of a long list. So each write waits until
+ * it is done, as `tsc` has it for its own output.
+ */
+function waitForWrites(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    const { _handle } = stream as { _handle?: { setBlocking?(on: boolean): void } };
+    _handle?.setBlocking?.(true);
+  }
+}
+
 async function main(): Promise<void> {
+  waitForWrites();
   const args = process.argv
     .slice(2)
     .flatMap((a) => (a.startsWith("--project=") ? ["--project", a.slice(10)] : [a]));

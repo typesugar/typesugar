@@ -185,6 +185,11 @@ export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
   );
 }
 
+/** Does the `@impl` tag of a declaration say of which typeclass and type it is? */
+export function hasLongTag(target: ts.Node): boolean {
+  return !!ts.getTextOfJSDocComment(implTagOf(target)?.comment)?.trim();
+}
+
 /**
  * Do-notation emission metadata, declared per instance via a `@do-methods`
  * JSDoc tag next to `@impl` (PEP-052 Wave 3). Replaces the old
@@ -602,10 +607,10 @@ export class InstanceScanner {
   }
 
   /**
-   * What the function `decl` would be an instance of with a tag, for a message
-   * that says it has none. No other scan reads a function without one.
+   * The generic instance that the function `decl` declares, or would with a tag:
+   * for a message that says it has none. No other scan reads a function without one.
    */
-  scanUntaggedFunction(
+  scanFunction(
     typeChecker: ts.TypeChecker,
     decl: ts.FunctionDeclaration,
     exportName: string,
@@ -710,12 +715,14 @@ export class InstanceScanner {
         ts.isClassDeclaration(decl) ||
         ts.isTypeAliasDeclaration(decl)
       ) {
+        const typeName = exportedCompanionOwner(sym, decl, exportName);
+        if (typeName === undefined) continue;
         results.push(
           ...deriveCompanionInstances(
             typeChecker,
             resolvedSym,
             decl,
-            exportName,
+            typeName,
             resolvedPath,
             this.scanProgram,
             this.checkerFailed
@@ -1404,6 +1411,26 @@ export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
     ts.isClassDeclaration(node) ||
     ts.isTypeAliasDeclaration(node)
   );
+}
+
+/**
+ * The name by which a module exports the companions of the type `decl`, which it exports as
+ * `exportName` through `exported`. Undefined if it exports the type and no value: the companion
+ * is a namespace beside the type, which `export type { Money }` leaves out, and `export default
+ * interface Money` too: its own module exports that one as `Money`. In a declaration file `export
+ * { type Money }` says what declaration emit saw, before there was a companion.
+ */
+export function exportedCompanionOwner(
+  exported: ts.Symbol,
+  decl: ts.Declaration,
+  exportName: string
+): string | undefined {
+  const isOnlyType = (d: ts.Declaration): boolean =>
+    ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile;
+  if (exported.declarations?.some(isOnlyType)) return undefined;
+  const isDefault = ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Default;
+  if (!ts.isInterfaceDeclaration(decl) || !isDefault) return exportName;
+  return exported.flags & ts.SymbolFlags.Alias ? undefined : decl.name.text;
 }
 
 /**

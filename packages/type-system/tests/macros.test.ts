@@ -94,32 +94,52 @@ export const same = useExists(p, (w: any) => w) === useExists(p, (w: any) => w);
   });
 });
 
-describe("packExists keeps the existential's type in the expansion", () => {
-  // `typesugar check --strict` in type-system: `return packExists({...} as
-  // ShowWitness<unknown>)` in a function returning `Exists<ShowWitness<unknown>>`
-  // expanded to `(w => ({ use: f => f(w) }))(...)`, whose type has no
-  // `__exists_brand__` (TS2741) — the runtime packExists asserts `as Exists<W>`.
-  it("the expanded code type-checks where the result is an Exists", () => {
-    const { code, errors } =
-      expand(`import { packExists, useExists, type Exists } from "@typesugar/type-system";
-interface ShowWitness<T> { readonly value: T; readonly show: (t: T) => string }
-export function showable<T>(value: T, show: (t: T) => string): Exists<ShowWitness<unknown>> {
+describe("the check reads a call as written, not what it compiles to", () => {
+  it.each([
+    ["wrap", `export const id: Id = wrap<Id>(1);`, 1],
+    ["unwrap", `const one = wrap<Id>(1); export const id: number = unwrap(one);`, 1],
+    ["newtypeCtor", `const make = newtypeCtor<Id>(); export const id: Id = make(1);`, 1],
+    ["unsafeRefine", `export const id: Port = unsafeRefine<Port>(1);`, 1],
+    [
+      "packExists and useExists",
+      `interface ShowWitness<T> { readonly value: T; readonly show: (t: T) => string }
+function showable<T>(value: T, show: (t: T) => string): Exists<ShowWitness<unknown>> {
   return packExists({ value, show } as ShowWitness<unknown>);
 }
-export const shown = useExists(showable(42, String), ({ value, show }) => show(value));
+export const id: string = useExists(showable(1, String), ({ value, show }) => show(value));`,
+      "1",
+    ],
+  ])("%s", (_, text, value) => {
+    const { code, checked, errors } = expand(`import {
+  type Exists, type Newtype, newtypeCtor, packExists, type Port, unsafeRefine, unwrap, useExists, wrap,
+} from "@typesugar/type-system";
+type Id = Newtype<number, "Id">;
+${text}
 `);
     expect(errors).toEqual([]);
-    expect(typeErrors(code)).toEqual([]);
-    expect(run(code).shown).toBe("42");
+    expect(typeErrors(checked)).toEqual([]);
+    expect(code).not.toMatch(/(wrap|newtypeCtor|unsafeRefine|packExists|useExists)[(<]/);
+    expect(run(code).id).toBe(value);
   });
 
-  it("asserts nothing when the type has no name at the call site", () => {
-    const { code, errors } = expand(`import { packExists } from "@typesugar/type-system";
-export const p = packExists({ v: 1 });
+  // What each compiles to has no error, so only the call as written can give it.
+  it.each([
+    ["unwrap", `export const id = unwrap<Id>("1");`],
+    ["unsafeRefine", `export const id = unsafeRefine<Port>("1");`],
+    ["packExists", `export const id = packExists<string, string>("a");`],
+    [
+      "useExists",
+      `declare const e: Exists<{ v: number }>;
+export const id = useExists<{ v: number }, string>(e, (w) => w.v);`,
+    ],
+  ])("%s, and finds what is wrong with it", (_, text) => {
+    const { checked } = expand(`import {
+  type Exists, type Newtype, packExists, type Port, unsafeRefine, unwrap, useExists,
+} from "@typesugar/type-system";
+type Id = Newtype<number, "Id">;
+${text}
 `);
-    expect(errors).toEqual([]);
-    expect(code).not.toContain("import(");
-    expect(typeErrors(code)).toEqual([]);
+    expect(typeErrors(checked)).toHaveLength(1);
   });
 });
 

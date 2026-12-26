@@ -90,6 +90,11 @@ import { typeclassArguments } from "./type-arguments.js";
 import { buildFound, writtenType } from "./instance-emission.js";
 import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
 import {
+  firstInstanceForMethod,
+  methodInstanceReference,
+  type MethodInstance,
+} from "./method-instance.js";
+import {
   reportBroughtInParts,
   derivationNotes,
   fieldsRemedy,
@@ -3361,22 +3366,20 @@ function extendWithoutMethodMessage(
 }
 
 /**
- * The instance whose method `extend(value).method()` calls, for a value of type `valueType` (a
- * literal's base type), and its typeclass by identity. Undefined when no typeclass that declares
- * the method has one: the call is then what `value.method()` is. `call` is where it is asked for:
- * a `@derive` further down in the file counts if its instance is there when the call runs.
+ * What `extend(value).method()` gets for a value of type `valueType`: the instance that `summon`
+ * gives, of the first typeclass that declares the method and has one. Undefined when none
+ * has: the call is then what `value.method()` is. `call` is where it is asked for: a `@derive`
+ * further down in the file counts if its instance is there when the call runs. Reports nothing.
  */
 export function instanceExtended(
   ctx: MacroContext,
   valueType: ts.Type,
   method: string,
   call: ts.CallExpression
-): { typeclass: TypeclassRef; instance: NonNullable<ResolutionResult> } | undefined {
-  for (const { typeclass } of getTypeclassesDeclaringMethod(ctx.program, method)) {
-    const instance = resolveInstance(ctx, typeclass, valueType, undefined, undefined, call);
-    if (instance) return { typeclass, instance };
-  }
-  return undefined;
+): MethodInstance | undefined {
+  const candidates = getTypeclassesDeclaringMethod(ctx.program, method);
+  const typeclasses = candidates.map((c) => c.typeclass);
+  return firstInstanceForMethod(ctx, typeclasses, valueType, call);
 }
 
 export const extendMacro = defineExpressionMacro({
@@ -3430,10 +3433,10 @@ export const extendMacro = defineExpressionMacro({
       );
     } else {
       try {
-        valueType = ctx.typeChecker.getBaseTypeOfLiteralType(
-          ctx.typeChecker.getTypeAtLocation(value)
+        valueType = ctx.typeChecker.getTypeAtLocation(value);
+        typeName = ctx.typeChecker.typeToString(
+          ctx.typeChecker.getBaseTypeOfLiteralType(valueType)
         );
-        typeName = ctx.typeChecker.typeToString(valueType);
       } catch (e) {
         ctx.reportWarning(
           callExpr,
@@ -3450,34 +3453,29 @@ export const extendMacro = defineExpressionMacro({
     // would blindly win. The emitted call references that resolved instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    // remove-in 0.7.0: this call, with TS9054
-    if (valueType) {
-      reportOtherUse(ctx, callExpr, callExpr, {
-        text: `${methodName}()`,
-        candidates: getTypeclassesDeclaringMethod(ctx.program, methodName),
-        types: valueType.flags & ts.TypeFlags.TypeParameter ? [] : [valueType],
-      });
-    }
     const found = valueType && instanceExtended(ctx, valueType, methodName, callExpr);
-    if (found) {
-      const { typeclass, instance } = found;
-      if (instance.kind === "ambiguous") {
-        ctx.reportError(
-          callExpr,
-          `Ambiguous ${typeclass.name} instance for '${typeName}' in extend(...).${methodName}(): ` +
-            `${instance.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
-            `Keep exactly one in scope.`
+    if (valueType) {
+      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
+      const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
+      const text = `${methodName}()`;
+      if (found) {
+        const typeclasses = candidates.map((c) => c.typeclass);
+        const previous = { text, typeclasses, type };
+        const instance = methodInstanceReference(ctx, found, callExpr, previous);
+        if (!instance) return callExpr;
+        return f.createCallExpression(
+          f.createPropertyAccessExpression(instance, methodName),
+          undefined,
+          [value, ...extraArgs]
         );
-        return callExpr;
       }
-      return f.createCallExpression(
-        f.createPropertyAccessExpression(
-          buildInstanceReferenceAt(ctx, instance, callExpr),
-          methodName
-        ),
-        undefined,
-        [value, ...extraArgs]
-      );
+      // remove-in 0.7.0: this call, with TS9054
+      reportOtherUse(ctx, callExpr, callExpr, {
+        text,
+        candidates,
+        types: type.flags & ts.TypeFlags.TypeParameter ? [] : [type],
+        isLeft: true,
+      });
     }
 
     // An unconstrained type parameter has no instance or extension to
