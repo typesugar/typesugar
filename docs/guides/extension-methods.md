@@ -468,106 +468,39 @@ if (pet.isCat()) pet.lives; // a Cat here
 
 ### Chains through generic extensions
 
-A chain such as `users.sortBy(byScore).groupBy(byGroup)` is rewritten from the inside out:
-`groupBy(sortBy(users, byScore), byGroup)`. To pick the extension for `.groupBy`, the
-transformer needs the type `sortBy(...)` returns, and it cannot instantiate a generic
-signature. A return type that is a mapped or conditional type over the signature's type
-parameters (remeda's `ReorderedArray<T>`, `Chunk<T, N>`) is therefore read with the
-parameters at their constraints: the shape is kept (an array, an object) and the element
-type is not. Among overloads, only those taking the rewritten call's argument count are
-considered, so a library's data-last overload is not mistaken for the data-first one.
-
-The same goes for what is read from such a result before the next call: a property, an element,
-an awaited promise, or what a method of its own returns.
+`users.sortBy(byId).chunk(2)` is `chunk(sortBy(users, byId), 2)`. typesugar gives TypeScript the function
+calls to check, so each call knows the type that the one before it returns. It is known wherever that
+value goes: to an element, a loop variable, a callback's parameter, another variable or another file.
 
 ```typescript
-[3, 1, 2]
-  .sortBy((n) => n)
-  .slice(1)
-  .chunk(2); // → chunk(sortBy([3, 1, 2], (n) => n).slice(1), 2)
+users.first()!.pick(["id"]); // → pick(first(users)!, ["id"])
+users.mapAll((u) => u.name.shout()); // → mapAll(users, (u) => shout(u.name))
+for (const u of users.sortBy(byId)) u.name.shout(); // → shout(u.name)
 ```
 
-If the next call in the chain then matches neither a member nor an extension (an
-extension that needs `number[]` after a call whose result is known only as an array), the
-transformer reports an error instead of leaving a call that would fail at run time.
+A wrong argument, or a wrong use of the result, is the error that TypeScript reports for the function call.
 
-**A value keeps its own methods.** After a `!`, a property, an element or an `await`, the value may be
-what the calls before it were given, and have a method of the extension's name itself. The call then
-stays as written, so the value's own method runs. typesugar reads the declared type of the result where it
-has a plain form: a type without type parameters, `T`, `T | undefined`, `T[]` or `{ v: T }`. Of any other
-form, such as the conditional type that remeda's `first` returns, it knows no more than whether the value
-is an array. If the value can then have the method, the call stays as written with a warning, as it fails
-at run time if the value has none. An annotation settles it:
+**The type decides whether a value has the method itself.** `money.pick(["clone"]).clone()` calls the
+value's own `clone`, because the type `Pick<Money, "clone">` has one. When the type doesn't show the method,
+the extension runs, also on a value that has such a method at run time: `"a".toTeam().owner.label()` calls
+an extension `label` for `{ id: number }` if `owner` is declared as that. To call the value's own method,
+assert the type that has it: `("a".toTeam().owner as Owner).label()`.
 
-```typescript
-import { chunk, first, pick, take } from "remeda";
+A chain of more than about 300 calls is too deep for TypeScript, which stops with "Maximum call stack
+size exceeded".
 
-users.first()!.pick(["id"]); // left as written, with a warning
-(users.first() as User).pick(["id"]); // → pick(first(users) as User, ["id"])
+**Where TypeScript can't be given the function calls,** typesugar works out the types in a chain itself, and
+knows less. That is the case:
 
-users.chunk(2)[0].take(1); // left as written, with a warning
-const page: User[] = users.chunk(2)[0];
-page.take(1); // → take(page, 1)
-```
+- in a build with a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc) and in
+  the `@typesugar/playground` package;
+- on a value whose type only typesugar knows, such as the result of a typeclass method, or a name that `match` or a
+  `seq:` block binds;
+- after a `?.` in a JavaScript file.
 
-The same goes for a result that is declared as a type parameter: `items.firstOf()`, which returns
-`A | undefined`.
-
-A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
-though `chart` has a field `values`.
-
-**The result of an extension call itself goes by its declared type,** as it does for TypeScript. The
-extension runs, without a warning, on a value that has a method of that name at run time, when the
-declared type doesn't show the method:
-
-- `Omit<T, K>`, `Pick<T, K>` or another mapped or conditional type: `new Money(5).pick(["clone"]).clone()`
-  and `order.prop("price").clone()` with remeda's `prop` call the extension. After a `!` the call stays as
-  written and warns.
-- a wider type than the value has. A property, an element or an awaited promise of the result goes by its
-  declared type too: when `"a".toTeam().owner` is declared as `{ id: number }`,
-  `"a".toTeam().owner.label()` calls an extension `label` for that type, though the owner may have a
-  `label` of its own.
-- the type parameter of a function or class around the call: in `function f<T extends HasId>(v: T[])`,
-  `v.firstOf()!.label()` calls the extension.
-- what a callback returns when its parameter has no type and it calls an overloaded function with that:
-  the first overload counts for `parse` in `texts.mapAll((x) => parse(x))[0]!.label()`.
-- another overload than the first one that fits, or a callback that returns an object with that method
-- a variable set from such a call and then given another kind of value (`st = { ...st, name }` keeps the
-  type)
-
-To call the value's own method, annotate it: `const copy: Money = money.pick(["amount", "clone"])`.
-
-**Where the type can't be told,** the call stays as written too, with a warning when an extension of
-that name is in scope. That is the case for:
-
-- one element of a generic result: `[1, 2].mapAll(inc)[0]`
-- a loop variable, and many destructured ones
-- the parameter of a function passed to an extension call: `users.mapAll((u) => u.name.shout())`
-- a part of a result of a function whose overloads return different types
-- a variable that starts as a part of a result (`let name = "a".toTeam().name`) and is given another value
-- a value that another file exports without a type annotation: `export const team = "a".toTeam()`
-
-There is no warning here for a name that a built-in type (an array, a string, a number, a map, a set or
-a promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
-class field that is only set in the constructor, or for what a generator yields.
-
-Two more things keep a call as written:
-
-- An object with a field of the method's name, when the type of that field is made of type parameters
-  (`Record<"clone", T[K]>`; in a `Record<string, Partial<T>>`, a field can have any name) and what the call was
-  given has a method or holds a function: the field may be that function, so the call stays as written, with a
-  warning.
-- A chain of more than a few hundred calls, which is too deep for the stack. The limit is about 150 calls
-  when many of them have a `!` or an index after them, or nest the type deeper. Near the limit the type
-  can't be told, which is a warning; beyond it there is an error.
-
-**Two extensions of one name** can both fit, and which one is meant can depend on the part of the type
-that isn't known: a `total(self: number[])` declared in the file and an imported
-`total<A>(self: readonly A[])`, on the result of `[1, 2].mapAll(inc)`. typesugar calls the one that
-fits what is known (here the import), and warns, naming both.
-
-To settle any of these, annotate a variable; for a loop variable or a destructured one, annotate what
-it is taken from. Call that step as a function only if the value has no method of that name:
+A call on a value whose type it can't tell then stays as written, with a warning, because it fails at run time
+unless the value has the method itself. Examples are a call on a loop variable, on one element of a generic
+result, or on a value that another file exports without a type annotation. Annotate a variable to settle it:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);
@@ -594,9 +527,8 @@ const text = users.get("ann")?.label(readSuffix()).trim(); // string | undefined
 in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typeclass methods and for
 the methods of [`@opaque` types](#opaque-type-macros-pep-012).
 
-One difference is left, in `check --strict`, the editor, and a file with a call that has an instance
-[filled in](./typeclasses.md#generic-functions-implicit) or is a [type guard](#type-guards). When the value before the `?.` isn't just a name or a
-property, what it assigns, tests or asserts isn't known in the call's arguments or after the call:
+One difference is left. When the value before the `?.` isn't just a name or a property, what it assigns, tests or
+asserts isn't known in the call's arguments or after the call:
 
 ```typescript
 (user = users.get("ann"))?.label(user.name); // TS18048: 'user' is possibly 'undefined'
@@ -607,8 +539,7 @@ user?.label(user.name); // no error
 
 The same goes for `users.get((key = "ann"))?.label(key)`, `(user && other)?.label(user.name)` and a call in parentheses
 that has a `?.` itself. Such an error is a false one: the program runs as it does with a method. The wider type can also
-hide an error there, such as TS2367 for a comparison that is never true (`key === "bob"` after that call). `check` and
-`build` report it.
+hide an error there, such as TS2367 for a comparison that is never true (`key === "bob"` after that call).
 
 An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
 value itself isn't run after a `?.` either. Call it as a function:

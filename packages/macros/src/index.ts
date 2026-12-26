@@ -335,6 +335,7 @@ export {
 export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
+  assignedType,
   isMadeWithSugar,
   isMethodCall,
   sugaredReceiverType,

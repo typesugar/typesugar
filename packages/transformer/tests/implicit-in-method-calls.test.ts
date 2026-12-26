@@ -606,6 +606,14 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
     `let one = pet; if (one.kind === "cat") { one = one.toDog(); return one.same(dog); }`,
     `let one = pet; if (one.kind === "cat") { one = toDog(one); return same(one, dog); }`,
   ],
+  "a variable that has its type from the call": [
+    "let one; one = cat; while (one.lives < 11) one = one.older(); return one.same(cat);",
+    "let one; one = cat; while (one.lives < 11) one = older(one); return same(one, cat);",
+  ],
+  "a value of a plain extension": [
+    "const one: Cat | Dog = cat.itself(); return one.same(cat) + pet.itself().parts()[0].same(cat);",
+    "const one: Cat | Dog = itself(cat); return same(one, cat) + same(parts(itself(pet))[0], cat);",
+  ],
   "an assignment, and one that is only there for the narrower type": [
     `let one = pet; if (one.kind === "dog") { one = one.toCat(); return one.purr(); }`,
     `let one = pet; if (one.kind === "dog") { one = toCat(one); return purr(one); }`,
@@ -640,6 +648,9 @@ export function mustBeCat(self: Cat | Dog): asserts self is Cat {
 }
 export function fail(self: Cat | Dog): never { throw new Error("no " + self.kind); }
 export function odd(self: never): string { return "odd " + (self as Cat).kind; }
+export function older(self: Cat): Cat { return { ...self, lives: self.lives + 1 }; }
+export function itself<A>(self: A): A { return self; }
+export function parts<A>(self: A): A[] { return [self]; }
 export function toCat(self: Dog): Cat { return { kind: "cat", lives: self.age }; }
 export function toDog(self: Cat): Dog { return { kind: "dog", age: self.lives }; }
 /** @extension */
@@ -649,6 +660,7 @@ export const dogs = { say(self: Dog): string { return "woof"; } };
 `;
   const HEAD = `import {
   type Cat, type Dog, cat, dog, tom, same, purr, isCat, isDog, isTom, isAny, mustBeCat, fail, kept, odd, toCat, toDog,
+  older, itself, parts,
 } from "./pets.js";
 import { picked } from "./picked.js";
 /** @extension */
@@ -765,15 +777,16 @@ describe("the files with such calls", () => {
   const written = (main: string): boolean =>
     writtenProgram({ ...FILES, "main.ts": main }).rewrites.has(path.join(ROOT, "main.ts"));
 
-  it("are those that import a function which an instance goes to, or which narrows", () => {
+  it("are those that call an extension as a method", () => {
     const of = (name: string, call: string) =>
       written(`import { ${name} } from "./ops.js";
 import { p, q } from "./point.js";
 export const result = ${call};
 `);
     expect(of("same", "p.same(q)")).toBe(true);
-    expect(of("first", "[p, q].first()")).toBe(false);
-    expect(of("first, same", "[same(p, q)].first()")).toBe(false);
+    expect(of("first", "[p, q].first()")).toBe(true);
+    expect(of("first", "first([p, q])")).toBe(false);
+    expect(of("first", "[p, q].map(first)")).toBe(false);
   });
 
   it("are the project's", () => {

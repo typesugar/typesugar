@@ -306,6 +306,25 @@ function whole(checker: ts.TypeChecker, value: KnownType): KnownType {
   return { type: checker.getNonNullableType(one.type), parameters: one.parameters };
 }
 
+/**
+ * The type of what the variable `expr` is set to somewhere, where it has none of its own:
+ * `let v; v = p; while (…) v = v.next();` is `any` for as long as `v.next()` is.
+ */
+export function assignedType(checker: ts.TypeChecker, expr: ts.Expression): ts.Type | undefined {
+  const decl =
+    ts.isIdentifier(expr) && !isSyntheticNode(expr)
+      ? checker.getSymbolAtLocation(expr)?.valueDeclaration
+      : undefined;
+  if (!decl || !ts.isVariableDeclaration(decl) || decl.type) return undefined;
+  return assignmentsTo(checker, decl)
+    .flatMap(({ target, by }) =>
+      ts.isBinaryExpression(by) && by.left === target ? [checker.getTypeAtLocation(by.right)] : []
+    )
+    .find(
+      (type) => !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+    );
+}
+
 /** What the variable `decl` is given another value by. */
 function assignmentsTo(checker: ts.TypeChecker, decl: ts.VariableDeclaration): Assignment[] {
   const sourceFile = decl.getSourceFile();
