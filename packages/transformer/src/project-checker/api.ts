@@ -4,6 +4,7 @@
  * whatever version the project has.
  */
 
+import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import type * as Ast from "typescript-7/ast";
 import type * as Fs from "typescript-7/fs";
@@ -54,20 +55,48 @@ export function startApi(typescript: RunnableTypeScript, folder: string): Api | 
   }
   const other = differentFlag(modules.sync);
   if (other) return `TypeScript ${version}, whose ${other} isn't the one typesugar knows`;
-  const api = {
-    ...modules,
-    process: withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder })),
-    version,
-  };
+  let process: Sync.API | undefined;
+  try {
+    fs.accessSync(tsc, fs.constants.X_OK);
+    process = withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
+    askNothing(process); // One that ends at once is only noticed here.
+  } catch (error) {
+    process?.close();
+    return `TypeScript ${version}, which can't be started (${messageOf(error)})`;
+  }
+  const api = { ...modules, process, version };
   running.set(key, api);
   return api;
 }
 
-/** Ends the process of `api`: the next program gets another. */
+/** A message to the process, for whether an answer comes. */
+const askNothing = (process: Sync.API): unknown => process.parseCommandLine([]);
+
+/**
+ * After a question that failed: has the process ended, or lost count of its answers? What the
+ * API throws doesn't tell that from a fault that the process reports and lives on after.
+ */
+export function stopIfEnded(api: Api): boolean {
+  try {
+    askNothing(api.process);
+    return false;
+  } catch {
+    stopApi(api);
+    return true;
+  }
+}
+
+/**
+ * Ends the process of `api`: the next program gets another. Without a word to it, because an
+ * answer may be left unread. `API.close` says which snapshots to let go, and on Windows both sides
+ * would then wait for ever, each for the other to read.
+ */
 export function stopApi(api: Api): void {
   for (const [key, known] of running) if (known === api) running.delete(key);
   try {
-    api.process.close();
+    const { client } = api.process as unknown as { client?: { channel?: { close(): void } } };
+    if (client?.channel) client.channel.close();
+    else api.process.close();
   } catch {
     // It has ended already.
   }

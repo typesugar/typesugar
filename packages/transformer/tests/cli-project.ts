@@ -13,11 +13,24 @@ export const cliPath = path.join(pkgRoot, "dist", "cli.js");
 /** Build first: `pnpm --filter @typesugar/transformer build`. */
 export const hasBuild = fs.existsSync(cliPath);
 
+/** This repo's packages in `dir`, with TypeScript 7.1 as the one that the project has. */
+export function linkPackagesWith7(dir: string): void {
+  const [own, shared] = [pkgRoot, path.resolve(pkgRoot, "../..")].map((d) => `${d}/node_modules`);
+  const linked = path.join(dir, "node_modules");
+  fs.mkdirSync(linked, { recursive: true });
+  for (const name of fs.readdirSync(shared)) {
+    if (name.startsWith(".")) continue;
+    const target = name === "typescript" ? `${own}/typescript-7` : `${shared}/${name}`;
+    fs.symlinkSync(target, path.join(linked, name), "junction");
+  }
+}
+
 /** Makes a test file's projects, by name, with this repo's packages, and removes them after it. */
 export function cliProjects() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-cli-")));
   fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
-  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Windows keeps the folder of a process for a moment after it has ended.
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
   return (name: string, texts: Record<string, string>, settings?: Settings): CliProject =>
     cliProject(path.join(root, name), texts, settings);
 }
@@ -54,35 +67,59 @@ function cliProject(
   write("package.json", `{ "type": "module", "private": true }`);
   write("tsconfig.json", JSON.stringify({ compilerOptions, files }));
   for (const [file, text] of Object.entries(texts)) write(file, text);
-  const cli = (...args: string[]): Promise<{ stdout: string; output: string }> =>
+  const cli = (...args: string[]): Promise<{ stdout: string; output: string; failed: boolean }> =>
     new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (_, stdout, stderr) =>
-        resolve({ stdout, output: stdout + stderr })
+      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (error, stdout, stderr) =>
+        resolve({ stdout, output: stdout + stderr, failed: error !== null })
       )
     );
   /**
-   * `typesugar watch`: `cycle()` is what it prints until it waits for the next change. It
-   * says so before the system watches the files, so a change made at once can be missed.
+   * `typesugar watch`: `cycle()` is what it prints until it waits for the next change, and
+   * `finds(errors)` waits for a cycle that finds exactly those. The system can report one save
+   * twice, which makes another cycle with the same answer. It says that it waits before the
+   * system watches the files, so a change made at once can be missed.
    */
   const watch = () => {
-    const child = spawn(process.execPath, [cliPath, "watch"], { cwd: dir });
-    let output = "";
-    for (const stream of [child.stdout, child.stderr]) {
-      stream.on("data", (chunk) => (output += chunk));
-    }
-    const cycle = () =>
-      new Promise<string>((resolve, reject) => {
-        const read = () => {
-          if (!/Found \d+ errors?\. Watching/.test(output)) return;
-          const seen = output;
-          output = "";
-          child.stdout.off("data", read).off("close", closed);
-          setTimeout(() => resolve(seen), 400);
-        };
-        const closed = () => reject(new Error(`watch ended:\n${output}`));
-        child.stdout.on("data", read).on("close", closed);
-      });
-    return { cycle, stop: () => child.kill() };
+    // One file for both streams, so that what they say stays in order.
+    const log = `${dir}.watch.log`;
+    const fd = fs.openSync(log, "w");
+    const child = spawn(process.execPath, [cliPath, "watch"], {
+      cwd: dir,
+      stdio: ["ignore", fd, fd],
+    });
+    fs.closeSync(fd);
+    let isRunning = true;
+    child.on("close", () => (isRunning = false));
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let read = 0;
+    const cycles = () =>
+      [...fs.readFileSync(log, "utf-8").matchAll(/.*?Found \d+ errors?\. Watching/gs)].map(
+        ([text]) => text
+      );
+    const cycle = async () => {
+      while (cycles().length <= read) {
+        if (!isRunning) throw new Error(`watch ended:\n${fs.readFileSync(log, "utf-8")}`);
+        await sleep(20);
+      }
+      await sleep(400);
+      return cycles()[read++];
+    };
+    const finds = async (errors: readonly string[]) => {
+      let last = found(await cycle());
+      while (last.join() !== errors.join()) {
+        const waited = Date.now();
+        while (cycles().length <= read) {
+          if (Date.now() - waited > 15_000) {
+            throw new Error(`watch found [${last.join(", ")}], not [${errors.join(", ")}]`);
+          }
+          await sleep(20);
+        }
+        last = found(await cycle());
+      }
+      // Any other cycle so far was of the same change.
+      read = cycles().length;
+    };
+    return { cycle, finds, stop: () => child.kill() };
   };
   return { dir, write, cli, watch };
 }

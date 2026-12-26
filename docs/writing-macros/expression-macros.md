@@ -283,6 +283,35 @@ globalRegistry.register(
 For general compile-time evaluation, use the built-in [`comptime`](../guides/comptime.md)
 instead of writing your own.
 
+## Checking the Call as Written
+
+The expanded code is type-checked, and declarations are written from it. An expansion can have a narrower type than the call the user sees: a macro declared to return `Record<string, number>` that expands to `{ a: 1 }` makes `result[key]` an error. Mark such an expansion with `checkAsWritten`. The check and the declarations then read the call, and only the JavaScript has the expansion:
+
+```typescript
+import { checkAsWritten } from "@typesugar/core";
+
+expand(ctx, callExpr, args) {
+  return checkAsWritten(compute(args[0]), { unused: [args[0]] });
+}
+```
+
+List every argument that isn't in the expansion in the second parameter, as `args[0]` is here:
+
+| Field    | For an argument that is                      | What the check reads                   |
+| -------- | -------------------------------------------- | -------------------------------------- |
+| `plain`  | plain TypeScript, with no macros in it       | the argument as it is                  |
+| `unused` | the user's code, which can have macros in it | the argument, with its macros expanded |
+
+```typescript
+// when("debug", value, other): `when` keeps one of the two
+const [condition, value, other] = args;
+return isOn(condition)
+  ? checkAsWritten(value, { plain: [condition], unused: [other] })
+  : checkAsWritten(other, { plain: [condition], unused: [value] });
+```
+
+An expansion that is plain data (literals, arrays and objects of them), from a call whose arguments are plain data, is checked as written without this.
+
 ## Error Handling
 
 Always handle edge cases gracefully:

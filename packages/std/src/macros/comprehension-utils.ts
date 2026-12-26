@@ -6,7 +6,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, recordUndo, type MacroContext } from "@typesugar/core";
 import {
   getDoInstanceModule,
   type DoNotationMeta,
@@ -282,9 +282,9 @@ export function registerSynthesizedTypeConstructor(
   brand: string
 ): void {
   const table = synthesizedTable();
-  let byName = table.get(fileName);
-  if (!byName) table.set(fileName, (byName = new Map()));
-  byName.set(name, brand);
+  const before = table.get(fileName);
+  table.set(fileName, new Map(before).set(name, brand));
+  recordUndo(() => table.set(fileName, before ?? new Map()));
 }
 
 /** Look up a same-pass synthesized binding (see registerSynthesizedTypeConstructor). */

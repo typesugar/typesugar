@@ -340,7 +340,7 @@ export function tryRewriteExtensionMethod(
   if (!ctx.isTypeReliable(receiverType)) {
     const found = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
     if (!found.type) {
-      warnUnknownReceiver(ctx, resolveExtensionFromImports, node, receiverType, found);
+      reportUnknownReceiver(ctx, resolveExtensionFromImports, node, receiverType, found);
       return undefined;
     }
     receiverType = found.type;
@@ -641,7 +641,8 @@ export function reportUnrewrittenSugaredReceiverCall(
   // `users.firstOf()!`: the type is what the value is at least.
   if (has === "no" && !isDirect && couldBe) has = "unknown";
   if (has === "unknown") {
-    warnUnknownReceiver(ctx, resolveExtensionFromImports, node, written, { unknown: receiver });
+    const found = { unknown: receiver, mayHaveOwn: true };
+    reportUnknownReceiver(ctx, resolveExtensionFromImports, node, written, found);
   }
   if (has !== "no") return;
   ctx.reportError(
@@ -654,53 +655,59 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
- * Warn that `node` (`recv.method(...)`) stays a method call because the type of
+ * Report that `node` (`recv.method(...)`) stays a method call because the type of
  * its receiver can't be told, when an extension of that name is in scope: the
  * call may be meant for it, and TypeScript says nothing about a method of an
- * error type. A warning, as the value may have the method itself.
+ * error type.
  *
- * An import counts only when sugar is the reason that there is no type
- * (`isMadeWithSugar`): one named after a common method (`map`) would otherwise
- * make a warning of every value that is declared `any` or that an untyped
- * module gave. A same-file extension always counts.
+ * An error when sugar is the reason that there is no type (`isMadeWithSugar`) and
+ * nothing is known of the value: the call fails when it runs, most likely. It is a
+ * warning when the value may well have the method itself, and for a value without a
+ * type that sugar didn't make. Of those, only a same-file extension counts: an import
+ * named after a common method (`map`) would make a warning of every value that is
+ * declared `any` or that an untyped module gave.
  *
  * Nothing is said of a name that arrays, strings and the like have a method of
  * (`map`, `values`): most likely, the value is one of those. That isn't so where imported
  * extensions alone made the value and one of them takes the type that they `declared`.
  */
-function warnUnknownReceiver(
+function reportUnknownReceiver(
   ctx: MacroContextImpl,
   resolveExtensionFromImports: ResolveExtensionFn,
   node: ts.CallExpression,
   receiverType: ts.Type,
   /** The part of the receiver that has no type. */
-  { unknown, isAny, declared }: Pick<SugaredType, "unknown" | "isAny" | "declared">
+  { unknown, isAny, mayHaveOwn, declared }: Partial<Exclude<SugaredType, KnownType>>
 ): void {
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const checker = ctx.typeChecker;
   const env = extensionImportEnv(ctx);
-  const isImported = (): boolean => {
+  const isSugar = (): boolean => {
     if (!unknown || isAny || isSyntheticNode(node)) return false;
-    const count = rewrittenArgumentCount(node);
     const isRewritten = (call: MethodCall, type: ts.Type): boolean =>
       call.getSourceFile() === ctx.sourceFile
         ? rewrittenCall(ctx, resolveExtensionFromImports, call, type) !== undefined
         : // By that file's own imports, which are not looked up here: TypeScript knows the receiver
           // and no such method of it. That is sugar, or an error reported there.
           !hasOwnMethod(checker, type, call.expression.name.text);
-    return (
-      findImportedExtensionMatches(env, name.text, receiverType, count).some(({ ext }) =>
-        isImportExtensionInScopeAt(checker, node, ext)
-      ) && isMadeWithSugar(checker, unknown, isRewritten)
-    );
+    return isMadeWithSugar(checker, unknown, isRewritten);
   };
+  const isImported = (): boolean =>
+    findImportedExtensionMatches(env, name.text, receiverType, rewrittenArgumentCount(node)).some(
+      ({ ext }) => isImportExtensionInScopeAt(checker, node, ext)
+    );
+  let isError = false;
   try {
     // Without the method that the value may have, the extension would be called.
     const isMeant =
       declared &&
       rewrittenExtensionCall(ctx, resolveExtensionFromImports, node as MethodCall, declared);
     if (!isMeant && isBuiltInMethod(checker, name.text)) return;
-    if (!mayHaveLocalExtension(ctx.sourceFile, name.text, env) && !isImported()) return;
+    const isLocal = mayHaveLocalExtension(ctx.sourceFile, name.text, env);
+    if (!isLocal && (isSyntheticNode(node) || !isImported())) return;
+    const isMade = isSugar();
+    if (!isLocal && !isMade) return;
+    isError = isMade && !mayHaveOwn;
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -709,14 +716,14 @@ function warnUnknownReceiver(
     return;
   }
   const text = ts.isIdentifier(receiver) ? `'${receiver.text}'` : "the value it is called on";
-  ctx.reportWarning(
-    node,
+  const message =
     `typesugar can't tell the type of ${text}, so it left '.${name.text}()' as it is instead of ` +
-      `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
-      `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
-      `type annotation, which settles that, or call the extension as a function if you know that the ` +
-      `value has no '${name.text}' of its own.`
-  );
+    `calling the extension '${name.text}'. That fails at run time unless the value has its ` +
+    `own '${name.text}'. Fix the type errors reported for it, if there are any. Otherwise give it a ` +
+    `type annotation, which settles that, or call the extension as a function if you know that the ` +
+    `value has no '${name.text}' of its own.`;
+  if (isError) ctx.reportError(node, message);
+  else ctx.reportWarning(node, message);
 }
 
 /**

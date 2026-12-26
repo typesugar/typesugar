@@ -2,14 +2,14 @@
  * Calls of extensions, written as the calls of functions that they are: `p.same(q)` is
  * `same(p, q)` in the text that TypeScript parses.
  *
- * For a file with an extension that has an `= implicit()` parameter. Which instance goes
- * there is decided by what TypeScript infers for the call: `A` in
- * `same<A>(self: A, other: A, E: Eq<A> = implicit())`. For `p.same(q)` it infers nothing, as it
- * knows no such method, and a call that the transformer makes is none that it can be asked
- * about. So the call is in the program as one of the function, and gets what that gets.
+ * Which instance goes to an `= implicit()` parameter is decided by what TypeScript infers for the
+ * call: `A` in `same<A>(self: A, other: A, E: Eq<A> = implicit())`. For `p.same(q)` it infers
+ * nothing, as it knows no such method, and a call that the transformer makes is none that it can
+ * be asked about. So the call is in the program as one of the function, and gets what that gets.
  *
- * And for a file with one that is a type guard or an assertion, or returns `never`: which
- * instance the calls after it get, here and in other files, is decided by the type it leaves.
+ * All calls of extensions are, not only those with such a parameter: `const z = p.copy()` and
+ * `if (u.isCat())` leave a type, and by that the calls after them get their instances, here and
+ * in the files that import `z`.
  *
  * It is a rewrite of the text (CLAUDE.md), as the one of label expressions is, for the same
  * reason: it has to be there before the program is. What each call is comes from the types of the
@@ -34,6 +34,7 @@ import {
   skipNonNull,
 } from "@typesugar/core";
 import {
+  assignedType,
   chooseExtensionMatch,
   type ExtensionCalls,
   extensionCallSite,
@@ -133,8 +134,8 @@ export class FunctionCalls {
   private callsOf(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
     const named = methodCallsOf(file);
     if (named.size === 0) return undefined;
-    const { names, isNeeded } = extensionNames(program, file, named);
-    if (!isNeeded) return undefined;
+    const names = extensionNames(program, file, named);
+    if (names.size === 0) return undefined;
     if (!this.isPrepared) this.prepare();
     this.isPrepared = true;
     return CallsOfFile.in(
@@ -353,32 +354,19 @@ function callsByName(file: ts.SourceFile): ReadonlyMap<number, ts.CallExpression
 }
 
 /**
- * The names of methods that `file` may have an extension for, by its imports, its own
+ * Those of the methods `named` that `file` may have an extension for, by its imports, its own
  * declarations and the `@opaque` types of the program. More than there are: what a call is
  * decided by is `CallSearch`.
- *
- * `isNeeded`: does TypeScript have to know the call of one of them, for what goes to its
- * `= implicit()` parameter or for the types after it (`if (u.isCat()) …`)? Not asked for the
- * files that use this one: what a file becomes is to depend on what it reads, and on nothing else.
  */
 function extensionNames(
   program: ts.Program,
   file: ts.SourceFile,
   named: ReadonlyMap<string, unknown>
-): { readonly names: ReadonlySet<string>; readonly isNeeded: boolean } {
+): ReadonlySet<string> {
   const checker = program.getTypeChecker();
   const names = new Set<string>();
-  let isNeeded = false;
-  const add = (name: string, type: ts.Type): void => {
-    const signatures = type.getCallSignatures();
-    if (signatures.length === 0) return;
-    names.add(name);
-    isNeeded ||= signatures.some(
-      (signature) =>
-        mayRunImplicit(checker, signature) ||
-        checker.getTypePredicateOfSignature(signature) !== undefined ||
-        (signature.getReturnType().flags & ts.TypeFlags.Never) !== 0
-    );
+  const add = (name: string, type: ts.Type | undefined): void => {
+    if (type && type.getCallSignatures().length > 0) names.add(name);
   };
   const addValue = (name: ts.Identifier): void => {
     const symbol = checker.getSymbolAtLocation(name);
@@ -397,12 +385,10 @@ function extensionNames(
   for (const { name } of localExtensionDeclarations(file)) addValue(name);
   for (const entry of programTypeRewrites({ program })) {
     for (const [method, companion] of entry.methods ?? []) {
-      if (!named.has(method)) continue;
-      const type = companionType(program, entry, companion);
-      if (type) add(method, type);
+      if (named.has(method)) add(method, companionType(program, entry, companion));
     }
   }
-  return { names, isNeeded };
+  return names;
 }
 
 /** What the method calls of a file are, by the types of a program. */
@@ -449,9 +435,13 @@ class CallSearch {
 
   calleeOf(call: MethodCall): Answer {
     const { checker } = this;
-    return this.ask(extensionCallSite(call), call.expression.expression, (receiver) =>
-      linkedType(checker, call.expression, checker.getTypeAtLocation(receiver))
-    );
+    return this.ask(extensionCallSite(call), call.expression.expression, (receiver) => {
+      const type = checker.getTypeAtLocation(receiver);
+      const isUntyped = type.flags & ts.TypeFlags.Any;
+      // Once the call is written, it's asked again with the type that the variable has then.
+      const known = (isUntyped && assignedType(checker, receiver)) || type;
+      return linkedType(checker, call.expression, known);
+    });
   }
 
   /** The same for `same(p, q)`, which was written for a call of the method `method`. */
@@ -471,8 +461,6 @@ class CallSearch {
     const type = typeOf(receiver);
     // Also of a parameter: `xs.kept().map((x) => x.same(y))`.
     if (type.flags & ts.TypeFlags.Any) return "unknown";
-    // Where nothing gets to: TypeScript says of the method call that there is none.
-    if (type.flags & ts.TypeFlags.Never) return "none";
     return this.companionOf(call, type) ?? this.extensionOf(call, receiver, type) ?? "none";
   }
 
@@ -797,11 +785,14 @@ class CallText {
       const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
       return { start: at, end: at, write };
     }
-    // Before the comments that are about the first statement, and not before `// @ts-nocheck`.
+    // Before the comments that are about the first statement, and after those about the file, like
+    // `// @ts-nocheck` and `/** @jsx h */`.
     const first = statements[next];
-    const comment = ts
-      .getLeadingCommentRanges(source, first.pos)
-      ?.find(({ pos, end }) => /^\/\*\*|@ts-(ignore|expect-error)/.test(source.slice(pos, end)));
+    const comments = ts.getLeadingCommentRanges(source, first.pos) ?? [];
+    const has = (what: RegExp) => (range: ts.CommentRange) =>
+      what.test(source.slice(range.pos, range.end));
+    const ofFile = comments.map(has(/^\/\/\/|@ts-(no)?check\b|@jsx/)).lastIndexOf(true);
+    const comment = comments.slice(ofFile + 1).find(has(/^\/\*\*|@ts-(ignore|expect-error)/));
     const at = comment?.pos ?? first.getStart(base);
     // A comment that starts on the import's line is the import's.
     return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };

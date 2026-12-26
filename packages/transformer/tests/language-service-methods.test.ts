@@ -9,17 +9,8 @@ import * as path from "path";
 import * as ts from "typescript";
 import { isComptimeEvaluationEnabled, setComptimeEvaluationEnabled } from "@typesugar/macros";
 import init from "../src/language-service.js";
-import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
-
-/** A macro of the package that the test's files are in, imported from one of them. */
-globalRegistry.register(
-  defineExpressionMacro({
-    name: "triple",
-    module: "@typesugar/transformer",
-    expand: (ctx, _call, [n]) => ctx.factory.createNumericLiteral(3 * Number(n.getText())),
-  })
-);
+import { PRELUDE_SOURCE } from "./prelude-macros.js";
 
 // In this package, so that `@typesugar/macros` resolves; the project is outside
 // it, because the plugin leaves this package alone.
@@ -37,12 +28,12 @@ const FORMAT: ts.FormatCodeSettings = ts.getDefaultFormatCodeSettings("\n");
 const SOURCE = `import { unused } from "./pipe";
 import { pipe } from "./pipe";
 import { triple } from "./prelude";
-import { fieldNames } from "@typesugar/macros";
+import { keys } from "./prelude";
 
 /** A user. */
 export interface User { id: number; name: string }
 
-export const names = fieldNames<User>();
+export const names = keys<User>();
 export const nine = triple(3);
 
 // TODO: shorten
@@ -59,7 +50,7 @@ function sources(main = SOURCE): Map<string, string> {
   return new Map([
     [MAIN, main],
     [PIPE, "export const pipe = (s: string) => s;\nexport const unused = 1;\n"],
-    [PRELUDE, "export declare function triple(n: number): number;\n"],
+    [PRELUDE, PRELUDE_SOURCE],
   ]);
 }
 
@@ -391,9 +382,8 @@ describe("answers on an expanded file", () => {
     it("sorts and combines the source's imports, and removes none", () => {
       const [{ textChanges }] = organize();
       const [imports, rest] = apply(SOURCE, textChanges).split(/\n(?=\n)/, 2);
-      expect(imports).toBe(`import { fieldNames } from "@typesugar/macros";
-import { pipe, unused } from "./pipe";
-import { triple } from "./prelude";`);
+      expect(imports).toBe(`import { pipe, unused } from "./pipe";
+import { keys, triple } from "./prelude";`);
       expect(rest).toBe("\n/** A user. */\nexport interface User { id: number; name: string }");
     });
 
@@ -402,7 +392,7 @@ import { triple } from "./prelude";`);
     });
 
     it("removes none when a macro failed, so the file isn't expanded", () => {
-      const main = `import { fieldNames } from "@typesugar/macros";
+      const main = `import { keys } from "./prelude";
 import { Eq } from "@typesugar/std";
 /** @derive(Eq) */
 export interface Handler { run: () => void }
@@ -588,7 +578,8 @@ export interface Handler { run: () => void }
 });
 
 /** Declarations that macros wrap, repeat and refer to, some with no mapping at their ends. */
-const DECLARATIONS = `import { derive, fieldNames } from "@typesugar/macros";
+const DECLARATIONS = `import { derive } from "@typesugar/macros";
+import { keys } from "./prelude";
 import { Clone, Debug, Eq } from "@typesugar/std";
 /** @typeclass */
 export interface Show<A> { show(a: A): string }
@@ -615,16 +606,16 @@ export namespace Shapes {
     }
   }
 }
-const cols = fieldNames<Rect>(), after = 1;
+const cols = keys<Rect>(), after = 1;
 export const total = [cols, after, showNumber, Shapes.multi, Money];
-export const names = fieldNames<Rect>();
+export const names = keys<Rect>();
 /** @typeclass */
 export interface Semi<A> {
   /** @op + */
   combine(a: A, b: A): A;
 }
 export class V {
-  static names = fieldNames<Rect>();
+  static names = keys<Rect>();
   constructor(public x: number, public y: number) {}
   twice() { return ax + ax; }
 }
@@ -663,18 +654,19 @@ describe("declarations around generated code", () => {
     expect(code).toContain(`["width", "height"]`);
     expect(code).toMatch(/namespace Money \{/);
     expect(code).toMatch(/namespace Rect \{/);
-    expect(code).toMatch(/sum = new V\(ax\.x \+ bx\.x/);
+    // The call an operator became: its body is only in the JavaScript.
+    expect(code).toContain("sum = semiV.combine(ax, bx)");
   });
 
   it.each<[string, boolean]>([
     ["multi(s", true],
     ["n = Number", true],
     ["after = ", true],
+    ["x: number", true],
     // Generated code mentions these.
     ["Money {", true],
     ["showNumber: ", false],
     ["cents: ", false],
-    ["x: number", false],
   ])(
     "the references of the name at %s are plain TypeScript's, and it can be renamed: %s",
     (name, isRenamed) => {
@@ -716,7 +708,7 @@ describe("declarations around generated code", () => {
     "derive(Eq, Clone)\nexport class",
     "Clone)\nexport class",
     "Rect>(), after",
-    "fieldNames<Rect>(), after",
+    "keys<Rect>(), after",
     "ax + bx",
   ])("a macro replaced %s, whose definition isn't that of the name beside it", (name) => {
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
@@ -840,10 +832,10 @@ export const label = ["sum", (p + q).x + "sum", sum];
   [
     "aliases in two files",
     "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
-    `import { fieldNames } from "@typesugar/macros";
+    `import { keys } from "./prelude";
 import { qq, outer, p as inner, V as Vec } from "./main";
 interface Point { x: number }
-export const names = fieldNames<Point>();
+export const names = keys<Point>();
 export const v: Vec = inner, both = [qq, outer];
 `,
   ],
@@ -999,9 +991,9 @@ export function area(s: Shape): number {
 const SEARCHED: [string, string][] = [
   [
     "names",
-    `import { fieldNames } from "@typesugar/macros";
+    `import { keys } from "./prelude";
 interface Point { x: number; y: number }
-export class W { static names = fieldNames<Point>();
+export class W { static names = keys<Point>();
   z = 1; }
 `,
   ],
@@ -1233,9 +1225,31 @@ export const v: Vec = { z: 1 };
       false,
       TAGGED,
       {
+        use: `import { keys } from "./prelude";
+import type { §Vec } from "./main";
+export const names = keys<§Vec>();
+`,
+      },
+    ],
+    [
+      "a type argument in another file, of a macro whose value is plain data",
+      true,
+      TAGGED,
+      {
         use: `import { fieldNames } from "@typesugar/macros";
 import type { §Vec } from "./main";
 export const names = fieldNames<§Vec>();
+`,
+      },
+    ],
+    [
+      "a type argument of a macro that writes its name, which the source reads",
+      false,
+      TAGGED,
+      {
+        use: `import { typeInfo } from "@typesugar/macros";
+import type { §Vec } from "./main";
+export const isVec = typeInfo<§Vec>().name === "Vec";
 `,
       },
     ],
@@ -1244,9 +1258,9 @@ export const names = fieldNames<§Vec>();
       false,
       TAGGED,
       {
-        use: `import { fieldNames } from "@typesugar/macros";
+        use: `import { keys } from "./prelude";
 import * as main from "./main";
-export const names = fieldNames<typeof main.§Vec.Eq>();
+export const names = keys<typeof main.§Vec.Eq>();
 `,
       },
     ],
@@ -1361,6 +1375,14 @@ export const info = typeInfo<ReturnType<typeof flip>>();
       },
     ],
     [
+      "of an enum, in such a string",
+      false,
+      `import { typeInfo } from "@typesugar/macros";
+export enum §Vec { A }
+export const isVec = typeInfo<§Vec>().name === "Vec";
+`,
+    ],
+    [
       "as part of a generated name",
       false,
       `${UNION}export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.side);\n`,
@@ -1468,42 +1490,42 @@ ${unmarked(ALIASED)}export const answer = comptime(() => 6 * 7);
 describe("a rename in an expanded file changes what plain TypeScript's does, or nothing", () => {
   /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
   const REFUSALS: Record<string, string> = {
-    "the shared fixture": "16 of 44",
-    "declarations around generated code": "73 of 167",
+    "the shared fixture": "18 of 46",
+    "declarations around generated code": "69 of 171",
     "a derived class in two files": "14 of 64",
-    "a method that numbers have too": "54 of 110",
+    "a method that numbers have too": "36 of 110",
     "patterns that bind names": "22 of 28",
-    "a name in strings and comments too": "40 of 74",
-    "export follows": "36 of 68",
-    "const follows": "36 of 70",
-    "a function": "40 of 82",
-    "a local named as a member": "56 of 84",
-    "names on one line": "36 of 74",
-    "a shorthand after an operator": "46 of 92",
-    "a value beside a shorthand": "38 of 70",
-    "exports after an operator": "40 of 70",
-    "a property that a shorthand declares": "46 of 86",
-    "names outside ASCII": "40 of 74",
-    "aliases in two files": "52 of 110",
-    "an alias of a derived type": "36 of 80",
-    "a property that an operator's untyped result has": "50 of 106",
+    "a name in strings and comments too": "38 of 74",
+    "export follows": "28 of 68",
+    "const follows": "28 of 70",
+    "a function": "32 of 82",
+    "a local named as a member": "48 of 84",
+    "names on one line": "28 of 74",
+    "a shorthand after an operator": "38 of 92",
+    "a value beside a shorthand": "30 of 70",
+    "exports after an operator": "32 of 70",
+    "a property that a shorthand declares": "36 of 86",
+    "names outside ASCII": "32 of 74",
+    "aliases in two files": "46 of 112",
+    "an alias of a derived type": "28 of 80",
+    "a property that an operator's untyped result has": "54 of 106",
     "a derived class or its field, and a typeclass that @derive names": "12 of 38",
-    "a typeclass that an @impl tag names": "36 of 66",
-    "an operand, although a comment has the name": "36 of 70",
-    "an operand in a file with a syntax error": "36 of 70",
-    "an operand in a block with a label": "48 of 90",
-    "a member whose object a macro computes": "42 of 86",
-    "a key beside an operator": "66 of 110",
-    "a literal typed by a macro's result": "40 of 74",
+    "a typeclass that an @impl tag names": "28 of 66",
+    "an operand, although a comment has the name": "28 of 70",
+    "an operand in a file with a syntax error": "28 of 70",
+    "an operand in a block with a label": "40 of 90",
+    "a member whose object a macro computes": "40 of 86",
+    "a key beside an operator": "64 of 110",
+    "a literal typed by a macro's result": "44 of 74",
     "a name that a let: block binds": "16 of 22",
     "a name outside a let: block that binds the same one": "14 of 20",
     "a name that a let: expression binds": "14 of 20",
     "the key of a match pattern": "18 of 24",
     "a name that a match pattern binds, or one like it outside": "32 of 38",
-    names: "6 of 16",
-    both: "36 of 68",
-    add: "36 of 70",
-    cell: "36 of 68",
+    names: "8 of 18",
+    both: "28 of 68",
+    add: "28 of 70",
+    cell: "28 of 68",
   };
   const FIXTURES: [name: string, main: string, use?: string][] = [
     ["the shared fixture", SOURCE],

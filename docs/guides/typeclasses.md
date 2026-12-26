@@ -165,8 +165,6 @@ admin.same(user); // same(admin, user, User.Eq): TypeScript infers User for A
 maybeUser?.same(user); // same(maybeUser, user, User.Eq) if there is one
 ```
 
-A file with such a call has all its extension calls checked as function calls. So plain `typesugar check` reports a wrong argument of any of them, as `--strict` does everywhere. The same goes for a file that calls a [type guard](./extension-methods.md#type-guards) as a method.
-
 Where TypeScript can't be given the function call, the method call is an error that says what to write instead:
 
 - a build with a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc), or the `@typesugar/playground` package: the function call;

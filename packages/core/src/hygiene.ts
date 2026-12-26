@@ -511,9 +511,12 @@ export class FileBindingCache {
     if (!this.usedNames) {
       const names = (this.usedNames = new Set<string>());
       const visit = (node: ts.Node, parent: ts.Node): void => {
+        // `import("m").A.B` names members of the module, like `m.A.B`.
+        if (ts.isImportTypeNode(parent) && parent.qualifier === node) return;
         if (!ts.isIdentifier(node)) return ts.forEachChild(node, (child) => visit(child, node));
         const isMember =
           (ts.isQualifiedName(parent) && parent.right === node) ||
+          ("propertyName" in parent && parent.propertyName === node) ||
           ("name" in parent && parent.name === node && !ts.isShorthandPropertyAssignment(parent));
         if (!isMember) names.add(node.text);
       };
@@ -952,6 +955,20 @@ export class HygieneContext {
       return fn();
     } finally {
       this.currentScope = previousScope;
+    }
+  }
+
+  /**
+   * What `make` gives. The names made after it are numbered as if it had made none, so they can be
+   * the same: only for code that no code made later is in one scope with.
+   */
+  withoutCounting<T>(make: () => T): T {
+    const { scopeCounter, globalCounter } = this;
+    try {
+      return make();
+    } finally {
+      this.scopeCounter = scopeCounter;
+      this.globalCounter = globalCounter;
     }
   }
 

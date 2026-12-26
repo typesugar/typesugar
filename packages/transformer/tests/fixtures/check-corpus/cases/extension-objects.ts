@@ -1,6 +1,6 @@
-// ExtensionMethodCall (PEP-070 D6): a const object tagged @extension supplies
+// PEP-070 D6: a const object tagged @extension supplies
 // its functions in its own file, and nothing else in it. A call counts as a
-// use of the object (ExtensionImport, under the corpus's noUnusedLocals).
+// use of the object (under the corpus's noUnusedLocals).
 /** @extension */
 const NumberOps = {
   double: (n: number) => n * 2,

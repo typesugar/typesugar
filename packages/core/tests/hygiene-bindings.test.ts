@@ -97,6 +97,10 @@ describe("an added import doesn't take a name the file uses for a global", () =>
     ["a property read", `const bad = Number.isNaN(1);`],
     ["a property's name", `const o = { isNaN: 1 };`],
     ["a member's name", `interface Jar { isNaN(): boolean }`],
+    ["a module's member", `type F = typeof import("./jar").isNaN;`],
+    ["the member of a module's member", `type F = import("./jar").isNaN.Of<string>;`],
+    ["the name an import renames", `import { isNaN as nan } from "./num";`],
+    ["the property a pattern renames", `const { isNaN: nan } = Number;`],
   ])("%s isn't a use of the global", (_label, src) => {
     expect(cacheFor(src).ensureImport("isNaN", "./jar").text).toBe("isNaN");
   });

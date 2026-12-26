@@ -64,6 +64,16 @@ ctx.transformContext: ts.TransformationContext
 
 The transformation context. Rarely needed directly.
 
+### isOnlyChecked
+
+```typescript
+ctx.isOnlyChecked?: boolean
+```
+
+`true` when the code is expanded for the type check and isn't in the output, as in the value that `cfg()` leaves out. What the macro reports is dropped. If your macro runs the user's code, or changes something outside the build, return the call unchanged.
+
+Your own macro asks for this with [`checkAsWritten`](../writing-macros/expression-macros.md#checking-the-call-as-written).
+
 ## Node Creation Helpers
 
 ### createIdentifier

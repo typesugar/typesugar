@@ -178,7 +178,8 @@ const transformer = macroTransformerFactory(program, {
 ```
 
 `emitDeclarations({ project, declarationDir })` writes `.d.ts` files from the expanded
-program, as `typesugar build --emitDeclarationOnly` does.
+program, as `typesugar build --emitDeclarationOnly` does. In a project on TypeScript 7.1 or later, the
+project's own TypeScript writes them.
 
 ## Import-Scoped Macro Resolution
 

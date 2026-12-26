@@ -283,6 +283,7 @@ export {
   parseDeriveList,
   type JsValueContext,
 } from "./ast-utils.js";
+export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isWrittenChain,
   recordSourceOfText,
@@ -536,7 +537,11 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  checkAsWritten,
+  checkedAsWrittenWith,
+  type LeftOut,
   recordJavaScriptOnly,
+  eraseStatement,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,
@@ -553,3 +558,4 @@ export {
 } from "./profiling.js";
 
 export { sharedAcrossBuilds } from "./shared-state.js";
+export { recordUndo, undoAfter } from "./pass-state.js";

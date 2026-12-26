@@ -969,6 +969,14 @@ export function findLocalExtensionMatches(
   return matches;
 }
 
+/** Is there an extension `methodName` in `env.sourceFile`, imported or its own, for a value of any type? */
+export function hasExtensionNamed(env: ExtensionImportEnv, methodName: string): boolean {
+  return (
+    mayHaveLocalExtension(env.sourceFile, methodName, env) ||
+    findImportedExtensionMatches(env, methodName, env.checker.getAnyType()).length > 0
+  );
+}
+
 /**
  * Does `decl` carry the import-site opt-in, a JSDoc `@extension` tag at a
  * real tag position (PEP-064)?
@@ -1188,7 +1196,8 @@ function instancesServeReceiver(
   instances: readonly ScannedInstance[],
   receiverType: ts.Type
 ): boolean {
-  if (instances.length === 0) return true;
+  // `any`: asked for every value ({@link hasExtensionNamed}).
+  if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return true;
   const checker = env.checker;
   const receiver = widenLiteralType(checker, receiverType);
   return instances.some((inst) => {

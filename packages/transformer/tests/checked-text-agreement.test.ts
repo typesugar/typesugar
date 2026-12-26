@@ -9,6 +9,7 @@
  * (`pnpm build`).
  */
 
+import { linkPackagesWith7 } from "./cli-project.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
@@ -54,6 +55,13 @@ import { Box } from "./box.js";
 export let shared = Box(1);
 `,
   // A declaration file no package specifier reaches: its companions can't be imported.
+  // `Hidden` isn't exported, so a file that uses `hidden` can't name its type.
+  "hidden.ts": `import "typesugar";
+interface Hidden { at: number }
+export function hidden(): Hidden { return { at: 1 }; }
+/** @extension */
+export function half(n: number): number { return n / 2; }
+`,
   "num.d.ts": `/** @opaque number */
 export interface Num { readonly value: number; plus(o: Num): Num }
 export declare function Num(n: number): Num;
@@ -62,6 +70,8 @@ export declare function plus(a: Num, b: Num): Num;
   "num.js": `export const Num = (n) => n, plus = (a, b) => a + b;
 `,
   "names.ts": `export * as ns from "./shared.js";
+`,
+  "data.json": `{ "version": "1.0", "tags": ["a"] }
 `,
   "cents.ts": `import "typesugar";
 /** @opaque number */
@@ -391,6 +401,83 @@ export const generic = <A>(o: Option<A>, c: Cents): Comparable<Cents> => (void o
   const point = { ...p, x: 1 };
   return [{ ...[TS9230]c }, { a: 1, ...[TS9230]o }, rest, v, others, point.y, point.[TS9228]norm()];
 }`,
+  "an erased value given on by a function": `${USES}import { compose, pipe } from "typesugar";
+declare function give<A, B>(a: A, f: (a: A) => B): B;
+const show = (m: Amount) => m.value, own = (c: Cents) => c.value, same = <T,>(x: T): T => x;
+export const wrong = (c: Cents) => [
+  pipe([TS9230]Cents(2), show), pipe([TS9230]c, (x: Amount) => x.value), pipe(1, [TS9230]Cents, show),
+  give([TS9230]c, show), pipe(c, [TS9230]amount), compose(show, [TS9230]Cents)(1),
+  on("x", [TS9230]c, show), pipe([TS9230]c, maybe), give([TS9230]c, (...all: Amount[]) => all.length),
+];
+declare function on<A>(e: "x", a: A, f: (a: A) => unknown): 1;
+declare function on<A>(e: "y", a: A, f: (a: A) => unknown): 2;
+const maybe = (x?: number | Amount) => x;
+function text(x: Cents): string;
+function text(x: Amount): string;
+function text(x: Cents | Amount): string { return String(x); }
+declare const print: (x: Cents | Amount) => void;
+export const overloaded = (c: Cents) => [pipe(c, text), give(c, text), on("x", c, text), give(c, print)];
+function shown(x: Amount): string; function shown(x: string): string;
+function shown(x: unknown): string { return String(x); }
+function further(x: Amount): string; function further(x: Amount, y?: string): string;
+function further(x: unknown): string { return String(x); }
+const each = (f: (c: Cents) => string) => f; class Till { constructor(readonly at: Amount) {} }
+declare function listing<T extends readonly Amount[]>(xs: T): void; declare function row(x: { price: Amount } | { price: Amount; note?: string }): void;
+export const several = (c: Cents, cs: Cents[]) => {
+  each([TS9230]shown); each([TS9230]further); each(text); cs.forEach([TS9230]shown); listing([TS9230]cs);
+  const line = { price: c }, make: new (x: Cents) => Till = [TS9230]Till;
+  row([TS9230]line); each((x: { value?: number } | string) => ""); each(<T,>(x: T) => ""); return make;
+};
+export const right = (c: Cents) => [
+  pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
+  pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),
+];`,
+  "an erased value where the type is a union, a generic or an overload": `${USES}type Name = { value: { length: number } };
+interface Column<A> { read(row: string): A; show(a: A): string }
+declare const column: Column<Cents | null>; declare const plusOrValue: (x: { value: number } | { plus: Amount }) => void;
+declare function count(x: { value: number }): 1; declare function count(x: { plus: Amount }): 2;
+export const wrong = (c: Cents) => {
+  const amounts: Column<Amount | null> = [TS9230]column, named: Amount | Name = [TS9230]c;
+  return [amounts, named, plusOrValue([TS9230]c), count([TS9230]c)];
+};
+export const right: Column<Cents | null> = column;`,
+  "what a macro computed has the type its call has": `${USES}import { cfg, comptime, fieldNames, includeJson, typeInfo } from "typesugar";
+interface Person { name: string; age?: number }
+const table = comptime(() => { const t: Record<string, number> = { a: 1 }; return t; });
+const { version } = includeJson<{ version: string; tags: string[] }>("./data.json");
+const file: { version: string } = includeJson("./data.json"), isDebug = comptime((): boolean => false);
+let count = comptime(() => 1), mode = comptime((): "a" | "b" => "a");
+count = 2; mode = "b";
+const person = comptime((): Person => ({ name: "x" })), names = fieldNames<Person>(), log = cfg("debug", () => (s: string) => s);
+names.push("z");
+const size = cfg("debug", 1, "s"), some: Option<number> = cfg("nope", Some(1).map((x) => x + 1), Some(2).map((x) => x * 3));
+export const right = [(c: string) => table[c], version, file, isDebug === true, person.age?.toFixed(), log?.("x"), size === "s", some];
+export const info = [typeInfo<Person>().fields?.length, count, mode];
+export const [TS2322]wrong: string = comptime(() => 1);
+export const inside = comptime(() => (1).[TS2339]nope), read1 = table.a.[TS2339]nope;`,
+  "the code that cfg leaves out": `${USES}import { cfg, comptime, implicit } from "typesugar"; import type { Eq, Show } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+import { config } from "@typesugar/core";
+import { half, hidden } from "./hidden.js";
+interface Hidden { own: true }
+/** @impl Show<Hidden> */
+const showHidden: Show<Hidden> = { show: () => "" };
+let count = cfg("nope", 5), size = config.when("nope", { a: 1 }, null); count = 6; size = { a: 2 };
+const made = cfg("nope", hidden(), null), own: Hidden = { own: true }, now = cfg("nope", () => hidden().at, () => null);
+const halves = cfg("nope", (4).half(), 1), sum = cfg("nope", Some(1).map((n) => n + 1).getOrElse(() => 0), 1);
+const run = cfg("nope", comptime(() => { throw new Error("it isn't run"); }), cfg("nope", (2).half(), 3));
+const shown = <A,>(a: A, s: Show<A> = implicit()) => s.show(a);
+const test = cfg("nope", () => {
+  /** @derive(Eq) */
+  interface Row { own: true }
+  const row: Row = { own: true };
+  return row === row;
+}, null);
+export const same = (h: Hidden) => h === own && test;
+export const text = (showHidden: 1, showNumber: 1) => cfg("nope", () => shown(2) + shown(own), () => null) ?? showHidden + showNumber;
+export const right = [made?.at.toFixed(), own, now, halves.toFixed(), sum.toFixed(), run];
+export const [TS2322]wrong: string = halves;
+export const found = [cfg("nope", [TS2304]missing, 1), cfg("nope", (1).[TS2339]nope(), 1), cfg("nope", () => amount([TS2345]"x"), null)];`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };
@@ -532,20 +619,40 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  it("typesugar check --check=expanded", { timeout: 120_000 }, () => {
-    const r = spawnSync(process.execPath, [cliPath, "check", "--check=expanded"], {
-      cwd: root,
-      encoding: "utf-8",
-    });
+  /** The same project, with TypeScript 7.1. */
+  const with7 = () => {
+    const project = path.join(root, "seven");
+    if (fs.existsSync(project)) return project;
+    linkPackagesWith7(project);
+    for (const name of ["src", "package.json", "tsconfig.json"]) {
+      fs.cpSync(path.join(root, name), path.join(project, name), { recursive: true });
+    }
+    return project;
+  };
+
+  const check = (cwd: string, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [cliPath, "check", ...args], { cwd, encoding: "utf-8" });
     const output = r.stdout + r.stderr;
     const errors = output.matchAll(/([\w-]+\.ts)(\(\d+,\d+\)): error (TS\d+)/g);
     expect(sorted([...errors].map((m) => `${m[1]}${m[2]} ${m[3]}`)), output).toEqual(
       sorted(expected)
     );
-  });
+  };
 
-  it("a bundler plugin's strict check", { timeout: 120_000 }, () => {
-    const pipeline = createPipeline(path.join(root, "tsconfig.json"), { strict: true });
+  it("typesugar check --check=expanded", { timeout: 120_000 }, () =>
+    check(root, "--check=expanded")
+  );
+
+  it("typesugar check in a project with TypeScript 7.1", { timeout: 120_000 }, () =>
+    check(with7())
+  );
+
+  it.each([
+    ["this repo's TypeScript", () => root],
+    ["TypeScript 7.1", () => with7()],
+  ])("a bundler plugin's strict check, with %s", { timeout: 120_000 }, (_, project) => {
+    const src = (name: string) => path.join(project(), "src", name);
+    const pipeline = createPipeline(path.join(project(), "tsconfig.json"), { strict: true });
     const at = (name: string, text: ts.SourceFileLike, start: number, code: number) => {
       const { line, character } = ts.getLineAndCharacterOfPosition(text, start);
       return `${name}(${line + 1},${character + 1}) TS${code}`;

@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import { SourceMap } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -504,6 +505,22 @@ export const hasOne = (bag: import("./bag.js").Bag<string>) => bag.has(one);
     expect(errorsIn({ "bag.ts": BAG, "main.ts": main })).toEqual([]);
   });
 
+  it.each([
+    `/// <reference lib="dom" />`,
+    "/** @jsx h */",
+    "/** About this file. */\n// @ts-nocheck",
+    "// @ts-check",
+  ])("after what is about the file: %s", (about) => {
+    const main = `${about}
+/** One. */ export const one = "1";
+export const hasOne = (bag: import("./bag.js").Bag<string>) => bag.has(one);
+`;
+    const { rewrites } = writtenProgram({ "bag.ts": BAG, "main.ts": main });
+    const { source } = rewrites.get(path.join(ROOT, "main.ts"))!;
+    const start = `${about}\nimport { has } from "./bag";\n/** One. */`;
+    expect(source.slice(0, start.length)).toBe(start);
+  });
+
   it("under names of their own, for two types with a method of one name", () => {
     const { result } = resultOf(`import { bagOf } from "./bag.js";
 import { jarOf } from "./jar.js";
@@ -522,10 +539,15 @@ export const result = [bagOf(1).has(1), has(bagOf(1), 2)];
   });
 
   it("after an import with no semicolon", () => {
-    const { result } = resultOf(`import { bagOf } from "./bag.js" // a bag
+    const main = `import { bagOf } from "./bag.js" // a bag
 export const result = bagOf(1).has(1)
-`);
-    expect(result).toBe(true);
+`;
+    expect(resultOf(main).result).toBe(true);
+    const { rewrites } = writtenProgram({ "bag.ts": BAG, "main.ts": main });
+    const { source } = rewrites.get(path.join(ROOT, "main.ts"))!;
+    expect(source.split("\n")[0]).toBe(
+      `import { bagOf } from "./bag.js"; import { has } from "./bag.js"; // a bag`
+    );
   });
 
   it("in a file with no imports, before the first statement's tags", () => {
@@ -566,6 +588,10 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
     "return pet.isCat() ? pet.say() : pet.say();",
     "return isCat(pet) ? cats.say(pet) : dogs.say(pet);",
   ],
+  "the file's own function for one type, in place of an import for both": [
+    "return pet.isCat() ? pet.named() : pet.named();",
+    "return isCat(pet) ? own.named(pet) : pets.named(pet);",
+  ],
   "a type guard to any": [
     "return pet.isAny() ? pet.same(cat) : 0;",
     "return isAny(pet) ? same(pet, cat) : 0;",
@@ -578,6 +604,10 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
     "return pet.picked().same(cat);",
     "return same(picked(pet), cat);",
   ],
+  "a call on what isn't there by the types": [
+    "if (pet.isCat() || pet.isDog()) return 0; return pet.odd();",
+    "if (isCat(pet) || isDog(pet)) return 0; return odd(pet);",
+  ],
   "a method of its own": [
     "if (pet.isTom()) return pet.purr();",
     "if (isTom(pet)) return pet.purr();",
@@ -585,6 +615,14 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
   "an assignment": [
     `let one = pet; if (one.kind === "cat") { one = one.toDog(); return one.same(dog); }`,
     `let one = pet; if (one.kind === "cat") { one = toDog(one); return same(one, dog); }`,
+  ],
+  "a variable that has its type from the call": [
+    "let one; one = cat; while (one.lives < 11) one = one.older(); return one.same(cat);",
+    "let one; one = cat; while (one.lives < 11) one = older(one); return same(one, cat);",
+  ],
+  "a value of a plain extension": [
+    "const one: Cat | Dog = cat.itself(); return one.same(cat) + pet.itself().parts()[0].same(cat);",
+    "const one: Cat | Dog = itself(cat); return same(one, cat) + same(parts(itself(pet))[0], cat);",
   ],
   "an assignment, and one that is only there for the narrower type": [
     `let one = pet; if (one.kind === "dog") { one = one.toCat(); return one.purr(); }`,
@@ -619,19 +657,28 @@ export function mustBeCat(self: Cat | Dog): asserts self is Cat {
   if (self.kind !== "cat") throw new Error("no cat");
 }
 export function fail(self: Cat | Dog): never { throw new Error("no " + self.kind); }
+export function odd(self: never): string { return "odd " + (self as Cat).kind; }
+export function older(self: Cat): Cat { return { ...self, lives: self.lives + 1 }; }
+export function itself<A>(self: A): A { return self; }
+export function parts<A>(self: A): A[] { return [self]; }
 export function toCat(self: Dog): Cat { return { kind: "cat", lives: self.age }; }
 export function toDog(self: Cat): Dog { return { kind: "dog", age: self.lives }; }
 /** @extension */
 export const cats = { say(self: Cat, E: Eq<Cat> = implicit()): string { return "miaow " + E.equals(self, self); } };
 /** @extension */
 export const dogs = { say(self: Dog): string { return "woof"; } };
+/** @extension */
+export const pets = { named(self: Cat | Dog, E: Eq<Cat | Dog> = implicit()): string { return "a " + self.kind; } };
 `;
   const HEAD = `import {
-  type Cat, type Dog, cat, dog, tom, same, purr, isCat, isTom, isAny, mustBeCat, fail, kept, toCat, toDog,
+  type Cat, type Dog, cat, dog, tom, same, purr, isCat, isDog, isTom, isAny, mustBeCat, fail, kept, odd, toCat, toDog,
+  older, itself, parts,
 } from "./pets.js";
 import { picked } from "./picked.js";
 /** @extension */
-import { cats, dogs } from "./pets.js";
+import { cats, dogs, pets } from "./pets.js";
+/** @extension */
+const own = { named(self: Cat): string { return "Tom"; } };
 `;
   // It has no call that an instance goes to.
   const PICKED = `import { type Cat, type Dog, cat, isCat } from "./pets.js";
@@ -642,7 +689,7 @@ export const picked = (pet: Cat | Dog) => (pet.isCat() ? pet : cat);
     written.forEach((body, isCall) => {
       files[`${isCall ? "call" : "method"}${i}.ts`] =
         `${HEAD}const f = (pet: Cat | Dog) => { ${body} };
-export const result = [cat, dog, tom].map((pet) => {
+export const result = [cat, dog, tom, { kind: "fish" } as never].map((pet) => {
 ` +
         `  try { return f(pet); } catch (error) { return String(error); }
 });
@@ -670,17 +717,6 @@ export const maybe: boolean = home.cat?.same(cat);
     expect(errorsIn({ "pets.ts": PETS, "main.ts": main })).toEqual(["2322 maybe"]);
   });
 
-  it("is TypeScript's error where nothing is left of the type", () => {
-    const main = `import { type Cat, type Dog, cat, isCat, isDog, same } from "./pets.js";
-export const f = (pet: Cat | Dog) => {
-  if (pet.isCat()) return pet.same(cat);
-  if (pet.isDog()) return "a dog";
-  return pet.same(cat);
-};
-`;
-    expect(errorsIn({ "pets.ts": PETS, "main.ts": main })).toEqual(["2339 same"]);
-  });
-
   it("is given up where it goes on changing, with an error", () => {
     const main = `import { type Eq, implicit } from "typesugar";
 interface A { a: 1 }
@@ -698,6 +734,135 @@ for (let i = 0; i < 2; i++) one = one.flip();
         /^error: '\.flip\(\)' leaves 'E: Eq<A \| B> = implicit\(\)' of 'ofBoth\.flip'/
       ),
     ]);
+  });
+});
+
+/** Calls of extensions that nothing is filled in for, on what others return: as methods, and as functions. */
+const PLAIN: Record<string, readonly [method: string, call: string]> = {
+  "a loop variable": [
+    `let all = ""; for (const u of users.sortBy((u) => u.id)) all += u.name.shout(); return all;`,
+    `let all = ""; for (const u of sortBy(users, (u) => u.id)) all += shout(u.name); return all;`,
+  ],
+  "a destructured one": [
+    "const [s] = users.mapAll((u) => u.name); return s.shout();",
+    "const [s] = mapAll(users, (u) => u.name); return shout(s);",
+  ],
+  "a callback's parameter": [
+    "return users.mapAll((u) => u.name.shout());",
+    "return mapAll(users, (u) => shout(u.name));",
+  ],
+  "a value after a `!`": [
+    `return users.first()!.pick(["id"]);`,
+    `return pick(first(users)!, ["id"]);`,
+  ],
+  "one element": [
+    "return users.mapAll((u) => u.name)[0].shout();",
+    "return shout(mapAll(users, (u) => u.name)[0]);",
+  ],
+  "a result by its whole type": [
+    "return [3, 1, 2].sortBy((n) => n).sum();",
+    "return sum(sortBy([3, 1, 2], (n) => n));",
+  ],
+  "a variable that is set again": [
+    `let name = "a".toTeam().name; name = name + "b"; return name.shout();`,
+    `let name = toTeam("a").name; name = name + "b"; return shout(name);`,
+  ],
+  "a value that another file exports": ["return team.name.shout();", "return shout(team.name);"],
+  "a method of its own, by the type": [
+    `return money.pick(["amount", "clone"]).clone().amount;`,
+    `return pick(money, ["amount", "clone"]).clone().amount;`,
+  ],
+  "a method that the type doesn't show": [
+    `return "a".toTeam().owner.label();`,
+    `return label(toTeam("a").owner);`,
+  ],
+};
+
+describe("a plain extension, on what another one returns", () => {
+  const VALUES = `export function mapAll<A, B>(self: readonly A[], f: (a: A) => B): B[] { return self.map(f); }
+export function sortBy<T extends readonly unknown[]>(self: T, by: (x: T[number]) => number): { -readonly [K in keyof T]: T[number] } {
+  return [...self].sort((a, b) => by(a) - by(b)) as never;
+}
+export function first<T extends readonly unknown[]>(self: T): T extends readonly [infer F, ...unknown[]] ? F : T[number] | undefined {
+  return self[0] as never;
+}
+export function pick<T extends object, K extends keyof T>(self: T, keys: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(keys.map((k) => [k, self[k]])) as Pick<T, K>;
+}
+export function sum(self: number[]): number { return self.reduce((a, b) => a + b, 0); }
+export function shout(self: string): string { return self.toUpperCase() + "!"; }
+export function clone(self: object): { amount: string } { return { amount: "the extension's" }; }
+interface Owner { id: number }
+export function label(self: Owner): string { return "owner " + self.id; }
+export function toTeam(self: string): { name: string; owner: Owner } {
+  return { name: self, owner: { id: self.length, label: () => "its own" } as Owner };
+}
+`;
+  const VALUES_USED = `import { toTeam } from "./values.js";
+export const users = [{ id: 2, name: "bo" }, { id: 1, name: "ann" }];
+export class Money { constructor(readonly amount: number) {} clone(): Money { return new Money(this.amount + 1); } }
+export const money = new Money(5);
+export const team = "remote".toTeam();
+`;
+  const names = "mapAll, sortBy, first, pick, sum, shout, clone, label, toTeam";
+  const files: Record<string, string> = { "values.ts": VALUES, "used.ts": VALUES_USED };
+  Object.values(PLAIN).forEach((written, i) => {
+    written.forEach((body, isCall) => {
+      files[`${isCall ? "call" : "method"}${i}.ts`] = `import { ${names} } from "./values.js";
+import { users, money, team } from "./used.js";
+export const result = (() => { ${body} })();
+`;
+    });
+  });
+  const out = transformAll(files);
+
+  it.each(Object.keys(PLAIN).map((name, i) => [name, i] as const))("%s", (_name, i) => {
+    const [method, call] = [`method${i}.ts`, `call${i}.ts`];
+    expect(out.diagnostics[method]).toEqual([]);
+    expect(out.code[method]).toBe(out.code[call]);
+    expect(run(out.code, method).result).toEqual(run(out.code, call).result);
+  });
+
+  it("decides the instance of a call in another file", () => {
+    const { code } = transformAll({
+      "ops.ts": `${OPS}export function itself<A>(self: A): A { return self; }\n`,
+      "point.ts": POINT,
+      "z.ts": `import { itself } from "./ops.js";
+import { type P, p } from "./point.js";
+const y: P | string = p.itself();
+export const z = y;
+`,
+      "main.ts": `import { same } from "./ops.js";
+import { p } from "./point.js";
+import { z } from "./z.js";
+export const result = z.same(p);
+`,
+    });
+    expect(code["main.ts"]).toMatch(/same\(z, p, \w+\.Eq\)/);
+    expect(run(code, "main.ts").result).toBe(true);
+  });
+
+  it("is the same one with a file in the program that nobody imports", () => {
+    const user = {
+      "lib.ts": `export class E { readonly tag = "e"; desc(): string { return "its own"; } }
+export class C { readonly tag = "c"; }
+export function toE(self: E | C): E { return new E(); }
+export function desc(self: E | C): string { return "the extension's"; }
+`,
+      "main.ts": `import { E, C, toE, desc } from "./lib.js";
+let u: E | C = [new C(), new E()][0];
+u = u.toE();
+export const result = [new Set([1]).has(1), u.desc()];
+`,
+    };
+    const other = `import { type Eq, implicit } from "typesugar";
+/** @opaque T[] */
+export interface Bag<T> { has(x: T, E?: Eq<T>): boolean }
+export function has<T>(self: Bag<T>, x: T, E: Eq<T> = implicit()): boolean { return E.equals(x, x); }
+`;
+    for (const texts of [user, { ...user, "other.ts": other }]) {
+      expect(run(transformAll(texts).code, "main.ts").result).toEqual([true, "its own"]);
+    }
   });
 });
 
@@ -755,15 +920,16 @@ describe("the files with such calls", () => {
   const written = (main: string): boolean =>
     writtenProgram({ ...FILES, "main.ts": main }).rewrites.has(path.join(ROOT, "main.ts"));
 
-  it("are those that import a function which an instance goes to, or which narrows", () => {
+  it("are those that call an extension as a method", () => {
     const of = (name: string, call: string) =>
       written(`import { ${name} } from "./ops.js";
 import { p, q } from "./point.js";
 export const result = ${call};
 `);
     expect(of("same", "p.same(q)")).toBe(true);
-    expect(of("first", "[p, q].first()")).toBe(false);
-    expect(of("first, same", "[same(p, q)].first()")).toBe(false);
+    expect(of("first", "[p, q].first()")).toBe(true);
+    expect(of("first", "first([p, q])")).toBe(false);
+    expect(of("first", "[p, q].map(first)")).toBe(false);
   });
 
   it("are the project's", () => {
@@ -862,6 +1028,29 @@ ${IMPORTS}export const result = typesugar.extend(p).same(q);
     );
   });
 
+  // Written as a call of the first, there would be no error.
+  it.each([
+    ["own", (name: string) => `const ${name} = { same: ops.${name} };`],
+    ["imported", (name: string) => `import { ${name} } from "./more.js";`],
+  ])("for a method that two %s objects have, which says so", (_whose, declared) => {
+    const same = "(self: P, other: P, E: Eq<P> = implicit()) => E.equals(self, other)";
+    const more = `import { type Eq, implicit } from "typesugar";
+import type { P } from "./point.js";
+export const one = { same: ${same} }, two = { same: ${same} };
+export const ops = { one: ${same}, two: ${same} };
+`;
+    const main = `import { p, q } from "./point.js";
+import { ops } from "./more.js";
+/** @extension */ ${declared("one")}
+/** @extension */ ${declared("two")}
+export const result = p.same(q);
+`;
+    const { diagnostics } = transformAll({ ...FILES, "more.ts": more, "main.ts": main });
+    expect(diagnostics["main.ts"].join()).toContain(
+      "Ambiguous extension method 'same' for type 'P'"
+    );
+  });
+
   it("in JavaScript, after a ?.", () => {
     const main = `import { p, q } from "./point.js";
 import { same } from "./ops.js";
@@ -870,6 +1059,14 @@ export const fine = p.same(q);
 `;
     expect(errorOf(main, "main.js")).toMatch(/^\[p\?\.same\(q\)\].* Write 'same\(p, q\)'\.$/);
   });
+});
+
+it("an error of comptime shows the source", () => {
+  const main = `import { comptime } from "typesugar";
+${IMPORTS}export const result = comptime(() => p.same(q));
+`;
+  const { located } = transformAll({ "ops.ts": OPS, "point.ts": POINT, "main.ts": main });
+  expect(located["main.ts"][0].message).toContain("Source: comptime(() => p.same(q))");
 });
 
 describe("the pipeline", () => {
@@ -1070,9 +1267,39 @@ console.log(JSON.stringify([...all, none?.same(new Place(1)), ...result]));
     "main.ts": MAIN,
   };
   const OUTPUT = JSON.stringify([true, false, undefined, ...BAG_RESULT]);
+  /** The words of `out/main.js` that its source map places where `text` has another one. */
+  const misplaced = (dir: string, text: string): string[] => {
+    const js = fs.readFileSync(path.join(dir, "out/main.js"), "utf-8");
+    const inline = /^\/\/# sourceMappingURL=data:application\/json;base64,(\S+)/m.exec(js)?.[1];
+    const map = inline
+      ? Buffer.from(inline, "base64").toString()
+      : fs.readFileSync(path.join(dir, "out/main.js.map"), "utf-8");
+    const parsed = JSON.parse(map) as { sourcesContent?: string[] };
+    if (parsed.sourcesContent) expect(parsed.sourcesContent).toEqual([text]);
+    const entries = new SourceMap(JSON.parse(map));
+    const written = text.split("\n");
+    const words = js.split("\n").flatMap((line, i) => {
+      if (line.startsWith("//# ")) return [];
+      return [...line.matchAll(/[\w$]+/g)].flatMap(({ 0: word, index }) => {
+        const at = entries.findEntry(i, index);
+        if (!("originalLine" in at) || at.generatedColumn !== index) return [];
+        const there = written[at.originalLine].slice(at.originalColumn);
+        return [{ word, isThere: there.startsWith(word) }];
+      });
+    });
+    expect(words.length).toBeGreaterThan(20);
+    return words.filter(({ isThere }) => !isThere).map(({ word }) => word);
+  };
 
   it("checks, builds and runs", async () => {
-    const { cli, dir } = project("built", FILES, {
+    const typed = `import "typesugar/required";
+import { same } from "./ops.js";
+import { Place as P, eqPlace } from "./place.js";
+const [p, q] = [new P(1), new P(1)];
+export const r = ({ b: { c: p } } as { b?: { c: P } } | undefined)?.b!.c.same(q);
+`;
+    const files = { ...FILES, "typed.ts": typed };
+    const { cli, dir } = project("built", files, {
       options: { noUnusedLocals: true, declaration: true, sourceMap: true },
     });
     for (const args of [["check"], ["check", "--strict"], ["build", "--strict"]]) {
@@ -1088,6 +1315,16 @@ console.log(JSON.stringify([...all, none?.same(new Place(1)), ...result]));
     }
     expect(lines).toEqual([OUTPUT]);
     expect(fs.readFileSync(path.join(dir, "out/place.d.ts"), "utf-8")).toContain("eqPlace: Eq<");
+  });
+
+  it.each([
+    [{ sourceMap: true }],
+    [{ sourceMap: true, noEmitOnError: true }],
+    [{ inlineSourceMap: true, inlineSources: true }],
+  ])("build writes source maps that lead to the source: %j", async (options) => {
+    const { cli, dir } = project(`maps ${Object.keys(options)}`, FILES, { options });
+    expect((await cli("build")).output).not.toMatch(/error|warning/);
+    expect(misplaced(dir, MAIN)).toEqual([]);
   });
 
   it.each([["check"], ["check --strict"], ["build"]])(
@@ -1120,6 +1357,67 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
       "main.ts(6,39) TS2339",
       "main.ts(7,65) TS2339",
     ]);
+  });
+
+  it("a call on what a label gives is an error that says what to write", async () => {
+    const own = `import { type Either } from "@typesugar/fp";
+export function plus(self: number, n: number): number { return self + n; }
+export function told(self: Either<string, number>): string { return JSON.stringify(self); }
+`;
+    const main = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { type Either, type Option, Right, Some } from "@typesugar/fp";
+import { plus, told } from "./own.js";
+const parse = (n: number): Either<string, number> => Right(n), option = (n: number): Option<number> => Some(n);
+const list = seq: { a << [1, 2] } yield: { a }, some = seq: { a << option(1) } yield: { a };
+const either = seq: { a << parse(1) } yield: (a + 1), options = seq: { a << [option(1)] } yield: { a };
+export const fine = [plus(list.length, 1), list.map((a) => a + 1), (some as Option<number>).toArray(), told(either)];
+export const wrong = [list.length.plus(1), some.toArray()];
+// The value's type isn't the extension's: \`number | undefined\`, \`Either<unknown, number>\`, \`unknown\`.
+export const other = [list.at(0).plus(1), either.told(), either.left.plus(1), options.at(0).toArray(), (list.length.plus)(1)];
+export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1);
+`;
+    const { cli } = project("labels", { "own.ts": own, "main.ts": main });
+    const { output } = await cli("check");
+    expect(found(output)).toEqual([
+      "main.ts(11,117) TS2339",
+      "main.ts(11,34) TS2339",
+      "main.ts(11,50) TS2339",
+      "main.ts(11,58) TS18046",
+      "main.ts(11,79) TS2532",
+      "main.ts(9,35) TS2339",
+      "main.ts(9,49) TS9228",
+    ]);
+    const advised = [...output.matchAll(/typesugar didn't call the extension '(\w+)' here/g)];
+    const names = advised.map(([, name]) => name);
+    expect(names.sort()).toEqual(["plus", "plus", "plus", "plus", "toArray", "told"]);
+  });
+
+  it("a method of the value's own on what a label gives isn't taken for an extension", async () => {
+    // What is imported has members of these names. It is no extension by that.
+    const own = `export const TITLE = "Users", LIMITS = [1, 2];
+export const log = (...all: unknown[]): void => console.log(JSON.stringify(all));
+export function at(self: number, n: number): number { return self * n; }
+`;
+    const main = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { type Either, Left } from "@typesugar/fp";
+import { at, LIMITS, log, TITLE } from "./own.js";
+const up = (s: string): string => s.toUpperCase();
+const words = (): Either<string[], number> => Left(["b", "a"]), word = (): Either<string, number> => Left("no");
+const several = seq: { a << words() } yield: (a + 1), one = seq: { a << word() } yield: (a + 1);
+log(several.left.join(TITLE), several.left.includes("a"), several.left.map(up), several.left.filter(Boolean));
+log(one.left.toUpperCase(), one.left.toString(), one.left.slice(1));
+const rows = seq: { n << LIMITS } yield: ([n, at(n, 2)]);
+log(rows.at(0).at(1), rows.pop().toString(), rows.length);
+`;
+    const { cli, dir } = project("own-methods", { "own.ts": own, "main.ts": main });
+    expect(found((await cli("build")).output)).toEqual([]);
+    const { stdout } = await promisify(execFile)(process.execPath, [path.join(dir, "out/main.js")]);
+    expect(stdout).toBe(`["bUsersa",true,["B","A"],["b","a"]]
+["NO","no","o"]
+[2,"2,4",1]
+`);
   });
 
   it("a contract and an assertion show the source", async () => {
@@ -1178,12 +1476,13 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
   });
 
   it("watch finds the calls anew when another file changes", async () => {
-    const { watch, write, dir } = project("watched", FILES);
+    const { watch, write, dir } = project("watched", FILES, { options: { sourceMap: true } });
     const { cycle, stop } = watch();
     const built = (): string => fs.readFileSync(path.join(dir, "out/main.js"), "utf-8");
     try {
       expect(await cycle()).toContain("Found 0 errors");
       expect(built()).toContain("same(new Place(1), new Place(2), eqPlace)");
+      expect(misplaced(dir, MAIN)).toEqual([]);
       let next = cycle();
       // The value has the method itself now, in a file that `main.ts` imports.
       write("place.ts", PLACE.replace("{}", "{} same(o: Place): boolean { return o === this; }"));

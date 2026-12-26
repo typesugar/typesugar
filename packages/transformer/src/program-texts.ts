@@ -22,9 +22,10 @@ export interface TextRewrite {
   readonly original: string;
   /** The text to serve to the next program. */
   readonly source: string;
-  readonly sourceMap: RawSourceMap | undefined;
   /** Rewritten → original positions, for the diagnostics of the next program. */
   readonly mapper: PositionMapper;
+  /** What `mapper` is made from. */
+  readonly map: RawSourceMap | null;
   /** The label rewrite's own diagnostics (TS9223), in `original`'s positions. */
   readonly diagnostics: readonly PreprocessDiagnostic[];
 }
@@ -97,7 +98,7 @@ export function rewriteLabelExpressions(
   const { changed, source, sourceMap, diagnostics } = rewriteLabeledText(text, fileName, syntax);
   if (!changed && diagnostics.length === 0) return undefined;
   const mapper = createPositionMapper(sourceMap ?? null, text, source);
-  return { original: text, source, sourceMap, mapper, diagnostics };
+  return { original: text, source, mapper, map: sourceMap ?? null, diagnostics };
 }
 
 /**
@@ -153,10 +154,9 @@ export function keepParsedFiles(
 function after(labels: TextRewrite | undefined, written: WrittenFile): TextRewrite {
   const { source } = written;
   const original = labels?.original ?? written.original;
-  const maps = [written.sourceMap, labels?.sourceMap ?? null];
-  const sourceMap = composeSourceMapChain(maps) ?? undefined;
-  const mapper = createPositionMapper(sourceMap ?? null, original, source);
-  return { original, source, sourceMap, mapper, diagnostics: labels?.diagnostics ?? [] };
+  const map = composeSourceMapChain([written.sourceMap, labels?.map ?? null]);
+  const mapper = createPositionMapper(map, original, source);
+  return { original, source, mapper, map, diagnostics: labels?.diagnostics ?? [] };
 }
 
 /** What TypeScript's own types leave out: told of a file that a program has and the next one hasn't. */

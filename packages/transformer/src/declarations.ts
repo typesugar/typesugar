@@ -20,6 +20,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import {
+  createCodePrinter,
   config,
   filterDiagnostics,
   getDiagnosticSuppressionRules,
@@ -36,9 +37,13 @@ import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
+import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
+import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
+import { filterByRules } from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
+  checkExpandedProgram,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
   type OriginSpan,
@@ -113,16 +118,18 @@ export function createExpandedHost(
  */
 export function captureExpandedSource(
   program: ts.Program,
-  expanded: Map<string, ExpandedCheckFile>
+  expanded: Map<string, ExpandedCheckFile>,
+  /** With the text for another TypeScript to write the JavaScript from. */
+  options: { javaScript?: boolean } = {}
 ): ts.TransformerFactory<ts.SourceFile> {
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
     if (sourceFile === original) return sourceFile;
     // The source's types of declarations with an inlined call are written as
     // annotations on the printed copy (declaration-annotations.ts).
     const annotated = original
-      ? annotateInlinedCallTypes(program, original, sourceFile)
+      ? stillModule(original, annotateInlinedCallTypes(program, original, sourceFile))
       : sourceFile;
     const kept = withKeptForms(annotated);
     const printed = kept?.file ?? annotated;
@@ -136,14 +143,41 @@ export function captureExpandedSource(
         : null;
       return (made = { map, origins });
     };
+    let erased: ExpandedCheckFile["erased"];
+    if (options.javaScript) {
+      const [bare] = ts.transform(annotated, [bareWriteTargets()]).transformed;
+      const written = kept || bare !== annotated ? printer.printFile(bare) : text;
+      const map = () =>
+        original ? generateASTSourceMap(original.text, bare, written, original.fileName) : null;
+      if (written !== text) erased = { text: written, map };
+    }
     expanded.set(path.resolve(sourceFile.fileName), {
       text,
+      erased,
       map: () => make().map,
       origins: () => make().origins,
       erasedReads: kept?.erasedReads,
     });
     return sourceFile;
   };
+}
+
+/**
+ * `expanded` with an `export {}` if all that made `original` a module is gone, the imports of
+ * macros. In a script, its variables would be those of every other script.
+ */
+function stillModule(original: ts.SourceFile, expanded: ts.SourceFile): ts.SourceFile {
+  const isModuleSyntax = (s: ts.Statement) =>
+    ts.isImportDeclaration(s) ||
+    ts.isExportDeclaration(s) ||
+    ts.isExportAssignment(s) ||
+    ts.isImportEqualsDeclaration(s) ||
+    (ts.canHaveModifiers(s) &&
+      ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  if (!ts.isExternalModule(original) || expanded.statements.some(isModuleSyntax)) return expanded;
+  const { factory } = ts;
+  const nothing = factory.createExportDeclaration(undefined, false, factory.createNamedExports([]));
+  return factory.updateSourceFile(expanded, [...expanded.statements, nothing]);
 }
 
 /**
@@ -160,13 +194,18 @@ export function expandProgramSources(
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   options: {
     print?: boolean;
+    /** See {@link captureExpandedSource}. */
+    javaScript?: boolean;
     include?: (file: ts.SourceFile) => boolean;
     after?: readonly ts.TransformerFactory<ts.SourceFile>[];
   } = {}
 ): Map<string, ExpandedCheckFile> {
   const expanded = new Map<string, ExpandedCheckFile>();
   const transformers = [transformerFactory, ...(options.after ?? [])];
-  if (options.print !== false) transformers.push(captureExpandedSource(program, expanded));
+  if (options.print !== false) {
+    const { javaScript } = options;
+    transformers.push(captureExpandedSource(program, expanded, { javaScript }));
+  }
   for (const sourceFile of program.getSourceFiles()) {
     if (!isProjectSource(program, sourceFile) || options.include?.(sourceFile) === false) continue;
     ts.transform(sourceFile, transformers, program.getCompilerOptions()).dispose();
@@ -207,7 +246,7 @@ export function emitExpandedDeclarations(params: {
     options,
     createExpandedHost(params.host, params.expanded)
   );
-  const dropped = options.removeComments ? droppedTags(program) : undefined;
+  const dropped = droppedTags(program, options);
   const result = program.emit(
     undefined,
     (fileName, ...rest) => {
@@ -218,18 +257,22 @@ export function emitExpandedDeclarations(params: {
     undefined,
     true
   );
-  return dropped ? { ...result, diagnostics: [...result.diagnostics, dropped] } : result;
+  return { ...result, diagnostics: [...result.diagnostics, ...dropped] };
 }
 
 /**
  * TS9013: `removeComments` also drops the comments of the `.d.ts` files, and
  * with them the `@impl` tags by which another project finds an instance. One
- * warning for the build, with the number of exported instances. Undefined if
- * there are none.
+ * warning for the build, with the number of exported instances. None if there
+ * are none, or if the comments stay.
  *
  * It reads the expanded program, which has the instances that a derive wrote.
  */
-function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
+export function droppedTags(
+  program: ts.Program,
+  { removeComments }: ts.CompilerOptions
+): ts.Diagnostic[] {
+  if (!removeComments) return [];
   const checker = program.getTypeChecker();
   const names: string[] = [];
   const collect = (container: ts.Symbol, file: ts.SourceFile, prefix: string): void => {
@@ -254,10 +297,10 @@ function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
     const module = isProjectSource(program, file) ? checker.getSymbolAtLocation(file) : undefined;
     if (module) collect(module, file, "");
   }
-  if (names.length === 0) return undefined;
+  if (names.length === 0) return [];
   const count = `${names.length} exported instance${names.length === 1 ? "" : "s"}`;
   const message = TS9013.messageTemplate.replace("{count}", count).replace("{first}", names[0]);
-  return {
+  const warning: ts.Diagnostic = {
     file: undefined,
     start: undefined,
     length: undefined,
@@ -270,6 +313,7 @@ function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
     code: TS9013.code,
     source: "typesugar",
   };
+  return [warning];
 }
 
 // ---------------------------------------------------------------------------
@@ -327,7 +371,6 @@ function emitProjectDeclarations(
   }
 
   config.load({ searchFrom: configDir });
-  registerAllDiagnosticSuppressionRules();
 
   const declarationDir = opts.declarationDir
     ? path.resolve(cwd, opts.declarationDir)
@@ -356,6 +399,10 @@ function emitProjectDeclarations(
   );
   // Everything is reported in the text as written.
   const texts = new WrittenTexts(rewrites, kinds, key);
+  const ofLabels = (): ts.Diagnostic[] => [
+    ...texts.labelDiagnostics(program),
+    ...texts.diagnostics(labelExpressionHints(program, opts.verbose)),
+  ];
 
   const macroDiagnostics: ts.Diagnostic[] = [];
   const transformerFactory = macroTransformerFactory(program, {
@@ -363,6 +410,65 @@ function emitProjectDeclarations(
     onDiagnostic: (d) => macroDiagnostics.push(d),
   });
 
+  const options = { ...parsed.options, declarationDir };
+  if (!options.composite) {
+    options.rootDir ??= commonDirectory(
+      program
+        .getSourceFiles()
+        .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
+        .map((sf) => path.resolve(sf.fileName))
+    );
+  }
+  const files: string[] = [];
+  const declarationsBySource = new Map<string, string>();
+  const write = (fileName: string, text: string, bom: boolean, source: string | undefined) => {
+    ts.sys.writeFile(fileName, text, bom);
+    files.push(path.resolve(fileName));
+    if (/\.d\.[cm]?ts$/.test(fileName) && source !== undefined) {
+      declarationsBySource.set(path.resolve(source), path.resolve(fileName));
+    }
+  };
+  const resultOf = (diagnostics: ts.Diagnostic[]): EmitDeclarationsResult => {
+    const isError = (d: ts.Diagnostic) => d.category === ts.DiagnosticCategory.Error;
+    return {
+      files,
+      declarationsBySource,
+      diagnostics,
+      errorCount: diagnostics.filter(isError).length,
+    };
+  };
+
+  // As `typesugar build`: a project's TypeScript 7.1 checks the expanded code, and writes.
+  const makeProgram = projectProgramMaker(project, {
+    ...onlyDeclarations,
+    declarationDir,
+    ...(options.rootDir !== undefined && { rootDir: options.rootDir }),
+  });
+  if (makeProgram) {
+    const expanded = expandProgramSources(program, transformerFactory);
+    let program7: ProgramOf7 | undefined;
+    const checked = checkExpandedProgram({
+      program,
+      host,
+      rootNames: parsed.fileNames,
+      options: jsOptions,
+      expanded,
+      key,
+      written: (k) => texts.of(k),
+      macroDiagnostics,
+      filterDiscarded: (ds) => filterByRules(ds, program),
+      makeProgram: (request) => (program7 = makeProgram(request)),
+    });
+    const diagnostics = [...ofLabels(), ...checked.diagnostics];
+    const result = resultOf(diagnostics);
+    if (result.errorCount > 0) return result;
+    for (const { fileName, text, sourceFileName } of program7!.declarations()) {
+      write(fileName, text, false, sourceFileName);
+    }
+    return resultOf([...diagnostics, ...droppedTags(program7!.program, options)]);
+  }
+
+  registerAllDiagnosticSuppressionRules();
   let sourceDiagnostics: readonly ts.Diagnostic[] = ts.getPreEmitDiagnostics(program);
   if (jsOptions.rootDir === undefined) {
     // TypeScript 6 takes the tsconfig's folder and rejects a source outside it
@@ -383,54 +489,25 @@ function emitProjectDeclarations(
 
   const expanded = expandProgramSources(program, transformerFactory);
   const diagnostics = [
-    ...texts.labelDiagnostics(program),
-    ...texts.diagnostics([
-      ...labelExpressionHints(program, opts.verbose),
-      ...withoutUsedDirectives(sourceDiagnostics),
-      ...macroDiagnostics,
-    ]),
+    ...ofLabels(),
+    ...texts.diagnostics([...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics]),
   ];
-  const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (errorsBefore.length > 0) {
-    return {
-      files: [],
-      declarationsBySource: new Map(),
-      diagnostics,
-      errorCount: errorsBefore.length,
-    };
-  }
-
-  const files: string[] = [];
-  const declarationsBySource = new Map<string, string>();
-  const options = { ...parsed.options, declarationDir };
-  if (!options.composite) {
-    options.rootDir ??= commonDirectory(
-      program
-        .getSourceFiles()
-        .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
-        .map((sf) => path.resolve(sf.fileName))
-    );
-  }
-  const result = emitExpandedDeclarations({
+  const result = resultOf(diagnostics);
+  if (result.errorCount > 0) return result;
+  const emitted = emitExpandedDeclarations({
     rootNames: parsed.fileNames,
     options,
     host,
     expanded,
-    writeFile: (fileName, text, bom, _onError, sourceFiles) => {
-      ts.sys.writeFile(fileName, text, bom);
-      files.push(path.resolve(fileName));
-      if (/\.d\.[cm]?ts$/.test(fileName) && sourceFiles?.length === 1) {
-        declarationsBySource.set(path.resolve(sourceFiles[0].fileName), path.resolve(fileName));
-      }
-    },
+    writeFile: (fileName, text, bom, _onError, sources) =>
+      write(fileName, text, bom, sources?.length === 1 ? sources[0].fileName : undefined),
   });
-  for (const d of result.diagnostics) {
+  for (const d of emitted.diagnostics) {
     // In a file that the macros changed, it is in the text of the expansion.
     const isExpanded = d.file && expanded.has(key(d.file.fileName));
     diagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
   }
-  const errorCount = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error).length;
-  return { files, declarationsBySource, diagnostics, errorCount };
+  return resultOf(diagnostics);
 }
 
 /**

@@ -5,6 +5,7 @@
 import * as ts from "typescript";
 import { isConstVariable, skipWrappers } from "./assignment-targets.js";
 import { COMPTIME, ConstReads } from "./const-reads.js";
+import { createCodePrinter } from "./code-printer.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
 import { recordFileDependency, recordNotCacheable } from "./file-dependencies.js";
@@ -129,7 +130,8 @@ export class MacroContextImpl implements MacroContext {
     public readonly transformContext: ts.TransformationContext,
     hygiene?: HygieneContext,
     fileBindingCache?: FileBindingCache,
-    verbose = false
+    verbose = false,
+    public readonly isOnlyChecked = false
   ) {
     this.hygiene = hygiene ?? globalHygiene;
     this._fileBindingCache = fileBindingCache;
@@ -155,7 +157,7 @@ export class MacroContextImpl implements MacroContext {
 
   /** Lazily-created shared printer instance */
   get printer(): ts.Printer {
-    return (this._printer ??= ts.createPrinter({
+    return (this._printer ??= createCodePrinter({
       newLine: ts.NewLineKind.LineFeed,
     }));
   }

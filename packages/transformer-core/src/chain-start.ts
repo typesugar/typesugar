@@ -163,8 +163,10 @@ export function chainLink(
 ): ts.Expression {
   const { name } = method.expression as ts.PropertyAccessExpression;
   const root = ts.isCallExpression(value) ? rootOf(value.expression) : undefined;
-  const held = root
-    ? preserveSourceMap(f.createShorthandPropertyAssignment(cloneOf(root)), name)
+  // An error for the chain so far would be where the name is, if this had a place of its own.
+  const placeless = root && ts.setSourceMapRange(cloneOf(root), undefined);
+  const held = placeless
+    ? preserveSourceMap(f.createShorthandPropertyAssignment(placeless), name)
     : f.createPropertyAssignment(cloneOf(name), identity(f));
   // An error for the chain so far is where the source's starts, and one for the function is
   // at the method's name.
@@ -205,6 +207,8 @@ export function readChainLink(
   const written = writtenLinkOf(call);
   if (!written) return undefined;
   const { root, value, narrowing, isUnsure } = written;
+  // It is printed in the place of the name before the `(`, which is at the method's in the source.
+  preserveSourceMap(value, root.name);
   const calleeOf = (e: ts.Expression): ts.Expression => {
     if (e === root || !ts.isPropertyAccessExpression(e)) return value;
     const access = f.createPropertyAccessExpression(calleeOf(e.expression), e.name);
@@ -235,7 +239,7 @@ export function isCutShort(checker: ts.TypeChecker, call: ts.CallExpression): bo
 function writtenLinkOf(call: ts.CallExpression):
   | {
       /** The function, or what it is a member of, as a member of the chain and as it is in the file. */
-      readonly root: ts.Expression;
+      readonly root: ts.PropertyAccessExpression;
       readonly value: ts.Expression;
       readonly narrowing: ts.Expression | undefined;
       readonly isUnsure: boolean;

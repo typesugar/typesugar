@@ -232,7 +232,6 @@ describe("a function with syntax the transformer rewrites is not specialized", (
       "PreconditionError",
     ],
     ["return comptime(() => 1 + 2) + S.size(a);", "the macro 'comptime'", 6],
-    ["return S.size(a).twice();", "'.twice'", 6],
     [
       "const o = min as unknown as Option<number>;\n return o.map((n) => n + 1).getOrElse(() => 0) + S.size(a);",
       "'.getOrElse'",
@@ -279,6 +278,15 @@ describe("a function with syntax the transformer rewrites is not specialized", (
       function run() { return f(${args}); }`);
     expect(result).toBe(true);
     expect(warnings.join()).toMatch(/TS9602.*it uses the (operator '==='|macro 'comptime')/);
+  });
+
+  it("one that calls an extension is, as with the function call", () => {
+    const { code, result, warnings } = check(`${SIZE}${POINT}
+      function sizeOver<A>(a: A, S: Size<A> = implicit()): number { return S.size(a).twice(); }
+      function run() { return sizeOver("abc"); }`);
+    expect(result).toBe(6);
+    expect(code).toMatch(/__typesugar___sizeOver_string_\d+__\("abc"\)/);
+    expect(warnings).toEqual([]);
   });
 
   it("a function without any still is, with another library's function named like a macro", () => {
