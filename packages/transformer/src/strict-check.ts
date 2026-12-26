@@ -34,12 +34,13 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  isNameOfExtension,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
+import { deepestNodeAt, isCallee, isUntypedAsWritten, widestNodeAt } from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -697,26 +698,56 @@ export function filterByRules(
  * regions the source check can't see. An extension call the source check hides
  * is one the macros rewrite; one still in the expansion they did not rewrite
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
- * would throw when run, so it is reported.
+ * would throw when run, so it is reported, with what to write.
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
   program: ts.Program
 ): readonly ts.Diagnostic[] {
-  const unexpanded: ts.Diagnostic[] = [];
+  const unexpanded = new Set<ts.Diagnostic>();
   const rest = filterDiagnostics(
     diagnostics,
     program.getTypeChecker(),
     (fn) => program.getSourceFile(fn),
     { program },
     (d, rule) => {
-      if (rule === "ExtensionMethodCall") unexpanded.push(leftAsMethod(d));
+      if (rule === "ExtensionMethodCall") unexpanded.add(d);
     }
   );
-  return [...rest, ...unexpanded];
+  const reported = [...rest, ...unexpanded];
+  const callees = new Map<ts.PropertyAccessExpression, ts.Diagnostic>();
+  // The error about the name says it, or else the one about the value.
+  for (const part of ["name", "expression"] as const) {
+    for (const d of reported) {
+      const callee = methodCallAt(d, part);
+      if (!callee || callees.has(callee)) continue;
+      // By its name: the value's type needn't fit the extension (`list.pop().plus(1)`).
+      const { text } = callee.name;
+      if (unexpanded.has(d) || isNameOfExtension(program, d.file!, text)) callees.set(callee, d);
+    }
+  }
+  const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
+  return reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d));
 }
 
-/** An error about the name in a call of an extension that is left as a method. */
+/** TypeScript's errors about a member that isn't there, and about a value that may have none. */
+const LEFT_CALL_CODES = {
+  name: new Set([2339, 2551]),
+  expression: new Set([2531, 2532, 2533, 2571, 18046, 18047, 18048, 18049]),
+};
+
+/** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */
+function methodCallAt(
+  { file, start, length = 0, code }: ts.Diagnostic,
+  part: "name" | "expression"
+): ts.PropertyAccessExpression | undefined {
+  if (!file || start === undefined || !LEFT_CALL_CODES[part].has(code)) return undefined;
+  const { parent: callee } = widestNodeAt(file, start, start + length);
+  if (!callee || !ts.isPropertyAccessExpression(callee) || !isCallee(callee)) return undefined;
+  return callee[part].getStart(file) === start ? callee : undefined;
+}
+
+/** An error about a call of an extension that is left as a method. */
 interface LeftAsMethod extends ts.Diagnostic {
   readonly leftAsMethod: true;
 }
@@ -726,9 +757,8 @@ function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
 }
 
-/** `d`, about the name in a call of an extension that is left as a method, with what to write. */
-function leftAsMethod(d: ts.Diagnostic): LeftAsMethod {
-  const name = d.file?.text.slice(d.start, d.start! + d.length!);
+/** `d`, about a call of the extension `name` that is left as a method, with what to write. */
+function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
   const advice =
     `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
     `the code before it has been expanded. Call it as a function, or give the value a type ` +

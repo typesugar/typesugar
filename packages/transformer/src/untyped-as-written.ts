@@ -22,15 +22,20 @@ export function deepestNodeAt(sf: ts.SourceFile, pos: number): ts.Node {
   }
 }
 
-/** Is what `d`, placed in the source as written, is about `any` there? */
-export function isUntypedAsWritten(d: ts.Diagnostic, checker: ts.TypeChecker): boolean {
-  const { file: sf, start } = d;
-  if (!sf || start === undefined) return false;
-  const end = start + (d.length ?? 0);
+/** The outermost node of `sf` that starts at `start` and doesn't go beyond `end`. */
+export function widestNodeAt(sf: ts.SourceFile, start: number, end: number): ts.Node {
   let node = deepestNodeAt(sf, start);
   while (node.parent && node.parent.getStart(sf) === start && node.parent.end <= end) {
     node = node.parent;
   }
+  return node;
+}
+
+/** Is what `d`, placed in the source as written, is about `any` there? */
+export function isUntypedAsWritten(d: ts.Diagnostic, checker: ts.TypeChecker): boolean {
+  const { file: sf, start } = d;
+  if (!sf || start === undefined) return false;
+  const node = widestNodeAt(sf, start, start + (d.length ?? 0));
   return (
     subjectsOf(node).some((subject) => holdsAny(subject, checker)) &&
     !isArgumentOfMacro(node, sf, checker)
@@ -83,7 +88,7 @@ function holdsAny(node: ts.Node, checker: ts.TypeChecker): boolean {
 }
 
 /** Is `node` the function of a call? */
-function isCallee(node: ts.Node): boolean {
+export function isCallee(node: ts.Node): boolean {
   const p = node.parent;
   return !!p && (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === node;
 }

@@ -391,6 +391,11 @@ function extensionNames(
   return names;
 }
 
+/** May a call of a method `name` in `file` be one of an extension or of an `@opaque` type's? By the name alone. */
+export function isNameOfExtension(program: ts.Program, file: ts.SourceFile, name: string): boolean {
+  return extensionNames(program, file, new Map([[name, undefined]])).size > 0;
+}
+
 /** What the method calls of a file are, by the types of a program. */
 class CallSearch {
   private readonly checker: ts.TypeChecker;

@@ -1360,22 +1360,36 @@ console.log(one.same(one), new Home(1).near(), hidden(1), plain());
   });
 
   it("a call on what a label gives is an error that says what to write", async () => {
+    const own = `import { type Either } from "@typesugar/fp";
+export function plus(self: number, n: number): number { return self + n; }
+export function told(self: Either<string, number>): string { return JSON.stringify(self); }
+`;
     const main = `import "typesugar/required";
 import "@typesugar/std/syntax/do";
 import { type Either, type Option, Right, Some } from "@typesugar/fp";
-import { constant } from "./ops.js";
-const parse = (n: number): Either<string, number> => Right(n);
-const list = seq: { a << [1, 2] } yield: { a };
-const some = seq: { a << (Some(1) as Option<number>) } yield: { a };
-export const fine = [constant(list.length, 1), list.map((a) => a + 1), (some as Option<number>).toArray()];
-export const wrong = [list.length.constant(1), some.toArray()];
-// The expansion has Either<unknown, number>.
+import { plus, told } from "./own.js";
+const parse = (n: number): Either<string, number> => Right(n), option = (n: number): Option<number> => Some(n);
+const list = seq: { a << [1, 2] } yield: { a }, some = seq: { a << option(1) } yield: { a };
+const either = seq: { a << parse(1) } yield: (a + 1), options = seq: { a << [option(1)] } yield: { a };
+export const fine = [plus(list.length, 1), list.map((a) => a + 1), (some as Option<number>).toArray(), told(either)];
+export const wrong = [list.length.plus(1), some.toArray()];
+// The value's type isn't the extension's: \`number | undefined\`, \`Either<unknown, number>\`, \`unknown\`.
+export const other = [list.at(0).plus(1), either.told(), either.left.plus(1), options.at(0).toArray()];
 export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1);
 `;
-    const { cli } = project("labels", { "ops.ts": OPS, "main.ts": main });
+    const { cli } = project("labels", { "own.ts": own, "main.ts": main });
     const { output } = await cli("check");
-    expect(found(output)).toEqual(["main.ts(9,35) TS2339", "main.ts(9,53) TS9228"]);
-    expect(output).toContain("typesugar didn't call the extension 'constant' here");
+    expect(found(output)).toEqual([
+      "main.ts(11,34) TS2339",
+      "main.ts(11,50) TS2339",
+      "main.ts(11,58) TS18046",
+      "main.ts(11,79) TS2532",
+      "main.ts(9,35) TS2339",
+      "main.ts(9,49) TS9228",
+    ]);
+    const advised = [...output.matchAll(/typesugar didn't call the extension '(\w+)' here/g)];
+    const names = advised.map(([, name]) => name);
+    expect(names.sort()).toEqual(["plus", "plus", "plus", "toArray", "told"]);
   });
 
   it("a contract and an assertion show the source", async () => {
