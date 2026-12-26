@@ -69,7 +69,7 @@ because declaration emit drops an import that only a comment uses:
 ```typescript
 export declare namespace User {
   /** @impl import("@typesugar/std").Eq<User> */
-  const Eq: { equals: (a: User, b: User) => boolean; notEquals: (a: User, b: User) => boolean };
+  const Eq: { equals(a: User, b: User): boolean; notEquals(a: User, b: User): boolean };
 }
 ```
 
@@ -162,11 +162,11 @@ export interface Shape {
   bbox?: [number, number, number, number];
 }
 // Shape.Clone compiles to:
-// { clone: (a: Shape): Shape => ({
+// { clone(a: Shape): Shape { return {
 //   ...a,
 //   points: a.points.map(e => e.slice()),
 //   ...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }),
-// }) }
+// }; } }
 ```
 
 A discriminated union becomes a `switch` on its discriminant, and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
@@ -184,7 +184,7 @@ const c1 = new Config("localhost", 3000);
 const c2 = summon<Clone<Config>>().clone(c1);
 c2 instanceof Config; // true
 // Config.Clone compiles to:
-// { clone: (a: Config): Config => (Object.assign(Object.create(Object.getPrototypeOf(a)), a)) }
+// { clone(a: Config): Config { return Object.assign(Object.create(Object.getPrototypeOf(a)), a); } }
 ```
 
 Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; and a class that extends `Error`, whose state lives in internal slots. A type with `Map`, `Date` or another built-in underneath is [refused by every derive](#types-a-derive-refuses). Write their `Clone` by hand with `/** @impl Clone<T> */`.

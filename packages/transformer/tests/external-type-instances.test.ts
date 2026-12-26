@@ -198,7 +198,7 @@ export const clonePoint = summon<Clone<Point>>();
 `,
     });
     // Each summon gets its own copy of the derived instance.
-    expect(t.code["use.ts"].match(/const cloneGeometry = /g)).toHaveLength(2);
+    expect(t.code["use.ts"].match(/function cloneGeometry\(/g)).toHaveLength(2);
     expectIndependent(m.copy.geometry, m.sample.geometry);
     // One warning for Clone<Feature> (at the first summon), one for Clone<Point>.
     const ws = derivedHere(t, "use.ts");
