@@ -287,7 +287,9 @@ class ProjectSymbol {
     return this.seven.name;
   }
   get declarations(): ts.Declaration[] | undefined {
-    const nodes = this.seven.declarations.map((d) => this.owner.nodes.from(d) as ts.Declaration);
+    const nodes = this.seven.declarations
+      .map((d) => this.owner.nodes.from(d) as ts.Declaration | undefined)
+      .filter((node) => node !== undefined);
     return keep(this, "declarations", nodes.length > 0 ? nodes : undefined);
   }
   /** See `declaringFiles` of `@typesugar/core`. */

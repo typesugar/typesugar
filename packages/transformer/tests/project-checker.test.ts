@@ -952,6 +952,24 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     );
   });
 
+  it("has no answer, and no failure, where the two parsers go on differently after a syntax error", () => {
+    // A doc comment without its first line, and a decorator that nothing follows.
+    const { checker, failures, file } = open({
+      "main.ts": " * Types of @scope/name\n *\n */\nexport const a = 1;\nfunction f(@dec",
+    });
+    const kinds = new Set<ts.SyntaxKind>();
+    const visit = (node: ts.Node): void => {
+      kinds.add(node.kind);
+      checker.getTypeAtLocation(node);
+      const symbol = checker.getSymbolAtLocation(node);
+      expect(symbol?.declarations ?? []).not.toContain(undefined);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect(kinds).toContain(ts.SyntaxKind.MissingDeclaration);
+    expect(failures.first).toBeUndefined();
+  });
+
   it("knows that an answer was left unread, also when there was no stack left to say so", () => {
     const failures = new Failures({ version: "7.1.2" } as Api);
     const outOfStack = () => {

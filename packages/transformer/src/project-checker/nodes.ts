@@ -29,6 +29,7 @@ interface Pairs {
   readonly file7: Node7;
   readonly to7: Map<ts.Node, Node7>;
   readonly to6: Map<Node7, ts.Node>;
+  isBroken?: boolean;
 }
 
 /** For the whole process: after an edit, both programs have most files as they were. */
@@ -92,7 +93,8 @@ export class Nodes {
 
   /**
    * The counterpart of a node, or of the one it was made from. Undefined for a node that
-   * a macro made, for which TypeScript 6 has no answer either.
+   * a macro made, for which TypeScript 6 has no answer either, and for one that only one
+   * of the two parsers made of a syntax error, with which the command fails anyway.
    */
   of(from: ts.Node | undefined): Node7 | undefined {
     const node = from && ts.getParseTreeNode(from);
@@ -119,14 +121,14 @@ export class Nodes {
       this.pairChildren(pairs, path[i].parent, found);
       found = pairs.to7.get(path[i]);
     }
-    if (found) return found;
+    if (found || this.isBroken(file)) return found;
     throw this.failures.record(
       `it has no counterpart of the ${ts.SyntaxKind[node.kind]} at ${placeOf(file, node.pos)}`
     );
   }
 
-  /** The node of TypeScript 6 that an answer names. */
-  from(handle: Handle): ts.Node {
+  /** The node of TypeScript 6 that an answer names. Undefined after a syntax error, as for `of`. */
+  from(handle: Handle): ts.Node | undefined {
     if (this.kinds6.get(handle.kind) === ts.SyntaxKind.SourceFile) return this.fileOf(handle);
     const node7 = this.failures.ask("reading a declaration", () => handle.resolve());
     if (!node7)
@@ -148,7 +150,7 @@ export class Nodes {
       }
       found = child;
     }
-    if (found) return found;
+    if (found || this.isBroken(file)) return found;
     throw this.failures.record(
       `it names a node at ${placeOf(file, node7.pos)} that TypeScript 6 doesn't have`
     );
@@ -161,6 +163,17 @@ export class Nodes {
     throw this.failures.record(
       `it names a declaration in ${handle.path}, which typesugar didn't load`
     );
+  }
+
+  /**
+   * Whether 7 reports a syntax error in a file: the two go on after one in different ways.
+   * What TypeScript 6 reports doesn't count, as it may be syntax that it doesn't know.
+   */
+  private isBroken(file: ts.SourceFile): boolean {
+    return (this.file(file).isBroken ??= this.failures.ask(
+      "reading a file's syntax errors",
+      () => this.program7.getSyntacticDiagnostics(file.fileName).length > 0
+    ));
   }
 
   /** Has the binder give a file's nodes their parents, symbols and locals, unless it has. */
