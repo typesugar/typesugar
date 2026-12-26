@@ -177,11 +177,13 @@ const double = ${typed("x", "number")} => x * 2;
 const orZero = ${typed("x", "number")} => ${typed("y", "number")} => x + (y || 0);
 const load = ${typed("url", "string")} => url;
 const nothing = ${typed("a", "number")} => () => a;
+const both = ${typed("...a", "[number, number]")} => a.length;
 console.log(
   pipe(1, () => 3), pipe(1, double, (x) => x + 1), through(1, double), sugar.pipe(2, double),
   pipe(pipe(3, double), double), pipe(comptime(() => 5), double), pipe(3, (n) => twice.of(n)),
   pipe(2, twice.of), -pipe(-1, (x) => -x), pipe(Math.abs(-2), Math.abs), pipe(4, orZero)(1),
-  compose(() => 1, double)(2), compose(double, Math.pow)(4), compose(double, nothing(6))()
+  compose(() => 1, double)(2), compose(double, Math.pow)(4), compose(double, nothing(6))(),
+  compose(both, double)(1)
 );
 // @ts-expect-error
 load("/u", pipe(
@@ -211,14 +213,48 @@ export const twice: Twice<number> = { of: (a) => a * 2 };
       { allowJs: true, checkJs: true, noUnusedLocals: true }
     );
     const lines = (output: string) => found(output).map((e) => e.replace(/^.*\((\d+),.*\)/, "$1"));
-    const errors = ["26 TS2554", "27 TS2554", "28 TS2554", "29 TS2554", "32 TS2345"];
+    const errors = ["28 TS2554", "29 TS2554", "30 TS2554", "31 TS2554", "34 TS2345"];
     expect(lines((await cli("check")).output)).toEqual(errors);
     expect(lines((await cli("check", "--strict")).output)).toEqual(errors);
     expect(lines((await cli("build")).output)).toEqual(errors);
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
-    expect(stdout.split(/\s+/)).toEqual("3 3 2 4 12 10 6 4 -1 2 5 1 NaN 12 ".split(" "));
+    expect(stdout.split(/\s+/)).toEqual("3 3 2 4 12 10 6 4 -1 2 5 1 NaN 12 1 ".split(" "));
     const js = fs.readFileSync(path.join(dir, "out", "app.js"), "utf8");
     expect(js).not.toContain(`from "typesugar"`);
+  });
+
+  it("places an error about code without a name in it", async () => {
+    const text = `${GUARD}import { comptime } from "typesugar";
+export const one = comptime(() => 1);
+const load = (url: string, f?: string) => url;
+load(
+  "/x",
+  // @ts-expect-error
+  () => {}
+);
+const all: string[] = [
+  "a",
+  // @ts-expect-error
+  async () => {},
+];
+new Set<string>(["a"]).forEach(
+  // @ts-expect-error
+  function () {}, 1, 2
+);
+one.toFixed(
+  comptime(() => 1),
+  // @ts-expect-error
+  class {}
+);
+load("/y",
+  () => { /* nothing */ });
+load("/y", (() => {}));
+console.log(all);
+`;
+    const { cli } = make({ "app.ts": text });
+    const errors = ["app.ts(25,3) TS2345", "app.ts(26,13) TS2345"];
+    expect(found((await cli("check")).output)).toEqual(errors);
+    expect(found((await cli("check", "--strict")).output)).toEqual(errors);
   });
 
   it("keeps the parentheses of what a call became", async () => {
