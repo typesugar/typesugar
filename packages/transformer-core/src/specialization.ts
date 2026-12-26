@@ -1877,6 +1877,9 @@ export function tryAutoSpecialize(
   specCache: SpecializationCache,
   node: ts.CallExpression
 ): ts.Expression | undefined {
+  // The check reads the call.
+  if (ctx.isOnlyChecked) return undefined;
+
   // A call rebuilt by the visitor (e.g. one `= implicit()` just completed via
   // factory.update*) keeps its text range but has no parent chain, so the
   // opt-out checks below read the ORIGINAL call it was built from.
@@ -2525,6 +2528,7 @@ export function tryReturnTypeDrivenSpecialize(
   specCache: SpecializationCache,
   node: ts.CallExpression
 ): ts.Expression | undefined {
+  if (ctx.isOnlyChecked) return undefined;
   // Only registered Result sources and algebras take part, each matched by
   // its declaration (PEP-062): with none registered, there is nothing to do.
   const sources = getResultSources();

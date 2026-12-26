@@ -223,6 +223,23 @@ export const twice: Twice<number> = { of: (a) => a * 2 };
     expect(js).not.toContain(`from "typesugar"`);
   });
 
+  it("sees that the code cfg leaves out uses a name", async () => {
+    const text = `${GUARD}import { cfg } from "typesugar";
+import { log } from "./log.js";
+class Service {
+  private name = "a";
+  start(): void { cfg("nope", log(this.name), undefined); }
+}
+new Service().start();
+const unused = cfg("nope", 1, 2);
+`;
+    const { cli } = make(
+      { "app.ts": text, "log.ts": `export const log = (text: string) => void text;\n` },
+      { noUnusedLocals: true }
+    );
+    expect(found((await cli("check")).output)).toEqual(["app.ts(9,7) TS6133"]);
+  });
+
   it("places an error about code without a name in it", async () => {
     const text = `${GUARD}import { comptime } from "typesugar";
 export const one = comptime(() => 1);
@@ -482,11 +499,13 @@ export const broken = \`x();\n${line("AAAA")}\`;
     [{ importsNotUsedAsValues: "error" }, "TS5023"],
     [{ target: "ES3" }, "TS6046"],
     [{ module: "None" }, "TS6046"],
-  ])("fails on %o, which only TypeScript 6 has", async (options, code) => {
+    [{ paths: { a: "b" } }, "TS5063"],
+  ])("fails on %o, with the error that tsc has", async (options, code) => {
     const { cli } = make({ "app.ts": "export const a = 1;\n" }, options);
     const [checked, built] = await Promise.all([cli("check"), cli("build")]);
     for (const { output, failed } of [checked, built]) {
       expect(output.match(/error TS\d+/g)).toEqual([`error ${code}`]);
+      expect(output).toMatch(/tsconfig\.json\(\d+,\d+\)/);
       expect(failed).toBe(true);
     }
   });
@@ -500,11 +519,11 @@ export const broken = \`x();\n${line("AAAA")}\`;
     const leadsTo = (name: string) =>
       write("package.json", JSON.stringify({ type: "module", imports: { "#a": `./${name}.ts` } }));
     leadsTo("one");
-    const { cycle, stop } = watch();
+    const { finds, stop } = watch();
     try {
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       leadsTo("two");
-      expect(found(await cycle())).toEqual(["app.ts(2,14) TS2322"]);
+      await finds(["app.ts(2,14) TS2322"]);
     } finally {
       stop();
     }
@@ -516,29 +535,29 @@ export const broken = \`x();\n${line("AAAA")}\`;
     delete options.files;
     options.exclude = ["out"];
     write("tsconfig.json", JSON.stringify(options));
-    const { cycle, stop } = watch();
+    const { finds, stop } = watch();
     try {
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       write("more.ts", "const unused = 1;\nexport const b: string = 2;\n");
-      expect(found(await cycle())).toEqual(["more.ts(2,14) TS2322"]);
+      await finds(["more.ts(2,14) TS2322"]);
       options.compilerOptions.noUnusedLocals = true;
       write("tsconfig.json", JSON.stringify(options));
-      expect(found(await cycle())).toEqual(["more.ts(1,7) TS6133", "more.ts(2,14) TS2322"]);
+      await finds(["more.ts(1,7) TS6133", "more.ts(2,14) TS2322"]);
       write("more.ts", "export const b: string = `2`;\n");
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       expect(fs.readFileSync(path.join(dir, "out/more.js"), "utf8")).toContain("`2`");
       // Named like the folder of installed packages, whose files 7 reads itself.
       const uses = (name: string) => `import { b } from "./${name}.js";\nexport const c = b;\n`;
       write("node_modules-list.ts", "export const b = 1;\n");
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       write("app.ts", uses("node_modules-list"));
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       write("node_modules-list.ts", "export const b: number = `3`;\n");
-      expect(found(await cycle())).toEqual(["node_modules-list.ts(1,14) TS2322"]);
+      await finds(["node_modules-list.ts(1,14) TS2322"]);
       fs.rmSync(path.join(dir, "node_modules-list.ts"));
-      expect(found(await cycle())).toEqual(["app.ts(1,19) TS2307"]);
+      await finds(["app.ts(1,19) TS2307"]);
       write("node_modules-list.ts", "export const b = 4;\n");
-      expect(found(await cycle())).toEqual([]);
+      await finds([]);
       expect(fs.readFileSync(path.join(dir, "out/node_modules-list.js"), "utf8")).toContain("4");
     } finally {
       stop();

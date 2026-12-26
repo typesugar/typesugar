@@ -9,35 +9,8 @@ import * as path from "path";
 import * as ts from "typescript";
 import { isComptimeEvaluationEnabled, setComptimeEvaluationEnabled } from "@typesugar/macros";
 import init from "../src/language-service.js";
-import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
-
-/**
- * Macros of the package that the test's files are in, imported from one of them. TypeScript sees
- * what they expand to: the call would stay if that were plain data.
- */
-globalRegistry.register(
-  defineExpressionMacro({
-    name: "triple",
-    module: "@typesugar/transformer",
-    expand: ({ factory }, _call, [n]) => factory.createMultiply(factory.createNumericLiteral(3), n),
-  })
-);
-globalRegistry.register(
-  defineExpressionMacro({
-    name: "keys",
-    module: "@typesugar/transformer",
-    expand: ({ factory, typeChecker }, call) => {
-      const type = typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
-      const names = type.getProperties().map((p) => factory.createStringLiteral(p.name));
-      const text = factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword);
-      return factory.createAsExpression(
-        factory.createArrayLiteralExpression(names),
-        factory.createArrayTypeNode(text)
-      );
-    },
-  })
-);
+import { PRELUDE_SOURCE } from "./prelude-macros.js";
 
 // In this package, so that `@typesugar/macros` resolves; the project is outside
 // it, because the plugin leaves this package alone.
@@ -77,10 +50,7 @@ function sources(main = SOURCE): Map<string, string> {
   return new Map([
     [MAIN, main],
     [PIPE, "export const pipe = (s: string) => s;\nexport const unused = 1;\n"],
-    [
-      PRELUDE,
-      "export declare function triple(n: number): number;\nexport declare function keys<T>(): string[];\n",
-    ],
+    [PRELUDE, PRELUDE_SOURCE],
   ]);
 }
 
@@ -1403,6 +1373,14 @@ export const info = typeInfo<ReturnType<typeof flip>>();
 `,
         other: `import { info } from "./use";\nexport const isVec = info.name === "Vec";\n`,
       },
+    ],
+    [
+      "of an enum, in such a string",
+      false,
+      `import { typeInfo } from "@typesugar/macros";
+export enum §Vec { A }
+export const isVec = typeInfo<§Vec>().name === "Vec";
+`,
     ],
     [
       "as part of a generated name",

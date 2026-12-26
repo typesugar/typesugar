@@ -55,6 +55,13 @@ import { Box } from "./box.js";
 export let shared = Box(1);
 `,
   // A declaration file no package specifier reaches: its companions can't be imported.
+  // `Hidden` isn't exported, so a file that uses `hidden` can't name its type.
+  "hidden.ts": `import "typesugar";
+interface Hidden { at: number }
+export function hidden(): Hidden { return { at: 1 }; }
+/** @extension */
+export function half(n: number): number { return n / 2; }
+`,
   "num.d.ts": `/** @opaque number */
 export interface Num { readonly value: number; plus(o: Num): Num }
 export declare function Num(n: number): Num;
@@ -448,6 +455,21 @@ export const right = [(c: string) => table[c], version, file, isDebug === true, 
 export const info = [typeInfo<Person>().fields?.length, count, mode];
 export const [TS2322]wrong: string = comptime(() => 1);
 export const inside = comptime(() => (1).[TS2339]nope), read1 = table.a.[TS2339]nope;`,
+  "the code that cfg leaves out": `${USES}import { cfg, comptime, implicit } from "typesugar"; import type { Show } from "@typesugar/std";
+import { config } from "@typesugar/core";
+import { half, hidden } from "./hidden.js";
+interface Hidden { own: true }
+/** @impl Show<Hidden> */
+const showHidden: Show<Hidden> = { show: () => "" };
+let count = cfg("nope", 5), size = config.when("nope", { a: 1 }, null); count = 6; size = { a: 2 };
+const made = cfg("nope", hidden(), null), own: Hidden = { own: true }, now = cfg("nope", () => hidden().at, () => null);
+const halves = cfg("nope", (4).half(), 1), sum = cfg("nope", Some(1).map((n) => n + 1).getOrElse(() => 0), 1);
+const run = cfg("nope", comptime(() => { throw new Error("it isn't run"); }), cfg("nope", (2).half(), 3));
+const shown = <A,>(a: A, s: Show<A> = implicit()) => s.show(a);
+export const text = (showHidden: 1, showNumber: 1) => cfg("nope", () => shown(2) + shown(own), () => null) ?? showHidden + showNumber;
+export const right = [made?.at.toFixed(), own, now, halves.toFixed(), sum.toFixed(), run];
+export const [TS2322]wrong: string = halves;
+export const found = [cfg("nope", [TS2304]missing, 1), cfg("nope", (1).[TS2339]nope(), 1), cfg("nope", () => amount([TS2345]"x"), null)];`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };

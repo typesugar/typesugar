@@ -66,6 +66,8 @@ import {
   TaggedTemplateMacroDef,
   TypeMacro,
   TS9001,
+  TS9228,
+  acceptsError,
   globalResolutionScope,
   isInOptedOutScope,
   isSyntheticNode,
@@ -94,7 +96,7 @@ import {
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
-import { moduleSpecifierFor } from "./module-specifier.js";
+import { moduleSpecifierFor, packageOf } from "./module-specifier.js";
 import { extensionImportEnv } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
@@ -2160,6 +2162,18 @@ function isTakenWhole(
     });
 }
 
+/** What `call` is called on; undefined when it can't be told. */
+function writtenReceiverType(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  call: MethodCall
+): ts.Type | undefined {
+  const type = receiverTypeAt(ctx, call);
+  if (ctx.isTypeReliable(type)) return type;
+  // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
+  return sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, call).type;
+}
+
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -2187,9 +2201,9 @@ export function tryRewriteOpaqueMethodCall(
   // The checker can't type a macro-synthesized receiver (CLAUDE.md).
   if (!isProgramNode(receiver)) return undefined;
 
-  let receiverType: ts.Type;
+  let receiverType: ts.Type | undefined;
   try {
-    receiverType = receiverTypeAt(ctx, node as MethodCall);
+    receiverType = writtenReceiverType(ctx, resolveExtensionFromImports, node as MethodCall);
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -2197,12 +2211,7 @@ export function tryRewriteOpaqueMethodCall(
     );
     return undefined;
   }
-  // `xs.firstOption().map(f)`: made by an extension, which TypeScript has no type for.
-  if (!ctx.isTypeReliable(receiverType)) {
-    const { type } = sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, node as MethodCall);
-    if (!type) return undefined;
-    receiverType = type;
-  }
+  if (!receiverType) return undefined;
 
   // Matched by the declarations the receiver's type resolves to, not by name:
   // an unrelated `class Option` is never rewritten.
@@ -2306,6 +2315,53 @@ export function tryRewriteOpaqueMethodCall(
     ctx.reportError(node, `Type rewrite method erasure failed: ${error}`);
     return undefined;
   }
+}
+
+/**
+ * Report `x.method(...)` on an `@opaque` type of a package whose companion function no file can
+ * import under `"moduleResolution": "node10"`: left in the code, it throws. Call it only after
+ * every method-call rewrite has declined.
+ */
+export function reportUnreachableOpaqueMethod(
+  ctx: MacroContextImpl,
+  resolveMacroFromSymbol: ResolveMacroFn,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  node: ts.CallExpression
+): void {
+  if (!ts.isPropertyAccessExpression(node.expression)) return;
+  const method = node.expression.name.text;
+  const isUnreachable = (e: TypeRewriteEntry) => e.unreachableMethods?.has(method) === true;
+  if (!programTypeRewrites(ctx).some(isUnreachable)) return;
+  if (!checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node)) return;
+  if (!isProgramNode(node.expression.expression)) return;
+
+  let entry: TypeRewriteEntry | undefined;
+  try {
+    const type = writtenReceiverType(ctx, resolveExtensionFromImports, node as MethodCall);
+    if (type) [entry] = getMemberRewrites(ctx.program, type, method, isUnreachable);
+  } catch (error) {
+    ctx.reportWarning(
+      node,
+      `typesugar didn't check whether '.${method}()' is left in the code: the receiver type could not be resolved (${error}).`
+    );
+    return;
+  }
+  if (!entry || acceptsError(ctx.sourceFile, node.expression.name.getStart(ctx.sourceFile))) return;
+  const library = packageOf(ctx.program, entry.declarationFile)?.json.name;
+  ctx
+    .diagnostic(TS9228)
+    .at(node.expression.name)
+    .withArgs({ member: method, kind: "@opaque", type: entry.typeName })
+    .note(
+      `typesugar can't import the function that '.${method}()' becomes: "moduleResolution": "node10" ` +
+        `doesn't read the "exports" of '${library}'`
+    )
+    .help(
+      `In tsconfig.json, set "module" and "moduleResolution" to "nodenext" or "node16" (both fit a CommonJS project)`,
+      `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`,
+      `If '.${method}()' is still an error or fails at run time after that, no entry of '${library}' exports its function: tell its author`
+    )
+    .emit();
 }
 
 function isNullLiteral(node: ts.Expression): boolean {

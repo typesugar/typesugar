@@ -437,10 +437,11 @@ export class ProgramOf7 implements ExpandedProgram {
   }
 
   private optionsDiagnostics(): ts.Diagnostic[] {
-    const { configFile, api } = this;
+    const { configFile, api, given } = this;
     const found = this.programDiagnostics();
-    const isPlaceless = (d: Sync.Diagnostic) =>
-      !d.fileName && d.code >= OPTION_ERRORS.from && d.code <= OPTION_ERRORS.to;
+    const isOption = (d: Sync.Diagnostic) =>
+      d.code >= OPTION_ERRORS.from && d.code <= OPTION_ERRORS.to;
+    const isPlaceless = (d: Sync.Diagnostic) => !d.fileName && isOption(d);
     if (!found.some(isPlaceless)) return found.map(this.convert);
     const snapshot = this.ask("opening the project", () =>
       api.process.createSnapshot({ openProjects: [configFile] })
@@ -448,11 +449,15 @@ export class ProgramOf7 implements ExpandedProgram {
     try {
       const { program } = snapshot.getProjects()[0];
       const placed = this.ask("checking the options", () => program.getProgramDiagnostics());
-      return found.map((d) =>
-        this.convert(
-          (isPlaceless(d) && placed.find((p) => p.code === d.code && p.text === d.text)) || d
-        )
-      );
+      const same = (d: Sync.Diagnostic) =>
+        placed.find((p) => p.code === d.code && p.text === d.text);
+      const isAboutGiven = (d: Sync.Diagnostic) =>
+        Object.keys(given).some((option) => d.text.includes(`'${option}'`));
+      const all = found.map((d) => (isPlaceless(d) && same(d)) || d);
+      // A value that 7 couldn't read (`paths: { "a": "b" }`) is another error once it is left out.
+      const own = all.filter((d) => !isPlaceless(d) || same(d) || isAboutGiven(d));
+      const missed = own.length < all.length ? placed.filter(isOption) : [];
+      return [...own, ...missed.filter((p) => !own.includes(p))].map(this.convert);
     } finally {
       this.release(snapshot);
     }

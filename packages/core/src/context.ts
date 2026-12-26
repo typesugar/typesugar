@@ -129,7 +129,8 @@ export class MacroContextImpl implements MacroContext {
     public readonly transformContext: ts.TransformationContext,
     hygiene?: HygieneContext,
     fileBindingCache?: FileBindingCache,
-    verbose = false
+    verbose = false,
+    public readonly isOnlyChecked = false
   ) {
     this.hygiene = hygiene ?? globalHygiene;
     this._fileBindingCache = fileBindingCache;
