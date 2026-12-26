@@ -168,7 +168,7 @@ Macros generate code, but don't optimize it. Standard JavaScript minifiers (Ters
 
 ### Can I cache the expanded files?
 
-Yes. The bundler plugin's `diskCache` option and `typesugar run --cache` keep a disk cache of
+Yes. `typesugar run`, and the bundler plugins with `diskCache`, keep a disk cache of
 transformed files. See [Performance](./PERFORMANCE.md).
 
 ## Troubleshooting

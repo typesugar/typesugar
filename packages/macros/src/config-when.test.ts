@@ -103,7 +103,9 @@ function runExpressionMacro(source: string): {
 
     const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
       const ctx = createMacroContext(program, sourceFile, transformContext);
-      expanded = configWhenMacro.expand(ctx, callExpr, callExpr.arguments);
+      expanded = ts.skipPartiallyEmittedExpressions(
+        configWhenMacro.expand(ctx, callExpr, callExpr.arguments)
+      ) as ts.Expression;
       diagnostics = ctx.getDiagnostics();
       printed = printer.printNode(ts.EmitHint.Unspecified, expanded, sourceFile);
       return (sf) => sf;

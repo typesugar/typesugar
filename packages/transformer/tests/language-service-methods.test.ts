@@ -12,12 +12,30 @@ import init from "../src/language-service.js";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
-/** A macro of the package that the test's files are in, imported from one of them. */
+/**
+ * Macros of the package that the test's files are in, imported from one of them. TypeScript sees
+ * what they expand to: the call would stay if that were plain data.
+ */
 globalRegistry.register(
   defineExpressionMacro({
     name: "triple",
     module: "@typesugar/transformer",
-    expand: (ctx, _call, [n]) => ctx.factory.createNumericLiteral(3 * Number(n.getText())),
+    expand: ({ factory }, _call, [n]) => factory.createMultiply(factory.createNumericLiteral(3), n),
+  })
+);
+globalRegistry.register(
+  defineExpressionMacro({
+    name: "keys",
+    module: "@typesugar/transformer",
+    expand: ({ factory, typeChecker }, call) => {
+      const type = typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
+      const names = type.getProperties().map((p) => factory.createStringLiteral(p.name));
+      const text = factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword);
+      return factory.createAsExpression(
+        factory.createArrayLiteralExpression(names),
+        factory.createArrayTypeNode(text)
+      );
+    },
   })
 );
 
@@ -37,12 +55,12 @@ const FORMAT: ts.FormatCodeSettings = ts.getDefaultFormatCodeSettings("\n");
 const SOURCE = `import { unused } from "./pipe";
 import { pipe } from "./pipe";
 import { triple } from "./prelude";
-import { fieldNames } from "@typesugar/macros";
+import { keys } from "./prelude";
 
 /** A user. */
 export interface User { id: number; name: string }
 
-export const names = fieldNames<User>();
+export const names = keys<User>();
 export const nine = triple(3);
 
 // TODO: shorten
@@ -59,7 +77,10 @@ function sources(main = SOURCE): Map<string, string> {
   return new Map([
     [MAIN, main],
     [PIPE, "export const pipe = (s: string) => s;\nexport const unused = 1;\n"],
-    [PRELUDE, "export declare function triple(n: number): number;\n"],
+    [
+      PRELUDE,
+      "export declare function triple(n: number): number;\nexport declare function keys<T>(): string[];\n",
+    ],
   ]);
 }
 
@@ -391,9 +412,8 @@ describe("answers on an expanded file", () => {
     it("sorts and combines the source's imports, and removes none", () => {
       const [{ textChanges }] = organize();
       const [imports, rest] = apply(SOURCE, textChanges).split(/\n(?=\n)/, 2);
-      expect(imports).toBe(`import { fieldNames } from "@typesugar/macros";
-import { pipe, unused } from "./pipe";
-import { triple } from "./prelude";`);
+      expect(imports).toBe(`import { pipe, unused } from "./pipe";
+import { keys, triple } from "./prelude";`);
       expect(rest).toBe("\n/** A user. */\nexport interface User { id: number; name: string }");
     });
 
@@ -402,7 +422,7 @@ import { triple } from "./prelude";`);
     });
 
     it("removes none when a macro failed, so the file isn't expanded", () => {
-      const main = `import { fieldNames } from "@typesugar/macros";
+      const main = `import { keys } from "./prelude";
 import { Eq } from "@typesugar/std";
 /** @derive(Eq) */
 export interface Handler { run: () => void }
@@ -588,7 +608,8 @@ export interface Handler { run: () => void }
 });
 
 /** Declarations that macros wrap, repeat and refer to, some with no mapping at their ends. */
-const DECLARATIONS = `import { derive, fieldNames } from "@typesugar/macros";
+const DECLARATIONS = `import { derive } from "@typesugar/macros";
+import { keys } from "./prelude";
 import { Clone, Debug, Eq } from "@typesugar/std";
 /** @typeclass */
 export interface Show<A> { show(a: A): string }
@@ -615,16 +636,16 @@ export namespace Shapes {
     }
   }
 }
-const cols = fieldNames<Rect>(), after = 1;
+const cols = keys<Rect>(), after = 1;
 export const total = [cols, after, showNumber, Shapes.multi, Money];
-export const names = fieldNames<Rect>();
+export const names = keys<Rect>();
 /** @typeclass */
 export interface Semi<A> {
   /** @op + */
   combine(a: A, b: A): A;
 }
 export class V {
-  static names = fieldNames<Rect>();
+  static names = keys<Rect>();
   constructor(public x: number, public y: number) {}
   twice() { return ax + ax; }
 }
@@ -717,7 +738,7 @@ describe("declarations around generated code", () => {
     "derive(Eq, Clone)\nexport class",
     "Clone)\nexport class",
     "Rect>(), after",
-    "fieldNames<Rect>(), after",
+    "keys<Rect>(), after",
     "ax + bx",
   ])("a macro replaced %s, whose definition isn't that of the name beside it", (name) => {
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
@@ -841,10 +862,10 @@ export const label = ["sum", (p + q).x + "sum", sum];
   [
     "aliases in two files",
     "export { q as qq, p as outer, p };\nexport const s = p + q;\n",
-    `import { fieldNames } from "@typesugar/macros";
+    `import { keys } from "./prelude";
 import { qq, outer, p as inner, V as Vec } from "./main";
 interface Point { x: number }
-export const names = fieldNames<Point>();
+export const names = keys<Point>();
 export const v: Vec = inner, both = [qq, outer];
 `,
   ],
@@ -1000,9 +1021,9 @@ export function area(s: Shape): number {
 const SEARCHED: [string, string][] = [
   [
     "names",
-    `import { fieldNames } from "@typesugar/macros";
+    `import { keys } from "./prelude";
 interface Point { x: number; y: number }
-export class W { static names = fieldNames<Point>();
+export class W { static names = keys<Point>();
   z = 1; }
 `,
   ],
@@ -1234,9 +1255,31 @@ export const v: Vec = { z: 1 };
       false,
       TAGGED,
       {
+        use: `import { keys } from "./prelude";
+import type { §Vec } from "./main";
+export const names = keys<§Vec>();
+`,
+      },
+    ],
+    [
+      "a type argument in another file, of a macro whose value is plain data",
+      true,
+      TAGGED,
+      {
         use: `import { fieldNames } from "@typesugar/macros";
 import type { §Vec } from "./main";
 export const names = fieldNames<§Vec>();
+`,
+      },
+    ],
+    [
+      "a type argument of a macro that writes its name, which the source reads",
+      false,
+      TAGGED,
+      {
+        use: `import { typeInfo } from "@typesugar/macros";
+import type { §Vec } from "./main";
+export const isVec = typeInfo<§Vec>().name === "Vec";
 `,
       },
     ],
@@ -1245,9 +1288,9 @@ export const names = fieldNames<§Vec>();
       false,
       TAGGED,
       {
-        use: `import { fieldNames } from "@typesugar/macros";
+        use: `import { keys } from "./prelude";
 import * as main from "./main";
-export const names = fieldNames<typeof main.§Vec.Eq>();
+export const names = keys<typeof main.§Vec.Eq>();
 `,
       },
     ],
@@ -1469,8 +1512,8 @@ ${unmarked(ALIASED)}export const answer = comptime(() => 6 * 7);
 describe("a rename in an expanded file changes what plain TypeScript's does, or nothing", () => {
   /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
   const REFUSALS: Record<string, string> = {
-    "the shared fixture": "16 of 44",
-    "declarations around generated code": "65 of 167",
+    "the shared fixture": "18 of 46",
+    "declarations around generated code": "69 of 171",
     "a derived class in two files": "14 of 64",
     "a method that numbers have too": "36 of 110",
     "patterns that bind names": "22 of 28",
@@ -1485,7 +1528,7 @@ describe("a rename in an expanded file changes what plain TypeScript's does, or 
     "exports after an operator": "32 of 70",
     "a property that a shorthand declares": "36 of 86",
     "names outside ASCII": "32 of 74",
-    "aliases in two files": "44 of 110",
+    "aliases in two files": "46 of 112",
     "an alias of a derived type": "28 of 80",
     "a property that an operator's untyped result has": "54 of 106",
     "a derived class or its field, and a typeclass that @derive names": "12 of 38",
@@ -1501,7 +1544,7 @@ describe("a rename in an expanded file changes what plain TypeScript's does, or 
     "a name that a let: expression binds": "14 of 20",
     "the key of a match pattern": "18 of 24",
     "a name that a match pattern binds, or one like it outside": "32 of 38",
-    names: "6 of 16",
+    names: "8 of 18",
     both: "28 of 68",
     add: "28 of 70",
     cell: "28 of 68",

@@ -30,7 +30,14 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import {
+  checkAsWritten,
+  defineExpressionMacro,
+  defineAttributeMacro,
+  globalRegistry,
+  isSyntheticNode,
+  typeToPortableTypeNode,
+} from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
 import { stripDecorator, evaluateConditionExpr, isJSDocTagDecorator } from "@typesugar/core";
 
@@ -198,15 +205,31 @@ export function expandConditionalExpression(
   if (isActive === undefined) return callExpr;
 
   const selected = isActive ? args[1] : args[2];
-  if (!selected) return ctx.factory.createIdentifier("undefined");
+  const leftOut = new Map(
+    args
+      .filter((a) => a !== selected)
+      .map((a) => [a, a === args[0] ? a : somethingLike(ctx, a)] as const)
+  );
+  const { factory } = ctx;
+  if (!selected) return checkAsWritten(factory.createIdentifier("undefined"), leftOut);
   if (ts.isArrowFunction(selected) || ts.isFunctionExpression(selected)) {
-    return ctx.factory.createCallExpression(
-      ctx.factory.createParenthesizedExpression(selected),
-      undefined,
-      []
-    );
+    const called = factory.createParenthesizedExpression(selected);
+    return checkAsWritten(factory.createCallExpression(called, undefined, []), leftOut);
   }
-  return selected;
+  // A node of its own: what is said of `selected`, the source's, would outlive this pass.
+  return checkAsWritten(factory.createPartiallyEmittedExpression(selected), leftOut);
+}
+
+/** `null! as T`, for the check, in place of the branch `e`, which isn't expanded. */
+function somethingLike(ctx: MacroContext, e: ts.Expression): ts.Expression {
+  const { factory, program, typeChecker: checker, sourceFile } = ctx;
+  const type = isSyntheticNode(e)
+    ? undefined
+    : typeToPortableTypeNode(program, checker, sourceFile, checker.getTypeAtLocation(e), e);
+  return factory.createAsExpression(
+    factory.createNonNullExpression(factory.createNull()),
+    type ?? factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
+  );
 }
 
 /**

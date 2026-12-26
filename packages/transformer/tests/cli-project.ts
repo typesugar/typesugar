@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
+export const cliPath = path.join(pkgRoot, "dist", "cli.js");
 
 /** Build first: `pnpm --filter @typesugar/transformer build`. */
 export const hasBuild = fs.existsSync(cliPath);
@@ -66,10 +66,10 @@ function cliProject(
   write("package.json", `{ "type": "module", "private": true }`);
   write("tsconfig.json", JSON.stringify({ compilerOptions, files }));
   for (const [file, text] of Object.entries(texts)) write(file, text);
-  const cli = (...args: string[]): Promise<{ stdout: string; output: string }> =>
+  const cli = (...args: string[]): Promise<{ stdout: string; output: string; failed: boolean }> =>
     new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (_, stdout, stderr) =>
-        resolve({ stdout, output: stdout + stderr })
+      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (error, stdout, stderr) =>
+        resolve({ stdout, output: stdout + stderr, failed: error !== null })
       )
     );
   /**

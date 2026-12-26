@@ -144,21 +144,19 @@ npx typesugar expand src/file.ts
 
 # Run a file directly (like ts-node but with macros)
 npx typesugar run src/script.ts
-
-# Run with cache (useful when iterating)
-npx typesugar run src/script.ts --cache
 ```
 
 ### CLI Options
 
-| Option                  | Description                                                                                    |
-| ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `--cache [dir]`         | Keep transformed files on disk for the next run (default: `.typesugar-cache/transforms`) [run] |
-| `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]             |
-| `--strict`              | Alias of `--check=expanded`                                                                    |
-| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                    |
-| `--verbose`, `-v`       | Enable verbose logging                                                                         |
-| `--project`, `-p`       | Path to tsconfig.json                                                                          |
+| Option                  | Description                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `--cache <dir>`         | Where to keep transformed files for the next run (default: `.typesugar-cache/transforms`) [run] |
+| `--no-cache`            | Don't keep them, or use those that are kept [run]                                               |
+| `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]              |
+| `--strict`              | Alias of `--check=expanded`                                                                     |
+| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                     |
+| `--verbose`, `-v`       | Enable verbose logging                                                                          |
+| `--project`, `-p`       | Path to tsconfig.json                                                                           |
 
 See [Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and optimization.
 

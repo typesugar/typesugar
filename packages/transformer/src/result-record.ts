@@ -166,6 +166,41 @@ export function getTypesugarVersion(): string {
   return version;
 }
 
+let ownBuild: string | undefined;
+
+/**
+ * Which build of typesugar this is, when it isn't an installed one: in a checkout, a rebuilt
+ * compiler has the version it had. The size and time of each JavaScript file of this package
+ * and of typesugar's packages that it depends on; empty for an installed typesugar.
+ */
+export function buildInCheckout(packageFolder: string): string {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const visit = (folder: string): void => {
+    if (seen.has(folder) || isInstalled(folder + path.sep)) return;
+    seen.add(folder);
+    const manifest = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf-8")) as {
+      dependencies?: Record<string, string>;
+    };
+    const dist = path.join(folder, "dist");
+    for (const name of fs.existsSync(dist) ? fs.readdirSync(dist).sort() : []) {
+      if (!/\.[cm]?js$/.test(name)) continue;
+      const { size, mtimeMs } = fs.statSync(path.join(dist, name));
+      files.push(`${folder} ${name} ${size} ${mtimeMs}`);
+    }
+    for (const name of Object.keys(manifest.dependencies ?? {})) {
+      const linked = path.join(folder, "node_modules", name);
+      if (name.startsWith("@typesugar/") && fs.existsSync(linked)) visit(fs.realpathSync(linked));
+    }
+  };
+  try {
+    visit(fs.realpathSync(packageFolder));
+  } catch {
+    // No files to read, as in a browser.
+  }
+  return files.length > 0 ? shortHash(files.join("\n")) : "";
+}
+
 /**
  * `value` as text, the same for the same value whatever the order of its keys: a function
  * by its source, and an object that was met before by its number, so a cycle ends.
@@ -251,12 +286,14 @@ export function computeCacheConfigKey(parts: {
   kind?: string;
   extra?: unknown;
 }): string {
+  ownBuild ??= typeof __dirname === "string" ? buildInCheckout(path.dirname(__dirname)) : "";
   // Not the syntax tree of the tsconfig they were read from: it holds the file's
   // layout and numbers that TypeScript assigns as it goes.
   const { configFile: _configFile, ...compilerOptions } = parts.compilerOptions ?? {};
   return shortHash(
     stableStringify({
       version: getTypesugarVersion(),
+      build: ownBuild,
       format: FORMAT_VERSION,
       environment: environment(),
       compilerOptions,
