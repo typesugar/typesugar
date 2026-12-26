@@ -697,13 +697,12 @@ export function fieldInstance(
 
 /**
  * The type that has the members of `goal`, a part of the type `t`. Undefined if the checker has
- * none, as for the `X | null` of an optional field: then `known` may have an instance for it.
+ * none, as for the `X | null` of an optional field.
  */
 export function typeOfGoal(
   { typeChecker: checker }: MacroContext,
   goal: Goal,
-  t: ts.Type,
-  known: readonly (PlacedInstance | undefined)[]
+  t: ts.Type
 ): ts.Type | undefined {
   const { members, type } = goal;
   if (type) return type;
@@ -711,12 +710,9 @@ export function typeOfGoal(
     const all = membersOf(other);
     return all.length === members.length && all.every((m) => members.includes(m));
   };
-  return [
-    t,
-    checker.getNonNullableType(t),
-    checker.getBaseTypeOfLiteralType(members[0]),
-    ...known.flatMap((i) => i?.resolved.declaredFor ?? []),
-  ].find(isIt);
+  return [t, checker.getNonNullableType(t), checker.getBaseTypeOfLiteralType(members[0])].find(
+    isIt
+  );
 }
 
 /** Notes what 0.5.0 used for a field, if that is another instance than `now`. Returns whether it had none. */

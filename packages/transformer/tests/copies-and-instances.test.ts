@@ -150,3 +150,48 @@ describe("a copy and the lookup of instances", () => {
     expect(plain(read("checked", "src", `${file}.ts`))).toBe(plain(read("out", `${file}.js`)));
   });
 });
+
+describe.skipIf(!fs.existsSync(cli))("a type guard in a copy", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-guards-")));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("is that of the instance that is used, one that a function makes included", () => {
+    fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(dir, "node_modules"));
+    fs.writeFileSync(path.join(dir, "package.json"), `{ "type": "module", "private": true }`);
+    const compilerOptions = { target: "ES2022", module: "NodeNext", strict: true, outDir: "out" };
+    fs.writeFileSync(
+      path.join(dir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { ...compilerOptions, skipLibCheck: true, types: ["node"] },
+        files: ["main.ts"],
+      })
+    );
+    fs.writeFileSync(
+      path.join(dir, "main.ts"),
+      `import "typesugar/required";
+import { implicit } from "typesugar";
+/** @typeclass */ export interface Guard<A> { is(x: unknown): x is A }
+/** @impl */ export const isText: Guard<string> = { is: (x: unknown): x is string => typeof x === "string" && x.length > 0 };
+/** @impl */ export function isList<A>(G: Guard<A>): Guard<A[]> {
+  return { is: (x: unknown): x is A[] => Array.isArray(x) && x.every((y) => G.is(y)) };
+}
+function only<A>(xs: unknown[], G: Guard<A> = implicit()): A[] {
+  const found: A[] = [];
+  for (const x of xs) if (G.is(x)) found.push(x);
+  return found;
+}
+console.log(JSON.stringify([only<string>([1, "a", ""]), only<string[]>([["a"], [1], 2]), only([["b"], 1], isList(isText))]));
+`
+    );
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, args, { cwd: dir, encoding: "utf8" });
+    const checked = run(cli, "check", "--check=expanded");
+    expect(checked.stdout + checked.stderr).not.toContain("error");
+    expect(checked.status).toBe(0);
+    expect(run(cli, "build").status).toBe(0);
+    const code = fs.readFileSync(path.join(dir, "out", "main.js"), "utf8");
+    expect(code).toContain("__typesugar___only_string");
+    expect(code).toContain("isList(isText)");
+    expect(run(path.join("out", "main.js")).stdout).toBe(`[["a"],[["a"]],[["b"]]]\n`);
+  }, 120_000);
+});

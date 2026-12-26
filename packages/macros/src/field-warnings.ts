@@ -280,11 +280,10 @@ function insteadOf(
 function useOf(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  { type, goal, instance, instead }: FieldUse,
+  { type, goal }: FieldUse,
   gets: Use["gets"]
 ): Use {
-  const known = [instance, typeof instead === "object" ? instead.instance : undefined];
-  return { typeclass, types: [typeOfGoal(ctx, goal, type, known)], gets };
+  return { typeclass, types: [typeOfGoal(ctx, goal, type)], gets };
 }
 
 /** TS9053: one instance came with an import made for something else, and changes these fields. */

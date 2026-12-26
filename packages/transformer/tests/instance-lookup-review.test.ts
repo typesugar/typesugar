@@ -905,6 +905,19 @@ ${maybe(tc, type)}
     expect(text).not.toContain("strategy returned null");
   });
 
+  it.each(["Semigroup", "Monoid"])("and two of them are no tie for a derived %s", (tc) => {
+    const { said } = mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { ${tc} } from "@typesugar/std";
+type List = number[];
+/** @impl */ export const one: ${tc}<number[] | undefined> = {} as any;
+/** @impl */ export const two: ${tc}<number[] | undefined> = {} as any;
+/** @derive(${tc}) */ export interface W { a?: List }
+`,
+    });
+    expect(said).toBe("");
+  });
+
   it("but one whose type is written with undefined does", () => {
     expect(said("Eq", "X", "interface W { a: X | undefined }")).toBe("");
   });

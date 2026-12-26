@@ -153,6 +153,17 @@ describe("a field that can be null", () => {
   });
 });
 
+describe("what the messages ask again", () => {
+  it("is not heard: a derive warns once of what it copies by reference", () => {
+    const uses = `export class Open { constructor(readonly n: number) {} }
+/** @derive(Clone) */ export interface B { f?: X | null; open: Open }`;
+    const files = program(`${X}${cloneX}\n${cloneXNull}`, uses);
+    const said = transformAll(files, only).diagnostics["main.ts"];
+    expect(said.filter((d) => d.includes("TS9054"))).toHaveLength(1);
+    expect(said.filter((d) => d.includes("by reference"))).toHaveLength(1);
+  });
+});
+
 describe("no line, where none works, but what each instance is for", () => {
   it("an instance for more than the optional field's type", () => {
     const maybe = `/** @impl */ ${eqOf("eqMaybe", "X | undefined")}`;
@@ -212,6 +223,28 @@ ${eqOf("eqMine", "Money", "a.cents === b.cents")}`,
     expect(helps).toEqual([
       "To use it, add /** @impl */ above it",
       "To keep Money.Eq, import Money without `type` and declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+    ]);
+  });
+
+  it("for an operator, declares what importing by name isn't enough for", () => {
+    const files = {
+      "money.ts": `import type { Eq } from "@typesugar/std";
+export interface Money { cents: number }
+/** @impl */ ${eqOf("eqCents", "Money", "a.cents === b.cents")}`,
+    };
+    const { helps } = followAll(
+      program(
+        `import "@typesugar/std/syntax/eq/ops";
+import type { Eq } from "@typesugar/std";
+import type { Money } from "./money.js";
+${eqOf("eqMine", "Money", "true")}`,
+        "export const same = (a: Money, b: Money) => a === b;",
+        files
+      )
+    );
+    expect(helps).toEqual([
+      "To use it, add /** @impl */ above it",
+      'To keep eqCents, import { eqCents } from "./money.js" and declare: /** @impl */ const eqMoney: Eq<Money> = eqCents;',
     ]);
   });
 

@@ -109,10 +109,9 @@ function replacedInstances(
       ? fittingInstances(ctx, typeclass, goal).find((f) => nameOf(f.instance) === nowText)
       : undefined;
     const target: Target | undefined = now ?? (own && alone(own.instance));
-    const known = [previous, target?.instance];
     const use: Use = {
       typeclass,
-      types: [typeOfGoal(ctx, goal, type, known)],
+      types: [typeOfGoal(ctx, goal, type)],
       gets: (wanted) => {
         const other = wanted?.instance.identity === previous.identity ? target : alone(previous);
         return fieldsGet(report, fields, other?.instance.identity, isStillChanged)(wanted);
