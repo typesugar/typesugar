@@ -576,8 +576,8 @@ One difference is left, in `check --strict` and the editor, for a variable that 
 after it. `(user = find())?.label(user.name)` works. After an assignment deeper in the value, as in
 `users.get((key = "ann"))?.label("!")` or `((user = find()) && admin)?.label("!")`, a use of `key` or `user` is an
 error (TS2454, TS18048), because they count as not assigned for certain. So is a use of `item` after
-`(item = item.next)?.label("!")`, if `item` is a `Team | Member` and `next` is only ever a `Member`. Assign it on a
-line of its own.
+`(item = pick(item))?.label("!")`, if `item` is declared with a wider type than `pick` returns. Assign it on a line of
+its own.
 
 An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
 value itself isn't run after a `?.` either. Call it as a function:

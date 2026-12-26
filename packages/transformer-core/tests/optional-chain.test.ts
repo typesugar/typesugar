@@ -639,7 +639,9 @@ export const f = (u?: User, a?: Admin) => (u ??= a)?.same().role;`,
   });
 
   /** `self` gives back what it is called on, so the type of the result is that of the value. */
-  const SELVES = (["; self(id?: string): this", ""] as const).map(
+  const SELVES = (
+    ["; self(id?: string): this; becomeLeaf(): asserts this is Leaf", ""] as const
+  ).map(
     (self) => `import "typesugar";
 interface El { readonly id: string; readonly parent?: Leaf${self} }
 interface Leaf extends El { readonly next?: El }
@@ -649,6 +651,8 @@ interface Admin extends Member { readonly rank: number }
 interface Step { readonly id: string; readonly first: number; readonly next?: Member${self} }
 interface Box<A> extends Leaf { readonly of: A; readonly root: Leaf }
 declare const boxOf: <A>(of: A) => Box<A> | undefined;
+declare function mustBeLeaf(it: El): asserts it is Leaf;
+declare class Lock { readonly key: string; open(): asserts this is Lock & { readonly isOpen: true } }
 declare global { interface ImportMeta { user?: El } }
 const say = <A,>(it: A): A => it;
 const leafOf = (it?: El): Leaf | undefined => it?.parent;
@@ -660,6 +664,8 @@ interface B { w?: El; readonly b: 1 }
   const ORDINARY = SELVES[0];
   const EXTENDED = `${SELVES[1]}/** @extension */
 function self<A>(it: A, id?: string): A { return it; }
+/** @extension */
+function becomeLeaf(it: El): asserts it is Leaf {}
 `;
 
   /** What is assigned is read again for the call: as the value was, and not as it is by then. */
@@ -706,6 +712,30 @@ export function tested(p: Step | Member | undefined, m: Member, s?: Step) { p = 
 export const other = (e: Leaf | undefined, es: Leaf[]) => (e = es.find((o) => o !== e))?.self(e.id);
 export function after(e: { id: string } | undefined, o: { w?: Leaf }) { if (o.w?.next && "next" in o.w.next) return (e = o.w)?.next?.self(e.id); }
 export const meta = import.meta.user?.self(import.meta.user.id);
+export const asserted = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: (mustBeLeaf(e), 1) }))?.self();
+export const assertedLast = (w: Box<unknown> | undefined, e: El) => (w = boxOf([e, (say(1), mustBeLeaf(e))]))?.self();
+export const assertedInAnd = (e: El, isOn?: true) => (isOn && boxOf({ e, n: (mustBeLeaf(e), 1) }))?.self();
+export const assertedByMethod = (w: Box<unknown> | undefined, lock: Lock) => (w = boxOf({ lock, n: (lock.open(), 1) }))?.self();
+export const assertedByExtension = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: (e.becomeLeaf(), 1) }))?.self();
+export const onTheSpot = (w: Box<unknown> | undefined, e?: El) => (w = boxOf({ e, n: (() => { if (!e) throw e; return 1; })() }))?.self();
+export const counted = (w: Box<unknown> | undefined, i: 1 | 2 | 3) => (w = boxOf({ i, n: i++ }))?.self();
+export function removed(w: Box<unknown> | undefined, o: { w?: Leaf }) { if (o.w) return (w = boxOf([o.w, delete o.w]))?.self(); }
+export function grown(w: Box<unknown> | undefined) { const all = []; all.push(1); return (w = boxOf([all, all.push("a")]))?.self(); }
+export function filling(w: El | undefined, es: Leaf[]) { const all: El[] = []; return (w = es.at(all.push(es[0])))?.self(w.id); }
+export function part(this: { w?: El; root: Leaf }) { return (this.w = this.root.next)?.self(this.w.id); }
+export function queue(this: { w?: El; waiting: Leaf[] }) { return (this.w = this.waiting.shift())?.self(this.w.id); }
+export const siblings = (o: { a?: El; b?: Leaf }) => (o.a = o.b)?.self(o.a.id);
+export const counter = (w: El | undefined, es: Leaf[], i: number) => (w = es.at(i++))?.self(w.id);
+export const sequence = (w: El | undefined, e?: Leaf) => (w = (say(1), e))?.self(w.id);
+export const chain = (w: { id: string } | undefined, v: El | undefined, e?: Leaf) => (w = v = e)?.self(w.id);
+export const chainOfMember = (o: { w?: El }, v: El | undefined, e?: Leaf) => (o.w = v = e)?.self(o.w.id);
+export const through = (w: Box<El> | undefined, v: El | undefined, e: El) => (w = boxOf<El>(v = e))?.self(w.id);
+export const inFunction = (w: El | undefined, es: Leaf[]) => (w = es.find((e) => { let id; id = e.id; return id; }))?.self(w.id);
+export const memberUp = (o: { w?: El }) => (o.w = o.w!.parent)?.self(o.w.id);
+export const andUp = (w: El | undefined) => (w = w && w.parent)?.self(w.id);
+export const andInside = (w: El | undefined) => (w = boxOf(w && 1))?.self();
+export const andLast = (w: El | undefined, e: Leaf) => (w = boxOf(e && w))?.self();
+export const swapped = (w: El | undefined, v: Leaf | undefined) => (w = v = w!.parent)?.self(w.id);
 `;
     expect(errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN)).toEqual([]);
     const { checked, ...left } = expand({ [MAIN]: EXTENDED + body });
@@ -742,6 +772,11 @@ export const f = (w: string | Tags, isOn: boolean): Tags => { const tags = (w = 
       "of a part of a union that is read for it",
       `export const f = (p: Team | Member | undefined) => { while ((p = p?.next)?.self()) p.id; };`,
       "TS18048 'p' is possibly 'undefined'.",
+    ],
+    [
+      "of what is found by the variable itself",
+      `export const f = (w: El | undefined) => (w = leafOf(w))?.self(w.id);`,
+      "TS18048 'w' is possibly 'undefined'.",
     ],
     [
       "inside a value that isn't narrowed",
