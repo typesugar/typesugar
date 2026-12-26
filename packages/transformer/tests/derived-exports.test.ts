@@ -387,7 +387,12 @@ namespace Chain {
   export import Item = Two.Item;
   export namespace Low { export import Item = One.Item; }
 }
+namespace Outer {
+  import Only = Shop;
+  export namespace Low { export import Item = Only.Item; }
+}
 export const inside = [Use.isSame, Use.Pub.Eq.equals({ n: 1 }, { n: 2 }), Chain.Item.Eq.equals({ n: 1 }, { n: 1 }), Chain.Low.Item.Eq.equals({ n: 1 }, { n: 2 })];
+inside.push(Outer.Low.Item.Eq.equals({ n: 1 }, { n: 1 }));
 `,
   // A constructor, which is a function and no namespace.
   "point.ts": `import type { Destructure } from "@typesugar/std";
@@ -412,6 +417,17 @@ namespace Use {
 }
 export default Shapes;
 export const kinds = [Shapes.dot().kind, Use.round.kind];
+`,
+  "only-union.ts": `import type { Destructure } from "@typesugar/std";
+namespace Only {
+  /** @derive(Destructure) */
+  export type Shape = { kind: "Square"; n: number } | { kind: "Line" };
+}
+export default Only;
+`,
+  // The import is used in a shorthand only.
+  "shorthand.ts": `import { Shop } from "./shop.js";
+export const all = { Shop };
 `,
   // An \`export type *\` beside the way that a value comes.
   "star.ts": `export type * from "./shop.js";
@@ -485,6 +501,8 @@ import { "a name" as Named } from "./named.js";
 import Point, { Again as SamePoint, Shapes } from "./point.js";
 import Union, { kinds } from "./union.js";
 import * as unions from "./union.js";
+import Only from "./only-union.js";
+import { all } from "./shorthand.js";
 import * as star from "./star.js";
 const [a, b] = [{ n: 1 }, { n: 2 }];
 console.log(JSON.stringify({
@@ -502,7 +520,8 @@ console.log(JSON.stringify({
   beside: [beside(), new Beside().a, Beside.Eq.equals(new Beside(), new Beside())],
   named: Named.Eq.equals(a, b),
   points: [Point(1, 2).y, SamePoint(1, 3).y, Shapes.Point(1, 4).y, Shapes.count()],
-  union: [Union.Circle(1).kind, unions.default.Circle(2).kind, ...kinds],
+  union: [Union.Circle(1).kind, unions.default.Circle(2).kind, ...kinds, Only.Square(1).kind],
+  shorthand: all.Shop.Item.Eq.equals(a, a),
   star: star.Shop.Item.Eq.equals(a, a),
 }));
 `,
@@ -512,7 +531,7 @@ const ALIASES_SAY = {
   early: [true, false, true],
   deep: false,
   between: [false, true, true, true, true],
-  inside: [true, false, true, false],
+  inside: [true, false, true, false, true],
   first: [true, true, true, true, false, true, true],
   overloads: ["aa", true],
   member: true,
@@ -522,7 +541,8 @@ const ALIASES_SAY = {
   beside: [true, false, true],
   named: false,
   points: [2, 3, 4, 2],
-  union: ["Circle", "Circle", "Circle", "Circle"],
+  union: ["Circle", "Circle", "Circle", "Circle", "Square"],
+  shorthand: true,
   star: true,
 };
 
@@ -966,6 +986,25 @@ console.log(JSON.stringify([named, beside, whole]));
     60_000
   );
 
+  it("an alias of a `const enum`'s object stays above what reads that", { timeout: 60_000 }, () => {
+    const files = {
+      "main.ts": `import type { Eq } from "typesugar";
+export namespace Kinds { export const enum Kind { A = 1 } }
+import Early = Kinds;
+const early = Object.keys(Early);
+export namespace Kinds {
+  /** @derive(Eq) */
+  export interface Item { kind: Kind }
+}
+console.log(JSON.stringify([early, Object.keys(Early)]));
+`,
+    };
+    const dir = makeProject(files, { preserveConstEnums: true });
+    expect(cli(dir, "check")).toBe("");
+    expect(cli(dir, "build")).toBe("");
+    expect(run(dir)).toEqual([["Kind"], ["Kind", "Item"]]);
+  });
+
   it("a type that no derive makes a value stays a type", { timeout: 60_000 }, () => {
     const files = {
       "plain.ts": `export default interface Plain { x: number }
@@ -1033,6 +1072,7 @@ export const errors = [{ Vec }, Point(1), [Vec]];
       "wrong6.ts": `import * as star from "./star.js";
 export default star.Vec;
 export const errors = [star.Vec.Eq, star.Point(1)];
+export type Fine = typeof star.Vec.Eq;
 `,
       // A library that TypeScript built: its derives made nothing.
       "outside.d.ts": `/** @derive(Eq) */
@@ -1045,6 +1085,16 @@ export const errors: Eq<Outside>[] = [Outside.Eq];
       // An object, not a constructor.
       "wrong7.ts": `import { Vec } from "./plain-derived.js";
 export const errors = [Vec(1), new Vec()];
+`,
+      // A function that is no class, and one that the namespace doesn't export.
+      "wrong9.ts": `import type { Destructure } from "@typesugar/std";
+import { Point } from "./plain-derived.js";
+export namespace Shapes {
+  /** @derive(Destructure) */
+  type Hidden = { kind: "Circle"; r: number } | { kind: "Dot" };
+  export const dot: Hidden = Dot;
+}
+export const errors = [new Point(1), Shapes.Circle(1)];
 `,
     };
     const dir = makeProject(files, {});
@@ -1071,10 +1121,12 @@ export const errors = [Vec(1), new Vec()];
       "wrong7.ts(2,24): error TS2693",
       "wrong7.ts(2,36): error TS2693",
       "wrong8.ts(3,39): error TS2693",
+      "wrong9.ts(8,28): error TS2693",
+      "wrong9.ts(8,45): error TS2339",
     ]);
     // What follows an instance is checked with the expanded text.
     expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
-    for (const n of ["", 2, 3, 4, 5, 6, 7, 8]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
+    for (const n of ["", 2, 3, 4, 5, 6, 7, 8, 9]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });
