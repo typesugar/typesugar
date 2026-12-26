@@ -30,3 +30,4 @@ Also fixed:
 - An extension can be called on what a macro returns, such as `comptime(() => "a").shown()`.
 - `super.f(x)` for an extension `f` is TypeScript's error (TS2339). It compiled, and threw at run time.
 - An import that typesugar adds no longer takes the name of a global that the file uses. With a method `isNaN` on an `@opaque` type, `isNaN(1)` in the same file ran that method's function.
+- The source maps of `build` and `watch` lead to the source as written in a file with labels (`seq: { ... } yield: { ... }`) or `F<A>`. What came after one on its line had the wrong column.

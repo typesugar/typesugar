@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import { SourceMap } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -538,10 +539,15 @@ export const result = [bagOf(1).has(1), has(bagOf(1), 2)];
   });
 
   it("after an import with no semicolon", () => {
-    const { result } = resultOf(`import { bagOf } from "./bag.js" // a bag
+    const main = `import { bagOf } from "./bag.js" // a bag
 export const result = bagOf(1).has(1)
-`);
-    expect(result).toBe(true);
+`;
+    expect(resultOf(main).result).toBe(true);
+    const { rewrites } = writtenProgram({ "bag.ts": BAG, "main.ts": main });
+    const { source } = rewrites.get(path.join(ROOT, "main.ts"))!;
+    expect(source.split("\n")[0]).toBe(
+      `import { bagOf } from "./bag.js"; import { has } from "./bag.js"; // a bag`
+    );
   });
 
   it("in a file with no imports, before the first statement's tags", () => {
@@ -1261,9 +1267,39 @@ console.log(JSON.stringify([...all, none?.same(new Place(1)), ...result]));
     "main.ts": MAIN,
   };
   const OUTPUT = JSON.stringify([true, false, undefined, ...BAG_RESULT]);
+  /** The words of `out/main.js` that its source map places where `text` has another one. */
+  const misplaced = (dir: string, text: string): string[] => {
+    const js = fs.readFileSync(path.join(dir, "out/main.js"), "utf-8");
+    const inline = /^\/\/# sourceMappingURL=data:application\/json;base64,(\S+)/m.exec(js)?.[1];
+    const map = inline
+      ? Buffer.from(inline, "base64").toString()
+      : fs.readFileSync(path.join(dir, "out/main.js.map"), "utf-8");
+    const parsed = JSON.parse(map) as { sourcesContent?: string[] };
+    if (parsed.sourcesContent) expect(parsed.sourcesContent).toEqual([text]);
+    const entries = new SourceMap(JSON.parse(map));
+    const written = text.split("\n");
+    const words = js.split("\n").flatMap((line, i) => {
+      if (line.startsWith("//# ")) return [];
+      return [...line.matchAll(/[\w$]+/g)].flatMap(({ 0: word, index }) => {
+        const at = entries.findEntry(i, index);
+        if (!("originalLine" in at) || at.generatedColumn !== index) return [];
+        const there = written[at.originalLine].slice(at.originalColumn);
+        return [{ word, isThere: there.startsWith(word) }];
+      });
+    });
+    expect(words.length).toBeGreaterThan(20);
+    return words.filter(({ isThere }) => !isThere).map(({ word }) => word);
+  };
 
   it("checks, builds and runs", async () => {
-    const { cli, dir } = project("built", FILES, {
+    const typed = `import "typesugar/required";
+import { same } from "./ops.js";
+import { Place as P, eqPlace } from "./place.js";
+const [p, q] = [new P(1), new P(1)];
+export const r = ({ b: { c: p } } as { b?: { c: P } } | undefined)?.b!.c.same(q);
+`;
+    const files = { ...FILES, "typed.ts": typed };
+    const { cli, dir } = project("built", files, {
       options: { noUnusedLocals: true, declaration: true, sourceMap: true },
     });
     for (const args of [["check"], ["check", "--strict"], ["build", "--strict"]]) {
@@ -1279,6 +1315,16 @@ console.log(JSON.stringify([...all, none?.same(new Place(1)), ...result]));
     }
     expect(lines).toEqual([OUTPUT]);
     expect(fs.readFileSync(path.join(dir, "out/place.d.ts"), "utf-8")).toContain("eqPlace: Eq<");
+  });
+
+  it.each([
+    [{ sourceMap: true }],
+    [{ sourceMap: true, noEmitOnError: true }],
+    [{ inlineSourceMap: true, inlineSources: true }],
+  ])("build writes source maps that lead to the source: %j", async (options) => {
+    const { cli, dir } = project(`maps ${Object.keys(options)}`, FILES, { options });
+    expect((await cli("build")).output).not.toMatch(/error|warning/);
+    expect(misplaced(dir, MAIN)).toEqual([]);
   });
 
   it.each([["check"], ["check --strict"], ["build"]])(
@@ -1369,12 +1415,13 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
   });
 
   it("watch finds the calls anew when another file changes", async () => {
-    const { watch, write, dir } = project("watched", FILES);
+    const { watch, write, dir } = project("watched", FILES, { options: { sourceMap: true } });
     const { cycle, stop } = watch();
     const built = (): string => fs.readFileSync(path.join(dir, "out/main.js"), "utf-8");
     try {
       expect(await cycle()).toContain("Found 0 errors");
       expect(built()).toContain("same(new Place(1), new Place(2), eqPlace)");
+      expect(misplaced(dir, MAIN)).toEqual([]);
       let next = cycle();
       // The value has the method itself now, in a file that `main.ts` imports.
       write("place.ts", PLACE.replace("{}", "{} same(o: Place): boolean { return o === this; }"));

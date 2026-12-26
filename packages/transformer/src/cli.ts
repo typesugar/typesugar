@@ -70,6 +70,7 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import { writeWithMaps } from "./output-maps.js";
 import { outputsOf, writeOutput, writeOutputs } from "./project-output.js";
 import {
   type OutputOf7,
@@ -976,7 +977,9 @@ function build(options: CliOptions): void {
     );
   } else {
     profiler.start("cli.build.emit");
-    const emitResult = program.emit(undefined, holdEmit ? holdWrite : undefined, undefined, false, {
+    const writeNow: ts.WriteFileCallback = (...args) => host.writeFile(...args);
+    const write = writeWithMaps(holdEmit ? holdWrite : writeNow, texts, projectOptions);
+    const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
         captureExpandedSource(program, expandedSources),
@@ -1327,12 +1330,13 @@ function watch(options: CliOptions): void {
   const heldWrites = new Map<string, Parameters<ts.WriteFileCallback>>();
   let holdsOutput = false;
   let compilerHost: ts.CompilerHost | undefined;
+  const writeNow: ts.WriteFileCallback = (...args) => compilerHost?.writeFile(...args);
   const writeHeld = (): void => {
     for (const args of heldWrites.values()) {
       const [, , , , sources] = args;
       // Not that of a file which has gone since.
       const isLive = sources?.every((f) => currentProgram?.getSourceFile(f.fileName)) ?? true;
-      if (isLive) compilerHost?.writeFile(...args);
+      if (isLive) writeNow(...args);
     }
     heldWrites.clear();
   };
@@ -1772,7 +1776,11 @@ function watch(options: CliOptions): void {
       const holdWrite: ts.WriteFileCallback = (...args) => {
         heldWrites.set(args[0], args);
       };
-      const write = writeFile ?? (holdsOutput ? holdWrite : undefined);
+      const write = writeWithMaps(
+        writeFile ?? (holdsOutput ? holdWrite : writeNow),
+        texts,
+        program.getCompilerOptions()
+      );
       const emit = (target?: ts.SourceFile): ts.EmitResult =>
         origEmit(target, write, cancellationToken, emitOnlyDtsFiles, transformers);
       const expand = (file: ts.SourceFile): void => {

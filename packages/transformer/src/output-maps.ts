@@ -1,9 +1,12 @@
 /**
- * The source maps of JavaScript that the project's own TypeScript wrote. That wrote it from
- * the expanded text, so its maps lead there: these lead on to the text as written.
+ * The source maps of the JavaScript that a TypeScript wrote. Its maps lead to the text it was
+ * given (the project's own TypeScript gets the expanded text, ours the one of
+ * program-texts.ts): these lead on to the text as written.
  */
 
+import type * as ts from "typescript";
 import { composeSourceMapChain, type RawSourceMap } from "./source-map-utils.js";
+import type { WrittenTexts } from "./written-texts.js";
 
 /** Only what ends the text: a string in it can have such a line too. */
 const INLINE = /^\/\/# sourceMappingURL=data:application\/json;base64,([\w+/=]+)\s*(?![^])/m;
@@ -34,3 +37,23 @@ export const mapInlineThrough = (
     const map = mapThrough(Buffer.from(encoded, "base64").toString("utf-8"), ...how);
     return line.replace(encoded, Buffer.from(map).toString("base64"));
   });
+
+/**
+ * `write`, for what a program with the texts of `texts` emits. Not for the map of an `outFile`,
+ * which has many sources: that keeps the columns of the program's texts.
+ */
+export const writeWithMaps =
+  (
+    write: ts.WriteFileCallback,
+    texts: Pick<WrittenTexts, "of">,
+    { inlineSourceMap }: ts.CompilerOptions
+  ): ts.WriteFileCallback =>
+  (fileName, text, bom, onError, sources, data) => {
+    const isMap = isSourceMap(fileName);
+    const source = sources?.length === 1 ? sources[0] : undefined;
+    const written = source && (isMap || inlineSourceMap) ? texts.of(source.fileName) : undefined;
+    const through = isMap ? mapThrough : mapInlineThrough;
+    const layers = written?.layers.map((l) => l.map) ?? [];
+    const mapped = written ? through(text, layers, written.text) : text;
+    write(fileName, mapped, bom, onError, sources, data);
+  };
