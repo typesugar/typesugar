@@ -718,6 +718,250 @@ const PLAIN_SAY = {
   made: "function",
 };
 
+/**
+ * Small programs, each in a folder of its own, that say something of one rule: what is above what, what comes
+ * through which export, and which of two things with one name is meant. `main.ts` exports what it `said`.
+ */
+const SMALL: Record<string, { files: Record<string, string>; said: unknown }> = {
+  "an alias in a namespace below what it reads": {
+    files: {
+      "main.ts": `import type { Eq } from "typesugar";
+namespace Other {
+  /** @derive(Eq) */
+  export interface Own { n: number }
+}
+export namespace Shop { export import Own = Other.Own; }
+export const said = Shop.Own.Eq.equals({ n: 1 }, { n: 1 });
+`,
+    },
+    said: true,
+  },
+  // In its own file the type is further down than the alias is here.
+  "an alias of a type in a longer file": {
+    files: {
+      "far.ts": `import type { Eq } from "typesugar";
+/** ${"A long comment. ".repeat(30)} */
+export namespace Far {
+  /** @derive(Eq) */
+  export interface Own { n: number }
+}
+`,
+      "main.ts": `import { Far } from "./far.js";
+namespace Shop { export import Own = Far.Own; }
+export const said = Shop.Own.Eq.equals({ n: 1 }, { n: 2 });
+`,
+    },
+    said: false,
+  },
+  "an alias between two blocks of a namespace": {
+    files: {
+      "main.ts": `import type { Eq } from "typesugar";
+namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+namespace Use { export import Item = Shop.Item; }
+namespace Shop { export interface Item { m?: number } }
+export const said = Use.Item.Eq.equals({ n: 1 }, { n: 1 });
+`,
+    },
+    said: true,
+  },
+  // `import Whole = Part` stays below the block that is code.
+  "an alias above a declared block and one with code": {
+    files: {
+      "main.ts": `import type { Eq } from "typesugar";
+import Whole = Part;
+declare namespace Part { export const enum Kind { A = 1 } }
+namespace Part {
+  /** @derive(Eq) */
+  export interface Own { n: number }
+}
+export const said = Whole.Own.Eq.equals({ n: 1 }, { n: 1 });
+`,
+    },
+    said: true,
+  },
+  "an alias of a constructor that has no name in the source": {
+    files: {
+      "shapes.ts": `import type { Destructure } from "@typesugar/std";
+export namespace Shop {
+  /** @derive(Destructure) */
+  export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
+}
+`,
+      "again.ts": `import { Shop } from "./shapes.js";
+export import Circle = Shop.Circle;
+export namespace Use { export import Dot = Shop.Dot; }
+`,
+      "main.ts": `import { Shop } from "./shapes.js";
+import { Circle as Round, Use } from "./again.js";
+import Circle = Shop.Circle;
+export const said = [[Circle].length, typeof Circle, Round(1).kind, Use.Dot().kind];
+`,
+    },
+    said: [1, "function", "Circle", "Dot"],
+  },
+  "through `export *` twice": {
+    files: {
+      "shapes.ts": `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
+/** @derive(Eq) */
+export interface Vec { n: number }
+`,
+      "star.ts": `export * from "./shapes.js";
+`,
+      "star2.ts": `export * from "./star.js";
+`,
+      "again.ts": `import { Vec } from "./star.js";
+import { Vec as Second } from "./star2.js";
+export { Vec };
+export default Second;
+`,
+      "main.ts": `import * as all from "./star.js";
+import * as far from "./star2.js";
+import { Circle } from "./star2.js";
+import Second, { Vec } from "./again.js";
+export { Second, Vec as Third };
+export const said = [all.Circle(1).kind, far.Dot().kind, Circle(1).kind, Vec.Eq === Second.Eq];
+`,
+    },
+    said: ["Circle", "Dot", "Circle", true],
+  },
+  // `Vec` comes only as a type, and has the name of a value here.
+  "names that change places on import": {
+    files: {
+      "types.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Vec { n: number }
+/** @derive(Eq) */
+export interface Own { n: number }
+`,
+      "star.ts": `export type * from "./types.js";
+export { Own } from "./types.js";
+`,
+      "main.ts": `import { type Vec as Own, Own as Vec } from "./star.js";
+export type { Own as First };
+export { Vec as Second };
+export default Vec;
+export const said = Vec.Eq.equals({ n: 1 }, { n: 1 });
+`,
+    },
+    said: true,
+  },
+  "an instance in a namespace of a namespace, by an alias and as a type": {
+    files: {
+      "shop.ts": `import type { Eq } from "typesugar";
+export namespace Shop.Wing.In {
+  /** @derive(Eq) */
+  export interface Deep { n: number }
+  /** @derive(Eq) */
+  export class Box { n = 1; }
+}
+`,
+      "main.ts": `import { Shop } from "./shop.js";
+import * as all from "./shop.js";
+import Wing = Shop.Wing;
+export type Types = [typeof Wing.In.Deep.Eq, typeof Wing.In.Box.Eq, typeof all.Shop.Wing.In.Deep.Eq, typeof Wing.In.Deep];
+import Deep = Wing.In.Deep.Eq;
+import Box = Wing.In.Box.Eq;
+export const said = [Deep.equals({ n: 1 }, { n: 1 }), Box.equals(new Wing.In.Box(), { n: 2 })];
+`,
+    },
+    said: [true, false],
+  },
+  "one of two namespaces or classes": {
+    files: {
+      "main.ts": `import type { Eq } from "typesugar";
+namespace A {
+  export const k = 1;
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+namespace B {
+  export const k = 2;
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+/** @derive(Eq) */
+class C { n = 1; }
+/** @derive(Eq) */
+class D { n = 1; }
+const itemOf = (first: boolean) => (first ? A : B).Item.Eq;
+const { Item } = Math.random() > 2 ? A : B;
+const more = (A as typeof A & { more?: 1 }).Item.Eq;
+const ofClass = (first: boolean) => (first ? C : D).Eq;
+export const said = [itemOf(true) === A.Item.Eq, Item === B.Item, more === A.Item.Eq, ofClass(false) === D.Eq];
+`,
+    },
+    said: [true, true, true, true],
+  },
+  // Its derive makes nothing, so the instance is made at the call.
+  "an instance for what is only declared": {
+    files: {
+      "main.ts": `import { summon, type Eq } from "typesugar";
+export declare namespace Far {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+/** @derive(Eq) */
+export declare class Box { n: number }
+export const said = [summon<Eq<Far.Item>>().equals({ n: 1 }, { n: 1 }), summon<Eq<Box>>().equals({ n: 1 }, { n: 2 })];
+`,
+    },
+    said: [true, false],
+  },
+  // The derive is on the union, the types are declared apart.
+  "constructors of types that a union names": {
+    files: {
+      "shapes.ts": `import type { Destructure } from "@typesugar/std";
+export interface Circle { kind: "Circle"; r: number }
+export interface Dot { kind: "Dot" }
+/** @derive(Destructure) */
+export type Shape = Circle | Dot;
+export const here = Circle(4).r + [Dot].length;
+export namespace Shop {
+  export interface Round { kind: "Round"; r: number }
+  export interface Flat { kind: "Flat" }
+  /** @derive(Destructure) */
+  export type Form = Round | Flat;
+  export const one = 1;
+}
+`,
+      "again.ts": `import * as all from "./shapes.js";
+import { Circle } from "./shapes.js";
+export { Circle };
+export default all.Dot;
+`,
+      "main.ts": `import * as all from "./shapes.js";
+import { Circle, Dot, here, Shop } from "./shapes.js";
+import dot, { Circle as Again } from "./again.js";
+const { Round } = Shop;
+export const said = [here, all.Circle(1).r, Circle(2).r, Dot().kind, dot().kind, Again(3).r, Round(5).r, Shop.Flat().kind];
+`,
+    },
+    said: [5, 1, 2, "Dot", "Dot", 3, 5, "Flat"],
+  },
+};
+
+/** A `const enum` is a number where it is read: nothing is imported for what a derive makes beside it. */
+const ENUM_BESIDE = {
+  "shop.ts": `import type { Eq } from "typesugar";
+export const enum Size { Big = 2 }
+export namespace Shop {
+  export const enum Color { Red = 1 }
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`,
+  "main.ts": `import * as all from "./shop.js";
+import { Shop } from "./shop.js";
+export const said = Shop.Color.Red + all.Size.Big;
+`,
+};
+
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -749,7 +993,9 @@ function makeProject(
   fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify(config));
   fs.mkdirSync(path.join(dir, "src"));
   for (const [name, text] of Object.entries(files)) {
-    fs.writeFileSync(path.join(dir, "src", name), text);
+    const file = path.join(dir, "src", name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
   }
   return dir;
 }
@@ -829,8 +1075,32 @@ console.log(JSON.stringify([Basket.Eq.equals(basket(1, 1), basket(1, 1)), Basket
     expect(run(consumer)).toEqual(NAMESPACES_SAY.far);
   });
 
+  it("each rule in a small program of its own", { timeout: 60_000 }, () => {
+    const programs = [...Object.values(SMALL).map((p) => p.files), ENUM_BESIDE];
+    const files: Record<string, string> = {};
+    programs.forEach((program, i) => {
+      for (const [name, text] of Object.entries(program)) files[`p${i}/${name}`] = text;
+    });
+    const all = programs.map((_, i) => `p${i}`);
+    files["main.ts"] = `${all.map((p) => `import * as ${p} from "./${p}/main.js";\n`).join("")}
+console.log(JSON.stringify([${all.map((p) => `${p}.said`).join()}]));
+`;
+    const dir = makeProject(files, options);
+    expect(cli(dir, "check")).toBe("");
+    expect(cli(dir, "check", "--strict")).toBe("");
+    expect(cli(dir, "build")).toBe("");
+    const said = run(dir) as unknown[];
+    const names = [...Object.keys(SMALL), "a `const enum`"];
+    const expected = [...Object.values(SMALL).map((p) => p.said), 3];
+    expect(names.map((name, i) => [name, said[i]])).toEqual(names.map((n, i) => [n, expected[i]]));
+    const js = fs.readFileSync(path.join(dir, "out", all.at(-1)!, "main.js"), "utf-8");
+    const isKept = "isolatedModules" in options || "verbatimModuleSyntax" in options;
+    expect(js.includes("./shop.js")).toBe(isKept);
+  });
+
   it("aliases and other exports of such types", { timeout: 60_000 }, () => {
-    const dir = makeProject(ALIASES, options);
+    // `isolatedModules` wants a value of `export import`, also of one above its namespace.
+    const dir = makeProject({ ...ALIASES, "above.ts": PLAIN["above.ts"] }, options);
     expect(cli(dir, "check")).toBe("");
     expect(cli(dir, "check", "--strict")).toBe("");
     expect(cli(dir, "build")).toBe("");
@@ -1090,6 +1360,57 @@ export namespace Shapes {
 }
 export const errors = [new Point(1), Shapes.Circle(1)];
 `,
+      // A namespace and a file that don't export the type, with its instance or constructor.
+      "hidden.ts": `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
+export namespace Own {
+  /** @derive(Eq) */
+  interface Hid { n: number }
+  /** @derive(Destructure) */
+  interface Dot { x: number }
+  export const both: [Hid?, Dot?] = [];
+}
+/** @derive(Destructure) */
+interface Point { x: number }
+/** @derive(Destructure) */
+type Shape = { kind: "Circle"; r: number } | { kind: "Flat" };
+export const both: [Point?, Shape?] = [];
+`,
+      "wrong10.ts": `import { Circle, Own, Point } from "./hidden.js";
+import * as all from "./hidden.js";
+export const errors = [Own.Hid.Eq, Own.Dot(1), Own.Hid, Point(1), Circle(1)];
+export const more = [all.Point(1), all.Circle(1), all.Own.Hid];
+`,
+      // The same library as a namespace, a class and a whole module.
+      "library.d.ts": `import type { Eq } from "typesugar";
+export namespace Lib {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+/** @derive(Eq) */
+export declare class Box { n: number }
+/** @derive(Eq) */
+export interface Plain { n: number }
+`,
+      "wrong11.ts": `import { summon, type Eq } from "typesugar";
+import { Box, Lib, Plain } from "./library.js";
+import * as all from "./library.js";
+import Item = Lib.Item;
+export const errors = [Lib.Item.Eq, Item.Eq, Box.Eq, all.Plain.Eq, { Plain }];
+export const instances = [summon<Eq<Plain>>(), summon<Eq<Lib.Item>>(), summon<Eq<Box>>()];
+export { Item, Plain };
+`,
+      // One that comes only as a type, under the name of the one that is a value.
+      "both.ts": `export type * from "./plain-derived.js";
+export { Pair } from "./pair.js";
+`,
+      "pair.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Pair { constructor(readonly a: number) {} }
+`,
+      "wrong12.ts": `import { Pair as Vec, Vec as Pair } from "./both.js";
+export const errors = [Vec.Eq, Pair.Eq, new Vec(1).Eq, new Vec(1).b];
+`,
     };
     const dir = makeProject(files, {});
     const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts\(\d+,\d+\): error TS\d+)/gm)];
@@ -1101,6 +1422,23 @@ export const errors = [new Point(1), Shapes.Circle(1)];
       "wrong.ts(7,46): error TS2339",
       "wrong.ts(7,56): error TS2339",
       "wrong.ts(8,34): error TS2339",
+      // Sorted by name: 10 to 12 come before 2.
+      "wrong10.ts(1,10): error TS2305",
+      "wrong10.ts(1,23): error TS2459",
+      "wrong10.ts(3,28): error TS2339",
+      "wrong10.ts(3,40): error TS2339",
+      "wrong10.ts(3,52): error TS2339",
+      "wrong10.ts(4,26): error TS2339",
+      "wrong10.ts(4,40): error TS2339",
+      "wrong10.ts(4,59): error TS2339",
+      "wrong11.ts(5,24): error TS2708",
+      "wrong11.ts(5,37): error TS2693",
+      "wrong11.ts(5,50): error TS2339",
+      "wrong11.ts(5,58): error TS2339",
+      "wrong11.ts(5,70): error TS2693",
+      "wrong12.ts(2,32): error TS1362",
+      "wrong12.ts(2,52): error TS2339",
+      "wrong12.ts(2,67): error TS2339",
       "wrong2.ts(1,10): error TS2614",
       "wrong3.ts(2,16): error TS1361",
       "wrong4.ts(3,24): error TS1362",
@@ -1118,7 +1456,9 @@ export const errors = [new Point(1), Shapes.Circle(1)];
       "wrong9.ts(8,24): error TS7009",
       "wrong9.ts(8,45): error TS2339",
     ]);
-    for (const n of ["", 2, 3, 4, 5, 6, 7, 8, 9]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
+    for (const file of Object.keys(files)) {
+      if (file.startsWith("wrong")) fs.rmSync(path.join(dir, "src", file));
+    }
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });
@@ -1132,6 +1472,7 @@ export interface Vec { v: number }
 export interface Point { x: number }
 /** @derive(Eq) */
 export class Both { constructor(readonly b: number) {} static origin = 1; }
+export namespace Both { export type Eq = "a type of that name"; }
 /** @derive(Destructure) */
 export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
 export namespace Shop {
@@ -1154,13 +1495,40 @@ export namespace Shop {
     Point: "export function Point(x: number): Point { return { x }; }",
     Both: eq("Both"),
     Shape: makers("Shape", "Circle", "Dot"),
+    Way: makers("Way", "Up", "Down"),
     Item: eq("Item"),
     Form: makers("Form", "Round", "Flat"),
+    Late: eq("Late"),
+    Side: `export function Left(n: number): Left { return { kind: "Left", n }; } export function Right(): Right { return { kind: "Right" }; }`,
   };
-  const byHand = derivedLib.replace(
-    /\/\*\* @derive\(\w+\) \*\/(\n *export \w+ (\w+).*)/g,
-    (_, type: string, name: string) => `${type} ${written[name]}`
-  );
+  // Constructors with the names of the types that they make, which come only through an `export *`.
+  const sides = `import type { Destructure } from "@typesugar/std";
+export interface Left { kind: "Left"; n: number }
+export interface Right { kind: "Right" }
+/** @derive(Destructure) */
+export type Side = Left | Right;
+`;
+  // Constructors with names of their own, and nothing else.
+  const ways = `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Way = { kind: "Up"; r: number } | { kind: "Down" };
+`;
+  // An alias above what it reads.
+  const above = `import type { Eq } from "typesugar";
+export namespace Above {
+  import Late = Below.Late;
+  export const isSame = (a: Late) => Late.Eq.equals(a, a);
+}
+export namespace Below {
+  /** @derive(Eq) */
+  export interface Late { n: number }
+}
+`;
+  const byHand = (source: string) =>
+    source.replace(
+      /\/\*\* @derive\(\w+\) \*\/(\n *export \w+ (\w+).*)/g,
+      (_, type: string, name: string) => `${type} ${written[name]}`
+    );
   const uses = {
     right: [
       `({}) instanceof Point;`,
@@ -1222,6 +1590,8 @@ export namespace Shop {
       `Circle("one");`,
       `Circle(1).none;`,
       `const circle = Circle(1); circle.none;`,
+      `const make = Circle; make("one");`,
+      `const { Round } = Shop; Round("one");`,
       `const { ["none"]: none } = Circle; none;`,
       `Both.Ord;`,
       `Shop.Itm.Eq;`,
@@ -1251,6 +1621,21 @@ console.log(
   ])
 );
 `,
+    "all-sides.ts": `export * from "./sides.js";
+`,
+    "all-ways.ts": `export * from "./ways.js";
+`,
+    "right-sides.ts": `import * as all from "./all-sides.js";
+import * as ways from "./all-ways.js";
+const { Left } = all;
+console.log(JSON.stringify([Left(1), all.Right(), ways.Up(2)]));
+`,
+    "wrong-sides.ts": `import * as all from "./all-sides.js";
+import * as ways from "./all-ways.js";
+const { Left, Lft } = all;
+export const errors = [Left("one"), Lft, all.Left("one"), all.Rght()];
+export const more = [ways.Up("two"), ways.Upp];
+`,
     "wrong-top.ts": `import { Circle, Shop, Square } from "./all.js";
 import None = Shop.Item.Ord;
 import Rond = Shop.Rond;
@@ -1261,9 +1646,13 @@ export type Wrong = [Shop.Item.Eq, Shop.Round];
   // Each in a block of its own, in a file that imports the types and in the file that has them.
   const imports = `import { Both, Circle, Dot, Point, Shop, Vec } from "./lib.js";\n`;
   const inBlocks = (list: string[]) => list.map((use) => `{ ${use} }\n`).join("");
-  const saidOf = (lib: string, ...args: string[]) => {
+  const saidOf = (as: (source: string) => string, ...args: string[]) => {
+    const lib = as(derivedLib);
     const files = {
       "lib.ts": lib,
+      "sides.ts": as(sides),
+      "ways.ts": as(ways),
+      "right-above.ts": as(above),
       "wrong.ts": imports + inBlocks(uses.wrong),
       "right.ts": imports + inBlocks(uses.right),
       "beside-wrong.ts": lib + inBlocks(uses.wrong),
@@ -1286,10 +1675,12 @@ export type Wrong = [Shop.Item.Eq, Shop.Round];
       expect(linesIn("wrong")).toEqual(new Set(uses.wrong.map((_, i) => i + 2)));
       expect(linesIn("beside-wrong").size).toBe(uses.wrong.length);
       expect(linesIn("wrong-top").size).toBe(5);
-      for (const file of ["right", "beside-right", "right-top", "lib"]) {
+      expect(linesIn("wrong-sides").size).toBe(3);
+      const right = ["right", "beside-right", "right-top", "right-sides", "right-above"];
+      for (const file of [...right, "lib", "sides", "ways"]) {
         expect(linesIn(file).size).toBe(0);
       }
-      expect(saidOf(derivedLib, ...args.filter(Boolean))).toEqual(expected);
+      expect(saidOf((source) => source, ...args.filter(Boolean))).toEqual(expected);
     }
   );
 
@@ -1337,12 +1728,19 @@ console.log(JSON.stringify(typeof make));
 `,
       "all.ts": aliases["all.ts"],
       "top.ts": aliases["right-top.ts"],
+      "sides.ts": sides,
+      "all-sides.ts": aliases["all-sides.ts"],
+      "ways.ts": ways,
+      "all-ways.ts": aliases["all-ways.ts"],
+      "right-sides.ts": aliases["right-sides.ts"],
     };
     const dir = makeProject(files, { noUnusedLocals: false });
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([false, true, 0, true, 1, true, true, true, "Round", true]);
     expect(run(dir, "default.js")).toEqual("function");
     expect(run(dir, "top.js")).toEqual([true, true, "Round", "Circle", "Circle", true]);
+    const made = [{ kind: "Left", n: 1 }, { kind: "Right" }, { kind: "Up", r: 2 }];
+    expect(run(dir, "right-sides.js")).toEqual(made);
   });
 
   it("a derive in a `declare namespace` makes nothing", { timeout: 60_000 }, () => {

@@ -32,7 +32,6 @@ import {
   isErrorType,
   isSyntheticNode,
   isInDeclaration,
-  symbolReadBy,
   linkedType,
   rewrittenArgumentCount,
   globalResolutionScope,
@@ -573,7 +572,8 @@ function objectReadBy(node: ts.Node): ts.Node | undefined {
   // `(typeof Shop)["Item"]`
   if (ts.isIndexedAccessTypeNode(pattern)) return pattern.objectType;
   // `({ Item } = Shop)`: the checker has no type for a pattern in it.
-  return ts.isBinaryExpression(pattern) ? pattern.right : pattern.parent;
+  if (ts.isBinaryExpression(pattern)) return pattern.right;
+  return pattern.parent;
 }
 
 /** What `Shop.Item` names. In `import Eq = Shop.Item.Eq` the checker has no symbol for it, a type. */
@@ -592,15 +592,12 @@ function exportNamedBy(
 function lacksDerivedValue(checker: ts.TypeChecker, type: ts.Type): boolean {
   if (type.isUnionOrIntersection()) return type.types.some((t) => lacksDerivedValue(checker, t));
   const symbol = type.getSymbol();
-  if (!symbol) return false;
-  // Not an instance of the class.
-  const isItsOwn = symbol.flags & ts.SymbolFlags.Module || checker.getTypeOfSymbol(symbol) === type;
-  return !!isItsOwn && isUnfinished(checker, symbol);
+  return !!symbol && isUnfinished(checker, symbol);
 }
 
 /**
- * Does a derive still have to make a value of `symbol`, in it or in what it exports: the companion or
- * the constructor of a type, or the `Eq` of a class, or `Circle` and `Item` in a namespace or module?
+ * Does a derive still have to make a value of `symbol`, in it or in what it exports: the constructor
+ * of a type, the `Eq` of a type or a class, or `Circle` and `Item` in a namespace or module?
  */
 function isUnfinished(
   checker: ts.TypeChecker,
@@ -616,7 +613,7 @@ function isUnfinished(
   };
   const isLacking = expandedDeclarations(symbol).some((d) => {
     if (isDerivableDeclaration(d)) {
-      if (!isValue(symbol) && ownNameIsDerivedValue(checker, d)) return true;
+      if (!isValue(symbol) && isNameOfDerivedValue(checker, d)) return true;
       return companionMembersOf(checker, d).some((name) => !isMade(name));
     }
     if (!ts.isSourceFile(d) && !ts.isModuleDeclaration(d)) return false;
@@ -661,19 +658,13 @@ function exportsGeneratedValue(
 function namesDerivedValue(checker: ts.TypeChecker, id: ts.Identifier): boolean {
   const { Type, Alias, Namespace } = ts.SymbolFlags;
   // What is only a type has no meaning as a value: found by its name among the types in scope there.
-  const inScope = (meaning: ts.SymbolFlags) =>
-    checker.getSymbolsInScope(id, meaning).find((s) => s.name === id.text);
-  return [
-    symbolReadBy(checker, id),
-    inScope(Type | Alias | Namespace),
-    // Beside `export default class Shop`, the checker has the types of `namespace Shop` apart.
-    inScope(Namespace),
-  ].some((symbol) => {
-    if (!symbol) return false;
-    // The file's own symbol of `export namespace Shop` has none of its exports.
-    const whole = symbol.exports ? symbol : checker.getExportSymbolOfSymbol(symbol);
-    return isUnfinished(checker, whole);
-  });
+  const symbol = checker
+    .getSymbolsInScope(id, Type | Alias | Namespace)
+    .find((s) => s.name === id.text);
+  if (!symbol) return false;
+  // The file's own symbol of `export namespace Shop` has none of its exports.
+  const whole = symbol.exports ? symbol : checker.getExportSymbolOfSymbol(symbol);
+  return isUnfinished(checker, whole);
 }
 
 /** Does a derive on a type in scope at `id` declare a value of its name? */
@@ -834,6 +825,16 @@ function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclarati
 }
 
 /**
+ * Does a derive make the name of `decl` a value: one of its own, or the one of a union beside it?
+ * `@derive(Destructure)` on `type Shape = Circle | Dot` makes the constructor of `interface Circle`.
+ */
+function isNameOfDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
+  if (ownNameIsDerivedValue(checker, decl)) return true;
+  const scope = ts.isModuleBlock(decl.parent) ? decl.parent.parent : decl.parent;
+  return !!decl.name && generatesValue(checker, [scope], decl.name.text, false);
+}
+
+/**
  * Is `symbol` (an import or export alias is followed to its target) a type
  * that only its derives make a value, so that importing or re-exporting it as
  * a value is right? Decided by identity: the declarations of the symbol the
@@ -854,7 +855,7 @@ export function isDerivedValueSymbol(
   seen.add(target);
   const declarations = expandedDeclarations(target);
   return (
-    declarations.some((d) => isDerivableDeclaration(d) && ownNameIsDerivedValue(checker, d)) ||
+    declarations.some((d) => isDerivableDeclaration(d) && isNameOfDerivedValue(checker, d)) ||
     generatesValue(checker, declarations) ||
     (declarations.some(ts.isModuleDeclaration) &&
       checker

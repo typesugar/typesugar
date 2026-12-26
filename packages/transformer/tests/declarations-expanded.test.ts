@@ -317,6 +317,23 @@ export function size(geom: Geometry) {
       expect(result.files).toEqual([]);
       expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
     });
+
+    it("returns errors that only the expansion shows", () => {
+      const POINT = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point {
+  x: number;
+}
+
+export const equal: number = Point.Eq;
+export const both: [string, number] = [1, Point.Eq];
+`;
+      const dir = makeProject({ outDir: "out" }, { "src/index.ts": POINT });
+      const result = emitDeclarations({ cwd: dir });
+      // The `1` is an error as written too: said once.
+      expect(result.diagnostics.map((d) => d.code)).toEqual([2322, 2322, 2322]);
+      expect(result.files).toEqual([]);
+    });
   });
 
   describe("declarations keep an @opaque type the source infers", () => {

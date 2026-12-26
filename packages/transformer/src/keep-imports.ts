@@ -170,8 +170,7 @@ function isAliasOfUnknown(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
   const made = alias.declarations?.find(ts.isImportEqualsDeclaration);
   if (!made || ts.isExternalModuleReference(made.moduleReference)) return false;
   if (checker.getAliasedSymbol(alias).declarations) return false;
-  const from = checker.getSymbolAtLocation(firstName(made.moduleReference));
-  return !!from && !from.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration);
+  return checker.getSymbolAtLocation(firstName(made.moduleReference)) !== undefined;
 }
 
 /** The `Shop` of `Shop.Item.Eq`. */
@@ -492,8 +491,8 @@ function withDerivedNamespaces(
     if (!ts.isModuleDeclaration(stmt)) return stmt;
     const written = ts.getParseTreeNode(stmt, ts.isModuleDeclaration);
     const { modifiers, name } = stmt;
-    // Made by a macro, or `declare`d, which is no code.
-    if (!written || modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return stmt;
+    // Made by a macro.
+    if (!written) return stmt;
     const body = visitBody(stmt.body);
     const isKept = !isLeftOut(written, options) || (body === stmt.body && !gotValue(body));
     if (isKept) return factory.updateModuleDeclaration(stmt, modifiers, name, body);
