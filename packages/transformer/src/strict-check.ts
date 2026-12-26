@@ -766,7 +766,6 @@ export function expandedCheckRegions(
       if (derived?.mayBeLeft.has(placeOf(d))) return true;
       if ("hiddenByRule" in d) return false;
       if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
-      if (derived?.files.has(file) && "leftAsMethod" in d) return true;
       if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
       if (!withMatch.has(file)) return false;
       const place = derived?.placeOf(d.file, start);

@@ -464,6 +464,7 @@ const one = {} as Numeric<V>;
 /** @impl Numeric<V> */
 export const numV: Numeric<V> = { ...one, add: (a: V, b: V): V => ({ r: a.r + b.r }) };
 export const s: V = /*!TS2365*/V(1) + V(2);
+export const /*!TS2322*/m: V = /*!TS2362*/V(1) * /*!TS2363*/V(2);
 `,
 };
 
@@ -665,7 +666,12 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       expect.stringMatching(
         /^typesugar didn't call the extension 'keys' here: .* a type annotation\.$/
       ),
-      expect.stringMatching(/^typesugar didn't call the instance's method .* a type annotation\.$/),
+      // Of `+`, and of the two values of `*`, but not of what that gives.
+      ...Array(3).fill(
+        expect.stringMatching(
+          /^typesugar didn't call the instance's method .* a type annotation\.$/
+        )
+      ),
     ]);
   });
 
