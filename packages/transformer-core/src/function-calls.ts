@@ -471,8 +471,6 @@ class CallSearch {
     const type = typeOf(receiver);
     // Also of a parameter: `xs.kept().map((x) => x.same(y))`.
     if (type.flags & ts.TypeFlags.Any) return "unknown";
-    // Where nothing gets to: TypeScript says of the method call that there is none.
-    if (type.flags & ts.TypeFlags.Never) return "none";
     return this.companionOf(call, type) ?? this.extensionOf(call, receiver, type) ?? "none";
   }
 
@@ -797,11 +795,14 @@ class CallText {
       const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
       return { start: at, end: at, write };
     }
-    // Before the comments that are about the first statement, and not before `// @ts-nocheck`.
+    // Before the comments that are about the first statement, and after those about the file, like
+    // `// @ts-nocheck` and `/** @jsx h */`.
     const first = statements[next];
-    const comment = ts
-      .getLeadingCommentRanges(source, first.pos)
-      ?.find(({ pos, end }) => /^\/\*\*|@ts-(ignore|expect-error)/.test(source.slice(pos, end)));
+    const comments = ts.getLeadingCommentRanges(source, first.pos) ?? [];
+    const has = (what: RegExp) => (range: ts.CommentRange) =>
+      what.test(source.slice(range.pos, range.end));
+    const ofFile = comments.map(has(/^\/\/\/|@ts-(no)?check\b|@jsx/)).lastIndexOf(true);
+    const comment = comments.slice(ofFile + 1).find(has(/^\/\*\*|@ts-(ignore|expect-error)/));
     const at = comment?.pos ?? first.getStart(base);
     // A comment that starts on the import's line is the import's.
     return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };

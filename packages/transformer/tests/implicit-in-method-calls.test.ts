@@ -504,6 +504,22 @@ export const hasOne = (bag: import("./bag.js").Bag<string>) => bag.has(one);
     expect(errorsIn({ "bag.ts": BAG, "main.ts": main })).toEqual([]);
   });
 
+  it.each([
+    `/// <reference lib="dom" />`,
+    "/** @jsx h */",
+    "/** About this file. */\n// @ts-nocheck",
+    "// @ts-check",
+  ])("after what is about the file: %s", (about) => {
+    const main = `${about}
+/** One. */ export const one = "1";
+export const hasOne = (bag: import("./bag.js").Bag<string>) => bag.has(one);
+`;
+    const { rewrites } = writtenProgram({ "bag.ts": BAG, "main.ts": main });
+    const { source } = rewrites.get(path.join(ROOT, "main.ts"))!;
+    const start = `${about}\nimport { has } from "./bag";\n/** One. */`;
+    expect(source.slice(0, start.length)).toBe(start);
+  });
+
   it("under names of their own, for two types with a method of one name", () => {
     const { result } = resultOf(`import { bagOf } from "./bag.js";
 import { jarOf } from "./jar.js";
@@ -578,6 +594,10 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
     "return pet.picked().same(cat);",
     "return same(picked(pet), cat);",
   ],
+  "a call on what isn't there by the types": [
+    "if (pet.isCat() || pet.isDog()) return 0; return pet.odd();",
+    "if (isCat(pet) || isDog(pet)) return 0; return odd(pet);",
+  ],
   "a method of its own": [
     "if (pet.isTom()) return pet.purr();",
     "if (isTom(pet)) return pet.purr();",
@@ -619,6 +639,7 @@ export function mustBeCat(self: Cat | Dog): asserts self is Cat {
   if (self.kind !== "cat") throw new Error("no cat");
 }
 export function fail(self: Cat | Dog): never { throw new Error("no " + self.kind); }
+export function odd(self: never): string { return "odd " + (self as Cat).kind; }
 export function toCat(self: Dog): Cat { return { kind: "cat", lives: self.age }; }
 export function toDog(self: Cat): Dog { return { kind: "dog", age: self.lives }; }
 /** @extension */
@@ -627,7 +648,7 @@ export const cats = { say(self: Cat, E: Eq<Cat> = implicit()): string { return "
 export const dogs = { say(self: Dog): string { return "woof"; } };
 `;
   const HEAD = `import {
-  type Cat, type Dog, cat, dog, tom, same, purr, isCat, isTom, isAny, mustBeCat, fail, kept, toCat, toDog,
+  type Cat, type Dog, cat, dog, tom, same, purr, isCat, isDog, isTom, isAny, mustBeCat, fail, kept, odd, toCat, toDog,
 } from "./pets.js";
 import { picked } from "./picked.js";
 /** @extension */
@@ -642,7 +663,7 @@ export const picked = (pet: Cat | Dog) => (pet.isCat() ? pet : cat);
     written.forEach((body, isCall) => {
       files[`${isCall ? "call" : "method"}${i}.ts`] =
         `${HEAD}const f = (pet: Cat | Dog) => { ${body} };
-export const result = [cat, dog, tom].map((pet) => {
+export const result = [cat, dog, tom, { kind: "fish" } as never].map((pet) => {
 ` +
         `  try { return f(pet); } catch (error) { return String(error); }
 });
@@ -668,17 +689,6 @@ export const found: boolean = home.hasCat() && home.cat?.same(cat);
 export const maybe: boolean = home.cat?.same(cat);
 `;
     expect(errorsIn({ "pets.ts": PETS, "main.ts": main })).toEqual(["2322 maybe"]);
-  });
-
-  it("is TypeScript's error where nothing is left of the type", () => {
-    const main = `import { type Cat, type Dog, cat, isCat, isDog, same } from "./pets.js";
-export const f = (pet: Cat | Dog) => {
-  if (pet.isCat()) return pet.same(cat);
-  if (pet.isDog()) return "a dog";
-  return pet.same(cat);
-};
-`;
-    expect(errorsIn({ "pets.ts": PETS, "main.ts": main })).toEqual(["2339 same"]);
   });
 
   it("is given up where it goes on changing, with an error", () => {
@@ -870,6 +880,14 @@ export const fine = p.same(q);
 `;
     expect(errorOf(main, "main.js")).toMatch(/^\[p\?\.same\(q\)\].* Write 'same\(p, q\)'\.$/);
   });
+});
+
+it("an error of comptime shows the source", () => {
+  const main = `import { comptime } from "typesugar";
+${IMPORTS}export const result = comptime(() => p.same(q));
+`;
+  const { located } = transformAll({ "ops.ts": OPS, "point.ts": POINT, "main.ts": main });
+  expect(located["main.ts"][0].message).toContain("Source: comptime(() => p.same(q))");
 });
 
 describe("the pipeline", () => {

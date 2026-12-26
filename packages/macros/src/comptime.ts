@@ -39,7 +39,7 @@ import * as nodePath from "node:path";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
-import { jsValueToExpression } from "@typesugar/core";
+import { jsValueToExpression, sourceTextOf } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
 import {
   isSyntheticNode,
@@ -1004,10 +1004,12 @@ function evaluateViaVm(
     if ((error as { code?: unknown } | null)?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
       recordNotCacheable("how long comptime takes");
     }
+    const written = ts.getParseTreeNode(node);
+    const shown = written ? sourceTextOf(written) : sourceText;
     ctx
       .diagnostic(TS9209)
       .at(callExpr)
-      .note(formatComptimeError(thrown, sourceText, ctx, callExpr))
+      .note(formatComptimeError(thrown, shown, ctx, callExpr))
       .emit();
     return throwingCall(ctx, thrown.message);
   }
