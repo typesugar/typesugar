@@ -1475,7 +1475,7 @@ class MacroTransformer {
         this.verbose
       );
       cleanedStatements = withCompanionExports(
-        this.ctx.factory,
+        this.ctx.transformContext,
         this.ctx.program,
         cleanedStatements
       );

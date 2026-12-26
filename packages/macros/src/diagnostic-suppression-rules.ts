@@ -851,7 +851,7 @@ function isAboveTarget(
   alias: ts.ImportEqualsDeclaration,
   { declarations = [] }: ts.Symbol
 ): boolean {
-  if (ts.isSourceFile(alias.parent) || declarations.length === 0) return false;
+  if (ts.isSourceFile(alias.parent)) return false;
   const file = alias.getSourceFile();
   return declarations.every((d) => d.getSourceFile() === file && d.pos > alias.pos);
 }

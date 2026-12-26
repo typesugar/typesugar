@@ -312,6 +312,15 @@ namespace Use {
 export const between = [Item.Eq.equals({ id: "a" }, { id: "b" }), Use.isSame];
 namespace Shop { export const next = 1; }
 between.push(Shop.next === 1);
+// Where a \`const enum\` makes an object, the alias reads that one.
+namespace Enums { export const enum Kind { A = 1 } }
+import Early = Enums;
+between.push(Early.Kind.A === 1);
+namespace Enums {
+  /** @derive(Eq) */
+  export interface Item { kind: Kind }
+}
+between.push(Early.Item.Eq.equals({ kind: 1 }, { kind: 1 }));
 `,
   // A block of only types, of a `const enum` or of an alias makes no object, so the alias is
   // read from the next one; a third one adds to the same object.
@@ -502,7 +511,7 @@ const ALIASES_SAY = {
   alias: [true, false, true, false, true, false],
   early: [true, false, true],
   deep: false,
-  between: [false, true, true],
+  between: [false, true, true, true, true],
   inside: [true, false, true, false],
   first: [true, true, true, true, false, true, true],
   overloads: ["aa", true],
@@ -889,7 +898,7 @@ namespace Shop {
 const { companions: all } = Shop;
 const far = { Far };
 const eq = Shop.Item;
-const eqs = [Far, eq].map((companion) => Object.keys(companion).join());
+const eqs = [...Object.keys(Far), ...Object.keys(eq)];
 console.log(JSON.stringify([all.Item.Eq === eq.Eq, all.Back.Deep.Eq === Shop.Back.Deep.Eq, Shop.isSame, far.Far.Eq.equals({ n: 1 }, { n: 2 }), eqs]));
 `,
       };
@@ -991,6 +1000,7 @@ namespace Below {
   export interface Item { n: number }
 }
 export const tooEarly = Above.Item.Eq;
+export namespace Unused { import Item = Shop.Item; export const n = 1; }
 `,
       // The default export isn't exported by its name too.
       "money.ts": DEFAULTS["inline.ts"],
@@ -1013,7 +1023,7 @@ export interface Point { x: number }
       "wrong4.ts": `import { Vec } from "./star.js";
 import type { Vec as V } from "./plain-derived.js";
 export const errors = [Vec.Eq, V.Eq];
-export type Fine = [V, typeof V.Eq];
+export type Fine = [V, typeof V.Eq, typeof V];
 `,
       // `import type` gives no value, whatever it is used for.
       "wrong5.ts": `import type { Vec, Point } from "./plain-derived.js";
@@ -1023,6 +1033,14 @@ export const errors = [{ Vec }, Point(1), [Vec]];
       "wrong6.ts": `import * as star from "./star.js";
 export default star.Vec;
 export const errors = [star.Vec.Eq, star.Point(1)];
+`,
+      // A library that TypeScript built: its derives made nothing.
+      "outside.d.ts": `/** @derive(Eq) */
+export interface Outside { n: number }
+`,
+      "wrong8.ts": `import type { Eq } from "typesugar";
+import { Outside } from "./outside.js";
+export const errors: Eq<Outside>[] = [Outside.Eq];
 `,
       // An object, not a constructor.
       "wrong7.ts": `import { Vec } from "./plain-derived.js";
@@ -1035,6 +1053,7 @@ export const errors = [Vec(1), new Vec()];
       "wrong.ts(13,26): error TS2708",
       "wrong.ts(13,44): error TS2708",
       "wrong.ts(19,31): error TS2339",
+      "wrong.ts(20,34): error TS6133",
       "wrong.ts(7,24): error TS2708",
       "wrong.ts(7,36): error TS2708",
       "wrong.ts(7,51): error TS2708",
@@ -1051,10 +1070,11 @@ export const errors = [Vec(1), new Vec()];
       "wrong6.ts(3,42): error TS2339",
       "wrong7.ts(2,24): error TS2693",
       "wrong7.ts(2,36): error TS2693",
+      "wrong8.ts(3,39): error TS2693",
     ]);
     // What follows an instance is checked with the expanded text.
     expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
-    for (const n of ["", 2, 3, 4, 5, 6, 7]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
+    for (const n of ["", 2, 3, 4, 5, 6, 7, 8]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });

@@ -25,17 +25,28 @@ type Named = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclara
 
 /** The statements of a file, with its exports of types that got a companion as above. */
 export function withCompanionExports(
-  factory: ts.NodeFactory,
+  context: ts.TransformationContext,
   program: ts.Program,
   statements: ts.Statement[]
 ): ts.Statement[] {
+  const { factory } = context;
   const checker = program.getTypeChecker();
   const separate = separateDefaultExport(factory, statements);
   return belowWhatTheyRead(
     separate.map((s) => exportedByName(factory, checker, s)),
     checker,
-    program.getCompilerOptions()
+    isEmit(context) ? program.getCompilerOptions() : { isolatedModules: true }
   );
+}
+
+/**
+ * Does TypeScript write the JavaScript? If not, the text goes to a compiler that sees one file at a
+ * time, like esbuild, for which a `const enum` is an object.
+ */
+function isEmit(context: ts.TransformationContext): boolean {
+  // Not in TypeScript's types. `ts.transform` has none.
+  const { getEmitResolver } = context as { getEmitResolver?(): object | undefined };
+  return !!getEmitResolver?.();
 }
 
 function asDefault(factory: ts.NodeFactory, name: ts.Identifier, from: ts.Statement): ts.Statement {
