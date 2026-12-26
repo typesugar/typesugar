@@ -126,7 +126,21 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
     return isLost ? found.type : undefined;
   };
   const confirmed = (n: ts.Node, member: string): ErasedType | undefined =>
-    confirm(checker, n, member, (t) => lostFrom(t, member));
+    confirm(checker, n, member, (t) => lostFrom(t, member)) ?? confirmedBeside(n, member);
+  /**
+   * `pipe(cents, show)`: the call infers its `A` from `cents` in B, and from the parameter of `show`
+   * in C, where `cents` is the error. B's types show it at `show`, which is given a `(a: Cents) => …`.
+   */
+  const confirmedBeside = (n: ts.Node, member: string): ErasedType | undefined => {
+    const { parent } = n;
+    if (!parent || !(ts.isCallExpression(parent) || ts.isNewExpression(parent))) return undefined;
+    const others = parent.arguments?.filter((a) => a !== n) ?? [];
+    if (!parent.arguments || others.length === parent.arguments.length) return undefined;
+    return others
+      .filter((a) => checker.getTypeAtLocation(a).getCallSignatures().length > 0)
+      .map((a) => confirm(checker, a, member, (t) => lostFrom(t, member), true))
+      .find((found) => found !== undefined);
+  };
 
   const names = new Set([...owners.keys()].map(memberName));
   const uses: StructuralUse[] = [];
@@ -170,12 +184,15 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
  *
  * In a call that infers `T` from the value, what it is given to is the value's
  * own type. There the requirement is `T`'s constraint, in the declaration.
+ *
+ * `isSeen`: only a place that was found counts.
  */
 function confirm(
   checker: ts.TypeChecker,
   n: ts.Node,
   member: string,
-  lostFrom: (t: ts.Type) => ErasedType | undefined
+  lostFrom: (t: ts.Type) => ErasedType | undefined,
+  isSeen = false
 ): ErasedType | undefined {
   const type = checker.getTypeAtLocation(n);
   const given = ts.isExpression(n) ? checker.getContextualType(n) : undefined;
@@ -185,7 +202,7 @@ function confirm(
     found ??= t.isUnion() ? undefined : lostFrom(t);
     return found !== undefined;
   });
-  if (!found || !given) return found;
+  if (!found || !given) return isSeen ? undefined : found;
 
   let isWhole = true;
   let meets: ErasedType | undefined;
@@ -252,7 +269,8 @@ function confirm(
     }
   };
   compare(type, given);
-  if (meets || !isWhole) return meets ?? found;
+  if (meets || isSeen) return meets;
+  if (!isWhole) return found;
   const declared = declaredFor(checker, n);
   if (declared) compare(declared.type, declared.parameter);
   return meets;

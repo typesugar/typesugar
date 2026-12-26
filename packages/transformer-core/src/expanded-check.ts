@@ -344,6 +344,75 @@ function nodesAt(sf: ts.SourceFile, pos: number): ts.Node[] {
   }
 }
 
+/** How many names around it {@link counterpartOf} tries. */
+const NAMES_TRIED = 16;
+
+/**
+ * The node of `target` that the one at `start` of `file` was, when no token of it is in the source
+ * map: the same child of the same node, found from a name beside it (`load`, in
+ * `load("/x", () => {})`). Nothing where the two differ on the way.
+ */
+function counterpartOf(
+  file: ts.SourceFile,
+  start: number,
+  length: number,
+  target: ts.SourceFile,
+  sourceOf: (pos: number) => number | undefined
+): ts.Node | undefined {
+  const path = nodesAt(file, start);
+  const isAt = (n: ts.Node) => n.getStart(file) === start && !isStatementList(n);
+  let last = path.findIndex((n) => isAt(n) && n.end === start + length);
+  if (last < 0) last = path.length - 1;
+  if (!isAt(path[last])) return undefined;
+
+  let tried = 0;
+  for (let i = last - 1; i > 0 && !isStatementList(path[i]); i--) {
+    const names: ts.Node[] = [];
+    const collect = (n: ts.Node): void => {
+      if (n === path[i + 1] || names.length >= NAMES_TRIED) return;
+      if (ts.isIdentifier(n) || ts.isLiteralExpression(n)) names.push(n);
+      else ts.forEachChild(n, collect);
+    };
+    collect(path[i]);
+    for (const name of names) {
+      if (tried++ >= NAMES_TRIED) return undefined;
+      const src = sourceOf(name.getStart(file));
+      if (src === undefined) continue;
+      // Up from the name to the node around both, in each, and down again.
+      let there = nodesAt(target, src).pop();
+      let here = nodesAt(file, name.getStart(file)).pop();
+      while (here && there && here !== path[i] && here.kind === there.kind) {
+        here = ancestorIn(file, here);
+        there = ancestorIn(target, there);
+      }
+      if (here !== path[i] || here.kind !== there?.kind) continue;
+      for (let k = i; there && k < last; k++) {
+        there = sameChild(path[k], path[k + 1], there);
+      }
+      if (there) return there;
+    }
+  }
+  return undefined;
+}
+
+/** The child of `other` that `child` is of `parent`, if they have as many and it is of that kind. */
+function sameChild(parent: ts.Node, child: ts.Node, other: ts.Node): ts.Node | undefined {
+  const [children, others] = [parent, other].map((n) => {
+    const all: ts.Node[] = [];
+    ts.forEachChild(n, (c) => void all.push(c));
+    return all;
+  });
+  const found = others[children.indexOf(child)];
+  return children.length === others.length && found?.kind === child.kind ? found : undefined;
+}
+
+/** The node around `n`, which may be of a file without parent links. */
+function ancestorIn(file: ts.SourceFile, n: ts.Node): ts.Node | undefined {
+  if (n.parent) return n.parent;
+  const path = nodesAt(file, n.getStart(file));
+  return path[path.indexOf(n) - 1];
+}
+
 function isStatementList(n: ts.Node): boolean {
   return (
     ts.isSourceFile(n) ||
@@ -1142,6 +1211,18 @@ function placeInSource(
         }
         break;
       }
+    }
+  }
+
+  // One without a name or literal, `() => {}`: by its place in the code around it.
+  if (targetFile && !fm.generated.some((pos, i) => i >= at && pos < start + length && isToken(i))) {
+    const same = counterpartOf(bFile, start, length, targetFile, (pos) => {
+      const i = lowerBound(fm.generated, pos);
+      return fm.generated[i] === pos && inInvocation(fm.original[i]) ? fm.original[i] : undefined;
+    });
+    if (same) {
+      const src = same.getStart(targetFile);
+      return { start: src, length: same.end - src, generated: false, origin };
     }
   }
 

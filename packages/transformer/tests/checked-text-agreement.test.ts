@@ -392,6 +392,17 @@ export const generic = <A>(o: Option<A>, c: Cents): Comparable<Cents> => (void o
   const point = { ...p, x: 1 };
   return [{ ...[TS9230]c }, { a: 1, ...[TS9230]o }, rest, v, others, point.y, point.[TS9228]norm()];
 }`,
+  "an erased value given on by a function": `${USES}import { compose, pipe } from "typesugar";
+declare function give<A, B>(a: A, f: (a: A) => B): B;
+const show = (m: Amount) => m.value, own = (c: Cents) => c.value, same = <T,>(x: T): T => x;
+export const wrong = (c: Cents) => [
+  pipe([TS9230]Cents(2), show), pipe([TS9230]c, (x: Amount) => x.value), pipe(1, [TS9230]Cents, show),
+  give([TS9230]c, show), pipe(c, [TS9230]amount), compose(show, [TS9230]Cents)(1),
+];
+export const right = (c: Cents) => [
+  pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
+  pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),
+];`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };

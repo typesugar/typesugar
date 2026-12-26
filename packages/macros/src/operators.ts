@@ -155,14 +155,22 @@ function composed(ctx: MacroContext, fn: ts.Expression, isLast: boolean): Compos
   if (signatures.length !== 1) return isLast ? { takes: any(), isOptional: true } : undefined;
 
   const isGeneric = Boolean(signature.typeParameters?.length);
-  const [first, second] = signature.getParameters().map((p) => p.valueDeclaration);
+  const parameters = signature.getParameters();
+  const [first, second] = parameters.map((p) => p.valueDeclaration);
+  // `(...a: [number, number])` takes a fixed number of them.
+  const isAnyNumber = (p: ts.Symbol): boolean =>
+    checker.isArrayType(checker.getTypeOfSymbolAtLocation(p, fn));
   const canBeLeftOut = (p: ts.Declaration): boolean =>
     ts.isParameter(p) && Boolean(p.questionToken ?? p.initializer ?? p.dotDotDotToken);
-  const takesOne = signature.getParameters().length > 0 && (!second || canBeLeftOut(second));
+  const isFixed = parameters.slice(0, 2).some((p) => {
+    const { valueDeclaration: d } = p;
+    return d && ts.isParameter(d) && d.dotDotDotToken && !isAnyNumber(p);
+  });
+  const takesOne = parameters.length > 0 && !isFixed && (!second || canBeLeftOut(second));
   if (takesOne && !isLast) return undefined;
   const type =
     first && !isGeneric && ts.isParameter(first) && !first.dotDotDotToken
-      ? write(checker.getTypeOfSymbolAtLocation(signature.getParameters()[0], fn))
+      ? write(checker.getTypeOfSymbolAtLocation(parameters[0], fn))
       : undefined;
   const takes = type ?? any();
   const isOptional = !type || canBeLeftOut(first!);
