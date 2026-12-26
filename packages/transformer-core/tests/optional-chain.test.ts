@@ -652,6 +652,7 @@ interface Step { readonly id: string; readonly first: number; readonly next?: Me
 interface Box<A> extends Leaf { readonly of: A; readonly root: Leaf }
 declare const boxOf: <A>(of: A) => Box<A> | undefined;
 declare function mustBeLeaf(it: El): asserts it is Leaf;
+declare function fail(): never;
 declare class Lock { readonly key: string; open(): asserts this is Lock & { readonly isOpen: true } }
 declare global { interface ImportMeta { user?: El } }
 const say = <A,>(it: A): A => it;
@@ -713,20 +714,28 @@ export const other = (e: Leaf | undefined, es: Leaf[]) => (e = es.find((o) => o 
 export function after(e: { id: string } | undefined, o: { w?: Leaf }) { if (o.w?.next && "next" in o.w.next) return (e = o.w)?.next?.self(e.id); }
 export const meta = import.meta.user?.self(import.meta.user.id);
 export const asserted = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: (mustBeLeaf(e), 1) }))?.self();
-export const assertedLast = (w: Box<unknown> | undefined, e: El) => (w = boxOf([e, (say(1), mustBeLeaf(e))]))?.self();
+export const assertedLast = (w: Box<unknown> | undefined, e: El) => (w = boxOf([e, (void 0, mustBeLeaf(e))]))?.self();
 export const assertedInAnd = (e: El, isOn?: true) => (isOn && boxOf({ e, n: (mustBeLeaf(e), 1) }))?.self();
 export const assertedByMethod = (w: Box<unknown> | undefined, lock: Lock) => (w = boxOf({ lock, n: (lock.open(), 1) }))?.self();
 export const assertedByExtension = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: (e.becomeLeaf(), 1) }))?.self();
+export const never = (w: Box<unknown> | undefined, e?: El) => (w = boxOf({ e, n: e ?? (fail(), 1) }))?.self();
+export const neverInAnElse = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: isLeaf(e) ? 1 : (say(1), fail()) }))?.self();
+export const neverInAnd = (e?: El, isOn?: true) => (isOn && boxOf({ e, n: e ?? (fail(), 1) }))?.self();
+export const inStaticBlock = (w: Box<unknown> | undefined, e: El) => (w = boxOf({ e, n: class { static { mustBeLeaf(e); } } }))?.self();
+export const typeOfItself = (o: { w?: Team | Box<unknown> }) => (o.w = boxOf<typeof o.w>(undefined))?.self();
+export const typeOfItselfInCast = (o: { w?: Team | Box<unknown> }) => (o.w = boxOf(1) as Box<typeof o.w> | undefined)?.self();
 export const onTheSpot = (w: Box<unknown> | undefined, e?: El) => (w = boxOf({ e, n: (() => { if (!e) throw e; return 1; })() }))?.self();
 export const counted = (w: Box<unknown> | undefined, i: 1 | 2 | 3) => (w = boxOf({ i, n: i++ }))?.self();
 export function removed(w: Box<unknown> | undefined, o: { w?: Leaf }) { if (o.w) return (w = boxOf([o.w, delete o.w]))?.self(); }
 export function grown(w: Box<unknown> | undefined) { const all = []; all.push(1); return (w = boxOf([all, all.push("a")]))?.self(); }
+export function grownInParentheses(w: Box<unknown> | undefined) { const all = []; all.push(1); return (w = boxOf([all, (all).push("a")]))?.self(); }
+export function grownFromNothing(w: Box<unknown> | undefined) { let all = undefined; all = []; all.push(1); return (w = boxOf([all, all.push("a")]))?.self(); }
 export function filling(w: El | undefined, es: Leaf[]) { const all: El[] = []; return (w = es.at(all.push(es[0])))?.self(w.id); }
 export function part(this: { w?: El; root: Leaf }) { return (this.w = this.root.next)?.self(this.w.id); }
 export function queue(this: { w?: El; waiting: Leaf[] }) { return (this.w = this.waiting.shift())?.self(this.w.id); }
 export const siblings = (o: { a?: El; b?: Leaf }) => (o.a = o.b)?.self(o.a.id);
 export const counter = (w: El | undefined, es: Leaf[], i: number) => (w = es.at(i++))?.self(w.id);
-export const sequence = (w: El | undefined, e?: Leaf) => (w = (say(1), e))?.self(w.id);
+export const sequence = (w: El | undefined, e?: Leaf) => (w = (void 0, e))?.self(w.id);
 export const chain = (w: { id: string } | undefined, v: El | undefined, e?: Leaf) => (w = v = e)?.self(w.id);
 export const chainOfMember = (o: { w?: El }, v: El | undefined, e?: Leaf) => (o.w = v = e)?.self(o.w.id);
 export const through = (w: Box<El> | undefined, v: El | undefined, e: El) => (w = boxOf<El>(v = e))?.self(w.id);
@@ -764,26 +773,41 @@ export const f = (w: string | Tags, isOn: boolean): Tags => { const tags = (w = 
   /** The value is written once then, and what it narrows and assigns isn't known afterwards. */
   it.each([
     [
-      "in a condition",
+      "assigned in a condition",
       `export const f = (w: El | undefined, e?: Leaf) => ((w = e) && e?.next)?.self(w.id);`,
       "TS18048 'w' is possibly 'undefined'.",
     ],
     [
-      "of a part of a union that is read for it",
+      "assigned a part of a union that is read for it",
       `export const f = (p: Team | Member | undefined) => { while ((p = p?.next)?.self()) p.id; };`,
       "TS18048 'p' is possibly 'undefined'.",
     ],
     [
-      "of what is found by the variable itself",
+      "assigned what is found by the variable itself",
       `export const f = (w: El | undefined) => (w = leafOf(w))?.self(w.id);`,
       "TS18048 'w' is possibly 'undefined'.",
     ],
     [
-      "inside a value that isn't narrowed",
+      "assigned what is after a call and a comma",
+      `export const f = (w: El | undefined, e?: Leaf) => (w = (say(1), e))?.self(w.id);`,
+      "TS18048 'w' is possibly 'undefined'.",
+    ],
+    [
+      "assigned inside a value that isn't narrowed",
       `export const f = (es: Map<string, El>) => { let k: string; es.get((k = "a"))?.self(); return k; };`,
       "TS2454 Variable 'k' is used before being assigned.",
     ],
-  ])("a false error that is left: a use after an assignment %s", (_name, body, error) => {
+    [
+      "narrowed by an assertion inside such a value",
+      `export const f = (e: El) => { boxOf((mustBeLeaf(e), 1))?.self(); return e.next; };`,
+      "TS2339 Property 'next' does not exist on type 'El'.",
+    ],
+    [
+      "narrowed by a call inside such a value that never returns",
+      `export const f = (e?: El) => { boxOf(e ?? (fail(), 1))?.self(); return e.id; };`,
+      "TS18048 'e' is possibly 'undefined'.",
+    ],
+  ])("a false error that is left: a use of what is %s", (_name, body, error) => {
     expect(errorsOf(programOf({ [MAIN]: ORDINARY + body }, base), MAIN)).toEqual([]);
     expect(expand({ [MAIN]: EXTENDED + body }).strictErrors).toEqual([error]);
   });

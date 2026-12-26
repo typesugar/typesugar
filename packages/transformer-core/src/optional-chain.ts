@@ -698,7 +698,7 @@ export class TransformedChains {
     if (!type || !checker.isTypeAssignableTo(type, checker.getTypeAtLocation(e.left))) return false;
     const right = withoutCasts(e.right);
     const isSteady = isAssignment(right) ? this.isSameAgain(right) : !changesTypes(checker, right);
-    const isApart = assignmentTargets(e).every((place) => timesRead(right, place) === 0);
+    const isApart = assignmentTargets(e).every((place) => timesRead(e.right, place) === 0);
     return isSteady && (isApart || this.isReadAsDeclared(e.left, right));
   }
 
@@ -1015,15 +1015,16 @@ function isSame(a: readonly ts.Type[], b: readonly ts.Type[]): boolean {
 /**
  * Can TypeScript have another type for something in `n` once `n` is evaluated? What its binder says
  * changes one, apart from conditions: an assignment, `++` and `delete`, a call on either side of a
- * comma, which can assert, a function that is called on the spot, and `xs.push(x)` for an `xs`
- * without a type of its own. `n` is `all` or a part of it.
+ * comma (it can assert, or never return), a function that is called on the spot, a static block, and
+ * `xs.push(x)` for an `xs` without a type of its own. `n` is `all` or a part of it.
  */
 function changesTypes(checker: ts.TypeChecker, n: ts.Node, all = n): boolean {
-  if (isAssignment(n) || ts.isDeleteExpression(n)) return true;
+  if (isAssignment(n) || ts.isDeleteExpression(n) || ts.isClassStaticBlockDeclaration(n))
+    return true;
   // `i++`: a `1 | 2` is a `number` by then, for another `i`.
   if (assignmentTargets(n).some((i) => timesRead(all, i) > 1)) return true;
   if (ts.isBinaryExpression(n) && isComma(n)) {
-    if ([n.left, n.right].some((e) => mayAssert(checker, e))) return true;
+    if (ts.isCallExpression(n.left) || ts.isCallExpression(n.right)) return true;
   }
   if (ts.isCallExpression(n)) {
     if (ts.isFunctionLike(withoutCasts(n.expression)) || growsType(checker, n)) return true;
@@ -1033,30 +1034,18 @@ function changesTypes(checker: ts.TypeChecker, n: ts.Node, all = n): boolean {
   return ts.forEachChild(n, (child) => changesTypes(checker, child, all)) ?? false;
 }
 
-/** Can `e`, on a side of a comma, be `asserts x is A`? One that typesugar supplies can. */
-function mayAssert(checker: ts.TypeChecker, e: ts.Expression): boolean {
-  if (!ts.isCallExpression(e)) return false;
-  const signature = checker.getResolvedSignature(e);
-  if (!signature?.declaration) return true;
-  const kind = checker.getTypePredicateOfSignature(signature)?.kind;
-  return (
-    kind === ts.TypePredicateKind.AssertsIdentifier || kind === ts.TypePredicateKind.AssertsThis
-  );
-}
-
-/** `xs.push(1)` and `xs.unshift(1)` after `const xs = []` or `let xs`. */
+/** `xs.push(1)` and `xs.unshift(1)` after `const xs = []`, `let xs` and the like. */
 function growsType(checker: ts.TypeChecker, { expression: callee }: ts.CallExpression): boolean {
   if (!ts.isPropertyAccessExpression(callee)) return false;
   if (callee.name.text !== "push" && callee.name.text !== "unshift") return false;
-  const decl = checker.getSymbolAtLocation(callee.expression)?.valueDeclaration;
-  if (!decl || !ts.isVariableDeclaration(decl) || decl.type) return false;
-  const { initializer: first } = decl;
-  return !first || (ts.isArrayLiteralExpression(first) && first.elements.length === 0);
+  const decl = checker.getSymbolAtLocation(withoutCasts(callee.expression))?.valueDeclaration;
+  return !!decl && ts.isVariableDeclaration(decl) && !decl.type;
 }
 
 /** How often `place`, or a part of it, is read in `n`. */
 function timesRead(n: ts.Node, place: ts.Expression): number {
-  if (isSamePlace(n, place)) return 1;
+  // `typeof o.w` has the type that `o.w` has there, and no expression in it.
+  if (isSamePlace(n, place) || ts.isTypeQueryNode(n)) return 1;
   let times = 0;
   ts.forEachChild(n, (child) => {
     times += timesRead(child, place);
