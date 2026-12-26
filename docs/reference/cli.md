@@ -38,6 +38,7 @@ typesugar build [options]
   default), `build` type-checks the source with typesugar's suppression rules and the
   expansion only of the constructs whose bound names the source can't check and of
   `@impl` instances (see `check` below). See [The expanded check](#the-expanded-check).
+  In a project on TypeScript 7.1 or later it is always on.
 - `--strict`, `--strict=incremental` — Aliases of `--check=expanded`.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`,
   at its path relative to the tsconfig, so plain `tsc` or a reviewer can read what was
@@ -188,6 +189,10 @@ typesugar check --contracts-report
 `--check=expanded` type-checks the program the macros produce and reports its errors at the positions you wrote. The default check types the source as
 written and hides the errors valid typesugar code produces there with suppression rules;
 the expanded check needs no rules, so what it reports is what the emitted code gets wrong.
+
+In a project on TypeScript 7.1 or later, `check`, `build` and `watch` always make this check, with the project's own
+TypeScript, which also writes the JavaScript and the `.d.ts` files
+([more](/getting-started/troubleshooting#typescript-7)).
 
 - **Errors in your code** are reported at your token, through the expansion's source map
   and the rewrites before it (HKT `F<A>`, comprehensions).

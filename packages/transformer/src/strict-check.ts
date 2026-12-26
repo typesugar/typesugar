@@ -35,6 +35,7 @@ import {
   type ExpandedCheckFile,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
+import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
@@ -669,6 +670,18 @@ export function expandedCheckRegions(
       );
     },
   };
+}
+
+/** Without those of `program` that the suppression rules explain: for code a macro discarded (policy 8). */
+export function filterByRules(
+  diagnostics: readonly ts.Diagnostic[],
+  program: ts.Program
+): readonly ts.Diagnostic[] {
+  if (diagnostics.length === 0) return diagnostics;
+  if (getDiagnosticSuppressionRules().length === 0) registerAllDiagnosticSuppressionRules();
+  ensureTypeRewriteProviders();
+  const file = (name: string) => program.getSourceFile(name);
+  return filterDiagnostics(diagnostics, program.getTypeChecker(), file, { program });
 }
 
 /**

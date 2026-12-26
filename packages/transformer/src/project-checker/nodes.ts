@@ -47,11 +47,9 @@ export class Nodes {
     for (const [kind6, name] of Object.entries(HERITAGE)) {
       this.heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
     }
-    // The binder sets each `parent`, and the parser only a few unless it is told to. TypeScript 6
-    // binds every file when it makes a checker, and macros rely on it.
-    for (const file of program.getSourceFiles()) {
-      if (file.statements.length > 0 && !file.statements[0].parent) this.bind(file);
-    }
+    // As TypeScript 6 does when it makes a checker: a macro can read a `parent` before it asks
+    // anything, and the parser sets only a few.
+    program.getSourceFiles().forEach((file) => this.bind(file));
   }
 
   /** TypeScript 6's number for a kind; undefined for a kind it doesn't have. */
@@ -73,7 +71,7 @@ export class Nodes {
     if (!node) return undefined;
     const known = this.to7.get(node);
     if (known) return known;
-    const file = node.getSourceFile() as ts.SourceFile | undefined;
+    const file = node.getSourceFile() as ts.SourceFile | undefined; // none in a tree that isn't a file's
     if (!file || (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file)) {
       const at = file ? ` at ${placeOf(file, node.pos)}` : "";
       throw this.failures.record(
@@ -140,7 +138,6 @@ export class Nodes {
   private file(file: ts.SourceFile): Node7 {
     const known = this.files.get(file);
     if (known) return known;
-    this.bind(file);
     const file7 = this.failures.ask("reading a file", () =>
       this.program7.getSourceFile(file.fileName)
     );

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import nodeFs, * as fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { DiskTransformCache } from "../src/cache.js";
@@ -39,6 +39,28 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     const { output } = await cli("run", "a.ts", "--no-cache", "--verbose");
     expect(output).toContain("got 2");
     expect(output).not.toContain(HIT);
+  });
+
+  it("is of one TypeScript: 6, or the 7 that the project has", async () => {
+    const { cli, dir } = project("typescript", FILES);
+    const run = async () => (await cli("run", "a.ts", "--verbose")).output.includes(HIT);
+    await run();
+    expect(await run()).toBe(true);
+
+    // Put there without a package manager, whose list of what is installed would show it.
+    const seven = createRequire(import.meta.url).resolve("typescript-7/package.json");
+    const manifest = JSON.parse(fs.readFileSync(seven, "utf-8"));
+    const own = path.join(dir, "node_modules/typescript");
+    const platform = `@typescript/typescript-${process.platform}-${process.arch}`;
+    const real = path.dirname(createRequire(seven).resolve(`${platform}/package.json`));
+    fs.mkdirSync(own, { recursive: true });
+    fs.mkdirSync(path.join(dir, "node_modules/@typescript"));
+    fs.symlinkSync(real, path.join(dir, "node_modules", platform), "junction");
+    for (const version of ["7.1.90", "7.1.91"]) {
+      fs.writeFileSync(path.join(own, "package.json"), JSON.stringify({ ...manifest, version }));
+      expect(await run(), version).toBe(false);
+      expect(await run(), version).toBe(true);
+    }
   });
 
   it("is where --cache says", async () => {

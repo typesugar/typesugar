@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { resolveModuleInProgram } from "@typesugar/core";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
 
@@ -52,6 +53,20 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
 }
 
 /**
+ * The modules that `file` names in a comment and nowhere else, as an instance does that is
+ * tagged `@impl import("./show.js").Show<Dot>`. To TypeScript, that file doesn't import them.
+ * An example in prose counts too: at worst a file is expanded again that didn't need it.
+ */
+export function modulesInComments(file: ts.SourceFile): readonly string[] {
+  if (!file.text.includes("import(")) return [];
+  const names = new Set<string>();
+  for (const [, , name] of file.text.matchAll(/\bimport\(\s*(["'])([^"'\n]+)\1\s*\)/g))
+    names.add(name);
+  if (names.size > 0) for (const { text } of moduleSpecifiersIn(file)) names.delete(text);
+  return [...names];
+}
+
+/**
  * The module that TypeScript imports for the JSX in `file`, unwritten: `react/jsx-runtime`.
  * Undefined for a file without, or one whose JSX calls a function that is in scope.
  */
@@ -83,6 +98,17 @@ export function declaresForOthers(file: ts.SourceFile): boolean {
 
 const isInstalled = (file: ts.SourceFile): boolean => file.fileName.includes("node_modules");
 
+/** The files of {@link modulesInComments}, for a file that isn't of an installed package. */
+export function namedInComments(
+  program: ts.Program,
+  file: ts.SourceFile
+): readonly ts.SourceFile[] {
+  if (isInstalled(file)) return [];
+  return modulesInComments(file).flatMap(
+    (name) => resolveModuleInProgram(program, name, file) ?? []
+  );
+}
+
 /**
  * The project's files that every file of `program` may rest on: those that
  * declare something for others, and what these import, directly or not.
@@ -102,6 +128,7 @@ export function filesForAll(program: ts.Program): ReadonlySet<ts.SourceFile> {
       const to = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
       if (to && !isInstalled(to)) found.add(to);
     }
+    for (const to of namedInComments(program, file)) if (!isInstalled(to)) found.add(to);
   }
   return found;
 }

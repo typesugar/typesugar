@@ -959,6 +959,20 @@ export class HygieneContext {
   }
 
   /**
+   * What `make` gives. The names made after it are numbered as if it had made none, so they can be
+   * the same: only for code that no code made later is in one scope with.
+   */
+  withoutCounting<T>(make: () => T): T {
+    const { scopeCounter, globalCounter } = this;
+    try {
+      return make();
+    } finally {
+      this.scopeCounter = scopeCounter;
+      this.globalCounter = globalCounter;
+    }
+  }
+
+  /**
    * Create a hygienic identifier. If called within a scope, the name is
    * mangled to prevent capture. The same name within the same scope always
    * returns the same mangled name.

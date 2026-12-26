@@ -12,7 +12,7 @@ type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
 type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
 
 /** Taken before `typesugar fix` has `ts.sys` serve its edits (`installOverlay`): 7 reads the disk. */
-const readDisk = ts.sys.readFile.bind(ts.sys);
+export const readDisk = ts.sys.readFile.bind(ts.sys);
 
 /** 7's program for the same files; the reason in words if it wouldn't be the same program. */
 export function openProgram(
@@ -64,7 +64,10 @@ export function openProgram(
     : program7;
 }
 
-const canonical = (name: string): string =>
+/** Is it a file of an installed package? A linked package's files have their real path. */
+export const isInstalled = (name: string): boolean => /[\\/]node_modules[\\/]/.test(name);
+
+export const canonical = (name: string): string =>
   ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase();
 
 function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.SourceFile> {
@@ -118,9 +121,7 @@ const canHoldJsx = (file: ts.SourceFile): boolean =>
 
 /** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
 const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
-  program
-    .getSourceFiles()
-    .filter((f) => isProjectSource(program, f) || !f.fileName.includes("node_modules"));
+  program.getSourceFiles().filter((f) => isProjectSource(program, f) || !isInstalled(f.fileName));
 
 /**
  * The imports that lead 7 to another file than typesugar, with where they lead typesugar.

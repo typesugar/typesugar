@@ -21,6 +21,7 @@ import {
   packageOfSpecifier,
   cloneNodeDeep,
   isProjectSource,
+  eraseStatement,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -408,6 +409,9 @@ export function runsReexportingFile(
  *
  * When `stillRuns` says that the file of a trimmed import still runs, `import
  * "./file"` stays, also beside an import of types, which TypeScript drops.
+ *
+ * `keepsCalls`: the type check reads calls that the JavaScript doesn't have (`pipe(…)`), so it
+ * reads each import as written.
  */
 export function cleanupMacroImports(
   factory: ts.NodeFactory,
@@ -418,8 +422,11 @@ export function cleanupMacroImports(
   statements: ts.Statement[],
   verbose: boolean,
   appliedTagNames: ReadonlySet<string> = new Set(),
-  stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false
+  stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false,
+  keepsCalls = false
 ): ts.Statement[] {
+  const leave = (written: ts.ImportDeclaration, left: ts.Statement): ts.Statement =>
+    keepsCalls && left !== written ? eraseStatement(written, left) : left;
   if (macroImportSpecifiers.size === 0 && appliedTagNames.size === 0) return statements;
 
   const stillReferenced = collectValueReferences(statements);
@@ -528,7 +535,10 @@ export function cleanupMacroImports(
       if (kept.length === 0) {
         const { modifiers, moduleSpecifier, attributes } = stmt;
         result.push(
-          factory.updateImportDeclaration(stmt, modifiers, undefined, moduleSpecifier, attributes)
+          leave(
+            stmt,
+            factory.updateImportDeclaration(stmt, modifiers, undefined, moduleSpecifier, attributes)
+          )
         );
         continue;
       }
@@ -554,7 +564,7 @@ export function cleanupMacroImports(
       // banners, JSDoc) attached to a placeholder that prints nothing else;
       // dropping the statement would lose them or reattach them inside the
       // next (injected) import's braces.
-      result.push(commentPlaceholderFor(factory, stmt));
+      result.push(leave(stmt, commentPlaceholderFor(factory, stmt)));
       continue;
     }
 
@@ -580,7 +590,7 @@ export function cleanupMacroImports(
       console.log(`[typesugar] Trimmed macro specifiers from import: "${moduleSpec}"`);
     }
 
-    result.push(newImport);
+    result.push(leave(stmt, newImport));
   }
 
   return result;

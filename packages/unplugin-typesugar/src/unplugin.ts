@@ -17,7 +17,11 @@ import {
   type TransformationPipeline,
 } from "@typesugar/transformer";
 import { computeCacheConfigKey } from "@typesugar/transformer/cache";
-import { assertSupportedTypeScript, config as typesugarConfig } from "@typesugar/core";
+import {
+  assertSupportedTypeScript,
+  config as typesugarConfig,
+  typeScriptParentheses,
+} from "@typesugar/core";
 import remapping, { type SourceMapInput } from "@ampproject/remapping";
 
 export interface TypesugarPluginOptions {
@@ -188,6 +192,7 @@ function toJavaScript(code: string, file: string, options: ts.CompilerOptions) {
   const isCts = file.endsWith(".cts");
   const result = ts.transpileModule(code, {
     fileName: isCts ? file.replace(/\.cts$/, ".ts") : file,
+    transformers: { after: [typeScriptParentheses()] },
     compilerOptions: {
       ...compilerOptions,
       module: isCts ? ts.ModuleKind.Preserve : ts.ModuleKind.ESNext,

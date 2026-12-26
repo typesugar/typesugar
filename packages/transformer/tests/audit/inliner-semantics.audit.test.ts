@@ -16,6 +16,7 @@
  */
 
 import { describe, it, expect } from "vitest";
+import * as ts from "typescript";
 import { transformOne, exportLine, errors, EQ_TYPECLASS } from "./_harness.js";
 
 const POINT_EQ = `
@@ -356,7 +357,7 @@ export const r = nearNum.near(x, y);
     expect(exportLine(result.code, "r")).toBe("export const r = Math.abs(x - y) <= 0.5;");
   });
 
-  it("a `this` parameter with an extra argument still aligns (IIFE)", () => {
+  it("a `this` parameter with an extra argument still aligns", () => {
     const result = transformOne(`
 /** @typeclass */
 interface Near<A> { near(a: A, b: A, eps?: number): boolean; }
@@ -369,6 +370,70 @@ export const r = nearNum.near(x, y, 0.1);
 `);
     const line = exportLine(result.code, "r")!;
     expect(line).not.toContain("Math.abs(y - 0.1)");
-    expect(line).toBe("export const r = ((a, b) => { return Math.abs(a - b) < 1; })(x, y, 0.1);");
+    expect(line).toBe("export const r = Math.abs(x - y) < 1;");
+  });
+});
+
+describe("a method with fewer parameters than its typeclass gives it", () => {
+  const code = transformOne(`
+/** @typeclass */
+interface Tag<A> { is(a: A, b: A): boolean; add(a: A, ...more: number[]): number; both(a: A, b?: A): number; later(a: A, b: A): Promise<string>; }
+/** @impl Tag<number> */
+const tagNum: Tag<number> = {
+  is: () => true,
+  add: (a) => a,
+  both: (a, b = 1) => a + b,
+  later: async (a) => { await null; return "a" + a; },
+};
+export const log: string[] = [];
+const say = (n: number): number => { log.push("say " + n); return n; };
+export const plain = tagNum.is(1, 2);
+export const called = tagNum.is(say(1), say(2));
+export const more = tagNum.add(3, say(4), 5);
+export const spread = (ns: number[]) => tagNum.add(6, ...ns);
+export const later = tagNum.later(7, say(8));
+const two: [number, number] = [9, 10], one: [number] = [11], some: [number, number?] = [12];
+export const both = tagNum.both(...two);
+export const alone = tagNum.add(...one);
+export const tooMany = tagNum.add(...two);
+export const unsure = tagNum.both(...some);
+`).code;
+
+  it("is given no more arguments than it takes, as TypeScript asks", () => {
+    const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, types: [] };
+    const host = ts.createCompilerHost(options);
+    const { getSourceFile } = host;
+    host.getSourceFile = (name, ...rest) =>
+      name === "main.ts"
+        ? ts.createSourceFile(name, code, ts.ScriptTarget.ES2022, true)
+        : getSourceFile(name, ...rest);
+    const program = ts.createProgram(["main.ts"], options, host);
+    const found = program.getSemanticDiagnostics(program.getSourceFile("main.ts"));
+    expect(found.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\\n"))).toEqual([]);
+    expect(exportLine(code, "plain")).toBe("export const plain = true;");
+    // Nothing takes `say(2)`, but it must run: the method is called.
+    expect(exportLine(code, "called")).toBe("export const called = tagNum.is(say(1), say(2));");
+    // A tuple says how many a spread holds.
+    const isCalled = (name: string) => exportLine(code, name)!.includes("tagNum.");
+    expect(["both", "alone", "tooMany", "unsure"].map(isCalled)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("still has every argument evaluated, once and in order", async () => {
+    const compilerOptions = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 };
+    const made: Record<string, any> = {};
+    new Function("exports", ts.transpileModule(code, { compilerOptions }).outputText)(made);
+    expect(made.log).toEqual(["say 1", "say 2", "say 4", "say 8"]);
+    expect([made.called, made.more, made.spread([1, 2]), await made.later]).toEqual([
+      true,
+      3,
+      6,
+      "a7",
+    ]);
+    expect([made.both, made.alone, made.tooMany, made.unsure]).toEqual([19, 11, 9, 13]);
   });
 });

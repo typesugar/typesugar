@@ -4,7 +4,7 @@
  */
 
 import * as ts from "typescript";
-import { startsWithLabelValueTag } from "@typesugar/core";
+import { startsWithLabelValueTag, type RawSourceMap } from "@typesugar/core";
 import { diagnosticAsWritten, type WrittenText } from "@typesugar/transformer-core";
 import { preprocessDiagnosticIn } from "./label-expression-gate.js";
 import { rewriteHKTTypeReferences } from "./hkt-rewriter.js";
@@ -16,6 +16,8 @@ export interface TextLayer {
   readonly from: string;
   readonly to: string;
   toOriginal(pos: number): number | null;
+  /** The same as a source map. */
+  readonly map: RawSourceMap | null;
 }
 
 export interface LayeredText extends WrittenText {
@@ -109,7 +111,8 @@ export class WrittenTexts {
 
 function rewriteLayer(rw: TextRewrite | undefined): TextLayer[] {
   if (!rw || rw.source === rw.original) return [];
-  return [{ from: rw.source, to: rw.original, toOriginal: (pos) => rw.mapper.toOriginal(pos) }];
+  const { source: from, original: to, mapper, map } = rw;
+  return [{ from, to, map, toOriginal: (pos) => mapper.toOriginal(pos) }];
 }
 
 function kindLayer(fileName: string, source: string | undefined): TextLayer[] {
@@ -117,5 +120,5 @@ function kindLayer(fileName: string, source: string | undefined): TextLayer[] {
   const { changed, map, code } = rewriteHKTTypeReferences(source, fileName);
   if (!changed || !map) return [];
   const mapper = createPositionMapper(map, source, code);
-  return [{ from: code, to: source, toOriginal: (pos) => mapper.toOriginal(pos) }];
+  return [{ from: code, to: source, map, toOriginal: (pos) => mapper.toOriginal(pos) }];
 }

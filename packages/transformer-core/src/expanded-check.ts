@@ -28,7 +28,9 @@
  *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
  *    source as written references (resolved through A's checker).
- * 6. Syntax errors come from A; a file with one gets no B diagnostics.
+ * 6. Syntax errors come from A; a file with one gets no B diagnostics. Where
+ *    the project's own TypeScript makes B, a file the macros left alone has its
+ *    syntax errors from there: it can know syntax that TypeScript 6 doesn't.
  * 7. Duplicates (same code, span and message once mapped) collapse to one.
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
@@ -36,6 +38,8 @@
  * 9. `erasableSyntaxOnly` is about the source: TS1294 is read from the syntax
  *    of A's text, and B's own, which also has the namespaces of generated
  *    companions, is dropped.
+ * 10. A JavaScript file can't hold the types that generated code has in a
+ *    TypeScript one: errors about a parameter without one there are dropped.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
  * not part of the public API. Browser-safe: no Node.js modules.
@@ -59,6 +63,7 @@ import {
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
+import type { ErrorsIfOptional } from "./structural-uses.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
 
 /** One expanded file: its printed text and how to map it back. */
@@ -69,6 +74,8 @@ export interface ExpandedCheckFile {
   readonly map: () => RawSourceMap | null;
   /** The printed span of each macro output root (origin-tags.ts), made on demand. */
   readonly origins?: () => readonly OriginSpan[];
+  /** The TypeScript that the JavaScript is written from, where that isn't `text`: what is erased is gone. */
+  readonly erased?: { readonly text: string; readonly map: () => RawSourceMap | null };
   /** Which of its member reads the JavaScript doesn't have (core's erased-expression.ts). */
   readonly erasedReads?: () => ErasedReads | undefined;
   /**
@@ -93,7 +100,8 @@ export type ExpandedDropReason =
   | "syntax-error-in-file"
   | "duplicate"
   | "reported-in-discarded-code"
-  | "read-from-the-source";
+  | "read-from-the-source"
+  | "no-types-in-javascript";
 
 export interface CheckExpandedProgramParams {
   /** Program A, which the expansion was made from. */
@@ -156,6 +164,8 @@ export interface CheckExpandedProgramParams {
   readonly mapPositions?: boolean;
   /** The program B reuses SourceFiles and resolutions from (default: `program`). */
   readonly reuse?: ts.Program;
+  /** Makes program B. Default: with TypeScript 6. */
+  readonly makeProgram?: (request: ExpandedProgramRequest) => ExpandedProgram;
 }
 
 export interface CheckExpandedProgramResult {
@@ -173,6 +183,33 @@ export interface CheckExpandedProgramResult {
    * filter (`keepAtProgramPosition`) and `filterRaw` are not counted here.
    */
   readonly unaccounted: readonly ts.Diagnostic[];
+}
+
+/** What program B is made from. */
+export interface ExpandedProgramRequest {
+  /** Program A. */
+  readonly program: ts.Program;
+  readonly rootNames: readonly string[];
+  readonly options: ts.CompilerOptions;
+  /** Serves the expanded text over A's. */
+  readonly host: ts.CompilerHost;
+  /** The expanded text of a file; undefined for one the macros left alone. */
+  readonly expandedText: (fileName: string) => string | undefined;
+  /**
+   * Whether `@ts-ignore` and `@ts-expect-error` are to do nothing in this file. Policy 4: the
+   * printer keeps such a comment, but not always on the line above the code it was written over,
+   * so B would apply it to the wrong line. It is applied as written instead.
+   */
+  readonly withoutDirectives: (fileName: string) => boolean;
+  /** The program that SourceFiles and resolutions can be taken from. */
+  readonly reuse: ts.Program | undefined;
+}
+
+/** Program B: TypeScript 6's, or an equivalent that the project's own TypeScript answers. */
+export interface ExpandedProgram {
+  readonly program: ts.Program;
+  /** See {@link ErrorsIfOptional}. Default: TypeScript 6 is asked. */
+  readonly errorsIfOptional?: ErrorsIfOptional;
 }
 
 /** B's unused-binding codes that policy 5 reads. */
@@ -313,6 +350,91 @@ function nodesAt(sf: ts.SourceFile, pos: number): ts.Node[] {
   }
 }
 
+/** How many names around it {@link counterpartOf} tries. */
+const NAMES_TRIED = 16;
+
+/**
+ * The node of `target` that the one at `start` of `file` was, when no token of it is in the source
+ * map: the same child of the same node, found from a name beside it (`load`, in
+ * `load("/x", () => {})`). Nothing where the two differ on the way.
+ */
+function counterpartOf(
+  file: ts.SourceFile,
+  start: number,
+  length: number,
+  target: ts.SourceFile,
+  sourceOf: (pos: number) => number | undefined
+): ts.Node | undefined {
+  const path = nodesAt(file, start);
+  const isAt = (n: ts.Node) => n.getStart(file) === start && !isStatementList(n);
+  let last = path.findIndex((n) => isAt(n) && n.end === start + length);
+  if (last < 0) last = path.length - 1;
+  if (!isAt(path[last])) return undefined;
+
+  let tried = 0;
+  for (let i = last - 1; i > 0 && !isStatementList(path[i]); i--) {
+    const names: ts.Node[] = [];
+    const collect = (n: ts.Node): void => {
+      if (n === path[i + 1] || names.length >= NAMES_TRIED) return;
+      if (ts.isIdentifier(n) || ts.isLiteralExpression(n)) names.push(n);
+      else ts.forEachChild(n, collect);
+    };
+    collect(path[i]);
+    for (const name of names) {
+      if (tried++ >= NAMES_TRIED) return undefined;
+      const src = sourceOf(name.getStart(file));
+      if (src === undefined) continue;
+      // Up from the name to the node around both, in each, and down again.
+      let there = nodesAt(target, src).pop();
+      let here = nodesAt(file, name.getStart(file)).pop();
+      while (here && there && here !== path[i] && here.kind === there.kind) {
+        here = ancestorIn(file, here);
+        there = ancestorIn(target, there);
+      }
+      // `map(o, f)`, for `o.map(f)`.
+      if (here && ts.isCallExpression(here) && there && ts.isPropertyAccessExpression(there)) {
+        const call = ancestorIn(target, there);
+        if (call && ts.isCallExpression(call) && call.expression === there) there = call;
+      }
+      if (here !== path[i] || here.kind !== there?.kind) continue;
+      for (let k = i; there && k < last; k++) {
+        there = sameChild(path[k], path[k + 1], there);
+      }
+      if (there) return there;
+    }
+  }
+  return undefined;
+}
+
+/** The child of `other` that `child` is of `parent`, if they have as many and it is of that kind. */
+function sameChild(parent: ts.Node, child: ts.Node, other: ts.Node): ts.Node | undefined {
+  if (
+    ts.isCallExpression(parent) &&
+    ts.isCallExpression(other) &&
+    ts.isPropertyAccessExpression(other.expression) &&
+    !ts.isPropertyAccessExpression(parent.expression) &&
+    parent.arguments.length === other.arguments.length + 1
+  ) {
+    // The receiver of a method call became the first argument.
+    const found = other.arguments[parent.arguments.indexOf(child as ts.Expression) - 1];
+    return found?.kind === child.kind ? found : undefined;
+  }
+  const [children, others] = [parent, other].map((n) => {
+    const all: ts.Node[] = [];
+    ts.forEachChild(n, (c) => void all.push(c));
+    return all;
+  });
+  const found = others[children.indexOf(child)];
+  return children.length === others.length && found?.kind === child.kind ? found : undefined;
+}
+
+/** The node around `n`, which may be of a file without parent links. */
+function ancestorIn(file: ts.SourceFile, n: ts.Node): ts.Node | undefined {
+  if (n.parent) return n.parent;
+  const path = nodesAt(file, n.getStart(file));
+  return path[path.indexOf(n) - 1];
+}
+
 function isStatementList(n: ts.Node): boolean {
   return (
     ts.isSourceFile(n) ||
@@ -372,8 +494,43 @@ export function reusableSourceFile(
   return file?.redirectInfo?.unredirected ?? file;
 }
 
+/** Policy 10: a parameter, a rest parameter or a binding is implicitly `any`. */
+const UNTYPED_NAME: ReadonlySet<number> = new Set([7006, 7019, 7031]);
+
+/** The name of the parameter or binding at `start`, however the text around it is laid out. */
+function nameAt(text: string, start: number): string | undefined {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true);
+  scanner.setText(text, start);
+  const first = scanner.scan();
+  const token = first === ts.SyntaxKind.DotDotDotToken ? scanner.scan() : first;
+  return token >= ts.SyntaxKind.Identifier ? scanner.getTokenValue() : undefined;
+}
+
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
+
+/** Program B by TypeScript 6. Only changed files are parsed and bound again. */
+function makeProgram(request: ExpandedProgramRequest): ExpandedProgram {
+  const { host: base, reuse } = request;
+  const host: ts.CompilerHost = Object.create(base);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
+    const text = base.readFile(fileName);
+    if (text === undefined) {
+      // A host that makes SourceFiles it can't read as text (an in-memory
+      // host's empty lib files).
+      return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
+    }
+    const old = reuse && reusableSourceFile(reuse, fileName);
+    if (old?.text === text) return old;
+    const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+    // On a SourceFile made here, never on one that A owns.
+    if (request.withoutDirectives(fileName) && commentDirectives(sf).length > 0) {
+      (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
+    }
+    return sf;
+  };
+  return { program: ts.createProgram(request.rootNames, request.options, host, reuse) };
+}
 
 /**
  * Type-check the expanded program and report its diagnostics at the source
@@ -403,37 +560,16 @@ export function checkExpandedProgram(
   Object.assign(host, {
     fileExists: (f: string) => lookup(f) !== undefined || base.fileExists(f),
     readFile,
-    getSourceFile: (
-      fileName: string,
-      languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
-      onError?: (message: string) => void,
-      shouldCreate?: boolean
-    ): ts.SourceFile | undefined => {
-      const text = readFile(fileName);
-      if (text === undefined) {
-        // A host that makes SourceFiles it can't read as text (an in-memory
-        // host's empty lib files).
-        return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
-      }
-      const old = reuse && reusableSourceFile(reuse, fileName);
-      if (old?.text === text) return old;
-      const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
-      // Policy 4: the printer keeps a directive comment but not always on
-      // the line above the code it was written over, so B would apply it to
-      // the wrong line. B's own directives are cleared (a SourceFile made
-      // here, never one A owns) and policy 4 applies them as written.
-      if (mapPositions && lookup(fileName) !== undefined && commentDirectives(sf).length > 0) {
-        (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
-      }
-      return sf;
-    },
   });
-  const B = ts.createProgram(
-    params.rootNames ?? A.getRootFileNames(),
-    copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
+  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeProgram)({
+    program: A,
+    rootNames: params.rootNames ?? A.getRootFileNames(),
+    options: copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
-    reuse
-  );
+    expandedText: lookup,
+    withoutDirectives: (f) => mapPositions && lookup(f) !== undefined,
+    reuse,
+  });
 
   const dropped: Array<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }> = [];
   const generated = new Set<ts.Diagnostic>();
@@ -444,6 +580,7 @@ export function checkExpandedProgram(
   const aSyntax: ts.Diagnostic[] = [];
   for (const sf of A.getSourceFiles()) {
     if (sf.isDeclarationFile || !inScope(sf.fileName)) continue;
+    if (params.makeProgram && lookup(sf.fileName) === undefined) continue;
     const ds = A.getSyntacticDiagnostics(sf);
     if (ds.length > 0) {
       syntaxBroken.add(key(sf.fileName));
@@ -458,7 +595,14 @@ export function checkExpandedProgram(
     // Every file, as getPreEmitDiagnostics (which skips declaration files
     // under skipLibCheck itself), or only the files asked for.
     if (!inScope(sf.fileName)) continue;
-    const ds = [...B.getSyntacticDiagnostics(sf), ...B.getSemanticDiagnostics(sf)];
+    const syntax = B.getSyntacticDiagnostics(sf);
+    let ds = [...syntax, ...B.getSemanticDiagnostics(sf)];
+    if (params.makeProgram && syntax.length > 0 && lookup(sf.fileName) === undefined) {
+      // As written: policy 6, with the syntax that the project's TypeScript knows.
+      syntaxBroken.add(key(sf.fileName));
+      raw.push(...syntax);
+      ds = ds.slice(syntax.length);
+    }
     if (syntaxBroken.has(key(sf.fileName))) {
       for (const d of ds) dropped.push({ diagnostic: d, reason: "syntax-error-in-file" });
       continue;
@@ -484,7 +628,15 @@ export function checkExpandedProgram(
   const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
   const erasedReads = (fileName: string) => params.expanded.get(key(fileName))?.erasedReads?.();
   const answered = new Set<ts.Diagnostic>();
-  const left = survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads, answered);
+  const left = survivingMemberDiagnostics({
+    A,
+    B,
+    inScope: unbroken,
+    reported: raw,
+    erasedReads,
+    answered,
+    errorsIfOptional,
+  });
   raw = [...raw.filter((d) => !answered.has(d)), ...left];
 
   if (!mapPositions) {
@@ -748,6 +900,16 @@ export function checkExpandedProgram(
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
 
+    // Policy 10. A generated name can be placed at a token of the source, which is another name.
+    if (
+      UNTYPED_NAME.has(d.code) &&
+      /\.[cm]?jsx?$/.test(aFile.fileName) &&
+      (placed.generated || nameAt(d.file.text, d.start) !== nameAt(targetText, placed.start))
+    ) {
+      dropped.push({ diagnostic: d, reason: "no-types-in-javascript" });
+      continue;
+    }
+
     let aDiag: ts.Diagnostic;
     let result: ts.Diagnostic;
     if (targetIsWritten) {
@@ -927,10 +1089,13 @@ export function placementInSource(
   map: RawSourceMap | null,
   written: string
 ): (start: number, length: number) => ts.TextSpan {
-  const file = ts.createSourceFile(fileName, expandedText, ts.ScriptTarget.Latest, false);
+  const parsed = (text: string) =>
+    ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
+  const file = parsed(expandedText);
+  const source = parsed(written);
   const fm = map && buildFileMap(map, expandedText, written);
   return (start, length) => {
-    const placed = placeInSource({ file, start, length }, fm, [], written);
+    const placed = placeInSource({ file, start, length }, fm, [], written, source);
     return { start: placed.start, length: placed.length };
   };
 }
@@ -1042,6 +1207,29 @@ function placeInSource(
     }
   }
 
+  // All that an invocation became (`(x) => f(g(x))`): the invocation. Its span is from the first
+  // name or literal to the last. Of nested ones, the outermost.
+  const isParentheses = (from: number, to: number): boolean =>
+    /^[\s()]*$/.test(bFile.text.slice(from, to));
+  const whole = origins
+    .filter((o) => start <= o.genStart && o.genEnd <= start + length)
+    .filter((o) => isParentheses(start, o.genStart) && isParentheses(o.genEnd, start + length))
+    .sort((a, b) => a.start - b.start || b.end - a.end)[0];
+  if (whole) {
+    const { start: src, end } = whole;
+    const ends = lowerBound(fm.generated, whole.genEnd);
+    const hasSource = fm.original
+      .slice(at, ends)
+      .some((from, i) => isToken(at + i) && src <= from && from < end);
+    return {
+      start: src,
+      length: end - src,
+      generated: !hasSource,
+      origin: whole,
+      snippet: hasSource ? undefined : snippet(),
+    };
+  }
+
   // The node that starts there is one the expansion kept (re-wrapped, so
   // its first character moved: `= {` printed as `= ({`): the source node of
   // the same kind around its first token.
@@ -1066,6 +1254,18 @@ function placeInSource(
         }
         break;
       }
+    }
+  }
+
+  // One without a name or literal, `() => {}`: by its place in the code around it.
+  if (targetFile && !fm.generated.some((pos, i) => i >= at && pos < start + length && isToken(i))) {
+    const same = counterpartOf(bFile, start, length, targetFile, (pos) => {
+      const i = lowerBound(fm.generated, pos);
+      return fm.generated[i] === pos && inInvocation(fm.original[i]) ? fm.original[i] : undefined;
+    });
+    if (same) {
+      const src = same.getStart(targetFile);
+      return { start: src, length: same.end - src, generated: false, origin };
     }
   }
 
@@ -1366,13 +1566,38 @@ function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
  */
 type DiscardedSpan = [number, number, boolean];
 
+/** The module of `st` if there is none, or else the names that it doesn't export. */
+function unresolvedIn(A: ts.Program, sf: ts.SourceFile, st: ts.ImportDeclaration): ts.Node[] {
+  const { moduleSpecifier, importClause } = st;
+  if (!ts.isStringLiteral(moduleSpecifier)) return [];
+  const { getResolvedModule } = A as unknown as {
+    getResolvedModule(
+      file: ts.SourceFile,
+      name: string,
+      mode: ts.ResolutionMode
+    ): { resolvedModule?: ts.ResolvedModule } | undefined;
+  };
+  const checker = A.getTypeChecker();
+  const mode = A.getModeForUsageLocation(sf, moduleSpecifier);
+  if (!getResolvedModule(sf, moduleSpecifier.text, mode)?.resolvedModule) {
+    // `declare module "name"` needs no file.
+    return checker.getSymbolAtLocation(moduleSpecifier) ? [] : [moduleSpecifier];
+  }
+  const names = importClause?.namedBindings;
+  if (!names || !ts.isNamedImports(names)) return [];
+  return names.elements.filter(({ name }) => {
+    const alias = checker.getSymbolAtLocation(name);
+    return alias && !checker.getAliasedSymbol(alias).declarations?.length;
+  });
+}
+
 /**
  * Policy 8: per expanded file (keys), the spans of A's text a macro dropped
  * from its output: an argument or type argument of a tagged call, the body
  * of a tagged labeled statement, or a whole statement (not an import),
  * none of whose tokens the expansion's map covers and which holds an
- * identifier; and a decorator outside every invocation that the printer
- * dropped (plain).
+ * identifier; and, plain, a decorator outside every invocation that the
+ * printer dropped, and what leads nowhere in an import that went.
  */
 function discardedSpans(
   A: ts.Program,
@@ -1432,7 +1657,12 @@ function discardedSpans(
       if (isStatementList(n)) {
         const statements = (n as { statements?: ts.NodeArray<ts.Statement> }).statements ?? [];
         for (const st of statements) {
-          if (ts.isImportDeclaration(st) || ts.isImportEqualsDeclaration(st)) continue;
+          if (ts.isImportDeclaration(st)) {
+            if (covered(st.getStart(sf), st.end)) continue;
+            for (const n of unresolvedIn(A, sf, st)) spans.push([n.getStart(sf), n.end, true]);
+            continue;
+          }
+          if (ts.isImportEqualsDeclaration(st)) continue;
           if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) {
             considerDecorators(st);
             continue;

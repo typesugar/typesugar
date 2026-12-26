@@ -195,7 +195,8 @@ describe("loaded twice on one project (tsconfig plugin + the VS Code extension's
     } as unknown as ts.server.PluginCreateInfo;
     const proxy2 = init({ typescript: ts }).create(second);
     expect(proxy2).toBe(first.proxy);
-    expect(first.served(main)).toContain(`["id"]`);
+    const hints = first.proxy.provideInlayHints(main, { start: 0, length: 200 }, {});
+    expect(hints.map((hint) => hint.text)).toEqual([`= ["id"]`]);
   });
 });
 
@@ -228,34 +229,40 @@ describe("macro-expansion inlay hints", () => {
 describe("comptimeInEditor comes only from the editor, never from the repository's tsconfig", () => {
   const SRC = `import { comptime } from "@typesugar/macros";\nexport const a = comptime(() => 40 + 2);\n`;
 
+  type Project = ReturnType<typeof createProject>;
+  /** The values that the editor shows after the calls. */
+  const values = ({ proxy }: Project, main: string) =>
+    proxy.provideInlayHints(main, { start: 0, length: SRC.length }, {}).map((hint) => hint.text);
+
   it("is honoured when the editor supplied it (plugin config not present in tsconfig)", () => {
     const main = path.join(VDIR, "ed-ct-editor.ts");
-    const { served } = createProject(new Map([[main, SRC]]), {
+    const project = createProject(new Map([[main, SRC]]), {
       config: { name: "@typesugar/ts-plugin", comptimeInEditor: true },
     });
-    expect(served(main)).toMatch(/=\s*42/);
+    expect(values(project, main)).toEqual(["= 42"]);
   });
 
   it("is ignored when the repository's own tsconfig plugin entry sets it", () => {
     const main = path.join(VDIR, "ed-ct-tsconfig.ts");
     const entry = { name: "@typesugar/transformer/language-service", comptimeInEditor: true };
-    const { served } = createProject(new Map([[main, SRC]]), {
+    const project = createProject(new Map([[main, SRC]]), {
       config: entry,
       tsconfigPlugins: [entry],
     });
-    expect(served(main)).toContain("comptime(");
+    expect(values(project, main)).toEqual([]);
   });
 
   it("follows onConfigurationChanged (the editor toggling the setting) at runtime", () => {
     const main = path.join(VDIR, "ed-ct-runtime.ts");
-    const { served, pluginModule, project } = createProject(new Map([[main, SRC]]));
-    expect(served(main)).toContain("comptime(");
+    const all = createProject(new Map([[main, SRC]]));
+    const { pluginModule, project } = all;
+    expect(values(all, main)).toEqual([]);
     project.markAsDirty.mockClear();
     pluginModule.onConfigurationChanged!({ comptimeInEditor: true });
     expect(project.markAsDirty).toHaveBeenCalled();
-    expect(served(main)).toMatch(/=\s*42/);
+    expect(values(all, main)).toEqual(["= 42"]);
     pluginModule.onConfigurationChanged!({ comptimeInEditor: false });
-    expect(served(main)).toContain("comptime(");
+    expect(values(all, main)).toEqual([]);
   });
 });
 

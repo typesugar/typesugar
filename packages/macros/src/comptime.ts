@@ -39,7 +39,7 @@ import * as nodePath from "node:path";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
-import { jsValueToExpression, sourceTextOf } from "@typesugar/core";
+import { checkAsWritten, jsValueToExpression, sourceTextOf } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
 import {
   isSyntheticNode,
@@ -785,6 +785,8 @@ export const comptimeMacro = defineExpressionMacro({
     let result = results.get(written);
     if (!result) {
       result = expandComptime(ctx, callExpr, args);
+      // The arguments ran as they are, in plain TypeScript.
+      if (result !== callExpr) checkAsWritten(result, { plain: args });
       results.set(written, result);
     }
     return result;
@@ -803,6 +805,9 @@ function expandComptime(
     );
     return callExpr;
   }
+
+  // Code that isn't in the JavaScript has no value to compute.
+  if (ctx.isOnlyChecked) return callExpr;
 
   if (!comptimeEvaluationEnabled) {
     // Editor hosts disable comptime so that opening a file never executes

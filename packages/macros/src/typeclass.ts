@@ -127,7 +127,7 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
+import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -1958,7 +1958,13 @@ export function registerHKTExpansion(
   hktName: string,
   concreteName: string
 ): void {
-  hktExpansionsFor(program).set(hktName, concreteName);
+  const expansions = hktExpansionsFor(program);
+  const before = expansions.get(hktName);
+  expansions.set(hktName, concreteName);
+  recordUndo(() => {
+    if (before === undefined) expansions.delete(hktName);
+    else expansions.set(hktName, before);
+  });
 }
 
 /**

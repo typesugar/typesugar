@@ -25,6 +25,7 @@ import * as os from "os";
 import { rewriteHKTTypeReferences, hasHKTPatterns } from "./hkt-rewriter.js";
 import {
   captureExpandedSource,
+  droppedTags,
   emitExpandedDeclarations,
   expandProgramSources,
   preprocessHKTForProgram as preprocessForProgram,
@@ -40,7 +41,7 @@ import {
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
-import { expandedCheckRegions, filterExpandedDiagnostics } from "./strict-check.js";
+import { expandedCheckRegions, filterByRules, filterExpandedDiagnostics } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -69,8 +70,13 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import { outputsOf, writeOutput, writeOutputs } from "./project-output.js";
 import {
+  type OutputOf7,
+  type ProgramOf7,
   ProjectCheckerError,
+  onlyDeclarations,
+  projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
 } from "./project-checker/index.js";
@@ -699,6 +705,17 @@ function stopIfUnanswered(...programs: ts.Program[]): void {
   }
 }
 
+/** TS9706. */
+const unanswered = ({ message }: ProjectCheckerError): ts.Diagnostic => ({
+  category: ts.DiagnosticCategory.Error,
+  code: TS9706.code,
+  source: "typesugar",
+  file: undefined,
+  start: undefined,
+  length: undefined,
+  messageText: message,
+});
+
 /** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
 function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
   const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
@@ -710,18 +727,6 @@ function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
     seen.add(file);
     return isCause(d) ? first : [...first, d];
   });
-}
-
-/** The error `tsc` reports for an output it can't write (TS5033). */
-function couldNotWrite(file: string, reason: string): ts.Diagnostic {
-  return {
-    category: ts.DiagnosticCategory.Error,
-    code: 5033,
-    file: undefined,
-    start: undefined,
-    length: undefined,
-    messageText: `Could not write file '${file}': ${reason}.`,
-  };
 }
 
 /**
@@ -740,12 +745,6 @@ function build(options: CliOptions): void {
   if (options.showSuppressedDiagnostics) {
     setDiagnosticSuppressionAuditMode(true);
   }
-
-  // Register built-in diagnostic suppression rules (same as language service
-  // for consistency). The expanded check registers none: it reads them only
-  // for A's errors in code a macro discarded (policy 8), and registers them
-  // then (rulesFilter below).
-  if (options.check !== "expanded") registerCliDiagnosticSuppressionRules();
 
   profiler.start("cli.build.total");
 
@@ -767,8 +766,20 @@ function build(options: CliOptions): void {
   // the expanded program.
   const diagnosticSetsFile = process.env.TYPESUGAR_DIAGNOSTIC_SETS || undefined;
   const measureSkipSourceCheck = process.env.TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK === "1";
-  if (measureSkipSourceCheck) options = { ...options, check: "expanded" };
+  // A project with TypeScript 7.1 is checked by that, which only sees the expanded code.
+  const makeProgram = projectProgramMaker(options.project, {
+    ...(options.command === "check" ? { noEmit: true } : {}),
+    ...(options.emitDeclarationOnly ? onlyDeclarations : {}),
+    ...(options.declarationDir ? { declarationDir: path.resolve(options.declarationDir) } : {}),
+  });
+  if (measureSkipSourceCheck || makeProgram) options = { ...options, check: "expanded" };
   const expandedMode = options.check === "expanded";
+
+  // Register built-in diagnostic suppression rules (same as language service
+  // for consistency). The expanded check registers none: it reads them only
+  // for A's errors in code a macro discarded (policy 8), and registers them
+  // then (filterByRules).
+  if (!expandedMode) registerCliDiagnosticSuppressionRules();
 
   // A tsconfig with `noEmit` makes `build` a check: program.emit() would be a
   // no-op, the macro transformer would never run, and nothing would be
@@ -936,8 +947,8 @@ function build(options: CliOptions): void {
   // Import bindings only the expansion references, whose unused-import
   // diagnostics are dropped (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReadonlySet<string>>();
-  if (noEmit || declarationOnly) {
-    // `check`: program.emit() is a no-op under noEmit, so the macro
+  if (noEmit || declarationOnly || makeProgram) {
+    // `check`, or the project's TypeScript writes: program.emit() is a no-op under noEmit, so the macro
     // transformer would never run and macro errors would go unreported.
     // Run it explicitly over every file emit would have transformed, and
     // keep the printed result.
@@ -953,7 +964,9 @@ function build(options: CliOptions): void {
       diagnosticSetsFile !== undefined ||
       expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
-    for (const [f, file] of expandProgramSources(program, transformerFactory, { print, after })) {
+    const javaScript = !noEmit && !declarationOnly;
+    const expansion = { print, after, javaScript };
+    for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
     profiler.end("cli.build.checkExpand");
@@ -985,15 +998,6 @@ function build(options: CliOptions): void {
 
   stopIfUnanswered(...programs);
 
-  // The rules, for A's diagnostics in code a macro discarded (policy 8) and,
-  // in the source mode, for the expanded program's own.
-  const rulesFilter = (ds: readonly ts.Diagnostic[], p: ts.Program): readonly ts.Diagnostic[] => {
-    if (ds.length === 0) return ds;
-    if (getDiagnosticSuppressionRules().length === 0) registerCliDiagnosticSuppressionRules();
-    ensureTypeRewriteProviders();
-    return filterDiagnostics(ds, p.getTypeChecker(), (fn) => p.getSourceFile(fn), { program: p });
-  };
-
   if (options.emitExpanded) {
     writeExpandedSources(
       options.emitExpanded,
@@ -1011,6 +1015,8 @@ function build(options: CliOptions): void {
 
   let allDiagnostics: ts.Diagnostic[];
   let expandedResult: CheckExpandedProgramResult | undefined;
+  /** Program B of the project's own TypeScript, which writes the output too. */
+  let program7: ProgramOf7 | undefined;
   const declarationDiagnostics: ts.Diagnostic[] = [];
   const emitDeclarationsUnless = (hasErrors: boolean): void => {
     // `.d.ts` from the expanded program. Its diagnostics (declaration-emit
@@ -1050,19 +1056,31 @@ function build(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => rulesFilter(ds, program),
+      filterDiscarded: (ds) => filterByRules(ds, program),
+      makeProgram: makeProgram && ((request) => (program7 = makeProgram(request))),
     });
+    if (program7) programs.push(program7.program);
     profiler.end("cli.build.expandedCheck");
     expandedResult = result;
     if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
     // A's emit diagnostics that are not about a source position (a file it
     // couldn't write); positioned ones are A's checks, which B replaces.
     const emitGlobal = emitDiagnostics.filter((d) => !d.file);
-    emitDeclarationsUnless(
-      [...result.diagnostics, ...preprocessorErrors, ...emitGlobal].some(
-        (d) => d.category === ts.DiagnosticCategory.Error
-      )
+    const hasErrors = [...result.diagnostics, ...preprocessorErrors, ...emitGlobal].some(
+      (d) => d.category === ts.DiagnosticCategory.Error
     );
+    if (!program7) emitDeclarationsUnless(hasErrors);
+    else if (!noEmit && !(projectOptions.noEmitOnError && hasErrors)) {
+      stopIfUnanswered(...programs);
+      profiler.start("cli.build.emit");
+      const kinds = { declarations: emitDeclarations, javaScript: !declarationOnly };
+      const outputs = outputsOf(program7, kinds, expandedSources, texts);
+      emitGlobal.push(...writeOutputs(host, outputs));
+      if (emitDeclarations) {
+        declarationDiagnostics.push(...droppedTags(program7.program, projectOptions));
+      }
+      profiler.end("cli.build.emit");
+    }
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
       ...result.diagnostics,
@@ -1142,15 +1160,7 @@ function build(options: CliOptions): void {
   stopIfUnanswered(...programs);
   let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
-    const unwritten: ts.Diagnostic[] = [];
-    for (const [file, text, bom, , ...rest] of heldWrites) {
-      const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
-      try {
-        host.writeFile(file, text, bom, onError, ...rest);
-      } catch (error) {
-        onError(error instanceof Error ? error.message : String(error));
-      }
-    }
+    const unwritten = heldWrites.flatMap((written) => writeOutput(host, ...written));
     errorCount += reportDiagnostics(unwritten);
     allDiagnostics.push(...unwritten);
   }
@@ -1242,7 +1252,6 @@ function watch(options: CliOptions): void {
   if (options.showSuppressedDiagnostics) {
     setDiagnosticSuppressionAuditMode(true);
   }
-  registerCliDiagnosticSuppressionRules();
 
   const configPath = ts.findConfigFile(
     path.dirname(path.resolve(options.project)),
@@ -1256,6 +1265,9 @@ function watch(options: CliOptions): void {
   }
 
   loadProjectConfig(configPath);
+  // As in `build`: the project's TypeScript 7.1 checks the expanded code, and writes the output.
+  const makeProgram = projectProgramMaker(configPath);
+  if (!makeProgram) registerCliDiagnosticSuppressionRules();
 
   // Create shared transformer state - reused across rebuilds for efficiency
   const transformerState = new TransformerState({
@@ -1418,9 +1430,14 @@ function watch(options: CliOptions): void {
   const watchedReadFiles = new Set<string>();
   const withNewline = new Set<string>();
   const changedSinceRead = new Set<string>();
+  /** The files that only the macros' output imports: the watch program doesn't have them either. */
+  let behindOutput: ReturnType<ProgramOf7["behindOutput"]> = { files: new Set(), importers: [] };
   const onReadFileChanged = (readFile: string): void => {
-    for (const [dependent, reads] of readFilesOf) {
-      if (!reads.has(readFile)) continue;
+    const dependents = [...readFilesOf].flatMap(([name, reads]) =>
+      reads.has(readFile) ? [name] : []
+    );
+    if (behindOutput.files.has(readFile)) dependents.push(...behindOutput.importers.map(canonical));
+    for (const dependent of new Set(dependents)) {
       changedSinceRead.add(dependent);
       sourceWatchers.get(dependent)?.(dependent, ts.FileWatcherEventKind.Changed, new Date());
     }
@@ -1428,7 +1445,7 @@ function watch(options: CliOptions): void {
   // Stop polling files that no source reads any more.
   const unwatchUnreadFiles = (): void => {
     for (const readFile of watchedReadFiles) {
-      if ([...readFilesOf.values()].some((r) => r.has(readFile))) continue;
+      if ([behindOutput.files, ...readFilesOf.values()].some((r) => r.has(readFile))) continue;
       fs.unwatchFile(readFile);
       watchedReadFiles.delete(readFile);
     }
@@ -1438,7 +1455,10 @@ function watch(options: CliOptions): void {
     if (reads.size === 0) readFilesOf.delete(dependent);
     else readFilesOf.set(dependent, reads);
     unwatchUnreadFiles();
-    for (const readFile of reads) {
+    watchReadFiles(reads);
+  };
+  const watchReadFiles = (files: ReadonlySet<string>): void => {
+    for (const readFile of files) {
       if (watchedReadFiles.has(readFile)) continue;
       watchedReadFiles.add(readFile);
       // Stat polling, not ts.sys.watchFile: it takes its baseline when the
@@ -1495,6 +1515,84 @@ function watch(options: CliOptions): void {
     comprehensionRewrites.set(canonical(fileName), rewrite);
     return rewrite.source;
   }
+
+  /** The output as last written, by file. */
+  const outputs = new Map<string, string>();
+  /** A cycle in a project with TypeScript 7.1: what `build` does, with the last cycle's program changed. */
+  const checkWith7 = (
+    builder: ts.BuilderProgram,
+    transformerFactory: ts.TransformerFactory<ts.SourceFile>
+  ): ts.Diagnostic[] => {
+    const program = builder.getProgram();
+    const projectOptions = program.getCompilerOptions();
+    const kinds = {
+      declarations: wantsDeclarations(projectOptions),
+      javaScript: projectOptions.emitDeclarationOnly !== true,
+    };
+    const transformers = [
+      forgetExpansion,
+      ...crossFileEmitter.around(transformerFactory),
+      captureExpandedSource(program, expandedSources, {
+        javaScript: !projectOptions.noEmit && kinds.javaScript,
+      }),
+    ];
+    crossFileEmitter.expand(
+      builder,
+      (file) => ts.transform(file, transformers, projectOptions).dispose(),
+      ({ fileName }) => expandedSources.has(path.resolve(fileName))
+    );
+    const isLive = ([name]: [string, unknown]) => program.getSourceFile(name) !== undefined;
+    const expanded = new Map([...expandedSources].filter(isLive));
+    let program7: ProgramOf7 | undefined;
+    const startedAt = performance.now();
+    const expandedHost = createProjectHost(projectOptions);
+    expandedHost.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
+    const result = checkExpandedProgram({
+      program,
+      host: expandedHost,
+      expanded,
+      key: (f) => path.resolve(f),
+      written: (k) => texts.of(k),
+      macroDiagnostics: crossFileEmitter.diagnostics(),
+      filterDiscarded: (ds) => filterByRules(ds, program),
+      makeProgram: (request) => (program7 = makeProgram!(request)),
+    });
+    if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
+    behindOutput = program7!.behindOutput();
+    unwatchUnreadFiles();
+    watchReadFiles(behindOutput.files);
+    const found = causesFirst(
+      dedupeDiagnostics([
+        ...builder.getConfigFileParsingDiagnostics(),
+        ...texts.labelDiagnostics(program),
+        ...texts.diagnostics(labelExpressionHints(program, options.verbose)),
+        ...result.diagnostics,
+      ])
+    );
+    const hasErrors = found.some((d) => d.category === ts.DiagnosticCategory.Error);
+    if (projectOptions.noEmit || (holdsOutput && hasErrors)) return found;
+    const changed = outputsOf(program7!, kinds, expanded, texts).filter(
+      ({ fileName, text }) => outputs.get(fileName) !== text
+    );
+    const unwritten = changed.flatMap((output) => {
+      const errors = writeOutputs(expandedHost, [output]);
+      if (errors.length === 0) outputs.set(output.fileName, output.text);
+      return errors;
+    });
+    return [...found, ...unwritten];
+  };
+  const cycleWith7 = (...given: Parameters<typeof checkWith7>): void => {
+    let errors: number;
+    try {
+      errors = reportDiagnostics(checkWith7(...given), given[0].getProgram());
+    } catch (error) {
+      if (!(error instanceof ProjectCheckerError)) throw error;
+      errors = reportDiagnostics([unanswered(error)]);
+    }
+    saySummary(errors);
+  };
+  const saySummary = (errors: number): void =>
+    console.log(`🧊 Found ${errors} error${errors === 1 ? "" : "s"}. Watching for file changes.`);
 
   const host = ts.createWatchCompilerHost(
     configPath,
@@ -1559,7 +1657,7 @@ function watch(options: CliOptions): void {
         const n = reportedErrors;
         reportedErrors = 0;
         if (n === 0 || !holdsOutput) writeHeld();
-        console.log(`🧊 Found ${n} error${n === 1 ? "" : "s"}. Watching for file changes.`);
+        saySummary(n);
         return;
       }
       const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
@@ -1645,6 +1743,10 @@ function watch(options: CliOptions): void {
       };
     };
     currentTransformerFactory = transformerFactory;
+    if (makeProgram) {
+      cycleWith7(builderProgram, transformerFactory);
+      return;
+    }
 
     const origEmit = builderProgram.emit;
     builderProgram.emit = (
@@ -2306,15 +2408,7 @@ main().catch((err) => {
     process.exit(1);
   }
   if (err instanceof ProjectCheckerError) {
-    const diagnostic: ts.Diagnostic = {
-      category: ts.DiagnosticCategory.Error,
-      code: TS9706.code,
-      source: "typesugar",
-      file: undefined,
-      start: undefined,
-      length: undefined,
-      messageText: err.message,
-    };
+    const diagnostic = unanswered(err);
     jsonRun()?.failed([diagnostic]);
     reportDiagnostics([diagnostic]);
     process.exit(1);
