@@ -710,16 +710,6 @@ function exportedNameOf(
   declaration: ts.Node
 ): string | undefined {
   if (!container) return undefined;
-  // `export default interface Point`: the companion is a namespace beside it,
-  // which can't be a default export. Its module exports it by its own name, and
-  // a module that re-exports the default doesn't export it.
-  if (
-    ts.isInterfaceDeclaration(declaration) &&
-    ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Default
-  ) {
-    const isItsModule = container.declarations?.some((d) => d === declaration.parent);
-    return isItsModule ? declaration.name.text : undefined;
-  }
   const names = checker
     .getExportsOfModule(container)
     .filter((e) => {

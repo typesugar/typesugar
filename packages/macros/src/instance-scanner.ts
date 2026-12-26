@@ -692,7 +692,8 @@ export class InstanceScanner {
    * Instances declared as members of an exported namespace, reachable as
    * `Ns.member`: chiefly the companions `@derive` generates (`namespace Point
    * { export const Eq = ... }`), which carry an `@impl Eq<Point>` tag so that
-   * a library's `.d.ts` says what they are. Only members a consumer can
+   * a library's `.d.ts` says what they are, and those of the types and the
+   * namespaces in it (`Shop.Item.Eq`). Only members a consumer can
    * reach: exported ones, or every member of an ambient (`declare`)
    * namespace, as in a `.d.ts`.
    */
@@ -702,20 +703,34 @@ export class InstanceScanner {
     exportName: string,
     resolvedPath: string
   ): ScannedInstance[] {
-    const body = decl.body;
+    const { body } = decl;
+    // `namespace Shop.Back { … }`
+    if (body && ts.isModuleDeclaration(body)) {
+      const name = `${exportName}.${body.name.text}`;
+      return this.scanNamespaceMembers(typeChecker, body, name, resolvedPath);
+    }
     if (!body || !ts.isModuleBlock(body)) return [];
     const ambient =
       decl.getSourceFile().isDeclarationFile ||
       (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
     const results: ScannedInstance[] = [];
     for (const stmt of body.statements) {
-      if (!ts.isVariableStatement(stmt) && !ts.isFunctionDeclaration(stmt)) continue;
+      const isType = isTypeDeclaration(stmt);
+      const isNamed = isType || ts.isFunctionDeclaration(stmt) || ts.isModuleDeclaration(stmt);
+      if (!isNamed && !ts.isVariableStatement(stmt)) continue;
       const exported =
         ambient || (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
       if (!exported) continue;
-      if (ts.isFunctionDeclaration(stmt)) {
-        const name = stmt.name && `${exportName}.${stmt.name.text}`;
-        if (name) results.push(...this.scanDeclaration(typeChecker, stmt, name, resolvedPath));
+      if (isNamed) {
+        if (!stmt.name) continue;
+        const name = `${exportName}.${stmt.name.text}`;
+        results.push(
+          ...(isType
+            ? this.deriveCompanionsOf(typeChecker, stmt, name, resolvedPath)
+            : ts.isModuleDeclaration(stmt)
+              ? this.scanNamespaceMembers(typeChecker, stmt, name, resolvedPath)
+              : this.scanDeclaration(typeChecker, stmt, name, resolvedPath))
+        );
         continue;
       }
       for (const member of stmt.declarationList.declarations) {
@@ -1085,10 +1100,12 @@ export class InstanceScanner {
 
   private deriveCompanionsOf(
     typeChecker: ts.TypeChecker,
-    decl: TypeDeclaration
+    decl: TypeDeclaration,
+    exportName = decl.name?.text,
+    resolvedPath = decl.getSourceFile().fileName
   ): ScannedInstance[] {
     const { name } = decl;
-    if (!name) return [];
+    if (!name || !exportName) return [];
     let symbol: ts.Symbol | undefined;
     try {
       symbol = typeChecker.getSymbolAtLocation(name);
@@ -1096,13 +1113,12 @@ export class InstanceScanner {
       this.checkerFailed(name, error, `'${name.text}'s @derive companions`);
     }
     if (!symbol) return [];
-    const { fileName } = decl.getSourceFile();
     return deriveCompanionInstances(
       typeChecker,
       symbol,
       decl,
-      name.text,
-      fileName,
+      exportName,
+      resolvedPath,
       this.scanProgram,
       this.checkerFailed
     );

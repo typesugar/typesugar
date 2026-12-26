@@ -20,7 +20,7 @@
  */
 
 import * as ts from "typescript";
-import { isNameNotReference, isTypePosition } from "./keep-imports.js";
+import { holdsOnlyTypes, isNameNotReference, isTypePosition } from "./keep-imports.js";
 
 /** What a scope says a name is: a variable of the output, or one of the names that have none. */
 type Binding = { readonly name: ts.Identifier } & (
@@ -36,8 +36,6 @@ const internal = ts as unknown as {
   getEmitFlags(node: ts.Node): ts.EmitFlags;
   /** One of `factory.createUniqueName`: printed as `path_1`, its text is `path`. */
   isGeneratedIdentifier(node: ts.Node): boolean;
-  /** 0 for a namespace that holds only types. */
-  getModuleInstanceState(node: ts.ModuleDeclaration): number;
 };
 
 /** The last `before` step of a JavaScript emit: nothing after it may add a name. */
@@ -70,6 +68,8 @@ function bindNames(
   /** Exported variables that a macro declared and the code refers to. */
   const needVariable = new Set<string>();
   const scopes: Scope[] = hasExportsObject ? [moduleScope(sourceFile)] : [];
+  /** The namespaces that the code is in, each with all its blocks. */
+  const namespaces: (readonly ts.ModuleDeclaration[])[] = [];
 
   const lookUp = (name: string): Binding | undefined => {
     for (let i = scopes.length - 1; i >= 0; i--) {
@@ -79,7 +79,7 @@ function bindNames(
     return undefined;
   };
 
-  const bind = (id: ts.Identifier): ts.Identifier => {
+  const bind = (id: ts.Identifier): ts.Identifier | ts.PropertyAccessExpression => {
     if (internal.isGeneratedIdentifier(id)) return id;
     const own = inSource(id);
     const binding = lookUp(id.text);
@@ -94,9 +94,14 @@ function bindNames(
     if (binding.kind === "import") {
       return internal.setIdentifierGeneratedImportReference(copyOf(id), binding.declaration);
     }
+    if (ts.isModuleDeclaration(binding.from)) {
+      // As TypeScript has it: by the name of the parameter that is the namespace in this block.
+      const namespace = factory.getGeneratedNameForNode(binding.from);
+      return factory.createPropertyAccessExpression(namespace, copyOf(id));
+    }
     const declared = inSource(binding.name);
     if (declared) return ts.setOriginalNode(copyOf(id), declared);
-    if (ts.isSourceFile(binding.from)) needVariable.add(id.text);
+    needVariable.add(id.text);
     return id;
   };
 
@@ -127,12 +132,46 @@ function bindNames(
       }
       if (ts.isIdentifier(node)) return isNameNotReference(node, parent) ? node : bind(node);
       if (ts.isBinaryExpression(node)) return visitBinary(node);
-      const scope = scopeOf(node, parent);
-      if (scope.size > 0) scopes.push(scope);
-      const visited = ts.visitEachChild(node, visitIn(node), undefined);
-      if (scope.size > 0) scopes.pop();
-      return visited;
+      if (ts.isShorthandPropertyAssignment(node)) {
+        const value = bind(node.name);
+        const initial = ts.visitNode(
+          node.objectAssignmentInitializer,
+          visitIn(node),
+          ts.isExpression
+        );
+        if (ts.isIdentifier(value)) {
+          return factory.updateShorthandPropertyAssignment(node, value, initial);
+        }
+        return factory.createPropertyAssignment(
+          copyOf(node.name),
+          initial ? factory.createAssignment(value, initial) : value
+        );
+      }
+      if (ts.isModuleDeclaration(node)) {
+        const blocks = blocksOf(node, parent);
+        namespaces.push(blocks);
+        const visited = visitScope(node, exportedByOthers(node, blocks));
+        namespaces.pop();
+        return visited;
+      }
+      return visitScope(node, scopeOf(node, parent));
     };
+
+  const visitScope = (node: ts.Node, scope: Scope): ts.Node => {
+    if (scope.size > 0) scopes.push(scope);
+    const visited = ts.visitEachChild(node, visitIn(node), undefined);
+    if (scope.size > 0) scopes.pop();
+    return visited;
+  };
+
+  /** All the blocks of the namespace that `node`, in `parent`, is one of. */
+  const blocksOf = (node: ts.ModuleDeclaration, parent: ts.Node): ts.ModuleDeclaration[] => {
+    const isShared = ts.isModuleDeclaration(parent) || isExported(node);
+    const around = ts.isModuleBlock(parent) && !isShared ? undefined : namespaces.at(-1);
+    const statements: readonly ts.Statement[] =
+      around?.flatMap(statementsOf) ?? (parent as ts.ModuleBlock).statements;
+    return statements.filter(ts.isModuleDeclaration).filter((s) => s.name.text === node.name.text);
+  };
 
   /** The left operands in a loop, as TypeScript visits them: a sum can have thousands of terms. */
   const visitBinary = (node: ts.BinaryExpression): ts.Expression => {
@@ -174,8 +213,9 @@ function isValueDeclaration(
 }
 
 /**
- * `exports.Point = Point;` after the first `export namespace Point` that a
- * macro declares (a derive's companion). TypeScript writes it only for a
+ * `exports.Point = Point;` after the first `namespace Point` that a macro
+ * declares (a derive's companion) and the file exports, in the declaration or
+ * apart (`export { Point as default }`). TypeScript writes it only for a
  * namespace it finds in the source. A function or class of that name is
  * exported already, and is what the namespace adds to.
  */
@@ -188,24 +228,35 @@ function withNamespaceExports(
     if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name) {
       done.add(stmt.name.text);
     }
-    if (!ts.isModuleDeclaration(stmt) || !isExported(stmt) || done.has(stmt.name.text)) {
-      return [stmt];
-    }
+    if (!ts.isModuleDeclaration(stmt) || done.has(stmt.name.text)) return [stmt];
     if (ts.getParseTreeNode(stmt, ts.isModuleDeclaration)) return [stmt];
     const name = stmt.name.text;
     done.add(name);
-    const exported = factory.createPropertyAccessExpression(
-      factory.createIdentifier("exports"),
-      name
-    );
+    const exportedAs = [...(isExported(stmt) ? [name] : []), ...exportNamesOf(statements, name)];
     return [
       stmt,
-      factory.createExpressionStatement(
-        factory.createAssignment(exported, factory.createIdentifier(name))
+      ...exportedAs.map((exported) =>
+        factory.createExpressionStatement(
+          factory.createAssignment(
+            factory.createPropertyAccessExpression(factory.createIdentifier("exports"), exported),
+            factory.createIdentifier(name)
+          )
+        )
       ),
     ];
   });
   return out.length === statements.length ? statements : factory.createNodeArray(out);
+}
+
+/** The names under which `export { local as … }` exports `local`. */
+function exportNamesOf(statements: readonly ts.Statement[], local: string): string[] {
+  return statements.flatMap((s) => {
+    if (!ts.isExportDeclaration(s) || s.isTypeOnly || s.moduleSpecifier) return [];
+    if (!s.exportClause || !ts.isNamedExports(s.exportClause)) return [];
+    return s.exportClause.elements
+      .filter((e) => !e.isTypeOnly && (e.propertyName ?? e.name).text === local)
+      .map((e) => e.name.text);
+  });
 }
 
 /** `export const Show = …` as `const Show = …; export { Show };`, where a name in `names` is one of its. */
@@ -326,8 +377,39 @@ function addExported(
   }
 }
 
-function isExported(stmt: ts.VariableStatement | ts.ModuleDeclaration): boolean {
-  return !!stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+/** What `node`, one of the `blocks` of a namespace, can read of the others by its bare name. */
+function exportedByOthers(
+  node: ts.ModuleDeclaration,
+  blocks: readonly ts.ModuleDeclaration[]
+): Scope {
+  const scope = new Map<string, Binding>();
+  for (const block of blocks) {
+    if (block === node) continue;
+    const isDotted = block.body && ts.isModuleDeclaration(block.body);
+    for (const s of statementsOf(block)) {
+      if (ts.isVariableStatement(s)) {
+        if (isExported(s)) addExported(scope, s, node);
+      } else if (isNamedDeclaration(s) && s.name && ts.isIdentifier(s.name)) {
+        if (isDotted || isExported(s)) {
+          scope.set(s.name.text, { kind: "export", name: s.name, from: node });
+        }
+      }
+    }
+  }
+  return scope;
+}
+
+/** What a block of a namespace holds: `Back`, for `namespace Shop.Back { … }`. */
+function statementsOf({ body }: ts.ModuleDeclaration): readonly ts.Statement[] {
+  if (!body) return [];
+  return ts.isModuleBlock(body) ? body.statements : [body as ts.ModuleDeclaration];
+}
+
+function isExported(stmt: ts.Statement): boolean {
+  return (
+    ts.canHaveModifiers(stmt) &&
+    !!stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+  );
 }
 
 /** The identifiers that `declarations` bind, those in patterns too. */
@@ -351,11 +433,4 @@ function isNamedDeclaration(
     ts.isEnumDeclaration(s) ||
     (ts.isModuleDeclaration(s) && !holdsOnlyTypes(s))
   );
-}
-
-/** Such a namespace isn't in the output, and can have the name of a value beside it. */
-function holdsOnlyTypes(s: ts.ModuleDeclaration): boolean {
-  // Asked of the source's node, as the emit does: it sets the parents in a rebuilt one.
-  const node = ts.getParseTreeNode(s, ts.isModuleDeclaration);
-  return node !== undefined && internal.getModuleInstanceState(node) === 0;
 }

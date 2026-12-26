@@ -493,10 +493,12 @@ function derivedTypeclassesAt(
  * (`Point.Eq.equals(a, b)`). Before expansion the companion does not exist,
  * so the pre-transform program reports:
  * - TS2339 "Property 'Eq' does not exist on type 'typeof Point'" for a class;
- * - TS2693 "'Point' only refers to a type" for an interface or type alias.
+ * - TS2693 "'Point' only refers to a type" for an interface or type alias;
+ * - for `Shop.Item.Eq`, TS2339 on `Item`, or TS2708 "Cannot use namespace 'Shop'
+ *   as a value" if `Shop` holds only types.
  *
  * Suppressed only when the receiver resolves (through the checker's symbol
- * for the identifier, following an import alias) to a declaration that
+ * for each name, following an import alias) to a declaration that
  * derives the accessed typeclass. Which typeclasses a declaration derives is
  * read from its `@derive` decorator / JSDoc tag, as
  * {@link resolveTypeclassInstanceMethod} does (the registry is empty under
@@ -506,7 +508,7 @@ function derivedTypeclassesAt(
 export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
   return {
     name: "DerivedCompanionAccess",
-    errorCodes: [2339, 2693],
+    errorCodes: [2339, 2693, 2708],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -517,41 +519,55 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node || !ts.isIdentifier(node)) return false;
 
-      // TS2693 is on the receiver (`Point` in `Point.Eq`), TS2339 on the name.
-      // In a type position (`typeof Point.Eq`) the access is a qualified name.
-      const access = node.parent;
-      if (!access) return false;
-      let receiver: ts.Expression | ts.EntityName;
-      let accessed: ts.Identifier | ts.PrivateIdentifier;
-      if (ts.isPropertyAccessExpression(access)) {
-        receiver = access.expression;
-        accessed = access.name;
-      } else if (ts.isQualifiedName(access) && diagnostic.code === 2693) {
-        receiver = access.left;
-        accessed = access.right;
-      } else {
-        return false;
-      }
-      if (!ts.isIdentifier(receiver)) return false;
-      if (diagnostic.code === 2693 ? receiver !== node : accessed !== node) {
-        return false;
-      }
-
-      let symbol: ts.Symbol | undefined;
       try {
-        symbol = declaredSymbolOf(checker, receiver);
+        return isBeforeCompanionMember(checker, node);
       } catch (e) {
         if (isDiagnosticSuppressionAuditEnabled()) {
           console.error(`[DiagnosticSuppression] DerivedCompanionAccess: ${e}`);
         }
         return false;
       }
-      const tcName = accessed.text;
-      return (symbol?.getDeclarations() ?? []).some((d) =>
-        deriveNamesOf(checker, d).includes(tcName)
-      );
     },
   };
+}
+
+/**
+ * Is `id` one of the names in `Point.Eq` or `Shop.Item.Eq` (in a type position
+ * too: `typeof Point.Eq`), up to a typeclass that the type before it derives?
+ */
+function isBeforeCompanionMember(checker: ts.TypeChecker, id: ts.Identifier): boolean {
+  let first: ts.Node = isMemberName(id) ? id.parent : id;
+  while (ts.isPropertyAccessExpression(first)) first = first.expression;
+  while (ts.isQualifiedName(first)) first = first.left;
+  if (!ts.isIdentifier(first)) return false;
+  let isPassed = first === id;
+  let symbol = declaredSymbolOf(checker, first);
+  let whole: ts.Node = first;
+  while (symbol) {
+    const access = whole.parent;
+    let name: ts.MemberName;
+    if (ts.isPropertyAccessExpression(access) && access.expression === whole) name = access.name;
+    else if (ts.isQualifiedName(access) && access.left === whole) name = access.right;
+    // `export default Shop.Item`, which has them all.
+    else return isPassed && ts.isExportAssignment(access) && isDerivedValueSymbol(checker, symbol);
+    isPassed ||= name === id;
+    if (symbol.declarations?.some((d) => deriveNamesOf(checker, d).includes(name.text))) {
+      return isPassed;
+    }
+    if (!(symbol.flags & ts.SymbolFlags.Namespace)) return false;
+    symbol = checker.getExportsOfModule(symbol).find((s) => s.name === name.text);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    whole = access;
+  }
+  return false;
+}
+
+function isMemberName(id: ts.Identifier): boolean {
+  const { parent } = id;
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === id) ||
+    (ts.isQualifiedName(parent) && parent.right === id)
+  );
 }
 
 /**
@@ -576,20 +592,21 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  *   its companion (`namespace Vec { export const Eq = ... }`) or a value of
  *   its own name (`@derive(Destructure)`'s constructor). `export type` would
  *   remove the companion from the JavaScript, so the value form is the right
- *   one.
+ *   one. The same for `export default Vec` (TS1284, TS1291, TS1292),
+ *   `export = Vec` (TS1282) and `import V = Shop.Vec` (TS1269, TS1288).
  *
  * Suppressed only for a name the derive itself says it declares (its
  * `generatedNames`, from the same plan its expansion uses) on the declaration
  * the reference resolves to: the module the specifier imports from, the
  * interface the identifier names, or this file's own derived types. TS1484 /
- * TS1205 are decided by identity: the symbol the checker resolves the
+ * TS1205 and those like them are decided by identity: the symbol the checker resolves the
  * specifier to, followed through every alias, is a derived type declared in
  * source ({@link isDerivedValueSymbol}).
  */
 export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRule {
   return {
     name: "DerivedDeclarationReference",
-    errorCodes: [1205, 1484, 2305, 2614, 2693, 2724, ...UNRESOLVED_NAME_CODES],
+    errorCodes: [...TYPE_AS_VALUE_CODES, 2305, 2614, 2693, 2724, ...UNRESOLVED_NAME_CODES],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -599,15 +616,17 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
       if (diagnostic.start === undefined || diagnostic.length === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
-      if (diagnostic.code === 1205 || diagnostic.code === 1484) {
+      if (TYPE_AS_VALUE_CODES.includes(diagnostic.code)) {
         // Reported on the specifier (`Vec as V`), or its only identifier.
         const spec = ts.isIdentifier(node) ? node.parent : node;
-        if (!spec || (!ts.isImportSpecifier(spec) && !ts.isExportSpecifier(spec))) return false;
-        if (spec.isTypeOnly || isSyntheticNode(spec)) return false;
+        if (!spec || !isImportOrExport(spec)) return false;
+        if (isSyntheticNode(spec) || ("isTypeOnly" in spec && spec.isTypeOnly)) return false;
         try {
-          const symbol = ts.isImportSpecifier(spec)
-            ? checker.getSymbolAtLocation(spec.name)
-            : checker.getExportSpecifierLocalTargetSymbol(spec);
+          const symbol = ts.isExportSpecifier(spec)
+            ? checker.getExportSpecifierLocalTargetSymbol(spec)
+            : checker.getSymbolAtLocation(
+                ts.isExportAssignment(spec) ? spec.expression : spec.name
+              );
           return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
         } catch (e) {
           reportCheckerFailure("DerivedDeclarationReference", e);
@@ -653,6 +672,26 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
       }
     },
   };
+}
+
+/** A type is exported, or imported, as a value would be. */
+const TYPE_AS_VALUE_CODES: readonly number[] = [1205, 1269, 1282, 1284, 1288, 1291, 1292, 1484];
+
+function isImportOrExport(
+  node: ts.Node
+): node is
+  | (ts.ImportClause & { readonly name: ts.Identifier })
+  | ts.ImportSpecifier
+  | ts.ExportSpecifier
+  | ts.ExportAssignment
+  | ts.ImportEqualsDeclaration {
+  return (
+    (ts.isImportClause(node) && !!node.name) ||
+    ts.isImportSpecifier(node) ||
+    ts.isExportSpecifier(node) ||
+    ts.isExportAssignment(node) ||
+    ts.isImportEqualsDeclaration(node)
+  );
 }
 
 /** Is `id` written where a type goes (`c: Circle`, `implements Circle`)? By syntax. */
@@ -716,17 +755,27 @@ function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclarati
  * a value is right? Decided by identity: the declarations of the symbol the
  * checker resolves, never a name. Only a declaration in source counts: in a
  * `.d.ts` the companion is declared, so the symbol is a value already, and a
- * symbol that is a value already (a class) needs nothing.
+ * symbol that is a value already (a class) needs nothing. A namespace that
+ * holds only types is one if it exports such a type.
  */
-export function isDerivedValueSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
+export function isDerivedValueSymbol(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  seen = new Set<ts.Symbol>()
+): boolean {
   let target = symbol;
   if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
-  if (target.flags & ts.SymbolFlags.Value) return false;
-  return (target.declarations ?? []).some(
-    (d) =>
-      isDerivableDeclaration(d) &&
-      !d.getSourceFile().isDeclarationFile &&
-      ownNameIsDerivedValue(checker, d)
+  if (target.flags & ts.SymbolFlags.Value || seen.has(target)) return false;
+  seen.add(target);
+  const written = target.declarations?.filter((d) => !d.getSourceFile().isDeclarationFile) ?? [];
+  if (written.some((d) => isDerivableDeclaration(d) && ownNameIsDerivedValue(checker, d))) {
+    return true;
+  }
+  return (
+    written.some(ts.isModuleDeclaration) &&
+    checker
+      .getExportsOfModule(target)
+      .some((exported) => isDerivedValueSymbol(checker, exported, seen))
   );
 }
 
@@ -744,13 +793,12 @@ export function generatedValueNames(
   const names = new Set<string>();
   for (const stmt of file.statements) {
     if (!isDerivableDeclaration(stmt)) continue;
-    if (
-      exportedOnly &&
-      !ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-    ) {
-      continue;
-    }
+    const has = (keyword: ts.SyntaxKind): boolean =>
+      ts.getModifiers(stmt)?.some((m) => m.kind === keyword) ?? false;
+    if (exportedOnly && !has(ts.SyntaxKind.ExportKeyword)) continue;
     for (const name of namesGeneratedBy(checker, stmt)) names.add(name);
+    // `export default interface Point` exports it as the default only.
+    if (exportedOnly && has(ts.SyntaxKind.DefaultKeyword)) continue;
     if (stmt.name && ownNameIsDerivedValue(checker, stmt)) names.add(stmt.name.text);
   }
   return names;
@@ -767,10 +815,11 @@ function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol
   let symbol =
     checker.getSymbolAtLocation(id) ??
     checker
-      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
+      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias | ts.SymbolFlags.Namespace)
       .find((s) => s.name === id.text);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  return symbol;
+  // The file's own symbol of `export namespace Shop` has none of its flags.
+  return symbol && checker.getExportSymbolOfSymbol(symbol);
 }
 
 // ---------------------------------------------------------------------------

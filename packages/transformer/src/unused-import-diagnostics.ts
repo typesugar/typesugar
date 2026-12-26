@@ -24,8 +24,8 @@ const DECLARED_NEVER_USED = 6196;
 
 /**
  * A `before` transformer, placed after the macro transformer: records, for
- * each file the macros changed, the import bindings the expansion references
- * that the source did not.
+ * each file, the import bindings the expansion references that the source did
+ * not, as far as TypeScript sees.
  */
 export function captureMacroReferencedImports(
   program: ts.Program,
@@ -36,7 +36,9 @@ export function captureMacroReferencedImports(
     // Watch mode reuses `referenced` across rebuilds: a file emitted again
     // replaces what it recorded last time.
     referenced.delete(key);
-    if (sourceFile !== program.getSourceFile(sourceFile.fileName)) {
+    // `import Item = Shop.Item` with `Item.Eq` needs no change: the derive is in another file.
+    const isChanged = sourceFile !== program.getSourceFile(sourceFile.fileName);
+    if (isChanged || program.getCompilerOptions().noUnusedLocals) {
       const names = macroReferencedImports(sourceFile, program.getTypeChecker());
       if (names.size > 0) referenced.set(key, names);
     }
@@ -93,8 +95,9 @@ function importBindingsAt(
   wholeDeclaration: boolean
 ): ts.Identifier[] | undefined {
   for (const stmt of file.statements) {
-    if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
     if (start < stmt.getStart(file) || start >= stmt.end) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) return [stmt.name];
+    if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
     const clause = stmt.importClause;
     const all: ts.Identifier[] = [];
     if (clause.name) all.push(clause.name);

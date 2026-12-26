@@ -70,9 +70,14 @@ function expandedValueReferences(
   checker: ts.TypeChecker | undefined
 ): Set<string> {
   const names = new Set<string>();
+  const aliases: ts.ImportEqualsDeclaration[] = [];
   const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
     if (isTypePosition(node)) return;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (ts.isImportEqualsDeclaration(node)) {
+      aliases.push(node);
+      return;
+    }
     if (ts.isIdentifier(node)) {
       if (!importNames.has(node.text) || names.has(node.text)) return;
       if (parent && isNameNotReference(node, parent)) return;
@@ -84,6 +89,13 @@ function expandedValueReferences(
     ts.forEachChild(node, (child) => visit(child, node));
   };
   for (const stmt of sourceFile.statements) visit(stmt, sourceFile);
+  // `import Item = Shop.Item` needs `Shop` if `Item` is needed.
+  for (const { name, moduleReference: from } of aliases.reverse()) {
+    if (!names.has(name.text) || ts.isExternalModuleReference(from)) continue;
+    let first = from;
+    while (ts.isQualifiedName(first)) first = first.left;
+    if (importNames.has(first.text)) names.add(first.text);
+  }
   return names;
 }
 
@@ -115,7 +127,11 @@ function resolvesToImport(id: ts.Identifier, checker: ts.TypeChecker | undefined
   }
   if (!symbol) return true;
   return (symbol.declarations ?? []).some(
-    (d) => ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d)
+    (d) =>
+      ts.isImportSpecifier(d) ||
+      ts.isImportClause(d) ||
+      ts.isNamespaceImport(d) ||
+      ts.isImportEqualsDeclaration(d)
   );
 }
 
@@ -337,6 +353,7 @@ function withoutRebuiltTypeOnlySyntax(
 function valueImportNames(sourceFile: ts.SourceFile): Set<string> {
   const importNames = new Set<string>();
   for (const stmt of sourceFile.statements) {
+    if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly) importNames.add(stmt.name.text);
     const clause = ts.isImportDeclaration(stmt) ? stmt.importClause : undefined;
     if (!clause || clause.isTypeOnly) continue;
     if (clause.name) importNames.add(clause.name.text);
@@ -365,6 +382,56 @@ export function macroReferencedImports(
     : expandedValueReferences(transformed, importNames, checker);
 }
 
+/**
+ * `namespace Shop { export interface Item { … } }`, whose `Item` a derive gave a
+ * companion. TypeScript emits no namespace that holds only types in the source,
+ * so one that got a value is made anew, which it does emit.
+ */
+function withDerivedNamespaces(sourceFile: ts.SourceFile, factory: ts.NodeFactory): ts.SourceFile {
+  const visit = <S extends ts.Node>(stmt: S): S | ts.ModuleDeclaration => {
+    const written = ts.isModuleDeclaration(stmt)
+      ? ts.getParseTreeNode(stmt, ts.isModuleDeclaration)
+      : undefined;
+    // Unchanged, or made by a macro.
+    if (!ts.isModuleDeclaration(stmt) || !written || written === stmt) return stmt;
+    const { modifiers, name } = stmt;
+    const body = visitBody(stmt.body);
+    const isKept = !holdsOnlyTypes(written) || (body === stmt.body && !gotValue(body));
+    if (isKept) return factory.updateModuleDeclaration(stmt, modifiers, name, body);
+    const { Namespace, NestedNamespace } = ts.NodeFlags;
+    const flags = stmt.flags & (Namespace | NestedNamespace);
+    const made = factory.createModuleDeclaration(modifiers, name, body, flags);
+    return ts.setCommentRange(ts.setSourceMapRange(made, stmt), stmt);
+  };
+  const visitBody = (body: ts.ModuleDeclaration["body"]): ts.ModuleDeclaration["body"] => {
+    if (body && ts.isModuleBlock(body)) {
+      return factory.updateModuleBlock(body, ts.visitNodes(body.statements, visit, ts.isStatement));
+    }
+    return body && ts.isModuleDeclaration(body) ? (visit(body) as ts.NamespaceDeclaration) : body;
+  };
+  const statements = ts.visitNodes(sourceFile.statements, visit, ts.isStatement);
+  return factory.updateSourceFile(sourceFile, statements);
+}
+
+/** Such a namespace isn't in the output, and can have the name of a value beside it. */
+export function holdsOnlyTypes(namespace: ts.ModuleDeclaration): boolean {
+  // Asked of the source's node, as the emit does: it sets the parents in a rebuilt one.
+  const node = ts.getParseTreeNode(namespace, ts.isModuleDeclaration);
+  const { getModuleInstanceState } = ts as unknown as {
+    getModuleInstanceState(node: ts.ModuleDeclaration): number;
+  };
+  return node !== undefined && getModuleInstanceState(node) === 0;
+}
+
+/** Does `body` have a statement that a macro made and that is emitted? */
+function gotValue(body: ts.ModuleDeclaration["body"]): boolean {
+  if (!body) return false;
+  if (!ts.isModuleBlock(body)) return !ts.getParseTreeNode(body);
+  return body.statements.some(
+    (s) => !ts.getParseTreeNode(s) && !ts.isInterfaceDeclaration(s) && !ts.isTypeAliasDeclaration(s)
+  );
+}
+
 export function keepMacroReferencedImports(
   program?: ts.Program
 ): ts.TransformerFactory<ts.SourceFile> {
@@ -377,22 +444,24 @@ export function keepMacroReferencedImports(
       resolver,
       context.getCompilerOptions()
     );
-    // Nothing is elided under verbatimModuleSyntax. A file the macros left
-    // unchanged is still looked at: `Point(1, 2)` calls a constructor its
-    // import's module declares only once expanded.
-    if (context.getCompilerOptions().verbatimModuleSyntax) return sourceFile;
+    sourceFile = withDerivedNamespaces(sourceFile, context.factory);
     // The file as written, when the macros changed it: only then can a
     // reference the source has be gone from the expansion.
     const written = ts.getParseTreeNode(sourceFile);
     const original =
       written !== sourceFile && written && ts.isSourceFile(written) ? written : undefined;
 
-    const importNames = valueImportNames(sourceFile);
+    // A file the macros left unchanged is still looked at: `Point(1, 2)` calls a constructor its
+    // import's module declares only once expanded.
+    const isVerbatim = context.getCompilerOptions().verbatimModuleSyntax ?? false;
     const checker = program?.getTypeChecker();
     const reExports = checker
-      ? keepDerivedReExports(sourceFile.statements, context.factory, resolver, checker)
+      ? keepDerivedReExports(sourceFile.statements, context.factory, resolver, checker, isVerbatim)
       : undefined;
     if (reExports) sourceFile = context.factory.updateSourceFile(sourceFile, reExports.statements);
+    // Nothing is elided under verbatimModuleSyntax.
+    if (isVerbatim) return sourceFile;
+    const importNames = valueImportNames(sourceFile);
     if (importNames.size === 0) return sourceFile;
     const generated = expandedValueReferences(sourceFile, importNames, checker);
     // `import { Vec } from "./vec"; export { Vec };`: the kept export clause
@@ -435,12 +504,29 @@ export function keepMacroReferencedImports(
     }
     return changed ? factory.updateSourceFile(sourceFile, statements) : sourceFile;
 
+    function asExpression(name: ts.EntityName): ts.Expression {
+      return ts.isIdentifier(name)
+        ? name
+        : factory.createPropertyAccessExpression(asExpression(name.left), name.right);
+    }
+
     /** `stmt` as emitted: itself (TypeScript decides), rebuilt, or undefined (no binding left). */
     function rebuildImport(stmt: ts.Statement): ts.Statement | undefined {
-      if (!ts.isImportDeclaration(stmt)) return stmt;
       // Only declarations TypeScript will still elide: its own, unchanged ones.
       // A side-effect import (no clause) is never touched.
       if (ts.getParseTreeNode(stmt) !== stmt) return stmt;
+      if (ts.isImportEqualsDeclaration(stmt)) {
+        const { modifiers, name, moduleReference: from } = stmt;
+        if (stmt.isTypeOnly || !generated.has(name.text) || kept(stmt)) return stmt;
+        // `var Item = Shop.Item;`, as TypeScript writes it: it does so only for one that it keeps.
+        const alias = ts.isExternalModuleReference(from)
+          ? factory.createImportEqualsDeclaration(modifiers, false, name, from)
+          : factory.createVariableStatement(modifiers, [
+              factory.createVariableDeclaration(name, undefined, undefined, asExpression(from)),
+            ]);
+        return ts.setCommentRange(ts.setSourceMapRange(alias, stmt), stmt);
+      }
+      if (!ts.isImportDeclaration(stmt)) return stmt;
       const clause = stmt.importClause;
       if (!clause || clause.isTypeOnly) return stmt;
       const bindings = clause.namedBindings;
@@ -504,7 +590,11 @@ export function keepMacroReferencedImports(
  * a re-export of a value only `@derive` creates may be dropped. Said once,
  * visibly (CLAUDE.md: a degraded expansion leaves a trace).
  */
-function warnReExport(stmt: ts.ExportDeclaration, what: string, e: unknown): void {
+function warnReExport(
+  stmt: ts.ExportDeclaration | ts.ExportAssignment,
+  what: string,
+  e: unknown
+): void {
   console.warn(
     `[typesugar] emit: could not check ${what} in the re-export ` +
       `'${stmt.getText()}' (${stmt.getSourceFile().fileName}): ` +
@@ -513,17 +603,63 @@ function warnReExport(stmt: ts.ExportDeclaration, what: string, e: unknown): voi
   );
 }
 
+/**
+ * `export default Point`, and `export = Point`, for a type that a derive makes a value: the
+ * statement to emit in its place, and the name in it that the file has to bind.
+ */
+function keepDerivedExport(
+  stmt: ts.ExportAssignment,
+  factory: ts.NodeFactory,
+  checker: ts.TypeChecker
+): { readonly statement: ts.Statement; readonly local: string } | undefined {
+  const { expression: value } = stmt;
+  // `Point`, or `Shop` of `Shop.Item`: only a name can mean a type here.
+  let first = value;
+  while (ts.isPropertyAccessExpression(first)) first = first.expression;
+  if (!ts.isIdentifier(first)) return undefined;
+  try {
+    const symbol = checker.getSymbolAtLocation(value);
+    if (!symbol || !isDerivedValueSymbol(checker, symbol)) return undefined;
+  } catch (e) {
+    warnReExport(stmt, `'${value.getText()}'`, e);
+    return undefined;
+  }
+  // The companion can be further down in the file, where `export default Point` would read it too
+  // early. An export specifier doesn't read it.
+  const isLive = !stmt.isExportEquals && ts.isIdentifier(value);
+  const kept = isLive
+    ? factory.createExportDeclaration(
+        undefined,
+        false,
+        factory.createNamedExports([factory.createExportSpecifier(false, first.text, "default")])
+      )
+    : factory.createExportAssignment(undefined, stmt.isExportEquals, value);
+  return {
+    statement: ts.setCommentRange(ts.setSourceMapRange(kept, stmt), stmt),
+    local: first.text,
+  };
+}
+
 function keepDerivedReExports(
   statements: readonly ts.Statement[],
   factory: ts.NodeFactory,
   resolver: EmitResolverLike,
-  checker: ts.TypeChecker
+  checker: ts.TypeChecker,
+  isVerbatim: boolean
 ): { statements: ts.Statement[]; localNames: Set<string> } | undefined {
   let changed = false;
   const localNames = new Set<string>();
   const out = statements.map((stmt) => {
-    if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) return stmt;
     if (ts.getParseTreeNode(stmt) !== stmt) return stmt;
+    if (ts.isExportAssignment(stmt)) {
+      const exported = keepDerivedExport(stmt, factory, checker);
+      if (!exported) return stmt;
+      changed = true;
+      localNames.add(exported.local);
+      return exported.statement;
+    }
+    if (isVerbatim) return stmt;
+    if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) return stmt;
     const clause = stmt.exportClause;
     if (!clause || !ts.isNamedExports(clause)) return stmt;
     let generatedNames: ReadonlySet<string> = new Set();

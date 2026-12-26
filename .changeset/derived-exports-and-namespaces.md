@@ -1,0 +1,11 @@
+---
+"@typesugar/macros": patch
+"@typesugar/transformer": patch
+"@typesugar/transformer-core": patch
+---
+
+A type with `@derive` can be a default export, and can be in a namespace. Both could build without an error and then fail when the program ran.
+
+- **Default exports.** `export default Point`, for an interface or a type alias with a derive, was left out of the JavaScript, so `import Point from "./point.js"` failed to load. It is now there. So are `export default interface Point`, `export default class Point`, `export default Shop.Item` and, in CommonJS, `export = Point`.
+- **Namespaces.** Outside `namespace Shop`, the instance of `Shop.Item` was written as `Item.Eq`, which doesn't exist there. It is now `Shop.Item.Eq`, also in another block of the namespace and in another file. A namespace with only types in the source is emitted when a derive gives it a value. `import Item = Shop.Item` works too.
+- **`check`** no longer reports errors for these that the build doesn't have, such as TS2339 and TS2708 on `Shop.Item.Eq`, and TS1284 on `export default Point` under `verbatimModuleSyntax`. With `noUnusedLocals`, it no longer says that an imported constructor of a derived type is unused.

@@ -20,7 +20,11 @@ import {
 } from "@typesugar/core";
 import type { InstanceType } from "./generic-instance.js";
 import { isTakenApart, nameOf, type Found, type Part } from "./instance-lookup.js";
-import { buildInstanceReference, buildInstanceReferenceAt } from "./instance-resolver.js";
+import {
+  buildInstanceReference,
+  buildInstanceReferenceAt,
+  type ResolvedInstance,
+} from "./instance-resolver.js";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -160,12 +164,14 @@ function firstAsked({ sourceFile, typeChecker }: MacroContext, type: ts.Type): n
 /** What tells one instance from another: its declaration and those it is made of, and its type. */
 function keyOf(ctx: MacroContext, part: Part): string {
   const { typeclass, type } = part.sought;
+  const nameOfMaker = ({ sourceModule, exportName, origin }: ResolvedInstance): string =>
+    // `Item.Eq` can be the companion of the type `Item` in each of two namespaces.
+    [sourceModule, exportName, origin?.pos].join("\0");
   const made = isTakenApart(part)
     ? ""
-    : [
-        `${part.instance.resolved.sourceModule}\0${part.instance.resolved.exportName}`,
-        ...part.needs.map((need) => keyOf(ctx, need)),
-      ].join(", ");
+    : [nameOfMaker(part.instance.resolved), ...part.needs.map((need) => keyOf(ctx, need))].join(
+        ", "
+      );
   return `${typeclassCacheKey(typeclass)}<${firstAsked(ctx, type)}>(${made})`;
 }
 

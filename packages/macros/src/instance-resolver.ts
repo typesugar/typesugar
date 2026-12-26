@@ -2038,7 +2038,7 @@ function widened(checker: ts.TypeChecker, { type, by }: WantedArgument): WantedA
  *   importSpecifier)`, which injects the import (aliased if the name clashes).
  */
 export function buildInstanceReference(
-  ctx: Pick<MacroContext, "factory" | "ensureImport">,
+  ctx: Pick<MacroContext, "factory" | "ensureImport" | "typeChecker" | "sourceFile">,
   resolved: ResolvedInstance
 ): ts.Expression {
   const f = ctx.factory;
@@ -2048,7 +2048,9 @@ export function buildInstanceReference(
   if (resolved.source !== "local-scope" && resolved.importSpecifier) {
     return buildImportedReference(ctx, resolved.exportName, resolved.importSpecifier);
   }
-  return buildDottedReference(f, resolved.exportName);
+  return isCompanionOfBlock(resolved)
+    ? buildCompanionReference(ctx, resolved, undefined)
+    : buildDottedReference(f, resolved.exportName);
 }
 
 /** Is it the companion of a type that a function or a namespace of the file declares? */
@@ -2062,6 +2064,54 @@ export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInst
 }
 
 /**
+ * How `at` names `declaration`, a type or a namespace of the file: `Item` in the block that declares
+ * it, and `Shop.Item` where only the namespace is in scope. Undefined where neither means it, or a
+ * value of that name is another one's. Without a place, or in code that has none, what the top of
+ * the file reads.
+ */
+export function typeNameAt(
+  { typeChecker: checker, sourceFile }: Pick<MacroContext, "typeChecker" | "sourceFile">,
+  declaration: ts.DeclarationStatement,
+  at: ts.Node | undefined
+): string | undefined {
+  const written = at && ts.getOriginalNode(at);
+  const site = written && !isSyntheticNode(written) ? written : sourceFile;
+  const nameOf = (declared: ts.DeclarationStatement): string | undefined => {
+    const name = declared.name && ts.isIdentifier(declared.name) ? declared.name.text : undefined;
+    if (!name) return undefined;
+    const meaning = (flags: ts.SymbolFlags, from: ts.Node): ts.Symbol | undefined =>
+      checker.resolveName(name, from, flags, false);
+    const { Type, Namespace, Value } = ts.SymbolFlags;
+    const isMeant =
+      meaning(ts.isModuleDeclaration(declared) ? Namespace : Type, site)?.declarations?.includes(
+        declared
+      ) && meaning(Value, site) === meaning(Value, declared);
+    if (isMeant) return name;
+    // `namespace Shop.Back { … }` exports `Back`.
+    const isExported =
+      ts.isModuleDeclaration(declared.parent) ||
+      (ts.isModuleBlock(declared.parent) &&
+        (ts.getCombinedModifierFlags(declared) & ts.ModifierFlags.Export) !== 0);
+    if (!isExported) return undefined;
+    const block = ts.isModuleBlock(declared.parent) ? declared.parent.parent : declared.parent;
+    const outer = nameOf(block as ts.ModuleDeclaration);
+    return outer && `${outer}.${name}`;
+  };
+  return nameOf(declaration);
+}
+
+/** `Item.Eq`, or `Shop.Item.Eq` where only the namespace is in scope. */
+function buildCompanionReference(
+  ctx: Pick<MacroContext, "factory" | "typeChecker" | "sourceFile">,
+  { origin, exportName }: ResolvedInstance,
+  at: ts.Node | undefined
+): ts.Expression {
+  const type = typeNameAt(ctx, origin as ts.DeclarationStatement, at);
+  const member = exportName.slice(exportName.lastIndexOf("."));
+  return buildDottedReference(ctx.factory, type ? type + member : exportName);
+}
+
+/**
  * {@link buildInstanceReference} for a reference emitted at `at` (a call
  * site): hygienic against a parameter or local of the same name there. The
  * instance was resolved to a binding of this file's module scope (a
@@ -2070,17 +2120,17 @@ export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInst
  * alias instead ({@link MacroContext.referenceModuleBinding}): an aliased
  * re-import for an imported instance, a module-level alias const for a
  * same-file one. A dictionary bound in scope at `at` ({@link
- * ResolvedInstance.binding}) is named as is: it was found in that scope. So is
- * the companion of a type that a block declares.
+ * ResolvedInstance.binding}) is named as is: it was found in that scope. The
+ * companion of a type that a block declares is named as `at` reads that type
+ * ({@link typeNameAt}).
  */
 export function buildInstanceReferenceAt(
   ctx: MacroContext,
   resolved: ResolvedInstance,
   at: ts.Node
 ): ts.Expression {
-  if (resolved.binding || isCompanionOfBlock(resolved)) {
-    return buildDottedReference(ctx.factory, resolved.exportName);
-  }
+  if (resolved.binding) return buildDottedReference(ctx.factory, resolved.exportName);
+  if (isCompanionOfBlock(resolved)) return buildCompanionReference(ctx, resolved, at);
   const moduleName =
     resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport
       ? resolved.localName

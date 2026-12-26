@@ -13,13 +13,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import {
-  getOrCreateWeak,
-  importOf,
-  isSyntheticNode,
-  packageNameOfSourceFile,
-  packageModule,
-} from "@typesugar/core";
+import { getOrCreateWeak, importOf, packageNameOfSourceFile, packageModule } from "@typesugar/core";
 import {
   asScopeInstances,
   companionAssignedBefore,
@@ -32,6 +26,7 @@ import {
   isWorkingInstance,
   otherFits,
   scanWarnings,
+  typeNameAt,
   type ResolvedInstance,
   type ScopeInstance,
 } from "./instance-resolver.js";
@@ -285,26 +280,17 @@ function isMade(
 }
 
 /**
- * Can `at` read `instance` by its name? Always, but for the companion of a type that a block
- * declares: `Local.Eq` can be read where `Local` means that type, and no value hides it. Without a
- * place, or in code that has none, only what the top of the file can read.
+ * Can `at` read `instance`? Always, but for the companion of a type that a block declares, which
+ * needs a name for the type there ({@link typeNameAt}).
  */
 export function isReadable(
-  { typeChecker: checker }: MacroContext,
+  ctx: MacroContext,
   resolved: ResolvedInstance,
   at: ts.Node | undefined
 ): boolean {
   const { origin } = resolved;
   if (!isCompanionOfBlock(resolved) || !origin || !isTypeDeclaration(origin)) return true;
-  const site = at && ts.getOriginalNode(at);
-  const name = origin.name?.text;
-  if (!site || !name || isSyntheticNode(site)) return false;
-  const meaning = (flags: ts.SymbolFlags, from: ts.Node): ts.Symbol | undefined =>
-    checker.resolveName(name, from, flags, false);
-  return (
-    !!meaning(ts.SymbolFlags.Type, site)?.declarations?.includes(origin) &&
-    meaning(ts.SymbolFlags.Value, site) === meaning(ts.SymbolFlags.Value, origin)
-  );
+  return typeNameAt(ctx, origin, at) !== undefined;
 }
 
 /** Will a `@derive` of the file make `instance`, later in this pass? */
