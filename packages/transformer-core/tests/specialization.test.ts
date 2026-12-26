@@ -23,7 +23,7 @@
 import * as ts from "typescript";
 import * as nodePath from "path";
 import { describe, it, expect, beforeAll } from "vitest";
-import { MacroContextImpl, createMacroContext } from "@typesugar/core";
+import { MacroContextImpl, createMacroContext, withKeptForms } from "@typesugar/core";
 import {
   registerInstanceMethodsFromAST,
   SpecializationCache,
@@ -1330,8 +1330,11 @@ const useless = 1;`
       false
     );
     // eqPoint decl + registerInstance call should be removed; `useless` survives.
-    expect(filtered.length).toBe(1);
-    const survivor = filtered[0];
+    expect(filtered.map(ts.isNotEmittedStatement)).toEqual([true, true, false]);
+    // The check still has them, for the calls that were inlined.
+    const { file } = withKeptForms(ts.factory.updateSourceFile(sourceFile, filtered))!;
+    expect(file.statements.slice(0, 2)).toEqual(sourceFile.statements.slice(0, 2));
+    const survivor = filtered[2];
     expect(ts.isVariableStatement(survivor)).toBe(true);
     const decl = (survivor as ts.VariableStatement).declarationList.declarations[0];
     expect((decl.name as ts.Identifier).text).toBe("useless");

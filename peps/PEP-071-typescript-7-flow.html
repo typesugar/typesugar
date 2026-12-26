@@ -596,7 +596,9 @@
           prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text"],
           outputs: ["Raw errors"],
-          decisions: ["PEP-060 item 3 makes this check the default"],
+          decisions: [
+            "On 7.1 it is the only check, from Wave 2; on 6.0, once PEP-060 item 3 makes it the default",
+          ],
           checks: [],
         },
         b: {
@@ -607,7 +609,10 @@
           prop: "<p>The project's own compiler. On 7.1, the expanded files are laid over the ones on disk in a file-system layer, and 7.1 checks and writes from that. Nothing is written to the source folder.</p>",
           inputs: ["Expanded text", "<code>tsconfig.json</code>"],
           outputs: ["Raw errors", "JavaScript", "<code>.d.ts</code>"],
-          decisions: ["D1: the project's 7.1 checks and writes", "Starts after PEP-060 item 3 W6"],
+          decisions: [
+            "D1: the project's 7.1 checks and writes",
+            "Built before PEP-060 item 3 W6: on 7.1 this is the only check, on 6.0 nothing changes",
+          ],
           checks: [
             "Check corpus: the same 22 errors on 5.9 and 7.1; one is reported on the name instead of the whole import",
             "Examples, packages and ports: same errors",
@@ -695,7 +700,7 @@
           prop: "<p>Works in a project on 7.1 from Wave 1 (checking with 6.0), and with the project's 7.1 from Wave 2.</p>",
           inputs: ["All outputs"],
           outputs: [],
-          decisions: ["D5: Wave 1 before 1.0, Wave 2 after"],
+          decisions: ["D5: Wave 1 before 1.0. Dean brought Wave 2 forward on 25 December 2026"],
           checks: [
             "CPU 0-33% below today's <code>check --strict</code>; from 11% below to 19% above today's default <code>check</code>",
           ],

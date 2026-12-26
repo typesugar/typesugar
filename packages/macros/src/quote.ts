@@ -33,6 +33,7 @@ import * as ts from "typescript";
 import { MacroContext } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import {
+  createCodePrinter,
   cloneNodeDeep,
   forEachDescendant,
   getDummySourceFile,
@@ -384,7 +385,7 @@ function spliceToString(splice: QuoteSplice, sourceFile: ts.SourceFile): string 
   return String(splice);
 }
 
-const splicePrinter = ts.createPrinter({ removeComments: true });
+const splicePrinter = createCodePrinter({ removeComments: true });
 
 /**
  * Print `node` for a template of `sourceFile`. The printer reads literal text

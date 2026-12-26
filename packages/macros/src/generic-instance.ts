@@ -31,8 +31,11 @@ export interface InstanceType {
 export interface OtherTypes {
   /** Undefined for one that the call doesn't say. */
   readonly types: readonly (ts.Type | undefined)[];
-  /** How well `instance` fits each of them, if it fits them all. */
-  readonly fitsOf: (instance: ScopeInstance) => readonly Fit[] | undefined;
+  /**
+   * How well `instance` fits each of them, if it fits them all. `isWritten` asks for the types
+   * as if someone wrote them: a declared `Codec<Dog, undefined>` has to give an `undefined`.
+   */
+  readonly fitsOf: (instance: ScopeInstance, isWritten?: boolean) => readonly Fit[] | undefined;
 }
 
 export interface GenericInstance {

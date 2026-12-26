@@ -36,6 +36,7 @@ import {
   getDiagnosticSuppressionRules,
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
+  TS9228,
   UNUSED_EXPECT_ERROR,
   directiveAbove,
   lineCoveredBy,
@@ -596,7 +597,8 @@ function init(modules: { typescript: typeof ts }) {
       return (fileName) => {
         try {
           setComptimeEvaluationEnabled(comptimeEnabled());
-          return trial.transform(path.normalize(fileName)).code;
+          // The text that the editor's program has, to compare with it.
+          return editorView(trial.transform(path.normalize(fileName))).code;
         } catch (error) {
           log(`Could not expand ${path.basename(fileName)} with a new name: ${error}`);
           return null;
@@ -1232,14 +1234,14 @@ function init(modules: { typescript: typeof ts }) {
       answered: Set<ts.Diagnostic>
     ): ts.Diagnostic[] {
       if (!program) return [];
-      return survivingMemberDiagnostics(
-        getPipeline().getProgram(fileName),
-        program,
-        (f) => path.normalize(f) === fileName,
+      return survivingMemberDiagnostics({
+        A: getPipeline().getProgram(fileName),
+        B: program,
+        inScope: (f) => path.normalize(f) === fileName,
         reported,
-        (f) => programResult(f)?.checked?.erasedReads,
-        answered
-      );
+        erasedReads: (f) => programResult(f)?.checked?.erasedReads,
+        answered,
+      });
     }
 
     proxy.getSemanticDiagnostics = (fileName: string): ts.Diagnostic[] => {
@@ -1287,7 +1289,10 @@ function init(modules: { typescript: typeof ts }) {
       const macroDiags = convertMacroDiagnostics(rawDiags, normalizedFileName).filter(
         (d) => d.category !== tsModule.DiagnosticCategory.Suggestion
       );
-      const combined = [...mapped, ...macroDiags];
+      // The macros can have reported a member that wasn't erased already.
+      const isReported = (d: ts.Diagnostic): boolean =>
+        d.code === TS9228.code && macroDiags.some((m) => m.code === d.code && m.start === d.start);
+      const combined = [...mapped.filter((d) => !isReported(d)), ...macroDiags];
 
       if (combined.length > 0 || suppressionFiltered.length < diagnostics.length) {
         const suppressedCount = diagnostics.length - suppressionFiltered.length;

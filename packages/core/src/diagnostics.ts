@@ -648,8 +648,8 @@ fields it names. Without that import another instance would be used. The warning
 names both.
 
 To keep the instance, import it by name, or a default export under any name:
-\`typesugar fix\` does that. To use the other one, declare it in the file, as the help
-shows.
+\`typesugar fix\` does that. The help also says how to use the other one, if one line in
+the project can do that.
 
 An instance that comes with its own type is expected: no warning for \`eqColor\` when
 \`import { Color } from "./color.js"\` brings both.`,
@@ -678,8 +678,13 @@ answer, declare that one. For an operator that is meant to compare references, w
 
 2. Another instance is a better match. 0.5 used the nearest, and now the best match
 comes first: \`Eq<Pair<A, string>>\` before one for a type with the same fields. To use
-the other one, declare it for this type. A derived \`Clone\` could also copy a field with
+the other one, declare it for this type, or remove the tag from the new one, which
+changes its other uses too. The help shows the line. If no line would do it, a note
+says what type each instance is for. A derived \`Clone\` could also copy a field with
 the instance of a type that is only similar, and lose what that type doesn't have.
+
+An optional field uses the instance for the type as written: \`a?: X\` the \`Eq<X>\`, and
+no longer an \`Eq<X | undefined>\`.
 
 3. A derived field uses an instance that 0.5 ignored. For a field that is a primitive,
 a literal, an enum, a brand, an array or a tuple, 0.5 wrote the code itself, whatever
@@ -1417,7 +1422,8 @@ same goes for the methods of an @adt type's variants. This use was left in
 the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
-and the checks that use it).
+and the checks that use it). A call of the last kind below is reported by every
+check and build.
 
 The uses typesugar doesn't rewrite:
 1. Inside the module that declares the type. Convert there instead:
@@ -1454,6 +1460,11 @@ The uses typesugar doesn't rewrite:
 7. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
+8. A call of a method of a library's type in a project with "moduleResolution": "node10".
+   That setting doesn't read the library's exports, so there is no module to
+   import the companion function from. In tsconfig.json, for a CommonJS project:
+     "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
+     "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
 
 A value given to a type that asks for one of these members, or copied by a
 spread, is TS9230.`,
@@ -1921,19 +1932,24 @@ export const TS9706: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Internal,
   messageTemplate: "TypeScript {version}'s type checker couldn't answer a macro: {reason}",
-  explanation: `typesugar's configuration has \`checker: "project"\`, so macros ask the type checker of the
-project's own TypeScript. It couldn't answer one question, and typesugar doesn't guess: a
-macro would generate wrong code from a wrong answer. What was written for this run may be
-incomplete.
+  explanation: `In a project on TypeScript 7.1 or later, typesugar asks the project's own TypeScript to check the
+expanded code and, with \`checker: "project"\` in typesugar's configuration, to answer macros.
+It couldn't do one of these, and typesugar doesn't guess: a macro would generate wrong code from
+a wrong answer. What was written for this run may be incomplete.
+
+For the check of the expanded code, the message is "TypeScript {version} couldn't check the
+expanded code: {reason}".
 
 The usual reasons are:
-- a macro uses a part of TypeScript 6's checker that TypeScript 7 doesn't have
 - TypeScript 7's process ended, for example because the machine ran out of memory
+- a macro uses a part of TypeScript 6's checker that TypeScript 7 doesn't have
 - the two versions read a file differently
 
 Solutions:
-1. Remove \`checker: "project"\` from typesugar's configuration: macros then ask TypeScript 6
-2. Report it at https://github.com/typesugar/typesugar/issues, with the message`,
+1. If it happened to a macro, remove \`checker: "project"\` from typesugar's configuration: macros
+   then ask TypeScript 6
+2. Run the command again, and report it at https://github.com/typesugar/typesugar/issues, with the
+   message, if it comes back`,
   seeAlso: "https://typesugar.org/errors/TS9706",
 };
 

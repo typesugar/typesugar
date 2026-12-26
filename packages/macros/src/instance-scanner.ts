@@ -27,6 +27,7 @@ import {
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
+  recordUndo,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
@@ -38,6 +39,7 @@ import {
   typeclassRefFromTypeName,
   type TypeclassRef,
 } from "./typeclass-identity.js";
+import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
@@ -114,6 +116,15 @@ export interface ScannedInstance {
   origin?: ts.Node;
 }
 
+/** What the checker says of the names that modules export: see {@link InstanceScanner}'s `reexports`. */
+interface Reexports {
+  /** What each alias stands for. */
+  readonly targets: WeakMap<ts.Symbol, ts.Symbol>;
+  /** What the modules that re-exports name export, by name. */
+  readonly exportsByName: WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>;
+  readonly modulesNamed: WeakMap<ts.Node, ts.Symbol>;
+}
+
 type MemberTypes = Pick<ScannedInstance, "forType" | "tagArguments">;
 
 const wholeInstances = new WeakMap<ScannedInstance, ScannedInstance>();
@@ -153,9 +164,19 @@ export function isAutomatic({ detectedVia }: Pick<ScannedInstance, "detectedVia"
   return detectedVia !== "type-annotation";
 }
 
+/** What a JSDoc tag of a declaration is on: the statement, for a constant. */
+const taggedNode = (target: ts.Node): ts.Node =>
+  (ts.isVariableDeclaration(target) && target.parent?.parent) || target;
+
+/** Whether a declaration has an `@impl` tag, or would have with what is {@link supposed}. */
+export function hasImplTag(target: ts.Node): boolean {
+  const { on, isThere } = supposed()?.tag ?? {};
+  return on && taggedNode(on) === taggedNode(target) ? !!isThere : !!implTagOf(target);
+}
+
 /** The `@impl` tag of a declaration: on the statement, for a constant. */
 export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
-  const statement = ts.isVariableDeclaration(target) ? target.parent?.parent : target;
+  const statement = taggedNode(target);
   return (
     statement &&
     ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
@@ -308,11 +329,17 @@ export type ScannerCheckerFailure = (
 export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
   private failureSink: ScannerCheckerFailure | undefined;
-  /** Reported (node, what) pairs: each failure is reported once. */
-  private reportedFailures = new WeakMap<ts.Node, Set<string>>();
+  /**
+   * Reported (node, what) pairs: each failure is reported once by checker, so once in a program,
+   * which a scan isn't always given. The next one can have the same node, and its instance is
+   * still skipped.
+   */
+  private reportedFailures = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, Set<string>>>();
 
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
+  /** The current scan's checker, which every scan is given. */
+  private scanChecker: ts.TypeChecker | undefined;
 
   private checkerFailed = (
     node: ts.Node,
@@ -320,7 +347,12 @@ export class InstanceScanner {
     what: string,
     kind: "checker" | "unresolved" = "checker"
   ): void => {
-    const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
+    const byNode = getOrCreateWeak(
+      this.reportedFailures,
+      this.scanChecker!,
+      () => new WeakMap<ts.Node, Set<string>>()
+    );
+    const seen = getOrCreateWeak(byNode, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
     if (this.failureSink) {
@@ -335,19 +367,21 @@ export class InstanceScanner {
   };
 
   private withFailureSink<T>(
+    checker: ts.TypeChecker,
     sink: ScannerCheckerFailure | undefined,
     program: ts.Program | undefined,
     run: () => T
   ): T {
-    const prev = this.failureSink;
-    const prevProgram = this.scanProgram;
+    const { failureSink, scanProgram, scanChecker } = this;
+    this.scanChecker = checker;
     if (sink) this.failureSink = sink;
     if (program) this.scanProgram = program;
     try {
       return run();
     } finally {
-      this.failureSink = prev;
-      this.scanProgram = prevProgram;
+      this.failureSink = failureSink;
+      this.scanProgram = scanProgram;
+      this.scanChecker = scanChecker;
     }
   }
 
@@ -391,12 +425,9 @@ export class InstanceScanner {
    */
   registerSynthesized(program: ts.Program, fileName: string, instance: ScannedInstance): void {
     const cache = this.synthesizedFor(program);
-    const existing = cache.get(fileName);
-    if (existing) {
-      existing.push(instance);
-    } else {
-      cache.set(fileName, [instance]);
-    }
+    const before = cache.get(fileName) ?? [];
+    cache.set(fileName, [...before, instance]);
+    recordUndo(() => cache.set(fileName, before));
   }
 
   /** Instances registered via {@link registerSynthesized} for this file. */
@@ -420,8 +451,11 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
+      this.asSupposed(
+        typeChecker,
+        this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      )
     );
   }
 
@@ -477,8 +511,11 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
+      this.asSupposed(
+        typeChecker,
+        this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
+      )
     );
   }
 
@@ -541,7 +578,7 @@ export class InstanceScanner {
     program?: ts.Program
   ): ScannedInstance[] {
     const name = ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : "";
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanDeclaration(typeChecker, decl, name, decl.getSourceFile().fileName)
     );
   }
@@ -557,7 +594,7 @@ export class InstanceScanner {
     program: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanExport(typeChecker, symbol, resolvedPath)
     );
   }
@@ -574,21 +611,30 @@ export class InstanceScanner {
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
     const { fileName } = decl.getSourceFile();
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.readFunction(typeChecker, decl, exportName, fileName)
     );
   }
 
-  /** What each alias stands for. A symbol belongs to one program's checker. */
-  private targets = new WeakMap<ts.Symbol, ts.Symbol>();
-  /** What the modules that re-exports name export, by name. */
-  private exportsByName = new WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>();
-  private modulesNamed = new WeakMap<ts.Node, ts.Symbol>();
+  /**
+   * By checker, as these are its answers: a program made from the last one keeps the nodes and
+   * symbols of a file that didn't change, and those can lead to another declaration then.
+   */
+  private reexports = new WeakMap<ts.TypeChecker, Reexports>();
+
+  private reexportsOf(checker: ts.TypeChecker): Reexports {
+    return getOrCreateWeak(this.reexports, checker, () => ({
+      targets: new WeakMap(),
+      exportsByName: new WeakMap(),
+      modulesNamed: new WeakMap(),
+    }));
+  }
 
   private targetOf(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
     const end = this.reexported(checker, alias);
     if (!(end.flags & ts.SymbolFlags.Alias)) return end;
-    return getOrCreateWeak(this.targets, end, () => checker.getAliasedSymbol(end));
+    const { targets } = this.reexportsOf(checker);
+    return getOrCreateWeak(targets, end, () => checker.getAliasedSymbol(end));
   }
 
   /**
@@ -598,6 +644,7 @@ export class InstanceScanner {
    * to the checker for each module, not for each name.
    */
   private reexported(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
+    const { exportsByName, modulesNamed } = this.reexportsOf(checker);
     const seen = new Set<ts.Symbol>();
     let end = alias;
     while (end.flags & ts.SymbolFlags.Alias) {
@@ -606,11 +653,11 @@ export class InstanceScanner {
       if (!specifier || !from) return end;
       if (seen.has(end)) return alias; // They go round: the checker says what that is.
       seen.add(end);
-      const module = this.modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
+      const module = modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
       if (!module) return end;
-      this.modulesNamed.set(from, module);
+      modulesNamed.set(from, module);
       const named = getOrCreateWeak(
-        this.exportsByName,
+        exportsByName,
         module,
         () => new Map(checker.getExportsOfModule(module).map((e) => [e.name, e]))
       ).get(nameExported(specifier));
@@ -764,7 +811,7 @@ export class InstanceScanner {
     const results: ScannedInstance[] = [];
 
     if (ts.isFunctionDeclaration(decl)) {
-      return implTagOf(decl) ? this.readFunction(typeChecker, decl, exportName, resolvedPath) : [];
+      return hasImplTag(decl) ? this.readFunction(typeChecker, decl, exportName, resolvedPath) : [];
     }
     if (!ts.isVariableDeclaration(decl) && !ts.isVariableStatement(decl)) return results;
 
@@ -818,7 +865,7 @@ export class InstanceScanner {
     // without any.
     if (typeResult) {
       if (doMeta) typeResult.doMeta = doMeta;
-      if (implTagOf(stmtNode)) typeResult.detectedVia = "impl-tag";
+      if (hasImplTag(stmtNode)) typeResult.detectedVia = "impl-tag";
       // `const x: TC<T> = derived()`: the annotation says what the instance
       // is, and the initializer that it is derived (so a resolver can drop it
       // when its derivation fails, as for `derived<TC<T>>()`).
@@ -861,7 +908,7 @@ export class InstanceScanner {
     const { scanProgram: program, failureSink: sink } = this;
     if (inst.forType || !inst.typeclass || !program) return inst;
     const read = () => this.typesOfMembers(checker, inst, decl);
-    return { ...inst, readMembers: () => this.withFailureSink(sink, program, read) };
+    return { ...inst, readMembers: () => this.withFailureSink(checker, sink, program, read) };
   }
 
   /**
@@ -985,8 +1032,20 @@ export class InstanceScanner {
     program?: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanLocalFileImpl(typeChecker, sourceFile, program)
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const scanned = this.scanLocalFileImpl(typeChecker, sourceFile, program);
+      const { file, declares } = supposed() ?? {};
+      const all = this.asSupposed(typeChecker, scanned);
+      return declares && file === sourceFile ? [...all, declares] : all;
+    });
+  }
+
+  /** `scanned`, with the constant whose tag is {@link supposed} to be there, or not, read again. */
+  private asSupposed(checker: ts.TypeChecker, scanned: ScannedInstance[]): ScannedInstance[] {
+    const { on } = supposed()?.tag ?? {};
+    if (!on) return scanned;
+    return scanned.flatMap((i) =>
+      i.origin === on ? this.scanDeclaration(checker, on, i.exportName, i.sourceModule) : i
     );
   }
 
@@ -1050,7 +1109,7 @@ export class InstanceScanner {
      */
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
     );
   }
@@ -1062,7 +1121,7 @@ export class InstanceScanner {
     program: ts.Program,
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () => {
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
       const cache = this.cacheFor(program);
       const cacheKey = sourceFile.fileName + "::all-derive";
       const cached = cache.get(cacheKey);
@@ -1152,6 +1211,7 @@ export class InstanceScanner {
     exportName: string,
     resolvedPath: string
   ): ScannedInstance | "skipped" | null {
+    if (!hasImplTag(node)) return null;
     const tags = ts.getJSDocTags(node);
     for (const tag of tags) {
       const tagName = tag.tagName.text;
@@ -1225,7 +1285,7 @@ export class InstanceScanner {
     const applied = appliedName(typeNode);
     if (!applied) return null;
 
-    if (!implTagOf(decl)) {
+    if (!hasImplTag(decl)) {
       // Without a tag, only what looks like a typeclass applied to a type.
       const { typeName, typeArguments: typeArgs } = applied;
       if (!ts.isTypeReferenceNode(typeNode)) return null;

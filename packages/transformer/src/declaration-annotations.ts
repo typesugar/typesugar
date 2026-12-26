@@ -43,6 +43,8 @@ export function annotateInlinedCallTypes(
   expanded: ts.SourceFile
 ): ts.SourceFile {
   if (original.isDeclarationFile || !hasInlinedCallSites(original)) return expanded;
+  // JavaScript has no annotations, and TypeScript reports one (TS8010).
+  if (/\.[cm]?jsx?$/.test(original.fileName)) return expanded;
   const checker = program.getTypeChecker();
   const exported = exportedDeclarations(checker, original);
   if (exported.size === 0) return expanded;

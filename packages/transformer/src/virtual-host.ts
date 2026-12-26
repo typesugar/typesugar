@@ -14,7 +14,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import type { RawSourceMap } from "@typesugar/core";
+import { importModeOf, type RawSourceMap } from "@typesugar/core";
 import { copyCompilerOptions } from "@typesugar/transformer-core";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createProjectHost } from "./project-typescript.js";
@@ -559,7 +559,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
           options,
           host,
           redirectedReference,
-          containingSourceFile?.impliedNodeFormat
+          containingSourceFile && importModeOf(containingSourceFile, options)
         ).resolvedModule
     );
   }

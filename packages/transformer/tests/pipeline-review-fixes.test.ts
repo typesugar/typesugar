@@ -209,6 +209,28 @@ export const x = a;
     const r2 = p.transform(main);
     expect(r2).not.toBe(r1);
   });
+
+  it("an edit of a module that only an @impl tag names invalidates who uses the instance", () => {
+    const [main, instance, typeclass] = ["main", "instance", "typeclass"].map((name) =>
+      path.join(VDIR, `tag-${name}.ts`)
+    );
+    const files = new Map([
+      [main, `import { shown } from "./tag-instance.js";\nexport const x = shown;\n`],
+      [
+        instance,
+        `/** @impl import("./tag-typeclass.js").Show<number> */
+export const shown = { show: (n: number) => String(n) };
+`,
+      ],
+      [typeclass, `/** @typeclass */\nexport interface Show<A> { show(a: A): string }\n`],
+    ]);
+    const p = virtualPipeline(files);
+    const before = p.transform(main);
+    expect(before.dependencies).toContain(typeclass);
+    expect(p.transform(main)).toBe(before);
+    files.set(typeclass, `export interface Display<A> { show(a: A): string }\n`);
+    expect(p.transform(main)).not.toBe(before);
+  });
 });
 
 describe("findings #3/#15: disk transform cache keys and contents", () => {
@@ -293,8 +315,7 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
     });
     c.set("/f.ts", made("h1"));
     c.set("/f.ts", made("h2"));
-    c.save();
-    const entries = fs.readdirSync(dir).filter((f) => f !== "manifest.json");
+    const entries = fs.readdirSync(dir).filter((f) => f.endsWith(".entry"));
     expect(entries).toHaveLength(1);
     const get = (key: string) =>
       new DiskTransformCache(dir).get("/f.ts", "h2", {

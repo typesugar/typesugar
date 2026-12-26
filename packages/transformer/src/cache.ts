@@ -8,6 +8,7 @@ import type { ErasedReads, RawSourceMap } from "@typesugar/core";
 import { shortHash, stillHolds, type CurrentState, type ResultRecord } from "./result-record.js";
 import type { TransformResult } from "./pipeline.js";
 import type { FileFacts } from "./project-files.js";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
@@ -332,23 +333,62 @@ export interface DiskCacheEntry {
   timestamp: number;
 }
 
+interface StoredFacts {
+  key: string;
+  files: Record<string, FileFacts>;
+}
+
+/** typesugar's own folder in a project. */
+const OWN_FOLDER = ".typesugar-cache";
+
+const DAY = 24 * 60 * 60 * 1000;
+/** An entry that no run has used for so long goes: its source file may be gone, or renamed. */
+const KEPT_UNUSED = 30 * DAY;
+/** An entry, or what a run that was killed left of one. */
+const ENTRY = /^([0-9a-f]{16}|files)\.entry(\.[0-9a-f-]+\.tmp)?$/;
+
 /**
- * Manifest entry for quick cache lookups
+ * Keeps `folder`, which holds expanded code, out of git and npm: the code has what `comptime`
+ * read, which can be a secret. It ignores all of `.typesugar-cache`, or a folder of another name
+ * that has nothing but entries. With anything else in it the folder is the user's, who decides.
  */
-interface ManifestEntry {
-  /** Content hash of the source file */
-  contentHash: string;
-  /** Cache key (hash used for the cache file name) */
-  cacheKey: string;
-  /** Last access timestamp */
-  lastAccess: number;
+export function keepOutOfGit(folder: string): void {
+  const parts = folder.split(path.sep);
+  const own = parts.lastIndexOf(OWN_FOLDER);
+  const ignored = own < 0 ? folder : parts.slice(0, own + 1).join(path.sep);
+  const ignore = path.join(ignored, ".gitignore");
+  if (fs.existsSync(ignore)) return;
+  if (own >= 0 || fs.readdirSync(folder).every((name) => ENTRY.test(name))) {
+    fs.writeFileSync(ignore, "*\n", "utf-8");
+  }
+}
+
+/** Removes the files in `folder` whose names match `ours` and that are unused for 30 days. */
+export function removeUnusedFiles(folder: string, ours: RegExp): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return; // None, or unreadable.
+  }
+  for (const name of names) {
+    if (!ours.test(name)) continue;
+    const file = path.join(folder, name);
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs > KEPT_UNUSED) fs.rmSync(file, { force: true });
+    } catch {
+      // Another run removed it first, or it can't be removed.
+    }
+  }
 }
 
 /**
- * DiskTransformCache - Content-addressable disk cache for transform results
+ * Expansions kept between runs, one file for each source file, in
+ * `.typesugar-cache/transforms/<hash of its path>.entry`.
  *
- * Stores transformed files in `.typesugar-cache/transforms/<hash>.json`.
- * A manifest file maps file names to cache keys for fast startup.
+ * Runs at the same time can share a folder: a file is put there whole, and there is no
+ * index of them for one run to write over another's. Each starts with the hash of the rest, so
+ * a damaged one counts as none.
  *
  * @example
  * ```typescript
@@ -367,9 +407,7 @@ interface ManifestEntry {
  */
 export class DiskTransformCache {
   private cacheDir: string;
-  private manifestPath: string;
-  private manifest = new Map<string, ManifestEntry>();
-  private dirty = false;
+  private isKeptOutOfGit = false;
 
   /** Statistics for monitoring */
   public stats = {
@@ -381,8 +419,13 @@ export class DiskTransformCache {
 
   constructor(cacheDir: string = ".typesugar-cache/transforms") {
     this.cacheDir = path.resolve(cacheDir);
-    this.manifestPath = path.join(this.cacheDir, "manifest.json");
-    this.loadManifest();
+    this.removeIndexed();
+    try {
+      // CI may have restored the entries without the `.gitignore`.
+      if (fs.existsSync(this.cacheDir)) this.ignoreOnce();
+    } catch {
+      // Tried again before anything is written.
+    }
   }
 
   /**
@@ -394,131 +437,120 @@ export class DiskTransformCache {
    * @returns The cached entry if valid, undefined otherwise
    */
   get(fileName: string, contentHash: string, now: CurrentState): DiskCacheEntry | undefined {
-    const manifestEntry = this.manifest.get(fileName);
-    if (!manifestEntry) {
+    const entry = this.read(this.entryPath(fileName)) as DiskCacheEntry | undefined;
+    if (!entry) {
       this.stats.misses++;
       return undefined;
     }
-
-    // Content hash changed — stale
-    if (manifestEntry.contentHash !== contentHash) {
+    if (!stillHolds(entry.record, contentHash, now)) {
       this.stats.staleHits++;
       return undefined;
     }
+    this.stats.hits++;
+    this.markUsed(this.entryPath(fileName));
+    return entry;
+  }
 
-    // Load from disk
-    const cacheFile = path.join(this.cacheDir, `${manifestEntry.cacheKey}.json`);
+  /** The time of an entry's file says when it was last used, to the day. */
+  private markUsed(file: string): void {
     try {
-      if (!fs.existsSync(cacheFile)) {
-        this.stats.misses++;
-        return undefined;
-      }
-
-      const entry = JSON.parse(fs.readFileSync(cacheFile, "utf-8")) as DiskCacheEntry;
-
-      // An entry of another format has no such record.
-      if (!entry.record || !stillHolds(entry.record, contentHash, now)) {
-        this.stats.staleHits++;
-        return undefined;
-      }
-
-      // Update last access
-      manifestEntry.lastAccess = Date.now();
-      this.dirty = true;
-
-      this.stats.hits++;
-      return entry;
+      const now = new Date();
+      if (now.getTime() - fs.statSync(file).mtimeMs > DAY) fs.utimesSync(file, now, now);
     } catch {
-      this.stats.misses++;
-      return undefined;
+      // A read-only folder: nothing is removed from it either.
     }
   }
 
+  /** Removes the entries that no run has used for 30 days. Only after a write: else none is new. */
+  removeUnused(): void {
+    if (this.stats.writes > 0) removeUnusedFiles(this.cacheDir, ENTRY);
+  }
+
+  private ignoreOnce(): void {
+    if (this.isKeptOutOfGit) return;
+    keepOutOfGit(this.cacheDir);
+    this.isKeptOutOfGit = true;
+  }
+
   /**
-   * Store a transform result in the cache.
+   * Store a transform result in the cache, in place of the file's previous one.
    */
   set(fileName: string, made: Omit<DiskCacheEntry, "timestamp">): void {
-    const { contentHash } = made.record;
-    const cacheKey = shortHash(`${fileName}\0${JSON.stringify(made.record)}`);
     const entry: DiskCacheEntry = { ...made, timestamp: Date.now() };
-    const previousKey = this.manifest.get(fileName)?.cacheKey;
-
-    // Write to disk
-    try {
-      if (!fs.existsSync(this.cacheDir)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-      }
-
-      const cacheFile = path.join(this.cacheDir, `${cacheKey}.json`);
-      fs.writeFileSync(cacheFile, JSON.stringify(entry), "utf-8");
-
-      // The file's previous entry is superseded: delete it rather than
-      // leaving an orphan behind on every edit.
-      if (previousKey && previousKey !== cacheKey) {
-        try {
-          fs.unlinkSync(path.join(this.cacheDir, `${previousKey}.json`));
-        } catch {
-          // already gone
-        }
-      }
-
-      // Update manifest
-      this.manifest.set(fileName, {
-        contentHash,
-        cacheKey,
-        lastAccess: Date.now(),
-      });
-      this.dirty = true;
-      this.stats.writes++;
-    } catch {
-      // Cache write failure is non-fatal
-    }
+    if (this.write(this.entryPath(fileName), entry)) this.stats.writes++;
   }
 
   /**
    * Invalidate cache for a file.
    */
   invalidate(fileName: string): void {
-    const manifestEntry = this.manifest.get(fileName);
-    if (manifestEntry) {
-      // Optionally delete the cache file
-      const cacheFile = path.join(this.cacheDir, `${manifestEntry.cacheKey}.json`);
-      try {
-        fs.unlinkSync(cacheFile);
-      } catch {
-        // Ignore errors
-      }
-      this.manifest.delete(fileName);
-      this.dirty = true;
+    try {
+      fs.rmSync(this.entryPath(fileName), { force: true });
+    } catch {
+      // It can't be removed; its record still says that it is out of date.
     }
   }
 
   /**
-   * Save the manifest to disk.
-   * Call this at build end.
+   * remove-in 0.7.0: 0.5.0 had an index, `manifest.json`, and named entries by their content.
+   * Nothing reads those now. The folder is the user's choice and may hold a `manifest.json` of
+   * something else, so only a folder with that index is cleared, and only of such names.
    */
-  save(): void {
-    if (!this.dirty) return;
-
+  private removeIndexed(): void {
+    const index = path.join(this.cacheDir, "manifest.json");
     try {
-      if (!fs.existsSync(this.cacheDir)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
+      const listed = Object.values(
+        JSON.parse(fs.readFileSync(index, "utf-8")) as Record<string, { cacheKey?: unknown }>
+      ).map((entry) => entry.cacheKey);
+      if (!listed.every((key) => typeof key === "string" && /^[0-9a-f]{16}$/.test(key))) return;
+      if (listed.length === 0) return;
+      for (const name of fs.readdirSync(this.cacheDir)) {
+        const isOld = /^[0-9a-f]{16}\.json$/.test(name) || name === "manifest.json";
+        if (isOld) fs.rmSync(path.join(this.cacheDir, name), { force: true });
       }
-
-      const data: Record<string, ManifestEntry> = {};
-      for (const [key, entry] of this.manifest) {
-        data[key] = entry;
-      }
-
-      fs.writeFileSync(this.manifestPath, JSON.stringify(data, null, 2), "utf-8");
-      this.dirty = false;
     } catch {
-      // Manifest write failure is non-fatal
+      // None, or not ours.
+    }
+  }
+
+  private entryPath(fileName: string): string {
+    return path.join(this.cacheDir, `${shortHash(fileName)}.entry`);
+  }
+
+  /** What {@link write} wrote; undefined if there is none, or it is damaged. */
+  private read(file: string): unknown {
+    try {
+      const text = fs.readFileSync(file, "utf-8");
+      const end = text.indexOf("\n");
+      const json = text.slice(end + 1);
+      return text.slice(0, end) === shortHash(json) ? JSON.parse(json) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Did it work? A run goes on without: the folder may be read-only, or the disk full. */
+  private write(file: string, value: unknown): boolean {
+    const part = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      const json = JSON.stringify(value);
+      fs.mkdirSync(this.cacheDir, { recursive: true });
+      this.ignoreOnce();
+      fs.writeFileSync(part, `${shortHash(json)}\n${json}`, "utf-8");
+      fs.renameSync(part, file);
+      return true;
+    } catch {
+      try {
+        fs.rmSync(part, { force: true });
+      } catch {
+        // It can't be removed either.
+      }
+      return false;
     }
   }
 
   private get factsPath(): string {
-    return path.join(this.cacheDir, "files.json");
+    return path.join(this.cacheDir, "files.entry");
   }
 
   /**
@@ -526,29 +558,14 @@ export class DiskTransformCache {
    * ({@link FileFacts}): a file is only parsed again when its text is another.
    */
   loadFacts(key: string): Map<string, FileFacts> {
-    try {
-      const stored = JSON.parse(fs.readFileSync(this.factsPath, "utf-8")) as {
-        key: string;
-        files: Record<string, FileFacts>;
-      };
-      if (stored.key === key) return new Map(Object.entries(stored.files));
-    } catch {
-      // None yet, or unreadable: they are found again.
-    }
-    return new Map();
+    const stored = this.read(this.factsPath) as StoredFacts | undefined;
+    return new Map(stored?.key === key ? Object.entries(stored.files) : []);
   }
 
   saveFacts(key: string, facts: ReadonlyMap<string, FileFacts>): void {
-    const text = JSON.stringify({ key, files: Object.fromEntries(facts) });
-    try {
-      if (fs.existsSync(this.factsPath) && fs.readFileSync(this.factsPath, "utf-8") === text) {
-        return;
-      }
-      fs.mkdirSync(this.cacheDir, { recursive: true });
-      fs.writeFileSync(this.factsPath, text, "utf-8");
-    } catch {
-      // As for the manifest: the next run finds them again.
-    }
+    const stored: StoredFacts = { key, files: Object.fromEntries(facts) };
+    if (JSON.stringify(this.read(this.factsPath)) === JSON.stringify(stored)) return;
+    this.write(this.factsPath, stored);
   }
 
   /**
@@ -560,15 +577,8 @@ export class DiskTransformCache {
     return (
       `DiskCache: ${this.stats.hits} hits, ${this.stats.misses} misses, ` +
       `${this.stats.staleHits} stale (${hitRate}% hit rate), ` +
-      `${this.stats.writes} writes, ${this.manifest.size} entries`
+      `${this.stats.writes} writes`
     );
-  }
-
-  /**
-   * Get the number of entries in the manifest.
-   */
-  get size(): number {
-    return this.manifest.size;
   }
 
   /**
@@ -579,32 +589,13 @@ export class DiskTransformCache {
       // Delete all cache files
       if (fs.existsSync(this.cacheDir)) {
         for (const file of fs.readdirSync(this.cacheDir)) {
-          if (file.endsWith(".json")) {
+          if (ENTRY.test(file)) {
             fs.unlinkSync(path.join(this.cacheDir, file));
           }
         }
       }
     } catch {
       // Ignore errors
-    }
-    this.manifest.clear();
-    this.dirty = true;
-  }
-
-  private loadManifest(): void {
-    try {
-      if (fs.existsSync(this.manifestPath)) {
-        const data = JSON.parse(fs.readFileSync(this.manifestPath, "utf-8")) as Record<
-          string,
-          ManifestEntry
-        >;
-        for (const [key, entry] of Object.entries(data)) {
-          this.manifest.set(key, entry);
-        }
-      }
-    } catch {
-      // Manifest load failure — start fresh
-      this.manifest.clear();
     }
   }
 }

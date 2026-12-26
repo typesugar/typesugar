@@ -2653,6 +2653,9 @@ function inlineFromNode(
   const fn = asInlineableFunction(methodNode);
   const body = fn?.body;
   if (!fn || !body) return undefined;
+  const taken = argumentsTaken(ctx, fn, callArgs);
+  if (!taken) return undefined;
+  callArgs = taken;
 
   // Receiver/activation-dependent bodies can't move to the call site in any
   // form. An `async` one that only awaits is applied in place as an async
@@ -2673,24 +2676,11 @@ function inlineFromNode(
   // equivalent arguments when that is exact, then inlined by the rules below.
   const normalized = normalizeParameterShapes(ctx, fn, body, callArgs);
   if (normalized) return inlineFromNode(ctx, normalized.fn, normalized.args, options, writesAt);
-  // A `this` parameter normalization couldn't drop (extra arguments, say)
-  // would misalign every rule below, which map parameters to arguments by
-  // index; the IIFE drops it and evaluates every argument.
+  // A `this` parameter normalization couldn't drop would misalign every rule
+  // below, which map parameters to arguments by index; the IIFE drops it and
+  // evaluates every argument.
   if (fn.parameters.some(isThisParameter)) {
     return isInlineableShape(body) ? applyAsIIFE(ctx, fn, callArgs) : undefined;
-  }
-
-  // `equals: () => true`: what it doesn't take, and does nothing, isn't passed.
-  // Parameters and arguments only line up without a rest and a spread.
-  const taken = fn.parameters.length;
-  if (
-    callArgs.length > taken &&
-    !fn.parameters.some((p) => p.dotDotDotToken) &&
-    !callArgs.some(ts.isSpreadElement)
-  ) {
-    // `m(x, next())`: the body applied to both would be an error in TypeScript.
-    if (!callArgs.slice(taken).every(isPlainValue)) return undefined;
-    callArgs = callArgs.slice(0, taken);
   }
 
   // An object-literal argument read only as `p.name` (an operator chain:
@@ -2794,6 +2784,51 @@ function inlineFromNode(
 
   // Substitute parameters in the expression body
   return substituteParamRefs(ctx, cleanBody, names, callArgs) as ts.Expression;
+}
+
+/**
+ * The arguments to apply `fn` to in place of the call. An instance's method may take fewer than
+ * its typeclass gives it (`equals: () => true`), and TypeScript refuses a function applied to too
+ * many. One it doesn't take, and that does nothing, is left out. Undefined where the call has to
+ * stay: `m(x, next())`, whose `next()` must still run, and a spread that may hold more than `fn`
+ * takes, or fewer than it asks for.
+ */
+function argumentsTaken(
+  ctx: MacroContext,
+  fn: InlineableFunction,
+  callArgs: ts.Expression[]
+): ts.Expression[] | undefined {
+  const parameters = fn.parameters.filter((p) => !isThisParameter(p));
+  const hasRest = parameters.some((p) => p.dotDotDotToken);
+  const taken = parameters.length - (hasRest ? 1 : 0);
+  let given = 0;
+  let hasSpread = false;
+  for (const argument of callArgs) {
+    const isSpread = ts.isSpreadElement(argument);
+    const length = isSpread ? tupleLength(ctx, argument.expression) : 1;
+    // What a rest parameter takes may have any length.
+    if (length === undefined) return hasRest && given >= taken ? callArgs : undefined;
+    given += length;
+    hasSpread ||= isSpread;
+  }
+  if (hasRest || given <= taken) return callArgs;
+  if (hasSpread || !callArgs.slice(taken).every(isPlainValue)) return undefined;
+  return callArgs.slice(0, taken);
+}
+
+/** How many elements `spread` has, if its type says so: 2 for a `[number, number]`. */
+function tupleLength(ctx: MacroContext, spread: ts.Expression): number | undefined {
+  const written = ts.getOriginalNode(spread) as ts.Expression;
+  // Some callers' context is only enough to build nodes with.
+  const { typeChecker: checker }: Partial<MacroContext> = ctx;
+  if (!checker || isSyntheticNode(written)) return undefined;
+  const type = checker.getTypeAtLocation(written);
+  if (!checker.isTupleType(type)) return undefined;
+  const { elementFlags } = (type as ts.TupleTypeReference).target;
+  // `[number, number?]` and `[number, ...string[]]` have no one length.
+  return elementFlags.every((f) => f === ts.ElementFlags.Required)
+    ? elementFlags.length
+    : undefined;
 }
 
 /**

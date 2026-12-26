@@ -197,7 +197,8 @@ export function unfilledDefault(
   return exported && name.text === "implicit" ? "unknown" : undefined;
 }
 
-const implicitCallers = new WeakMap<ts.Node, boolean>();
+/** By checker: which names are `implicit` can depend on another file. */
+const implicitCallers = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, boolean>>();
 
 /** Is there a call to typesugar's `implicit()` in `code` that nothing fills in? */
 function callsImplicit(checker: ts.TypeChecker, code: ts.Node): boolean {
@@ -205,7 +206,8 @@ function callsImplicit(checker: ts.TypeChecker, code: ts.Node): boolean {
   const calls = (n: ts.Node): boolean =>
     (ts.isCallExpression(n) && isImplicitDefault(n, checker)) ||
     ts.forEachChild(n, (c) => (!ts.isParameter(c) && calls(c)) || undefined) === true;
-  return getOrCreateWeak(implicitCallers, code, () => calls(code));
+  const byNode = getOrCreateWeak(implicitCallers, checker, () => new WeakMap<ts.Node, boolean>());
+  return getOrCreateWeak(byNode, code, () => calls(code));
 }
 
 /** `e` without parentheses and what only states its type: `real()` in `(real() as T)`. */

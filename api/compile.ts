@@ -424,13 +424,13 @@ function missedErasures(
   const source = ts.createProgram([fileName, AMBIENT_FILE], STRICT_OPTS, strictHost, output);
   const checked = output.getSourceFile(fileName);
   const reported = checked ? output.getSemanticDiagnostics(checked) : [];
-  return survivingMemberDiagnostics(
-    source,
-    output,
-    (f) => f === fileName,
+  return survivingMemberDiagnostics({
+    A: source,
+    B: output,
+    inScope: (f) => f === fileName,
     reported,
-    () => erasedReads
-  ).map((d) => ({
+    erasedReads: () => erasedReads,
+  }).map((d) => ({
     file: fileName,
     start: d.start ?? 0,
     length: d.length ?? 0,

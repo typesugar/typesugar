@@ -85,6 +85,18 @@ function goalOfSome(members: readonly ts.Type[]): Goal {
   return { members, type: members.length === 1 ? members[0] : undefined };
 }
 
+/** What a field of the type `t` needs an instance for. The `undefined` of a `?` isn't part of that. */
+function goalOfField(t: ts.Type, optional: boolean): Goal {
+  const all = membersOf(t);
+  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
+  return written.length === all.length ? goalOf(t) : goalOfSome(written);
+}
+
+/** The type of a field that an instance is missing for, as a message writes it. */
+export function fieldTypeText(ctx: MacroContext, t: ts.Type, optional: boolean): string {
+  return goalText(ctx, goalOfField(t, optional), t);
+}
+
 /** {@link choose}, but not between std's own: whichever it is, the derive does the same in place. */
 function chooseField(
   ctx: MacroContext,
@@ -117,6 +129,8 @@ export interface FieldUse {
   /** `address.name`, for a field of a type that `Clone` copies in place. */
   readonly field: string;
   readonly type: ts.Type;
+  /** What `found` is the winner for: a part of `type`, or all of it. */
+  readonly goal: Goal;
   readonly found: Found;
   /** `found`'s own, which others may be needed for. */
   readonly instance: PlacedInstance;
@@ -135,8 +149,8 @@ export interface FieldUse {
 export interface FieldChange {
   readonly field: string;
   readonly type: ts.Type;
-  /** How to write the type, if the checker has none for it. */
-  readonly typeText?: string;
+  /** What an instance was looked for. */
+  readonly goal: Goal;
   readonly previous: PlacedInstance;
   readonly now?: Found;
   /** For one that isn't found by the lookup of instances: `Money.Eq`. */
@@ -588,6 +602,7 @@ function recordUse(
   const search = (without: Without): Search => searchOf(ctx, tc, without);
   record({
     type: t,
+    goal,
     found,
     isNew,
     instead: instead(ctx, tc, found, goal, inPlace),
@@ -663,27 +678,21 @@ export function fieldInstance(
     isCopy = false,
   }: FieldLookup = {}
 ): Found | undefined {
-  const all = membersOf(t);
-  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
-  const goal = written.length === all.length ? goalOf(t) : goalOfSome(written);
+  const goal = goalOfField(t, optional);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
   let hadNone = false;
   if (!probe) {
     const base = ctx.typeChecker.getNonNullableType(t);
-    const whole = written.length === all.length ? t : goal.type;
-    const isNull = written.some((m) => m.flags & ts.TypeFlags.Null);
+    const whole = goal.type;
+    const isNull = goal.members.some((m) => m.flags & ts.TypeFlags.Null);
     // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
     // or if nothing here was for the type with its `null`, it looked for the type without them.
     const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];
     const asked = new Set(isNull && !found ? first : optional || isNull ? [...first, base] : first);
     hadNone = [...asked].every((type) => {
       const isUnsettled = type !== whole;
-      const now = {
-        now: found,
-        type: goal.type ?? t,
-        typeText: whole ? undefined : orNull(ctx, base),
-      };
-      return notePrevious(ctx, { typeclass: tc, type }, { ...now, skipsStd, isUnsettled, isCopy });
+      const how = { now: found, goal, skipsStd, isUnsettled, isCopy };
+      return notePrevious(ctx, { typeclass: tc, type }, how);
     });
   }
   if (!found) {
@@ -696,10 +705,24 @@ export function fieldInstance(
   return found;
 }
 
-/** `X | null`, for an optional field: the checker gives only the type with its `undefined`. */
-function orNull({ typeChecker }: MacroContext, type: ts.Type): string {
-  const inUnion = ts.TypeFormatFlags.InElementType | ts.TypeFormatFlags.NoTruncation;
-  return `${typeChecker.typeToString(type, undefined, inUnion)} | null`;
+/**
+ * The type that has the members of `goal`, a part of the type `t`. Undefined if the checker has
+ * none, as for the `X | null` of an optional field.
+ */
+export function typeOfGoal(
+  { typeChecker: checker }: MacroContext,
+  goal: Goal,
+  t: ts.Type
+): ts.Type | undefined {
+  const { members, type } = goal;
+  if (type) return type;
+  const isIt = (other: ts.Type): boolean => {
+    const all = membersOf(other);
+    return all.length === members.length && all.every((m) => members.includes(m));
+  };
+  return [t, checker.getNonNullableType(t), checker.getBaseTypeOfLiteralType(members[0])].find(
+    isIt
+  );
 }
 
 /** Notes what 0.5.0 used for a field, if that is another instance than `now`. Returns whether it had none. */
@@ -709,12 +732,11 @@ export function notePrevious(
   {
     now,
     nowText,
-    type = sought.type,
-    typeText,
+    goal = goalOf(sought.type),
     skipsStd = false,
     isUnsettled = false,
     isCopy = false,
-  }: Partial<Pick<FieldChange, "now" | "nowText" | "type" | "typeText">> &
+  }: Partial<Pick<FieldChange, "now" | "nowText" | "goal">> &
     Pick<FieldLookup, "skipsStd" | "isCopy"> & {
       /** 0.5.0 asked for another type than `now` is for. */
       readonly isUnsettled?: boolean;
@@ -731,7 +753,7 @@ export function notePrevious(
   // Of std's own, the derive does the same in place.
   if (previous === "the same" || (!now && skipsStd && previous.isStd)) return false;
   if (!changes.some((c) => c.field === field && c.previous.identity === previous.identity)) {
-    changes.push({ field, type, typeText, previous, now, nowText });
+    changes.push({ field, type: sought.type, goal, previous, now, nowText });
   }
   return false;
 }

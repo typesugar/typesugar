@@ -139,7 +139,7 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
+import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -2033,7 +2033,13 @@ export function registerHKTExpansion(
   hktName: string,
   concreteName: string
 ): void {
-  hktExpansionsFor(program).set(hktName, concreteName);
+  const expansions = hktExpansionsFor(program);
+  const before = expansions.get(hktName);
+  expansions.set(hktName, concreteName);
+  recordUndo(() => {
+    if (before === undefined) expansions.delete(hktName);
+    else expansions.set(hktName, before);
+  });
 }
 
 /**
@@ -2659,12 +2665,20 @@ export function summonInstanceExpression(
       const exclude = initializedDeclarationName(errorNode);
       const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
       const options = { exclude, target };
-      const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
+      const again = () => findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
+      const result = again();
       const { found, failure } = result;
       if (result.ambiguous) return undefined;
       const known = found ? reportBroughtInParts(ctx, errorNode, found, result.without) : [];
       // remove-in 0.7.0: this call, with TS9054, and what `reportBroughtInParts` gives for it
-      reportOtherInstance(ctx, errorNode, { typeclass, wanted, result, known, ...options });
+      reportOtherInstance(ctx, errorNode, {
+        typeclass,
+        wanted,
+        result,
+        known,
+        again,
+        ...options,
+      });
       if (result.reference) return result.reference();
       if (found) {
         return buildFound(ctx, found, { at: errorNode, within: errorNode });

@@ -18,6 +18,7 @@
  */
 
 import * as ts from "typescript";
+import { importModeOf } from "./import-mode.js";
 
 /**
  * A typeclass. `symbol` is its declaration ({@link followTypeclassSymbol});
@@ -372,7 +373,7 @@ export function resolveModuleFileName(
       host,
       undefined,
       undefined,
-      from.impliedNodeFormat
+      importModeOf(from, options)
     ).resolvedModule?.resolvedFileName;
   }
   return resolved;

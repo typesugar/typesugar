@@ -80,7 +80,12 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, mappedTypeSource, typeclassModuleOf } from "@typesugar/core";
-import { sharedAcrossBuilds } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  HygieneContext,
+  MacroContextImpl,
+  sharedAcrossBuilds,
+} from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
@@ -94,6 +99,7 @@ import {
 } from "./instance-resolver.js";
 import {
   fieldInstance,
+  fieldTypeText,
   FieldFailure,
   inField,
   inMethod,
@@ -125,6 +131,7 @@ import { buildFound, writtenType } from "./instance-emission.js";
 import { foundText, isTakenApart } from "./instance-lookup.js";
 import type { Failure, Found, Part, TakenApart } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
+import { keptBy } from "./supposed.js";
 import { primitiveKindOf } from "./type-matching.js";
 import {
   sameTypeclassRef,
@@ -225,6 +232,8 @@ export interface DerivationResult {
   fieldUses?: readonly FieldUse[];
   /** The fields that 0.5.0 handled by another instance. */
   fieldChanges?: readonly FieldChange[];
+  /** Derives it again, for a message: with what is supposed then ({@link supposing}). */
+  again?: () => DerivationResult | undefined;
 }
 
 // ============================================================================
@@ -316,15 +325,16 @@ export interface GenericDerivation {
    * Whether the strategy can build a field of this type, by running its own
    * field generator without side effects. Consulted when
    * {@link hasFieldInstance} rejects the field's type text (an alias of
-   * `number[]`, a type with an instance in scope). @internal
+   * `number[]`, a type with an instance in scope). As for the generator, the
+   * `undefined` of an `optional` field isn't part of the type written for it. @internal
    */
-  probeField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+  probeField?(ctx: MacroContext, fieldType: ts.Type, optional?: boolean): boolean;
 
   /**
    * As `probeField`, for a strategy that looks up instances only for primitives,
    * arrays and tuples: a field of any other type is refused by its text. @internal
    */
-  probeOwnField?(ctx: MacroContext, fieldType: ts.Type): boolean;
+  probeOwnField?(ctx: MacroContext, fieldType: ts.Type, optional?: boolean): boolean;
 
   /**
    * The strategy uses generic instances (`eqSet`, for a `Set<Money>`). This is what
@@ -528,15 +538,11 @@ interface DerivationCaches {
   derivation: Map<string, string>;
 }
 
-let cachesByProgram = new WeakMap<ts.Program, DerivationCaches>();
+let cachesByProgram = new WeakMap<object, DerivationCaches>();
 
 function cachesFor(program: ts.Program): DerivationCaches {
-  let c = cachesByProgram.get(program);
-  if (!c) {
-    c = { mirror: new Map(), derivation: new Map() };
-    cachesByProgram.set(program, c);
-  }
-  return c;
+  const make = (): DerivationCaches => ({ mirror: new Map(), derivation: new Map() });
+  return getOrCreateWeak(cachesByProgram, keptBy(program), make);
 }
 
 /**
@@ -686,8 +692,14 @@ export function tryDeriveViaGeneric(
       apart: takesApartFor(ref),
       at: within,
     });
-    if (result.expression) Object.assign(result, { fieldUses: uses, fieldChanges: changes });
-    else {
+    if (result.expression) {
+      const again = (): DerivationResult | undefined => {
+        const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
+        const then = tryDeriveViaGeneric(unheard(ctx), ...args);
+        return then.expression ? then : undefined;
+      };
+      Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
+    } else {
       for (const reason of new Set(deriveState.passedOver)) {
         result.trace.push({
           step: "explicit-instance",
@@ -702,6 +714,13 @@ export function tryDeriveViaGeneric(
     derivingTypeclass = outer;
     Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt, within: outerWithin });
   }
+}
+
+/** `ctx` for code that nobody writes: its messages, imports and names go nowhere. */
+function unheard(ctx: MacroContext): MacroContext {
+  const { program, typeChecker, sourceFile, factory, transformContext } = ctx;
+  const hygiene = new HygieneContext();
+  return new MacroContextImpl(program, typeChecker, sourceFile, factory, transformContext, hygiene);
 }
 
 /** What the strategy for `typeclass` does with the requirements of a generic instance, if it uses those. */
@@ -993,6 +1012,7 @@ function deriveViaGeneric(
     fieldName: string,
     fieldType: string,
     fieldTsType: ts.Type | undefined,
+    optional: boolean | undefined,
     variant?: string
   ): boolean => {
     const tc = strategy.fieldTypeclass!;
@@ -1005,7 +1025,7 @@ function deriveViaGeneric(
       deriveState.lacking = undefined;
       let failure: Failure | undefined;
       try {
-        hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType));
+        hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType, optional));
         failure = deriveState.lacking && lastMissed(deriveState.lacking);
       } catch (e) {
         if (!isFieldFailure(e)) throw e;
@@ -1018,7 +1038,7 @@ function deriveViaGeneric(
       if (ref) via = ` (instance ${ref})`;
     }
     if (!hasInstance && fieldTsType && strategy.probeOwnField) {
-      hasInstance = inField(fieldName, () => strategy.probeOwnField!(ctx, fieldTsType));
+      hasInstance = inField(fieldName, () => strategy.probeOwnField!(ctx, fieldTsType, optional));
       if (hasInstance) noteFirstDerived();
     }
     genericMetaAttempt.children!.push({
@@ -1039,14 +1059,17 @@ function deriveViaGeneric(
   if (strategy.fieldTypeclass && meta.kind === "product" && meta.fieldTypes && meta.fieldNames) {
     let allFieldsOk = true;
     for (let i = 0; i < meta.fieldTypes.length; i++) {
-      if (!checkField(meta.fieldNames[i], meta.fieldTypes[i], types?.fieldTypes[i])) {
+      const [type, optional] = [types?.fieldTypes[i], types?.optional[i]];
+      if (!checkField(meta.fieldNames[i], meta.fieldTypes[i], type, optional)) {
         allFieldsOk = false;
       }
     }
     for (const f of strategy.handles?.product?.includes("named-symbol")
       ? unlistedSymbols(ctx, meta)
       : []) {
-      if (!checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type)) allFieldsOk = false;
+      if (!checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, f.optional)) {
+        allFieldsOk = false;
+      }
     }
     if (!allFieldsOk) {
       genericMetaAttempt.result = "rejected";
@@ -1073,7 +1096,8 @@ function deriveViaGeneric(
       if (variantInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
       const variant = meta.variants?.[vi]?.typeName;
       const missing = variantFields(ctx, vt, meta.discriminant!).filter(
-        (f) => !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, variant)
+        (f) =>
+          !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, f.optional, variant)
       );
       if (missing.length > 0) allFieldsOk = false;
       else deriveState.passedOver.length = passedOver;
@@ -1570,15 +1594,16 @@ function functionFieldsIn(
     .map((p) => ({
       name: unnamedProperty(p) ? checker.symbolToString(p) : p.name,
       type: checker.getTypeOfSymbol(p),
+      isOptional: !!(p.flags & ts.SymbolFlags.Optional),
     }))
     .filter((p) => holdsFunction(ctx, p.type))
     .flatMap((p) => {
       const before = deriveState.passedOver.length;
-      const hasInstance = strategy.probeField?.(ctx, p.type);
+      const hasInstance = strategy.probeField?.(ctx, p.type, p.isOptional);
       const passedOver = deriveState.passedOver.splice(before);
       return hasInstance
         ? []
-        : [{ name: p.name, type: checker.typeToString(p.type), variant, passedOver }];
+        : [{ name: p.name, type: fieldTypeText(ctx, p.type, p.isOptional), variant, passedOver }];
     });
 }
 
@@ -1617,10 +1642,12 @@ function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
 function uncopiedFunctions(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): FieldFailure[] {
   const lookUp = (t: ts.Type): Failure | undefined =>
     fieldInstance(ctx, tc, t, { probe: true }) ? undefined : lastMissed(t);
-  const failureOf = ({ name, type: whole }: DataProperty): FieldFailure | undefined => {
+  const failureOf = ({ name, type: whole, optional }: DataProperty): FieldFailure | undefined => {
     const t = ctx.typeChecker.getNonNullableType(whole);
     const part = functionIn(ctx, t);
     try {
+      // First the type as written: one for `Fn | null` copies a field of that type.
+      if (part && fieldInstance(ctx, tc, whole, { probe: true, optional })) return undefined;
       const failure = part && lookUp(t) && lookUp(part);
       if (!failure) return undefined;
       const sought = { typeclass: tc, type: t };
@@ -2264,7 +2291,7 @@ function eqExpr(
   const nullable = isNullable || optional;
   const own = ownRef(ctx, STD_EQ, t, {
     ...options,
-    inPlace: () => inPlaceOnly(() => eqExpr(ctx, t, x, y, { probe: true }) !== null),
+    inPlace: () => inPlaceOnly(() => eqExpr(ctx, t, x, y, { probe: true, optional }) !== null),
   });
   if (own) {
     const call = `${own.ref}.equals(${x}, ${y})`;
@@ -2616,7 +2643,7 @@ registerBuiltinDerivation("Show", {
   handles: { product: ["named-symbol", "call"], variant: ["index"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
-  probeOwnField: (ctx, t) => showExprOf(ctx, t, "a", { probe: true }) !== null,
+  probeOwnField: (ctx, t, optional) => showExprOf(ctx, t, "a", { probe: true, optional }) !== null,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
@@ -2661,7 +2688,7 @@ registerBuiltinDerivation("Eq", {
   fieldTypeclass: STD_EQ,
   rejectsFunctionFields: true,
   handles: { product: ["named-symbol"], variant: ["named-symbol"] },
-  probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", { probe: true }) !== null,
+  probeField: (ctx, t, optional) => eqExpr(ctx, t, "a", "b", { probe: true, optional }) !== null,
   probesSumFields: true,
   takeApart: eqApart,
 
@@ -2820,7 +2847,7 @@ registerBuiltinDerivation("Hash", {
   handles: { product: ["named-symbol"], variant: ["named-symbol"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
-  probeOwnField: (ctx, t) => hashExprOf(ctx, t, "a", { probe: true }) !== null,
+  probeOwnField: (ctx, t, optional) => hashExprOf(ctx, t, "a", { probe: true, optional }) !== null,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
@@ -4768,7 +4795,8 @@ registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: STD_SEMIGROUP,
   rejectsFunctionFields: true,
-  probeField: (ctx, t) => combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", { probe: true }) !== null,
+  probeField: (ctx, t, optional) =>
+    combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", { probe: true, optional }) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {
@@ -4806,9 +4834,9 @@ registerBuiltinDerivation("Monoid", {
   fieldTypeclass: STD_MONOID,
   dependsOn: [STD_SEMIGROUP],
   rejectsFunctionFields: true,
-  probeField: (ctx, t) =>
-    combineExpr(ctx, STD_MONOID, t, "a", "b", { probe: true }) !== null &&
-    emptyExpr(ctx, t, { probe: true }) !== null,
+  probeField: (ctx, t, optional) =>
+    combineExpr(ctx, STD_MONOID, t, "a", "b", { probe: true, optional }) !== null &&
+    emptyExpr(ctx, t, { probe: true, optional }) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
   deriveProduct(ctx, typeName, meta) {

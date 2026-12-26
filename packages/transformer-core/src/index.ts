@@ -116,10 +116,13 @@ export {
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type ExpandedDropReason,
+  type ExpandedProgram,
+  type ExpandedProgramRequest,
   type WrittenText,
   reusableSourceFile,
 } from "./expanded-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
+export type { ErrorsIfOptional } from "./structural-uses.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function

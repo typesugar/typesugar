@@ -35,7 +35,7 @@ import {
 } from "./arrow-comprehension-preprocess.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createPositionMapper, type PositionMapper } from "./position-mapper.js";
-import { composeSourceMapChain } from "./source-map-utils.js";
+import { composeSourceMapChain, type RawSourceMap } from "./source-map-utils.js";
 
 export type { LabelExpressionSyntax } from "./arrow-comprehension-preprocess.js";
 
@@ -193,6 +193,8 @@ export interface ProgramLabelRewrite {
   source: string;
   /** Rewritten → original positions, for the diagnostics of the next program. */
   mapper: PositionMapper;
+  /** What `mapper` is made from. */
+  map: RawSourceMap | null;
   /** The rewrite's own diagnostics (TS9223), in `original`'s positions. */
   diagnostics: PreprocessDiagnostic[];
 }
@@ -244,7 +246,7 @@ export function rewriteLabelExpressions(
   const { changed, source, sourceMap, diagnostics } = rewriteLabeledText(text, fileName, syntax);
   if (!changed && diagnostics.length === 0) return undefined;
   const mapper = createPositionMapper(sourceMap ?? null, text, source);
-  return { original: text, source, mapper, diagnostics };
+  return { original: text, source, mapper, map: sourceMap ?? null, diagnostics };
 }
 
 /**

@@ -434,6 +434,8 @@ The generated Eq checks the tag first, then compares variant-specific fields. Or
 
 **A primitive, an array or a tuple** uses the instance in scope for its type, in every derive. Without one, the derive writes the code itself, `a.name === b.name`. A literal, an enum or a brand counts as a primitive.
 
+**An optional field** uses the instance for the type as it is written: `a?: Money` the `Eq<Money>`, not an `Eq<Money | undefined>`.
+
 ```typescript
 import type { Eq } from "typesugar";
 

@@ -136,7 +136,7 @@ export function saidOf(
   for (const { message } of own) {
     const tied = /instances fit (.*) equally well/.exec(message);
     if (tied) {
-      const [, all] = /note: ([^\n]*) are (?:both|all) for /.exec(message)!;
+      const [, all] = /note: ([^\n]*) are (?:(?:both|all) )?for /.exec(message)!;
       failed = `TS9052 ${all.replace(/ \([^)]*\)/g, "")} both fit: ${tied[1]}`;
       continue;
     }

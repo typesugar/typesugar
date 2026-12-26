@@ -37,7 +37,7 @@ import {
   valueAccessorOf,
   isProjectSource,
 } from "@typesugar/core";
-import { structuralUses } from "./structural-uses.js";
+import { type ErrorsIfOptional, structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 
 /** TypeScript's "is possibly 'null'", "'undefined'" and both, for a name and for an expression. */
@@ -63,21 +63,23 @@ export interface ErasedType {
  */
 type Member = "rewritten" | "unmapped";
 
-/**
- * The diagnostics for `B`'s files that `inScope` accepts. `reported` are the
- * errors B already has: a member read the checker rejects isn't reported
- * twice. `erasedReads` gives, for one of B's files, the member reads in its
- * text that the JavaScript doesn't have. `answered` collects the "unused
- * `@ts-expect-error`" errors of `reported` that one of these answers.
- */
-export function survivingMemberDiagnostics(
-  A: ts.Program,
-  B: ts.Program,
-  inScope: (fileName: string) => boolean,
-  reported: readonly ts.Diagnostic[],
-  erasedReads?: (fileName: string) => ErasedReads | undefined,
-  answered?: Set<ts.Diagnostic>
-): ts.Diagnostic[] {
+export interface SurvivingMemberParams {
+  readonly A: ts.Program;
+  readonly B: ts.Program;
+  /** Which of B's files to look in. */
+  readonly inScope: (fileName: string) => boolean;
+  /** B's errors: a member read the checker rejects isn't reported twice. */
+  readonly reported: readonly ts.Diagnostic[];
+  /** For one of B's files, the member reads in its text that the JavaScript doesn't have. */
+  readonly erasedReads?: (fileName: string) => ErasedReads | undefined;
+  /** Collects the "unused `@ts-expect-error`" errors of `reported` that one of these answers. */
+  readonly answered?: Set<ts.Diagnostic>;
+  readonly errorsIfOptional?: ErrorsIfOptional;
+}
+
+/** The members of erased types that the expansion left in B's files, or that a value loses there. */
+export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Diagnostic[] {
+  const { A, B, inScope, reported, erasedReads, answered } = params;
   ensureTypeRewriteProviders();
   const erased = erasedTypesOf(A);
   if (erased.byDeclaration.size === 0) return [];
@@ -384,6 +386,7 @@ export function survivingMemberDiagnostics(
       hasAtRunTime,
       files: checked,
       reported,
+      errorsIfOptional: params.errorsIfOptional,
     });
     return uses.flatMap((use) => {
       const file = B.getSourceFile(use.fileName);

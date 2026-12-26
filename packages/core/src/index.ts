@@ -233,6 +233,7 @@ export {
   symbolOfPrintedName,
   usesParameter,
 } from "./checker-internals.js";
+export { importModeOf, isNode10Resolution } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
@@ -283,6 +284,7 @@ export {
   parseDeriveList,
   type JsValueContext,
 } from "./ast-utils.js";
+export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
@@ -532,7 +534,11 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  checkAsWritten,
+  checkedAsWrittenWith,
+  type LeftOut,
   recordJavaScriptOnly,
+  eraseStatement,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,
@@ -549,3 +555,4 @@ export {
 } from "./profiling.js";
 
 export { sharedAcrossBuilds } from "./shared-state.js";
+export { recordUndo, undoAfter } from "./pass-state.js";

@@ -25,9 +25,9 @@ writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros))
 
 ### TypeScript 7, and "typesugar needs TypeScript 6" {#typescript-7}
 
-typesugar brings its own TypeScript 6 and runs on that: TypeScript 7 (the native port,
-`typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
-project can have either version:
+typesugar brings its own TypeScript 6 and runs macros on that: TypeScript 7 (the native port,
+`typescript@latest` since July 2026) has no JavaScript compiler API for them to use. Your
+project can have either version, and from 7.1 the project's own checks the expanded code:
 
 |                                                                                                                   | Project on TypeScript 6 | Project on TypeScript 7                                                                          |
 | ----------------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
@@ -39,6 +39,17 @@ project can have either version:
 So use TypeScript 6 if you need one of those tools, or if your editor runs the project's TypeScript.
 `npx typesugar doctor` looks for ts-patch, ts-loader and an editor plugin in `tsconfig.json`, not for
 the others. Without tsup's `dts`, `typesugar build --emitDeclarationOnly` writes the declarations.
+
+**From TypeScript 7.1, the project's own TypeScript checks your code and writes the output.** After the macros
+run, `typesugar check`, `build` and `watch` give it the expanded code: it reports the type errors, and writes the
+JavaScript and the `.d.ts` files. So does a bundler plugin with [`strict`](../reference/config.md), for the errors.
+
+- They always make [the expanded check](../reference/cli.md#the-expanded-check), with or without
+  `--check=expanded`. In a project on TypeScript 6 that is still an option.
+- A file with no macro can use syntax that TypeScript 6 doesn't know, such as `import source`.
+- `typesugar fix`, `expand` and the editor check with TypeScript 6.
+- On 7.0, or if the project's TypeScript can't be started, typesugar checks with TypeScript 6 and says so. It can't
+  be when its package for your platform is missing, such as after `npm install --omit=optional`.
 
 Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
 operators and extension methods. A few other errors can also differ between 6 and 7.

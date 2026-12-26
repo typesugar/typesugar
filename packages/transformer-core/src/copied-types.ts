@@ -69,6 +69,16 @@ export function typesOfCopy(
   if (unreachable) {
     return `the type '${unreachable.text}' can't be named at the top of the module, where a copy goes`;
   }
+  // `if (M.is(x))` makes `x` an `A` without naming it. The copy names it (`guardInCopy`).
+  const guarded = new Map<ts.Symbol, ts.Node[]>();
+  const addGuarded = (n: ts.Node): void => {
+    const predicate = ts.isCallExpression(n) && predicateOf(checker, n);
+    for (const symbol of predicate ? typeParametersOf(checker, predicate.type) : []) {
+      guarded.set(symbol, [...(guarded.get(symbol) ?? []), n]);
+    }
+    ts.forEachChild(n, addGuarded);
+  };
+  if (own.size > 0 && fn.body) addGuarded(fn.body);
 
   const signature = call && checker.getResolvedSignature(call);
   const isOwnSignature = signature?.declaration === fn;
@@ -84,13 +94,13 @@ export function typesOfCopy(
 
   const key: string[] = [];
   let unwritable: string | undefined;
-  const write = (type: ts.Type): ts.TypeNode | undefined => {
+  const write = (type: ts.Type, isOptional = false): ts.TypeNode | undefined => {
     const { program, sourceFile } = ctx;
     const node =
       bareDefaultInstantiation(checker, ctx.factory, type, sourceFile) ??
       typeToPortableTypeNode(program, checker, sourceFile, type, sourceFile);
     if (!node || !isTypeNodeNameableAt(checker, node, sourceFile) || namesTypeOfCall(node, call)) {
-      unwritable ??= checker.typeToString(type);
+      if (!isOptional) unwritable ??= checker.typeToString(type);
       return undefined;
     }
     key.push(
@@ -106,15 +116,21 @@ export function typesOfCopy(
   let returnType: ts.TypeNode | undefined;
   let changed: string | undefined;
 
-  if (named.size > 0) {
+  if (named.size > 0 || (guarded.size > 0 && isOwnSignature)) {
     if (!isOwnSignature) {
       return `its declared type hides what '${[...named][0].name}' is at the call`;
     }
     const types = checker.getTypeArgumentsForResolvedSignature(signature!);
     fn.typeParameters!.forEach((declared, i) => {
       const symbol = checker.getSymbolAtLocation(declared.name);
-      if (!symbol || !named.has(symbol)) return;
+      if (!symbol || !(named.has(symbol) || guarded.has(symbol))) return;
       const type = types?.[i];
+      if (!named.has(symbol)) {
+        // Without this type, the copy only narrows less.
+        const node = type && write(type, true);
+        if (node) typeArguments.set(symbol, node);
+        return;
+      }
       if (!type) {
         unwritable ??= declared.name.text;
         return;
@@ -126,7 +142,20 @@ export function typesOfCopy(
       changed ??= changesWith(checker, fn, declared, symbol, written);
       if (changed) return;
       const node = write(written);
-      if (node) typeArguments.set(symbol, node);
+      if (!node) return;
+      typeArguments.set(symbol, node);
+      const findHidden = (n: ts.Node): string | undefined =>
+        n !== declared.name && ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === symbol
+          ? nameHiddenAt(checker, node, n, fn, own)
+          : ts.forEachChild(n, findHidden);
+      const hidden =
+        ts.forEachChild(fn, findHidden) ??
+        guarded
+          .get(symbol)
+          ?.map((n) => nameHiddenAt(checker, node, n, fn, own))
+          .find((name) => name);
+      if (hidden)
+        changed = `it has a '${hidden}' of its own, and the '${hidden}' of the call is another one`;
     });
   }
 
@@ -167,6 +196,37 @@ export function typesOfCopy(
     return `the type '${unwritable}' can't be written at the top of the module, where a copy goes`;
   }
   return { typeArguments, parameters, returnType, key: key.join(";") };
+}
+
+/**
+ * The first name in `type`, one that a copy of `fn` writes in place of what stands at `at`,
+ * that means something of `fn`'s own there. `except` are the type parameters that the copy
+ * doesn't have.
+ */
+function nameHiddenAt(
+  checker: ts.TypeChecker,
+  type: ts.TypeNode,
+  at: ts.Node,
+  fn: CopiedFunction,
+  except: { has(symbol: ts.Symbol): boolean }
+): string | undefined {
+  const { Type, Namespace, Value } = ts.SymbolFlags;
+  // The type of a parameter can't name what is in the body.
+  const parameter = ts.findAncestor(at, ts.isParameter);
+  const { body } = (parameter?.parent ?? {}) as ts.FunctionLikeDeclaration;
+  const isSeen = (d: ts.Node) => isDeclaredInside(d, fn) && !(body && isWithin(d, body));
+  const find = (n: ts.Node): string | undefined => {
+    const name = ts.isTypeReferenceNode(n) ? n.typeName : ts.isTypeQueryNode(n) && n.exprName;
+    if (name && (ts.isIdentifier(name) || ts.isQualifiedName(name))) {
+      const { text } = leftmostIdentifier(name);
+      const ofType = ts.isIdentifier(name) ? Type : Namespace;
+      const meaning = ts.isTypeReferenceNode(n) ? ofType : Value;
+      const there = checker.resolveName(text, at, meaning, false);
+      if (there?.declarations?.some(isSeen) && !except.has(there)) return text;
+    }
+    return ts.forEachChild(n, find);
+  };
+  return find(type);
 }
 
 /**
@@ -436,39 +496,216 @@ function isArgumentOfPlainCall(checker: ts.TypeChecker, n: ts.Node): boolean {
 /**
  * The type to write on the instance's code that replaces `call` in a copy.
  * `M.empty()` has the type `A`, but its code `{ kind: "none" }` would have the
- * type `{ kind: string }`. Undefined when the code has the type without it, when
- * the type can't be written at the top of the module, and in a JavaScript file.
+ * type `{ kind: string }`, and `0` would be a `0` and not a `number`. Undefined when
+ * the code has the type without it, when the type can't be written at the top of the
+ * module, and in a JavaScript file.
  */
 export function callTypeInCopy(
   ctx: MacroContext,
   call: ts.Expression,
+  /** The instance's code. */
+  code: ts.Expression,
   /** For an operator that becomes a call: the instance parameter it uses, and its method. */
   operator: { binding: string; method: string } | undefined,
   typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
 ): ts.TypeNode | undefined {
-  const { typeChecker: checker, program } = ctx;
-  if (isSyntheticNode(call) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return undefined;
+  const { typeChecker: checker } = ctx;
+  if (isSyntheticNode(call) || isInJavaScript(ctx)) return undefined;
   if (ts.isExpressionStatement(call.parent)) return undefined;
   const type = operator
     ? resultOfMethod(checker, call, operator.binding, operator.method)
     : checker.getTypeAtLocation(call);
-  if (!type || isTypeOfContext(checker, call, type)) return undefined;
-  const node = typeToPortableTypeNode(program, checker, call.getSourceFile(), type, call);
+  if (!type) return undefined;
+  const isOfContext = isTypeOfContext(checker, call, type);
+  if (isOfContext && !isLiteral(code)) return undefined;
+  const written = writeForCall(ctx, type, call, typeArguments);
+  if (written && PLAIN_TYPES.has(written.kind)) {
+    if (!isLiteral(code) || written.kind === ts.SyntaxKind.VoidKeyword) return undefined;
+    const isBoolean = written.kind === ts.SyntaxKind.BooleanKeyword;
+    return widensLiteral(checker, call, isBoolean) ? undefined : written;
+  }
+  return isOfContext ? undefined : written;
+}
+
+const isInJavaScript = (ctx: MacroContext): boolean => /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
+
+/** `type`, that of something at `at` in the function, as the copy for a call writes it. */
+function writeForCall(
+  ctx: MacroContext,
+  type: ts.Type,
+  at: ts.Node,
+  typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
+): ts.TypeNode | undefined {
+  const { typeChecker: checker, program } = ctx;
+  const node = typeToPortableTypeNode(program, checker, at.getSourceFile(), type, at);
   if (!node) return undefined;
   const visit = (n: ts.Node): ts.Node => {
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments) {
       // TypeScript 6 prints a type parameter without its symbol, and only a name that means it here.
       const symbol =
         symbolOfPrintedName(n.typeName) ??
-        checker.resolveName(n.typeName.text, call, ts.SymbolFlags.Type, false);
+        checker.resolveName(n.typeName.text, at, ts.SymbolFlags.Type, false);
       const atCall = symbol && typeArguments.get(symbol);
       if (atCall) return cloneNodeDeep(atCall);
     }
     return ts.visitEachChild(n, visit, undefined);
   };
   const written = visit(node) as ts.TypeNode;
-  if (PLAIN_TYPES.has(written.kind)) return undefined;
+  const [parameter] = typeArguments.keys();
+  let fn = parameter?.declarations?.[0].parent;
+  if (!fn) ts.findAncestor(at, (n) => (ts.isFunctionLike(n) && (fn = n), false));
+  if (fn && nameHiddenAt(checker, written, at, fn as CopiedFunction, typeArguments))
+    return undefined;
   return isTypeNodeNameableAt(checker, written, ctx.sourceFile) ? written : undefined;
+}
+
+/** `0`, `-1`, `"a"`, `true`, or a choice between such. */
+function isLiteral(e: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(e)) return isLiteral(e.expression);
+  if (ts.isPrefixUnaryExpression(e)) return isLiteral(e.operand);
+  if (ts.isConditionalExpression(e)) return isLiteral(e.whenTrue) && isLiteral(e.whenFalse);
+  const { TrueKeyword, FalseKeyword } = ts.SyntaxKind;
+  return ts.isLiteralExpression(e) || e.kind === TrueKeyword || e.kind === FalseKeyword;
+}
+
+/** Does a literal in the place of `call` have the type of all its kind there, or does its own not matter? */
+function widensLiteral(checker: ts.TypeChecker, call: ts.Expression, isBoolean: boolean): boolean {
+  let at: ts.Node = call;
+  while (
+    ts.isParenthesizedExpression(at.parent) ||
+    (ts.isConditionalExpression(at.parent) && at.parent.condition !== at)
+  ) {
+    at = at.parent;
+  }
+  const { parent } = at;
+  if (ts.isVariableDeclaration(parent)) {
+    // `let b = true` narrows `b` to `true`: a boolean is a union.
+    return !isBoolean && (!!parent.type || !(ts.getCombinedNodeFlags(parent) & ts.NodeFlags.Const));
+  }
+  if (ts.isBinaryExpression(parent)) {
+    const { kind } = parent.operatorToken;
+    if (kind === ts.SyntaxKind.EqualsToken)
+      return !isBoolean && ts.isExpressionStatement(parent.parent);
+    return !COMPARES_OR_CHOOSES.has(kind);
+  }
+  // Without a type, a function that returns `0` or `1` returns a `0 | 1`.
+  const returnedBy = ts.isReturnStatement(parent)
+    ? ts.findAncestor(parent, ts.isFunctionLike)
+    : parent;
+  if (returnedBy && ts.isFunctionLike(returnedBy)) return !!returnedBy.type;
+  // `M.eq(M.zero(), M.one())` may become `0 === 1`.
+  if (isArgumentOfPlainCall(checker, at)) {
+    return !(checker.getTypeAtLocation(parent).flags & ts.TypeFlags.BooleanLike);
+  }
+  // `{ ok: true }` picks one type of a union, and `f({ k: "a" })` may infer `"a"`.
+  if (ts.isPropertyAssignment(parent)) return !checker.getContextualType(parent.parent);
+  if (ts.isArrayLiteralExpression(parent)) return !checker.getContextualType(parent);
+  return ts.isTemplateSpan(parent);
+}
+
+/** The operators for which TypeScript looks at which literal an operand is. */
+const COMPARES_OR_CHOOSES = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ts.SyntaxKind.CommaToken,
+]);
+
+/** What a type guard says of one of its arguments, as a copy writes it. */
+export interface GuardInCopy {
+  /** The types of its parameters, one for each argument. */
+  parameters: readonly ts.TypeNode[];
+  /** Which one it is about. */
+  index: number;
+  type: ts.TypeNode;
+}
+
+/**
+ * The type guard that `call` calls. The method's code in its place narrows nothing:
+ * TypeScript can't tell what `Object.keys(v).includes("x")` says of `v`. Undefined for
+ * another call, when the type can't be written at the top of the module, in a JavaScript
+ * file, and for a method whose code narrows by itself (`narrowsByItself`).
+ */
+export function guardInCopy(
+  ctx: MacroContext,
+  call: ts.Expression,
+  method: ts.Node | undefined,
+  typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
+): GuardInCopy | undefined {
+  const { typeChecker: checker } = ctx;
+  if (!ts.isCallExpression(call) || isSyntheticNode(call) || isInJavaScript(ctx)) return undefined;
+  if (!method || narrowsByItself(checker, method)) return undefined;
+  if (call.arguments.some(ts.isSpreadElement)) return undefined;
+  const predicate = predicateOf(checker, call);
+  if (!predicate || predicate.parameterIndex >= call.arguments.length) return undefined;
+  const type = writeForCall(ctx, predicate.type, call, typeArguments);
+  if (!type) return undefined;
+  const { parameters: declared } = checker.getResolvedSignature(call)!;
+  const parameters = call.arguments.map((_, i) => {
+    const own = typeOfParameter(
+      checker,
+      declared[i],
+      (method as ts.FunctionLike).parameters[i],
+      call,
+      call.arguments[i]
+    );
+    return (
+      (own && writeForCall(ctx, own, call, typeArguments)) ??
+      ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)
+    );
+  });
+  return { parameters, index: predicate.parameterIndex, type };
+}
+
+/**
+ * The type that the method's code gives its parameter `own`, or else the typeclass's
+ * `declared`. Undefined when the code asks for more than the `argument` has
+ * (`(v: Point | string)` for an `unknown`), and for a rest parameter.
+ */
+function typeOfParameter(
+  checker: ts.TypeChecker,
+  declared: ts.Symbol | undefined,
+  own: ts.ParameterDeclaration | undefined,
+  call: ts.CallExpression,
+  argument: ts.Expression
+): ts.Type | undefined {
+  const isRest = (d: ts.Node | undefined) => !!d && ts.isParameter(d) && !!d.dotDotDotToken;
+  if (!declared || isRest(declared.valueDeclaration) || isRest(own)) return undefined;
+  const type = checker.getTypeOfSymbolAtLocation(declared, call);
+  if (!own?.type) return type;
+  if (isSyntheticNode(own)) return undefined;
+  const written = checker.getTypeFromTypeNode(own.type);
+  const given = checker.getTypeAtLocation(argument);
+  if (checker.isTypeAssignableTo(given, written)) return written;
+  // An `A` isn't known to be a `Shape`, but it is one at the call.
+  return typeParametersOf(checker, type).length > 0 ? type : undefined;
+}
+
+/** The type parameters that `type` is made of: `A` of `A[]`. */
+function typeParametersOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
+  // A set, since a type may be made of itself: `type Json = string | Json[]`. The limit is for
+  // one that is made of ever larger ones: `type Grow<T> = T | [Grow<Grow<T>>?]`.
+  const parts = new Set([type]);
+  for (const part of parts) {
+    if (parts.size > 100) break;
+    if (part.aliasSymbol) {
+      part.aliasTypeArguments?.forEach((t) => parts.add(t));
+      continue;
+    }
+    if (part.isUnionOrIntersection()) part.types.forEach((t) => parts.add(t));
+    const isObject = !!(part.flags & ts.TypeFlags.Object);
+    if (isObject && (part as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) {
+      checker.getTypeArguments(part as ts.TypeReference).forEach((t) => parts.add(t));
+    }
+  }
+  return [...parts].flatMap((t) => (t.flags & ts.TypeFlags.TypeParameter && t.symbol) || []);
 }
 
 /** What `binding.method(...)` returns at `at`. */
@@ -488,4 +725,46 @@ function resultOfMethod(
       ts.SignatureKind.Call
     );
   return signatures?.length === 1 ? checker.getReturnTypeOfSignature(signatures[0]) : undefined;
+}
+
+/** What the type guard that `call` calls says, if it calls one. */
+function predicateOf(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression
+): ts.IdentifierTypePredicate | undefined {
+  if (isSyntheticNode(call)) return undefined;
+  const signature = checker.getResolvedSignature(call);
+  const predicate = signature && checker.getTypePredicateOfSignature(signature);
+  return predicate?.kind === ts.TypePredicateKind.Identifier ? predicate : undefined;
+}
+
+/**
+ * Does the code of `method`, a type guard, narrow what it is given to the same type when it
+ * takes the place of a call? It does when the method doesn't say that it is a guard, since
+ * TypeScript has read that from the code, and for `typeof v === "string"` and
+ * `v instanceof Date`.
+ */
+function narrowsByItself(checker: ts.TypeChecker, method: ts.Node): boolean {
+  if (!ts.isFunctionLike(method) || !method.type) return true;
+  if (!ts.isTypePredicateNode(method.type) || !method.type.type) return false;
+  const { body } = method as ts.FunctionLikeDeclaration;
+  const only = body && ts.isBlock(body) ? body.statements[0] : body;
+  const code = only && ts.isReturnStatement(only) ? only.expression : only;
+  if (!code || !ts.isBinaryExpression(code)) return false;
+  const { left, operatorToken, right } = code;
+  const says = method.type.type;
+  if (operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
+    return (
+      ts.isTypeOfExpression(left) &&
+      ts.isIdentifier(left.expression) &&
+      ts.isStringLiteral(right) &&
+      PLAIN_TYPES.has(says.kind) &&
+      ts.tokenToString(says.kind) === right.text
+    );
+  }
+  if (operatorToken.kind !== ts.SyntaxKind.InstanceOfKeyword) return false;
+  if (!ts.isIdentifier(left) || !ts.isIdentifier(right)) return false;
+  if (!ts.isTypeReferenceNode(says) || says.typeArguments || isSyntheticNode(right)) return false;
+  const [type, value] = [says.typeName, right].map((n) => checker.getSymbolAtLocation(n));
+  return !!type && type === value;
 }

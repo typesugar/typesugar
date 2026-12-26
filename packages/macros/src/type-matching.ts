@@ -10,6 +10,7 @@
  */
 
 import * as ts from "typescript";
+import { getOrCreateWeak } from "@typesugar/core";
 import { enumTypeOf, isDefaultInstantiation, isTypeMatch } from "./instance-resolver.js";
 import type { ScannerCheckerFailure } from "./instance-scanner.js";
 import { isOneType } from "./one-type.js";
@@ -86,7 +87,8 @@ export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
  */
 export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): boolean {
   if (!symbol) return false;
-  const known = takers.get(symbol);
+  const bySymbol = getOrCreateWeak(takers, checker, () => new WeakMap<ts.Symbol, boolean>());
+  const known = bySymbol.get(symbol);
   if (known !== undefined) return known;
   const seen = new Set<Where>();
   const read = (from: ts.Symbol | undefined, depth: number): void => {
@@ -115,7 +117,7 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
   };
   read(symbol, 0);
   const takes = seen.has("taken") && !seen.has("given");
-  takers.set(symbol, takes);
+  bySymbol.set(symbol, takes);
   return takes;
 }
 
@@ -190,8 +192,11 @@ function whereItIs(
   }
 }
 
-/** {@link onlyTakes} by the typeclass's declaration, which a program doesn't change. */
-const takers = new WeakMap<ts.Symbol, boolean>();
+/**
+ * {@link onlyTakes}, for each typeclass. By checker: the bases of a typeclass and the types of its
+ * members can be in other files than its own, which the next program may keep.
+ */
+const takers = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, boolean>>();
 
 // ============================================================================
 // The aliases that a type is written as
