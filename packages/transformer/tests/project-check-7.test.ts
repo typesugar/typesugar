@@ -245,13 +245,20 @@ one.toFixed(
   // @ts-expect-error
   class {}
 );
+/** @extension */
+function both(s: string[], name: string, f?: string) { return name + s.length + f; }
+all.both(
+  "a",
+  // @ts-expect-error
+  () => {}
+);
 load("/y",
   () => { /* nothing */ });
 load("/y", (() => {}));
 console.log(all);
 `;
     const { cli } = make({ "app.ts": text });
-    const errors = ["app.ts(25,3) TS2345", "app.ts(26,13) TS2345"];
+    const errors = ["app.ts(32,3) TS2345", "app.ts(33,13) TS2345"];
     expect(found((await cli("check")).output)).toEqual(errors);
     expect(found((await cli("check", "--strict")).output)).toEqual(errors);
   });
