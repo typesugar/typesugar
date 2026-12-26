@@ -14,7 +14,13 @@
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, skipErasures } from "@typesugar/core";
+import {
+  defineExpressionMacro,
+  globalRegistry,
+  isSyntheticNode,
+  skipErasures,
+  typeToPortableTypeNode,
+} from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 
 // ============================================================================
@@ -116,6 +122,36 @@ export const pipeMacro = defineExpressionMacro({
   },
 });
 
+/**
+ * What the composed function takes: what `first`, the function applied first, does. Without a
+ * type, `(x) => f(g(x))` is an error (TS7006) where the expanded code is checked. It is `any`
+ * where `first` doesn't give one that can be written here, such as a generic function's: the
+ * call itself is only a `Function`, which takes anything.
+ */
+function inputTypeOf(ctx: MacroContext, first: ts.Expression): ts.TypeNode | undefined {
+  if (isSyntheticNode(first) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return undefined;
+  const { typeChecker: checker, program, sourceFile } = ctx;
+  const signatures = checker.getTypeAtLocation(first).getCallSignatures();
+  const [parameter] = signatures[0]?.getParameters() ?? [];
+  const declared = parameter?.valueDeclaration;
+  const isPlain =
+    signatures.length === 1 &&
+    !signatures[0].typeParameters?.length &&
+    declared !== undefined &&
+    ts.isParameter(declared) &&
+    !declared.dotDotDotToken;
+  const written =
+    isPlain &&
+    typeToPortableTypeNode(
+      program,
+      checker,
+      sourceFile,
+      checker.getTypeOfSymbolAtLocation(parameter, first),
+      first
+    );
+  return written || ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+}
+
 export const composeMacro = defineExpressionMacro({
   name: "compose",
   module: "typesugar",
@@ -136,6 +172,7 @@ export const composeMacro = defineExpressionMacro({
     // compose(f, g) => (x) => f(g(x))
     // compose(memoize(f), g) => ((_a0) => (x) => _a0(g(x)))(memoize(f))
     //   (otherwise memoize(f) would be re-evaluated on every call)
+    const input = inputTypeOf(ctx, args[args.length - 1]);
     return withHoistedArgs(ctx, args, (refs) => {
       const paramName = ctx.generateUniqueName("x");
       let body: ts.Expression = paramName;
@@ -145,7 +182,7 @@ export const composeMacro = defineExpressionMacro({
       return factory.createArrowFunction(
         undefined,
         undefined,
-        [factory.createParameterDeclaration(undefined, undefined, paramName)],
+        [factory.createParameterDeclaration(undefined, undefined, paramName, undefined, input)],
         undefined,
         factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
         body

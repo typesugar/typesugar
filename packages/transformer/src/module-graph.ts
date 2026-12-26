@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { resolveModuleInProgram } from "@typesugar/core";
 import { isAlsoGlobal } from "./project-checker/lazy-file.js";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
@@ -53,6 +54,20 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
 }
 
 /**
+ * The modules that `file` names in a comment and nowhere else, as an instance does that is
+ * tagged `@impl import("./show.js").Show<Dot>`. To TypeScript, that file doesn't import them.
+ * An example in prose counts too: at worst a file is expanded again that didn't need it.
+ */
+export function modulesInComments(file: ts.SourceFile): readonly string[] {
+  if (!file.text.includes("import(")) return [];
+  const names = new Set<string>();
+  for (const [, , name] of file.text.matchAll(/\bimport\(\s*(["'])([^"'\n]+)\1\s*\)/g))
+    names.add(name);
+  if (names.size > 0) for (const { text } of moduleSpecifiersIn(file)) names.delete(text);
+  return [...names];
+}
+
+/**
  * The module that TypeScript imports for the JSX in `file`, unwritten: `react/jsx-runtime`.
  * Undefined for a file without, or one whose JSX calls a function that is in scope.
  */
@@ -85,6 +100,17 @@ const isAugmentation = (s: ts.Statement): boolean =>
   (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);
 
 const isInstalled = (file: ts.SourceFile): boolean => /[\\/]node_modules[\\/]/.test(file.fileName);
+
+/** The files of {@link modulesInComments}, for a file that isn't of an installed package. */
+export function namedInComments(
+  program: ts.Program,
+  file: ts.SourceFile
+): readonly ts.SourceFile[] {
+  if (isInstalled(file)) return [];
+  return modulesInComments(file).flatMap(
+    (name) => resolveModuleInProgram(program, name, file) ?? []
+  );
+}
 
 /**
  * The project's files that every file of `program` may rest on: those that
@@ -165,7 +191,10 @@ export class ModuleGraph {
     }
   }
 
-  /** What `file` names itself: the files of the modules it imports or adds to, and of its references. */
+  /**
+   * What `file` names itself: the files of the modules it imports or adds to, those of its
+   * references, and those that only its comments name.
+   */
   directlyBehind(file: ts.SourceFile): ReadonlySet<ts.SourceFile> {
     let found = this.direct.get(file);
     if (!found) this.direct.set(file, (found = this.namedBy(file)));
@@ -228,6 +257,7 @@ export class ModuleGraph {
       ({ resolvedTypeReferenceDirective: to }) => addFile(to?.resolvedFileName),
       file
     );
+    namedInComments(program, file).forEach((to) => found.add(to));
     found.delete(file);
     return found;
   }

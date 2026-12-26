@@ -18,7 +18,6 @@
  *   replace the function), or one it only looked at has changed what it declares;
  * - it used a fact, and a file it imports, directly or not, has changed a contract
  *   block: a fact can rest on others further down;
- * - a type may have changed in what a file whose facts it used imports, directly or not;
  * - it used a fact, and a file on the way back to it from its imports has changed:
  *   a promise doesn't hold in a function that the promising one calls;
  * - a name in it may lead elsewhere: a file is gone, or the options are others;
@@ -247,7 +246,7 @@ export class CrossFileEmitter {
 
     const graph = moduleGraphOf(program);
     const behind = new Map<string, ReadonlySet<string>>();
-    /** Everything `name` imports, directly or not, and itself. */
+    /** Everything `name` imports or names in a comment, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
       let found = behind.get(name);
       if (!found) {
@@ -271,9 +270,6 @@ export class CrossFileEmitter {
       if ((hasErrors || isExpanded?.(file)) && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
-      // What it used isn't always a file that it imports: an `@impl` tag can name one.
-      const isBehind = (name: string) => files.has(name) && some(typed, filesBehind(name));
-      if ([...reads.used].some(isBehind)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (

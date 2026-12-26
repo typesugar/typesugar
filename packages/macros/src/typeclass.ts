@@ -126,17 +126,9 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import {
-  getSuggestionsForTypeclass,
-  recordCrossFileRead,
-  sharedAcrossBuilds,
-} from "@typesugar/core";
+import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
-import {
-  firstUnresolvedTagReport,
-  moduleNamedIn,
-  unresolvedTagMessage,
-} from "./typeclass-identity.js";
+import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
   resolveInstance,
@@ -1932,9 +1924,6 @@ function isHktImpl(ctx: MacroContext, tcName: string, at: ts.Node): boolean {
  */
 function implTypeclassAt(ctx: MacroContext, tcName: string, at: ts.Node): TypeclassRef | undefined {
   try {
-    // In a tag it is no import of the file, by which it would be expanded again after an edit.
-    const module = moduleNamedIn(tcName, at, ctx.program);
-    if (module) recordCrossFileRead(ctx.program, module, "used");
     const ref = resolveTypeclassNameAt(ctx.typeChecker, tcName, at, ctx.program);
     if (!ref && !isSyntheticNode(at) && firstUnresolvedTagReport(ctx.program, at)) {
       const name =

@@ -74,6 +74,25 @@ console.log(text, wrong);
     expect(stdout).toBe("\n// @ts-ignore\n// @ts-expect-error\n 1\n");
   });
 
+  it("gives a function that compose makes the type of what it takes", async () => {
+    const text = `${GUARD}import { compose } from "typesugar";
+const double = (x: number) => x * 2;
+const text = (x: unknown) => String(x);
+const same = <T>(x: T): T => x;
+const late = () => double;
+export const plain = compose(text, double);
+export const generic = compose(double, same);
+export const hoisted = compose(text, late());
+console.log(plain(2), generic(3), hoisted(4));
+`;
+    const { dir, cli } = make({ "app.ts": text }, { declaration: true });
+    expect((await cli("build")).output).toBe("");
+    const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
+    expect(types).toContain("export declare const plain: (");
+    expect(types.match(/: number\) => string/g)).toHaveLength(2);
+    expect(types).toMatch(/generic: \(\w+: any\) => number/);
+  });
+
   it("reports what stops a declaration from being written where the code is written", async () => {
     const { cli } = make(
       {
