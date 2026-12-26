@@ -1031,6 +1031,7 @@ export function opt<A, B = null>(a: A, b?: B, H: Handler<A, B> = implicit()): B 
 export function prop<A, B = null>(a: A, o: { v?: B }, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function limit<A, B extends null>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function list<A, B = null>(a: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function some<A, B>(a: A, bs: Exclude<B, null>[], H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function made<A, B>(a: A, f: () => B, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function done<A, B>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function doneOr<A, B = null>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
@@ -1097,6 +1098,7 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
     ["a result void", "export const r = (): void => get(dog);"],
     ["a result readonly", 'export const r: readonly string[] = get("a");'],
     ["an empty list", "export const r = list(dog, []);"],
+    ["an empty list of a type that isn't followed", "export const r = some(dog, []);"],
     ["an empty list and a result", "export const r: null = list(dog, []);"],
     ["an argument undefined", "export const r = opt(dog, undefined);"],
     ["a property null", "export const r = prop(dog, { v: null });"],
