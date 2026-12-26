@@ -111,6 +111,32 @@ export default interface P { x: number }
   "default-class.ts": deriving(`/** @derive(Eq) */
 export default class P { constructor(public x = 1) {} }
 `),
+  "above-match.ts": deriving(`import { match } from "@typesugar/std";
+/** @derive(Eq) */
+export interface P { x: number }
+P.Eq.equals({ x: 1 }, { x: 1 });
+type U = { kind: "aged"; age: number } | { kind: "none" };
+const ageOf = (u: U) => match(u).case({ kind: "aged", age }).then(age).case({ kind: "none" }).then(0);
+export const right: number = ageOf({ kind: "none" });
+// Longer than what the derive makes, so that only the right place is near a pattern's name.
+export const numbers: readonly number[] = [${"1, ".repeat(200)}];
+export const /*!TS2322*/wrong: string = ageOf({ kind: "none" });
+`),
+  "default-first.ts": deriving(`/** @derive(Eq) */
+export default interface P { x: number }
+/** @derive(Eq) */
+export interface Q { y: number }
+P.Eq.equals(/*!TS2345*/1, { x: 1 });
+Q.Eq.equals(/*!TS2345*/1, { y: 1 });
+`),
+  "class-in-function.ts": deriving(`export function f(): boolean {
+  /** @derive(Eq) */
+  class L { constructor(public x: number) {} }
+  L.Eq.equals(/*!TS2345*/1, new L(1));
+  const /*!TS2322*/s: string = new L(1);
+  return L.Eq.equals(new L(1), new L(2));
+}
+`),
   "defaults.ts": `import P from "./default-interface.js";
 import Q from "./default-class.js";
 P.Eq.equals(/*!TS2345*/1, { x: 1 });
@@ -140,6 +166,29 @@ P.Eq.equals(/*!TS2345*/1, { x: 1 });
 P.Eq.equals(1, { x: 1 });
 /*!TS2578*/// @ts-expect-error
 P.Eq.equals({ x: 1 }, { x: 1 });
+`),
+};
+
+/** An error as written that a directive accepts, so that nothing else says that the file has one. */
+const DIRECTIVE = {
+  "directive.ts": `import { Point } from "./point.js";
+/*!TS2578*/// @ts-expect-error
+Point.Eq.equals({ x: 1 }, { x: 1 });
+`,
+};
+
+/** What a derive made reads `Codec` from an import that is made too, or from the file's own. */
+const IMPORTS = {
+  "meta.ts": using(`import type { Meta } from "@typesugar/sql";
+/** @derive(Meta) */
+export interface User { id: number }
+export const /*!TS2322*/a: string = UserMeta;
+`),
+  "own-import.ts": using(`import type { Codec, Meta } from "@typesugar/sql";
+/** @derive(Meta) */
+export interface User { id: number }
+export const right: Codec<User> = UserMeta;
+export const /*!TS2322*/a: string = UserMeta;
 `),
 };
 
@@ -177,13 +226,41 @@ export const made = new /*!TS2351*/Map();
 export interface Map { n: number }
 export class Sub extends /*!TS2507*/Map {}
 `),
-  "typeof-map.ts": deriving(`namespace A.B {
+  "typeof-map.ts": deriving(`/** @derive(Eq) */
+export interface Map { n: number }
+export const /*!TS2741*/map: typeof Map = globalThis.Map;
+`),
+  "nested-map.ts": deriving(`export namespace A.B {
   /** @derive(Eq) */
   export interface Map { n: number }
-  export const /*!TS2741*/map: typeof Map = {};
+  export const made = new /*!TS2351*/Map();
 }
-export const { map } = A.B;
 `),
+};
+
+/** Beside what TypeScript can't read. */
+const SYNTAX = {
+  "syntax.ts": using(`export const /*!TS2322*/a: string = 1;
+export const b = /*!TS1109*/;
+`),
+};
+
+/** A value that has no type of its name, so that a file which exports it again has no error of its own. */
+const VARIANT = {
+  "shape.ts": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
+`,
+  "shape-again.ts": `export { Circle } from "./shape.js";
+`,
+  "shape-star.ts": `export * from "./shape-again.js";
+`,
+  "uses-circle.ts": `import { Circle } from "./shape-again.js";
+export const /*!TS2322*/a: string = Circle(1);
+`,
+  "uses-circle-star.ts": `import { Circle } from "./shape-star.js";
+export const /*!TS2322*/a: string = Circle(1);
+`,
 };
 
 /** What is made from a derived value, in a file that uses none. */
@@ -197,20 +274,39 @@ export type Made = ReturnType<typeof made>;
 export default made;
 `,
   "again.ts": `export { made as again } from "./makes.js";
-export * from "./makes.js";
 `,
-  "uses-made.ts": `import first, { made, Track, type Made } from "./makes.js";
-const /*!TS2322*/a: string = made(1);
-const /*!TS2322*/b: string = new Track().points[0];
-const c: Made = { /*!TS2322*/r: "1" };
-const /*!TS2322*/d: string = first(1);
-export { a, b, c, d };
+  "star.ts": `export * from "./makes.js";
+`,
+  "uses-made.ts": `import { made } from "./makes.js";
+export const /*!TS2322*/a: string = made(1);
+`,
+  "uses-class.ts": `import { Track } from "./makes.js";
+export const /*!TS2322*/a: string = new Track().points[0];
+`,
+  "uses-type.ts": `import type { Made } from "./makes.js";
+export const a: Made = { /*!TS2322*/r: "1" };
+`,
+  "uses-default.ts": `import first from "./makes.js";
+export const /*!TS2322*/a: string = first(1);
 `,
   "uses-again.ts": `import { again } from "./again.js";
-import * as all from "./again.js";
 export const /*!TS2322*/a: string = again(1);
-export const /*!TS2322*/b: string = all.made(1);
-export const c = import("./again.js").then((m) => m.made(1)./*!TS2339*/nope);
+`,
+  "uses-star.ts": `import * as all from "./star.js";
+export const /*!TS2322*/a: string = all.made(1);
+`,
+  "uses-import.ts": `export const c = import("./star.js").then((m) => m.made(1)./*!TS2339*/nope);
+`,
+  // Types with ever more type arguments, for the search for what is made from a derived value.
+  "endless.ts": using(`export type List<T> = { value: T; next?: List<T[]> };
+export interface Nest<T> { value: T; next?: Nest<T[]> }
+export class Tree<T> { constructor(readonly value: T, readonly next?: Tree<T[]>) {} }
+export const list = (): List<number> => ({ value: 1 });
+export const nest = (): Nest<number> => ({ value: 1 });
+export const tree = (): Tree<number> => new Tree(1);
+`),
+  "uses-endless.ts": `import { list, nest, tree } from "./endless.js";
+export const /*!TS2322*/a: string = list().value + nest().value + tree().value;
 `,
 };
 
@@ -261,6 +357,35 @@ assert(v !== null && v.n === 1);
 console.log(JSON.stringify([r.ok, v?.n]));
 `),
     prints: [true, 1],
+  },
+  // The expansion has a `number` for `wrap<Id>(1)`.
+  "match.ts": {
+    text: `import { type Destructure, match } from "@typesugar/std";
+import { type Newtype, wrap } from "@typesugar/type-system";
+type Id = Newtype<number, "Id">;
+/** @derive(Destructure) */
+export interface V { id: Id }
+const r = match({ kind: "a", n: 2 }).case({ kind: "a", n }).then(n).else(0);
+const id: Id = process.argv.length > 9 ? V(wrap<Id>(2)).id : wrap<Id>(1);
+console.log(JSON.stringify([r, id]));
+`,
+    prints: [2, 1],
+  },
+  // The expansion has the same assignment, which is right for an `@opaque` type.
+  "instance.ts": {
+    text: using(`import type { Option } from "@typesugar/fp";
+interface First<A> { first(list: A[]): Option<A> }
+const firstOf = <A>(list: A[]): A | null => list[0] ?? null;
+/** @impl First<number> */
+const firstNumber: First<number> = {
+  first(list) {
+    const first: Option<number> = firstOf(list);
+    return first;
+  },
+};
+console.log(JSON.stringify(firstNumber.first([1, 2])));
+`),
+    prints: 1,
   },
   "private-field.ts": {
     text: deriving(`/** @derive(Eq) */
@@ -319,20 +444,35 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
     expect(errorsIn(build.output), build.output).toEqual(marked(texts));
   }
 
-  it.each(Object.entries({ DECLARATIONS, TAKEN_OUT, PLACES, DIRECTIVES, CLASHES, HIDDEN, MADE }))(
-    "has the errors that it has with the value written by hand: %s",
-    (name, files) => expectMarked(name, files)
+  it.each(
+    Object.entries({
+      DECLARATIONS,
+      TAKEN_OUT,
+      PLACES,
+      DIRECTIVES,
+      DIRECTIVE,
+      IMPORTS,
+      CLASHES,
+      HIDDEN,
+      SYNTAX,
+      VARIANT,
+      MADE,
+    })
+  )("has the errors that it has with the value written by hand: %s", (name, files) =>
+    expectMarked(name, files)
   );
 
   it("has an error where the macros left a call or an operator for want of a type", () =>
     expectMarked("left", { "makes.ts": MADE["makes.ts"], ...LEFT }));
 
   it("is told why a value can't have the name of a type that derives", async () => {
-    const { cli } = project("clash", CLASHES);
+    const plain = `${USE}export type Twice = 1;\nexport type Twice = 2;\n`;
+    const { cli } = project("clash", { ...CLASHES, "point.ts": POINT, "plain.ts": plain });
     const { output } = await cli("check");
-    expect(output).toContain(
-      "`@derive(Eq)` makes a value `P` beside the type, so no other value can have that name."
-    );
+    const told = output.match(/^.*so no other value can have that name\.$/gm);
+    const why =
+      "`@derive(Eq)` makes a value `P` beside the type, so no other value can have that name.";
+    expect(told?.map((line) => line.slice(line.indexOf("`")))).toEqual([why, why]);
   });
 
   it("with `isolatedDeclarations`, has the errors of what is written, and none of the value's", () =>
@@ -347,6 +487,57 @@ export const /*!TS9010*/a = n.length;
       },
       { isolatedDeclarations: true }
     ));
+
+  it("with `noUnusedLocals`, has none for an import that only a macro's code reads", () =>
+    expectMarked(
+      "unused",
+      {
+        "mine.ts": `import type { Show } from "typesugar";
+export interface Mine { n: number }
+/** @impl Show<Mine> */
+export const showMine: Show<Mine> = { show: (m) => String(m.n) };
+export const other = 1;
+`,
+        "calls.ts": using(`import { type Show, summon } from "typesugar";
+import { type Mine, /*!TS6133*/other, showMine } from "./mine.js";
+const m: Mine = { n: 1 };
+console.log(summon<Show<Mine>>().show(m));
+`),
+      },
+      { noUnusedLocals: true }
+    ));
+
+  it("has the errors of its declarations, with `composite` too", () =>
+    expectMarked("composite", DECLARATIONS, { declaration: undefined, composite: true }));
+
+  it("gives the end of an error and what it is related to as they are in the source", async () => {
+    const text = deriving(`/** @derive(Eq) */
+export interface P { x: number }
+export interface Q { y: number }
+export const q: Q = { y: "a" };
+export const eq = P.Eq.equal;
+export function f(): number {
+  return 1;
+  /** @derive(Eq) */
+  class L { x = 1 }
+  f();
+}
+`);
+    const options = { options: { allowUnreachableCode: false } };
+    const { cli } = project("json", { "main.ts": text }, options);
+    const { diagnostics } = JSON.parse((await cli("check", "--json")).stdout);
+    type Place = { start: { offset: number }; end: { offset: number } };
+    type Said = Place & { code: string; severity: string; related: Place[] };
+    const from = ({ start, end }: Place) => text.slice(start.offset, end.offset);
+    const said = (diagnostics as Said[])
+      .filter((d) => d.severity === "error")
+      .map((d) => [d.code, from(d), ...d.related.map(from)]);
+    expect(said).toEqual([
+      ["TS2322", "y", "y"],
+      ["TS2551", "equal", "P"],
+      ["TS7027", "class L { x = 1 }\n  f();"],
+    ]);
+  });
 
   it("is right, and runs", async () => {
     const texts: Record<string, string> = { "point.ts": POINT, "makes.ts": MADE["makes.ts"] };

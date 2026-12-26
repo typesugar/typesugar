@@ -41,36 +41,18 @@ export function derivedCodeIn(
   printer: ts.Printer
 ): DerivedCode | undefined {
   const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, expansion);
-  const names = topLevelNames(source);
-  const helpers = generatedIn(expansion.statements, names);
   const parts: DerivedPart[] = [];
   const used = new Set<ts.Statement>();
-  const seen = new Set<string>();
-
-  const stack: Array<{ node: ts.Node; local: readonly Helper[] }> = [
-    { node: expansion, local: [] },
-  ];
-  const children: ts.Node[] = [];
-  while (stack.length > 0) {
-    const { node, local } = stack.pop()!;
+  // A constant that the macros add inside a function isn't among them: a derive writes the types of
+  // what it makes there, so nothing outside the derived code depends on it.
+  const helpers = generatedIn(expansion.statements, topLevelNames(source));
+  forEachDescendant(expansion, (node) => {
     const place = derivedPlaceOf(node);
-    if (place) {
-      const reads = new Set<ts.Statement>();
-      addRead(node, [...local, ...helpers], reads);
-      const own = local.filter(({ statement }) => reads.has(statement));
-      for (const { statement } of helpers) if (reads.has(statement)) used.add(statement);
-      const text = [...own.map(({ statement }) => statement), node].map(print).join("\n");
-      // A copy of the function around it has a copy of it.
-      if (seen.has(`${place.at} ${text}`)) continue;
-      seen.add(`${place.at} ${text}`);
-      parts.push({ ...place, text });
-      continue;
-    }
-    const inBlock = isBlock(node) ? [...generatedIn(node.statements, names), ...local] : local;
-    children.length = 0;
-    ts.forEachChild(node, (child) => void children.push(child));
-    for (const child of children.reverse()) stack.push({ node: child, local: inBlock });
-  }
+    if (!place) return;
+    addRead(node, helpers, used);
+    parts.push({ ...place, text: print(node) });
+    return false;
+  });
   if (parts.length === 0) return undefined;
 
   const exported = separateDefault(expansion);
@@ -80,12 +62,7 @@ export function derivedCodeIn(
   if (exported && declarations.length > 0) {
     parts.push({ at: declarations[declarations.length - 1].end, text: print(exported.statement) });
   }
-  const atEnd = helpers.filter(({ statement }) => used.has(statement));
-  for (const { statement } of atEnd) {
-    // An import would make a module of a script, whose names the other files then lack.
-    if (ts.isImportDeclaration(statement) && !ts.isExternalModule(source)) continue;
-    parts.push({ at: source.text.length, text: print(statement) });
-  }
+  for (const statement of used) parts.push({ at: source.text.length, text: print(statement) });
   return {
     parts: parts.sort((a, b) => a.at - b.at),
     without: declarations.flatMap((d) => defaultExportKeywords(d, source)),
@@ -135,10 +112,6 @@ function addRead(node: ts.Node, helpers: readonly Helper[], read: Set<ts.Stateme
   }
 }
 
-function isBlock(node: ts.Node): node is ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
-  return ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseOrDefaultClause(node);
-}
-
 /** The `export { Point as default }` that companion-exports.ts wrote. */
 function separateDefault(
   expansion: ts.SourceFile
@@ -184,10 +157,7 @@ export class TextWithDerivedCode {
   /** Each part with where its text starts and ends here, the line breaks around it included. */
   private readonly placed: Array<DerivedPart & { start: number; end: number }> = [];
 
-  constructor(
-    source: string,
-    private readonly code: DerivedCode
-  ) {
+  constructor(source: string, code: DerivedCode) {
     let left = source;
     for (const { start, length } of code.without) {
       left = left.slice(0, start) + " ".repeat(length) + left.slice(start + length);

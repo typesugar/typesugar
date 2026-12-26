@@ -158,10 +158,11 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
       "export of none": `export { Circle } from "./off.js";`,
       use: `import { Circle } from "./shapes.js"; export const all = Circle(1);`,
       "exported again": `export { Circle } from "./shapes.js"; export { Vec } from "./lib.js";`,
+      "use of that": `import { Circle } from "./exported again.js"; export const all = Circle(1);`,
       type: `import type { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
     };
     const program = programOf("imported", texts, { verbatimModuleSyntax: true });
-    expect(usersOf(program)).toEqual(["exported again", "names", "use"]);
+    expect(usersOf(program)).toEqual(["exported again", "names", "use", "use of that"]);
   });
 
   it("are those with a value that has the name of a type that derives, which it can't have", () => {

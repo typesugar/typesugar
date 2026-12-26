@@ -684,10 +684,9 @@ export function checkSource(params: {
       return filterDiagnostics(ds, checker, fileOf, { program: withDerived }, onHidden);
     },
   });
-  const isElsewhere = ({ file, start, code }: ts.Diagnostic): boolean =>
-    !file ||
-    !files.has(path.resolve(file.fileName)) ||
-    program.getSyntacticDiagnostics(file).some((d) => d.start === start && d.code === code);
+  // The expanded check has the syntax errors of `files`, which it covers.
+  const isElsewhere = ({ file }: ts.Diagnostic): boolean =>
+    !file || !files.has(path.resolve(file.fileName));
   const hidden = [
     ...suppressed.filter(({ diagnostic }) => isElsewhere(diagnostic)),
     ...checked.suppressed,
