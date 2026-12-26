@@ -26,6 +26,7 @@ import * as path from "path";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
+  getMemberRewrites,
   type RawSourceMap,
   TS9228,
 } from "@typesugar/core";
@@ -34,10 +35,13 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
-  isNameOfExtension,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
-import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
+import {
+  hasExtensionNamed,
+  hasOwnMethod,
+  registerAllDiagnosticSuppressionRules,
+} from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import { deepestNodeAt, isCallee, isUntypedAsWritten, widestNodeAt } from "./untyped-as-written.js";
@@ -698,11 +702,13 @@ export function filterByRules(
  * regions the source check can't see. An extension call the source check hides
  * is one the macros rewrite; one still in the expansion they did not rewrite
  * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
- * would throw when run, so it is reported, with what to write.
+ * would throw when run, so it is reported, with what to write. `source` is the
+ * program as written, whose imports say what an extension is.
  */
 export function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
-  program: ts.Program
+  program: ts.Program,
+  source: ts.Program
 ): readonly ts.Diagnostic[] {
   const unexpanded = new Set<ts.Diagnostic>();
   const rest = filterDiagnostics(
@@ -721,9 +727,7 @@ export function filterExpandedDiagnostics(
     for (const d of reported) {
       const callee = methodCallAt(d, part);
       if (!callee || callees.has(callee)) continue;
-      // By its name: the value's type needn't fit the extension (`list.pop().plus(1)`).
-      const { text } = callee.name;
-      if (unexpanded.has(d) || isNameOfExtension(program, d.file!, text)) callees.set(callee, d);
+      if (unexpanded.has(d) || isLeftCall(callee, program, source)) callees.set(callee, d);
     }
   }
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
@@ -745,6 +749,28 @@ function methodCallAt(
   const { parent: callee } = widestNodeAt(file, start, start + length);
   if (!callee || !ts.isPropertyAccessExpression(callee) || !isCallee(callee)) return undefined;
   return callee[part].getStart(file) === start ? callee : undefined;
+}
+
+/** Is `callee`, of a call that has an error, a method that the value lacks when run? */
+function isLeftCall(
+  callee: ts.PropertyAccessExpression,
+  program: ts.Program,
+  source: ts.Program
+): boolean {
+  const checker = program.getTypeChecker();
+  const { text: name } = callee.name;
+  const type = checker.getNonNullableType(checker.getTypeAtLocation(callee.expression));
+  // The type has the method, and only an `@opaque` one has none at run time.
+  if (hasOwnMethod(checker, type, name)) {
+    return getMemberRewrites(program, type, name, (e) => !!e.methods?.has(name)).length > 0;
+  }
+  // By its name: the value's type needn't fit the extension (`list.pop().plus(1)`). In the file as
+  // written: the macros import more than that has.
+  const sourceFile = source.getSourceFile(callee.getSourceFile().fileName);
+  if (!sourceFile) return false;
+  // The expansion asked the same, and says what failed.
+  const env = { checker: source.getTypeChecker(), program: source, sourceFile, warn: () => {} };
+  return hasExtensionNamed(env, name);
 }
 
 /** An error about a call of an extension that is left as a method. */

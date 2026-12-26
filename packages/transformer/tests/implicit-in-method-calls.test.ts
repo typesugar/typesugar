@@ -1374,12 +1374,13 @@ const either = seq: { a << parse(1) } yield: (a + 1), options = seq: { a << [opt
 export const fine = [plus(list.length, 1), list.map((a) => a + 1), (some as Option<number>).toArray(), told(either)];
 export const wrong = [list.length.plus(1), some.toArray()];
 // The value's type isn't the extension's: \`number | undefined\`, \`Either<unknown, number>\`, \`unknown\`.
-export const other = [list.at(0).plus(1), either.told(), either.left.plus(1), options.at(0).toArray()];
+export const other = [list.at(0).plus(1), either.told(), either.left.plus(1), options.at(0).toArray(), (list.length.plus)(1)];
 export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1);
 `;
     const { cli } = project("labels", { "own.ts": own, "main.ts": main });
     const { output } = await cli("check");
     expect(found(output)).toEqual([
+      "main.ts(11,117) TS2339",
       "main.ts(11,34) TS2339",
       "main.ts(11,50) TS2339",
       "main.ts(11,58) TS18046",
@@ -1389,7 +1390,34 @@ export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1)
     ]);
     const advised = [...output.matchAll(/typesugar didn't call the extension '(\w+)' here/g)];
     const names = advised.map(([, name]) => name);
-    expect(names.sort()).toEqual(["plus", "plus", "plus", "toArray", "told"]);
+    expect(names.sort()).toEqual(["plus", "plus", "plus", "plus", "toArray", "told"]);
+  });
+
+  it("a method of the value's own on what a label gives isn't taken for an extension", async () => {
+    // What is imported has members of these names. It is no extension by that.
+    const own = `export const TITLE = "Users", LIMITS = [1, 2];
+export const log = (...all: unknown[]): void => console.log(JSON.stringify(all));
+export function at(self: number, n: number): number { return self * n; }
+`;
+    const main = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { type Either, Left } from "@typesugar/fp";
+import { at, LIMITS, log, TITLE } from "./own.js";
+const up = (s: string): string => s.toUpperCase();
+const words = (): Either<string[], number> => Left(["b", "a"]), word = (): Either<string, number> => Left("no");
+const several = seq: { a << words() } yield: (a + 1), one = seq: { a << word() } yield: (a + 1);
+log(several.left.join(TITLE), several.left.includes("a"), several.left.map(up), several.left.filter(Boolean));
+log(one.left.toUpperCase(), one.left.toString(), one.left.slice(1));
+const rows = seq: { n << LIMITS } yield: ([n, at(n, 2)]);
+log(rows.at(0).at(1), rows.pop().toString(), rows.length);
+`;
+    const { cli, dir } = project("own-methods", { "own.ts": own, "main.ts": main });
+    expect(found((await cli("build")).output)).toEqual([]);
+    const { stdout } = await promisify(execFile)(process.execPath, [path.join(dir, "out/main.js")]);
+    expect(stdout).toBe(`["bUsersa",true,["B","A"],["b","a"]]
+["NO","no","o"]
+[2,"2,4",1]
+`);
   });
 
   it("a contract and an assertion show the source", async () => {

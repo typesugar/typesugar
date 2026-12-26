@@ -1119,7 +1119,7 @@ function build(options: CliOptions): void {
         filterRaw: (ds, p) => {
           if (getDiagnosticSuppressionRules().length === 0) return ds;
           ensureTypeRewriteProviders();
-          return filterExpandedDiagnostics(ds, p);
+          return filterExpandedDiagnostics(ds, p, program);
         },
         keepAtProgramPosition: (d) => blindSpots.covers(d),
       });
@@ -1387,7 +1387,7 @@ function watch(options: CliOptions): void {
               filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
-                  : filterExpandedDiagnostics(ds, p),
+                  : filterExpandedDiagnostics(ds, p, program),
               keepAtProgramPosition: (d: ts.Diagnostic) => blindSpots.covers(d),
             }
           : {

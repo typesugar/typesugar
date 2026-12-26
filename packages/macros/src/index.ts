@@ -320,6 +320,7 @@ export {
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
+  hasExtensionNamed,
   hasOwnMethod,
   isBuiltInMethod,
   extensionImportUses,
