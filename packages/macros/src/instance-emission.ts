@@ -180,6 +180,8 @@ function keyOf(ctx: MacroContext, part: Part): string {
  * (`ReturnType<typeof make>`), and a variable of that block can't.
  */
 function containerOf(ctx: MacroContext, part: Part, { within }: UseSite): Container | undefined {
+  // Code that is only type-checked, as `cfg()` leaves out, is expanded after the blocks around it.
+  if (ctx.isOnlyChecked) return undefined;
   const { sourceFile } = ctx;
   const around = new Set<ts.Node>();
   // A call that a macro wrote has no parent: the one that it was made from has.

@@ -81,6 +81,8 @@ interface ExpandedFile {
   original: string;
   code: string;
   mapper: PositionMapper;
+  /** What runs: `code` can have a macro's call as written, and this what it computed. */
+  emitted: string;
 }
 
 /** Asks a program where a rename changes text. */
@@ -718,7 +720,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       found.add(place);
     }
     if (found.size === 0 || found.size < places.size) return undefined;
-    if (hasUnknownUse(inExpanded, inSource)) return undefined;
+    if (hasUnknownUse(inExpanded, inSource) || isInWrittenString(inSource)) return undefined;
     return !inGenerated || tryRename(inExpanded, inSource) ? inSource : undefined;
   }
 
@@ -753,18 +755,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     inSource: readonly ts.RenameLocation[]
   ): boolean {
     const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
-    // By its path: TypeScript also calls a file external when a link in
-    // `node_modules` leads to it, as to another package of the workspace.
-    // Such a package's declarations are left out: they may mention another type
-    // of this name, and a rename that reaches them is refused.
-    const files = program
-      .getSourceFiles()
-      .filter(
-        (file) =>
-          !program.isSourceFileDefaultLibrary(file) &&
-          !file.fileName.includes("/node_modules/") &&
-          !(file.isDeclarationFile && program.isSourceFileFromExternalLibrary(file))
-      );
+    const files = ownFilesOf(program);
     const fileNames = new Set(files.map((file) => file.fileName));
     if (
       // `$` ends a word below.
@@ -788,17 +779,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       withNewName(sources[i], placesIn(fileName, inSource), newName),
     ]);
     const expand = ctx.expandWith(new Map(renamed.filter(([, text], i) => text !== sources[i])));
-    // Anything else in the source with this name may be compared with a
-    // generated string, and wouldn't follow it: `shape._tag === "Circle"`,
-    // `/^Circle/`, `{ Circle: 1 }[shape._tag]`.
-    const hasOtherUse = files.some((file, i) => {
-      const result = programResult(file.fileName);
-      const source = result ? sourceFileOf(tsModule, file.fileName, result) : file;
-      const starts = new Set(placesIn(file.fileName, inSource).map((at) => at.textSpan.start));
-      return textsIn(sources[i], name).some(
-        (start) => !starts.has(start) && isInCode(source, start)
-      );
-    });
+    const hasOtherUse = hasOtherUseIn(files, name, inSource);
     const isUsed = (word: string) => sources.some((text) => textsIn(text, word).length > 0);
     const mentions = (text: string) => text.toLowerCase().includes(name.toLowerCase());
     return files
@@ -829,6 +810,67 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       });
   }
 
+  /**
+   * Has the source this name in its code anywhere but where it is renamed? That may be compared
+   * with a generated string, and wouldn't follow it: `shape._tag === "Circle"`, `/^Circle/`,
+   * `{ Circle: 1 }[shape._tag]`.
+   */
+  function hasOtherUseIn(
+    files: readonly ts.SourceFile[],
+    name: string,
+    inSource: readonly ts.RenameLocation[]
+  ): boolean {
+    return files.some((file) => {
+      const result = programResult(file.fileName);
+      const source = result ? sourceFileOf(tsModule, file.fileName, result) : file;
+      const starts = new Set(placesIn(file.fileName, inSource).map((at) => at.textSpan.start));
+      return textsIn(source.text, name).some(
+        (start) => !starts.has(start) && isInCode(source, start)
+      );
+    });
+  }
+
+  /**
+   * Does a macro write the name of this type in a string that only the JavaScript has
+   * (`typeInfo<User>()` is checked as written), and may the source compare it with something?
+   */
+  function isInWrittenString(inSource: readonly ts.RenameLocation[]): boolean {
+    const program = expanded.getProgram();
+    if (!program || !inSource.some(isTypeDeclaration)) return false;
+    const name = sourceText(inSource[0].fileName, inSource[0].textSpan);
+    const files = ownFilesOf(program);
+    const inStrings = (fileName: string, text: string): number => {
+      if (!text.includes(name)) return 0;
+      const file = tsModule.createSourceFile(fileName, text, tsModule.ScriptTarget.Latest, true);
+      return textsIn(text, name).filter((start) => isInString(file, start)).length;
+    };
+    const isWritten = files.some(({ fileName }) => {
+      const result = programResult(fileName);
+      return (
+        result !== null &&
+        result.emitted !== result.code &&
+        inStrings(fileName, result.emitted) > inStrings(fileName, result.code)
+      );
+    });
+    return isWritten && hasOtherUseIn(files, name, inSource);
+  }
+
+  /**
+   * The program's files but for those of installed packages. By its path: TypeScript also calls
+   * a file external when a link in `node_modules` leads to it, as to another package of the
+   * workspace. Such a package's declarations are left out: they may mention another type of a
+   * renamed one's name, and a rename that reaches them is refused.
+   */
+  const ownFilesOf = (program: ts.Program): ts.SourceFile[] =>
+    program
+      .getSourceFiles()
+      .filter(
+        (file) =>
+          !program.isSourceFileDefaultLibrary(file) &&
+          !file.fileName.includes("/node_modules/") &&
+          !(file.isDeclarationFile && program.isSourceFileFromExternalLibrary(file))
+      );
+
   /** Are the texts the same but for words that no source uses? */
   function isSameButForNames(
     text: string,
@@ -851,7 +893,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
     locations: readonly ts.RenameLocation[]
   ): readonly ts.RenameLocation[] => locations.filter((at) => at.fileName === fileName);
 
-  /** Is this the name in the source's declaration of an interface, a type alias or a class? */
+  /** Is this the name in the source's declaration of an interface, a type alias, a class or an enum? */
   function isTypeDeclaration({ fileName, textSpan }: ts.RenameLocation): boolean {
     const file = sourceService().getProgram()?.getSourceFile(fileName);
     if (!file) return false;
@@ -861,7 +903,8 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
       node !== undefined &&
       (tsModule.isInterfaceDeclaration(parent) ||
         tsModule.isTypeAliasDeclaration(parent) ||
-        tsModule.isClassDeclaration(parent)) &&
+        tsModule.isClassDeclaration(parent) ||
+        tsModule.isEnumDeclaration(parent)) &&
       parent.name === node
     );
   }

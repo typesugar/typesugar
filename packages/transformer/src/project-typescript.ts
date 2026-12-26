@@ -61,11 +61,31 @@ function newerTypeScript(configPath: unknown): NewerTypeScript | undefined {
   return known.get(config);
 }
 
+/**
+ * For the key of a cache of expansions: its version, whose library files say what the types of
+ * the expanded code are. Undefined for a project that uses TypeScript 6's.
+ */
+export const newerVersion = (configPath: unknown): string | undefined =>
+  newerTypeScript(configPath)?.version;
+
+/** What the project has, of any version. */
+function installedTypeScript(
+  configPath: string
+): { manifest: string; name: string; version: string; bin?: object } | undefined {
+  try {
+    const manifest = createRequire(path.resolve(configPath)).resolve("typescript/package.json");
+    return { ...JSON.parse(fs.readFileSync(manifest, "utf-8")), manifest };
+  } catch {
+    return undefined;
+  }
+}
+
+const isNewer = (version: string): boolean => Number.parseInt(version, 10) >= 7;
+
 function readNewerTypeScript(config: string): NewerTypeScript | undefined {
   try {
-    const manifest = createRequire(config).resolve("typescript/package.json");
-    const { name, version, bin } = JSON.parse(fs.readFileSync(manifest, "utf-8"));
-    if (!(Number.parseInt(version, 10) >= 7)) return undefined;
+    const { manifest, name, version, bin } = installedTypeScript(config)!;
+    if (!isNewer(version)) return undefined;
     // From version 7, `tsc` and the library files are in the platform's package. The
     // project's `typescript` can be an alias, such as of `@typescript/native-preview`.
     const base = `@typescript/${path.posix.basename(name)}-${process.platform}-${process.arch}`;
@@ -236,18 +256,26 @@ function canRun({ tsc, owner }: NewerTypeScript): boolean {
 /** The TypeScript of a project, for a program that asks its API (`project-checker/`). */
 export type RunnableTypeScript = Pick<NewerTypeScript, "manifest" | "name" | "version" | "tsc">;
 
+/** Is the project's TypeScript version 7 or later, also when it can't be run? */
+export const hasNewerTypeScript = (configPath: string): boolean =>
+  isNewer(installedTypeScript(configPath)?.version ?? "");
+
 /** The project's TypeScript if it is version 7 or later and its `tsc` can be run; else what there is, in words. */
 export function runnableTypeScript(configPath: string): RunnableTypeScript | string {
   const newer = newerTypeScript(configPath);
   if (newer) {
-    return canRun(newer) ? newer : `TypeScript ${newer.version}, whose tsc belongs to another user`;
+    if (canRun(newer)) return newer;
+    const why = fs.existsSync(newer.tsc) ? "belongs to another user" : "is missing";
+    return `TypeScript ${newer.version}, whose tsc ${why}`;
   }
-  try {
-    const manifest = createRequire(path.resolve(configPath)).resolve("typescript/package.json");
-    return `TypeScript ${JSON.parse(fs.readFileSync(manifest, "utf-8")).version}`;
-  } catch {
-    return "no TypeScript of its own";
-  }
+  const installed = installedTypeScript(configPath);
+  if (!installed) return "no TypeScript of its own";
+  const { version } = installed;
+  // Such as after `npm install --omit=optional`, or with `node_modules` from another machine.
+  const lacks = isNewer(version)
+    ? ` without its package for ${process.platform}-${process.arch}`
+    : "";
+  return `TypeScript ${version}${lacks}`;
 }
 
 /** What the project's own `tsc` finds wrong with the options; undefined if it can't say. */

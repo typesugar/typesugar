@@ -45,7 +45,7 @@ import {
   isLinkedSource,
   isProjectSource,
 } from "@typesugar/core";
-import { declaresForOthers, filesForAll } from "./module-graph.js";
+import { declaresForOthers, filesForAll, namedInComments } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -70,6 +70,13 @@ interface Expansion {
   /** Did a macro report something in it, or find an error that a directive accepts? */
   hasErrors: boolean;
   diagnostics: ts.Diagnostic[];
+}
+
+interface Staleness {
+  /** Doesn't the builder pick the file when it is edited? */
+  readonly isAlone: (file: ts.SourceFile) => boolean;
+  /** See {@link CrossFileEmitter.expand}. */
+  readonly isExpanded?: (file: ts.SourceFile) => boolean;
 }
 
 export class CrossFileEmitter {
@@ -157,33 +164,57 @@ export class CrossFileEmitter {
     const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const writesNoCode = options.noEmit === true || options.emitDeclarationOnly === true;
-    const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
     const isUnknown = mayBeRestored && !this.last;
     const onlyExpanded = (file: ts.SourceFile): boolean =>
       expand !== undefined && (writesNoCode || isLinkedSource(program, file));
-    const isStale = this.staleness(builder, files, options, onlyExpanded);
     const results = [first];
+    this.renew(builder, { isAlone: onlyExpanded, isUnknown }, (file) => {
+      if (onlyExpanded(file)) expand!(file);
+      else results.push(emit(file));
+    });
+    return {
+      emitSkipped: results.some((r) => r.emitSkipped),
+      diagnostics: results.flatMap((r) => r.diagnostics),
+      emittedFiles: results.flatMap((r) => r.emittedFiles ?? []),
+    };
+  }
+
+  /**
+   * As {@link emit}, for a program that another TypeScript writes: only expands.
+   * @param isExpanded - whether the macros changed the file when it was last expanded. What they
+   *   made can hold a copy of a function's body, so it rests on any text that the file imports.
+   */
+  expand(
+    builder: ts.BuilderProgram,
+    expand: (file: ts.SourceFile) => void,
+    isExpanded: (file: ts.SourceFile) => boolean
+  ): void {
+    this.emitted.clear();
+    this.renew(builder, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+  }
+
+  /** Has `again` expand each file that wasn't in this round, and may be out of date. */
+  private renew(
+    builder: ts.BuilderProgram,
+    how: Staleness & { readonly isUnknown: boolean },
+    again: (file: ts.SourceFile) => void
+  ): void {
+    const program = builder.getProgram();
+    const options = program.getCompilerOptions();
+    const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
+    const isStale = this.staleness(builder, files, options, how);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
-        if (!isUnknown && !isStale(file)) continue;
-        if (onlyExpanded(file)) {
-          expand!(file);
-          this.finish();
-        } else {
-          results.push(emitAndNote(file));
-        }
+        if (!how.isUnknown && !isStale(file)) continue;
+        again(file);
+        this.finish();
       }
       if (!this.emitted.has(file.fileName)) continue; // a JSON file has no expansion
       this.expansions.get(file.fileName)!.reads = crossFileReadsOf(program, file);
     }
     for (const name of this.expansions.keys()) if (!files.has(name)) this.expansions.delete(name);
     this.last = { options, files };
-    return {
-      emitSkipped: results.some((r) => r.emitSkipped),
-      diagnostics: results.flatMap((r) => r.diagnostics),
-      emittedFiles: results.flatMap((r) => r.emittedFiles ?? []),
-    };
   }
 
   /**
@@ -194,26 +225,35 @@ export class CrossFileEmitter {
     builder: ts.BuilderProgram,
     files: ReadonlyMap<string, ts.SourceFile>,
     options: ts.CompilerOptions,
-    isAlone: (file: ts.SourceFile) => boolean
+    { isAlone, isExpanded }: Staleness
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
+    const program = builder.getProgram();
     const before = this.last.files;
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
-    const typed = this.otherTypes(changes, files, builder.getProgram().getTypeChecker());
+    const typed = this.otherTypes(changes, files, program.getTypeChecker());
     const isAnywhere =
       changes.isReshaped ||
       [...typed].some((name) =>
         [before.get(name), files.get(name)].some((f) => f && declaresForOthers(f))
       ) ||
-      (typed.size > 0 && [...filesForAll(builder.getProgram())].some((f) => typed.has(f.fileName)));
+      (typed.size > 0 && [...filesForAll(program)].some((f) => typed.has(f.fileName)));
 
     const behind = new Map<string, ReadonlySet<string>>();
-    /** Everything `name` imports, directly or not, and itself. */
+    /** Everything `name` imports or names in a comment, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
-      let found = behind.get(name);
-      if (!found) behind.set(name, (found = new Set(builder.getAllDependencies(files.get(name)!))));
+      const known = behind.get(name);
+      if (known) return known;
+      const found = new Set(builder.getAllDependencies(files.get(name)!));
+      for (const from of found) {
+        const file = files.get(from);
+        for (const to of file ? namedInComments(program, file) : []) {
+          builder.getAllDependencies(to).forEach((f) => found.add(f));
+        }
+      }
+      behind.set(name, found);
       return found;
     };
     const erased = new Set(
@@ -228,7 +268,7 @@ export class CrossFileEmitter {
       if (isAnywhere || (isAlone(file) && text.has(fileName))) return true;
       if (some(typed, filesBehind(fileName)) || some(erased, filesBehind(fileName))) return true;
       const { reads, hasErrors } = expansion;
-      if (hasErrors && some(text, filesBehind(fileName))) return true;
+      if ((hasErrors || isExpanded?.(file)) && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.

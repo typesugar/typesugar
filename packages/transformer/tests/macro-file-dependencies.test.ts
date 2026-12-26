@@ -13,8 +13,11 @@ import * as ts from "typescript";
 import { TransformationPipeline } from "../src/pipeline.js";
 import init from "../src/language-service.js";
 import "@typesugar/macros";
+import { PRELUDE_SOURCE } from "./prelude-macros.js";
 
 const INCLUDE = `import { includeStr } from "@typesugar/macros";\n`;
+/** For the language service's text, which has the call of `includeStr`. */
+const TEXT_OF = `import { textOf } from "./prelude";\n`;
 
 // On disk (includeStr reads with fs) and inside the repo, so
 // `@typesugar/macros` resolves and the path is inside the project root.
@@ -212,6 +215,7 @@ describe("comptime fs reads are dependencies", () => {
  * text for `main`, the watched files and the project's `markAsDirty` mock.
  */
 function lsServing(main: string) {
+  write("prelude.ts", PRELUDE_SOURCE);
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: () => compilerOptions,
     getScriptFileNames: () => [main],
@@ -265,7 +269,7 @@ function lsServing(main: string) {
 describe("language service: a file read by a macro is a dependency", () => {
   it("served text follows a saved edit to the read file", () => {
     const text = write("greeting.txt", "hello");
-    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
+    const main = write("main.ts", `${TEXT_OF}export const g = textOf("./greeting.txt");\n`);
     const { programText } = lsServing(main);
     expect(programText()).toContain(`"hello"`);
     // A different size, so the check holds even where mtime is coarse.
@@ -275,7 +279,7 @@ describe("language service: a file read by a macro is a dependency", () => {
 
   it("an answer given while the read file is saved has the positions of its own text", () => {
     const text = write("greeting.txt", "hello");
-    const source = `${INCLUDE}export const g = includeStr("./greeting.txt"), after = 1;\n`;
+    const source = `${TEXT_OF}export const g = textOf("./greeting.txt"), after = 1;\n`;
     const main = write("main.ts", source);
     const { ls, inner } = lsServing(main);
     const start = source.indexOf("after");
@@ -290,7 +294,7 @@ describe("language service: a file read by a macro is a dependency", () => {
 
   it("watches the read file and marks the project dirty when it changes", () => {
     const text = write("greeting.txt", "hello");
-    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./greeting.txt");\n`);
+    const main = write("main.ts", `${TEXT_OF}export const g = textOf("./greeting.txt");\n`);
     const { programText, watched, markAsDirty } = lsServing(main);
     programText();
     expect([...watched.keys()]).toEqual([text]);
@@ -302,11 +306,11 @@ describe("language service: a file read by a macro is a dependency", () => {
   it("stops watching a file the macro no longer reads", () => {
     const a = write("a.txt", "a");
     const b = write("b.txt", "b");
-    const main = write("main.ts", `${INCLUDE}export const g = includeStr("./a.txt");\n`);
+    const main = write("main.ts", `${TEXT_OF}export const g = textOf("./a.txt");\n`);
     const { programText, watched } = lsServing(main);
     programText();
     expect([...watched.keys()]).toEqual([a]);
-    fs.writeFileSync(main, `${INCLUDE}export const g = includeStr("./b.txt");\n// moved\n`);
+    fs.writeFileSync(main, `${TEXT_OF}export const g = textOf("./b.txt");\n// moved\n`);
     // The host's script version is constant, so make the change visible the
     // way a read-file save does: edit a, which main read last time.
     fs.writeFileSync(a, "a, changed");
@@ -314,10 +318,10 @@ describe("language service: a file read by a macro is a dependency", () => {
     expect([...watched.keys()]).toEqual([b]);
   });
 
-  it("a .js file read by includeStr is checked on disk, not by script version", () => {
+  it("a .js file that a macro reads is checked on disk, not by script version", () => {
     // Outside the program, so tsserver's script version for it never changes.
     const js = write("snippet.js", "one()");
-    const main = write("main.ts", `${INCLUDE}export const s = includeStr("./snippet.js");\n`);
+    const main = write("main.ts", `${TEXT_OF}export const s = textOf("./snippet.js");\n`);
     const { programText } = lsServing(main);
     expect(programText()).toContain(`"one()"`);
     fs.writeFileSync(js, "two(2)");

@@ -27,9 +27,17 @@ import {
   type KeptImport,
   ownErasureOf,
   recordErasure,
+  recordWrittenStatement,
+  writtenStatementOf,
 } from "./erasure-table.js";
 
-export { recordJavaScriptOnly, type KeptImport } from "./erasure-table.js";
+export {
+  checkAsWritten,
+  checkedAsWrittenWith,
+  type LeftOut,
+  recordJavaScriptOnly,
+  type KeptImport,
+} from "./erasure-table.js";
 
 /**
  * `value`, which is what an expression is at run time once erased. `keep`
@@ -40,11 +48,15 @@ export function eraseTo(
   factory: ts.NodeFactory,
   value: ts.Expression,
   keep: Erasure["keep"],
-  options?: Pick<Erasure, "isRead" | "isUnsure" | "imports">
+  options?: Pick<Erasure, "isRead" | "isUnsure" | "imports"> & {
+    /** It is a whole initializer, argument or element, which an operator can't be next to. */
+    readonly isAlone?: boolean;
+  }
 ): ts.PartiallyEmittedExpression {
-  const { operand, parenthesized } = operandOf(factory, value);
+  const { isAlone, ...erasure } = options ?? {};
+  const { operand, parenthesized } = operandOf(factory, value, isAlone);
   const erased = around(factory, operand);
-  recordErasure(erased, { ...options, keep, parenthesized });
+  recordErasure(erased, { ...erasure, keep, parenthesized });
   return erased;
 }
 
@@ -64,6 +76,18 @@ export function eraseTagName<T extends ts.JsxTagNameExpression>(name: T, kept: t
   const copy = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(name);
   recordErasure(copy, { keep: () => kept, isRead: true });
   return copy;
+}
+
+/**
+ * What the JavaScript has of `written`: `left`, or nothing. The checked text has all of it: an
+ * instance whose every use was inlined, where those calls are kept.
+ */
+export function eraseStatement(written: ts.Statement, left?: ts.Statement): ts.Statement {
+  const statement =
+    left ?? ts.setTextRange(ts.factory.createNotEmittedStatement(written), { pos: -1, end: -1 });
+  if (!left) ts.setEmitFlags(statement, ts.EmitFlags.NoComments);
+  recordWrittenStatement(statement, written);
+  return statement;
 }
 
 /** `e`, if it was made by {@link eraseTo} or {@link eraseTagName}. */
@@ -139,7 +163,7 @@ export interface CheckedTree {
 }
 
 /**
- * `file` with every erased expression as it was written, for the text the
+ * `file` with every erased expression and statement as it was written, for the text the
  * check and the declarations are made from. Undefined when nothing in it was
  * erased: its own text is that one.
  */
@@ -177,8 +201,8 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
       made.set(node, ts.visitEachChild(node, partOf, undefined));
       continue;
     }
-    const form = madeOf(found.form) as ts.Expression;
-    if (found.erasure.isRead) {
+    const form = madeOf(found.form);
+    if (found.erasure?.isRead) {
       reads.set(ts.isCallExpression(form) ? form.expression : form, found.erasure);
     }
     made.set(node, form);
@@ -194,11 +218,11 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
  * with one below it; and what those need imported.
  */
 function findKept(file: ts.SourceFile): {
-  kept: ReadonlyMap<ts.Node, { form: ts.Expression; erasure: Erasure }>;
+  kept: ReadonlyMap<ts.Node, { form: ts.Node; erasure?: Erasure }>;
   above: ReadonlySet<ts.Node>;
   imports: readonly KeptImport[];
 } {
-  const kept = new Map<ts.Node, { form: ts.Expression; erasure: Erasure }>();
+  const kept = new Map<ts.Node, { form: ts.Node; erasure?: Erasure }>();
   const imports = new Map<string, KeptImport>();
   // A macro can use one node in two places.
   const parents = new Map<ts.Node, ts.Node[]>();
@@ -213,6 +237,12 @@ function findKept(file: ts.SourceFile): {
         stack.push(child);
       }
     };
+    const written = ts.isStatement(node) ? writtenStatementOf(node) : undefined;
+    if (written) {
+      kept.set(node, { form: written });
+      push(written);
+      continue;
+    }
     const erased = asErased(node);
     if (!erased) {
       ts.forEachChild(node, push);
@@ -392,10 +422,15 @@ function bareAngleCast(factory: ts.NodeFactory, e: ts.Expression): ts.Expression
  */
 function operandOf(
   factory: ts.NodeFactory,
-  value: ts.Expression
+  value: ts.Expression,
+  isAlone = false
 ): { operand: ts.Expression; parenthesized: boolean } {
   const leads = startsWithLineBreak(value);
-  const needs = (v: ts.Expression): boolean => leads || bindsLoosely(v) || usesIn(v) || isSigned(v);
+  const isComma = (v: ts.Expression): boolean =>
+    ts.isCommaListExpression(v) ||
+    (ts.isBinaryExpression(v) && v.operatorToken.kind === ts.SyntaxKind.CommaToken);
+  const needs = (v: ts.Expression): boolean =>
+    leads || usesIn(v) || (isAlone ? isComma(v) : bindsLoosely(v) || isSigned(v));
   if (ts.isPartiallyEmittedExpression(value) || isAssertionNode(skipErasures(value))) {
     return { operand: parenthesizeValue(factory, value, needs) ?? value, parenthesized: false };
   }
