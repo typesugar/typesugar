@@ -101,7 +101,7 @@ describe("summon and implicit()", () => {
         "warning: [TS9054] This Eq<number> is now eqNumber. typesugar 0.5 used oldClose
         = note: oldClose in "old-library" has no @impl tag, and only its author can add one
         = help: To use it here, declare: /** @impl */ const myEqNumber: Eq<number> = oldClose;
-        = help: To keep eqNumber, import it by name",
+        = help: To keep eqNumber, import it by name. Other uses in this file can change too",
       ]
     `);
   });

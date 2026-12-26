@@ -50,7 +50,7 @@ function follow(files: Files, { message }: Said, help: string): Files {
     const file = Object.keys(files).find((f) => tagged.test(files[f]))!;
     return edit(file, (text) => text.replace(tagged, "$1"));
   }
-  const named = /import (\w+) by name$/.exec(help)?.[1];
+  const named = /import (\w+) by name\. Other uses in this file can change too$/.exec(help)?.[1];
   const imports = [...help.matchAll(/import (?:\w+|\{[^}]*\}) from "[^"]*"/g)].map(([i]) => i);
   if (named) {
     const name = named === "it" ? /To (?:use|keep) (\w+)/.exec(help)![1] : named;
@@ -147,7 +147,7 @@ describe("a field that can be null", () => {
     );
     expect(said[0]).toContain("[TS9053]");
     expect(helps).toEqual([
-      "To keep it, import cN by name",
+      "To keep it, import cN by name. Other uses in this file can change too",
       "To use cX, remove the @impl tag from cN. Other uses of cN change too",
     ]);
   });
@@ -167,7 +167,7 @@ export const check = () => A.Clone.clone({ f: null });`,
     );
     expect(said[0]).toContain("[TS9053]");
     expect(helps).toEqual([
-      "To keep it, import cN by name",
+      "To keep it, import cN by name. Other uses in this file can change too",
       "To use cX, remove the @impl tag from cN. Other uses of cN change too",
     ]);
   });

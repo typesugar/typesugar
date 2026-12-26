@@ -97,12 +97,13 @@ export function adviceFor(
       // The file can have the name for something else.
       if (!name || topLevelNames(ctx.sourceFile).has(name.name)) return undefined;
       if (!works({ imports: [name] })) return undefined;
+      const nearer = "Other uses in this file can change too";
       if (name.isDefault) {
         const line = `import ${name.name} from "${name.module}"`;
-        return { way: "import", help: `${to}, import it: ${line}` };
+        return { way: "import", help: `${to}, import it: ${line}. ${nearer}` };
       }
       const it = to.endsWith(` ${name.name}`) ? "it" : name.name;
-      return { way: "import", help: `${to}, import ${it} by name` };
+      return { way: "import", help: `${to}, import ${it} by name. ${nearer}` };
     },
     declare: () => {
       const line = target && declaration(ctx, use, target, taken);

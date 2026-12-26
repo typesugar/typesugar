@@ -648,8 +648,9 @@ fields it names. Without that import another instance would be used. The warning
 names both.
 
 To keep the instance, import it by name, or a default export under any name:
-\`typesugar fix\` does that. The help also says how to use the other one, if one line in
-the project can do that.
+\`typesugar fix\` does that. It is then nearer than before, so other uses in the file
+can change too. The help also says how to use the other one, if one line in the
+project can do that.
 
 An instance that comes with its own type is expected: no warning for \`eqColor\` when
 \`import { Color } from "./color.js"\` brings both.`,
