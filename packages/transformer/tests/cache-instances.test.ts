@@ -238,6 +238,17 @@ export function given<T>(value?: T): T {
     edit: { "src/main.ts": `// More\n${summonOf("string", 'import "./by.js";\n')}` },
     always: "its @impl tag names 'Gone', which is not a type in scope there",
   },
+  "another module changes, and not the file, nor the one whose tag names nothing": {
+    files: {
+      "src/main.ts": summonOf("string", 'import "./by.js";\nimport "./deep.js";\n'),
+      "src/by.ts": `/** @impl Gone<string> */ export const x = ${SAME};\n`,
+      "src/deep.ts": caseless(""),
+    },
+    edit: { "src/deep.ts": caseless(TAG) },
+    before: "eq = eqString",
+    after: "eq = caseless",
+    always: "its @impl tag names 'Gone', which is not a type in scope there",
+  },
   // Modules that the file imports.
   "a constant gets a tag, in a module that comes with a side-effect import": {
     files: {

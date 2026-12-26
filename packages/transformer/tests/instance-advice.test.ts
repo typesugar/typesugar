@@ -151,6 +151,26 @@ describe("a field that can be null", () => {
       "To use cX, remove the @impl tag from cN",
     ]);
   });
+
+  it("nor is one that is not optional", () => {
+    const files = {
+      "x.ts": `${X}${cloneX}`,
+      "n.ts": `import type { Clone } from "@typesugar/std";\nimport type { X } from "./x.js";\n${cloneXNull}`,
+    };
+    const { said, helps } = followAll(
+      program(
+        `import type { Clone } from "@typesugar/std";\nimport { cX, type X } from "./x.js";\nimport "./n.js";\nvoid cX;`,
+        `/** @derive(Clone) */ export interface A { f: X | null }
+export const check = () => A.Clone.clone({ f: null });`,
+        files
+      )
+    );
+    expect(said[0]).toContain("[TS9053]");
+    expect(helps).toEqual([
+      "To keep it, import cN by name",
+      "To use cX, remove the @impl tag from cN",
+    ]);
+  });
 });
 
 describe("what the messages ask again", () => {
