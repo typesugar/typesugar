@@ -174,6 +174,8 @@ new lockfile, or from another Node version or platform, is expanded again.
   [GitHub lets](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)
   anyone who can open a pull request read the caches of the base branch. In a public repository, that
   is everyone. Read secrets when the program runs, or use `--no-cache` in that job.
+- **Add `.typesugar-cache/` to your own `.gitignore`** if the job commits or publishes. The step restores
+  the entries only, and the folder's own `.gitignore` is there again once typesugar has used the cache.
 - **The cache is code that will run.** typesugar checks that an entry is up to date, not who wrote it.
   Restore it only from where you would take the source from. GitHub keeps a pull request's cache away
   from the main branch; a shared folder on your own runner doesn't.

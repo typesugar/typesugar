@@ -420,6 +420,12 @@ export class DiskTransformCache {
   constructor(cacheDir: string = ".typesugar-cache/transforms") {
     this.cacheDir = path.resolve(cacheDir);
     this.removeIndexed();
+    try {
+      // CI may have restored the entries without the `.gitignore`.
+      if (fs.existsSync(this.cacheDir)) this.ignoreOnce();
+    } catch {
+      // Tried again before anything is written.
+    }
   }
 
   /**
@@ -448,8 +454,6 @@ export class DiskTransformCache {
   /** The time of an entry's file says when it was last used, to the day. */
   private markUsed(file: string): void {
     try {
-      // CI may have restored the entries without the `.gitignore`.
-      this.ignoreOnce();
       const now = new Date();
       if (now.getTime() - fs.statSync(file).mtimeMs > DAY) fs.utimesSync(file, now, now);
     } catch {

@@ -3,10 +3,11 @@
 import { describe, expect, it } from "vitest";
 import nodeFs, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { DiskTransformCache } from "../src/cache.js";
 import { buildInCheckout, computeCacheConfigKey } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliPath, cliProjects, hasBuild } from "./cli-project.js";
 
 const project = cliProjects();
 const FILES = {
@@ -119,6 +120,25 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     expect(elsewhere.output).not.toContain(HIT);
     expect(elsewhere.output).toContain("got 2");
   });
+
+  it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM"] as const)(
+    "leaves no bundle after %s",
+    async (signal) => {
+      const { dir } = project(signal, {
+        "a.ts": `import "typesugar/required";\nconsole.log("up");\nsetInterval(() => {}, 1000);\n`,
+      });
+      // A group of its own, which the signal goes to as from a terminal.
+      const child = spawn(process.execPath, [cliPath, "run", "a.ts"], { cwd: dir, detached: true });
+      const ended = new Promise((resolve) => child.on("close", (_, by) => resolve(by)));
+      await new Promise((resolve) => child.stdout.once("data", resolve));
+      const bundles = () =>
+        fs.readdirSync(path.join(dir, ".typesugar-cache")).filter((f) => f.startsWith("run-"));
+      expect(bundles()).toHaveLength(1);
+      process.kill(-child.pid!, signal);
+      expect(await ended).toBe(signal);
+      expect(bundles()).toEqual([]);
+    }
+  );
 
   it("isn't needed: a run goes on where it can't be written", async () => {
     const { cli, dir, write } = project("unwritable", FILES);
