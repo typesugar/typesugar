@@ -15,6 +15,8 @@ reports errors about valid `compose` and `pipe` calls:
   can't hold the types.
 - An error about a whole expansion is reported at the call it came from, not at the first name in it, so an `@ts-expect-error`
   above a call that takes a `compose(…)` or `pipe(…)` over several lines finds it.
-- An error about an argument without a name in it, such as `() => {}`, is reported at that argument.
+- An error about an argument without a name in it, such as `() => {}`, is reported at that argument, also in a call of an
+  extension method, and in the editor.
 - `pipe(cents, show)`, where `show` takes any object with a `value`, is reported as reading an `@opaque` value as an object
-  (TS9230), as `show(cents)` is. So is any other call that hands a value on to a function beside it.
+  (TS9230), as `show(cents)` is. So is any other call that hands a value on to a function beside it. An overload, or a type
+  in a union, that takes the value makes the call right.

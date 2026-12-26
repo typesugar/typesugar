@@ -398,7 +398,16 @@ const show = (m: Amount) => m.value, own = (c: Cents) => c.value, same = <T,>(x:
 export const wrong = (c: Cents) => [
   pipe([TS9230]Cents(2), show), pipe([TS9230]c, (x: Amount) => x.value), pipe(1, [TS9230]Cents, show),
   give([TS9230]c, show), pipe(c, [TS9230]amount), compose(show, [TS9230]Cents)(1),
+  on("x", [TS9230]c, show), pipe([TS9230]c, maybe), give([TS9230]c, (...all: Amount[]) => all.length),
 ];
+declare function on<A>(e: "x", a: A, f: (a: A) => unknown): 1;
+declare function on<A>(e: "y", a: A, f: (a: A) => unknown): 2;
+const maybe = (x?: number | Amount) => x;
+function text(x: Cents): string;
+function text(x: Amount): string;
+function text(x: Cents | Amount): string { return String(x); }
+declare const print: (x: Cents | Amount) => void;
+export const overloaded = (c: Cents) => [pipe(c, text), give(c, text), on("x", c, text), give(c, print)];
 export const right = (c: Cents) => [
   pipe(c, own), pipe(c, same), pipe(c, same, own), pipe(c.value, (n) => ({ value: n }), show), give(c, own), give(c, same),
   pipe(c, (x) => x.value), pipe(c, (x: Partial<Amount>) => 1), pipe(c, (x: object) => x, () => 3),

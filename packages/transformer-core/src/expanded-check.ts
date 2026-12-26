@@ -385,6 +385,11 @@ function counterpartOf(
         here = ancestorIn(file, here);
         there = ancestorIn(target, there);
       }
+      // `map(o, f)`, for `o.map(f)`.
+      if (here && ts.isCallExpression(here) && there && ts.isPropertyAccessExpression(there)) {
+        const call = ancestorIn(target, there);
+        if (call && ts.isCallExpression(call) && call.expression === there) there = call;
+      }
       if (here !== path[i] || here.kind !== there?.kind) continue;
       for (let k = i; there && k < last; k++) {
         there = sameChild(path[k], path[k + 1], there);
@@ -397,6 +402,17 @@ function counterpartOf(
 
 /** The child of `other` that `child` is of `parent`, if they have as many and it is of that kind. */
 function sameChild(parent: ts.Node, child: ts.Node, other: ts.Node): ts.Node | undefined {
+  if (
+    ts.isCallExpression(parent) &&
+    ts.isCallExpression(other) &&
+    ts.isPropertyAccessExpression(other.expression) &&
+    !ts.isPropertyAccessExpression(parent.expression) &&
+    parent.arguments.length === other.arguments.length + 1
+  ) {
+    // The receiver of a method call became the first argument.
+    const found = other.arguments[parent.arguments.indexOf(child as ts.Expression) - 1];
+    return found?.kind === child.kind ? found : undefined;
+  }
   const [children, others] = [parent, other].map((n) => {
     const all: ts.Node[] = [];
     ts.forEachChild(n, (c) => void all.push(c));
@@ -1049,10 +1065,13 @@ export function placementInSource(
   map: RawSourceMap | null,
   written: string
 ): (start: number, length: number) => ts.TextSpan {
-  const file = ts.createSourceFile(fileName, expandedText, ts.ScriptTarget.Latest, false);
+  const parsed = (text: string) =>
+    ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
+  const file = parsed(expandedText);
+  const source = parsed(written);
   const fm = map && buildFileMap(map, expandedText, written);
   return (start, length) => {
-    const placed = placeInSource({ file, start, length }, fm, [], written);
+    const placed = placeInSource({ file, start, length }, fm, [], written, source);
     return { start: placed.start, length: placed.length };
   };
 }
