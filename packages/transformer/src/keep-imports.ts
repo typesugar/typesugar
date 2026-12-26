@@ -32,11 +32,13 @@
  */
 
 import * as ts from "typescript";
+import { symbolReadBy } from "@typesugar/core";
 import {
   generatedValueNames,
   isDerivedValueExport,
   isDerivedValueName,
   isDerivedValueSymbol,
+  isInstantiatedModule,
 } from "@typesugar/macros";
 
 interface EmitResolverLike {
@@ -145,10 +147,7 @@ export function isTypePosition(node: ts.Node): boolean {
 function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefined): boolean {
   if (!checker) return false;
   try {
-    // In `{ Point }`, the name is the property's too.
-    const symbol = ts.isShorthandPropertyAssignment(id.parent)
-      ? checker.getShorthandAssignmentValueSymbol(id.parent)
-      : checker.getSymbolAtLocation(id);
+    const symbol = symbolReadBy(checker, id);
     if (!symbol) return true;
     // A local that has the name of the import.
     if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
@@ -160,10 +159,16 @@ function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefine
       if (!checker.getSymbolAtLocation(read)) return true;
     }
     // `Object.keys(Shop)`, where TypeScript sees only a `const enum` in `Shop`.
-    return read === id ? isDerivedValueSymbol(checker, symbol) : isDerivedValueName(checker, read);
+    if (read !== id) return isDerivedValueName(checker, read);
+    return isDerivedValueSymbol(checker, symbol) || isAliasOfUnknown(checker, symbol);
   } catch {
     return false;
   }
+}
+
+/** `import Circle = Shop.Circle`, a constructor that a derive makes: TypeScript keeps it, not `Shop`. */
+function isAliasOfUnknown(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
+  return !checker.getAliasedSymbol(alias).declarations;
 }
 
 export function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
@@ -509,9 +514,9 @@ function withDerivedNamespaces(
 
 /** `import Item = Shop.Item`, whose companion a derive makes. */
 function isDerivedAlias(alias: ts.ImportEqualsDeclaration, checker: ts.TypeChecker): boolean {
-  return (
-    !ts.isExternalModuleReference(alias.moduleReference) && isDerivedValueName(checker, alias.name)
-  );
+  if (ts.isExternalModuleReference(alias.moduleReference)) return false;
+  const symbol = checker.getSymbolAtLocation(alias.name);
+  return !!symbol && (isDerivedValueSymbol(checker, symbol) || isAliasOfUnknown(checker, symbol));
 }
 
 function isExported({ modifiers }: ts.ImportEqualsDeclaration): boolean {
@@ -531,22 +536,20 @@ function aliasVariable(alias: ts.ImportEqualsDeclaration, factory: ts.NodeFactor
   return ts.setCommentRange(ts.setSourceMapRange(made, alias), alias);
 }
 
-/** TypeScript's own answers, which its types don't have. */
-const internal = ts as unknown as {
-  isInstantiatedModule(node: ts.ModuleDeclaration, preserveConstEnums: boolean): boolean;
-  shouldPreserveConstEnums(options: ts.CompilerOptions): boolean;
-};
-
 /** Such a namespace can have the name of a value beside it. */
 export function holdsOnlyTypes(namespace: ts.ModuleDeclaration): boolean {
   // Asked of the source's node, as the emit does: it sets the parents in a rebuilt one.
   const node = ts.getParseTreeNode(namespace, ts.isModuleDeclaration);
-  return node !== undefined && !internal.isInstantiatedModule(node, true);
+  return node !== undefined && !isInstantiatedModule(node, true);
 }
 
 /** Does TypeScript emit nothing for a namespace of the source: only types, or `const enum`s? */
 function isLeftOut(written: ts.ModuleDeclaration, options: ts.CompilerOptions): boolean {
-  return !internal.isInstantiatedModule(written, internal.shouldPreserveConstEnums(options));
+  // TypeScript's own answer, which its types don't have.
+  const internal = ts as unknown as {
+    shouldPreserveConstEnums(options: ts.CompilerOptions): boolean;
+  };
+  return !isInstantiatedModule(written, internal.shouldPreserveConstEnums(options));
 }
 
 /** Does `body` have a statement that a macro made and that is emitted? */

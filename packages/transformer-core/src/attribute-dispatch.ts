@@ -15,6 +15,7 @@
 import * as ts from "typescript";
 import {
   globalResolutionScope,
+  isInDeclaration,
   isInOptedOutScope,
   isMacroOptedOut,
   type AttributeMacro,
@@ -137,14 +138,11 @@ export function expandAttributeSources(
       if (macroName === "deriving") {
         reportRenamedMacro(ctx, source.reportAt, "deriving", "derive");
       }
-      const derives = expandDeriveDecorator(
-        ctx,
-        verbose,
-        source.decorator,
-        declaration,
-        args,
-        members
-      );
+      // In a `declare namespace` it would be code that is checked and never written.
+      const isWritten = !isTypeDeclaration(declaration) || !isInDeclaration(declaration);
+      const derives = isWritten
+        ? expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args, members)
+        : undefined;
       if (derives) {
         extras.push(...derives);
         // Several @derive sources: functions before namespaces (TS2434).

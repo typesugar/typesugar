@@ -26,6 +26,7 @@ import {
   deriveMacroAt,
   isJSDocTagAtLineStart,
   deriveNamesOf,
+  isInDeclaration,
   isSyntheticNode,
   recordUndo,
 } from "@typesugar/core";
@@ -1441,6 +1442,8 @@ function deriveCompanionInstances(
   const names = deriveNamesOf(typeChecker, decl);
   if (names.length === 0) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
+  // The derive makes nothing there.
+  if (!inDeclarationFile && isInDeclaration(decl)) return [];
   let forType: ts.Type | undefined;
   try {
     forType = typeChecker.getDeclaredTypeOfSymbol(typeSymbol);

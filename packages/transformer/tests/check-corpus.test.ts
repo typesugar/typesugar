@@ -239,8 +239,6 @@ const caseFiles = fs.existsSync(casesDir)
  * The cases today's check model fails, each with why; they run as `it.fails`.
  */
 const SOURCE_KNOWN_FAILURES: Record<string, string> = {
-  "derived-values.ts":
-    "a rule hides TS2304 on the derived constructor, so the wrong argument is never checked",
   "match-switch.ts":
     "known macro bug: `match: switch` output declares pattern bindings its guards don't read (TS6198, TS6133)",
   "opaque-erasures.ts":

@@ -20,6 +20,7 @@
  */
 
 import * as ts from "typescript";
+import { symbolReadBy } from "@typesugar/core";
 import { holdsOnlyTypes, isNameNotReference, isTypePosition } from "./keep-imports.js";
 
 /** What a scope says a name is: a variable of the output, or one of the names that have none. */
@@ -127,9 +128,7 @@ function bindNames(
   /** Does the source have a value for its identifier `id`? */
   const isValue = (id: ts.Identifier): boolean => {
     const checker = program.getTypeChecker();
-    let symbol = ts.isShorthandPropertyAssignment(id.parent)
-      ? checker.getShorthandAssignmentValueSymbol(id.parent)
-      : checker.getSymbolAtLocation(id);
+    let symbol = symbolReadBy(checker, id);
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Value) !== 0;
   };

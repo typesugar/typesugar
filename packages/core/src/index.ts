@@ -256,6 +256,8 @@ export {
   hasExportModifier,
   stripDecorator,
   isSyntheticNode,
+  isInDeclaration,
+  symbolReadBy,
   hasSourceText,
   ownTestFunctionInScope,
   stripPositions,

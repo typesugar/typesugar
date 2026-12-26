@@ -456,6 +456,7 @@ export {
   isDerivedValueExport,
   isDerivedValueName,
   isDerivedValueSymbol,
+  isInstantiatedModule,
   statementsOf,
   comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";

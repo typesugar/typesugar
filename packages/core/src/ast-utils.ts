@@ -133,6 +133,30 @@ export function isSyntheticNode(node: ts.Node): boolean {
 }
 
 /**
+ * Is `node` in a `.d.ts`, or in a `declare namespace`, `declare module` or `declare global`? No
+ * JavaScript is written for those, so a macro can't add a value there.
+ */
+export function isInDeclaration(node: ts.Node): boolean {
+  if (ts.isSourceFile(node)) return node.isDeclarationFile;
+  const isDeclared =
+    ts.isModuleDeclaration(node) &&
+    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+  return isDeclared || (node.parent !== undefined && isInDeclaration(node.parent));
+}
+
+/**
+ * The symbol of what `id` reads: in `{ Point }`, that of the variable, where the checker's
+ * `getSymbolAtLocation` gives the property's. In `({ make = Point } = options)`, only `make` is the
+ * name of a property.
+ */
+export function symbolReadBy(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
+  const { parent } = id;
+  return ts.isShorthandPropertyAssignment(parent) && parent.name === id
+    ? checker.getShorthandAssignmentValueSymbol(parent)
+    : checker.getSymbolAtLocation(id);
+}
+
+/**
  * Whether a node is backed by real source text, i.e. it was produced by the
  * parser (not the node factory) and has a valid position.
  *

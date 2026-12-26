@@ -1,5 +1,5 @@
-// DerivedDeclarationReference and DerivedCompanionAccess: a derived companion
-// is named directly (`Q.Eq`), of a class too. A typeclass the type doesn't derive is still an error. From
+// DerivedCompanionAccess: a derived companion is named directly (`Q.Eq`), of a class too. A typeclass
+// that the type doesn't derive is still an error, and so is a wrong argument. From
 // packages/transformer/tests/cli-companion-access.test.ts.
 import { derive, Eq } from "typesugar";
 import { Debug } from "@typesugar/std";
@@ -16,7 +16,8 @@ export interface Q {
 }
 export const t: boolean = Q.Eq.equals({ x: 1 }, { x: 1 });
 export const d: string = Q.Debug.debug({ x: 1 });
-export const a = /*!TS2693@source*/Q./*!TS2339@expanded*/Ord.compare({ x: 1 }, { x: 1 });
+export const a = Q./*!TS2339*/Ord.compare({ x: 1 }, { x: 1 });
+export const wrong = Q.Eq.equals({ x: 1 }, { /*!TS2353*/y: 1 });
 
 /** @derive(Eq) */
 export type R = { x: number };

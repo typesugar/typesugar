@@ -1,4 +1,5 @@
 ---
+"@typesugar/core": patch
 "@typesugar/macros": patch
 "@typesugar/transformer": patch
 "@typesugar/transformer-core": patch
@@ -8,5 +9,6 @@ A type with `@derive` can be a default export, and can be in a namespace. Both c
 
 - **Default exports.** `export default Point`, for an interface or a type alias with a derive, was left out of the JavaScript, so `import Point from "./point.js"` failed to load. It is now there, also when it stands above the type, and in `typesugar run`. So are `export default interface Point`, `export default class Point`, `export default Shop.Item` and, in CommonJS, `export = Point`. In `typesugar build`, a default export of an imported type without a derive no longer keeps the import, which failed to load.
 - **Namespaces.** Outside `namespace Shop`, the instance of `Shop.Item` was written as `Item.Eq`, which doesn't exist there. It is now `Shop.Item.Eq`, also in another block of the namespace and in another file. A namespace with only types in the source is emitted when a derive gives it a value. `import Item = Shop.Item` and `export import Item = Shop.Item` work too.
-- **`check`** no longer reports errors for these that the build doesn't have, such as TS2339 and TS2708 on `Shop.Item.Eq`, and TS1284 on `export default Point` under `verbatimModuleSyntax`. The same for a derived type that is used whole as a value, `{ Point }` or `show(Point)` (TS2693), and for the constructors of a union in a namespace, `Shop.Circle(1)`. With `noUnusedLocals`, it no longer says that an imported constructor of a derived type is unused.
-- **`check` now reports** a constructor that is called through `import type { Point }` (TS2693). It isn't there at run time, and only `check --strict` said so.
+- **`check`** says of such a type what TypeScript says of one with a companion written by hand. It no longer reports errors that the build doesn't have, such as TS2339 and TS2708 on `Shop.Item.Eq`, TS2693 on `{ Point }` and `show(Point)`, TS1284 on `export default Point` under `verbatimModuleSyntax`, and TS2305 on a constructor imported through an `export *`. With `noUnusedLocals`, it no longer says that an imported constructor of a derived type is unused.
+- **`check` now reports wrong uses** of companions and constructors that only `check --strict` said before: a wrong argument (`Point.Eq.equals(1, 2)`, `Circle("one")`), a member that isn't there (`Point.Eq.none`), `const n: number = Point`, and a constructor called through `import type { Point }` (TS1361), which isn't there at run time. A program with such a mistake passed `check` until now and gets an error.
+- **A derive in a `declare namespace`** makes nothing, because nothing of it is there at run time. `check` reports a use of it.

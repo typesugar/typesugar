@@ -9,7 +9,7 @@
  * ("'Q' only refers to a type") for an interface or type alias. Nothing
  * suppressed them, so `check` failed on correct code (the expanded program
  * type-checks). A reference to a typeclass the declaration does NOT derive is
- * still an error.
+ * still an error: the one the expanded program has.
  *
  * Build first: `pnpm --filter @typesugar/transformer build`.
  */
@@ -122,7 +122,7 @@ class P {
 export const c = P.Clone.clone(new P(1));
 `,
     });
-    expect(output).toMatch(/bad\.ts\(8,18\).*TS2693/);
+    expect(output).toMatch(/bad\.ts\(8,20\).*TS2339/);
     expect(output).toMatch(/bad\.ts\(13,18\).*TS2693/);
     expect(output).toMatch(/bad\.ts\(19,20\).*TS2339/);
     expect(status, output).not.toBe(0);

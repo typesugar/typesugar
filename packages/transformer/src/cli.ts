@@ -41,7 +41,12 @@ import {
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
-import { expandedCheckRegions, filterByRules, filterExpandedDiagnostics } from "./strict-check.js";
+import {
+  expandedCheckRegions,
+  filterByRules,
+  notReportedAsWritten,
+  onlyBlindSpots,
+} from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -523,28 +528,6 @@ function dedupeDiagnostics(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic
     out.push(d);
   }
   return out;
-}
-
-/**
- * The expanded check's diagnostics (at the positions as written) that the
- * source as written does not already report (`writtenTs`): an error is not
- * repeated at the same place, nor with the same message on the same line.
- */
-function notReportedAsWritten(
-  writtenTs: readonly ts.Diagnostic[],
-  expanded: readonly ts.Diagnostic[]
-): ts.Diagnostic[] {
-  const sameError = (d: ts.Diagnostic): string[] => {
-    if (!d.file || d.start === undefined) return [];
-    const line = d.file.getLineAndCharacterOfPosition(d.start).line;
-    const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-    return [
-      `${d.file.fileName}\0@${d.start}`,
-      `${d.file.fileName}\0${line}\0${d.code}\0${message}`,
-    ];
-  };
-  const reported = new Set(writtenTs.flatMap(sameError));
-  return expanded.filter((d) => !sameError(d).some((k) => reported.has(k)));
 }
 
 /** The members the macros reported as left in the code, which the expanded check finds there too. */
@@ -1083,10 +1066,7 @@ function build(options: CliOptions): void {
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
     const blindSpots = expandedCheckRegions(suppressed, program);
-    // Changed by the macros or not: a file that only uses a value another
-    // file's comprehension makes has a blind spot too.
-    const expandedCheckFiles = blindSpots.files;
-    if (expandedCheckFiles.size > 0) {
+    if (blindSpots.files.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
       const result = checkExpandedProgram({
@@ -1097,20 +1077,13 @@ function build(options: CliOptions): void {
         expanded: expandedSources,
         key: (f) => path.resolve(f),
         written: (k) => texts.of(k),
-        files: expandedCheckFiles,
-        checkDiscarded: false,
-        filterRaw: (ds, p) => {
-          if (getDiagnosticSuppressionRules().length === 0) return ds;
-          ensureTypeRewriteProviders();
-          return filterExpandedDiagnostics(ds, p);
-        },
-        keepAtProgramPosition: (d) => blindSpots.covers(d),
+        ...onlyBlindSpots(blindSpots),
       });
       strictDiagnostics = result.diagnostics;
       profiler.end("cli.build.strictTypecheck");
       if (options.verbose) {
         console.log(
-          `🧊 Expanded typecheck of ${expandedCheckFiles.size} file(s): ${result.diagnostics.length} diagnostics in the regions the source check can't see (${(performance.now() - startedAt).toFixed(0)}ms)`
+          `🧊 Expanded typecheck of ${blindSpots.files.size} file(s): ${result.diagnostics.length} diagnostics in the regions the source check can't see (${(performance.now() - startedAt).toFixed(0)}ms)`
         );
       }
     }
@@ -1341,9 +1314,7 @@ function watch(options: CliOptions): void {
     }
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    // Changed by the macros or not, as in `build`.
-    const files = blindSpots?.files;
-    if (files && files.size === 0) return [];
+    if (blindSpots?.files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
     const host = createProjectHost(program.getCompilerOptions());
@@ -1357,15 +1328,7 @@ function watch(options: CliOptions): void {
         key: (f) => path.resolve(f),
         written: (k) => texts.of(k),
         ...(blindSpots
-          ? {
-              files,
-              checkDiscarded: false,
-              filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
-                getDiagnosticSuppressionRules().length === 0
-                  ? ds
-                  : filterExpandedDiagnostics(ds, p),
-              keepAtProgramPosition: (d: ts.Diagnostic) => blindSpots.covers(d),
-            }
+          ? onlyBlindSpots(blindSpots)
           : {
               macroDiagnostics: macroDiagnostics.filter((d) => d.file),
               filterDiscarded: (ds: readonly ts.Diagnostic[]) =>

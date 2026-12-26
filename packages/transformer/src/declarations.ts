@@ -38,7 +38,12 @@ import { createProjectHost, inProject } from "./project-typescript.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
-import { filterByRules } from "./strict-check.js";
+import {
+  expandedCheckRegions,
+  filterByRules,
+  notReportedAsWritten,
+  onlyBlindSpots,
+} from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
   checkExpandedProgram,
@@ -383,6 +388,7 @@ function emitProjectDeclarations(
   const kinds = new Map<string, string>();
   const host = createPreprocessingHost(jsOptions, kinds);
   const program = ts.createProgram(parsed.fileNames, jsOptions, host);
+  const texts = new WrittenTexts(new Map(), kinds, (f) => path.resolve(f));
 
   const macroDiagnostics: ts.Diagnostic[] = [];
   const transformerFactory = macroTransformerFactory(program, {
@@ -427,7 +433,6 @@ function emitProjectDeclarations(
   if (makeProgram) {
     const expanded = expandProgramSources(program, transformerFactory);
     let program7: ProgramOf7 | undefined;
-    const texts = new WrittenTexts(new Map(), kinds, (f) => path.resolve(f));
     const { diagnostics } = checkExpandedProgram({
       program,
       host,
@@ -456,6 +461,7 @@ function emitProjectDeclarations(
     // it also decides how a package's import of itself resolves.
     sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
   }
+  const suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
   if (getDiagnosticSuppressionRules().length > 0) {
     // Filtered before the expansion below: register the @opaque types first.
     ensureTypeRewriteProviders();
@@ -463,12 +469,28 @@ function emitProjectDeclarations(
       sourceDiagnostics,
       program.getTypeChecker(),
       (fn) => program.getSourceFile(fn),
-      { program }
+      { program },
+      (diagnostic, rule) => suppressed.push({ diagnostic, rule })
     );
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
   const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
+  const blindSpots = expandedCheckRegions(suppressed, program);
+  if (blindSpots.files.size > 0) {
+    // As `check`: what the rules hid, and `@impl` instances, are checked in the expansion.
+    const checked = checkExpandedProgram({
+      program,
+      host,
+      rootNames: parsed.fileNames,
+      options: jsOptions,
+      expanded,
+      key: (f) => path.resolve(f),
+      written: (k) => texts.of(k),
+      ...onlyBlindSpots(blindSpots),
+    });
+    diagnostics.push(...notReportedAsWritten(diagnostics, checked.diagnostics));
+  }
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;
   const emitted = emitExpandedDeclarations({

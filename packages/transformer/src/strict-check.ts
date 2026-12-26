@@ -27,8 +27,10 @@ import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
   type RawSourceMap,
+  usesOfImport,
 } from "@typesugar/core";
 import {
+  type CheckExpandedProgramParams,
   copyCompilerOptions,
   decodeSourceMap,
   ensureTypeRewriteProviders,
@@ -38,7 +40,7 @@ import {
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import { deepestNodeAt, isUntypedAsWritten } from "./untyped-as-written.js";
+import { deepestNodeAt, isAnyAsWritten, isUntypedAsWritten } from "./untyped-as-written.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -334,9 +336,11 @@ export function mapExpandedDiagnostics(
  * the expansion makes checkable: they hide "Cannot find name" for the names
  * a construct binds (a comprehension's steps, a `match:` case's pattern, an
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
- * use of those names is unchecked as written; and RewrittenOperatorResult,
+ * use of those names is unchecked as written; RewrittenOperatorResult,
  * which hides the one error TypeScript gives for a literal or a call
- * (rewrittenValueRegion). Matched by rule name, the registry's key.
+ * (statementAround); and DerivedCompanionAccess, which hides the errors of each
+ * use of a value that a derive makes, right or wrong. Matched by rule name, the
+ * registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -349,7 +353,11 @@ const BLIND_SPOT_RULES = new Set([
   "ContractBlock",
   "MacroCallChain",
   "RewrittenOperatorResult",
+  "DerivedCompanionAccess",
 ]);
+
+/** Those whose region is the statement around it ({@link statementAround}). */
+const STATEMENT_RULES = new Set(["RewrittenOperatorResult", "DerivedCompanionAccess"]);
 
 /** The chain methods of a fluent `match()` (std's match.ts parseArms). */
 const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
@@ -465,7 +473,7 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
  * on a rewritten operator too. The next error can be anywhere in the
  * statement; listing the places it can be let real errors through.
  */
-function rewrittenValueRegion(node: ts.Node, sf: ts.SourceFile): [number, number] {
+function statementAround(node: ts.Node, sf: ts.SourceFile): [number, number] {
   const around =
     ts.findAncestor(node, (n) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n)) ??
     sf;
@@ -512,8 +520,8 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * the constructs where a {@link BLIND_SPOT_RULES} rule hid a diagnostic: the
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
- * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
- * statement around it (rewrittenValueRegion). The
+ * outermost fluent `match()` chain around it; for the others, the
+ * statement around it (statementAround). The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -525,9 +533,9 @@ export function blindSpotRegions(
   for (const { diagnostic: d, rule } of suppressed) {
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
-    if (rule === "RewrittenOperatorResult") {
+    if (STATEMENT_RULES.has(rule)) {
       const key = path.resolve(sf.fileName);
-      const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
+      const region = statementAround(deepestNodeAt(sf, d.start), sf);
       regions.set(key, [...(regions.get(key) ?? []), region]);
       continue;
     }
@@ -624,8 +632,27 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
   return regions;
 }
 
-/** The rules that hide the names a `match` arm binds. */
-const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
+/**
+ * The rules that hide a name whose value is `any` as written: one a `match` arm
+ * binds, or one a derive makes (`Circle`, imported or in the file).
+ */
+const UNTYPED_NAME_RULES = new Set([
+  "MacroCallChain",
+  "MatchSwitch",
+  "DerivedCompanionAccess",
+  "DerivedDeclarationReference",
+]);
+
+/** The statements that use the import at `d`, if what it names is `any` as written. */
+function usesOfUntypedImport(
+  { file: sf, start }: ts.Diagnostic,
+  typeChecker: ts.TypeChecker
+): Array<[number, number]> {
+  const specifier = sf && ts.findAncestor(deepestNodeAt(sf, start ?? 0), ts.isImportSpecifier);
+  if (!specifier || !isAnyAsWritten(specifier.name, typeChecker)) return [];
+  const uses = usesOfImport({ sourceFile: sf, typeChecker }, specifier);
+  return uses.map((use) => statementAround(use, sf));
+}
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
 export interface BlindSpots {
@@ -639,7 +666,7 @@ export interface BlindSpots {
  * Where the expanded check reports, by default: the constructs whose bound
  * names the suppression filter hid ({@link blindSpotRegions}), the `@impl`
  * instances ({@link instanceRegions}), and, anywhere in a file where the
- * filter hid a name a `match` arm binds, code about a value that is `any` as
+ * filter hid a name of a {@link UNTYPED_NAME_RULES} rule, code about a value that is `any` as
  * written ({@link isUntypedAsWritten}): `const rows = match(b)...`, a function
  * that returns one, and all that is made from them. What another file makes of
  * an exported one is not covered.
@@ -654,9 +681,14 @@ export function expandedCheckRegions(
   }
   const untyped = new Set<string>();
   for (const { diagnostic, rule } of suppressed) {
-    if (diagnostic.file && MATCH_RULES.has(rule)) {
-      untyped.add(path.resolve(diagnostic.file.fileName));
+    if (!diagnostic.file || !UNTYPED_NAME_RULES.has(rule)) continue;
+    const file = path.resolve(diagnostic.file.fileName);
+    if (rule === "DerivedDeclarationReference") {
+      const uses = usesOfUntypedImport(diagnostic, program.getTypeChecker());
+      if (uses.length === 0) continue;
+      regions.set(file, [...(regions.get(file) ?? []), ...uses]);
     }
+    untyped.add(file);
   }
   return {
     files: new Set([...regions.keys(), ...untyped]),
@@ -706,4 +738,47 @@ export function filterExpandedDiagnostics(
     }
   );
   return [...rest, ...unexpanded];
+}
+
+/** For {@link checkExpandedProgram}: report only what lies in `blindSpots`. */
+export function onlyBlindSpots(
+  blindSpots: BlindSpots
+): Pick<
+  CheckExpandedProgramParams,
+  "files" | "checkDiscarded" | "filterRaw" | "keepAtProgramPosition"
+> {
+  return {
+    // Changed by the macros or not: a file that only uses a value another
+    // file's comprehension makes has a blind spot too.
+    files: blindSpots.files,
+    checkDiscarded: false,
+    filterRaw: (ds, p) => {
+      if (getDiagnosticSuppressionRules().length === 0) return ds;
+      ensureTypeRewriteProviders();
+      return filterExpandedDiagnostics(ds, p);
+    },
+    keepAtProgramPosition: (d) => blindSpots.covers(d),
+  };
+}
+
+/**
+ * The expanded check's diagnostics (at the positions as written) that the
+ * source as written does not already report (`writtenTs`): an error is not
+ * repeated at the same place, nor with the same message on the same line.
+ */
+export function notReportedAsWritten(
+  writtenTs: readonly ts.Diagnostic[],
+  expanded: readonly ts.Diagnostic[]
+): ts.Diagnostic[] {
+  const sameError = (d: ts.Diagnostic): string[] => {
+    if (!d.file || d.start === undefined) return [];
+    const line = d.file.getLineAndCharacterOfPosition(d.start).line;
+    const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+    return [
+      `${d.file.fileName}\0@${d.start}`,
+      `${d.file.fileName}\0${line}\0${d.code}\0${message}`,
+    ];
+  };
+  const reported = new Set(writtenTs.flatMap(sameError));
+  return expanded.filter((d) => !sameError(d).some((k) => reported.has(k)));
 }

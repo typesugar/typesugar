@@ -71,7 +71,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `extension-objects.ts`   | ExtensionMethodCall, ExtensionImport                       | new (PEP-070)                           |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
-| `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
+| `derived-values.ts`      | DerivedCompanionAccess, DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts` |
 | `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |

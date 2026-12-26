@@ -759,8 +759,8 @@ function cli(dir: string, ...args: string[]): string {
   return r.stdout + r.stderr;
 }
 
-function run(dir: string): unknown {
-  const r = spawnSync(process.execPath, [path.join(dir, "out", "main.js")], { encoding: "utf-8" });
+function run(dir: string, file = "main.js"): unknown {
+  const r = spawnSync(process.execPath, [path.join(dir, "out", file)], { encoding: "utf-8" });
   expect(r.stderr).toBe("");
   return JSON.parse(r.stdout);
 }
@@ -1086,7 +1086,7 @@ import { Point } from "./plain-derived.js";
 export namespace Shapes {
   /** @derive(Destructure) */
   type Hidden = { kind: "Circle"; r: number } | { kind: "Dot" };
-  export const dot: Hidden = Dot;
+  export const dot: Hidden = Dot();
 }
 export const errors = [new Point(1), Shapes.Circle(1)];
 `,
@@ -1097,80 +1097,208 @@ export const errors = [new Point(1), Shapes.Circle(1)];
       "wrong.ts(13,26): error TS2708",
       "wrong.ts(13,44): error TS2708",
       "wrong.ts(14,34): error TS6133",
-      "wrong.ts(7,24): error TS2708",
-      "wrong.ts(7,36): error TS2708",
-      "wrong.ts(7,51): error TS2708",
+      "wrong.ts(7,29): error TS2339",
+      "wrong.ts(7,46): error TS2339",
+      "wrong.ts(7,56): error TS2339",
+      "wrong.ts(8,34): error TS2339",
       "wrong2.ts(1,10): error TS2614",
-      "wrong3.ts(2,16): error TS2708",
-      "wrong4.ts(3,24): error TS2693",
-      "wrong4.ts(3,32): error TS2693",
+      "wrong3.ts(2,16): error TS1361",
+      "wrong4.ts(3,24): error TS1362",
+      "wrong4.ts(3,32): error TS1361",
       "wrong5.ts(1,1): error TS6192",
-      "wrong5.ts(2,26): error TS2693",
-      "wrong5.ts(2,33): error TS2693",
-      "wrong5.ts(2,44): error TS2693",
+      "wrong5.ts(2,26): error TS1361",
+      "wrong5.ts(2,33): error TS1361",
+      "wrong5.ts(2,44): error TS1361",
       "wrong6.ts(2,21): error TS2339",
       "wrong6.ts(3,29): error TS2339",
       "wrong6.ts(3,42): error TS2339",
-      "wrong7.ts(2,24): error TS2693",
-      "wrong7.ts(2,36): error TS2693",
+      "wrong7.ts(2,24): error TS2349",
+      "wrong7.ts(2,36): error TS2351",
       "wrong8.ts(3,39): error TS2693",
-      "wrong9.ts(8,28): error TS2693",
+      "wrong9.ts(8,24): error TS7009",
       "wrong9.ts(8,45): error TS2339",
     ]);
-    // What follows an instance is checked with the expanded text.
-    expect(cli(dir, "check", "--strict")).toContain("wrong.ts(8,34): error TS2339");
     for (const n of ["", 2, 3, 4, 5, 6, 7, 8, 9]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
   });
 
-  it("a use that is wrong for any companion is reported", { timeout: 60_000 }, () => {
-    const lib = `import type { Eq } from "typesugar";
+  // Everywhere the same program with the companions written out, on the same lines, is the measure.
+  const derivedLib = `import type { Eq } from "typesugar";
 import type { Destructure } from "@typesugar/std";
 /** @derive(Eq) */
 export interface Vec { v: number }
 /** @derive(Destructure) */
 export interface Point { x: number }
+/** @derive(Eq) */
+export class Both { constructor(readonly b: number) {} static origin = 1; }
+/** @derive(Destructure) */
+export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
 export namespace Shop {
   /** @derive(Eq) */
   export interface Item { n: number }
   /** @derive(Destructure) */
-  export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
-  export const other = 1;
+  export type Form = { kind: "Round"; r: number } | { kind: "Flat" };
+  export const item = 1;
 }
 export namespace Shop {
-  export const circle = Circle(1);
+  export const round = Round(1);
 }
 `;
-    const wrong = [
+  const eq = (type: string) =>
+    `export namespace ${type} { export const Eq = { equals: (a: ${type}, b: ${type}) => a === b, notEquals: (a: ${type}, b: ${type}) => a !== b }; }`;
+  const makers = (type: string, round: string, flat: string) =>
+    `export function ${round}(r: number): Extract<${type}, { kind: "${round}" }> { return { kind: "${round}", r }; } export function ${flat}(): Extract<${type}, { kind: "${flat}" }> { return { kind: "${flat}" }; }`;
+  const written: Record<string, string> = {
+    Vec: eq("Vec"),
+    Point: "export function Point(x: number): Point { return { x }; }",
+    Both: eq("Both"),
+    Shape: makers("Shape", "Circle", "Dot"),
+    Item: eq("Item"),
+    Form: makers("Form", "Round", "Flat"),
+  };
+  const byHand = derivedLib.replace(
+    /\/\*\* @derive\(\w+\) \*\/(\n *export \w+ (\w+).*)/g,
+    (_, type: string, name: string) => `${type} ${written[name]}`
+  );
+  const uses = {
+    right: [
+      `({}) instanceof Point;`,
+      `Vec["Eq"].equals({ v: 1 }, { v: 1 });`,
+      `(Vec)!.Eq.equals({ v: 1 }, { v: 1 });`,
+      `const { Eq, ...rest } = Vec; Eq.equals({ v: 1 }, { v: 1 }); rest;`,
+      // Beside a value of the source, some with a name like it ("Did you mean 'item'?").
+      `Shop.Item.Eq.equals({ n: 1 }, { n: Shop.item });`,
+      `Shop["Item"].Eq; Shop["Round"](1);`,
+      `const { Item, item } = Shop; Item.Eq; item;`,
+      `const { ["Item"]: computed, round: { kind } } = Shop; computed.Eq; kind;`,
+      `const { Item: { ["Eq"]: items } } = Shop; items;`,
+      `const { Eq: own, origin } = Both; own; origin; Both["Eq"];`,
+      `let same: unknown; ({ Item: { Eq: same } } = Shop); same;`,
+      `async () => { const { Vec, Shop: s } = await import("./lib.js"); Vec.Eq; s.Item.Eq; };`,
+      `type Of = [typeof Vec.Eq, (typeof Shop)["Item"]["Eq"], typeof Shop.Item.Eq]; ({}) as Of;`,
+      `let make: unknown; ({ make = Point } = {} as { make?: unknown }); make;`,
+      `new Set([Circle(1).kind, Dot().kind]);`,
+    ],
+    wrong: [
       `({}) instanceof Vec;`,
       `({}) instanceof (Shop.Item);`,
+      `Vec.Ord;`,
       `Vec["Ord"];`,
       `(Vec).Ord;`,
+      `Vec.Eq.none;`,
+      `Vec.Eq.equals({ v: 1 });`,
+      `Vec.Eq.equals({ n: 1 }, { v: 1 });`,
       `const { Ord } = Vec; Ord;`,
+      `const { ["Ord"]: ord } = Vec; ord;`,
       `const { Item: { Ord: inner } } = Shop; inner;`,
+      `let Ord: unknown; ({ Ord } = Vec); Ord;`,
+      `(({ Ord } = Vec) => Ord)();`,
+      `const [first] = Vec; first;`,
+      `let one; [one] = Vec;`,
       `Vec\`x\`;`,
       `[...Vec];`,
       `for (const v of Shop.Item) v;`,
-      `new Shop.Circle(1);`,
+      `(function* () { yield* Vec; })();`,
+      `new Shop.Round(1);`,
       `Shop.Item++;`,
+      `delete Shop.Item;`,
       `delete Vec.Eq;`,
       `Shop.Item.Eq = Vec.Eq;`,
-      `Own = 1;`,
-      `[Own] = [1];`,
-      `for ({ a: Own } of [{ a: 1 }]);`,
+      `Vec = 1;`,
+      `[Vec] = [1];`,
+      `for ({ a: Vec } of [{ a: 1 }]);`,
+      `class Extended extends (Vec) {} Extended;`,
       `@Vec class Decorated {} new Decorated();`,
-    ];
+      `Vec * 2;`,
+      `Vec + 1;`,
+      `({ [Vec]: 1 });`,
+      `({} as Record<string, number>)[Vec];`,
+      `Vec in { a: 1 };`,
+      `enum E { A = Vec } E;`,
+      `const n: number = Vec; n;`,
+      `Point("one"); Shop.Round("one");`,
+      `Point(1).y;`,
+      `Circle("one");`,
+      `Circle(1).none;`,
+      `const circle = Circle(1); circle.none;`,
+      `const { ["none"]: none } = Circle; none;`,
+      `Both.Ord;`,
+      `Shop.Itm.Eq;`,
+      `type Of = (typeof Vec)["Ord"]; ({}) as Of;`,
+      `(c: Dot) => c;`,
+    ],
+  };
+  // What stands only at the top of a file, and names that come through an `export *`.
+  const aliases = {
+    "all.ts": `export * from "./lib.js";
+`,
+    "right-top.ts": `import { Circle, Shop, Vec } from "./all.js";
+import * as all from "./all.js";
+import V = Vec;
+import Items = Shop.Item.Eq;
+import Round = Shop.Round;
+export import Flat = Shop.Flat;
+const v: V = { v: 1 };
+console.log(
+  JSON.stringify([
+    V.Eq.equals(v, v),
+    Items.equals({ n: 1 }, { n: 1 }),
+    Round(1).kind,
+    Circle(1).kind,
+    all.Circle(1).kind,
+    all.Shop.Item.Eq.equals({ n: 1 }, { n: 1 }),
+  ])
+);
+`,
+    "wrong-top.ts": `import { Circle, Shop, Square } from "./all.js";
+import None = Shop.Item.Ord;
+import Rond = Shop.Rond;
+export const errors = [None, Rond, Circle("one"), Square];
+export type Wrong = [Shop.Item.Eq, Shop.Round];
+`,
+  };
+  // Each in a block of its own, in a file that imports the types and in the file that has them.
+  const imports = `import { Both, Circle, Dot, Point, Shop, Vec } from "./lib.js";\n`;
+  const inBlocks = (list: string[]) => list.map((use) => `{ ${use} }\n`).join("");
+  const saidOf = (lib: string, ...args: string[]) => {
     const files = {
       "lib.ts": lib,
-      "wrong.ts": `import type { Eq } from "typesugar";
-import { Shop, Vec } from "./lib.js";
-/** @derive(Eq) */
-interface Own { o: number }
-export const own: Own = { o: 1 };
-${wrong.join("\n")}
-`,
+      "wrong.ts": imports + inBlocks(uses.wrong),
+      "right.ts": imports + inBlocks(uses.right),
+      "beside-wrong.ts": lib + inBlocks(uses.wrong),
+      "beside-right.ts": lib + inBlocks(uses.right),
+      ...aliases,
+    };
+    const dir = makeProject(files, { experimentalDecorators: true, noUnusedLocals: false });
+    const said = cli(dir, ...args).matchAll(/^\S*\/([\w-]+\.ts)\((\d+,\d+)\): error (TS\d+)/gm);
+    return [...said].map((m) => `${m[1]}(${m[2]}) ${m[3]}`).sort();
+  };
+
+  it.each([["check"], ["check", "--strict"]])(
+    "`%s %s` says of a use what TypeScript says of it with the companion written by hand",
+    { timeout: 60_000 },
+    (...args) => {
+      const expected = saidOf(byHand, "check");
+      const lineOf = (said: string) => Number(/\((\d+)/.exec(said)![1]);
+      const linesIn = (file: string) =>
+        new Set(expected.filter((s) => s.startsWith(`${file}.ts`)).map(lineOf));
+      expect(linesIn("wrong")).toEqual(new Set(uses.wrong.map((_, i) => i + 2)));
+      expect(linesIn("beside-wrong").size).toBe(uses.wrong.length);
+      expect(linesIn("wrong-top").size).toBe(5);
+      for (const file of ["right", "beside-right", "right-top", "lib"]) {
+        expect(linesIn(file).size).toBe(0);
+      }
+      expect(saidOf(derivedLib, ...args.filter(Boolean))).toEqual(expected);
+    }
+  );
+
+  it("each right use runs", { timeout: 60_000 }, () => {
+    const files = {
+      "lib.ts": derivedLib,
+      "beside.ts": derivedLib + inBlocks(uses.right),
       "main.ts": `import type { Eq } from "typesugar";
+import "./beside.js";
 import { Point, Shop, Vec } from "./lib.js";
 export namespace Use {
   // TypeScript says nothing of an alias above what it reads.
@@ -1184,7 +1312,7 @@ export namespace Form {
 }
 const v = { v: 1 }, item = { n: 1 };
 const { Eq: vecs, ...rest } = Vec;
-const { Item, other } = Shop;
+const { Item, item: one } = Shop;
 const { Item: { ["Eq"]: items } } = Shop;
 console.log(
   JSON.stringify([
@@ -1192,23 +1320,53 @@ console.log(
     vecs.equals(v, v),
     Object.keys(rest).length,
     Item.Eq.equals(item, item),
-    other,
+    one,
     items.equals(item, item),
     Vec["Eq"].equals(v, v),
     (Vec)!.Eq.equals(v, v),
-    Shop.circle.kind,
+    Shop.round.kind,
     Use.same(item, item),
   ])
 );
 `,
+      // `Point` is used only as a default.
+      "default.ts": `import { Point } from "./lib.js";
+let make: unknown;
+({ make = Point } = {} as { make?: unknown });
+console.log(JSON.stringify(typeof make));
+`,
+      "all.ts": aliases["all.ts"],
+      "top.ts": aliases["right-top.ts"],
     };
-    const dir = makeProject(files, { experimentalDecorators: true, noUnusedLocals: false });
-    const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts)\((\d+),\d+\): error/gm)];
-    const lines = [...new Set(said.map((m) => `${m[1]} ${wrong[+m[2] - 6]}`))];
-    expect(lines).toEqual(wrong.map((use) => `wrong.ts ${use}`));
-    fs.rmSync(path.join(dir, "src", "wrong.ts"));
+    const dir = makeProject(files, { noUnusedLocals: false });
     expect(cli(dir, "build")).toBe("");
-    expect(run(dir)).toEqual([false, true, 0, true, 1, true, true, true, "Circle", true]);
+    expect(run(dir)).toEqual([false, true, 0, true, 1, true, true, true, "Round", true]);
+    expect(run(dir, "default.js")).toEqual("function");
+    expect(run(dir, "top.js")).toEqual([true, true, "Round", "Circle", "Circle", true]);
+  });
+
+  it("a derive in a `declare namespace` makes nothing", { timeout: 60_000 }, () => {
+    const files = {
+      "main.ts": `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
+declare namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+  /** @derive(Destructure) */
+  export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
+}
+namespace Shop {
+  export const circle = () => Circle(1);
+  export const item: Item = { n: 1 };
+}
+export const all = [Shop.circle, Shop.item, Shop.Item];
+`,
+    };
+    const dir = makeProject(files, { noUnusedLocals: false });
+    for (const args of [["check"], ["check", "--strict"]]) {
+      const said = cli(dir, ...args).matchAll(/main\.ts\((\d+),\d+\): error (TS\d+)/g);
+      expect([...said].map((m) => `${m[1]} ${m[2]}`)).toEqual(["10 TS2552", "13 TS2551"]);
+    }
   });
 
   it("a namespace of types that no derive makes values stays one", () => {
