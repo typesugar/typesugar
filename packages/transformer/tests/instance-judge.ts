@@ -622,7 +622,19 @@ export class Judge {
     if (nearest.length === 0) return { failed: `no ${what}` };
     const ids = [...new Set(nearest.map((n) => n.id))].sort();
     if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${what}` };
-    return { goal, by: nearest[0], isOwn: true, needs: [] };
+    const [by] = nearest;
+    const isOwn = by.to === to && this.fits(goal, by.shape, "Make") === "own";
+    return { goal, by, isOwn, needs: [] };
+  }
+
+  /** TS9053 for a `Make`, as {@link surprises}. */
+  makerSurprises(found: Part, to: string, all: readonly Placed[], isInferred: boolean): string[] {
+    const { goal, by } = found;
+    if (by.place !== 3) return [];
+    const without = all.filter((i) => i.place !== 3 || (i.isBesideItsType && i !== by));
+    const other = this.findMaker(goal, to, without, isInferred);
+    if ("failed" in other || other.by.id === by.id) return [];
+    return by.isBesideItsType && !other.isOwn ? [] : [`${by.id} not ${other.by.id}`];
   }
 
   private needsOf(shape: string): readonly string[] {
@@ -631,8 +643,8 @@ export class Judge {
 
   /** TS9053: the parts that would be others without what came with an import made for something else. */
   surprises(part: Part, tc: Typeclass, all: readonly Placed[], inDerive = false): string[] {
-    // What is found by two types says nothing of how it came.
-    if (OF_TWO.has(tc)) return [];
+    // At most one instance of `Conv` fits in these programs.
+    if (tc === "Conv") return [];
     const rest = part.needs.flatMap((n) => this.surprises(n, tc, all, inDerive));
     if (part.by.place !== 3) return rest;
     // One that comes with its type is expected. It only surprises if it beats another for that very type.
@@ -1067,10 +1079,10 @@ function verdictOf(
   if ("failed" in found) return found.failed;
   const isGeneric = (shape: string): boolean =>
     !!({ ...SHAPES, ...HOME[tc] }[shape] as Shape | undefined)?.params;
-  return [
-    textOf(found, isGeneric),
-    ...[...new Set(judge.surprises(found, tc, placed))].sort(),
-  ].join(" | ");
+  const surprises = to
+    ? judge.makerSurprises(found, to, placed, isInferred)
+    : judge.surprises(found, tc, placed);
+  return [textOf(found, isGeneric), ...[...new Set(surprises)].sort()].join(" | ");
 }
 
 function derivedVerdictOf(
