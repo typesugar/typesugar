@@ -53,7 +53,8 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { resolveInstance } from "./instance-resolver.js";
+import { askingContext } from "./instance-resolver.js";
+import { instanceForMethod, isBuiltinMethodReceiver, offeredInstance } from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -176,8 +177,6 @@ function isRewrittenMethodCall(
     return false;
   }
 
-  const typeName = checker.typeToString(receiverType);
-
   // The rewrite skips extension functions and typeclass method sugar in a
   // scope opted out of extensions ("use no typesugar extensions"; rewriting.ts
   // checkMethodCallDispatchGuards, method-sugar.ts tryResolveTypeclassMethod),
@@ -238,7 +237,6 @@ function isRewrittenMethodCall(
   if (
     resolveTypeclassInstanceMethod(
       propertyName,
-      typeName,
       receiverType,
       checker,
       sourceFile,
@@ -248,18 +246,10 @@ function isRewrittenMethodCall(
     return true;
   }
 
-  // 4. Typeclass instance method over a PRIMITIVE: e.g. `n.equals(m)` for
+  // 4. The method of an instance that `summon` finds: `n.equals(m)` for
   // `n: number` is rewritten to `eqNumber.equals(n, m)` when Eq method
-  // syntax is active AND an Eq<number> instance is in scope; decided by
-  // the same scope resolution the rewrite uses.
-  return resolvePrimitiveTypeclassMethod(
-    propertyName,
-    typeName,
-    receiverType,
-    checker,
-    sourceFile,
-    context?.program
-  );
+  // syntax is active AND an Eq<number> instance is in scope.
+  return resolveInstanceMethod(propertyName, receiverType, call, sourceFile, context?.program);
 }
 
 /**
@@ -341,22 +331,17 @@ function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
 }
 
 /**
- * Check whether `methodName` is a typeclass method the transformer will
- * rewrite for a PRIMITIVE receiver: `n.equals(m)` for `n: number` becomes
- * `eqNumber.equals(n, m)` when Eq method syntax is active in this file AND an
- * `Eq<number>` instance resolves from its scope, the same resolution the
- * rewrite uses (method-sugar.ts: `resolveInstance`, literal receivers widened
- * by the checker). Activation alone isn't enough: with
+ * Is `methodName` a method that the transformer calls on an instance of a
+ * typeclass with active method syntax? Decided by the lookup that the rewrite
+ * uses (`instanceForMethod`). Activation alone isn't enough: with
  * `import "@typesugar/std/syntax/eq"` and no instance in scope the call is
  * left as written, a TypeError at run time, and `typesugar build` used to
- * hide its TS2339 while `typesugar check` reported it. Primitive by the
- * type's flags, not its printed name.
+ * hide its TS2339 while `typesugar check` reported it.
  */
-function resolvePrimitiveTypeclassMethod(
+function resolveInstanceMethod(
   methodName: string,
-  _typeName: string,
   receiverType: ts.Type,
-  checker: ts.TypeChecker,
+  call: ts.Node,
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): boolean {
@@ -366,27 +351,17 @@ function resolvePrimitiveTypeclassMethod(
   const candidates = typeclassesForMethod(methodName, program);
   if (!candidates) return false;
 
-  const primitive =
-    ts.TypeFlags.NumberLike |
-    ts.TypeFlags.StringLike |
-    ts.TypeFlags.BooleanLike |
-    ts.TypeFlags.BigIntLike;
-  if (!(receiverType.flags & primitive)) return false;
-  const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+  if (isBuiltinMethodReceiver(receiverType)) return false;
+  const ctx = askingContext(program, sourceFile);
 
   for (const candidate of candidates) {
     const tc = candidate.typeclass;
     if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
     try {
-      // A literal receiver (`(7).equals(7)`) is retried with its base type,
-      // widened by the checker, as the rewrite does. The typeclass by identity.
-      let r = resolveInstance(ctx, tc, receiverType);
-      const widened = checker.getBaseTypeOfLiteralType(receiverType);
-      if (!r && widened !== receiverType) r = resolveInstance(ctx, tc, widened);
-      if (r?.kind === "resolved") return true;
+      if (instanceForMethod(ctx, tc, receiverType, call)) return true;
     } catch (e) {
       if (isDiagnosticSuppressionAuditEnabled()) {
-        console.error(`[DiagnosticSuppression] resolvePrimitiveTypeclassMethod: ${e}`);
+        console.error(`[DiagnosticSuppression] resolveInstanceMethod: ${e}`);
       }
     }
   }
@@ -451,7 +426,6 @@ function isMethodSyntaxActive(
  */
 function resolveTypeclassInstanceMethod(
   methodName: string,
-  _typeName: string,
   receiverType: ts.Type,
   checker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
@@ -870,6 +844,14 @@ function resolveExtensionFromImports(
     findImportedExtensionMatches(env, methodName, receiverType, argumentCount)
   );
   if (!match) return false;
+  const { offers } = match.ext;
+  // The import says that there is the method, and `summon`'s lookup what it calls. An error of
+  // that lookup is said at the call.
+  if (offers && program) {
+    const call = location.parent;
+    const ctx = askingContext(program, sourceFile);
+    if (!offeredInstance(ctx, offers, receiverType, call)) return false;
+  }
   try {
     return isImportExtensionInScopeAt(checker, location, match.ext);
   } catch (e) {

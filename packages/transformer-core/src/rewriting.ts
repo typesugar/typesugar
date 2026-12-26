@@ -45,7 +45,11 @@ import {
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
+  constantOf,
+  hasMethodInstance,
   instanceExtended,
+  type MethodInstance,
+  offeredInstance,
   isMadeWithSugar,
   sugaredReceiverType,
   sugaredType,
@@ -66,6 +70,7 @@ import {
   isLabelValueWrapper,
   MacroContextImpl,
   globalRegistry,
+  recordProjectRead,
   tagParts,
   type MacroDefinition,
   buildStandaloneExtensionCall,
@@ -353,9 +358,12 @@ export function tryRewriteExtensionMethod(
 
   const existingProp = receiverType.getProperty(methodName);
   const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
-  /** An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. */
+  /**
+   * An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. A
+   * method that an instance offers is for the lookup of `summon` (method-sugar.ts).
+   */
   const notOwnQualifier = (ext: StandaloneExtensionInfo | undefined) =>
-    ext && !(receiverText && ext.qualifier === receiverText) ? ext : undefined;
+    ext && !ext.offers && !(receiverText && ext.qualifier === receiverText) ? ext : undefined;
 
   // This file's own `@extension` declarations, checked by identity at the
   // call (CLAUDE.md "Resolving things a macro just generated": derived from
@@ -696,9 +704,11 @@ export function reportNothingExtends(
     (keyType.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)) === 0;
   if (type.getProperty(method) || checker.getIndexInfosOfType(type).some(isName)) return;
   const typeText = checker.typeToString(type);
-  const typeclasses = getTypeclassesDeclaringMethod(ctx.program, method).map(
-    ({ typeclass }) => typeclass.name
-  );
+  // Any file can declare a typeclass with this method, also one that no import leads to.
+  recordProjectRead();
+  // Two modules can each declare a `Show`: the message says the name once.
+  const names = getTypeclassesDeclaringMethod(ctx.program, method).map((c) => c.typeclass.name);
+  const typeclasses = [...new Set(names)];
   const missing =
     typeclasses.length > 0
       ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
@@ -918,13 +928,23 @@ function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): Rewritten
   const value = extendedValue(checker, extended);
   if (!value) return undefined;
   const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(value));
-  const found = instanceExtended(ctx, type, name.text, call);
-  if (!found) return undefined;
-  const { typeclass, instance } = found;
-  if (instance.kind === "ambiguous") return {};
-  const { origin, localName: qualifier } = instance;
+  const found = instanceExtended(ctx, checker.getTypeAtLocation(value), name.text, call);
+  return found && callOfInstance(ctx, call, found, type);
+}
+
+/** What a call of a method of `instance` is, for a value of type `type`. */
+function callOfInstance(
+  ctx: MacroContextImpl,
+  call: MethodCall,
+  instance: MethodInstance,
+  type: ts.Type
+): RewrittenCall {
+  const { typeChecker: checker } = ctx;
+  const { name } = call.expression;
+  if (!hasMethodInstance(instance)) return {};
+  const { origin, localName: qualifier } = constantOf(instance) ?? {};
   if (!qualifier || !origin || !ts.isVariableDeclaration(origin)) {
-    return { type: returnedByMethod(ctx, typeclass, name.text, type) };
+    return { type: returnedByMethod(ctx, instance.typeclass, name.text, type) };
   }
   return {
     signatures: extensionCallSignatures(
@@ -973,6 +993,16 @@ function rewrittenExtensionCall(
   );
   const ext = match?.ext ?? resolveExtensionFromImports(call, methodName, receiverType);
   if (!ext) return undefined;
+  if (ext.offers) {
+    const instance = offeredInstance(ctx, ext.offers, receiverType, call);
+    if (!instance) return undefined;
+    // The import's own signatures say as much, if the instance is for the same type.
+    const constant = constantOf(instance);
+    if (constant?.localName !== ext.qualifier) {
+      const type = instance.type === ext.offers.union ? instance.type : receiverType;
+      return callOfInstance(ctx, call, instance, type);
+    }
+  }
   const sym = extensionSymbol(checker, ext, call);
   if (!sym) return undefined;
   // The overload choice is shared with the ExtensionImport rule.

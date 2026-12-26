@@ -859,6 +859,42 @@ const reportedScanFailures = new WeakMap<ts.Program, WeakMap<ts.SourceFile, Set<
  * other file.
  */
 export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
+  const early = askedEarly.get(ctx);
+  if (early) return (...failure) => void early.push(failure);
+  const warn = scanFailureWarnings(ctx);
+  const unsaid = unsaidFailures.get(ctx.program)?.get(ctx.sourceFile);
+  for (const failure of unsaid?.splice(0) ?? []) warn(...failure);
+  return warn;
+}
+
+/** The scans that failed while nothing could be reported, by program and file: the next lookup says it. */
+const unsaidFailures = new WeakMap<
+  ts.Program,
+  WeakMap<ts.SourceFile, Parameters<ScannerCheckerFailure>[]>
+>();
+const askedEarly = new WeakMap<MacroContext, Parameters<ScannerCheckerFailure>[]>();
+
+/**
+ * A context that only asks which instances there are, for code that decides before `sourceFile` is
+ * expanded. What a scan has to warn of is kept for the expansion, as each is made only once.
+ */
+export function askingContext(program: ts.Program, sourceFile: ts.SourceFile): MacroContext {
+  const byFile = getOrCreateWeak(unsaidFailures, program, () => new WeakMap());
+  const ctx = {
+    program,
+    typeChecker: program.getTypeChecker(),
+    sourceFile,
+    // The expansion asks the same again, and says what failed.
+    reportWarning: () => {},
+  } as unknown as MacroContext;
+  askedEarly.set(
+    ctx,
+    getOrCreateWeak(byFile, sourceFile, () => [])
+  );
+  return ctx;
+}
+
+function scanFailureWarnings(ctx: MacroContext): ScannerCheckerFailure {
   return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
@@ -1856,7 +1892,9 @@ export function findInstanceForArguments(
   at: ts.Node,
   target?: ts.Type,
   /** A constant of the file that isn't to be used: the one that the instance is for. */
-  exclude?: string
+  exclude?: string,
+  /** Doesn't report that two fit equally well. */
+  isQuiet = false
 ): {
   found?: {
     readonly name: string;
@@ -1919,7 +1957,7 @@ export function findInstanceForArguments(
   if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
-    if (isTagNeeded && !supposed()) {
+    if (isTagNeeded && !isQuiet && !supposed()) {
       reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     }
     return { ambiguous: true, unread: [] };

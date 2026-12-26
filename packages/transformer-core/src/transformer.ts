@@ -2587,7 +2587,14 @@ class MacroTransformer {
       }
 
       if (result === (node as ts.Expression)) {
-        return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+        // The macro has said what is wrong with the chain: its own call isn't expanded again alone.
+        const visitInChain = (n: ts.Node): ts.VisitResult<ts.Node | undefined> => {
+          const isPart = n === rootCall || (n.pos === node.pos && n.end >= rootCall.end);
+          if (!isPart) return this.visit(n);
+          const visit = n === rootCall ? this.visit.bind(this) : visitInChain;
+          return ts.visitEachChild(n, visit, this.ctx.transformContext);
+        };
+        return visitInChain(node) as ts.Expression;
       }
       const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
       return preserveSourceMap(visited, node);

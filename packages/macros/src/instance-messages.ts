@@ -342,6 +342,7 @@ export function failureText(
   const notes = stepNotes(ctx, steps);
   switch (failure.why) {
     case "missing":
+      if (failure.later) return laterText(failure.later, notes);
       if (failure.outOfReach) {
         const name = nameOf(failure.outOfReach);
         const type = name.split(".")[0];
@@ -379,23 +380,24 @@ export function failureText(
         help: `Write the ${end} out in place of ${type}, or declare an instance for ${type} with an @impl tag`,
       };
     }
-    case "early": {
-      const { origin } = failure.by.resolved;
-      const name = nameOf(failure.by);
-      return {
-        notes: [
-          ...notes,
-          `${name} is made ${origin ? `at ${lineOf(origin)}` : "later"}, below this`,
-        ],
-        help: `Move the declaration of ${name.split(".")[0]} above this use`,
-      };
-    }
+    case "early":
+      return laterText(failure.by, notes);
     case "ambiguous":
       break;
   }
   if (isField) return { notes };
   const untagged = untaggedOnTheWay(ctx, failure);
   return { ...untagged, notes: [...notes, ...untagged.notes] };
+}
+
+/** `instance` may not have its value yet where it is used. */
+function laterText(instance: PlacedInstance, notes: readonly string[]): FailureText {
+  const { origin } = instance.resolved;
+  const name = nameOf(instance);
+  return {
+    notes: [...notes, `${name} is made ${origin ? `at ${lineOf(origin)}` : "later"}, below this`],
+    help: `Move the declaration of ${name.split(".")[0]} above this use`,
+  };
 }
 
 /** {@link untaggedText} for what was asked, or else for the first of its needs that has any. */

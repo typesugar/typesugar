@@ -30,10 +30,14 @@ import {
   linkedType,
   type ChainLink,
   type MacroDefinition,
+  type MacroContext,
   type RawSourceMap,
   skipNonNull,
+  type StandaloneExtensionInfo,
 } from "@typesugar/core";
 import {
+  activatedMethodTypeclasses,
+  askingContext,
   assignedType,
   chooseExtensionMatch,
   type ExtensionCalls,
@@ -42,6 +46,7 @@ import {
   extensionCallsOf,
   importClauseBindings,
   isMethodCall,
+  isOfferedInstance,
   localExtensionDeclarations,
   mayRunImplicit,
   type MethodCall,
@@ -396,6 +401,7 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
+  private asking: MacroContext | undefined;
 
   constructor(
     readonly program: ts.Program,
@@ -481,10 +487,18 @@ class CallSearch {
     // An import's member called on that import itself.
     if (!own.match && ts.isIdentifier(receiver) && receiver.text === ext.qualifier)
       return undefined;
+    // Another instance than the import that offers the method: the transformer calls that one.
+    if (ext.offers && !this.isOffered(ext, type, call.at)) return undefined;
     const { qualifier } = ext;
     return qualifier === undefined
       ? { root: call.method }
       : { root: qualifier, member: call.method };
+  }
+
+  private isOffered(ext: StandaloneExtensionInfo, type: ts.Type, at: ts.Node): boolean {
+    const { program, file } = this;
+    this.asking ??= askingContext(program, file);
+    return isOfferedInstance(this.asking, ext, type, at, activatedMethodTypeclasses(program, file));
   }
 
   /** "none" for a method of an `@opaque` type that the transformer makes the call of itself. */

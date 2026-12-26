@@ -22,6 +22,7 @@ export type MacroKind =
 // ============================================================================
 
 import type { HygieneContext } from "./hygiene.js";
+import type { TypeclassRef } from "./typeclass-ref.js";
 
 export interface MacroContext {
   /** The TypeScript Program instance */
@@ -936,6 +937,25 @@ export interface StandaloneExtensionInfo {
    * If not: `methodName(receiver, args)`
    */
   qualifier?: string;
+  /**
+   * For an imported typeclass instance without `@extension` on its import: the import only says
+   * that there is such a method. Which instance the call runs is for the lookup of `summon` to say,
+   * and `qualifier` is only the import that offers it.
+   */
+  offers?: OfferedMethod;
+}
+
+/** See {@link StandaloneExtensionInfo.offers}. */
+export interface OfferedMethod {
+  /** The typeclasses of the instance. */
+  readonly typeclasses: readonly TypeclassRef[];
+  /** The union that the instance is for, where the value is narrowed to a part of it. */
+  readonly union?: ts.Type;
+  /** The import that 0.5 called. */
+  readonly imported?: {
+    readonly exportName: string;
+    readonly declaration: ts.VariableDeclaration;
+  };
 }
 
 // ============================================================================

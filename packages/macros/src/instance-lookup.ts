@@ -618,8 +618,15 @@ export interface Step {
 }
 
 type Reason =
-  /** `outOfReach` is the type's own companion, if that can't be read here ({@link isReadable}). */
-  | { readonly why: "missing"; readonly outOfReach?: PlacedInstance }
+  /**
+   * `outOfReach` is the type's own companion, if that can't be read here ({@link isReadable}).
+   * `later` is what a `@derive` makes below: `summon` derives a copy instead.
+   */
+  | {
+      readonly why: "missing";
+      readonly outOfReach?: PlacedInstance;
+      readonly later?: PlacedInstance;
+    }
   /** The type is a use of an alias that names `end`, which can't be followed without a new type. */
   | { readonly why: "alias"; readonly end: ts.Symbol }
   | {
@@ -704,12 +711,21 @@ export interface ForArguments {
   /** One that was compared by all of its type arguments, and how to name it. */
   readonly whole?: ResolvedInstance;
   readonly reference?: () => ts.Expression;
-  /** Two fit equally well, which has been reported. */
+  /** Two fit equally well, which has been reported, unless it was asked quietly. */
   readonly ambiguous?: true;
   /** Why nothing fits the first argument. */
   readonly failure?: Failure;
   /** The instances that would need a type annotation to be compared. */
   readonly unread?: readonly ScannedInstance[];
+}
+
+export interface ForArgumentsOptions {
+  /** A constant of the file that isn't to be used: the one that the instance is for. */
+  readonly exclude?: string;
+  /** The type of the parameter to fill. */
+  readonly target?: ts.Type;
+  /** Only asks: `ambiguous` isn't reported. */
+  readonly isQuiet?: boolean;
 }
 
 /** The second and later of the `wanted` types, if there are any. */
@@ -740,7 +756,7 @@ export function findForArguments(
   wanted: readonly WantedArgument[],
   types: readonly ts.Type[],
   at: ts.Node,
-  { exclude, target }: { readonly exclude?: string; readonly target?: ts.Type } = {}
+  { exclude, target, isQuiet }: ForArgumentsOptions = {}
 ): ForArguments {
   const others = othersOf(ctx, tc, wanted, target);
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
@@ -751,7 +767,15 @@ export function findForArguments(
     failure = found;
     if (!isOnlyMissing(found)) return { failure };
   }
-  const { found, ...other } = findInstanceForArguments(ctx, tc, wanted, at, target, exclude);
+  const { found, ...other } = findInstanceForArguments(
+    ctx,
+    tc,
+    wanted,
+    at,
+    target,
+    exclude,
+    isQuiet
+  );
   return found ? { reference: found.reference, whole: found.resolved } : { failure, ...other };
 }
 
@@ -893,7 +917,7 @@ function tooEarly(
   ) {
     return isHandWritten || steps.length > 0
       ? { why: "early", by: instance, sought, steps }
-      : { why: "missing", sought, steps };
+      : { why: "missing", later: instance, sought, steps };
   }
   for (const need of needs) {
     if (isTakenApart(need) || seen.has(need)) continue;
@@ -932,13 +956,13 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
       const target =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
       const decl = target.declarations?.find(ts.isFunctionDeclaration);
-      return decl ? scan.scanUntaggedFunction(checker, decl, exported.name, program, warn) : [];
+      return decl ? scan.scanFunction(checker, decl, exported.name, program, warn) : [];
     });
   const own = [
     ...scan.scanLocalFile(checker, sourceFile, program, warn),
     ...sourceFile.statements.flatMap((s) =>
       ts.isFunctionDeclaration(s) && s.name
-        ? scan.scanUntaggedFunction(checker, s, s.name.text, program, warn)
+        ? scan.scanFunction(checker, s, s.name.text, program, warn)
         : []
     ),
   ];

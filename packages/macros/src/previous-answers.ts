@@ -61,7 +61,7 @@ import {
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
 import type { WantedArgument } from "./type-arguments.js";
-import type { TypeclassRef } from "./typeclass-identity.js";
+import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================
 // What 0.5 used
@@ -93,6 +93,8 @@ interface PreviousOptions {
   readonly isUnsettled?: boolean;
   /** 0.5's derived `Clone` took an instance for a similar type too. */
   readonly match?: InstanceMatch;
+  /** 0.5 didn't look in the typeclass's package: for a method. */
+  readonly isNearOnly?: boolean;
 }
 
 /** The one instance that 0.5 used where `now` is used, if that is another. */
@@ -118,13 +120,14 @@ export function previousAnswer(
     isWidened = false,
     isUnsettled = false,
     match,
+    isNearOnly = false,
   }: PreviousOptions = {}
 ): PlacedInstance | "the same" | "none" {
   if (!isUnsettled && isSettled(ctx, sought, now)) return "the same";
   const { typeclass: tc, type } = sought;
   const look = (t: ts.Type): ResolutionResult =>
     resolveInstance(ctx, tc, t, undefined, exclude, useSite, match) ??
-    (tc.symbol && resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result);
+    (tc.symbol && !isNearOnly ? resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result : undefined);
   const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
   const answer = withoutTags(() => look(type) ?? (base === type ? undefined : look(base)));
   if (answer?.kind !== "resolved") return "none";
@@ -236,11 +239,25 @@ export interface Asked {
   readonly isWidened?: boolean;
   /** Looks for it again. */
   readonly again: () => ForArguments;
+  /** For a method of the instance: `extend(x).show()` and `x.show()`. */
+  readonly method?: PreviousMethod;
+}
+
+/** What 0.5 did for a call of a method. */
+export interface PreviousMethod {
+  /** `show()` */
+  readonly text: string;
+  /** The typeclasses that it looked for, in turn. */
+  readonly typeclasses: readonly TypeclassRef[];
+  /** The type that it looked for: of an `"a"`, `extend` looked for a `string` only. */
+  readonly type: ts.Type;
+  /** The import that it called without a lookup. */
+  readonly imported?: NamedInstance;
 }
 
 /** TS9054 for a `summon` or an `implicit()` at `at`. */
 export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked): void {
-  const { typeclass, wanted, result, known, target } = asked;
+  const { typeclass, wanted, result, known, target, method } = asked;
   const { previous, now } = previousFor(ctx, at, asked, result);
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
@@ -254,18 +271,36 @@ export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked
       return !!one && !!then.now && !then.previous && isSameTarget(then.now, one);
     },
   };
+  const what = typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, now.sought);
   report(ctx, at, changeText(ctx, use, previous, now), {
-    subject: `This ${typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, now.sought)} is`,
-    answer: foundText(now),
+    subject: method ? `This ${method.text}` : `This ${what} is`,
+    answer: method ? `uses ${foundText(now)}` : foundText(now),
     before: `used ${nameOf(previous)}`,
   });
+}
+
+/** Did 0.5 use another instance than `result`, for what is asked at `at`? */
+export function isOtherInstance(
+  ctx: MacroContext,
+  at: ts.Node,
+  asked: Omit<Asked, "again" | "result" | "known">,
+  result: ForArguments
+): boolean {
+  return previousFor(ctx, at, asked, result).previous !== undefined;
 }
 
 /** What the lookup of `asked` found, and what 0.5 did, if that is another. */
 function previousFor(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclass, wanted, exclude, target, isWidened }: Omit<Asked, "again" | "result" | "known">,
+  {
+    typeclass,
+    wanted,
+    exclude,
+    target,
+    isWidened,
+    method,
+  }: Omit<Asked, "again" | "result" | "known">,
   result: ForArguments
 ): { readonly now?: Found; readonly previous?: PlacedInstance } {
   const { found, whole } = result;
@@ -278,6 +313,7 @@ function previousFor(
     fit: 3,
     needs: [],
   };
+  if (method) return { now, previous: previousOfMethod(ctx, at, method, now) };
   const isSeveral = wanted.length > 1;
   const byFirst = (): PlacedInstance | undefined => {
     const isUnsettled = isSeveral || !!whole;
@@ -299,6 +335,31 @@ function previousFor(
     ? ((isWidened ? byAll() : undefined) ?? byFirst())
     : (byFirst() ?? (whole ? byAll() : undefined));
   return { now, previous };
+}
+
+/** The instance whose method 0.5 called, if that isn't `now`. */
+function previousOfMethod(
+  ctx: MacroContext,
+  at: ts.Node,
+  { typeclasses, type, imported }: PreviousMethod,
+  now: Found
+): PlacedInstance | undefined {
+  const { typeclass } = now.sought;
+  if (imported) {
+    const previous = placedConstant(ctx, typeclass, imported, type);
+    return previous.identity === now.instance.identity ? undefined : previous;
+  }
+  for (const tc of typeclasses) {
+    const isSame = sameTypeclassRef(tc, typeclass);
+    const answer = previousAnswer(ctx, { typeclass: tc, type }, isSame ? now : undefined, {
+      useSite: at,
+      isWidened: true,
+      isUnsettled: type !== now.sought.type,
+      isNearOnly: true,
+    });
+    if (answer !== "none") return typeof answer === "object" ? answer : undefined;
+  }
+  return undefined;
 }
 
 function report(
@@ -326,6 +387,8 @@ export interface OtherUse {
   readonly native?: string;
   /** How to say that this is meant. */
   readonly keep?: string;
+  /** Is it known that nothing is used now? */
+  readonly isLeft?: boolean;
   /** Could 0.5 use this instance? */
   readonly fits?: (candidate: number, instance: ResolvedInstance) => boolean;
 }
@@ -372,7 +435,7 @@ export function reportOtherUse(
 function usedBy(
   ctx: MacroContext,
   node: ts.Expression,
-  { candidates, types, fits }: OtherUse
+  { candidates, types, fits, isLeft }: OtherUse
 ):
   | {
       readonly typeclass: TypeclassRef;
@@ -396,7 +459,7 @@ function usedBy(
   if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
   if (fits && !fits(first.i, first.answer)) return undefined;
   const { typeclass, type } = first;
-  const [now] = look(typeclass);
+  const [now] = isLeft ? [] : look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;
   const previous = asPlaced(ctx, typeclass, first.answer);
   return { typeclass, type, previous, now: now && asPlaced(ctx, typeclass, now.answer) };
@@ -466,6 +529,27 @@ export interface NamedInstance {
   readonly declaration: ts.VariableDeclaration;
 }
 
+/** `instance`, a constant that was found without a lookup, for a value of type `forType`. */
+function placedConstant(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  { exportName, declaration }: NamedInstance,
+  forType: ts.Type
+): PlacedInstance {
+  const file = declaration.getSourceFile();
+  return asPlaced(ctx, typeclass, {
+    kind: "resolved",
+    typeclassName: typeclass.name,
+    forType,
+    forTypeString: ctx.typeChecker.typeToString(forType),
+    exportName,
+    sourceModule: file.fileName,
+    source: file === ctx.sourceFile ? "local-scope" : "module-scan",
+    importSpecifier: packageNameOfSourceFile(file),
+    origin: declaration,
+  });
+}
+
 /** TS9054 for a pattern at `at` that reads its value with another instance than it did, or none. */
 export function reportOtherNamed(
   ctx: MacroContext,
@@ -488,20 +572,9 @@ export function reportOtherNamed(
     readonly native: string;
   }
 ): void {
-  const { exportName, declaration } = previous;
+  const { exportName } = previous;
   const forType = ctx.typeChecker.getTypeAtLocation(at);
-  const file = declaration.getSourceFile();
-  const instance = asPlaced(ctx, typeclass, {
-    kind: "resolved",
-    typeclassName: typeclass.name,
-    forType,
-    forTypeString: text,
-    exportName,
-    sourceModule: file.fileName,
-    source: file === ctx.sourceFile ? "local-scope" : "module-scan",
-    importSpecifier: packageNameOfSourceFile(file),
-    origin: declaration,
-  });
+  const instance = placedConstant(ctx, typeclass, previous, forType);
   // With a tag it is the first that has one. No other line can be tried from here.
   const use: Use = { typeclass, types: [forType], gets: () => true };
   const { notes, helps, fix } = changeText(ctx, use, instance, undefined, { ways: ["tag"] });

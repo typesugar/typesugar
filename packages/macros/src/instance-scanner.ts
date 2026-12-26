@@ -183,6 +183,11 @@ export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
   );
 }
 
+/** Does the `@impl` tag of a declaration say of which typeclass and type it is? */
+export function hasLongTag(target: ts.Node): boolean {
+  return !!ts.getTextOfJSDocComment(implTagOf(target)?.comment)?.trim();
+}
+
 /**
  * Do-notation emission metadata, declared per instance via a `@do-methods`
  * JSDoc tag next to `@impl` (PEP-052 Wave 3). Replaces the old
@@ -600,10 +605,10 @@ export class InstanceScanner {
   }
 
   /**
-   * What the function `decl` would be an instance of with a tag, for a message
-   * that says it has none. No other scan reads a function without one.
+   * The generic instance that the function `decl` declares, or would with a tag:
+   * for a message that says it has none. No other scan reads a function without one.
    */
-  scanUntaggedFunction(
+  scanFunction(
     typeChecker: ts.TypeChecker,
     decl: ts.FunctionDeclaration,
     exportName: string,

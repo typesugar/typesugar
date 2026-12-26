@@ -60,6 +60,7 @@ export type {
   DeriveFieldInfo,
   DeriveVariantInfo,
   StandaloneExtensionInfo,
+  OfferedMethod,
 } from "./types.js";
 
 // Standalone extension call builder (which extension a call uses is decided
