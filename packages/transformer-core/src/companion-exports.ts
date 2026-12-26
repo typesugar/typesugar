@@ -17,7 +17,7 @@
  */
 
 import * as ts from "typescript";
-import { isCode, isDerivedValueName, statementsOf } from "@typesugar/macros";
+import { isDerivedValueName, statementsOf } from "@typesugar/macros";
 
 type Named = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclaration) & {
   readonly name: ts.Identifier;
@@ -26,13 +26,15 @@ type Named = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclara
 /** The statements of a file, with its exports of types that got a companion as above. */
 export function withCompanionExports(
   factory: ts.NodeFactory,
-  checker: ts.TypeChecker,
+  program: ts.Program,
   statements: ts.Statement[]
 ): ts.Statement[] {
+  const checker = program.getTypeChecker();
   const separate = separateDefaultExport(factory, statements);
   return belowWhatTheyRead(
     separate.map((s) => exportedByName(factory, checker, s)),
-    checker
+    checker,
+    program.getCompilerOptions()
   );
 }
 
@@ -130,7 +132,11 @@ function exportedByName(
  * `namespace Shop` that makes what they read a value. One that is below it stays where it is,
  * for what uses it: a later `namespace Shop` adds to the same object.
  */
-function belowWhatTheyRead(statements: ts.Statement[], checker: ts.TypeChecker): ts.Statement[] {
+function belowWhatTheyRead(
+  statements: ts.Statement[],
+  checker: ts.TypeChecker,
+  options: ts.CompilerOptions
+): ts.Statement[] {
   const reads = new Map<ts.Statement, Path>();
   for (const s of statements) {
     const path = pathRead(s, checker);
@@ -139,7 +145,7 @@ function belowWhatTheyRead(statements: ts.Statement[], checker: ts.TypeChecker):
   const placed = [...statements];
   // From the last one: each goes right below what it reads, so they keep their order.
   for (const [s, path] of [...reads].reverse()) {
-    for (const source of sourcesOf(path, statements)) {
+    for (const source of sourcesOf(path, statements, options)) {
       const at = placed.indexOf(s);
       const below = placed.indexOf(source);
       if (below > at) placed.splice(below, 0, ...placed.splice(at, 1));
@@ -175,27 +181,46 @@ function within(path: Path | undefined, member: ts.MemberName): Path | undefined
 }
 
 /** The statements that have to run before `path` is a value: with `import A = Shop`, two for `A.Item`. */
-function sourcesOf(path: Path, statements: readonly ts.Statement[]): ts.Statement[] {
-  const source = statements.find((s) => makesValue(s, path));
+function sourcesOf(
+  path: Path,
+  statements: readonly ts.Statement[],
+  options: ts.CompilerOptions
+): ts.Statement[] {
+  const source = statements.find((s) => makesValue(s, path, options));
   if (!source) return [];
   const from = ts.isImportEqualsDeclaration(source) && pathOf(source.moduleReference);
   if (!from) return [source];
   const others = statements.filter((s) => s !== source);
-  return [source, ...sourcesOf([...from, ...path.slice(1)], others)];
+  return [source, ...sourcesOf([...from, ...path.slice(1)], others, options)];
 }
 
 /** Is `path` a value once `s` has run? */
-function makesValue(s: ts.Node, path: Path): boolean {
+function makesValue(s: ts.Node, path: Path, options: ts.CompilerOptions): boolean {
   const [name, ...rest] = path;
   if (ts.isImportEqualsDeclaration(s)) return !s.isTypeOnly && s.name.text === name;
   // The constructor `Point` of a `@derive(Destructure)`. A namespace of that name adds to it.
   if (ts.isFunctionDeclaration(s) && s.body) return rest.length === 0 && s.name?.text === name;
-  if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s)) return false;
+  if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s, options)) return false;
   const exported = statementsOf(s).filter(
     // The `B` of `namespace A.B` has no `export`.
     (inner) => inner === s.body || hasModifier(inner, ts.SyntaxKind.ExportKeyword)
   );
-  return rest.length === 0 || exported.some((inner) => makesValue(inner, rest));
+  return rest.length === 0 || exported.some((inner) => makesValue(inner, rest, options));
+}
+
+/**
+ * Is there anything of a statement in the JavaScript? TypeScript has the same answer
+ * (`isInstantiatedModule`), but only for the source, and not for what the macros made.
+ */
+function isCode(s: ts.Node, options: ts.CompilerOptions): boolean {
+  if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return false;
+  if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
+  if (ts.isEnumDeclaration(s) && hasModifier(s, ts.SyntaxKind.ConstKeyword)) {
+    const { preserveConstEnums, isolatedModules, verbatimModuleSyntax } = options;
+    return !!(preserveConstEnums || isolatedModules || verbatimModuleSyntax);
+  }
+  if (ts.isImportEqualsDeclaration(s)) return hasModifier(s, ts.SyntaxKind.ExportKeyword);
+  return !ts.isModuleDeclaration(s) || statementsOf(s).some((inner) => isCode(inner, options));
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {

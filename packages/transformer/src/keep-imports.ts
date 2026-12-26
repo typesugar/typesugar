@@ -492,10 +492,12 @@ function withDerivedNamespaces(
     if (body && ts.isModuleBlock(body)) {
       const { statements } = body;
       const isWritten = (s: ts.Statement) => ts.getParseTreeNode(s) === s;
-      const used = usedAliasNames(statements, checker);
-      const made = statements.map((s) => {
-        if (!checker || !ts.isImportEqualsDeclaration(s) || !isWritten(s)) return visit(s);
-        return used.has(s.name.text) && isDerivedAlias(s, checker) ? aliasVariable(s, factory) : s;
+      // The namespaces in it first: an alias that is a variable there reads those here.
+      const inside = statements.map((s) => visit(s));
+      const used = usedAliasNames(inside, checker);
+      const made = inside.map((s) => {
+        const isAlias = ts.isImportEqualsDeclaration(s) && isWritten(s);
+        return isAlias && used.has(s.name.text) ? aliasVariable(s, factory) : s;
       });
       return made.every((s, i) => s === statements[i])
         ? body

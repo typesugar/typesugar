@@ -1476,7 +1476,7 @@ class MacroTransformer {
       );
       cleanedStatements = withCompanionExports(
         this.ctx.factory,
-        this.ctx.typeChecker,
+        this.ctx.program,
         cleanedStatements
       );
     }
