@@ -15,6 +15,8 @@ const CASES: Record<string, string> = {
   module: `import a, { b as c } from "x"; import * as d from "./y"; import "z"; export {};`,
   reexports: `export * from "a"; export * as ns from "b"; export { c } from "c"; export type { D } from "d"; export type * from "e";`,
   importTypes: `type A = import("a").B; declare const c: typeof import("./c"); export default A;`,
+  clauses: `import a, * as b from "x"; import c, { type d as e, type f, default as g, type as h, as as i, type, type as, type type as j, } from "y"; import type k, { l } from "z"; import type { m } from "m"; import type * as n from "n"; import {} from "o"; import type, { p } from "p"; import { "a-b" as q, default as r } from "q";`,
+  exportClauses: `export { a, b as c, type d, type e as f, default, default as g, "a-b" as h, i as "c-d", type as type, } from "x"; export * as default from "y"; export * as "e-f" from "z"; export {} from "o"; export type { type } from "t";`,
   names: `import from from "from"; import type type from "type"; import type { type } from "t"; import type from "u";`,
   members: `export interface I { import(x: string): void; export: 1; module: 2; global: 3; import: 4; from: "no" }`,
   methods: `export declare class C { global(): { a: 1 }; module: { b: 2 }; import(): void }`,
@@ -107,6 +109,35 @@ describe("a declaration file parsed when it is read", () => {
         ...facts(once.getSourceFile(file.fileName)!),
       });
     }
+  });
+
+  it("knows the names that each statement imports or exports again", () => {
+    const names = (program: ts.Program, name: string) =>
+      (program.getSourceFile(name) as Internal).imports.map(({ parent }) => {
+        const elements = (of: readonly (ts.ImportSpecifier | ts.ExportSpecifier)[]) =>
+          of.map(({ propertyName, name }) => [propertyName?.text, name.text]);
+        if (ts.isImportDeclaration(parent)) {
+          const { importClause: clause } = parent;
+          const bindings = clause?.namedBindings;
+          const named =
+            bindings &&
+            (ts.isNamedImports(bindings) ? elements(bindings.elements) : bindings.name.text);
+          return ["import", clause && [clause.name?.text, named]];
+        }
+        if (!ts.isExportDeclaration(parent)) return ts.SyntaxKind[parent.kind];
+        const { exportClause: clause } = parent;
+        const named =
+          clause && (ts.isNamedExports(clause) ? elements(clause.elements) : clause.name.text);
+        return ["export", named];
+      });
+    for (const file of lazy.getSourceFiles().filter((f) => f.isDeclarationFile)) {
+      expect([file.fileName, names(lazy, file.fileName)]).toEqual([
+        file.fileName,
+        names(once, file.fileName),
+      ]);
+    }
+    expect(names(lazy, at("clauses"))[0]).toEqual(["import", ["a", "b"]]);
+    expect(lazy.getSourceFiles().filter(isParsed)).toEqual([]);
   });
 
   it("knows which of them are global names too", () => {

@@ -39,6 +39,7 @@ import {
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
+export { canHoldRefined } from "./refined-reach.js";
 import {
   BUILT_IN_EFFECTS,
   checkEffectAnnotations,

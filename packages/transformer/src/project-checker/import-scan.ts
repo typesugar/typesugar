@@ -172,16 +172,19 @@ class ModuleScan {
       return;
     }
     if (!isStatement || before === SyntaxKind.DotToken) return; // a property with that name
+    const names: string[] = [];
     if (!this.is(SyntaxKind.StringLiteral)) {
       while (!this.is(SyntaxKind.FromKeyword) || this.isName()) {
         if (this.is(SyntaxKind.EqualsToken)) return this.alias();
         if (this.is(SyntaxKind.EndOfFileToken)) unsure();
+        names.push(this.word());
         this.next();
       }
       if (this.next() !== SyntaxKind.StringLiteral) unsure();
     }
     const literal = this.literal();
-    setParents(ts.factory.createImportDeclaration(undefined, undefined, literal), literal);
+    const clause = names.length > 0 ? importClause(names) : undefined;
+    setParents(ts.factory.createImportDeclaration(undefined, clause, literal), literal);
     this.imported(literal);
     this.isModule ||= !this.isInDeclared;
   }
@@ -214,14 +217,21 @@ class ModuleScan {
     if (this.is(SyntaxKind.AsKeyword)) this.isAlsoGlobal ||= !this.isInDeclared;
     else this.isModule ||= !this.isInDeclared;
     if (this.is(SyntaxKind.TypeKeyword)) this.next();
+    const { factory } = ts;
+    let clause: ts.NamedExportBindings | undefined;
     if (this.is(SyntaxKind.OpenBraceToken)) {
+      const names: string[] = [];
       while (this.next() !== SyntaxKind.CloseBraceToken) {
         if (this.is(SyntaxKind.EndOfFileToken)) unsure();
+        names.push(this.word());
       }
       if (this.next() !== SyntaxKind.FromKeyword) return;
+      const of = specifiers(names).map((n) => factory.createExportSpecifier(false, ...n));
+      clause = factory.createNamedExports(of);
     } else if (this.is(SyntaxKind.AsteriskToken)) {
       if (this.next() === SyntaxKind.AsKeyword) {
         this.next();
+        clause = factory.createNamespaceExport(factory.createIdentifier(this.word()));
         this.next();
       }
       if (!this.is(SyntaxKind.FromKeyword)) unsure();
@@ -230,8 +240,7 @@ class ModuleScan {
     }
     if (this.next() !== SyntaxKind.StringLiteral) unsure();
     const literal = this.literal();
-    const { factory } = ts;
-    setParents(factory.createExportDeclaration(undefined, false, undefined, literal), literal);
+    setParents(factory.createExportDeclaration(undefined, false, clause, literal), literal);
     this.imported(literal);
   }
 
@@ -271,6 +280,14 @@ class ModuleScan {
     }
   }
 
+  /** A name, or a sign between names. */
+  private word(): string {
+    const { scanner } = this;
+    const isName =
+      scanner.isIdentifier() || scanner.isReservedWord() || this.is(SyntaxKind.StringLiteral);
+    return isName ? scanner.getTokenValue() : (ts.tokenToString(this.token) ?? unsure());
+  }
+
   private literal(): ts.StringLiteral {
     const literal = ts.factory.createStringLiteral(this.scanner.getTokenValue());
     this.place(literal);
@@ -283,6 +300,50 @@ class ModuleScan {
       end: this.scanner.getTokenEnd(),
     });
   }
+}
+
+/** Of `type a, { b, type c as d }`, or `* as a`. A string that is a name has no quotes here. */
+function importClause(words: readonly string[]): ts.ImportClause {
+  const { factory } = ts;
+  const isForTypes = words[0] === "type" && words.length > 1 && words[1] !== ",";
+  const [first, ...others] = isForTypes ? words.slice(1) : words;
+  const isName = first !== "{" && first !== "*";
+  const bindings = isName ? others.slice(1) : [first, ...others];
+  const named =
+    bindings[0] === "*"
+      ? factory.createNamespaceImport(factory.createIdentifier(bindings[2]))
+      : bindings[0] === "{"
+        ? factory.createNamedImports(
+            specifiers(bindings.slice(1, -1)).map((n) => factory.createImportSpecifier(false, ...n))
+          )
+        : undefined;
+  return factory.createImportClause(
+    undefined,
+    isName ? factory.createIdentifier(first) : undefined,
+    named
+  );
+}
+
+/** Of `a, type b, c as d, type e as f`: the name it had, if it gets another, and the one it has. */
+function specifiers(
+  words: readonly string[]
+): (readonly [ts.Identifier | undefined, ts.Identifier])[] {
+  const { factory } = ts;
+  const found: (readonly [ts.Identifier | undefined, ts.Identifier])[] = [];
+  let from = 0;
+  for (let i = 0; i <= words.length; i += 1) {
+    if (i < words.length && words[i] !== ",") continue;
+    // `type` can be a name too: only its place tells.
+    const names = words.slice(from, i);
+    const [name, , as] = names.length % 2 === 0 ? names.slice(1) : names;
+    from = i + 1;
+    if (name === undefined) continue; // after the last comma
+    found.push([
+      as === undefined ? undefined : factory.createIdentifier(name),
+      factory.createIdentifier(as ?? name),
+    ]);
+  }
+  return found;
 }
 
 function unsure(): never {

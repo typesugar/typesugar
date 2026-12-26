@@ -64,6 +64,12 @@ function bindingAmong(
   return undefined;
 }
 
+/** Is `name` something that its own file declares, and doesn't import? */
+export function isDeclaredHere(name: ts.Node): boolean {
+  const binding = ts.isIdentifier(name) && bindingOf(name);
+  return !!binding && !isImported(binding);
+}
+
 /** There a comment can declare a name. */
 const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
 
