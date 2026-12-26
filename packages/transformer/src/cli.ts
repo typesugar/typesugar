@@ -137,7 +137,7 @@ interface CliOptions {
   preprocessSources?: string[];
   outDir?: string;
   inPlace?: boolean;
-  /** `run`: keep the transformed files on disk for the next run */
+  /** `run`: where to keep the transformed files for the next run; `false` for not at all */
   cache?: boolean | string;
   /**
    * `"expanded"`: check the expanded program, through the shared policy
@@ -413,9 +413,9 @@ COMMANDS:
 OPTIONS:
   -p, --project <path>   Path to tsconfig.json (default: tsconfig.json)
   -v, --verbose          Enable verbose logging
-  --cache [dir]          Keep transformed files on disk for the next run
+  --cache <dir>          Where to keep transformed files for the next run
                          (default: .typesugar-cache/transforms) [run]
-  --no-cache             The default: overrides an earlier --cache [run]
+  --no-cache             Don't keep them, or use those that are kept [run]
   --check=expanded       Type-check the expanded program, every file, and report its
                          errors where they were written; an error only in generated
                          code is reported at the macro call [build/check/watch].
@@ -475,7 +475,7 @@ EXAMPLES:
   typesugar expand src/main.ts
   typesugar expand src/main.ts --full
   typesugar run examples/showcase.ts
-  typesugar run examples/showcase.ts --cache   # Cache for repeated runs
+  typesugar run examples/showcase.ts --no-cache
   typesugar init
   typesugar init --yes                         # non-interactive (CI / AI agent)
   typesugar init --yes --persona end-user --ai
@@ -1844,7 +1844,8 @@ async function run(options: CliOptions): Promise<void> {
   }
 
   loadProjectConfig(options.project);
-  if (options.cache) {
+  const diskCache = options.cache ?? true;
+  if (diskCache) {
     // Initialize hasher for faster content hashing
     await initHasher();
   }
@@ -1860,7 +1861,7 @@ async function run(options: CliOptions): Promise<void> {
   const pipeline = new TransformationPipeline(config.options, rootFiles, {
     verbose: options.verbose,
     transformerConfig: { warnMissingGuard: true },
-    ...(options.cache ? { diskCache: options.cache } : {}),
+    diskCache,
   });
 
   let macroErrorCount = 0;
