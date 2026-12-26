@@ -578,6 +578,8 @@ What follows is called on the result, as after `point.show()`: `extend(point).sh
 Another extension after a typeclass's method can be an error, as typesugar can't always tell what the
 method returns. Call it as a function then: `shout(extend(point).show())`.
 
+Where there is neither an instance nor an extension, `extend(value).method()` calls the value's own `method`. If it has none, or typesugar can't tell its type (`any`), the call is an error that says what is missing.
+
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a
 parameter instead (`S: Show<T> = implicit()`; see [Generic Functions](./typeclasses.md#generic-functions-implicit)).

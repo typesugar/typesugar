@@ -13,6 +13,7 @@ import {
   isKindAnnotation,
   transformHKTDeclaration,
   getOperatorCandidates,
+  getTypeclassesDeclaringMethod,
   resolveInstance,
   reportNearInstance,
   resolveOperatorInstance,
@@ -658,6 +659,65 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
+ * Report `node`, the `x.method()` that is left of `extend(x).method()` when no instance and no
+ * extension is found, unless `x` has the method itself: the call fails when it runs. TypeScript's
+ * error for it is hidden, as only typesugar knows which methods there are after `extend()`. A
+ * method of `x` that doesn't fit the call is an error of TypeScript's. Call it only after every
+ * method-call rewrite has declined without an error.
+ */
+export function reportNothingExtends(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  node: ts.CallExpression
+): void {
+  const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
+  const { typeChecker: checker } = ctx;
+  const method = name.text;
+  let value: ts.Expression = receiver;
+  // `extend(a ?? b).m()` is `(a ?? b).m()` by now.
+  while (ts.isParenthesizedExpression(value)) value = value.expression;
+  const text = isProgramNode(value) ? sourceTextOf(value) : "...";
+  const call = `extend(${text}).${method}()`;
+  // The checker can't be asked about a value that a macro made (CLAUDE.md).
+  const type = isProgramNode(value)
+    ? typeOfExpression(ctx, resolveExtensionFromImports)(value)
+    : undefined;
+  if (!type || !ctx.isTypeReliable(type)) {
+    ctx.reportError(
+      node,
+      `${call}: typesugar can't tell the type of the value, so it can't choose the instance or the ` +
+        `extension that '${method}' is of. Give the value a variable of its own, with a type ` +
+        `annotation, or call the function that you mean. If the value has a method '${method}' ` +
+        `itself, call that without extend().`
+    );
+    return;
+  }
+  const isName = ({ keyType }: ts.IndexInfo): boolean =>
+    (keyType.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)) === 0;
+  if (type.getProperty(method) || checker.getIndexInfosOfType(type).some(isName)) return;
+  const typeText = checker.typeToString(type);
+  const typeclasses = getTypeclassesDeclaringMethod(ctx.program, method).map(
+    ({ typeclass }) => typeclass.name
+  );
+  const missing =
+    typeclasses.length > 0
+      ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
+        `'${method}' that takes it`
+      : `there is no extension '${method}' in scope that takes it`;
+  const isMaybe = checker.getNonNullableType(type) !== type;
+  ctx.reportError(
+    node,
+    `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +
+      `it runs. ` +
+      (isMaybe ? `If it is the null or undefined in the type, check the value first. ` : "") +
+      `Import the instance or the extension that you mean` +
+      (typeclasses.length > 0
+        ? `, or declare the instance (@derive(${typeclasses[0]}) on the type, or @impl).`
+        : `.`)
+  );
+}
+
+/**
  * Report that `node` (`recv.method(...)`) stays a method call because the type of
  * its receiver can't be told, when an extension of that name is in scope: the
  * call may be meant for it, and TypeScript says nothing about a method of an
@@ -682,6 +742,8 @@ function reportUnknownReceiver(
   /** The part of the receiver that has no type. */
   { unknown, isAny, mayHaveOwn, declared }: Partial<Exclude<SugaredType, KnownType>>
 ): void {
+  // Always an error, which `reportNothingExtends` reports.
+  if (isExtendFallbackCall(node)) return;
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const checker = ctx.typeChecker;
   const env = extensionImportEnv(ctx);

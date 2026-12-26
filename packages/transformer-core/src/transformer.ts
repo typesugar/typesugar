@@ -22,6 +22,7 @@ import {
   buildImplicitScopeFromDecl,
   SpecializationCache,
   type ImplicitScope,
+  isExtendFallbackCall,
   isImportExtensionInScopeAt,
 } from "@typesugar/macros";
 
@@ -81,6 +82,7 @@ import {
   unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
+  errorCount,
 } from "./label-value.js";
 import { reportRetiredDirective, reportRetiredImports } from "./retired-names.js";
 
@@ -128,6 +130,7 @@ import {
   tryExpandTaggedTemplate as tryExpandTaggedTemplateFn,
   tryExpandTypeMacro as tryExpandTypeMacroFn,
   tryRewriteExtensionMethod as tryRewriteExtensionMethodFn,
+  reportNothingExtends,
   reportUnrewrittenSugaredReceiverCall,
   tryTransformHKTDeclaration as tryTransformHKTDeclarationFn,
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
@@ -1776,6 +1779,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const errorsBefore = isExtendFallbackCall(node) ? errorCount(this.ctx) : undefined;
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
@@ -1859,6 +1863,10 @@ class MacroTransformer {
         this.resolveExtensionFromImports.bind(this),
         node
       );
+      // `extend(x).m()`: what is reported by now is why nothing was found.
+      if (errorsBefore === errorCount(this.ctx)) {
+        reportNothingExtends(this.ctx, this.resolveExtensionFromImports.bind(this), node);
+      }
     }
 
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
