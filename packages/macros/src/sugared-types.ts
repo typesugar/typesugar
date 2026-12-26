@@ -29,7 +29,9 @@ import {
   isErrorType,
   isPrimitive,
   isSyntheticNode,
+  linkedType,
   skipWrappers,
+  type ChainLink,
 } from "@typesugar/core";
 import {
   isDeclaredAny,
@@ -117,9 +119,21 @@ export function sugaredType(host: SugaredTypeHost, expr: ts.Expression, steps = 
  */
 export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): SugaredType {
   const { expression: receiver } = call.expression;
-  const found = sugaredType(host, receiver);
+  const found = linkedFrom(host.checker, call.expression, sugaredType(host, receiver));
+  // `null` after a `?.`: nothing is ever there to call it on.
+  if (found.type && !saysWhatItIs(found.type)) return { unknown: receiver };
   if (!found.type || !mayHaveOwn(host.checker, found, call.expression)) return found;
   return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
+}
+
+/** `value`, that of the expression before `link`, as `link` has it: after a `?.`, it isn't missing. */
+function linkedFrom(checker: ts.TypeChecker, link: ChainLink, value: SugaredType): SugaredType {
+  if (!value.type || !(link.flags & ts.NodeFlags.OptionalChain)) return value;
+  const linked = <V extends Value>(v: V): V => ({ ...v, type: linkedType(checker, link, v.type) });
+  const couldBe = link.questionDotToken
+    ? value.couldBe?.filter((v) => !isNullish(v))
+    : value.couldBe;
+  return { ...linked(value), couldBe: couldBe?.length ? couldBe.map(linked) : value.couldBe };
 }
 
 /**
@@ -224,17 +238,16 @@ function typeOfParts(
     const ofPromise = (v: Value) => ({ ...v, type: checker.getAwaitedType(v.type) ?? v.type });
     return awaited.couldBe ? { ...awaited, couldBe: awaited.couldBe.map(ofPromise) } : awaited;
   }
-  // `a?.b.c()`: whether it is undefined is up to the whole chain, but for an extension's result.
-  const isOptional = (expr.flags & ts.NodeFlags.OptionalChain) !== 0;
-  if (isOptional && !isMethodCall(expr)) return { unknown: expr };
+  // Of `a?.b.c()`, what it is when nothing is missing. That it may be undefined is for the
+  // check of the expanded code to say: there is no asking the checker for that type.
   if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
-    const found = typeOf(expr.expression);
+    const found = linkedFrom(checker, expr, typeOf(expr.expression));
     if (!found.type) return found;
     const value = whole(checker, found);
     return partOf(value, (type) => memberType(host, expr, type));
   }
   if (isMethodCall(expr)) {
-    const receiver = typeOf(expr.expression.expression);
+    const receiver = linkedFrom(checker, expr.expression, typeOf(expr.expression.expression));
     if (!receiver.type) return receiver;
     if (mayHaveOwn(checker, receiver, expr.expression)) return { unknown: expr };
     // Asked first: an extension also stands in for a member that can't be
@@ -251,15 +264,14 @@ function typeOfParts(
       // `p.clone()` is what `p` is.
       return type === receiver.type ? { ...receiver, isDirect } : { type, isDirect };
     }
-    if (isOptional) return { unknown: expr };
     const value = whole(checker, receiver);
     return partOf(value, (type) => {
       const method = memberType(host, expr.expression, type);
-      return method && returnTypeOf(checker, expr, method);
+      return method && returnTypeOf(checker, expr, linkedType(checker, expr, method));
     });
   }
   if (ts.isCallExpression(expr)) {
-    const callee = typeOf(expr.expression);
+    const callee = linkedFrom(checker, expr, typeOf(expr.expression));
     return callee.type ? partOf(callee, (type) => returnTypeOf(checker, expr, type)) : callee;
   }
   if (ts.isIdentifier(expr)) {
@@ -347,7 +359,8 @@ function memberType(
     else if (!(key.flags & ts.TypeFlags.StringLike)) return undefined;
   }
   const property = name === undefined ? undefined : checker.getPropertyOfType(type, name);
-  if (property) return checker.getTypeOfSymbolAtLocation(property, access);
+  // As declared: with `exactOptionalPropertyTypes`, that of one at a place says nothing of a missing one.
+  if (property) return checker.getTypeOfSymbol(property);
   const element =
     checker.getIndexTypeOfType(type, kind) ?? checker.getIndexTypeOfType(type, ts.IndexKind.String);
   // It can be undefined, and there is no asking the checker for that type.
@@ -455,7 +468,8 @@ export function isMadeWithSugar(
   };
   const isSugar = (call: MethodCall): boolean => {
     const type = checker.getTypeAtLocation(call.expression.expression);
-    return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, type);
+    const linked = linkedType(checker, call.expression, type);
+    return !(type.flags & ts.TypeFlags.Any) && isRewritten(call, linked);
   };
   /** `pick(users.sortBy(f))`, unless `pick` is declared to return `any`. */
   const takesOne = (call: ts.CallExpression | ts.NewExpression): boolean =>

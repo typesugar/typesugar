@@ -26,6 +26,7 @@ import {
   rewrittenArgumentCount,
   tagParts,
   type MacroContext,
+  linkedType,
 } from "@typesugar/core";
 import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
@@ -224,7 +225,7 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
   const { typeChecker: checker, program } = host;
   const name = access.name.text;
   const sourceFile = access.getSourceFile();
-  const type = checker.getTypeAtLocation(access.expression);
+  const type = linkedType(checker, access, checker.getTypeAtLocation(access.expression));
   const receiver = checker.getNonNullableType(type);
   if (receiver.flags & ts.TypeFlags.Never) return false;
   // What a supplied member returned (`const d = (3).plus(1); d.plus(n)`), or a part of it: the

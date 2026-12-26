@@ -72,6 +72,7 @@ compiler.
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
+| [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
 
 ## Derive
 

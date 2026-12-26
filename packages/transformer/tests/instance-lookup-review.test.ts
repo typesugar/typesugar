@@ -760,6 +760,21 @@ export const merge = summon<Merge<Dog, Dog>>();
     expect(code).toContain("merge = dogDog");
   });
 
+  // The judge found this one: the tag alone has the types, and the instance was compared by its text.
+  it.each(["Conv<number>", "Conv<number, number>"])("serves a narrower type too: %s", (tag) => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+enum Color { Red, Blue }
+/** @typeclass */ interface Conv<A, B = number> { to(a: A): B; from(b: B): A }
+/** @impl ${tag} */
+export const forNumber = { to: (a: number): number => a, from: (b: number): number => b };
+export const conv = summon<Conv<Color.Red, number>>();
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("conv = forNumber");
+  });
+
   it("is found under the name that another module exports it by", () => {
     const { code, said } = mainOf({
       "deep.ts": `import type { Eq } from "@typesugar/std";

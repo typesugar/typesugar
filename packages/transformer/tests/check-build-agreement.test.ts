@@ -1453,3 +1453,101 @@ export const size = (c: Circled) => c.z;
     });
   }
 );
+
+// What a `?.` before a call that is rewritten means is tested in transformer-core
+// (optional-chain.test.ts). Here: the commands agree, also where TypeScript
+// writes `?.` itself for an older target.
+describe.skipIf(!hasBuild).each(["ES2022", "ES2019", "ES2015"])(
+  "a rewritten call after a ?., for %s",
+  (target) => {
+    let dir: string;
+    beforeAll(() => {
+      dir = makeProject(
+        {
+          "src/people.ts": `export interface User { readonly name: string; readonly boss?: User }
+export const calls: string[] = [];
+export function find(name: string): User | undefined {
+  calls.push("find " + name);
+  return name ? { name, boss: { name: "Bo" } } : undefined;
+}
+export function label(self: User, mark = "!"): string { return self.name + mark; }
+export function chief(self: User): User | undefined { return self.boss; }
+export function marks(): string { calls.push("marks"); return "?"; }
+`,
+          "src/main.ts": `import { calls, find, marks, type User } from "./people.js";
+/** @extension */
+import { label, chief } from "./people.js";
+/** @extension */
+import * as People from "./people.js";
+import { Some, None, type Option } from "@typesugar/fp";
+export const found = find("Ann")?.label(marks()).length;
+export const missing = find("")?.label(marks()).length;
+export const up = (u?: User) => u?.chief()?.chief()?.label() ?? u?.boss?.label().trim();
+export class Named { first = find("Cy")?.boss?.label(); }
+export const upper = (o?: Option<string>) => o?.map((s) => s.toUpperCase()).getOrElse(() => "none");
+const seen = [found, missing, up(find("Di")), up(), new Named().first, upper(Some("a")), upper(None), upper()];
+console.log(JSON.stringify([seen.map(String), calls]));
+`,
+        },
+        { target, declaration: true, noUnusedLocals: true }
+      );
+      dirs.push(dir);
+    });
+
+    it("check and check --strict pass, and the build runs", () => {
+      for (const args of [[], ["--strict"]]) {
+        const { status, output } = cli(dir, "check", ...args);
+        expect(output).toContain("People");
+        expect(output.match(/error TS\d+/g), output).toHaveLength(1);
+        expect(status).toBe(1);
+      }
+      cli(dir, "build");
+      const { output } = run(dir, "main.js");
+      expect(JSON.parse(output)).toEqual([
+        ["4", "undefined", "Bo!", "undefined", "Bo!", "A", "none", "undefined"],
+        ["find Ann", "marks", "find ", "find Di", "find Cy"],
+      ]);
+    });
+
+    it("the declarations say that the result may be missing", () => {
+      const dts = fs.readFileSync(path.join(dir, "out", "main.d.ts"), "utf-8");
+      expect(dts).toContain("found: number | undefined");
+      expect(dts).toContain("(u?: User) => string | undefined");
+      expect(dts).toContain("first: string | undefined");
+      expect(dts).toContain("(o?: Option<string>) => string | undefined");
+    });
+  }
+);
+
+describe.skipIf(!hasBuild)("an error in a chain with a rewritten call", () => {
+  it("is where TypeScript has it for a method", () => {
+    const dir = makeProject({
+      "src/main.ts": `interface User { readonly name: string; readonly boss?: User }
+/** @extension */
+function label(self: User): string { return self.name + "!"; }
+/** @extension */
+function chief(self: User): User | undefined { return self.boss; }
+/** @extension */
+function tag(self: User, name: string, n: number): string;
+/** @extension */
+function tag(self: User, n: number, name: string): string;
+function tag(self: User, ...args: unknown[]): string { return label(self) + args; }
+export const awaited = async (u?: User) => (await u)?.label().length + 1;
+export const found = (us: User[]) => us.find((u) => u.name)?.label().length + 1;
+export const further = (u?: User) => u?.chief()?.label().length + 1;
+export const tagged = (u?: User) => u?.tag("a", "b");
+export const written = (us: User[]) => us.find((u) => u.name)?.tag("a", "b");
+`,
+    });
+    dirs.push(dir);
+    const { output } = cli(dir, "check", "--strict");
+    const places = [...output.matchAll(/\((\d+),(\d+)\): error (TS\d+)/g)].map((m) => m.slice(1));
+    expect(places).toEqual([
+      ["11", "44", "TS2532"],
+      ["12", "38", "TS2532"],
+      ["13", "38", "TS2532"],
+      ["14", "40", "TS2769"],
+      ["15", "64", "TS2769"],
+    ]);
+  });
+});

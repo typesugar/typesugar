@@ -2820,8 +2820,10 @@ export class TransformationPipeline {
           specifiersIn: (file) => this.specifiersIn(file),
           leadsTo: (file, spec, mode) => {
             const given = this.host.resolutionGiven(file, spec, mode);
+            if (given?.module || (given && this.ambientModules().has(spec)))
+              return pathOf(given.module);
             // A file may have been added since the Program was made.
-            return pathOf(given?.module) ?? this.leadsTo(file, spec, mode);
+            return this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),
         },
