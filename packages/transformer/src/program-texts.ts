@@ -131,6 +131,26 @@ export function writeProgramCalls(
   }
 }
 
+/**
+ * Has `host` keep the files that it parses, so that a program made after another only has those
+ * parsed that a rewrite changed. Returns what forgets some, by `key` of their names.
+ */
+export function keepParsedFiles(
+  host: ts.CompilerHost,
+  key: (fileName: string) => string
+): (changed: Iterable<string>) => void {
+  const kept = new Map<string, ts.SourceFile | undefined>();
+  const parse = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, ...rest) => {
+    const at = key(fileName);
+    if (!kept.has(at)) kept.set(at, parse(fileName, ...rest));
+    return kept.get(at);
+  };
+  return (changed) => {
+    for (const file of changed) kept.delete(file);
+  };
+}
+
 function after(labels: TextRewrite | undefined, written: WrittenFile): TextRewrite {
   const { source } = written;
   const original = labels?.original ?? written.original;

@@ -34,7 +34,7 @@ import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rew
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
-import { rewriteProgramTexts } from "./program-texts.js";
+import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { WrittenTexts } from "./written-texts.js";
@@ -343,11 +343,13 @@ function emitProjectDeclarations(
   const served = new Map<string, string>();
   const host = createPreprocessingHost(jsOptions, served, kinds);
   const key = (fileName: string): string => path.resolve(fileName);
+  const forget = keepParsedFiles(host, key);
   const { program, rewrites } = rewriteProgramTexts(
     ts.createProgram(parsed.fileNames, jsOptions, host),
     key,
     (found, old) => {
       for (const [file, { source }] of found) served.set(file, source);
+      forget(found.keys());
       return ts.createProgram(parsed.fileNames, jsOptions, host, old);
     },
     opts.verbose

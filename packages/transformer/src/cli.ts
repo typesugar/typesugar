@@ -54,6 +54,7 @@ import {
   labelExpressionHints,
 } from "./label-expression-gate.js";
 import {
+  keepParsedFiles,
   rewriteLabelExpressions,
   rewriteProgramTexts,
   type TextRewrite,
@@ -659,6 +660,12 @@ function nothingChecked(project: string, references: readonly string[]): ts.Diag
   };
 }
 
+/** What TypeScript's own types leave out of a builder. */
+interface ResumedBuilder {
+  /** Undefined where the builder comes from a `.tsbuildinfo`: its `getProgram` throws. */
+  getProgramOrUndefined(): ts.Program | undefined;
+}
+
 /** Makes programs whose macros ask the checker that the project's config names, each added to `made`. */
 const createPrograms =
   (
@@ -820,6 +827,7 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
+  const forgetParsed = keepParsedFiles(host, (f) => path.resolve(f));
   const programs: ts.Program[] = [];
   const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
   const programAsRead = createProgram();
@@ -840,6 +848,7 @@ function build(options: CliOptions): void {
     (f) => path.resolve(f),
     (found, old) => {
       for (const [resolved, rw] of found) preprocessedFiles.set(resolved, rw.source);
+      forgetParsed(found.keys());
       return createProgram(old);
     },
     options.verbose
@@ -1585,8 +1594,9 @@ function watch(options: CliOptions): void {
         configFileParsingDiagnostics: errors,
       });
     const served = new Map<string, string>();
+    const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
     const written = writeProgramCalls(
-      create(writtenFiles.releasing(hostObj), oldProgram?.getProgram()),
+      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined()),
       canonical,
       comprehensionRewrites,
       (found, old) => {
