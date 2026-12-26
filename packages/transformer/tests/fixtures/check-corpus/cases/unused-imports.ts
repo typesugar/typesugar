@@ -1,4 +1,4 @@
-// ExtensionImport and JSDocDeriveImport, under the corpus's noUnusedLocals:
+// JSDocDeriveImport, under the corpus's noUnusedLocals:
 // an import used only through an extension call, or only by a JSDoc macro tag
 // (what it lists, or the macro itself), is used; an import nothing uses is
 // still reported, one that only shares a tag's name included.

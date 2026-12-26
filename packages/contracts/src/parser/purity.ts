@@ -29,6 +29,8 @@ import {
   isSyntheticNode,
   recordCrossFileRead,
   type MacroContext,
+  isWrittenChain,
+  sourceTextOf,
 } from "@typesugar/core";
 import type { ContractBlockDiagnostic } from "./predicate.js";
 import {
@@ -75,7 +77,7 @@ type PropertyRead = ts.PropertyAccessExpression | ts.ElementAccessExpression | t
 
 function text(node: ts.Node): string {
   try {
-    const t = node.getText();
+    const t = sourceTextOf(node);
     return t.length > 60 ? `${t.slice(0, 57)}...` : t;
   } catch {
     return "this expression"; // synthesized: no source text
@@ -112,6 +114,7 @@ function impuritiesIn(root: ts.Node, resolver: Resolver): Impurity[] {
       if (resolver.runsAtBuild(node)) return;
       const why = resolver.impureCall(node);
       if (why) error(node, why);
+      if (isWrittenChain(node)) return node.arguments.forEach(visit);
     } else if (ts.isForOfStatement(node) || ts.isSpreadElement(node)) {
       if (!resolver.reiterable(node.expression)) usesUp(node, node.expression);
     } else if (ts.isArrayBindingPattern(node)) {

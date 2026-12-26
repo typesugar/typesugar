@@ -134,6 +134,20 @@ import type { Label } from "lib/tc";
 export const i = summon<Label<string>>();
 `;
 
+/** Functions for `METHOD` to call as methods. */
+const OPS: Texts = {
+  "src/ops.ts": `import { implicit } from "typesugar";
+import type { Label } from "lib/tc";
+${EQ}export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
+export const label = <A,>(self: A, L: Label<A> = implicit()): string => L.of();
+`,
+};
+const METHOD = `import "typesugar/required";
+import { label, same } from "./ops.js";
+import "./by.js";
+void [label, same];
+`;
+
 /** How a module can pass on what `deep.ts` has: `one`, and `two` or `three`. */
 const PASSED_ON: Record<string, Texts> = {
   "`export { x } from`": { "src/by.ts": 'export { one, two } from "./deep.js";\n' },
@@ -497,6 +511,40 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
     links: LINK,
     edit: { "../lib/text.ts": `${LISTS}export const words: Label<string[]> = null!;\n` },
     after: "warning 9054:",
+  },
+  // Calls that are written as a method, which the program has as calls of the function.
+  "a constant gets a tag, for a call that is written as a method": {
+    files: {
+      ...OPS,
+      "src/main.ts": `${METHOD}export const eq = "a".same("b");\n`,
+      "src/by.ts": caseless(""),
+    },
+    edit: { "src/by.ts": caseless(TAG) },
+    before: '"b", eqString)',
+    after: '"b", caseless)',
+  },
+  "a constant without a tag comes, for a call that is written as a method: TS9054": {
+    files: {
+      ...OPS,
+      "src/main.ts": `${METHOD}export const eq = ["a"].same(["b"]);\n`,
+      "src/by.ts": "export const other = 1;\n",
+    },
+    edit: { "src/by.ts": `${EQ}export const lines: Eq<string[]> = ${SAME};\n` },
+    after: "warning 9054:",
+  },
+  "another file starts to import the typeclass's package, for a call that is written as a method": {
+    files: {
+      ...LIB,
+      ...OPS,
+      "../lib/index.ts": label("plain"),
+      "src/main.ts": `${METHOD}export const l = "a".label();\n`,
+      "src/by.ts": "export const other = 1;\n",
+      "src/other.ts": "export const z = 1;\n",
+    },
+    links: LINK,
+    edit: { "src/other.ts": 'export * from "lib";\n' },
+    before: "error 9001:",
+    after: '"a", plain)',
   },
   // Declarations that no import leads to.
   "a file adds an instance to a module": {

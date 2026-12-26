@@ -72,12 +72,14 @@ export interface RewrittenCall {
 
 /** An expression's type, or the innermost part of it that has none. */
 export type SugaredType =
-  | (KnownType & { unknown?: undefined; isAny?: undefined; declared?: undefined })
+  | (KnownType & Partial<Record<"unknown" | "isAny" | "mayHaveOwn" | "declared", undefined>>)
   | (Partial<Record<keyof KnownType, undefined>> & {
       unknown: ts.Expression;
       /** What the part reads or calls is declared to be `any`. */
       isAny?: boolean;
-      /** The type that programs rely on (`KnownType.isDirect`), of a value that may have the method. */
+      /** Something that the value could be has the method that is called on it. */
+      mayHaveOwn?: boolean;
+      /** The type that programs rely on (`KnownType.isDirect`), of a value that `mayHaveOwn`. */
       declared?: ts.Type;
     });
 
@@ -123,7 +125,11 @@ export function sugaredReceiverType(host: SugaredTypeHost, call: MethodCall): Su
   // `null` after a `?.`: nothing is ever there to call it on.
   if (found.type && !saysWhatItIs(found.type)) return { unknown: receiver };
   if (!found.type || !mayHaveOwn(host.checker, found, call.expression)) return found;
-  return { unknown: receiver, declared: found.isDirect ? found.type : undefined };
+  return {
+    unknown: receiver,
+    mayHaveOwn: true,
+    declared: found.isDirect ? found.type : undefined,
+  };
 }
 
 /** `value`, that of the expression before `link`, as `link` has it: after a `?.`, it isn't missing. */
@@ -304,6 +310,25 @@ function whole(checker: ts.TypeChecker, value: KnownType): KnownType {
   const [one, ...others] = value.couldBe.filter((v) => !isNullish(v));
   if (!one || others.length > 0 || isAny(one.type) || one.isUnreadArray) return value;
   return { type: checker.getNonNullableType(one.type), parameters: one.parameters };
+}
+
+/**
+ * The type of what the variable `expr` is set to somewhere, where it has none of its own:
+ * `let v; v = p; while (…) v = v.next();` is `any` for as long as `v.next()` is.
+ */
+export function assignedType(checker: ts.TypeChecker, expr: ts.Expression): ts.Type | undefined {
+  const decl =
+    ts.isIdentifier(expr) && !isSyntheticNode(expr)
+      ? checker.getSymbolAtLocation(expr)?.valueDeclaration
+      : undefined;
+  if (!decl || !ts.isVariableDeclaration(decl) || decl.type) return undefined;
+  return assignmentsTo(checker, decl)
+    .flatMap(({ target, by }) =>
+      ts.isBinaryExpression(by) && by.left === target ? [checker.getTypeAtLocation(by.right)] : []
+    )
+    .find(
+      (type) => !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+    );
 }
 
 /** What the variable `decl` is given another value by. */

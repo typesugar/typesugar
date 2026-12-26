@@ -33,7 +33,9 @@ import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/cor
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
+import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
@@ -381,8 +383,26 @@ function emitProjectDeclarations(
 
   const jsOptions = withoutDeclarations({ ...parsed.options, noEmit: true }, configDir);
   const kinds = new Map<string, string>();
-  const host = createPreprocessingHost(jsOptions, kinds);
-  const program = ts.createProgram(parsed.fileNames, jsOptions, host);
+  const served = new Map<string, string>();
+  const host = createPreprocessingHost(jsOptions, served, kinds);
+  const key = (fileName: string): string => path.resolve(fileName);
+  const forget = keepParsedFiles(host, key);
+  const { program, rewrites } = rewriteProgramTexts(
+    ts.createProgram(parsed.fileNames, jsOptions, host),
+    key,
+    (found, old) => {
+      for (const [file, { source }] of found) served.set(file, source);
+      forget(found.keys());
+      return ts.createProgram(parsed.fileNames, jsOptions, host, old);
+    },
+    opts.verbose
+  );
+  // Everything is reported in the text as written.
+  const texts = new WrittenTexts(rewrites, kinds, key);
+  const ofLabels = (): ts.Diagnostic[] => [
+    ...texts.labelDiagnostics(program),
+    ...texts.diagnostics(labelExpressionHints(program, opts.verbose)),
+  ];
 
   const macroDiagnostics: ts.Diagnostic[] = [];
   const transformerFactory = macroTransformerFactory(program, {
@@ -427,19 +447,19 @@ function emitProjectDeclarations(
   if (makeProgram) {
     const expanded = expandProgramSources(program, transformerFactory);
     let program7: ProgramOf7 | undefined;
-    const texts = new WrittenTexts(new Map(), kinds, (f) => path.resolve(f));
-    const { diagnostics } = checkExpandedProgram({
+    const checked = checkExpandedProgram({
       program,
       host,
       rootNames: parsed.fileNames,
       options: jsOptions,
       expanded,
-      key: (f) => path.resolve(f),
+      key,
       written: (k) => texts.of(k),
       macroDiagnostics,
       filterDiscarded: (ds) => filterByRules(ds, program),
       makeProgram: (request) => (program7 = makeProgram(request)),
     });
+    const diagnostics = [...ofLabels(), ...checked.diagnostics];
     const result = resultOf(diagnostics);
     if (result.errorCount > 0) return result;
     for (const { fileName, text, sourceFileName } of program7!.declarations()) {
@@ -468,7 +488,10 @@ function emitProjectDeclarations(
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
+  const diagnostics = [
+    ...ofLabels(),
+    ...texts.diagnostics([...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics]),
+  ];
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;
   const emitted = emitExpandedDeclarations({
@@ -479,24 +502,31 @@ function emitProjectDeclarations(
     writeFile: (fileName, text, bom, _onError, sources) =>
       write(fileName, text, bom, sources?.length === 1 ? sources[0].fileName : undefined),
   });
-  return resultOf([...diagnostics, ...emitted.diagnostics]);
+  for (const d of emitted.diagnostics) {
+    // In a file that the macros changed, it is in the text of the expansion.
+    const isExpanded = d.file && expanded.has(key(d.file.fileName));
+    diagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
+  }
+  return resultOf(diagnostics);
 }
 
 /**
- * A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. The text
- * as written of the files it changes is added to `written`.
+ * A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. The
+ * text as written of a file that it changes goes to `kinds`; a text in `served` comes first.
  */
 function createPreprocessingHost(
   options: ts.CompilerOptions,
-  written: Map<string, string>
+  served: ReadonlyMap<string, string>,
+  kinds: Map<string, string>
 ): ts.CompilerHost {
   const host = createProjectHost(options);
   const readFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
-    const text = readFile(fileName);
-    if (text === undefined) return text;
+    const file = path.resolve(fileName);
+    const text = served.get(file) ?? readFile(fileName);
+    if (text === undefined || served.has(file)) return text;
     const rewritten = preprocessHKTForProgram(fileName, text);
-    if (rewritten !== undefined) written.set(path.resolve(fileName), text);
+    if (rewritten !== undefined) kinds.set(file, text);
     return rewritten ?? text;
   };
   return host;

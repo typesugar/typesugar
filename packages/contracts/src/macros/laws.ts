@@ -36,6 +36,7 @@ import {
   defineRetiredDecorator,
   globalRegistry,
   ownTestFunctionInScope,
+  sourceTextOf,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 
@@ -91,7 +92,7 @@ export const lawsMacro = defineExpressionMacro({
 
 function safeText(node: ts.Node): string {
   try {
-    return node.getText();
+    return sourceTextOf(node);
   } catch {
     return "<expression>";
   }

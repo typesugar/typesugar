@@ -6,6 +6,7 @@
  */
 
 import * as ts from "typescript";
+import { sourceTextOf } from "@typesugar/core";
 
 /**
  * A parsed contract condition.
@@ -149,7 +150,7 @@ export function expressionToCondition(
 
 function safeText(expr: ts.Expression): string {
   try {
-    const text = expr.getText?.();
+    const text = sourceTextOf(expr);
     if (text) return text;
   } catch {
     // Synthesized nodes have no source text.

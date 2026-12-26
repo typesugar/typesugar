@@ -1,40 +1,23 @@
 /**
  * A call of a same-file `@extension` object's function inside a macro's label
- * block, above the object (PEP-070 D6). A comprehension's expansion puts the
+ * block, above the object (PEP-070 D6), where the program isn't written with
+ * function calls (ts-patch, the playground). A comprehension's expansion puts the
  * call in a callback, so it is not reported as running before the object is
- * initialized; any other block runs where it is written. Lives here, not with
- * the other tests of the object form, because `transformer-core` has neither
- * std's label macros nor the rewrite of a block in expression position.
+ * initialized; any other block runs where it is written. Everywhere else TypeScript
+ * sees `Ops.triple(7)`, and says so itself (TS2448). Lives here, not with
+ * the other tests of the object form, because `transformer-core` doesn't have
+ * std's label macros.
  */
-import { describe, it, expect, beforeAll } from "vitest";
-import type * as ts from "typescript";
+import { describe, it, expect } from "vitest";
 import "@typesugar/std/macros";
-import { transformCode } from "@typesugar/transformer";
-import { defineLabeledBlockMacro, globalRegistry } from "@typesugar/core";
+import { transformCode } from "@typesugar/transformer-core";
+import { transformCode as withFunctionCalls } from "@typesugar/transformer";
 
-const NOW = "@pep070-d6/now/syntax";
 const OBJECT = `
 /** @extension */
 const Ops = { triple: (n: number) => n * 3 };
 export {};
 `;
-
-beforeAll(() => {
-  // A block macro that is no comprehension, for expression position.
-  globalRegistry.register(
-    defineLabeledBlockMacro({
-      name: "pep070Now",
-      label: "now",
-      syntaxModule: NOW,
-      expandExpression: (_ctx, main) => {
-        const { statement } = main as unknown as {
-          statement: { statements: Array<{ expression: ts.Expression }> };
-        };
-        return statement.statements[0].expression;
-      },
-    })
-  );
-});
 
 let n = 0;
 const errorsOf = (body: string, imports: string) =>
@@ -57,8 +40,6 @@ describe("a call in a label block above the @extension object", () => {
       `par: { a << ${P("1")}; b << ${P("2")}; } pure: { void (a + b + (3).triple()); }`,
       DO,
     ],
-    ["yield: of a value", `export const r = seq: { a << ${P("1")}; } yield: a + (3).triple()`, DO],
-    ["a value in a call", `void [seq: { a << ${P("1")}; } yield: a + (3).triple()];`, DO],
     [
       "a renamed label",
       `go: { a << ${P("1")}; } yield: { void (a + (3).triple()); }`,
@@ -73,12 +54,6 @@ describe("a call in a label block above the @extension object", () => {
       "match:",
       `match: switch (7 as number) { case 7: (7).triple(); break; default: }`,
       `import "@typesugar/std/syntax/match";\n`,
-    ],
-    ["another macro's block, as a value", `void [now: { (7).triple(); }];`, `import "${NOW}";\n`],
-    [
-      "another macro's block that awaits, as a value",
-      `void [now: { await Promise.resolve((7).triple()); }];`,
-      `import "${NOW}";\n`,
     ],
     // Without the import these are ordinary labels.
     ["a block labelled let:", `{ seq: { (7).triple(); } }`, ``],
@@ -96,5 +71,10 @@ describe("a call in a label block above the @extension object", () => {
     expect(errorsOf(body, imports)).toContainEqual(
       expect.stringMatching(/runs before 'Ops' is initialized/)
     );
+  });
+
+  it("is a function call for TypeScript otherwise", () => {
+    const { code } = withFunctionCalls(`(7).triple();${OBJECT}`, { fileName: "pep070-d6.ts" });
+    expect(code).toContain("Ops.triple((7));");
   });
 });

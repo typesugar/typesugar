@@ -73,6 +73,7 @@ import {
   globalRegistry,
   isSyntheticNode,
   type MacroContext,
+  sourceTextOf,
 } from "@typesugar/core";
 import {
   analyzePattern,
@@ -202,7 +203,7 @@ function isConstantName(e: ts.Expression): boolean {
 
 /** The source text of `node` for a message (a synthetic node has none). */
 function sourceText(node: ts.Node): string {
-  return isSyntheticNode(node) ? "this value" : node.getText();
+  return isSyntheticNode(node) ? "this value" : sourceTextOf(node);
 }
 
 /**

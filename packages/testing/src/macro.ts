@@ -28,6 +28,8 @@ import {
   ownTestFunctionInScope,
   writtenFormOf,
   type MacroContext,
+  sourceRangeOf,
+  sourceTextOf,
 } from "@typesugar/core";
 
 import { constStatement, dataToExpression, iife, runtimeRef } from "./codegen.js";
@@ -105,8 +107,8 @@ function instrumentAssertion(
   sourceFile: ts.SourceFile,
   values: ts.Identifier
 ): { instrumented: ts.Expression; positions: number[] } {
-  const exprStart = source.getStart(sourceFile);
-  const exprEnd = source.getEnd();
+  const [exprStart, exprEnd] = [source.getStart(sourceFile), source.getEnd()];
+  const shownStart = sourceRangeOf(source, sourceFile).pos;
   const positions: number[] = [];
 
   // `expr` has already been macro-expanded (assert is `expandArgumentsFirst`).
@@ -166,11 +168,9 @@ function instrumentAssertion(
   const displayOffset = (n: ts.Expression): number => {
     const src = sourceOf(n) ?? n;
     // A child can still lack a position when `src` was given its own by hand.
-    const offset = (part: ts.Node, at: "start" | "end" = "start"): number => {
+    const offset = (part: ts.Node, at: "pos" | "end" = "pos"): number => {
       const from = isSyntheticNode(part) ? src : part;
-      return (
-        (from === part && at === "end" ? from.getEnd() : from.getStart(sourceFile)) - exprStart
-      );
+      return sourceRangeOf(from, sourceFile)[from === part ? at : "pos"] - shownStart;
     };
     let access: ts.Node = src;
     if (ts.isCallExpression(src)) {
@@ -183,7 +183,8 @@ function instrumentAssertion(
     if (ts.isElementAccessExpression(access)) return offset(access.expression, "end");
     if (ts.isBinaryExpression(src)) return offset(src.operatorToken);
     if (ts.isConditionalExpression(src)) return offset(src.questionToken);
-    return offset(src);
+    // `same` of `p.same(q)`, which is `same(p, q)` here.
+    return offset(ts.isIdentifier(access) ? access : src);
   };
 
   // An erased read is the link it was written as.
@@ -369,7 +370,7 @@ export const assertMacro = defineExpressionMacro({
         sourceFile,
         values
       ));
-      exprSource = source.getText(sourceFile);
+      exprSource = sourceTextOf(source, sourceFile);
     }
 
     const isYield = (n: ts.Node) => ts.isYieldExpression(n);
@@ -442,7 +443,7 @@ function caseLabel(
   return Array.from(values, ([name, value]) => {
     const text = isSyntheticNode(value)
       ? printer.printNode(ts.EmitHint.Expression, value, ctx.sourceFile)
-      : value.getText(ctx.sourceFile);
+      : sourceTextOf(value, ctx.sourceFile);
     return `${name === undefined ? "" : `${name}=`}${text.replace(/\s+/g, " ")}`;
   }).join(", ");
 }
@@ -597,7 +598,7 @@ export const assertSnapshotMacro = defineExpressionMacro({
     const factory = ctx.factory;
 
     // Capture the source text of the expression at compile time
-    const exprSource = isSyntheticNode(expr) ? "<expression>" : expr.getText(ctx.sourceFile);
+    const exprSource = isSyntheticNode(expr) ? "<expression>" : sourceTextOf(expr, ctx.sourceFile);
 
     // The label is part of the snapshot KEY, so it must be stable across
     // machines and edits: a project-relative path (not the absolute path of

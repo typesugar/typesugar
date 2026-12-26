@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
-import { typeToPortableTypeNode } from "../src/portable-type-node.js";
+import { sourceSpecifierExtension, typeToPortableTypeNode } from "../src/portable-type-node.js";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -112,5 +112,15 @@ describe("the relative specifier for a type in another source file", () => {
     const { specifier, resolvesTo, declaredIn } = specifierFor(ext, importExt, options);
     expect(specifier).toBe(expected);
     expect(resolvesTo).toBe(declaredIn);
+  });
+
+  it("has the extension that Node.js needs also where `module` alone says so", () => {
+    const extensionFor = (options: ts.CompilerOptions): string =>
+      sourceSpecifierExtension("/src/shapes.ts", undefined, options);
+    expect(extensionFor({ module: ts.ModuleKind.NodeNext })).toBe(".js");
+    expect(extensionFor({ module: ts.ModuleKind.Node16 })).toBe(".js");
+    expect(extensionFor(NODENEXT)).toBe(".js");
+    expect(extensionFor(BUNDLER)).toBe("");
+    expect(extensionFor({ module: ts.ModuleKind.CommonJS })).toBe("");
   });
 });

@@ -67,12 +67,13 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `match-chain.ts`         | MacroCallChain                                             | `check-build-agreement.test.ts`         |
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
-| `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)            | `check-build-agreement.test.ts`         |
-| `extension-objects.ts`   | ExtensionMethodCall, ExtensionImport                       | new (PEP-070)                           |
+| `extension-methods.ts`   | none; TypeScript is given the function calls (helper module `logger.ts`) | `check-build-agreement.test.ts` |
+| `extension-objects.ts`   | none; the same                                             | new (PEP-070)                           |
+| `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
 | `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
-| `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
+| `unused-imports.ts`      | JSDocDeriveImport                                          | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |

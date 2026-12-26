@@ -55,6 +55,24 @@ export function reportUnfilledDefaults(
   });
 }
 
+/**
+ * Has the function with `signature` a default that calls `implicit()`, in whatever way? Then a
+ * call of it is one to fill in, or to report something about.
+ */
+export function mayRunImplicit(checker: ts.TypeChecker, signature: ts.Signature): boolean {
+  const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+  if (!decl?.parameters) return false;
+  const hasDefault = ({
+    name,
+    initializer,
+  }: ts.ParameterDeclaration | ts.BindingElement): boolean =>
+    isImplicitDefault(initializer, checker) ||
+    unfilledDefault(initializer, checker) !== undefined ||
+    (!ts.isIdentifier(name) &&
+      name.elements.some((element) => !ts.isOmittedExpression(element) && hasDefault(element)));
+  return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(hasDefault));
+}
+
 /** Report the argument for `param` that is `undefined`, or may be: then the default runs. */
 function reportUndefined(
   ctx: MacroContext,
