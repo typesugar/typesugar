@@ -116,6 +116,7 @@ import {
   TS9706,
   TS9232,
   isLinkedSource,
+  isWithinDirectory,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -1452,13 +1453,45 @@ function watch(options: CliOptions): void {
     }
   };
 
+  // TypeScript lists a folder's files again when the folder's watcher says that something in it came
+  // or went, and until then has an error, TS6053, for a file that its own watcher said is gone. macOS
+  // can lose what the folder's has to say, while others begin or stop. So a file's says it to both.
+  const watchedFolders = new Set<{
+    readonly directory: string;
+    readonly callback: ts.DirectoryWatcherCallback;
+    readonly isRecursive: boolean;
+  }>();
+  const listAgain = (fileName: string): void => {
+    for (const { directory, callback, isRecursive } of [...watchedFolders]) {
+      const isIts = isRecursive
+        ? isWithinDirectory(directory, fileName)
+        : canonical(path.dirname(fileName)) === canonical(directory);
+      if (isIts) callback(directory);
+    }
+  };
+
   // Serve HKT-preprocessed text to the watch program, exactly as `build`
   // does — with the raw ts.sys, `F<A>` on a type parameter is TS2315 in watch.
   const watchSystem: ts.System = {
     ...ts.sys,
+    watchDirectory: (directory, callback, recursive, options) => {
+      const folder = { directory, callback, isRecursive: recursive === true };
+      watchedFolders.add(folder);
+      const watcher = ts.sys.watchDirectory!(directory, callback, recursive, options);
+      return {
+        close: () => {
+          watchedFolders.delete(folder);
+          watcher.close();
+        },
+      };
+    },
     watchFile: (fileName, callback, pollingInterval, options) => {
       sourceWatchers.set(canonical(fileName), callback);
-      const watcher = ts.sys.watchFile!(fileName, callback, pollingInterval, options);
+      const onChange: ts.FileWatcherCallback = (name, kind, ...rest) => {
+        callback(name, kind, ...rest);
+        if (kind === ts.FileWatcherEventKind.Deleted) listAgain(name);
+      };
+      const watcher = ts.sys.watchFile!(fileName, onChange, pollingInterval, options);
       return {
         close: () => {
           // The source left the program: its reads no longer count.

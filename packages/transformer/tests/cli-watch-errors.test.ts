@@ -160,10 +160,10 @@ class Watch {
   /** Its output and errors, in the order of writing: from two pipes, one can come late on Windows. */
   private readonly log = `${dir}.log`; // Not in the folder, which it watches.
   private read: number;
-  constructor(...args: string[]) {
+  constructor(args: readonly string[] = [], node: readonly string[] = []) {
     const log = fs.openSync(this.log, "a");
     this.read = fs.fstatSync(log).size;
-    this.child = spawn(process.execPath, [cliPath, "watch", ...args], {
+    this.child = spawn(process.execPath, [...node, cliPath, "watch", ...args], {
       cwd: dir,
       env: { ...process.env, TYPESUGAR_CHECKER: checker },
       stdio: ["ignore", log, log],
@@ -315,7 +315,7 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
 `;
       fs.writeFileSync(path.join(lib, "index.ts"), text);
       write("app.ts", `export { isSame } from "lib";\n`);
-      watch = new Watch(...args);
+      watch = new Watch(args);
       const step = async (expected: string[]): Promise<void> => {
         const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
         expect(codes(report)).toEqual(expected);
@@ -334,11 +334,28 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     120_000
   );
 
+  it("after files are gone, when the system says nothing of their folder", async () => {
+    begin({ noEmit: true });
+    // macOS can lose that, for a folder that is watched while the watchers of others begin or stop.
+    const silent = path.join(dir, "silent.cjs");
+    const text = `const fs = require("node:fs"), { watch } = fs;
+fs.watch = (at, options, ...rest) =>
+  fs.statSync(at).isDirectory() ? watch(at, options, () => {}) : watch(at, options, ...rest);`;
+    fs.writeFileSync(silent, text);
+    watch = new Watch([], ["--require", silent]);
+    expect(codes(await watch.settled())).toEqual([CALL, IMPURE, NAME]);
+    fs.renameSync(at("call.ts"), at("again.ts"));
+    expect(codes(await watch.settled())).toEqual(["again.ts TS9901", IMPURE, NAME]);
+    fs.rmSync(at("again.ts"));
+    fs.rmSync(at("name.ts"));
+    expect(codes(await watch.settled())).toEqual([IMPURE]);
+  }, 120_000);
+
   it.each(MODES)(
     "in a project %s",
     async (_, options, args, typescript) => {
       begin(options, typescript);
-      watch = new Watch(...args);
+      watch = new Watch(args);
       let before = outputs();
       const step = async (expected: string[]): Promise<void> => {
         const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
