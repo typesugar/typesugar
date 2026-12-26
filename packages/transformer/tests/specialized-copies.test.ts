@@ -925,9 +925,11 @@ export const all = points([null, "a", { x: 1 }], guard);`);
   it.each([
     ["Json", "is(j)"],
     ["Nest<A>", "is<A>(j)"],
+    ["Grow<A> | null", "is<A>(j)"],
   ])("a type guard for a recursive type: %s, %s", (type, call) => {
     const r = expand(`type Json = string | number | Json[] | { [k: string]: Json };
 type Nest<T> = T | Nest<T>[] | Nest<Nest<T>>[];
+type Grow<T> = T | [Grow<Grow<T>>?];
 function is<A>(v: unknown): v is ${type} { return typeof v === "string"; }
 function f<A>(xs: A[], j: unknown, E: Eq<A>) { return ${call} && E.equals(xs[0], xs[1]); }
 export const all = f([1, 1], "a", eqId);`);
@@ -945,6 +947,19 @@ function f<A>(xs: { x: number }[], M: Guard<A>): number { return M.all(xs) ? 1 :
 export const all = f([{ x: 3 }], guard);`);
     expect(copies(r.code), r.hints).toHaveLength(1);
     expect(r.exports.all).toBe(1);
+  });
+
+  it("a type guard on a value of the call's type keeps the types of its code's callbacks", () => {
+    const r = expand(`interface C { kind: "c"; ps: number[] }
+type Shape = C | { kind: "s" };
+/** @typeclass */
+interface Big<A> { big(a: A): a is A & C }
+/** @impl Big<Shape> */
+const big: Big<Shape> = { big: (a: Shape): a is C => a.kind === "c" && a.ps.every((p) => p > 0) };
+function f<A>(xs: A[], M: Big<A>): number { let n = 0; for (const x of xs) if (M.big(x)) n += x.ps.length; return n; }
+export const all = f<Shape>([{ kind: "s" }, { kind: "c", ps: [1, 2] }], big);`);
+    expect(copies(r.code), r.hints).toHaveLength(1);
+    expect(r.exports.all).toBe(2);
   });
 
   it("a type guard called where the call's type is hidden: no copy", () => {

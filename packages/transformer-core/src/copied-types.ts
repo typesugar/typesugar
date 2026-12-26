@@ -683,14 +683,18 @@ function typeOfParameter(
   if (isSyntheticNode(own)) return undefined;
   const written = checker.getTypeFromTypeNode(own.type);
   const given = checker.getTypeAtLocation(argument);
-  return checker.isTypeAssignableTo(given, written) ? written : undefined;
+  if (checker.isTypeAssignableTo(given, written)) return written;
+  // An `A` isn't known to be a `Shape`, but it is one at the call.
+  return typeParametersOf(checker, type).length > 0 ? type : undefined;
 }
 
 /** The type parameters that `type` is made of: `A` of `A[]`. */
 function typeParametersOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
-  // A set, since a type may be made of itself: `type Json = string | Json[]`.
+  // A set, since a type may be made of itself: `type Json = string | Json[]`. The limit is for
+  // one that is made of ever larger ones: `type Grow<T> = T | [Grow<Grow<T>>?]`.
   const parts = new Set([type]);
   for (const part of parts) {
+    if (parts.size > 100) break;
     if (part.aliasSymbol) {
       part.aliasTypeArguments?.forEach((t) => parts.add(t));
       continue;
