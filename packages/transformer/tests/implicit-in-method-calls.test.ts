@@ -1022,6 +1022,29 @@ ${IMPORTS}export const result = typesugar.extend(p).same(q);
     );
   });
 
+  // Written as a call of the first, there would be no error.
+  it.each([
+    ["own", (name: string) => `const ${name} = { same: ops.${name} };`],
+    ["imported", (name: string) => `import { ${name} } from "./more.js";`],
+  ])("for a method that two %s objects have, which says so", (_whose, declared) => {
+    const same = "(self: P, other: P, E: Eq<P> = implicit()) => E.equals(self, other)";
+    const more = `import { type Eq, implicit } from "typesugar";
+import type { P } from "./point.js";
+export const one = { same: ${same} }, two = { same: ${same} };
+export const ops = { one: ${same}, two: ${same} };
+`;
+    const main = `import { p, q } from "./point.js";
+import { ops } from "./more.js";
+/** @extension */ ${declared("one")}
+/** @extension */ ${declared("two")}
+export const result = p.same(q);
+`;
+    const { diagnostics } = transformAll({ ...FILES, "more.ts": more, "main.ts": main });
+    expect(diagnostics["main.ts"].join()).toContain(
+      "Ambiguous extension method 'same' for type 'P'"
+    );
+  });
+
   it("in JavaScript, after a ?.", () => {
     const main = `import { p, q } from "./point.js";
 import { same } from "./ops.js";
