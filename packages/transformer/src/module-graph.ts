@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { getOrCreateWeak, resolveModuleInProgram } from "@typesugar/core";
+import { getOrCreateWeak, modulesNamedIn, resolveModuleInProgram } from "@typesugar/core";
 import { isAlsoGlobal } from "./project-checker/lazy-file.js";
 
 const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
@@ -66,9 +66,7 @@ const namesInComments = new WeakMap<ts.SourceFile, readonly string[]>();
 
 function readComments(file: ts.SourceFile): readonly string[] {
   if (!file.text.includes("import(")) return [];
-  const names = new Set<string>();
-  for (const [, , name] of file.text.matchAll(/\bimport\(\s*(["'])([^"'\n]+)\1\s*\)/g))
-    names.add(name);
+  const names = new Set(modulesNamedIn(file));
   if (names.size > 0) for (const { text } of moduleSpecifiersIn(file)) names.delete(text);
   return [...names];
 }

@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as ts from "typescript";
 import { afterAll, expect, it } from "vitest";
-import { carryModuleGraph, ModuleGraph, moduleGraphOf } from "../src/module-graph.js";
+import {
+  carryModuleGraph,
+  ModuleGraph,
+  moduleGraphOf,
+  modulesInComments,
+} from "../src/module-graph.js";
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "module-graph-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -54,6 +59,18 @@ for (const [name, text] of Object.entries(files)) {
 const written = Object.keys(files)
   .filter((name) => name.endsWith(".ts") && !name.startsWith("node_modules"))
   .map((name) => path.join(root, name));
+
+it("reads the modules that a comment names, however it is written", () => {
+  const text = `/**
+ * @opaque import(
+ *   "./a.js"
+ * ).A
+ * @impl import('./b.js', { with: { "resolution-mode": "import" } }).B<import( "./c.js" ).C>
+ */
+export {};`;
+  const file = ts.createSourceFile("tags.ts", text, ts.ScriptTarget.Latest, true);
+  expect(modulesInComments(file)).toEqual(["./a.js", "./b.js", "./c.js"]);
+});
 
 const seen = (names: readonly string[]) =>
   [...new Set(names)].filter((n) => n.startsWith(root)).sort();
@@ -107,6 +124,9 @@ it("finds the same after an edit, from the graph of the program before", () => {
     { "alone.ts": files["alone.ts"], "leaf.ts": files["leaf.ts"] },
     { "barrel.ts": `/* import("./alone") */ export * from "./leaf";` },
     { "leaf.ts": `/** @see import("./barrel") */ export interface Leaf { n: 1 }` },
+    {
+      "alone.ts": `/**\n * @opaque import(\n *   "./leaf"\n * ).Leaf\n */\nexport const alone = 4;`,
+    },
     { "package-user.ts": `import { part } from "pkg"; export const p = [part];` },
   ];
   let before = ts.createProgram(written, options, host);

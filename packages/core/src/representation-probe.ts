@@ -29,9 +29,10 @@
 import * as ts from "typescript";
 import { hasStrictNullChecks, isErrorType } from "./checker-internals.js";
 import { keepFor } from "./kept.js";
-import { typeInTag } from "./tag-type.js";
+import { modulesNamedIn, typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
 import { hostOfProgram, resolveModuleInProgram } from "./typeclass-ref.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 const REPRESENTATION = "typesugar representation";
 
@@ -248,10 +249,9 @@ const strictProbes: Probes = new WeakMap();
  * `question`'s answer; undefined, with a warning, when TypeScript fails on it.
  * `opaque` and `tag` are what is asked about, in case no provider names it.
  *
- * An answer is kept over an edit that the file of `opaque`, or `about`, can't see ({@link keepFor}):
- * most are about an installed file, and P takes as long to make as the rest of what an edit needs of
- * one. `what` tells the questions about a type apart. A tag can name a module that `program` doesn't
- * have (`import("./stats.js").Stats`): P does, but nobody knows of an edit to it, so nothing is kept.
+ * An answer is kept over an edit that the file of `opaque`, or `about`, can't see: most are about an
+ * installed file, and P takes as long to make as the rest of what an edit needs of one. `what` tells
+ * the questions about a type apart.
  */
 function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   program: ts.Program,
@@ -265,7 +265,7 @@ function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   const find = (): T | undefined => {
     let made = probes.get(program);
     if (!made || (ts.isInterfaceDeclaration(opaque) && !made.tags.has(opaque))) {
-      const tags = new Map(made?.tags ?? declaredRepresentations(program));
+      const tags = new Map(made?.tags ?? declaredTags(program));
       if (ts.isInterfaceDeclaration(opaque) && !tags.has(opaque)) tags.set(opaque, tag);
       probes.set(program, (made = { tags, probe: undefined }));
       made.probe = new Probe(program, tags, madeStrict ? { strictNullChecks: true } : {});
@@ -276,13 +276,10 @@ function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   const { fileName } = opaque.getSourceFile();
   const asked = ["representation", fileName, opaque.name.text, opaque.pos, tag, what, madeStrict];
   try {
-    const kept = keepFor(program)(JSON.stringify(asked), about.fileName, (): Kept<T> => ({}));
-    if (kept.modules?.every((named) => leadsTo(program, named) === named.to)) return kept.answer;
-    const answer = find();
-    const modules = modulesInTags(program, probes.get(program)?.tags ?? new Map());
-    if (modules.every(({ to }) => to !== undefined)) Object.assign(kept, { answer, modules });
-    return answer;
+    const tags = () => probes.get(program)?.tags ?? new Map();
+    return keepWithTags(program, JSON.stringify(asked), about.fileName, find, tags);
   } catch (error) {
+    failed.add(program);
     console.warn(
       `[typesugar] could not ask TypeScript about the type in the @opaque tag of ` +
         `'${opaque.name.text}' in ${opaque.getSourceFile().fileName}: ` +
@@ -292,13 +289,46 @@ function ask<T extends string | boolean | readonly unknown[] | ValueAccessor>(
   }
 }
 
+const declaredIn = new WeakMap<ts.Program, Representations>();
+const declaredTags = (program: ts.Program): Representations =>
+  getOrCreateWeak(declaredIn, program, () => declaredRepresentations(program));
+
+/** Programs that TypeScript failed to answer something about. */
+const failed = new WeakSet<ts.Program>();
+
+/**
+ * {@link keepFor}, for an answer that may rest on what `@opaque` tags mean. A tag can name a module
+ * that `program` doesn't have (`import("./stats.js").Stats`): P does, but nobody knows of an edit to
+ * it, so nothing is kept then. Nor is what was found after a failure, which has been reported.
+ */
+export function keepWithTags<T>(
+  program: ts.Program,
+  what: string,
+  fileName: string,
+  find: () => T,
+  tags: () => Representations = () => declaredTags(program)
+): T {
+  const kept = keepFor(program)(what, fileName, (): Kept<T> => ({}));
+  if (kept.modules?.every((named) => leadsTo(program, named) === named.to)) {
+    return kept.answer as T;
+  }
+  const answer = find();
+  if (failed.has(program)) return answer;
+  const modules = modulesInTags(program, tags());
+  if (modules.every(({ to }) => to !== undefined)) Object.assign(kept, { answer, modules });
+  return answer;
+}
+
 /** An answer, with what it rests on besides what the file it is about can see. */
 interface Kept<T> {
   readonly answer?: T;
   readonly modules?: readonly NamedModule[];
 }
 
-/** A module that a tag in the file `from` names, and the file of the program it leads to. */
+/**
+ * A module that a tag in the file `from` names, and the file of the program it leads to. Undefined
+ * also where who keeps answers may not know that `from` rests on it.
+ */
 interface NamedModule {
   readonly from: string;
   readonly name: string;
@@ -313,6 +343,10 @@ function leadsTo(
   return file && resolveModuleInProgram(program, name, file)?.fileName;
 }
 
+/** Is a module that a comment of `file` names among those that a change of it is noticed for? */
+const isNamedPlainly = (file: ts.SourceFile, name: string): boolean =>
+  !/[\\/]node_modules[\\/]/.test(file.fileName) && modulesNamedIn(file).has(name);
+
 function modulesInTags(program: ts.Program, tags: Representations): NamedModule[] {
   const found: NamedModule[] = [];
   for (const [declaration, comment] of tags) {
@@ -322,7 +356,9 @@ function modulesInTags(program: ts.Program, tags: Representations): NamedModule[
       if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
         const { literal } = node.argument;
         const name = ts.isStringLiteral(literal) ? literal.text : "";
-        found.push({ from, name, to: leadsTo(program, { from, name }) });
+        // With a `resolution-mode` it can lead elsewhere than an import in this file does.
+        const isKnown = !node.attributes && isNamedPlainly(declaration.getSourceFile(), name);
+        found.push({ from, name, to: isKnown ? leadsTo(program, { from, name }) : undefined });
       }
       ts.forEachChild(node, visit);
     };

@@ -143,7 +143,7 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 - **Declaration files.** `check` makes program A from the project's files. A declaration file is an object with TypeScript 6's shape whose syntax is parsed when something first reads it. Its imports, and whether it is a module, come from a scan of its tokens. A search of the whole program first looks for the word it needs in a file's text, so it parses the few files that have it.
 - **The `@opaque` probe and the errors in code a macro discards** come from 7.1. For a bundler plugin's `strict` check, errors in discarded code are still not reported.
 - **One `tsc`, one snapshot.** The expanded text is an update of the snapshot that answered the macros. `watch` updates the same one at each edit.
-- **What an edit can't change is kept.** `watch` compares each file's text and where its imports lead. A fact or an error about a file is kept when neither that file nor any it can see, by import or as a global, has changed. When a file is added, removed or resolves elsewhere, everything is asked again. What is kept is text, numbers and places in files, never an object of a checker.
+- **What an edit can't change is kept.** `watch` compares each file's text and where its imports lead. A fact or an error about a file is kept when neither that file nor any it can see, by import or as a global, has changed. When a file is added, removed or resolves elsewhere, everything is asked again. What is kept is text, numbers and places in files, never an object of a checker. The graph of which file sees which is itself carried over, and only the edited files' edges are found again.
 - **Questions are asked together.** The layer learns which kinds of question a run of macros asks about a file, a list of types or a union's members. At the second question of a kind it asks for the whole list in one message, or at the first when the list has 16 or fewer. In a declaration file the list stops at 256.
 - **A question whose answer can't matter isn't asked.** Whether a refined type can be the target is decided from the declared type first, and a name that a file's own scopes explain needs no checker.
 - **Refined values are looked for only where one can come from.** A refined type reaches a file through a name that the file declares or imports. The check follows such names through imports, exports and declarations, and skips a file that none of them reaches. An import that can't be followed by name, such as a default one, counts as reaching the file. If a global declaration has a refined type, every file is looked at.
@@ -152,7 +152,9 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 - **After an edit, only the exports that had instances are looked at again.** `parser` imports TypeScript, whose 1,268 exports were all sent again for one possible instance.
 - **After an edit, what was asked before is asked again in one message.** A file that is expanded again gets the same questions as last time, but for the statements that changed. `std`'s edits took 1.09 times the CPU without it.
 - **A name is asked about once.** A local name is asked about at its declaration. An imported one is asked about where it is first used as a value and where it is first used as a type, because the file doesn't say which the import is.
-- **Names are looked up one at a time.** Listing every name in scope sent each DOM global.
+- **Names are looked up one at a time.** Listing every name in scope sent each DOM global. What a name stands for at some place is asked about at the file, unless something around that place can declare the name.
+- **What an `@opaque` tag's type means is kept over an edit** while the file, all it can see, and every module that the tags name with `import("…")` stay the same. A tag that names a module outside the program is asked about each time.
+- **An extension called as a method needs a second program,** in which `p.same(q)` is `same(p, q)`. It is an update of the first one's snapshot, so 7.1 reads only the changed files again.
 
 The questions that macros no longer ask are saved with TypeScript 6's checker too, so the baseline below has them.
 
@@ -181,7 +183,8 @@ The questions that macros no longer ask are saved with TypeScript 6's checker to
 ## Not tested
 
 - The command line itself. The figures come from calling the engine as `expand` does and then asking 7.1 for the errors, not from `typesugar check` or `build`.
-- The editor, bundler plugins, Turf, a project of more than 64 files, Windows and Linux.
+- The editor, bundler plugins, Turf, and a project of more than 64 files.
+- Speed on Windows and Linux. The tests run on both in CI.
 - JavaScript projects (beyond one small probe) and project references.
 - Third-party macro packages.
 - `check`'s own mapping and filtering of errors. The figures count 7.1's errors for the expanded text only.

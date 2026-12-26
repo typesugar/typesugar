@@ -1184,32 +1184,50 @@ export function mayBeGlobalAugmentationStub(program: ts.Program, name: string): 
       .getSourceFiles()
       .filter((file) => !program.isSourceFileDefaultLibrary(file) && declaresGlobals(file))
   );
-  // A file's syntax is only read where its text has the name (PEP-072).
-  return files.some(
-    (file) =>
-      file.text.includes(name) &&
-      getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file)).has(name)
-  );
+  // A file's syntax is only read where its text can have the name (PEP-072).
+  return files.some((file) => {
+    if (!file.text.includes(name) && !mayHideNames(file)) return false;
+    const names = getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file));
+    return names === "any" || names.has(name);
+  });
 }
 
-const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();
-const namesInGlobals = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+/** Can `file` have a member whose name isn't in its text: `[NAME](): void`, or `\\u0061bs(): void`? */
+const mayHideNames = (file: ts.SourceFile): boolean =>
+  getOrCreateWeak(hidesNames, file, () =>
+    /\\u|\[\s*(?!Symbol\b)[\w$.]+\s*\]\s*[?(:<]/.test(file.text)
+  );
+const hidesNames = new WeakMap<ts.SourceFile, boolean>();
 
-function findNamesInGlobals(file: ts.SourceFile): ReadonlySet<string> {
+const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();
+const namesInGlobals = new WeakMap<ts.SourceFile, ReadonlySet<string> | "any">();
+
+function findNamesInGlobals(file: ts.SourceFile): ReadonlySet<string> | "any" {
   const names = new Set<string>();
+  let isAny = false;
   const visit = (statement: ts.Statement): void => {
     if (!ts.isModuleDeclaration(statement)) return;
     if (statement.flags & ts.NodeFlags.GlobalAugmentation) {
       forEachDescendant(statement, (node) => {
         if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) names.add(node.text);
+        // `[NAME]`: only its type says which name that is.
+        isAny ||= ts.isComputedPropertyName(node) && !isPlainKey(node.expression);
       });
     } else if (statement.body && ts.isModuleBlock(statement.body)) {
       statement.body.statements.forEach(visit); // `declare module "x" { global { … } }`
     }
   };
   file.statements.forEach(visit);
-  return names;
+  return isAny ? "any" : names;
 }
+
+/** A literal, or `Symbol.iterator` and its like, which is no method that a call names. */
+const isPlainKey = (key: ts.Expression): boolean =>
+  ts.isStringLiteralLike(key) ||
+  ts.isNumericLiteral(key) ||
+  (ts.isPropertyAccessExpression(key) &&
+    ts.isIdentifier(key.expression) &&
+    key.expression.text === "Symbol");
 
 /**
  * What an extension match runs, for de-duplication ({@link ExtensionTarget}):

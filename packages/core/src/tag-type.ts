@@ -8,6 +8,7 @@
  */
 
 import * as ts from "typescript";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 export interface TagType {
   /** The type as written, without the description. */
@@ -74,4 +75,18 @@ function hasUntypedMember(node: ts.TypeNode): boolean {
     ts.isTypeLiteralNode(node) &&
     node.members.some((m) => ts.isPropertySignature(m) && m.type === undefined)
   );
+}
+
+const namedModules = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+
+/**
+ * The modules that `file` names as `import("…")`, in its comments too: a tag can name one that the
+ * file doesn't import (`@impl import("./show.js").Show<Dot>`), also over more than one line. To
+ * TypeScript the file doesn't rest on those in comments. An example in prose counts.
+ */
+export function modulesNamedIn(file: ts.SourceFile): ReadonlySet<string> {
+  return getOrCreateWeak(namedModules, file, () => {
+    const names = file.text.matchAll(/\bimport\(\s*(?:\*\s*)*(["'])([^"'\n]+)\1/g);
+    return new Set(Array.from(names, ([, , name]) => name!));
+  });
 }

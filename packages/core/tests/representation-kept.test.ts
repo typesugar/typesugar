@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   askMember,
   type Keep,
+  keepWithTags,
   registerKeep,
   registerProgramHost,
   registerProgramWithTexts,
@@ -87,9 +88,12 @@ it("doesn't keep that TypeScript failed", () => {
   });
   expect(has(first, "inner")).toBeUndefined();
   expect(warn).toHaveBeenCalledTimes(1);
+  // It isn't tried again in that program, and isn't an answer either.
+  expect(has(first, "outer")).toBeUndefined();
   const next = programOf("export interface Shape<A> { inner: A }");
   registerKeep(next, keep);
   expect(has(next, "inner")).toEqual([true]);
+  expect(has(next, "outer")).toEqual([false]);
   warn.mockRestore();
 });
 
@@ -120,6 +124,38 @@ describe("a module that only the tag names", () => {
     registerKeep(next, keep);
     expect(has(next, "inner", tag)).toEqual([true]);
     vi.restoreAllMocks();
+  });
+
+  it("isn't in what another module asks for, and keeps nothing there either", () => {
+    const tag = `import("./outside").Shape<A>`;
+    const keep = keeper();
+    const inner = (program: ts.Program) =>
+      keepWithTags(
+        program,
+        "found with it",
+        BOX,
+        () => has(program, "inner", tag),
+        () => new Map([[opaqueOf(program), tag]])
+      );
+    const first = programOf(SHAPE, tag, outside(SHAPE));
+    registerKeep(first, keep);
+    expect(inner(first)).toEqual([true]);
+    const next = programOf(SHAPE, tag, outside("export interface Shape<A> { outer: A }"));
+    registerKeep(next, keep);
+    expect(inner(next)).toEqual([false]);
+  });
+
+  it.each([
+    [`import("./shape", { with: { "resolution-mode": "import" } }).Shape<A>`],
+    [`import("\\x2e/shape").Shape<A>`],
+  ])("is asked about again where an edit of it may go unnoticed: %s", (tag) => {
+    const keep = keeper();
+    const first = programOf(SHAPE, tag);
+    registerKeep(first, keep);
+    expect(has(first, "inner", tag)).toEqual([true]);
+    const next = programOf("export interface Shape<A> { outer: A }", tag);
+    registerKeep(next, keep);
+    expect(has(next, "inner", tag)).toEqual([false]);
   });
 
   it("is kept when it is a file of the program", () => {

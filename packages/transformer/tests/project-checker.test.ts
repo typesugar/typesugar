@@ -618,6 +618,40 @@ export interface User { id: Id; name: string }
     expect(last?.program.getSourceFile(main)?.text).toBe(text(5));
   });
 
+  it.each([
+    ["in a declaration file, outside the program", "types.d.ts", `import("../lib/rep.js").Rep`, ""],
+    [
+      "over lines",
+      "types.ts",
+      `import(\n *   "../lib/rep.js"\n * ).Rep`,
+      `import "../lib/rep.js";\n`,
+    ],
+    [
+      "with a mode",
+      "types.ts",
+      `import("../lib/rep.js", { with: { "resolution-mode": "import" } }).Rep`,
+      `import "../lib/rep.js";\n`,
+    ],
+  ])("sees an edit of a module that a tag names %s", (_what, name, tag, also) => {
+    const main = (n: number) =>
+      `${also}import { type Money } from "./types.js";\nexport const n${n} = (m: Money) => m.value;\n`;
+    const dir = makeProject({
+      "main.ts": main(1),
+      [name]: `${name === "types.ts" ? `import "typesugar";\n` : ""}/**\n * @opaque ${tag}\n */\nexport interface Money { readonly value: number }\n`,
+    });
+    const [rep, mainFile] = [path.join(dir, "lib/rep.ts"), path.join(dir, "src/main.ts")];
+    fs.mkdirSync(path.dirname(rep));
+    fs.writeFileSync(rep, "export interface Rep { value: number; c: string }\n");
+    const pipeline = pipelineOf(dir);
+    expect(pipeline.transform(mainFile).code).toContain("m.value");
+    fs.writeFileSync(rep, "export type Rep = number;\n");
+    fs.writeFileSync(mainFile, main(2));
+    for (const file of [rep, mainFile]) pipeline.invalidate(file);
+    const { code } = pipeline.transform(mainFile);
+    expect(code).toBe(pipelineOf(dir).transform(mainFile).code);
+    expect(code).not.toContain("m.value");
+  });
+
   it("asks about the values of shorthand properties together", () => {
     const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = { text, id };`);
     const { program, checker, failures, file } = open({

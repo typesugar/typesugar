@@ -498,7 +498,7 @@ export {
 export { isTypeNodeNameableAt, canonicalSymbol, leftmostIdentifier } from "./type-node-scope.js";
 
 // The type a JSDoc tag names, without its description
-export { typeInTag, type TagType } from "./tag-type.js";
+export { modulesNamedIn, typeInTag, type TagType } from "./tag-type.js";
 
 // What an @opaque type's declarations say about its representation: its
 // members, what `value` reads, which constructors return their argument
@@ -515,6 +515,7 @@ export {
   askMember,
   hasMember,
   isOwnSourceFile,
+  keepWithTags,
   programWithInsertions,
   registerProgramWithTexts,
   type HasMember,

@@ -42,7 +42,7 @@ import {
   type TypeRewriteEntry,
   type TypeRewriteProvider,
   isProjectSource,
-  keepFor,
+  keepWithTags,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -151,9 +151,9 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
     // `exports` leaves out, a local `types.d.ts`) has no such module: its
     // methods can't be rewritten, so uses of them are reported (TS9228).
     const sourceModule = packageSpecifierFor(program, dtsFile);
-    // Everything else is read from the file and what it imports.
+    // Everything else is read from the file, what it imports, and what tags name.
     const what = `@opaque at ${declaration.pos} from ${sourceModule ?? "nowhere"}`;
-    const found = keepFor(program)(what, dtsFile.fileName, () => {
+    const found = keepWithTags(program, what, dtsFile.fileName, () => {
       const typeSymbol = program.getTypeChecker().getSymbolAtLocation(declaration.name);
       return (
         typeSymbol &&
