@@ -41,6 +41,12 @@ const OPTIONAL_BUT_REQUIRED = 2327;
 const NO_OVERLOAD = 2769;
 
 /**
+ * "Type '{0}' is not assignable to type '{1}'" and the like. For a union or an overloaded function,
+ * TypeScript explains by one member or overload, which needn't be the one that asks for the member.
+ */
+const NOT_ASSIGNABLE = new Set([1360, 2322, 2345, 2739, 2740, 2741]);
+
+/**
  * The errors in `files` of a program like B, but where `members`, of interfaces of B's, are
  * optional, and no directive hides one. A read of such a member is to have the type it has in B.
  * Each error is where it would be in B's text. Only those that the marks can cause need to be there.
@@ -125,8 +131,8 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
     const isLost = found.always || params.hasAtRunTime(checker, t, member) === false;
     return isLost ? found.type : undefined;
   };
-  const confirmed = (n: ts.Node, member: string): ErasedType | undefined =>
-    confirm(checker, n, member, (t) => lostFrom(t, member)) ?? besideOf(n, member)?.type;
+  const confirmed = (n: ts.Node, member: string, isCertain = false): ErasedType | undefined =>
+    confirm(checker, n, member, (t) => lostFrom(t, member), isCertain) ?? besideOf(n, member)?.type;
   /**
    * `pipe(cents, show)`: the call infers its `A` from `cents` in B, and from the parameter of `show`
    * in C, where `cents` is the error. B's types show it at `show`, which is given a `(a: Cents) => …`.
@@ -148,7 +154,8 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
       const by = checker.getTypeAtLocation(other);
       const given = by.getCallSignatures().length > 0 && checker.getContextualType(other);
       if (!given) continue;
-      const type = compareTypes(checker, member, (t) => lostFrom(t, member)).compare(by, given);
+      const compared = compareTypes(checker, member, (t) => lostFrom(t, member), true);
+      const type = compared.compare(by, given);
       if (type && within.has(type)) return { type, by };
     }
     return undefined;
@@ -163,22 +170,26 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
     const knownHere = file && known.get(file);
     if (d.start === undefined || !knownHere) continue;
     const reason = optionalButRequired(d.messageText);
-    if (!reason && d.code !== NO_OVERLOAD) continue;
+    const isCall = d.code === NO_OVERLOAD;
+    if (!reason && !isCall && !NOT_ASSIGNABLE.has(d.code)) continue;
     const isKnown = (start: number, end: number): boolean =>
       knownHere.some((k) => k.start === start && k.start + (k.length ?? 0) === end);
     if (isKnown(d.start, d.start + (d.length ?? 0))) continue;
     const node = nodeOver(file, d.start, d.start + (d.length ?? 0));
     if (isTypeOnly(node)) continue;
-    for (const member of reason ? [reason.member] : names) {
-      const at = valueOf(node, (n) => confirmed(n, member) !== undefined, !reason);
+    // Of an overloaded function, the reason can be another overload's than the one that B takes.
+    for (const member of new Set(reason ? [reason.member, ...names] : names)) {
+      const isReason = member === reason?.member;
+      const typeOf = (n: ts.Node) => confirmed(n, member, !isReason && !isCall);
+      const at = valueOf(node, (n) => typeOf(n) !== undefined, isCall);
       const [start, end] = [at.getStart(file), at.end];
-      const type = isKnown(start, end) ? undefined : confirmed(at, member);
+      const type = isKnown(start, end) ? undefined : typeOf(at);
       // Without a reason, it is what the overload that B takes asks for.
-      const given = reason
+      const given = isReason
         ? undefined
         : (besideOf(at, member)?.by ??
           (ts.isExpression(at) ? checker.getContextualType(at) : undefined));
-      const targetText = reason?.target ?? (given && checker.typeToString(given));
+      const targetText = isReason ? reason?.target : given && checker.typeToString(given);
       if (!type || targetText === undefined) continue;
       uses.push({ fileName: file.fileName, start, end, member, type, targetText });
       break;
@@ -195,7 +206,7 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
  * (a callback's parameter gets the value). The two are then compared, for a
  * place where one is erased and the other requires the member. That there is
  * none counts only if both could be followed to the end: a type parameter or a
- * very large type can hide it.
+ * very large type can hide it. With `isCertain`, such a place has to be found.
  *
  * In a call that infers `T` from the value, what it is given to is the value's
  * own type. There the requirement is `T`'s constraint, in the declaration.
@@ -204,7 +215,8 @@ function confirm(
   checker: ts.TypeChecker,
   n: ts.Node,
   member: string,
-  lostFrom: (t: ts.Type) => ErasedType | undefined
+  lostFrom: (t: ts.Type) => ErasedType | undefined,
+  isCertain: boolean
 ): ErasedType | undefined {
   const type = checker.getTypeAtLocation(n);
   const given = ts.isExpression(n) ? checker.getContextualType(n) : undefined;
@@ -214,24 +226,29 @@ function confirm(
     found ??= t.isUnion() ? undefined : lostFrom(t);
     return found !== undefined;
   });
-  if (!found || !given) return found;
+  if (!found || !given) return isCertain ? undefined : found;
 
-  const comparison = compareTypes(checker, member, lostFrom);
+  const comparison = compareTypes(checker, member, lostFrom, false);
   const lost = comparison.compare(type, given);
-  if (lost || !comparison.isWhole()) return lost ?? found;
+  if (lost) return lost;
+  if (!comparison.isWhole() && !isCertain) return found;
   const declared = declaredFor(checker, n);
   return declared && comparison.compare(declared.type, declared.parameter);
 }
 
 /**
  * Follows the type of a value and the one it is given to side by side, for a place where one is
- * erased and the other requires `member`. A union that it is given to, and an overloaded function
- * that is given, have to have none that can take the value.
+ * erased and the other requires `member`.
+ *
+ * One such member of a union that it is given to, or overload of a function that is given, is
+ * enough where TypeScript has said that the value isn't taken. With `inEach`, for where it hasn't,
+ * every one that could take the value has to have such a place.
  */
 function compareTypes(
   checker: ts.TypeChecker,
   member: string,
-  lostFrom: (t: ts.Type) => ErasedType | undefined
+  lostFrom: (t: ts.Type) => ErasedType | undefined,
+  inEach: boolean
 ) {
   type Found = ErasedType | undefined;
   let isWhole = true;
@@ -251,8 +268,9 @@ function compareTypes(
     }
     return undefined;
   };
-  /** What is found for the first of `ways`, if something is for each. */
-  const inEach = <T>(ways: readonly T[], find: (way: T) => Found): Found => {
+  /** What is found in the `ways` to take a value. */
+  const inWays = <T>(ways: readonly T[], find: (way: T) => Found): Found => {
+    if (!inEach) return first(ways, find);
     let found: Found;
     for (const way of ways) {
       const inThis = find(way);
@@ -328,8 +346,8 @@ function compareTypes(
     }
     if (a.isUnion()) return first(a.types, (t) => compare(t, b));
     if (b.isUnion()) {
-      const taking = b.types.filter((t) => checker.isTypeAssignableTo(a, t));
-      return inEach(taking.length > 0 ? taking : b.types, (t) => compare(a, t));
+      const taking = inEach ? b.types.filter((t) => checker.isTypeAssignableTo(a, t)) : [];
+      return inWays(taking.length > 0 ? taking : b.types, (t) => compare(a, t));
     }
     const structured = ts.TypeFlags.Object | ts.TypeFlags.Intersection;
     if (!(a.flags & structured) || !(b.flags & structured)) return undefined;
@@ -338,10 +356,13 @@ function compareTypes(
     if (lostA && (!lostB || isAllRequired(b)) && requires(b)) return lostA;
     if (isReference(a) && isReference(b) && a.target === b.target) {
       const others = checker.getTypeArguments(b);
-      return first(
-        checker.getTypeArguments(a).entries(),
-        ([i, t]) => others[i] && compare(t, others[i])
-      );
+      return first(checker.getTypeArguments(a).entries(), ([i, t]) => {
+        const other = others[i];
+        if (!other) return undefined;
+        // `Column<Amount | null>` for a `Column<Cents | null>`, whose method takes one.
+        const isTaken = !mayTake(t, other) && mayTake(other, t);
+        return isTaken ? compare(other, t) : compare(t, other);
+      });
     }
     const properties = new Map(checker.getPropertiesOfType(a).map((p) => [p.escapedName, p]));
     const inProperty = first(checker.getPropertiesOfType(b), (p) => {
@@ -361,8 +382,8 @@ function compareTypes(
     return first([ts.SignatureKind.Call, ts.SignatureKind.Construct], (kind) => {
       const own = checker.getSignaturesOfType(a, kind);
       return first(checker.getSignaturesOfType(b, kind), (y) => {
-        const serving = own.length > 1 ? own.filter((x) => mayServe(x, y)) : own;
-        return inEach(serving.length > 0 ? serving : own, (x) => compareSignatures(x, y));
+        const serving = inEach && own.length > 1 ? own.filter((x) => mayServe(x, y)) : own;
+        return inWays(serving.length > 0 ? serving : own, (x) => compareSignatures(x, y));
       });
     });
   };

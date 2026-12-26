@@ -28,7 +28,8 @@ import {
 import {
   createCodePrinter,
   eraseTo,
-  isCheckedAsWritten,
+  checkedAsWrittenWith,
+  type LeftOut,
   tagParts,
   decoratorMacro,
   MacroContextImpl,
@@ -199,6 +200,38 @@ function referencedNames(statements: readonly ts.Statement[]): (name: string) =>
 
 function withoutParentheses(node: ts.Expression | undefined): ts.Expression | undefined {
   return node && ts.isParenthesizedExpression(node) ? withoutParentheses(node.expression) : node;
+}
+
+/** Is `e` plain data: a literal, or an array or object literal of them? */
+function isData(e: ts.Node): boolean {
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every(isData);
+  if (ts.isObjectLiteralExpression(e)) {
+    return e.properties.every((p) => ts.isPropertyAssignment(p) && isData(p.initializer));
+  }
+  if (ts.isPrefixUnaryExpression(e)) return isData(e.operand);
+  if (ts.isNewExpression(e)) {
+    // `new Uint8Array([…])`, as macros write the values that have no literal.
+    return isSyntheticNode(e.expression) && (e.arguments ?? []).every(isData);
+  }
+  return (
+    ts.isLiteralExpression(e) ||
+    e.kind === ts.SyntaxKind.TrueKeyword ||
+    e.kind === ts.SyntaxKind.FalseKeyword ||
+    e.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(e) && e.text === "undefined")
+  );
+}
+
+/**
+ * For a macro that computed plain data from plain data (`includeJson("./a.json")`, `typeInfo<T>()`):
+ * the check reads the call, whose type is the one the macro declares. The data's own can be
+ * narrower, so that reading a member it happens not to have is an error.
+ */
+function leftOutOfData(expansion: ts.Expression, call: ts.CallExpression): LeftOut | undefined {
+  if (!isSyntheticNode(expansion) || !isData(expansion) || !call.arguments.every(isData)) {
+    return undefined;
+  }
+  return new Map(call.arguments.map((a) => [a, a]));
 }
 
 /** Was `call`, whose place in the output has `output`, expanded? If not, an error was reported. */
@@ -2097,11 +2130,14 @@ class MacroTransformer {
     source: ts.CallExpression
   ): ts.Expression {
     const visit = this.visit.bind(this);
-    if (!isCheckedAsWritten(expansion)) {
+    const leftOut = checkedAsWrittenWith(expansion) ?? leftOutOfData(expansion, call);
+    if (!leftOut) {
       return preserveSourceMap(ts.visitNode(expansion, visit) as ts.Expression, source);
     }
-    // The call and the expansion have the same arguments, each visited once.
+    // The call and the expansion have the same other arguments, each visited once.
     const args = call.arguments.map((a) => {
+      const unused = leftOut.get(a);
+      if (unused) return unused;
       const visited = ts.visitNode(a, visit) as ts.Expression;
       this.preVisitedArgs.set(a, visited);
       return visited;

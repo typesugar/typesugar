@@ -477,6 +477,19 @@ export const broken = \`x();\n${line("AAAA")}\`;
     expect(unlisted.output).toMatch(/TS6307: .*project '[^']*tsconfig\.json'/);
   });
 
+  it.each<[object, string]>([
+    [{ importsNotUsedAsValues: "error" }, "TS5102"],
+    [{ target: "ES3" }, "TS6046"],
+    [{ module: "None" }, "TS6046"],
+  ])("fails on %o, which only TypeScript 6 has", async (options, code) => {
+    const { cli } = make({ "app.ts": "export const a = 1;\n" }, options);
+    const [checked, built] = await Promise.all([cli("check"), cli("build")]);
+    for (const { output, failed } of [checked, built]) {
+      expect(output.match(/error TS\d+/g)).toEqual([`error ${code}`]);
+      expect(failed).toBe(true);
+    }
+  });
+
   it("watch finds where an import leads after package.json has changed", async () => {
     const { write, watch } = make({
       "app.ts": `import { a } from "#a";\nexport const n: number = a;\n`,

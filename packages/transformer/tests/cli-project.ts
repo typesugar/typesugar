@@ -66,10 +66,10 @@ function cliProject(
   write("package.json", `{ "type": "module", "private": true }`);
   write("tsconfig.json", JSON.stringify({ compilerOptions, files }));
   for (const [file, text] of Object.entries(texts)) write(file, text);
-  const cli = (...args: string[]): Promise<{ stdout: string; output: string }> =>
+  const cli = (...args: string[]): Promise<{ stdout: string; output: string; failed: boolean }> =>
     new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (_, stdout, stderr) =>
-        resolve({ stdout, output: stdout + stderr })
+      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (error, stdout, stderr) =>
+        resolve({ stdout, output: stdout + stderr, failed: error !== null })
       )
     );
   /**

@@ -257,7 +257,9 @@ export const hasNewerTypeScript = (configPath: string): boolean =>
 export function runnableTypeScript(configPath: string): RunnableTypeScript | string {
   const newer = newerTypeScript(configPath);
   if (newer) {
-    return canRun(newer) ? newer : `TypeScript ${newer.version}, whose tsc belongs to another user`;
+    if (canRun(newer)) return newer;
+    const why = fs.existsSync(newer.tsc) ? "belongs to another user" : "is missing";
+    return `TypeScript ${newer.version}, whose tsc ${why}`;
   }
   const installed = installedTypeScript(configPath);
   if (!installed) return "no TypeScript of its own";
