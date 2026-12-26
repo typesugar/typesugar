@@ -312,6 +312,9 @@ written there:
 - the function has overloads, or a declared type that is a type guard or has type
   parameters of its own (`const same: Same = (x, y, E) => …`). Annotate the function
   itself instead;
+- the function declares a type with the name of the call's type (`type Shape = …` inside
+  it, and another `Shape` at the call), or a value with the name in its `typeof` type.
+  Rename one of them;
 - the function asks which type a value has (`typeof x === "string"`, `x instanceof Date`),
   or uses a type computed from its type parameter that differs for the call's type.
 

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
-import { createCodePrinter } from "./code-printer.js";
+import { createCodePrinter, typeScriptParentheses } from "./code-printer.js";
 
 const { factory: f, SyntaxKind: K } = ts;
 const printer = createCodePrinter({});
@@ -175,5 +175,22 @@ describe("the printer for code that is parsed again", () => {
       const text = print(e);
       expect(shapeOf(reparsed(text)), text).toBe(shapeOf(e));
     }
+  });
+
+  it("keeps JavaScript the same when it is read as TypeScript", () => {
+    const emit = (text: string) =>
+      ts
+        .transpileModule(text, {
+          compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+          transformers: { after: [typeScriptParentheses()] },
+        })
+        .outputText.replace(/^"use strict";/, "")
+        .trim();
+    expect(emit("f((a < b) as boolean, c > (d));")).toBe("f((a < b), c > (d));");
+    expect(emit("x = [(a < b)!, c > (d)];")).toBe("x = [(a < b), c > (d)];");
+    expect(emit("const g = (x: number) => f((x as any) < b, c);")).toBe(
+      "const g = (x) => f((x < b), c);"
+    );
+    expect(emit("f(a, b as T, c > (d));")).toBe("f(a, b, c > (d));");
   });
 });

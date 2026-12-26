@@ -38,6 +38,9 @@
  * 9. `erasableSyntaxOnly` is about the source: TS1294 is read from the syntax
  *    of A's text, and B's own, which also has the namespaces of generated
  *    companions, is dropped.
+ * 10. A JavaScript file can't hold the types that generated code has in a
+ *    TypeScript one: errors about a parameter without one there, and about an
+ *    argument passed on to a function that doesn't take it, are dropped.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
  * not part of the public API. Browser-safe: no Node.js modules.
@@ -97,7 +100,8 @@ export type ExpandedDropReason =
   | "syntax-error-in-file"
   | "duplicate"
   | "reported-in-discarded-code"
-  | "read-from-the-source";
+  | "read-from-the-source"
+  | "no-types-in-javascript";
 
 export interface CheckExpandedProgramParams {
   /** Program A, which the expansion was made from. */
@@ -399,6 +403,9 @@ export function reusableSourceFile(
     | undefined;
   return file?.redirectInfo?.unredirected ?? file;
 }
+
+/** Policy 10: a parameter, a rest parameter or a binding is implicitly `any`; `Expected 0 arguments, but got 1`. */
+const NEEDS_A_TYPE: ReadonlySet<number> = new Set([7006, 7019, 7031, 2554]);
 
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
@@ -793,6 +800,12 @@ export function checkExpandedProgram(
     const placed = targetIsWritten
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
+
+    // Policy 10.
+    if (placed.generated && NEEDS_A_TYPE.has(d.code) && /\.[cm]?jsx?$/.test(aFile.fileName)) {
+      dropped.push({ diagnostic: d, reason: "no-types-in-javascript" });
+      continue;
+    }
 
     let aDiag: ts.Diagnostic;
     let result: ts.Diagnostic;
