@@ -575,6 +575,10 @@ expression. `const e = extend(point); e.equals(other)` is an error that says wha
 instead: `extend(point).equals(other)`, method syntax `point.equals(other)`, or the instance
 itself, `const E = summon<Eq<Point>>(); E.equals(point, other)`.
 
+What follows is called on the result, as after `point.show()`: `extend(point).show().length`.
+Another extension after a typeclass's method can be an error, as typesugar can't always tell what the
+method returns. Call it as a function then: `shout(extend(point).show())`.
+
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a
 parameter instead (`S: Show<T> = implicit()`; see [Generic Functions](./typeclasses.md#generic-functions-implicit)).

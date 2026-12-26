@@ -67,8 +67,13 @@ import {
   type ExtensionTarget,
 } from "./extension-target.js";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
-import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import {
+  getTypeclassesDeclaringMethod,
+  isHktTypeclass,
+  isTypeclassDeclared,
+} from "./typeclass-index.js";
+import {
+  extendedValue,
   isMethodCall,
   sugaredReceiverType,
   sugaredType,
@@ -364,9 +369,13 @@ export function extensionCallsOf(env: ExtensionImportEnv): ExtensionCalls {
     findLocalExtensionMatches(env, at, method, receiverType, argumentCount);
   const inScope = ({ at }: ExtensionCallSite, m: ImportedExtensionMatch): boolean =>
     isImportExtensionInScopeAt(checker, at, m.ext);
+  const isOfTypeclass = (method: string): boolean =>
+    !env.program || getTypeclassesDeclaringMethod(env.program, method).length > 0;
   /** The call as the rewrite has it: this file's own extensions come first. */
   const rewrittenCall = (node: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
     const call = extensionCallSite(node);
+    // `extend(p).show()` calls an instance, which only the macro finds.
+    if (extendedValue(checker, node.expression.expression) && isOfTypeclass(call.method)) return {};
     const local = chooseExtensionMatch(localFor(call, receiverType)).match;
     const imported = local
       ? undefined

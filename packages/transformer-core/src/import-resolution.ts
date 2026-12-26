@@ -1173,7 +1173,7 @@ const symbolCacheIds = new WeakMap<ts.Symbol, number>();
 let nextSymbolCacheId = 1;
 
 /**
- * Does `e` start a chain that a macro takes whole, as `match(x)` does before `.case(p)`? It is no
+ * Does `e` start a chain that a macro takes, as `match(x)` does before `.case(p)`? It is no
  * value then that an extension can be called on. What another macro makes is one:
  * `comptime(() => "a").shown()`.
  */
@@ -1198,7 +1198,7 @@ export function startsMacroChain(
     if (on && on.flags & ts.SymbolFlags.Module) name = callee.name.text;
   }
   const macro = name === undefined ? undefined : resolve(callee, name);
-  return macro?.kind === "expression" && macro.chainable === true;
+  return macro?.kind === "expression" && !!macro.chainable;
 }
 
 /** A stable, unique-per-symbol-object id for cache keys. */

@@ -35,6 +35,8 @@ import {
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
+  leftAsMethod,
+  NO_SURE_VALUE,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
 import {
@@ -737,7 +739,7 @@ export function filterExpandedDiagnostics(
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */
 const LEFT_CALL_CODES = {
   name: new Set([2339, 2551]),
-  expression: new Set([2531, 2532, 2533, 2571, 18046, 18047, 18048, 18049]),
+  expression: NO_SURE_VALUE,
 };
 
 /** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */
@@ -773,24 +775,7 @@ function isLeftCall(
   return hasExtensionNamed(env, name);
 }
 
-/** An error about a call of an extension that is left as a method. */
-interface LeftAsMethod extends ts.Diagnostic {
-  readonly leftAsMethod: true;
-}
-
 /** Is `d` about a method the value lacks when run: an extension, or one of an `@opaque` type? */
 function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
-}
-
-/** `d`, about a call of the extension `name` that is left as a method, with what to write. */
-function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
-  const advice =
-    `typesugar didn't call the extension '${name}' here: the value's type is known only once ` +
-    `the code before it has been expanded. Call it as a function, or give the value a type ` +
-    `annotation.`;
-  const { code, category, messageText: text } = d;
-  const messageText = ts.flattenDiagnosticMessageText(text, "\n");
-  const next = [{ messageText: advice, category: ts.DiagnosticCategory.Message, code }];
-  return { ...d, messageText: { messageText, category, code, next }, leftAsMethod: true };
 }
