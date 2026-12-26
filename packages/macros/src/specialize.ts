@@ -2819,8 +2819,9 @@ function argumentsTaken(
 /** How many elements `spread` has, if its type says so: 2 for a `[number, number]`. */
 function tupleLength(ctx: MacroContext, spread: ts.Expression): number | undefined {
   const written = ts.getOriginalNode(spread) as ts.Expression;
-  if (isSyntheticNode(written)) return undefined;
-  const { typeChecker: checker } = ctx;
+  // Some callers' context is only enough to build nodes with.
+  const { typeChecker: checker }: Partial<MacroContext> = ctx;
+  if (!checker || isSyntheticNode(written)) return undefined;
   const type = checker.getTypeAtLocation(written);
   if (!checker.isTupleType(type)) return undefined;
   const { elementFlags } = (type as ts.TupleTypeReference).target;
