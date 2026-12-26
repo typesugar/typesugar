@@ -29,7 +29,7 @@
  */
 
 import * as ts from "typescript";
-import { deriveNamesOf, isSyntheticNode } from "@typesugar/core";
+import { deriveNamesOf, isSyntheticNode, recordUndo } from "@typesugar/core";
 
 /** A field an extractor binds, in order. */
 export interface FieldPlan {
@@ -482,9 +482,10 @@ export function registerSynthesizedDestructure(
 ): void {
   let perProgram = synthesized.get(program);
   if (!perProgram) synthesized.set(program, (perProgram = new Map()));
-  const plans = (perProgram.get(fileName) ?? []).filter((p) => p.target !== plan.target);
-  plans.push(plan);
-  perProgram.set(fileName, plans);
+  const byFile = perProgram;
+  const before = byFile.get(fileName) ?? [];
+  byFile.set(fileName, [...before.filter((p) => p.target !== plan.target), plan]);
+  recordUndo(() => byFile.set(fileName, before));
 }
 
 export function synthesizedDestructures(

@@ -561,3 +561,4 @@ export {
 } from "./profiling.js";
 
 export { sharedAcrossBuilds } from "./shared-state.js";
+export { recordUndo, undoAfter } from "./pass-state.js";

@@ -27,6 +27,7 @@ import {
   isSyntheticNode,
   keepFor,
   fileOfModule,
+  recordUndo,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -327,12 +328,9 @@ export class InstanceScanner {
    */
   registerSynthesized(program: ts.Program, fileName: string, instance: ScannedInstance): void {
     const cache = this.synthesizedFor(program);
-    const existing = cache.get(fileName);
-    if (existing) {
-      existing.push(instance);
-    } else {
-      cache.set(fileName, [instance]);
-    }
+    const before = cache.get(fileName) ?? [];
+    cache.set(fileName, [...before, instance]);
+    recordUndo(() => cache.set(fileName, before));
   }
 
   /** Instances registered via {@link registerSynthesized} for this file. */

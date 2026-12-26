@@ -455,7 +455,8 @@ export const right = [(c: string) => table[c], version, file, isDebug === true, 
 export const info = [typeInfo<Person>().fields?.length, count, mode];
 export const [TS2322]wrong: string = comptime(() => 1);
 export const inside = comptime(() => (1).[TS2339]nope), read1 = table.a.[TS2339]nope;`,
-  "the code that cfg leaves out": `${USES}import { cfg, comptime, implicit } from "typesugar"; import type { Show } from "@typesugar/std";
+  "the code that cfg leaves out": `${USES}import { cfg, comptime, implicit } from "typesugar"; import type { Eq, Show } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
 import { config } from "@typesugar/core";
 import { half, hidden } from "./hidden.js";
 interface Hidden { own: true }
@@ -466,6 +467,13 @@ const made = cfg("nope", hidden(), null), own: Hidden = { own: true }, now = cfg
 const halves = cfg("nope", (4).half(), 1), sum = cfg("nope", Some(1).map((n) => n + 1).getOrElse(() => 0), 1);
 const run = cfg("nope", comptime(() => { throw new Error("it isn't run"); }), cfg("nope", (2).half(), 3));
 const shown = <A,>(a: A, s: Show<A> = implicit()) => s.show(a);
+const test = cfg("nope", () => {
+  /** @derive(Eq) */
+  interface Row { own: true }
+  const row: Row = { own: true };
+  return row === row;
+}, null);
+export const same = (h: Hidden) => h === own && test;
 export const text = (showHidden: 1, showNumber: 1) => cfg("nope", () => shown(2) + shown(own), () => null) ?? showHidden + showNumber;
 export const right = [made?.at.toFixed(), own, now, halves.toFixed(), sum.toFixed(), run];
 export const [TS2322]wrong: string = halves;
