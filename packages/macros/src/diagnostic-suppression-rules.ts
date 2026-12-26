@@ -616,31 +616,27 @@ function classItselfAt(node: ts.Node): ts.ClassLikeDeclaration | undefined {
 }
 
 /**
- * Is there another value where a derive on `decl` makes one: `const Point = 1`, or an import, beside
- * `interface Point`, or the `static Eq` of a class that derives `Eq`? One further out, which is hidden by it, counts too.
+ * Is there another value where a derive on `decl` puts its companion: `const Point = 1`, or an
+ * import, beside `interface Point`, or the `static Eq` of a class that derives `Eq`? (One beside a
+ * constructor, `const destructurePoint = 1`, is an error of the derive itself, which makes nothing.)
  */
 function isMadeBesideOther(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
   if (!decl.name) return false;
   const members = companionMembersOf(checker, decl);
-  const own = checker.getSymbolAtLocation(decl.name);
-  if (members.some((m) => own?.exports?.has(ts.escapeLeadingUnderscores(m)))) return true;
-  const made = new Set(namesGeneratedBy(checker, decl));
-  if (members.length > 0) made.add(decl.name.text);
-  const isModule = ts.isExternalModule(decl.getSourceFile());
-  // What a companion is added to
-  const isMergedWith = (d: ts.Declaration): boolean =>
+  if (members.length === 0) return false;
+  const own = checker.getSymbolAtLocation(decl.name)?.exports;
+  if (members.some((m) => own?.has(ts.escapeLeadingUnderscores(m)))) return true;
+  const { Value, Alias } = ts.SymbolFlags;
+  const other = checker.resolveName(decl.name.text, decl, Value | Alias, true);
+  if (!other) return false;
+  const exportOf = (d: ts.Declaration): ts.ModifierFlags =>
+    ts.getCombinedModifierFlags(d) & ts.ModifierFlags.ExportDefault;
+  // `namespace Point` can't be merged with the companion of an `export interface Point`.
+  const canBeAddedTo = (d: ts.Declaration): boolean =>
     d === decl ||
     ts.isInterfaceDeclaration(d) ||
-    ts.isTypeAliasDeclaration(d) ||
-    ts.isModuleDeclaration(d);
-  return [...made].some((name) => {
-    const { Value, Alias } = ts.SymbolFlags;
-    const other = checker.resolveName(name, decl, Value | Alias, isModule);
-    if (!other) return false;
-    // Not `own` is also `export namespace Point` beside `interface Point`, which isn't exported.
-    if (checker.getExportSymbolOfSymbol(other) !== own) return true;
-    return !other.declarations?.every(isMergedWith);
-  });
+    (ts.isModuleDeclaration(d) && exportOf(d) === exportOf(decl));
+  return !other.declarations?.every(canBeAddedTo);
 }
 
 /**

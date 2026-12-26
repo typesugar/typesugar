@@ -209,6 +209,8 @@ const CLASHES = {
   "own-value.ts": besideType("export const /*!TS2300*/P = 1;", "export interface /*!TS2300*/P"),
   "own-function.ts": besideType("export function P() {}", "export interface /*!TS2434*/P"),
   "own-class.ts": besideType("export class P {}", "export interface /*!TS2434*/P"),
+  "own-enum.ts": besideType("export enum /*!TS2567*/P { a }", "export interface /*!TS2567*/P"),
+  "own-default.ts": besideType("export default function P() {}", "export interface /*!TS2434*/P"),
   "own-member.ts": besideType(
     "export namespace P { export const /*!TS2451*/Eq = 1; }",
     "export interface /*!TS2451*/P"
@@ -216,6 +218,10 @@ const CLASHES = {
   "own-exported.ts": besideType(
     "export namespace /*!TS2395*/P { export const z = 1; }",
     "interface P"
+  ),
+  "own-local.ts": besideType(
+    "namespace /*!TS2395*/P { export const z = 1; }",
+    "export interface P"
   ),
   "own-static.ts": deriving(`/** @derive(Eq) */
 export class /*!TS2300*/C { x = 1; static /*!TS2300*/Eq = 1; }

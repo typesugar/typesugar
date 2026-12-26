@@ -46,6 +46,9 @@ export class Own { static all() { return [1].map(() => this.Eq); } }`,
   "class of itself, in a static block": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 export class Own { static { console.log(this); } }`,
+  "class of itself, in a type": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export class Own { static all(eq: typeof this.Eq) { return eq; } }`,
   "class of itself, when it is made": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 export class Own { of = 1; constructor() { console.log(new.target); } }`,
@@ -98,7 +101,7 @@ export const all = [new Box(), new Shop.Item(), new lib.Box(), Box.zero, Shop.op
 export const is = (v: unknown) => v instanceof Box || v instanceof lib.Shop.Item;`,
   "own class, for what it has": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
-export class Own { static zero = 0; n = this.of(); static two = () => this.zero; of() { return this.n; } }
+export class Own { static zero = 0; n = this.of(); static two = () => this.zero; of() { return this.n; } static url = () => import.meta.url; }
 export const all = [new Own(), Own.zero];`,
   "type, as a value": `import { Plain } from "./lib.js"; export const all = Plain;`,
   "exported again": `export { Vec, Pt, Shop } from "./lib.js"; export * from "./lib.js";`,
@@ -242,6 +245,9 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
     const clashes: Record<string, string> = {
       "in a namespace": `${eq}export namespace Shop {\n${type}export const P = 1;\n}`,
       "member of a class": `${eq}/** @derive(Eq) */\nexport class P { static Eq = 1; }`,
+      "namespace that isn't exported": `${eq}/** @derive(Eq) */
+export interface P { n: number }
+namespace P { export const of = 1; }`,
       "namespace that is exported": `${eq}${type}export namespace P { export const of = 1; }`,
       "member of a namespace": `${eq}${type}namespace P { export const Eq = 1; }`,
     };
@@ -249,6 +255,14 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
     const others = {
       values: `export const P = 1; export default P;`,
       "of a type that derives nothing": `${eq}${type}export type Q = 1;\nexport const Q = 1;`,
+      // The derive itself says so of a constructor, and makes nothing.
+      "beside a union, or a constructor of it": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
+export const [Shape, Round] = [1, 1];`,
+      "exported, merged with it": `${eq}/** @derive(Eq) */
+export interface P { n: number }
+export namespace P { export const of = 1; }`,
       "merged with it": `${eq}${type}interface P { m: number }\nnamespace P { export const of = 1; }`,
     };
     const program = programOf("clashes", { ...clashes, ...others });

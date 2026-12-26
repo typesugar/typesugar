@@ -24,7 +24,7 @@ import {
 } from "./expanded-check.js";
 
 /** What is derived and what someone wrote have one name, or can't be merged. */
-const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2440, 2451, 2567, 2652]);
+const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2451, 2567]);
 
 export interface HiddenDiagnostic {
   readonly diagnostic: ts.Diagnostic;
