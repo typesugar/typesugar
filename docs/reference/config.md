@@ -129,6 +129,8 @@ export default defineConfig({ checker: "project" });
   fails. The known case is a contract that spreads `result` in `ensures:`, or something read from `self`
   in `@invariant`, when that is a `Set`, a `Map` or another iterable that isn't an array or a string.
   Say its type there: `[...(result as Set<number>)].every(…)`.
+- **An extension of `User | null` isn't found further on in a `?.` chain:** `o?.user.label()` is TS2339 where
+  `o.user` can be `null`. Write `o ? o.user.label() : undefined`, or let the extension take `undefined` too.
 - **`is<T>()` and its like refuse some generic types** they accept with TypeScript 6's: a mapped type
   whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
