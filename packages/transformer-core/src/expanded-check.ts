@@ -64,6 +64,7 @@ import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
 import type { ErrorsIfOptional } from "./structural-uses.js";
+import { leftGlobalCalls } from "./left-method-calls.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
 
 /** One expanded file: its printed text and how to map it back. */
@@ -637,7 +638,8 @@ export function checkExpandedProgram(
     answered,
     errorsIfOptional,
   });
-  raw = [...raw.filter((d) => !answered.has(d)), ...left];
+  const leftCalls = leftGlobalCalls({ A, B, inScope: unbroken, reported: raw });
+  raw = [...raw.filter((d) => !answered.has(d)), ...left, ...leftCalls];
 
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.
