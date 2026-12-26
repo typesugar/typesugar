@@ -34,6 +34,7 @@ import {
   TS9706,
   TS9707,
   TS9224,
+  TS9228,
   isInOptedOutScope,
   registerProgramHost,
   followCrossFileFacts,
@@ -2065,17 +2066,25 @@ export class TransformationPipeline {
     effective: Map<string, string>;
     usedDirectives: Map<string, readonly number[]>;
     unerasable: Map<string, readonly ts.TextSpan[]>;
+    reportedMembers: Map<string, readonly number[]>;
   } {
     const expanded = new Map<string, ExpandedCheckFile>();
     const written = new Map<string, string>();
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
     const unerasable = new Map<string, readonly ts.TextSpan[]>();
+    const reportedMembers = new Map<string, readonly number[]>();
     for (const fileName of this.strictFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
       if (result.unerasable) unerasable.set(normalized, result.unerasable);
+      const members = result.diagnostics.filter((d) => d.code === TS9228.code);
+      if (members.length > 0)
+        reportedMembers.set(
+          normalized,
+          members.map((d) => d.start)
+        );
       const { code, sourceMap } = result.checked ?? result;
       effective.set(normalized, hashContent(result.changed ? code : result.original));
       if (!result.changed) continue;
@@ -2087,7 +2096,7 @@ export class TransformationPipeline {
       });
       written.set(normalized, result.original);
     }
-    return { expanded, written, effective, usedDirectives, unerasable };
+    return { expanded, written, effective, usedDirectives, unerasable, reportedMembers };
   }
 
   /**
@@ -2115,6 +2124,7 @@ export class TransformationPipeline {
       },
       usedDirectives: (k) => input.usedDirectives.get(k),
       unerasable: (k) => input.unerasable.get(k),
+      reportedMembers: (k) => input.reportedMembers.get(k),
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });

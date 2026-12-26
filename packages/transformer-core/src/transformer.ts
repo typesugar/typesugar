@@ -122,6 +122,7 @@ import {
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
+  reportUnreachableOpaqueMethod,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
 } from "./rewriting.js";
@@ -1705,6 +1706,12 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
+      reportUnreachableOpaqueMethod(
+        this.ctx,
+        this.resolveMacroFromSymbol.bind(this),
+        this.resolveExtensionFromImports.bind(this),
+        node
+      );
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),

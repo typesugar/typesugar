@@ -19,6 +19,7 @@ import * as ts from "typescript";
 import {
   importModeOf,
   isLinkedSource,
+  isNode10Resolution,
   isProjectSource,
   isSyntheticNode,
   relativeImportStyleOf,
@@ -262,6 +263,16 @@ export function packageSpecifierResolvingTo(
     if (specifierResolvesTo(program, from, candidate, target)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * Is `target`, which no specifier was found for, in a package whose `exports` this program doesn't
+ * read (`"moduleResolution": "node10"`)? Another setting may take other declaration files from the
+ * package, so whether it would give one can't be asked about `target`.
+ */
+export function isHiddenByNode10(program: ts.Program, target: ts.SourceFile): boolean {
+  if (!isNode10Resolution(program.getCompilerOptions())) return false;
+  return packageOf(program, target.fileName)?.json.exports !== undefined;
 }
 
 /** The module that an import or export of `consumer` names, if the checker has its source. */

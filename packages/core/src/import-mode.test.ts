@@ -1,6 +1,6 @@
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { importModeOf } from "./import-mode.js";
+import { importModeOf, isNode10Resolution } from "./import-mode.js";
 
 const { ModuleKind, ModuleResolutionKind: Resolution } = ts;
 
@@ -30,4 +30,14 @@ describe("importModeOf", () => {
       }
     }
   );
+});
+
+describe("isNode10Resolution", () => {
+  it("asks for the resolution in force, which can be a default", () => {
+    expect(isNode10Resolution({ moduleResolution: Resolution.Node10 })).toBe(true);
+    for (const moduleResolution of [Resolution.Bundler, Resolution.Node16, Resolution.NodeNext]) {
+      expect(isNode10Resolution({ moduleResolution })).toBe(false);
+    }
+    expect(isNode10Resolution({ module: ModuleKind.CommonJS })).toBe(false);
+  });
 });
