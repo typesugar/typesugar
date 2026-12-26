@@ -659,16 +659,14 @@ class MacroTransformer {
       spine.push(n);
       n = n.left;
     }
-    const chains = chainsOf(this.ctx);
     let result = bottom;
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      const visited = finishExponent(
+      result = finishExponent(
         this.ctx.factory,
         this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
       );
-      result = chains.finish(level, visited) as ts.Expression;
     }
     return result;
   }
