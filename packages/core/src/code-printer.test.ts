@@ -77,7 +77,21 @@ describe("the printer for code that is parsed again", () => {
       "(a === b as T) & b;",
       f.createBitwiseAnd(f.createStrictEquality(a, f.createAsExpression(b, T())), b),
     ],
+    ["(a < b) > a + b;", f.createGreaterThan(f.createLessThan(a, b), f.createAdd(a, b))],
+    [
+      "a((a < b), b > (a, b));",
+      f.createCallExpression(a, undefined, [
+        f.createLessThan(a, b),
+        f.createGreaterThan(b, f.createComma(a, b)),
+      ]),
+    ],
+    [
+      "[...(a < b), b];",
+      f.createArrayLiteralExpression([f.createSpreadElement(f.createLessThan(a, b)), b]),
+    ],
+    ["(-a) ** b;", f.createExponent(f.createPrefixMinus(a), b)],
     // Nothing where nothing is needed.
+    ["a(b, a < b);", f.createCallExpression(a, undefined, [b, f.createLessThan(a, b)])],
     ["a + b as T;", f.createAsExpression(f.createAdd(a, b), T())],
     ["a as T as T;", f.createAsExpression(f.createAsExpression(a, T()), T())],
     ["a as T > b;", f.createGreaterThan(f.createAsExpression(a, T()), b)],
@@ -92,23 +106,36 @@ describe("the printer for code that is parsed again", () => {
     expect(printer.printFile(file).trim()).toBe(text);
   });
 
+  it("writes an `in` at the start of a `for` in parentheses", () => {
+    const text = "for (let i = a ? 1 : 2; b; ) { }";
+    const file = ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true);
+    const loop = file.statements[0] as ts.ForStatement;
+    const withIn = (n: ts.Node): ts.Node =>
+      ts.isIdentifier(n) && (n.text === "a" || n.text === "b")
+        ? f.createBinaryExpression(a, K.InKeyword, b)
+        : ts.visitEachChild(n, withIn, undefined);
+    const made = printer.printNode(ts.EmitHint.Unspecified, withIn(loop), file);
+    expect(made.replace(/\s+/g, " ")).toBe("for (let i = (a in b) ? 1 : 2; a in b;) { }");
+  });
+
   it("gives the same tree again, for any expression", () => {
     let seed = 7;
     const below = (n: number): number => {
       seed = (seed * 48271) % 2147483647;
       return seed % n;
     };
-    // Without `<<` and `>`: `a < b > (c)` is a call with type arguments, in anyone's code.
+    // Without `<<`, and only names after `<`: TypeScript tries what follows either as type
+    // arguments, and doesn't parse `a < ([b] > (c ? d : a))` in anyone's code.
     const BINARY = [
       ...[K.CommaToken, K.EqualsToken, K.QuestionQuestionToken, K.BarBarToken, K.AmpersandToken],
-      ...[K.BarToken, K.EqualsEqualsEqualsToken, K.LessThanToken],
-      ...[K.PlusToken, K.AsteriskToken, K.InKeyword],
-      ...[K.InstanceOfKeyword, K.AsteriskAsteriskToken],
+      ...[K.BarToken, K.EqualsEqualsEqualsToken, K.LessThanToken, K.GreaterThanToken],
+      ...[K.GreaterThanGreaterThanToken, K.PlusToken, K.AsteriskToken],
+      ...[K.InKeyword, K.InstanceOfKeyword, K.AsteriskAsteriskToken],
     ] as const;
     const made = (depth: number): ts.Expression => {
       const e = () => made(depth - 1);
       if (depth === 0) return id("abcd"[below(4)]);
-      switch (below(12)) {
+      switch (below(15)) {
         case 0:
         case 1:
         case 2:
@@ -125,13 +152,21 @@ describe("the printer for code that is parsed again", () => {
           return f.createCallExpression(e(), undefined, [e()]);
         case 8:
           return f.createPartiallyEmittedExpression(e());
+        case 10:
+          return f.createArrayLiteralExpression([e(), e(), e()]);
+        case 11:
+          return f.createNewExpression(id("N"), undefined, [e(), f.createSpreadElement(e()), e()]);
+        case 12:
+          return f.createCallExpression(id("g"), undefined, [e(), e()]);
         case 9:
           return f.createArrowFunction(undefined, undefined, [], undefined, undefined, e());
         default: {
           const operator = BINARY[below(BINARY.length)];
-          // What is assigned to is a name, and what `**` takes on its left isn't unary.
-          const isName = operator === K.EqualsToken || operator === K.AsteriskAsteriskToken;
-          return f.createBinaryExpression(isName ? a : e(), operator, e());
+          return f.createBinaryExpression(
+            operator === K.EqualsToken ? a : e(),
+            operator,
+            operator === K.LessThanToken ? made(0) : e()
+          );
         }
       }
     };

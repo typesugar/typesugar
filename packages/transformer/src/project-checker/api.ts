@@ -86,11 +86,17 @@ export function stopIfEnded(api: Api): boolean {
   }
 }
 
-/** Ends the process of `api`: the next program gets another. */
+/**
+ * Ends the process of `api`: the next program gets another. Without a word to it, because an
+ * answer may be left unread. `API.close` says which snapshots to let go, and on Windows both sides
+ * would then wait for ever, each for the other to read.
+ */
 export function stopApi(api: Api): void {
   for (const [key, known] of running) if (known === api) running.delete(key);
   try {
-    api.process.close();
+    const { client } = api.process as unknown as { client?: { channel?: { close(): void } } };
+    if (client?.channel) client.channel.close();
+    else api.process.close();
   } catch {
     // It has ended already.
   }

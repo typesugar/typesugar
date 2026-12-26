@@ -14,9 +14,13 @@
  * under `delete` and in a call's parentheses (`(q?.b.m)?.()`), and for a
  * literal in a class member's computed name. Those lose the erasures around
  * them, and keep their parentheses.
+ *
+ * It also writes an inlined `-a` in `f(a) ** b`, and an `in` at the start of a `for`, without the
+ * parentheses they need there; the tree gets those too (core's code-printer.ts).
  */
 
 import * as ts from "typescript";
+import { withParentheses } from "@typesugar/core";
 
 /**
  * A `before` transformer, for every host that emits JavaScript with
@@ -32,7 +36,7 @@ export function bareWriteTargets(): ts.TransformerFactory<ts.SourceFile> {
     // thousands of levels deep.
     const visit = (node: ts.Node): ts.Node => {
       if (!path.has(node)) return node;
-      const n = ts.visitEachChild(node, visit, context);
+      const n = withParentheses(ts.visitEachChild(node, visit, context));
       if (ts.isBinaryExpression(n) && isAssignment(n)) {
         return factory.updateBinaryExpression(n, bare(n.left), n.operatorToken, n.right);
       }
@@ -168,7 +172,7 @@ function syntaxOf(n: ts.Node): ts.Expression | undefined {
   return undefined;
 }
 
-/** The writes with an assertion around their target, the other places, and every node around those. */
+/** The writes with an assertion around their target, the other places, and every node around them. */
 function pathsToAssertedTargets(sourceFile: ts.SourceFile): Set<ts.Node> {
   const path = new Set<ts.Node>();
   // Iterative, with the nodes around the current one: a generated tree has no
@@ -185,7 +189,11 @@ function pathsToAssertedTargets(sourceFile: ts.SourceFile): Set<ts.Node> {
     stack.push("leave");
     const target = writeTargetOf(n);
     const syntax = syntaxOf(n);
-    if ((target && isAsserted(target)) || (syntax && isHidden(syntax))) {
+    if (
+      (target && isAsserted(target)) ||
+      (syntax && isHidden(syntax)) ||
+      withParentheses(n) !== n
+    ) {
       for (let i = around.length - 1; i >= 0 && !path.has(around[i]); i--) path.add(around[i]);
     }
     ts.forEachChild(n, (c) => void stack.push(c));

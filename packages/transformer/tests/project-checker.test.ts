@@ -828,9 +828,13 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
       .mockImplementationOnce(() => {
         throw new RangeError("Maximum call stack size exceeded");
       });
+    const write = vi.spyOn(process.getBuiltinModule("node:fs"), "writeSync");
     expect(() => checker.getSymbolsInScope(file, ts.SymbolFlags.Enum)).toThrow(/stack ran out/);
     read.mockRestore();
     expect(() => checker.getTypeAtLocation(file.statements[0])).toThrow(/stack ran out/);
+    // Only the question. On Windows, another message would wait for ever, one to let go of a snapshot too.
+    expect(write).toHaveBeenCalledTimes(1);
+    write.mockRestore();
     const next = open({ "main.ts": "export const a = { b: 1 };" });
     expect(next.checker.getSymbolAtLocation(next.file)?.exports?.size).toBe(1);
   });

@@ -87,25 +87,42 @@ export const hoisted = compose(text, late());
 export const nothing = compose(double, () => 3);
 export const either = compose(double, (x?: number) => x ?? 7);
 export const other = compose(double, (x = 7) => x);
+const seven: () => number = (x?: number) => x ?? 7;
+const nested = compose(text, compose(double, () => 3));
 console.log(plain(2), generic(3), hoisted(4), nothing(), either(), either(1), other());
+console.log(nested(), compose(double, seven)(5));
 `;
     const { dir, cli } = make({ "app.ts": text }, { declaration: true });
     expect((await cli("build")).output).toBe("");
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
-    expect(stdout).toBe("4 6 8 6 14 2 14\n");
+    expect(stdout).toBe("4 6 8 6 14 2 14\n6 10\n");
     const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
     expect(types).toContain("export declare const plain: (");
     expect(types.match(/: number\) => string/g)).toHaveLength(2);
     expect(types).toMatch(/generic: \(\w+\?: any\) => number/);
-    expect(types).toContain("nothing: () => number");
+    expect(types).toMatch(/nothing: \(\w+\?: any\) => number/);
   });
 
-  it("keeps the parentheses of what a call became, under an assertion", async () => {
+  it("keeps the parentheses of what a call became", async () => {
     const text = `${GUARD}import { compose } from "typesugar";
 /** @typeclass */
-interface Choice<A> { or(a: A | undefined, b: A): A; same(a: A, b: A): boolean; less(a: A, b: A): boolean }
+interface Choice<A> {
+  or(a: A | undefined, b: A): A;
+  same(a: A, b: A): boolean;
+  less(a: A, b: A): boolean;
+  more(a: A, b: A): boolean;
+  minus(a: A): A;
+  has(key: string, of: object): boolean;
+}
 /** @impl Choice<number> */
-const T: Choice<number> = { or: (a, b) => a ?? b, same: (a, b) => a === b, less: (a, b) => a < b };
+const T: Choice<number> = {
+  or: (a, b) => a ?? b,
+  same: (a, b) => a === b,
+  less: (a, b) => a < b,
+  more: (a, b) => a > b,
+  minus: (a) => -a,
+  has: (key, of) => key in of,
+};
 type Yes = boolean & { yes?: 1 };
 const f = (x: number) => x * 2;
 const g = (x: number) => x + 1;
@@ -115,19 +132,60 @@ const out: unknown[] = [];
 if (T.or(u, n) as number > 9) out.push("wrong");
 out.push(T.or(u, n) as number || 7, T.same(n, m) as Yes, T.less(m, n) satisfies boolean);
 out.push((compose(f, g) as (n: number) => number)(3), (T.or(u, n) as number) & 4);
+out.push(T.less(n, m), T.more(m, (n + 1) * 2), T.minus(m) ** 2);
+out.push(...[T.less(m, n), m > (n + 1) * 2]);
+for (let i = T.has("a", {}) ? 1 : 0; i < 1; i++) out.push(i);
 console.log(...out);
 `;
     const { dir, cli } = make({ "app.ts": text });
     const run = () =>
       spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" }).stdout;
     expect((await cli("build")).output).toBe("");
-    expect(run()).toBe("5 false true 8 4\n");
+    expect(run()).toBe("5 false true 8 4 false false 9 true false 0\n");
     // The text that a bundler plugin and `typesugar run` give on.
     const pipeline = createPipeline(path.join(dir, "tsconfig.json"));
     const { code } = pipeline.transform(path.join(dir, "app.ts"));
     const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ESNext } });
     fs.writeFileSync(path.join(dir, "out", "app.js"), js.outputText);
-    expect(run()).toBe("5 false true 8 4\n");
+    expect(run()).toBe("5 false true 8 4 false false 9 true false 0\n");
+  });
+
+  it("gives a function that takes a call's place the types it had there", async () => {
+    const text = `${GUARD}/** @typeclass */
+interface Make<A> {
+  adder(a: A): (x: number) => number;
+  curried(a: A): (x: number, ...more: string[]) => (y?: A) => string;
+  record(a: A): { run: (x: number) => number; readonly extra?: 1 };
+  generic(a: A): <T>(x: T) => [T, A];
+}
+/** @impl Make<number> */
+const M: Make<number> = {
+  adder: (a) => (x) => x + a,
+  curried: (a) => (x, ...more) => (y) => [a, x, ...more, y].join(),
+  record: (a) => ({ run: (x) => x * a, more: 2 }),
+  generic: (a) => (x) => [x, a],
+};
+const add = M.adder(3);
+const list = [M.adder(1), M.adder(2)];
+const later = (a: number) => M.adder(a);
+const join = M.curried(1);
+const record = M.record(5);
+const pair = M.generic(6);
+const mapped = [1, 2].map(M.adder(3));
+const wide: unknown = M.adder(later(1)(2));
+function inCopy<A>(a: A, make: Make<A>): number {
+  const own = make.adder(a);
+  return own(1) + make.record(a).run(2);
+}
+console.log(add(1), list.map((f) => f(1)), later(2)(3), join(2, "a")(3), record.run(2), pair("b"), mapped);
+console.log(typeof wide, inCopy(7, M));
+`;
+    const { dir, cli } = make({ "app.ts": text });
+    expect((await cli("build")).output).toBe("");
+    const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
+    expect(stdout).toBe("4 [ 2, 3 ] 5 1,2,a,3 10 [ 'b', 6 ] [ 4, 5 ]\nfunction 22\n");
+    const js = fs.readFileSync(path.join(dir, "out", "app.js"), "utf8");
+    expect(js).toMatch(/const add = \(x\) => x \+ 3/);
   });
 
   it("reports what stops a declaration from being written where the code is written", async () => {
