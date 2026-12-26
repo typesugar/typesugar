@@ -244,7 +244,8 @@ function matchesErased(
   // A type that could be passed as one of them could be passed as `param`.
   if (param.isUnion()) return param.types.some((t) => next(recv, t, true));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
-  if (recv.isIntersection()) return recv.types.some((t) => next(t, param, true));
+  // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
+  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);

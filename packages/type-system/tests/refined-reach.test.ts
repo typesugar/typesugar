@@ -20,7 +20,7 @@ export { make as maker, parser, plain as other };
 `;
 
 /** The files of a program that can have a refined value. */
-function reaching(files: Record<string, string>): string[] {
+function reaching(files: Record<string, string>, more: ts.CompilerOptions = {}): string[] {
   const texts = new Map(
     Object.entries({ "branded.d.ts": BRANDED, ...files }).map(([name, text]) => [`/${name}`, text])
   );
@@ -30,6 +30,7 @@ function reaching(files: Record<string, string>): string[] {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     noLib: true,
     types: [],
+    ...more,
   };
   const host: ts.CompilerHost = {
     ...ts.createCompilerHost(options),
@@ -178,6 +179,48 @@ declare module "./own" { interface Extra { positive: Positive } }`,
       "a.ts": reader,
     };
     expect(reaching(files)).toEqual(["own.ts", "adds.ts", "a.ts"]);
+  });
+
+  it.each([
+    [`export * from "./own";`],
+    [`export { Extra } from "./own";`],
+    [`import { Extra } from "./own"; export { Extra };`],
+    [`import { Extra } from "./own"; export default Extra;`],
+    [`import * as own from "./own"; export import Extra = own.Extra;`],
+    [`export * from "./between";`],
+  ])("gives one by what is added to a module that exports it again: %s", (text) => {
+    const files = {
+      "own.ts": `export interface Extra {} export declare function take(extra: Extra): void;`,
+      "between.ts": `export * from "./own";`,
+      "index.ts": text,
+      "adds.ts": `import type { Positive } from "./branded";
+declare module "./index" { interface Extra { positive: Positive } }`,
+      "a.ts": `import { take } from "./own";`,
+    };
+    expect(reaching(files)).toEqual(expect.arrayContaining(["own.ts", "index.ts", "a.ts"]));
+  });
+
+  it("gives none to what a module that is added to only uses", () => {
+    const files = {
+      "own.ts": `export interface Extra {}`,
+      "index.ts": `import { Extra } from "./own"; export const extra: Extra = {}; export { extra as e };`,
+      "adds.ts": `import type { Positive } from "./branded";
+declare module "./index" { interface Other { positive: Positive } }`,
+      "a.ts": `import { Extra } from "./own";`,
+    };
+    expect(reaching(files)).toEqual(["index.ts", "adds.ts"]);
+  });
+
+  it("gives one to JSX by what is added to its runtime", () => {
+    const files = {
+      "node_modules/mini/jsx-runtime.d.ts": `export namespace JSX { interface IntrinsicElements {} }`,
+      "adds.ts": `import type { Positive } from "./branded";
+declare module "mini/jsx-runtime" { namespace JSX { interface IntrinsicElements { money: { amount: Positive } } } }`,
+      "page.tsx": `export const page = (s: string) => <money amount={JSON.parse(s)} />;`,
+      "plain.ts": `export const plain = 1;`,
+    };
+    const options = { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: "mini" };
+    expect(reaching(files, options).slice(1)).toEqual(["adds.ts", "page.tsx"]);
   });
 
   it("gives one by any export in JavaScript, whose types are in comments", () => {

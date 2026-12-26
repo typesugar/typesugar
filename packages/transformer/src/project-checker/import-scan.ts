@@ -283,8 +283,9 @@ class ModuleScan {
   /** A name, or a sign between names. */
   private word(): string {
     const { scanner } = this;
-    const isName =
-      scanner.isIdentifier() || scanner.isReservedWord() || this.is(SyntaxKind.StringLiteral);
+    const isText = this.is(SyntaxKind.StringLiteral);
+    if (isText && scanner.getTokenValue() === ",") unsure(); // as the sign is
+    const isName = isText || scanner.isIdentifier() || scanner.isReservedWord();
     return isName ? scanner.getTokenValue() : (ts.tokenToString(this.token) ?? unsure());
   }
 
@@ -302,11 +303,12 @@ class ModuleScan {
   }
 }
 
-/** Of `type a, { b, type c as d }`, or `* as a`. A string that is a name has no quotes here. */
+/** Of `type a, { b, type c as d }`, `* as a` or `defer * as a`. A string that is a name has no quotes here. */
 function importClause(words: readonly string[]): ts.ImportClause {
   const { factory } = ts;
   const isForTypes = words[0] === "type" && words.length > 1 && words[1] !== ",";
-  const [first, ...others] = isForTypes ? words.slice(1) : words;
+  const isDeferred = words[0] === "defer" && words[1] === "*";
+  const [first, ...others] = isForTypes || isDeferred ? words.slice(1) : words;
   const isName = first !== "{" && first !== "*";
   const bindings = isName ? others.slice(1) : [first, ...others];
   const named =

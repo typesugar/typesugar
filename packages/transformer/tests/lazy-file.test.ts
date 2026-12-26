@@ -17,6 +17,7 @@ const CASES: Record<string, string> = {
   importTypes: `type A = import("a").B; declare const c: typeof import("./c"); export default A;`,
   clauses: `import a, * as b from "x"; import c, { type d as e, type f, default as g, type as h, as as i, type, type as, type type as j, } from "y"; import type k, { l } from "z"; import type { m } from "m"; import type * as n from "n"; import {} from "o"; import type, { p } from "p"; import { "a-b" as q, default as r } from "q";`,
   exportClauses: `export { a, b as c, type d, type e as f, default, default as g, "a-b" as h, i as "c-d", type as type, } from "x"; export * as default from "y"; export * as "e-f" from "z"; export {} from "o"; export type { type } from "t";`,
+  deferred: `import defer * as a from "a"; import defer from "b"; import defer, { c } from "c"; import type defer from "d"; import type defer, * as e from "e";`,
   names: `import from from "from"; import type type from "type"; import type { type } from "t"; import type from "u";`,
   members: `export interface I { import(x: string): void; export: 1; module: 2; global: 3; import: 4; from: "no" }`,
   methods: `export declare class C { global(): { a: 1 }; module: { b: 2 }; import(): void }`,
@@ -191,6 +192,8 @@ describe("a declaration file parsed when it is read", () => {
     `import a from`,
     `declare const a: 1; }`,
     `export type A = { a: 1;`,
+    `import { "," as a, b } from "a";`,
+    `export { a as "," } from "a";`,
   ])("is parsed at once if its tokens don't say enough: %s", (text) => {
     expect(scanModule(text)).toBeUndefined();
     const file = createLazyFile("/broken.d.ts", text, { languageVersion: 99 }, options);

@@ -98,27 +98,47 @@ function usersOfFiles(program: ts.Program): ReadonlyMap<ts.SourceFile, readonly 
       declaring.set(key, [...(declaring.get(key) ?? []), file]);
     }
   }
+  // The file that a name leads to, and a `declare module "x"` that it can mean: TypeScript takes
+  // that one if there are both.
+  const named = (user: ts.SourceFile, name: ts.StringLiteralLike): ts.SourceFile[] =>
+    [moduleFile(program, user, name), declaring.get(name.text), declaring.get("*")]
+      .flat()
+      .filter((f) => f !== undefined);
   for (const user of all) {
     const { imports = [], moduleAugmentations = [] } = collected(user);
-    // The file that a name leads to, and a `declare module "x"` that it can mean: TypeScript takes
-    // that one if there are both.
-    const named = (name: ts.StringLiteralLike): ts.SourceFile[] =>
-      [moduleFile(program, user, name), declaring.get(name.text), declaring.get("*")]
-        .flat()
-        .filter((f) => f !== undefined);
     for (const specifier of imports) {
-      for (const file of named(specifier)) add(file, { user, specifier });
+      // One that TypeScript added (`react/jsx-runtime`) isn't in the text. It is for the JSX, which
+      // has its types from there by no name.
+      const isAdded = isSyntheticNode(specifier);
+      if (isAdded && user.languageVariant !== ts.LanguageVariant.JSX) continue;
+      for (const file of named(user, specifier))
+        add(file, isAdded ? { user } : { user, specifier });
     }
-    // What a file adds to a module, all who import that have. It can use the module's own names.
     for (const name of moduleAugmentations) {
       if (!ts.isStringLiteral(name)) continue;
-      for (const file of named(name)) {
+      const files = new Set(named(user, name));
+      // It can use the module's own names.
+      for (const file of files) add(file, { user });
+      // What it adds to a module, all who import that have. A type that the module has from another
+      // file is added to there. A set gives what is added to it while it is gone through.
+      for (const file of files) {
         add(user, { user: file });
-        add(file, { user });
+        for (const specifier of collected(file).imports ?? []) {
+          if (isExportedAgain(file, specifier)) named(file, specifier).forEach((f) => files.add(f));
+        }
       }
     }
   }
   return users;
+}
+
+/** Does `file` export something that it has by the import, or `export … from`, with `specifier`? */
+function isExportedAgain(file: ts.SourceFile, specifier: ts.StringLiteralLike): boolean {
+  const { parent } = specifier as { parent?: ts.Node };
+  if (!parent || ts.isLiteralTypeNode(parent) || ts.isCallExpression(parent)) return false;
+  if (!ts.isImportDeclaration(parent)) return true;
+  const names = namesImported(specifier, "all");
+  return names === "all" || [...names].some((name) => partsOf(file).exported.has(name));
 }
 
 /** Of a CommonJS module, these can be all that it exports. */
@@ -170,6 +190,8 @@ function namesImported(specifier: ts.StringLiteralLike, refined: Names): Names {
 interface Parts {
   /** By a name: the names whose declaration has it, and what it is exported as. */
   readonly users: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The names in the statements that export, or give another name to, what is declared elsewhere. */
+  readonly exported: ReadonlySet<string>;
   /** Isn't it told here what the module exports? */
   readonly isUnknown: boolean;
   /** Has it an `export as namespace X`? */
@@ -198,11 +220,19 @@ function findParts(file: ts.SourceFile): Parts {
     if (list) list.add(by);
     else users.set(used, new Set([by]));
   };
+  const exported = new Set<string>();
   // In JavaScript, types are in comments.
   let isUnknown = !ts.isExternalModule(file) || /\.[cm]?jsx?$/.test(file.fileName);
   let isAlsoGlobal = false;
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) continue;
+    if (
+      ts.isExportDeclaration(statement) ||
+      ts.isExportAssignment(statement) ||
+      ts.isImportEqualsDeclaration(statement)
+    ) {
+      identifiersIn(statement, exported);
+    }
     if (ts.isNamespaceExportDeclaration(statement)) isAlsoGlobal = true;
     else if (ts.isExportDeclaration(statement)) {
       const { exportClause } = statement;
@@ -217,7 +247,7 @@ function findParts(file: ts.SourceFile): Parts {
       for (const name of namesDeclaredBy(statement) ?? all) for (const used of all) use(used, name);
     }
   }
-  return { users, isUnknown, isAlsoGlobal };
+  return { users, exported, isUnknown, isAlsoGlobal };
 }
 
 function identifiersIn(node: ts.Node, found = new Set<string>()): ReadonlySet<string> {
@@ -283,8 +313,6 @@ function moduleFile(
   file: ts.SourceFile,
   specifier: ts.StringLiteralLike
 ): ts.SourceFile | undefined {
-  // One that TypeScript added (`react/jsx-runtime`) isn't in the text, and has no refined values.
-  if (isSyntheticNode(specifier)) return undefined;
   const { getResolvedModuleFromModuleSpecifier: resolve } = program as unknown as {
     getResolvedModuleFromModuleSpecifier(
       specifier: ts.StringLiteralLike,
