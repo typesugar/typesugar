@@ -41,6 +41,15 @@ export function assignmentTargets(node: ts.Node): ts.Expression[] {
   return out;
 }
 
+/** Is `node`, an expression of the source, one of the {@link assignmentTargets} of what it is in? */
+export function isWriteTarget(node: ts.Expression): boolean {
+  for (let by: ts.Node = node.parent; by && !ts.isFunctionLike(by); by = by.parent) {
+    const targets = assignmentTargets(by);
+    if (targets.length > 0) return targets.includes(node);
+  }
+  return false;
+}
+
 function collect(target: ts.Expression, out: ts.Expression[]): void {
   if (
     ts.isParenthesizedExpression(target) ||

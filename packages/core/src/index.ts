@@ -314,6 +314,7 @@ export {
   assignmentTargets,
   isConstVariable,
   isOwnTarget,
+  isWriteTarget,
   isPrimitive,
   isStructuredClone,
   skipWrappers,

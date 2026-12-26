@@ -1033,12 +1033,6 @@ declare namespace Declared {
   export interface Item { n: number }
 }
 export const declared = [Declared.Item.Eq, Declared.Item];
-namespace Above { export import Item = Below.Item; }
-namespace Below {
-  /** @derive(Eq) */
-  export interface Item { n: number }
-}
-export const tooEarly = Above.Item.Eq;
 export namespace Unused { import Item = Shop.Item; export const n = 1; }
 `,
       // The default export isn't exported by its name too.
@@ -1102,8 +1096,7 @@ export const errors = [new Point(1), Shapes.Circle(1)];
     expect(said.map((m) => m[1]).sort()).toEqual([
       "wrong.ts(13,26): error TS2708",
       "wrong.ts(13,44): error TS2708",
-      "wrong.ts(19,31): error TS2339",
-      "wrong.ts(20,34): error TS6133",
+      "wrong.ts(14,34): error TS6133",
       "wrong.ts(7,24): error TS2708",
       "wrong.ts(7,36): error TS2708",
       "wrong.ts(7,51): error TS2708",
@@ -1129,6 +1122,93 @@ export const errors = [new Point(1), Shapes.Circle(1)];
     for (const n of ["", 2, 3, 4, 5, 6, 7, 8, 9]) fs.rmSync(path.join(dir, "src", `wrong${n}.ts`));
     expect(cli(dir, "build")).toBe("");
     expect(run(dir)).toEqual([6, [], []]);
+  });
+
+  it("a use that is wrong for any companion is reported", { timeout: 60_000 }, () => {
+    const lib = `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Vec { v: number }
+/** @derive(Destructure) */
+export interface Point { x: number }
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+  /** @derive(Destructure) */
+  export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
+  export const other = 1;
+}
+export namespace Shop {
+  export const circle = Circle(1);
+}
+`;
+    const wrong = [
+      `({}) instanceof Vec;`,
+      `({}) instanceof (Shop.Item);`,
+      `Vec["Ord"];`,
+      `(Vec).Ord;`,
+      `const { Ord } = Vec; Ord;`,
+      `const { Item: { Ord: inner } } = Shop; inner;`,
+      `Vec\`x\`;`,
+      `[...Vec];`,
+      `for (const v of Shop.Item) v;`,
+      `new Shop.Circle(1);`,
+      `Shop.Item++;`,
+      `delete Vec.Eq;`,
+      `Shop.Item.Eq = Vec.Eq;`,
+      `Own = 1;`,
+      `[Own] = [1];`,
+      `for ({ a: Own } of [{ a: 1 }]);`,
+      `@Vec class Decorated {} new Decorated();`,
+    ];
+    const files = {
+      "lib.ts": lib,
+      "wrong.ts": `import type { Eq } from "typesugar";
+import { Shop, Vec } from "./lib.js";
+/** @derive(Eq) */
+interface Own { o: number }
+export const own: Own = { o: 1 };
+${wrong.join("\n")}
+`,
+      "main.ts": `import type { Eq } from "typesugar";
+import { Point, Shop, Vec } from "./lib.js";
+export namespace Use {
+  // TypeScript says nothing of an alias above what it reads.
+  import F = Form;
+  export const same = (a: F.State, b: F.State) => F.State.Eq.equals(a, b);
+}
+export function Form() {}
+export namespace Form {
+  /** @derive(Eq) */
+  export interface State { n: number }
+}
+const v = { v: 1 }, item = { n: 1 };
+const { Eq: vecs, ...rest } = Vec;
+const { Item, other } = Shop;
+const { Item: { ["Eq"]: items } } = Shop;
+console.log(
+  JSON.stringify([
+    ({}) instanceof Point,
+    vecs.equals(v, v),
+    Object.keys(rest).length,
+    Item.Eq.equals(item, item),
+    other,
+    items.equals(item, item),
+    Vec["Eq"].equals(v, v),
+    (Vec)!.Eq.equals(v, v),
+    Shop.circle.kind,
+    Use.same(item, item),
+  ])
+);
+`,
+    };
+    const dir = makeProject(files, { experimentalDecorators: true, noUnusedLocals: false });
+    const said = [...cli(dir, "check").matchAll(/^\S*\/(\w+\.ts)\((\d+),\d+\): error/gm)];
+    const lines = [...new Set(said.map((m) => `${m[1]} ${wrong[+m[2] - 6]}`))];
+    expect(lines).toEqual(wrong.map((use) => `wrong.ts ${use}`));
+    fs.rmSync(path.join(dir, "src", "wrong.ts"));
+    expect(cli(dir, "build")).toBe("");
+    expect(run(dir)).toEqual([false, true, 0, true, 1, true, true, true, "Circle", true]);
   });
 
   it("a namespace of types that no derive makes values stays one", () => {
