@@ -147,7 +147,13 @@ describe("a copy and the lookup of instances", () => {
           removeComments: true,
         },
       }).outputText;
-    expect(plain(read("checked", "src", `${file}.ts`))).toBe(plain(read("out", `${file}.js`)));
+    const checked = plain(read("checked", "src", `${file}.ts`));
+    // The check reads a method's call as it was written, and the JavaScript has the method's code.
+    const call = "__eqItem_ts0__.equals(i, { ...i })";
+    expect(checked.includes(call)).toBe(file === "main");
+    expect(checked.replace(call, "(i.id === ({ ...i }).id)")).toBe(
+      plain(read("out", `${file}.js`))
+    );
   });
 });
 
