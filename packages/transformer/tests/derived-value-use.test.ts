@@ -34,10 +34,20 @@ export interface Plain { n: number }
 const USES = {
   companion: `import { Vec } from "./lib.js"; export const all = Vec.Eq;`,
   "companion of a class": `import { Box } from "./lib.js"; export const all = [Box];`,
+  "renamed import": `import { Vec as V } from "./lib.js"; export const all = V.Eq;`,
+  "default import": `import V from "./types that derive.js"; export const all = V.Eq;`,
+  "import with `=`": `import * as lib from "./lib.js"; import V = lib.Shop.Item; export type All = V;`,
+  "default of a module": `import * as lib from "./types that derive.js"; export const all = [lib.default];`,
+  "renamed export": `import * as lib from "./exported again.js"; export const all = [lib.B];`,
+  "exported module": `import * as lib from "./exported again.js"; export const all = [lib.lib];`,
+  "module that exports all of another": `import * as lib from "./exports all.js"; export const all = lib;`,
   constructor: `import { Pt } from "./lib.js"; export const all = [1].map(Pt);`,
   "constructor, with new": `import { Pt } from "./lib.js"; export const all = new Pt(1);`,
   "companion through a module": `import * as lib from "./lib.js"; export const all = lib.Shop.Item.Eq;`,
   "class to extend": `import { Box } from "./lib.js"; export class All extends Box {}`,
+  "class to compare": `import { Box } from "./lib.js"; export const is = (v: unknown) => v === Box;`,
+  "class to give": `import { Box } from "./lib.js"; export const all = new WeakSet(Box);`,
+  "class to test": `import { Box } from "./lib.js"; export const is = Box instanceof Function;`,
   shorthand: `import { Pt } from "./lib.js"; export const all = { Pt };`,
   namespace: `import { Store } from "./lib.js"; export const all = { ...Store };`,
   "class of itself, in a static method": `import type { Eq } from "typesugar";
@@ -54,8 +64,13 @@ export class Own { static all(eq: typeof this.Eq) { return eq; } }`,
 export class Own { of = 1; constructor() { console.log(new.target); } }`,
   module: `import * as lib from "./lib.js"; export const all = lib;`,
   "module, when it runs": `export const all = import("./lib.js");`,
+  "module, when it runs, in a template": "export const all = import(`./lib.js`);",
   "typeof import": `export type All = typeof import("./lib.js");`,
   typeof: `import { Vec } from "./lib.js"; export type All = typeof Vec;`,
+  "constructor of a variant": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
+export const all = Round(1);`,
   "constructor of a variant, as a type": `import type { Destructure } from "@typesugar/std";
 /** @derive(Destructure) */
 export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
@@ -101,10 +116,19 @@ export const all = [new Box(), new Shop.Item(), new lib.Box(), Box.zero, Shop.op
 export const is = (v: unknown) => v instanceof Box || v instanceof lib.Shop.Item;`,
   "own class, for what it has": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
-export class Own { static zero = 0; n = this.of(); static two = () => this.zero; of() { return this.n; } static url = () => import.meta.url; }
+export class Own {
+  static zero = 0; static two = () => this.zero; static meta = () => import.meta;
+  n = this.of(); of() { return this.n; } self() { return this; }
+}
 export const all = [new Own(), Own.zero];`,
+  "own type, whose constructor has its name": `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export interface Own { n: number }
+export type All = Own;`,
+  "class of itself, which derives nothing": `export class Box { static all() { return this; } }`,
+  "module that exports itself": `export * from "./module that exports itself.js"; import * as lib from "./module that exports itself.js"; export const all = lib;`,
   "type, as a value": `import { Plain } from "./lib.js"; export const all = Plain;`,
-  "exported again": `export { Vec, Pt, Shop } from "./lib.js"; export * from "./lib.js";`,
+  "exported again": `export { Vec, Pt, Shop, Box as B } from "./lib.js"; export * from "./lib.js"; export * as lib from "./lib.js";`,
   "types that derive": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 export interface Own { n: number }
@@ -113,7 +137,13 @@ export class Two { n = 1 }
 export namespace Shop {
   /** @derive(Eq) */
   export interface Item { n: number }
-}`,
+}
+/** @derive(Eq) */
+export default class Main { n = 1 }`,
+  shapes: `import type { Destructure } from "@typesugar/std";
+/** @derive(Destructure) */
+export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };`,
+  "exports all": `export * from "./shapes.js";`,
 };
 
 const OPTIONS: ts.CompilerOptions = {
@@ -208,6 +238,7 @@ export type Shape = { kind: "Circle"; r: number } | { kind: "Dot" };
       use: `import { Circle } from "./shapes.js"; export const all = Circle(1);`,
       "exported again": `export { Circle } from "./shapes.js"; export { Vec } from "./lib.js";`,
       type: `import type { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
+      "type, as a value is": `import { Vec } from "./lib.js"; export const all: Vec = { v: 1 };`,
     };
     const program = programOf("imported", texts, { verbatimModuleSyntax: true });
     expect(foundIn(program)).toEqual(["exported again", "use"]);
@@ -271,8 +302,8 @@ export namespace P { export const of = 1; }`,
 
   it("asking doesn't make a variable used, for the program that is made of the same files", () => {
     const uses = `import { Vec } from "./lib.js";
-let written = 1;
-written = 2;
+let Pt = 1;
+Pt = 2;
 export const v: Vec = Vec.Eq;
 `;
     const program = programOf("marked", { uses });
@@ -282,11 +313,11 @@ export const v: Vec = Vec.Eq;
         .flatMap(({ code, file, start }) =>
           code === 6133 && file?.text === uses ? [uses.slice(start).split(" ", 1)[0]] : []
         );
-    expect(unusedIn(program)).toEqual(["written"]);
+    expect(unusedIn(program)).toEqual(["Pt"]);
     expect(foundIn(program)).toEqual(["uses"]);
     const host = ts.createCompilerHost(OPTIONS);
     host.getSourceFile = (file) => program.getSourceFile(file);
     const next = ts.createProgram(program.getRootFileNames(), OPTIONS, host, program);
-    expect(unusedIn(next)).toEqual(["written"]);
+    expect(unusedIn(next)).toEqual(["Pt"]);
   });
 });

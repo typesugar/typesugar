@@ -536,16 +536,16 @@ export function usesDerivedValue(
     if (isOfType(n) || isWriteTarget(n)) {
       // Only the constructor of a variant, `Circle`, which isn't declared. Not by its symbol: to ask
       // for that of the `y` in `y = 1` would mark `y` as used.
-      const { Type, Value, Namespace, Alias } = ts.SymbolFlags;
-      const isDeclared = checker.resolveName(n.text, n, Type | Value | Namespace | Alias, false);
+      const { Type, Value, Namespace } = ts.SymbolFlags;
+      const isDeclared = checker.resolveName(n.text, n, Type | Value | Namespace, false);
       return !isDeclared && isDerivedInScope(checker, n);
     }
     const symbol = symbolReadBy(checker, n);
     // What is only a type isn't the symbol of its name where that is read as a value.
-    const { Type, Alias, Namespace } = ts.SymbolFlags;
+    const { Type, Namespace } = ts.SymbolFlags;
     return (
       isUse(n, symbol) ||
-      isUse(n, checker.resolveName(n.text, n, Type | Alias | Namespace, true)) ||
+      isUse(n, checker.resolveName(n.text, n, Type | Namespace, true)) ||
       (!symbol && isDerivedInScope(checker, n))
     );
   };
@@ -558,7 +558,7 @@ export function usesDerivedValue(
       case ts.SyntaxKind.StringLiteral:
       case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
         // `import("./shapes.js")`, and `typeof import("./shapes.js")`
-        if (ts.isElementAccessExpression(n.parent) || isOfType(n)) return;
+        if (isOfType(n)) return;
         isFound = isLacking(checker.getSymbolAtLocation(n));
         return;
       case ts.SyntaxKind.ThisKeyword:
@@ -626,8 +626,7 @@ function isMadeBesideOther(checker: ts.TypeChecker, decl: DerivableDeclaration):
   if (members.length === 0) return false;
   const own = checker.getSymbolAtLocation(decl.name)?.exports;
   if (members.some((m) => own?.has(ts.escapeLeadingUnderscores(m)))) return true;
-  const { Value, Alias } = ts.SymbolFlags;
-  const other = checker.resolveName(decl.name.text, decl, Value | Alias, true);
+  const other = checker.resolveName(decl.name.text, decl, ts.SymbolFlags.Value, true);
   if (!other) return false;
   const exportOf = (d: ts.Declaration): ts.ModifierFlags =>
     ts.getCombinedModifierFlags(d) & ts.ModifierFlags.ExportDefault;
@@ -644,8 +643,7 @@ function isMadeBesideOther(checker: ts.TypeChecker, decl: DerivableDeclaration):
  * `box instanceof Box`, `Box.zero`?
  */
 function isUsedAsWritten(checker: ts.TypeChecker, name: ts.Identifier, symbol: ts.Symbol): boolean {
-  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  if (!isValue(target)) return false;
+  if (!isValue(targetOf(checker, symbol))) return false;
   const isMember = ts.isPropertyAccessExpression(name.parent) && name.parent.name === name;
   return isReadForWhatItHas(checker, isMember ? name.parent : name);
 }
@@ -658,7 +656,7 @@ function isReadForWhatItHas(checker: ts.TypeChecker, value: ts.Node): boolean {
     return parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === value;
   }
   // What lacks one itself, as the `Item` of `Shop.Item`, is looked at for its own name.
-  if (!ts.isPropertyAccessExpression(parent) || parent.expression !== value) return false;
+  if (!ts.isPropertyAccessExpression(parent)) return false;
   return checker.getSymbolAtLocation(parent.name) !== undefined;
 }
 
@@ -697,7 +695,7 @@ export function namesOfDerivedValues(program: ts.Program): ReadonlySet<string> {
   names.add(ts.InternalSymbolName.Default);
   const known = new Map<ts.Symbol, boolean>();
   const isLacking = (symbol: ts.Symbol): boolean => {
-    const target = checker.getAliasedSymbol(symbol);
+    const target = targetOf(checker, symbol);
     let answer = known.get(target);
     if (answer === undefined) known.set(target, (answer = lacksDerivedValue(checker, target)));
     return answer;
@@ -705,16 +703,15 @@ export function namesOfDerivedValues(program: ts.Program): ReadonlySet<string> {
   for (const name of files.flatMap(aliasNamesIn)) {
     if (names.has(name.text)) continue;
     const symbol = checker.getSymbolAtLocation(name);
-    if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
-    if (isLacking(symbol)) names.add(name.text);
+    if (symbol && isLacking(symbol)) names.add(name.text);
   }
   return names;
 }
 
-/** The names that `scope`, and the namespaces in it, give to what they import or export again. */
-function aliasNamesIn(scope: ts.SourceFile | ts.ModuleDeclaration): ts.Identifier[] {
+/** The names that `file` gives to what it imports or exports again. (`import V = Shop.Vec` is a use.) */
+function aliasNamesIn(file: ts.SourceFile): ts.Identifier[] {
   const names: Array<ts.ModuleExportName | undefined> = [];
-  for (const statement of ts.isSourceFile(scope) ? scope.statements : statementsOf(scope)) {
+  for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) {
       const { name, namedBindings } = statement.importClause ?? {};
       names.push(name);
@@ -724,8 +721,7 @@ function aliasNamesIn(scope: ts.SourceFile | ts.ModuleDeclaration): ts.Identifie
       const { exportClause } = statement;
       if (exportClause && ts.isNamespaceExport(exportClause)) names.push(exportClause.name);
       else names.push(...(exportClause?.elements ?? []).map((element) => element.name));
-    } else if (ts.isImportEqualsDeclaration(statement)) names.push(statement.name);
-    else if (ts.isModuleDeclaration(statement)) names.push(...aliasNamesIn(statement));
+    }
   }
   return names.filter((name): name is ts.Identifier => !!name && ts.isIdentifier(name));
 }
@@ -739,7 +735,7 @@ function lacksDerivedValue(
   symbol: ts.Symbol,
   seen = new Set<ts.Symbol>()
 ): boolean {
-  if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  symbol = targetOf(checker, symbol);
   if (seen.has(symbol)) return false;
   seen.add(symbol);
   const isLacking = expandedDeclarations(symbol).some((d) => {
@@ -752,6 +748,11 @@ function lacksDerivedValue(
   return [...checker.getExportsOfModule(symbol), ...allExportedBy(checker, symbol)].some((s) =>
     lacksDerivedValue(checker, s, seen)
   );
+}
+
+/** What `symbol` is, or what it stands for if it is an import or `export { Vec }`. */
+function targetOf(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
+  return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
 /** The modules that `module` has an `export * from "…"` of, also an `export type *` if asked. */
