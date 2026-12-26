@@ -57,7 +57,7 @@ const n: number = 1;
 export const result = ${last};`);
     const asMethod = run("extend(n).next().text()");
     expect(asMethod.code).toContain("next(n).text()");
-    expect(asMethod.warnings.join()).toContain("left '.text()' as it is");
+    expect(asMethod.errors.join()).toContain("left '.text()' as it is");
     expect(run("text(extend(n).next())").exports).toEqual({ result: "x2" });
   });
 

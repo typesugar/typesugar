@@ -576,7 +576,7 @@ instead: `extend(point).equals(other)`, method syntax `point.equals(other)`, or 
 itself, `const E = summon<Eq<Point>>(); E.equals(point, other)`.
 
 What follows is called on the result: `extend(point).show().length`. TypeScript has no type for the
-result, so typesugar doesn't call another extension on it as a method, and warns. Call it as a function:
+result, so another extension can't be called on it as a method, which is an error. Call it as a function:
 `shout(extend(point).show())`.
 
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
