@@ -293,8 +293,7 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
     });
     c.set("/f.ts", made("h1"));
     c.set("/f.ts", made("h2"));
-    c.save();
-    const entries = fs.readdirSync(dir).filter((f) => f !== "manifest.json");
+    const entries = fs.readdirSync(dir).filter((f) => f.endsWith(".entry"));
     expect(entries).toHaveLength(1);
     const get = (key: string) =>
       new DiskTransformCache(dir).get("/f.ts", "h2", {

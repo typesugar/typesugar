@@ -729,10 +729,9 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     const message = expect.stringContaining(FAILED);
     expect(diagnostics).toEqual([expect.objectContaining({ code: 9706, message })]);
     pipeline.cleanup();
-    const manifest = path.join(cache, "manifest.json");
-    expect(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf-8") : "").not.toContain(
-      "main.ts"
-    );
+    const kept = fs.existsSync(cache) ? fs.readdirSync(cache) : [];
+    // `files.entry` is what the project's files say, not an expansion.
+    expect(kept.filter((f) => f.endsWith(".entry") && f !== "files.entry")).toEqual([]);
   });
 
   it("throws for a node it has no counterpart of, and for a method it doesn't have", () => {

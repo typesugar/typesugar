@@ -15,4 +15,4 @@ These go too: `TransformCache.updateDependencies`, `isHasherInitialized`, `Trans
 
 `cacheable` and `cacheDir` are now errors in TypeScript code. `typesugar fix` removes them, except one whose value is a call, such as `cacheDir: path.join(…)`. In a tsconfig, `cacheDir` is ignored: delete it. A macro package that was built with `cacheable` still works. `.typesugar-cache/expansions-*` folders can be deleted.
 
-The cache of expanded files (`diskCache`, `typesugar run --cache`) stays.
+The cache of expanded files (`diskCache`, `typesugar run`) stays.
