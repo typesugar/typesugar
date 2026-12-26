@@ -122,6 +122,23 @@ export const sum = (p: Point) => match(p).case(Point(x, y)).then(x + y);
     expect((r.exports.sum as Fn)({ x: 2, y: 3 } as never)).toBe(5);
   });
 
+  it("only with a tag: an annotation alone isn't an instance", () => {
+    const main = (tag: string): string => `import { match, type Destructure } from "@typesugar/std";
+export interface Point { readonly x: number; readonly y: number }
+export function Point(x: number, y: number): Point { return { x, y }; }
+${tag}export const point: Destructure<typeof Point, Point, [number, number]> = {
+  extract: (p) => [p.x, p.y],
+};
+export const sum = (p: Point) => match(p).case(Point(x, y)).then(x + y).else(0);
+`;
+    const tagged = run({ "main.ts": main("/** @impl */ ") });
+    expect(tagged.errors).toEqual([]);
+    expect((tagged.exports.sum as Fn)({ x: 2, y: 3 } as never)).toBe(5);
+    expect(run({ "main.ts": main("") }).errors.join()).toContain(
+      "no Destructure instance for Point is in scope"
+    );
+  });
+
   it("from the module that declares the constructor, with no import of the instance", () => {
     const r = run({
       "point.ts": POINT,
@@ -388,7 +405,7 @@ describe("Destructure instances by typeclass identity", () => {
       "main.ts": `import { match, type Destructure as Extractor } from "@typesugar/std";
 export interface Point { readonly x: number; readonly y: number }
 export function Point(x: number, y: number): Point { return { x, y }; }
-export const destructurePoint: Extractor<typeof Point, Point, [number, number]> = {
+/** @impl */ export const destructurePoint: Extractor<typeof Point, Point, [number, number]> = {
   extract: (p: Point): [number, number] => [p.x, p.y],
 };
 export const sum = (p: Point) => match(p).case(Point(x, y)).then(x + y).else(0);

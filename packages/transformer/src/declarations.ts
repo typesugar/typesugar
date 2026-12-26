@@ -281,9 +281,9 @@ export function droppedTags(
       const declarations = symbol.declarations?.filter((d) => d.getSourceFile() === file) ?? [];
       const isInstance = declarations.some(
         (d) =>
-          ts.isVariableDeclaration(d) &&
+          (ts.isVariableDeclaration(d) || ts.isFunctionDeclaration(d)) &&
           ts
-            .getJSDocTags(d.parent.parent)
+            .getJSDocTags(ts.isVariableDeclaration(d) ? d.parent.parent : d)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag))
       );
       if (isInstance) names.push(prefix + exported.name);

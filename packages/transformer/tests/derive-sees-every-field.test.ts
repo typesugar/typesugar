@@ -302,7 +302,7 @@ export declare const sum: ${tc}<Note>;
   });
 
   /** The type an instance is for, a field's type, and why the one doesn't serve the other. */
-  type Pair = [instance: string, field: string, why: string];
+  type Pair = [instance: string, field: string, why: string, of?: "Note"];
   /** One module: each pair has a derive, and so an error, of its own. */
   const expectPassedOver = (declarations: string, pairs: Pair[]) => {
     const errors = errorsOf(
@@ -315,13 +315,12 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
           .join("")
     );
     expect(errors).toEqual(
-      pairs.map(([a, , why], i) =>
-        expect.stringMatching(
-          new RegExp(
-            `'Doc${i}'[^]*\`eq${i}\` is for (A${i}|${escaped(a)}), ${escaped(why)}\\. Derive`
-          )
-        )
-      )
+      pairs.map(([a, , why, of], i) => {
+        const instance = of ? `${of}\\.Eq\` is for ${of}` : `eq${i}\` is for (A${i}|${escaped(a)})`;
+        return expect.stringMatching(
+          new RegExp(`'Doc${i}'[^]*\`${instance}, ${escaped(why)}\\. Derive`)
+        );
+      })
     );
   };
   const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -351,18 +350,21 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
 
   it("an instance isn't used for a type that only looks like its own", () => {
     expectPassedOver(`${noteAndMemo}interface Sink<T> { put(v: T): void }\n`, [
-      ["Map<string, Note>", "Map<string, Memo>", "which holds Note, which has no `by`"],
-      ["Set<Note>", "Set<Memo>", "which holds Note, which has no `by`"],
+      // For a container, std's instance fits, and what it lacks is one for the contents.
+      ["Map<string, Note>", "Map<string, Memo>", "which has no `by`", "Note"],
+      ["Set<Note>", "Set<Memo>", "which has no `by`", "Note"],
       [
         "{ u: 1 | Note }",
         "{ u: 1 | Note | Memo }",
-        "which declares `u` as Note | 1, not Note | Memo | 1",
+        "which declares `u` as Note | 1, not Note | 1 | Memo",
       ],
       ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
       [
         "{ [k: string]: Note }",
         "Record<string, Memo>",
-        "which declares [key: string] as Note, not Memo",
+        // std's `eqRecord` fits, as for the containers above.
+        "which has no `by`",
+        "Note",
       ],
       ["{ b: number }", "{ b: number; [k: string]: number }", "which has no [key: string]"],
       ["{ e: 1; [k: string]: 1 }", "{ e: 1 }", "which also has an index signature"],
@@ -452,7 +454,7 @@ const result = [Doc.Eq.equals(doc("a"), doc("a")), Doc.Eq.equals(doc("a"), doc("
     ).toEqual([true, false]);
   });
 
-  it("Clone alone still copies a field through the instance of a similar type", () => {
+  it("Clone copies all of a field, not only what the instance of a similar type copies", () => {
     expect(
       outcome(
         "clone-similar-type",
@@ -463,14 +465,14 @@ export const cloneNote: Clone<Note> = { clone: (a) => ({ n: a.n }) };
 /** @derive(Clone) */ interface Doc { f: Memo }
 const result = Doc.Clone.clone({ f: { n: 1, by: "me" } });`
       )
-    ).toEqual({ f: { n: 1 } });
+    ).toEqual({ f: { n: 1, by: "me" } });
   });
 
   it("an instance for a generic type without its arguments is for the default ones", () => {
     const box = `${noteAndMemo}interface Box<T = Note> { v: T }\n${eq("Box", "a.v.n === b.v.n", "eqBox")}`;
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box }`)).toEqual([]);
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box<Memo> }`)[0]).toMatch(
-      /^TS9106 [^]*`eqBox` is for Box<T>, which declares `v` as T, not Memo/
+      /^TS9106 [^]*`eqBox` is for Box<Note>, which holds Note, which has no `by`/
     );
   });
 
@@ -732,7 +734,11 @@ const result = [
     ).toEqual([1, { id: "1", x: "2" }, 2, true]);
     // `@derive` refuses a function by how the field's type is written.
     expect(errorsOf(`/** @derive(Clone) */ interface Job { id: number; run: () => void }`)).toEqual(
-      [expect.stringMatching(/^TS9101 .*Clone<Job>: field `run` has type/)]
+      [
+        expect.stringMatching(
+          /^TS9106 .*Clone for 'Job'\n.*field `run`: Clone<\(\) => void> — no instance in scope/
+        ),
+      ]
     );
   });
 

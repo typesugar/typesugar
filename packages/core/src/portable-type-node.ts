@@ -16,6 +16,8 @@
 
 import * as ts from "typescript";
 import { leftmostIdentifier } from "./type-node-scope.js";
+import { packageModule } from "./cross-file-facts.js";
+import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
 /** Flags for a type node that is written into code (not a hover). */
 export const PORTABLE_NODE_BUILDER_FLAGS =
@@ -70,6 +72,33 @@ export function portableTypeNode(
   return failed ? undefined : result;
 }
 
+/**
+ * What `file` can import `target` by: the module, and the name that it exports
+ * it under. A declaration of another package is imported from that package's
+ * own entry. Undefined when nothing that `file` can reach exports it.
+ */
+export function importOf(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  file: ts.SourceFile,
+  target: ts.Symbol
+): { module: string; name: string } | undefined {
+  const declaring = target.declarations?.[0]?.getSourceFile();
+  const home = declaring && packageNameOfSourceFile(declaring);
+  if (!home || home === packageNameOfSourceFile(file)) {
+    return new SpecifierResolver(program, checker, file).specifierFor(target);
+  }
+  const entry = packageModule(program, home, file, declaring);
+  const module = entry && checker.getSymbolAtLocation(entry);
+  const exported =
+    module && checker.getExportsOfModule(module).find((s) => aliased(checker, s) === target);
+  return exported && { module: home, name: exported.name };
+}
+
+function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
+  return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+}
+
 class SpecifierResolver {
   constructor(
     private readonly program: ts.Program,
@@ -117,11 +146,11 @@ class SpecifierResolver {
   }
 
   private resolve(symbol: ts.Symbol): ts.Symbol {
-    return symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
+    return aliased(this.checker, symbol);
   }
 
   /** How this file can name `target`: one of its imports' modules that exports it, or a relative path. */
-  private specifierFor(target: ts.Symbol): { module: string; name: string } | undefined {
+  specifierFor(target: ts.Symbol): { module: string; name: string } | undefined {
     for (const stmt of this.file.statements) {
       if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
       const moduleSymbol = this.checker.getSymbolAtLocation(stmt.moduleSpecifier);

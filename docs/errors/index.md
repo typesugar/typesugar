@@ -15,7 +15,7 @@ compiler.
 | Code | Severity | Message |
 | --- | --- | --- |
 | [TS9001](./TS9001.md) | Error | `` No instance found for `{typeclass}<{type}>` `` |
-| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const declaration` |
+| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const or function declaration` |
 | [TS9003](./TS9003.md) *(reserved)* | Error | `@impl requires explicit type annotation (e.g., Typeclass<Type>)` |
 | [TS9004](./TS9004.md) *(reserved)* | Error | `@impl type must be a generic type reference (e.g., Show<Point>)` |
 | [TS9005](./TS9005.md) | Error | `summon requires a type argument: summon<Typeclass<Type>>()` |

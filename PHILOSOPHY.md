@@ -269,7 +269,7 @@ For a type you can't annotate, one from a library, `derived<TC<T>>()` runs the s
 export const cloneFeature = derived<Clone<Feature>>();
 ```
 
-Resolution then looks in scope: the type's own `@derive` companion, an `@impl` or typed instance `const` (hand-written, or `derived`) declared in the file or in a module it imports. If none is found, it reports an error with a resolution trace. (`summon` and `= implicit()` still derive an instance in place when none is in scope, but that fallback is deprecated and warns with TS9009.)
+Resolution then looks in scope: the type's own `@derive` companion, a `const` or function with an `@impl` tag, or a `derived` `const`, in the file or in a module it imports, then in the typeclass's own package. A type annotation alone doesn't make a value an instance. If none is found, it reports an error with a resolution trace. (`summon` and `= implicit()` still derive an instance in place when none is in scope, but that fallback is deprecated and warns with TS9009.)
 
 This is the Scala 3 Mirror model: the type checker sees the structure of a type, and when all its constituent parts have the required instances, it writes the instance for you. You decide where it exists.
 

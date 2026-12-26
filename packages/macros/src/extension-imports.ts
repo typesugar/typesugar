@@ -22,11 +22,9 @@
  *   unconstrained `T` accepts every receiver, so without this an imported
  *   `log.info(msg: unknown)` turned `user.info()` -- a TS2339 mistake -- into
  *   `log.info(user)`, and the shared suppression rule hid the error;
- * - a member of an imported value declared as a typeclass instance by a long
- *   tag, `@impl Eq<Point>` (an instance is meant to supply its methods), for
- *   receivers of its own type ({@link instancesServeReceiver}). Not by a bare
- *   `@impl`, which leaves the typeclass to the annotation, and so not by
- *   `derived<TC<T>>()` either: a published `.d.ts` shows a bare tag there.
+ * - a member of an imported value declared as a typeclass instance, by an
+ *   `@impl` tag or `derived<TC<T>>()` (an instance is meant to supply its
+ *   methods), for receivers of its own type ({@link instancesServeReceiver}).
  *
  * A match is used only at a call where its name is still the import binding
  * ({@link isImportExtensionInScopeAt}, applied per call by each consumer).
@@ -66,7 +64,12 @@ import {
   sameExtensionTarget,
   type ExtensionTarget,
 } from "./extension-target.js";
-import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
+import {
+  instanceScanner,
+  isAutomatic,
+  wholeInstance,
+  type ScannedInstance,
+} from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import {
   isMethodCall,
@@ -145,13 +148,10 @@ export function findImportedExtensionMatches(
         // callable or not.
         if (hasNativeMember) return;
         const instances = importedInstances(env, ident);
-        // Not opted in: only an instance declared in a form that reads the
-        // same from source and from a published `.d.ts` supplies its members:
-        // a long `@impl Eq<Point>` tag. `derived<TC<T>>()` becomes a `TC<T>`
-        // annotation with a bare tag in the `.d.ts`, and an annotation doesn't
-        // open the gate: whether `TC` is a typeclass is read by name
-        // (isTypeclassDeclared), and without a program not at all.
-        if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) return;
+        // Not opted in: only an instance that typesugar may use by itself
+        // supplies its members. A `derived<TC<T>>()` counts here as in its
+        // published `.d.ts`, where it has a tag.
+        if (!optedIn && !instances?.some(isAutomatic)) return;
         if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
         isInstance = instances !== undefined && instances.length > 0;
       }
@@ -1059,16 +1059,6 @@ function extensionTarget(
 }
 
 /**
- * An instance form that a published `.d.ts` keeps: a long
- * `@impl Eq<Point>` tag. (`@derive` companions are read from the derived type's own
- * declaration, never an imported variable, so they don't come through here;
- * their methods reach a call through typeclass method sugar.)
- */
-function isDeclarationVisibleInstance(inst: ScannedInstance): boolean {
-  return inst.detectedVia === "impl-tag";
-}
-
-/**
  * The typeclass instances the imported value `ident` is, as the instance
  * scanner reads them (empty: not an instance). Undefined when the check
  * failed, after a warning: the value is then not treated as an instance, so
@@ -1156,7 +1146,7 @@ function instancesServeReceiver(
   return instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
-    const forType = inst.forType;
+    const { forType } = wholeInstance(inst);
     if (forType === undefined) return false;
     if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;
     // A narrowed union receiver: every member of it is a member of the

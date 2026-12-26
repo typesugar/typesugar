@@ -134,11 +134,11 @@ export const eq = summon<Eq<Names>>();`;
     expect(eqOf(untagged.code["main.ts"])).toBe(eqOf(plain.code["main.ts"]));
   });
 
-  it("still uses an untagged instance for the elements of an array of objects", () => {
+  it("uses the instance in scope for the elements of an array of objects", () => {
     const { exports } = runs(
       main(`import type { Eq } from "@typesugar/std";
 interface Coin { cents: number }
-const about: Eq<Coin> = {
+/** @impl */ const about: Eq<Coin> = {
   equals: (a, b) => Math.abs(a.cents - b.cents) <= 1,
   notEquals: (a, b) => Math.abs(a.cents - b.cents) > 1,
 };
@@ -433,6 +433,15 @@ ${code}/** @derive(Eq) */ export interface T { field: ${field} }`)
     expect(errors("string", own("a", "string"))).toContain(says("a"));
     expect(errors("Coin", own("b", "Coin"))).toContain(says("b"));
     expect(errors("string[]", own("c", "string"))).toBe("{}");
+  });
+
+  it("the names that Debug's own code uses begin with two underscores", () => {
+    const t = transformAll(
+      main(`import type { Debug } from "@typesugar/std";
+/** @impl */ const s: Debug<string> = { debug: () => "it" };
+/** @derive(Debug) */ export interface T { list: (string | null)[] }`)
+    );
+    expect(transformErrors(t)).toEqual({});
   });
 
   it("the message for an imported one gives an import under another name", () => {

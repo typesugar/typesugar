@@ -44,6 +44,7 @@ import {
   isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
+  isProjectSource,
   isSyntheticNode,
   labeledStatementsIn,
   preserveSourceMap,
@@ -51,6 +52,7 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
+  resolveModuleInProgram,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
@@ -97,6 +99,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  commentPlaceholderFor,
 } from "./import-resolution.js";
 
 import {
@@ -394,6 +397,53 @@ class MacroTransformer {
     }
   }
 
+  /** What `ctx.declareOnce` made for `container`, whose statements are `statements`. */
+  private onceDeclarations(
+    container: ts.Node,
+    statements: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(container);
+    return this.ctx.fileBindingCache.getOnceDeclarations(original, statements, referencedNames);
+  }
+
+  /**
+   * Does `statement` import values from a file of this project? Not `import "./setup.js"`,
+   * which is written first to run first.
+   */
+  private importsOwnFile(statement: ts.Statement): boolean {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      return false;
+    }
+    const { importClause, moduleSpecifier } = statement;
+    if (!importClause || importClause.isTypeOnly) return false;
+    const { program, sourceFile } = this.ctx;
+    const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
+    // One that isn't found stays where it is.
+    return !file || isProjectSource(program, file);
+  }
+
+  /** `added` before `statements`, after the comments of the first: a file's header stays at its start. */
+  private withCommentsFirst(
+    added: readonly ts.Statement[],
+    [first, ...rest]: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(first) as ts.Statement;
+    const comments = commentPlaceholderFor(this.ctx.factory, original);
+    if (!ts.isImportDeclaration(first) || !ts.getSyntheticLeadingComments(comments)?.length) {
+      return [...added, first, ...rest];
+    }
+    const { modifiers, importClause, moduleSpecifier, attributes } = first;
+    const bare = this.ctx.factory.createImportDeclaration(
+      modifiers,
+      importClause,
+      moduleSpecifier,
+      attributes
+    );
+    ts.setTextRange(ts.setOriginalNode(bare, first), first);
+    ts.setEmitFlags(bare, ts.EmitFlags.NoLeadingComments);
+    return [comments, ...added, bare, ...rest];
+  }
+
   /**
    * Place each module-level alias `ctx.referenceModuleBinding` handed out
    * (`const __showNumber_ts0__ = showNumber;`, for a reference emitted where
@@ -423,7 +473,9 @@ class MacroTransformer {
       }
       let index = -1;
       statements.forEach((s, i) => {
-        if (declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
+        // The namespace that a derive writes for a type declares the name too.
+        const isCompanion = ts.isModuleDeclaration(s) && s.name.text === symbol.name;
+        if (isCompanion || declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
       });
       if (index < 0) {
         this.ctx.reportError(
@@ -1355,6 +1407,11 @@ class MacroTransformer {
     const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
+    // A specialized copy goes to the top of the module, so it can only use what is declared there.
+    const onceDeclared = this.onceDeclarations(
+      node,
+      ts.isSourceFile(node) ? [...collapsed, ...this.specCache.getHoistedDeclarations()] : collapsed
+    );
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(
           this.ctx.factory,
@@ -1364,7 +1421,8 @@ class MacroTransformer {
           this.appliedTagNames,
           (decl, macros) =>
             runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros),
-          this.keepsMacroCalls || this.inlinedInstanceNames.size > 0
+          this.keepsMacroCalls || this.inlinedInstanceNames.size > 0,
+          onceDeclared
         )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
@@ -1389,7 +1447,7 @@ class MacroTransformer {
     if (ts.isSourceFile(node)) {
       // It is the last of this file, and the names in another are in a scope of their own.
       this.ctx.hygiene.withoutCounting(() => this.expandLeft());
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
+      const hoistedDecls = [...onceDeclared, ...this.specCache.getHoistedDeclarations()];
       const isReferenced = referencedNames([...cleanedStatements, ...hoistedDecls]);
       const isOnlyChecked = this.namesOnlyChecked(isReferenced);
       const cache = this.ctx.fileBindingCache;
@@ -1422,9 +1480,21 @@ class MacroTransformer {
           }
         }
 
+        const leading = cleanedStatements.slice(0, insertIndex);
+        // A package can't import this project's files, so it is loaded in full before any of
+        // them. In an import cycle, a function of this file can be called while it loads what
+        // it imports, and then needs what was added for it.
+        const firstOwn = leading.findIndex((s) => this.importsOwnFile(s));
+        const isEarly = (s: ts.Statement) => ts.isImportDeclaration(s) && !this.importsOwnFile(s);
+        const early = firstOwn < 0 ? [] : pendingImports.filter(isEarly);
+        const [before, after] = [leading.slice(0, firstOwn), leading.slice(firstOwn)];
         cleanedStatements = [
-          ...cleanedStatements.slice(0, insertIndex),
-          ...pendingImports,
+          ...(early.length === 0
+            ? leading
+            : before.length === 0
+              ? this.withCommentsFirst(early, after)
+              : [...before, ...early, ...after]),
+          ...pendingImports.filter((s) => !early.includes(s)),
           ...hoistedDecls,
           ...cleanedStatements.slice(insertIndex),
         ];
@@ -1437,7 +1507,7 @@ class MacroTransformer {
           }
           if (hoistedDecls.length > 0) {
             console.log(
-              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to the top of the module`
+              `[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to the top of the module`
             );
           }
         }
@@ -1445,6 +1515,20 @@ class MacroTransformer {
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, isReferenced);
+    } else if (onceDeclared.length > 0) {
+      // Keep a function body's own "use strict" prologue first.
+      let prologueEnd = 0;
+      while (
+        prologueEnd < cleanedStatements.length &&
+        isDirectiveStatement(cleanedStatements[prologueEnd])
+      ) {
+        prologueEnd++;
+      }
+      cleanedStatements = [
+        ...cleanedStatements.slice(0, prologueEnd),
+        ...onceDeclared,
+        ...cleanedStatements.slice(prologueEnd),
+      ];
     }
 
     if (ts.isSourceFile(node)) {

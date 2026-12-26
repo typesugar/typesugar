@@ -197,7 +197,9 @@ const showB: Show<Point> = { show: (p) => "B" };
 export const s = summon<Show<Point>>();`,
     });
     const errs = errors(t, "main.ts");
-    expect(errs.some((e) => /Ambiguous Show instance/.test(e.message))).toBe(true);
+    expect(errs.some((e) => /Two instances fit Show<Point> equally well/.test(e.message))).toBe(
+      true
+    );
     expect(errs.some((e) => /No instance found/.test(e.message))).toBe(false);
   });
 
@@ -326,11 +328,13 @@ export interface SO { name?: string; n: number }`,
     const t = transformAll({
       "main.ts": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
-export interface H { when: Date }`,
+export interface H { when: WeakMap<object, Date> }`,
     });
     const errs = errors(t, "main.ts");
     expect(errs.some((e) => /Unknown derive/.test(e.message))).toBe(false);
-    expect(errs.some((e) => /when/.test(e.message) && /lacks Eq/.test(e.message))).toBe(true);
+    expect(errs.map((e) => e.message).join()).toContain(
+      "field `when`: Eq<WeakMap<object, Date>> — no instance in scope"
+    );
   });
 
   it("@derive(Eq)/@derive(Semigroup) don't import @typesugar/macros at runtime", () => {

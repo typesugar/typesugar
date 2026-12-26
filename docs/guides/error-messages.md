@@ -125,27 +125,26 @@ error TS9106: [typesugar] [TS9106] Cannot derive Eq for 'UserProfile'
 
 Use a concrete type instead of `unknown`, or provide the instance by hand.
 
-A field whose type is a `Set`, a `Map`, a `Record` or another container needs an instance made
-from the one for its contents. The error gives the declarations to write, when the package that
-declares the typeclass has a function for the container:
+`Eq` and `Clone` find the instance for a `Set`, a `Map` or a `Record` by themselves. The notes then
+show the way to what is missing inside it:
 
 ```typescript
+class Money {
+  constructor(public cents: number) {}
+}
+
 /** @derive(Eq) */
-interface Post {
-  id: number;
-  tags: Set<string>;
+interface Order {
+  lines: Map<string, Set<Money>>;
 }
 ```
 
 ```
-error TS9106: [typesugar] [TS9106] Cannot derive Eq for 'Post'
-  = note: resolution trace for Eq<Post>:
-  1. derivation-strategy: Eq — ok
-  2. generic-meta: GenericMeta for Post: { id: number, tags: Set<string> } — FAILED — one or more fields lack required instance
-    field-check: field `tags`: Set<string> — FAILED — Set<string> lacks Eq
-  = help: Declare instances below the types named, or in a file this one imports:
-    import { eqSet, eqString } from "@typesugar/std";
-    /** @impl */ export const eqSetString: Eq<Set<string>> = eqSet(eqString);
+error TS9106: [typesugar] [TS9106] Cannot derive Eq for 'Order'
+  = note: field `lines`: Eq<Map<string, Set<Money>>> uses eqMap, which needs Eq<Set<Money>>
+  = note:   Eq<Set<Money>> uses eqSet, which needs Eq<Money>
+  = note:   Eq<Money> — no instance in scope
+  = help: Add `/** @derive(Eq) */` to Money (order.ts:1)
 ```
 
 ### Non-Exhaustive Match (Pattern Matching)

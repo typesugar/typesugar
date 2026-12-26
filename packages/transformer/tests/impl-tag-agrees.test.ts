@@ -36,6 +36,7 @@ interface FunctorOfReal { readonly map: Functor<RealF>["map"] }
 interface OrdOfP extends Ord<P> { readonly name: string }
 interface Keyed<K, V> extends Ord<V> { readonly key: K }
 interface Listed<T> extends Eq<T[]> { readonly list: T }
+interface Both extends Eq<P>, Eq<Q> { readonly name: string }
 `;
 /** Its `P` is another type than main.ts's. */
 const GEO = `import type { Eq } from "@typesugar/std";
@@ -85,6 +86,8 @@ describe("a long tag and the type beside it", () => {
     ["Eq<P>", "OrdOfP"],
     ["Ord<P>", "OrdOfP"],
     ["Eq<P>", "Keyed<Q, P>"],
+    ["Eq<P>", "Both"],
+    ["Eq<Q>", "Both"],
     // What it extends isn't read further, so the tag decides.
     ["Eq<P[]>", "Listed<P>"],
     ["Functor<Real>", "Functor<RealF>"],
@@ -116,6 +119,8 @@ describe("a long tag and the type beside it", () => {
     ["Eq<Q>", "Ord<P>"],
     ["Eq<Q>", "OrdOfP"],
     ["Eq<Q>", "Keyed<Q, P>"],
+    ["Eq<R>", "Both"],
+    ['Eq<"a  b">', 'Eq<"a b">'],
     ["Eq<`b`>", 'Eq<"a">'],
     ["Eq<1>", "Eq<-1>"],
     ["Eq<1>", "Eq<1n>"],

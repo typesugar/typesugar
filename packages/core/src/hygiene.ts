@@ -59,6 +59,7 @@
 
 import * as ts from "typescript";
 import { forEachDescendant, isSyntheticNode } from "./ast-utils.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
 // Known Globals (Tier 0)
@@ -223,6 +224,12 @@ export interface ImportBinding {
   importedName?: string;
 }
 
+interface OnceDeclaration {
+  readonly name: string;
+  /** Undefined while it is being made. */
+  statement?: ts.Statement;
+}
+
 /**
  * Per-file cache of bindings for reference hygiene.
  *
@@ -297,6 +304,8 @@ export class FileBindingCache {
    * transformer when it finishes the file.
    */
   private moduleAliases = new Map<ts.Symbol, { alias: string; symbol: ts.Symbol; at?: ts.Node }>();
+  /** What {@link declareOnce} made, for each block. */
+  private readonly onceDeclarations = new WeakMap<ts.Node, Map<string, OnceDeclaration>>();
 
   /** Optional verbose logging */
   private verbose: boolean;
@@ -721,7 +730,7 @@ export class FileBindingCache {
       );
       return undefined;
     }
-    if (!moduleSymbol) return undefined;
+    if (!moduleSymbol) return this.referenceCompanion(checker, sourceFile, name, at, warn);
 
     // At a parse-tree location the checker says what the bare name means
     // there. A use site with no parse-tree node (a call a macro built from
@@ -730,7 +739,8 @@ export class FileBindingCache {
     const parsed = at ? ts.getParseTreeNode(at) : undefined;
     if (parsed && !isSyntheticNode(parsed)) {
       try {
-        if (checker.resolveName(name, parsed, meaning, false) === moduleSymbol) {
+        const isSame = checker.resolveName(name, parsed, meaning, false) === moduleSymbol;
+        if (isSame && !this.isTypeHidden(checker, sourceFile, name, parsed)) {
           return ts.factory.createIdentifier(name);
         }
       } catch (error) {
@@ -764,6 +774,50 @@ export class FileBindingCache {
     return this.aliasModuleBinding(moduleSymbol, at);
   }
 
+  /**
+   * {@link referenceModuleBinding} for a type of the file, whose companion this
+   * pass writes: no value has its name in the source. The bare name means the
+   * companion, except where a parameter, a local or the companion of another
+   * type hides it.
+   */
+  private referenceCompanion(
+    checker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    name: string,
+    at: ts.Node | undefined,
+    warn: (node: ts.Node, message: string) => void
+  ): ts.Identifier | undefined {
+    const parsed = at && ts.getParseTreeNode(at);
+    if (!parsed || isSyntheticNode(parsed)) return undefined;
+    try {
+      const type = checker.resolveName(name, sourceFile, ts.SymbolFlags.Type, false);
+      if (!type?.declarations?.some((d) => d.parent === sourceFile)) return undefined;
+      const isHidden =
+        !!checker.resolveName(name, parsed, ts.SymbolFlags.Value, false) ||
+        this.isTypeHidden(checker, sourceFile, name, parsed);
+      return isHidden ? this.aliasModuleBinding(type, parsed) : undefined;
+    } catch (error) {
+      warn(parsed, `typesugar could not check what '${name}' means here (${error}).`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Does `name` mean one type at the top of the file, and another, of a block,
+   * at `at`? The other can get a companion, which no source shows.
+   */
+  private isTypeHidden(
+    checker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    name: string,
+    at: ts.Node
+  ): boolean {
+    const [own, here] = [sourceFile, at].map((from) =>
+      checker.resolveName(name, from, ts.SymbolFlags.Type, false)
+    );
+    return own !== here && !!here?.declarations?.some((d) => !ts.isTypeParameterDeclaration(d));
+  }
+
   /** The module-scope binding a {@link aliasModuleBinding} alias stands for, if `name` is one. */
   getModuleAliasTarget(name: string): ts.Symbol | undefined {
     for (const entry of this.moduleAliases.values()) {
@@ -780,6 +834,57 @@ export class FileBindingCache {
     isReferenced?: (localName: string) => boolean
   ): Array<{ alias: string; symbol: ts.Symbol; at?: ts.Node }> {
     return [...this.moduleAliases.values()].filter((e) => !isReferenced || isReferenced(e.alias));
+  }
+
+  /** The implementation of `MacroContext.declareOnce` (see there). */
+  declareOnce(
+    container: ts.Node,
+    key: string,
+    label: string,
+    declare: (name: string) => ts.Statement
+  ): ts.Identifier {
+    const entries = getOrCreateWeak(
+      this.onceDeclarations,
+      container,
+      () => new Map<string, OnceDeclaration>()
+    );
+    let entry = entries.get(key);
+    if (!entry) {
+      let name = label;
+      for (let n = 2; this.isNameBound(name); n++) name = `${label}_${n}`;
+      this.claimedNames.set(name, `\0once\0${name}`);
+      // Known before it is made: a declaration can refer to itself.
+      entries.set(key, (entry = { name }));
+      try {
+        entry.statement = declare(name);
+      } catch (e) {
+        entries.delete(key);
+        throw e;
+      }
+    }
+    return ts.factory.createIdentifier(entry.name);
+  }
+
+  /**
+   * What {@link declareOnce} made for `container`, without what the output no
+   * longer uses. `namesIn` gives the names that some statements refer to.
+   */
+  getOnceDeclarations(
+    container: ts.Node,
+    statements: readonly ts.Statement[],
+    namesIn: (statements: readonly ts.Statement[]) => (name: string) => boolean
+  ): ts.Statement[] {
+    const entries = this.onceDeclarations.get(container);
+    if (!entries) return [];
+    const used = new Set<OnceDeclaration>();
+    // One can be used by another only.
+    for (let added = statements; added.length > 0; ) {
+      const isNamed = namesIn(added);
+      const next = [...entries.values()].filter((e) => !used.has(e) && isNamed(e.name));
+      for (const entry of next) used.add(entry);
+      added = next.flatMap((e) => e.statement ?? []);
+    }
+    return [...entries.values()].flatMap((e) => (used.has(e) && e.statement ? [e.statement] : []));
   }
 
   /**

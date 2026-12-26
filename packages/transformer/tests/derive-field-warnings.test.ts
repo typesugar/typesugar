@@ -26,10 +26,10 @@ describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
     ).toEqual([
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
       `warning: [TS9054] \`name\`, \`tags\` and \`size\` are now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
     ]);
   });
 
@@ -43,8 +43,8 @@ describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = note: \`bag\` is now compared by eqBag, which it ignored too
   = help: To keep the new comparison, do nothing. This warning goes in a later release
-  = help: To go back to ===, remove the @impl tag from caseless
-  = help: To go back to comparing each element, remove the @impl tag from eqBag`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too
+  = help: To go back to comparing each element, remove the @impl tag from eqBag. Other uses of eqBag change too`,
     ]);
   });
 
@@ -58,7 +58,7 @@ type Cents = number & { readonly __brand: "Cents" };
       `warning: [TS9054] \`price\` is now written by jsonCents. typesugar 0.5 ignored it
   = note: JSON stored by an earlier version may no longer be read back
   = help: To keep the new form, do nothing. This warning goes in a later release
-  = help: To go back to the old form, remove the @impl tag from jsonCents`,
+  = help: To go back to the old form, remove the @impl tag from jsonCents. Other uses of jsonCents change too`,
     ]);
   });
 
@@ -92,7 +92,17 @@ ${below}`);
       `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
   = help: To keep the new comparison, do nothing. This warning goes in a later release
   = help: If \`T.Eq\` is used while this file loads, declare \`caseless\` above it
-  = help: To go back to ===, remove the @impl tag from caseless`,
+  = help: To go back to ===, remove the @impl tag from caseless. Other uses of caseless change too`,
+    ]);
+    // A class around the call isn't the type that is derived.
+    expect(
+      said(`${STD}
+import { summon } from "typesugar";
+interface T { name: string }
+export class Shelf { static readonly eq = summon<Eq<T>>(); }
+/** @impl */ ${CASELESS}`).filter((d) => d.includes("TS9054"))
+    ).toEqual([
+      expect.stringContaining("If the derived instance is used while this file loads, declare"),
     ]);
   });
 
@@ -158,7 +168,7 @@ export const helper = 1;
 /** @impl */ export const loose: Eq<string> = ${EQ};`,
   };
 
-  it("where the derive would compare in place without it", () => {
+  it("where std's own, which the derive writes in place, would be used without it", () => {
     expect(
       said(
         `${STD}
@@ -168,9 +178,10 @@ export { helper };`,
         BAG
       )
     ).toEqual([
-      `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not element by element
-  = note: A derive uses the instance in scope for a field, however it was imported
-  = help: To keep it, import eqPair by name`,
+      `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not with eqTuple
+  = note: eqPair is for exactly [string, number]. The best match wins, however it was imported
+  = help: To keep it, import eqPair by name
+  = help: To use eqTuple(eqString, eqNumber), import { eqTuple, eqString, eqNumber } from "@typesugar/std" and declare: /** @impl */ const eqStringNumber: Eq<[string, number]> = eqTuple(eqString, eqNumber);`,
       `warning: [TS9053] \`name\` compares with loose, which "./bag.js" also exports, not with eqString
   = note: A derive uses the instance in scope for a field, however it was imported
   = help: To keep it, import loose by name
@@ -192,7 +203,7 @@ export { helper };`,
       ).map((d) => d.split("\n")[0])
     ).toEqual([
       'warning: [TS9053] `name`, `tags` and `note` compare with loose, which "./bag.js" also exports, not with eqString',
-      'warning: [TS9053] `pair` compares with eqPair, which "./bag.js" also exports, not element by element',
+      'warning: [TS9053] `pair` compares with eqPair, which "./bag.js" also exports, not with eqTuple',
       'warning: [TS9053] `name` compares with loose, which "./bag.js" also exports, not with eqString',
     ]);
   });
@@ -343,14 +354,16 @@ export { eqBag, helperToo };`,
     expect(
       said(`${STD}
 interface Coin { cents: number }
-const eqA: Eq<Coin> = ${EQ};
-const eqB: Eq<Coin> = ${EQ};
+/** @impl */ const eqA: Eq<Coin> = ${EQ};
+/** @impl */ const eqB: Eq<Coin> = ${EQ};
 /** @derive(Eq) */ interface T { coins: Coin[] }`)
     ).toEqual([
+      "warning: @impl Eq<Coin>: 'Coin.Eq' is already provided by 'eqA' in this file; no second companion generated for 'eqB'. Two instances of Eq<Coin> in one scope are ambiguous.",
       `error: [TS9052] Two instances fit Eq<Coin> equally well
   = note: The field is \`coins\`
+  = note: Eq<Coin[]> needs Eq<Coin>
   = note: eqA (main.ts:4) and eqB (main.ts:5) are both for Coin, and both are in this file
-  = help: Add /** @impl */ above the one to use`,
+  = help: Remove the @impl tag from all but the one to use`,
     ]);
   });
 });

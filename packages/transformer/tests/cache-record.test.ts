@@ -91,6 +91,30 @@ describe("the project's files", () => {
     expectNoticed(p, () => p.write("src/types.ts", TWO));
   });
 
+  it("the instances of the typeclass's package, which the file doesn't import", () => {
+    const instance = (name: string) =>
+      `/** @impl */ export const ${name}: import("./tc.js").Label<string> = null!;\n`;
+    const list = `import type { Label } from "./tc.js";
+/** @impl */ export function list<A>(A: Label<A>): Label<A[]> { return null!; }
+`;
+    const p = project({
+      "../lib/package.json": JSON.stringify({
+        name: "lib",
+        type: "module",
+        exports: { ".": "./index.ts", "./tc": "./tc.ts" },
+      }),
+      "../lib/tc.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
+      "../lib/index.ts": `${list}export * from "./text.js";\n`,
+      "../lib/text.ts": instance("one"),
+      "src/main.ts": `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Label } from "lib/tc";\nexport const i = summon<Label<string[]>>();\n`,
+      // Or the package's own module isn't in the program.
+      "src/other.ts": `export * from "../../lib/index.js";\n`,
+    });
+    fs.mkdirSync(path.join(p.dir, "node_modules"));
+    fs.symlinkSync(path.join(p.dir, "../lib"), path.join(p.dir, "node_modules/lib"));
+    expectNoticed(p, () => p.write("../lib/text.ts", instance("other")));
+  });
+
   it("a new file that adds to a global type", () => {
     const p = project(GLOBAL);
     expectNoticed(p, () => p.write("src/more.d.ts", MORE));

@@ -308,12 +308,17 @@ export const TS9001: DiagnosticDescriptor = {
 Possible causes:
 1. The type has no @derive, @impl or derived<...>() instance for this
    typeclass in scope (declared in this file or in a module it imports)
-2. Auto-derivation failed (e.g., a field lacks a required instance)
-3. The type is opaque or from a library without typeclass support
+2. There is a value for it without an \`@impl\` tag, which nothing uses by itself.
+   A note names it
+3. There is an instance for the container, but none for what is in it:
+   \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
+4. Auto-derivation failed (e.g., a field lacks a required instance)
+5. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
-- Provide an explicit @impl implementation (JSDoc: /** @impl Typeclass<Type> */)
+- Write the instance by hand, with a tag:
+  /** @impl */ const eqMoney: Eq<Money> = { ... };
 - For a type you don't own (from a library), declare its instance once in a
   module of your own and import that module: by hand with @impl, or derived with
   export const x = derived<Typeclass<Type>>();
@@ -325,16 +330,19 @@ export const TS9002: DiagnosticDescriptor = {
   code: 9002,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "@impl must annotate a const declaration",
+  messageTemplate: "@impl must annotate a const or function declaration",
   explanation: `@impl registers a typeclass instance.
 
-Correct (a JSDoc tag on a const; decorators are not valid on a const in TypeScript):
-  /** @impl Show<Point> */
+Correct (a JSDoc tag on a const, or on a function that makes an instance from others):
+  /** @impl */
   const showPoint: Show<Point> = { show: (p) => \`(\${p.x}, \${p.y})\` };
 
+  /** @impl */
+  function showBox<A>(S: Show<A>): Show<Box<A>> { ... }
+
 Incorrect:
-  /** @impl Show<Point> */  // ✗ Not a const
-  function showPoint() { ... }`,
+  /** @impl Show<Point> */  // ✗ Not a const or a function
+  class ShowPoint { ... }`,
   seeAlso: "https://typesugar.org/errors/TS9002",
 };
 
@@ -512,10 +520,11 @@ export const TS9012: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "This @impl tag can't work: {reason}",
-  explanation: `An \`@impl\` tag makes a constant an instance. Which instance it is comes from the
-type beside it:
+  explanation: `An \`@impl\` tag makes a constant or a function an instance. Which instance it is
+comes from the type beside it:
 
   /** @impl */ export const eqMoney: Eq<Money> = { ... };
+  /** @impl */ export function eqSet<A>(E: Eq<A>): Eq<Set<A>> { ... }
 
 The tag may name the instance as well, and must then name the same one. Without a
 type beside it, a bare tag says nothing, so either write the type, or name the
@@ -524,7 +533,26 @@ instance in the tag: \`/** @impl Eq<Money> */\`.
 The two are compared as types. Another spelling of one type agrees with it:
 \`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for. A tag may
 also name a typeclass that the constant's own extends, such as \`Eq<Money>\` above an
-\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.`,
+\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.
+
+typesugar calls a tagged function where it needs that instance, and passes it the
+instances for its parameters. So the function has to meet these rules:
+
+- Its return type is written, and is a typeclass applied to a type
+- Each parameter is a typeclass applied to one of the function's own type
+  parameters, such as \`E: Eq<A>\`. Nothing else can be filled in. A typeclass has
+  a \`@typeclass\` tag, unless it is the one that the function returns
+- Each type parameter is in the return type. In
+  \`eqBox<A, B>(E: Eq<B>): Eq<Box<A>>\` nothing says what \`B\` is
+- The return type is for a named type, an array or a tuple. \`Eq<A>\` would fit every
+  type, and \`Eq<{ v: A }>\` has no name to find it by. Nor has the \`A | null\` in
+  \`Eq<Pair<A, A | null>>\`: give it one, as in \`type Maybe<A> = A | null\`
+- It isn't for a union with \`null\` or \`undefined\`, which TypeScript merges with that
+  of an optional field
+- The constraint of a type parameter is another one (\`B extends A\`), or has none in it
+
+A function that can't meet them needs no tag: call it by hand, and tag the constant
+that holds the result.`,
   seeAlso: "https://typesugar.org/errors/TS9012",
 };
 
@@ -590,12 +618,13 @@ export const TS9052: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{count} instances fit {typeclass}<{type}> equally well",
-  explanation: `A field of a derived type has more than one instance to use, and nothing decides
-between them. The notes name them and say where each comes from.
+  explanation: `There is more than one instance to use for a type, and nothing decides between
+them. The notes name them and say where each comes from.
 
-A derive chooses in this order:
+\`summon\`, \`implicit()\` and a derive choose in this order:
 1. The best match: an instance for the type itself, before one for a wider type,
-   such as \`Eq<string>\` for a field of type \`"s" | "m"\`
+   such as \`Eq<string>\` for \`"s" | "m"\`. A more specific generic instance comes
+   before a more general one: \`Eq<Pair<A, string>>\` before \`Eq<Pair<A, B>>\`
 2. The nearest: the file's own, then those it imports by name, then the others
    that come from a module it imports, then those of the typeclass's own package
 
@@ -614,30 +643,53 @@ export const TS9053: DiagnosticDescriptor = {
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{fields} {uses} {instance}, which {module} also exports, not {instead}",
   explanation: `The file imports a module for something else, and the module also exports an
-instance that a derive now uses for these fields. Without that import, the derived
-code would do something else. The warning names both.
+instance that is now used: by \`summon\`, by \`implicit()\`, or by a derive for the
+fields it names. Without that import another instance would be used. The warning
+names both.
 
 To keep the instance, import it by name, or a default export under any name:
-\`typesugar fix\` does that. To use the other one, declare it in the file, as the help
-shows.
+\`typesugar fix\` does that. The help also says how to use the other one, if one line in
+the project can do that.
 
 An instance that comes with its own type is expected: no warning for \`eqColor\` when
 \`import { Color } from "./color.js"\` brings both.`,
   seeAlso: "https://typesugar.org/errors/TS9053",
 };
 
-// remove-in 0.7.0: TS9054 for derived fields (`field-changes.ts` in @typesugar/macros), and its page
+// remove-in 0.7.0: TS9054, with `previous-answers.ts` and `field-changes.ts` in @typesugar/macros, and its page
 export const TS9054: DiagnosticDescriptor = {
   code: 9054,
   severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
   explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
-upgrade only, and goes in a later release.
+upgrade only, and goes in a later release. There are three reasons for it.
 
-A derive now uses the instance in scope for a field that is a primitive, a literal,
-an enum, a brand, an array or a tuple. In 0.5 it compared, copied or wrote these
-itself, whatever was in scope:
+1. A value has no \`@impl\` tag. In 0.5 its type was enough. Now nothing uses it by
+itself, and the code gets another instance, or none:
+
+  const caseless: Eq<string> = { ... };
+  summon<Eq<string>>();   // now eqString. In 0.5: caseless
+
+To use it as before, add the tag: \`typesugar fix\` does that. A value from a package
+can't be given one, so declare it in your file, as the help shows. To keep the new
+answer, declare that one. For an operator that is meant to compare references, write
+\`Object.is(a, b)\`.
+
+2. Another instance is a better match. 0.5 used the nearest, and now the best match
+comes first: \`Eq<Pair<A, string>>\` before one for a type with the same fields. To use
+the other one, declare it for this type, or remove the tag from the new one, which
+changes its other uses too. The help shows the line. If no line would do it, a note
+says what type each instance is for. A derived \`Clone\` could also copy a field with
+the instance of a type that is only similar, and lose what that type doesn't have.
+
+An optional field uses the instance for the type as written: \`a?: X\` the \`Eq<X>\`, and
+no longer an \`Eq<X | undefined>\`.
+
+3. A derived field uses an instance that 0.5 ignored. For a field that is a primitive,
+a literal, an enum, a brand, an array or a tuple, 0.5 wrote the code itself, whatever
+was in scope. \`Clone\` also did so for a function, and for a type that only has the same
+fields as the instance's:
 
   /** @impl */ const caseless: Eq<string> = { ... };
   /** @derive(Eq) */ interface User { name: string }   // 0.5: a.name === b.name
@@ -648,9 +700,8 @@ instance, or declare another one in the file, as the help shows.
 With an instance of \`Json\`, the stored form changes too: JSON that an earlier
 version wrote may no longer be read back.
 
-The derived code reads the instance when it is called. If that happens while the
-file loads, the instance has to stand above the call, and is best declared above the
-type. The help says so when it stands below.`,
+It doesn't warn where 0.5 found no instance and derived one in place, which was
+TS9009. If one in scope fits now, that one is used.`,
   seeAlso: "https://typesugar.org/errors/TS9054",
 };
 
@@ -852,9 +903,8 @@ Common causes:
 
 Solutions:
 - Use a concrete field type, or add @derive({typeclass}) / an @impl to the field's type
-- For a container field (Set, Map, Record) and Eq, declare its instance with the function
-  @typesugar/std has for it. The help gives the line to add, such as
-  /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
+- For a container field (Set, Map, Record), Eq and Clone use the instance for its contents. The
+  notes show the way to the one that is missing: it is the last of them that needs a declaration
 - Ord, Hash and Show look up an instance only for a primitive, an array or a tuple: for a
   type with another object in it, write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,
@@ -873,16 +923,15 @@ field named in the message there is no {typeclass} instance in scope, and
 combines primitives, arrays and tuples inline, and everything else through an
 instance.
 
-Give the field's type an instance, in scope where \`derived<...>()\` is
-written, and it is used for that field. Each such field needs one:
+Give the field's type an instance, with an \`@impl\` tag and in scope where
+\`derived<...>()\` is written, and it is used for that field. Each such field needs one:
 
-  \`export const eqGeometry: Eq<Geometry> = { ... };\`
-  \`export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
+  \`/** @impl */ export const eqGeometry: Eq<Geometry> = { ... };\`
+  \`/** @impl */ export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
   \`export const eqFeature = derived<Eq<Feature>>();\`   // compares each field with its instance
 
 or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\` on
-a type you own), or write the whole instance by hand with
-\`/** @impl {typeclass}<{type}> */\`.`,
+a type you own), or write the whole instance by hand, with \`/** @impl */\` above it.`,
   seeAlso: "https://typesugar.org/errors/TS9107",
 };
 

@@ -11,7 +11,7 @@
 **A derive uses the instance in scope for a field that is a primitive, a literal, an enum, a brand, an array or a tuple.** With an `/** @impl */` `Eq<string>` that ignores case, `@derive(Eq)` on `{ name: string }` ignores case too, and so do the elements of a `string[]`. It used to write `a.name === b.name`, whatever was in scope. This goes for every typeclass:
 
 - **With a `Json<string>` of your own, a derived `Json` writes other JSON than before.** What an earlier version stored may not be read back.
-- The warning TS9054 names each type whose code changes. It is in this release only, so don't skip the release when you upgrade.
+- The warning TS9054 names each type whose code changes. It goes in a later release, so don't skip this one when you upgrade.
 - An instance without a tag isn't used for these fields. Without a tagged one, the code is as before.
 - TS9053 warns when the instance came with an import made for something else. `typesugar fix` imports it by name.
 - TS9052 is the error for two instances that fit equally well. A derive used to say that there was none.

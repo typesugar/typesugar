@@ -104,9 +104,8 @@ an extension (as in Scala 3): `log.info` takes `unknown`, so it accepts every re
 without the opt-in any imported helper object would quietly take over calls that are really
 typos. The tag covers every name the import declaration binds, so keep extension objects in
 an import of their own. It works on named and default imports; `import * as X` needs none (the namespace
-import is the opt-in), and neither does a typeclass instance whose tag names it, `/** @impl Eq<Point> */`
-(it supplies its methods for its own type). An instance with the bare `/** @impl */`, or made by
-`derived<TC<T>>()`, does need the tag.
+import is the opt-in), and neither does a typeclass instance, with an `/** @impl */` tag or made by
+`derived<TC<T>>()`: it supplies its methods for its own type.
 An `/** @extension */` tag on the object or namespace in the providing module
 does not stand in for the tag on the import: a published `.d.ts` can lose it, so the call would work from
 source and stop working from `dist/`. The tag also keeps the decision next to the calls. A type-only import (`import type`, `{ type log }`) never supplies extensions: it is

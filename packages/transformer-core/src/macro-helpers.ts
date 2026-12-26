@@ -1074,25 +1074,6 @@ export function expandDeriveDecorator(
       continue;
     }
 
-    // The methods of a built-in underneath aren't fields: the derive says why it is refused.
-    const isBuiltin = !!typeInfo.type && !!builtinUnder(ctx.program, typeInfo.type);
-    if (strategy?.readsType && !isBuiltin) {
-      for (const field of fields) {
-        if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
-          ctx
-            .diagnostic(TS9101)
-            .at(at)
-            .withArgs({
-              typeclass: deriveName,
-              type: typeName,
-              field: field.name,
-              fieldType: field.typeString,
-            })
-            .emit();
-        }
-      }
-    }
-
     // Check for a union whose members nothing tells apart
     // (a strategy that reads only the tag takes members that share one).
     if (ts.isTypeAliasDeclaration(node)) {
@@ -1129,7 +1110,7 @@ export function expandDeriveDecorator(
         // Registering it here makes it visible to a LATER use site in the same
         // file (e.g. `p1 === p2` after `@derive(Eq) class Point`).
         if (typeInfo.type) {
-          reportFieldUses(ctx, at, typeclass, typeInfo.type, genericExpansion.fieldUses);
+          reportFieldUses(ctx, at, typeclass, typeInfo.type, genericExpansion.fields);
           instanceScanner.registerSynthesized(ctx.program, ctx.sourceFile.fileName, {
             typeclassName: typeclass.name,
             typeclass: typeclass.symbol,
@@ -1139,6 +1120,7 @@ export function expandDeriveDecorator(
             exportName: `${typeName}.${deriveName}`,
             sourceModule: ctx.sourceFile.fileName,
             detectedVia: "derived",
+            origin: ts.getOriginalNode(node),
           });
         }
         continue;

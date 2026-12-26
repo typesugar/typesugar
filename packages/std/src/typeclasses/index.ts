@@ -122,6 +122,8 @@ export function eqStrict<A>(): Eq<A> {
 
 /**
  * Eq for arrays (element-wise comparison).
+ *
+ * @impl
  */
 export function eqArray<A>(E: Eq<A>): Eq<A[]> {
   return {
@@ -137,6 +139,15 @@ export function eqArray<A>(E: Eq<A>): Eq<A[]> {
       return false;
     },
   };
+}
+
+/**
+ * {@link eqArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function eqReadonlyArray<A>(E: Eq<A>): Eq<readonly A[]> {
+  return eqArray(E);
 }
 
 /**
@@ -158,40 +169,68 @@ function samePairs<A>(xs: readonly A[], ys: readonly A[], eq: (x: A, y: A) => bo
  * Eq for sets: the same size, and each element paired with one that `E` says
  * is equal, in any order. The time is linear when equal elements are also the
  * same to `Set` (primitives, shared references), quadratic otherwise.
+ *
+ * @impl
  */
 export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
   return makeEq((xs, ys) => {
     if (xs.size !== ys.size) return false;
     // An element in both sets pairs with itself; only the others need a search.
-    const inBoth = (x: A): boolean => xs.has(x) && ys.has(x) && E.equals(x, x);
-    const only = (s: Set<A>): A[] => [...s].filter((x) => !inBoth(x));
-    return samePairs(only(xs), only(ys), E.equals);
+    let left: A[] | undefined;
+    for (const x of xs) if (!ys.has(x) || !E.equals(x, x)) (left ??= []).push(x);
+    if (!left) return true;
+    const others: A[] = [];
+    for (const y of ys) if (!xs.has(y) || !E.equals(y, y)) others.push(y);
+    return samePairs(left, others, (x, y) => E.equals(x, y));
   });
+}
+
+/**
+ * {@link eqSet} for a `ReadonlySet`.
+ *
+ * @impl
+ */
+export function eqReadonlySet<A>(E: Eq<A>): Eq<ReadonlySet<A>> {
+  return eqSet(E);
 }
 
 /**
  * Eq for maps: the same size, and each entry paired with one whose key is
  * equal by `K` and whose value is equal by `V`, in any order. Linear when
  * equal keys are also the same to `Map`, quadratic otherwise.
+ *
+ * @impl
  */
 export function eqMap<K, V>(EK: Eq<K>, EV: Eq<V>): Eq<Map<K, V>> {
   return makeEq((xs, ys) => {
     if (xs.size !== ys.size) return false;
-    const inBoth = (k: K): boolean =>
+    // An entry in both maps pairs with itself; only the others need a search.
+    const isPaired = (k: K): boolean =>
       xs.has(k) && ys.has(k) && EK.equals(k, k) && EV.equals(xs.get(k)!, ys.get(k)!);
-    const only = (m: Map<K, V>): [K, V][] => [...m].filter(([k]) => !inBoth(k));
-    return samePairs(
-      only(xs),
-      only(ys),
-      ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2)
-    );
+    let left: [K, V][] | undefined;
+    for (const k of xs.keys()) if (!isPaired(k)) (left ??= []).push([k, xs.get(k)!]);
+    if (!left) return true;
+    const others: [K, V][] = [];
+    for (const k of ys.keys()) if (!isPaired(k)) others.push([k, ys.get(k)!]);
+    return samePairs(left, others, ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2));
   });
+}
+
+/**
+ * {@link eqMap} for a `ReadonlyMap`.
+ *
+ * @impl
+ */
+export function eqReadonlyMap<K, V>(EK: Eq<K>, EV: Eq<V>): Eq<ReadonlyMap<K, V>> {
+  return eqMap(EK, EV);
 }
 
 /**
  * Eq for records: the same own enumerable string keys, in any order, with
  * equal values. A key set to `undefined` is a key. The prototype is ignored,
  * so a prototype-less record equals an object literal with the same entries.
+ *
+ * @impl
  */
 export function eqRecord<V, K extends string | number = string>(E: Eq<V>): Eq<Record<K, V>> {
   return makeEq((a, b) => {
@@ -286,6 +325,8 @@ export function hashBy<A, B>(f: (a: A) => B, H: Hash<B>): Hash<A> {
 
 /**
  * Hash for arrays (combines element hashes).
+ *
+ * @impl
  */
 export function hashArray<A>(H: Hash<A>): Hash<A[]> {
   return {
@@ -298,6 +339,15 @@ export function hashArray<A>(H: Hash<A>): Hash<A[]> {
       return h;
     },
   };
+}
+
+/**
+ * {@link hashArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function hashReadonlyArray<A>(H: Hash<A>): Hash<readonly A[]> {
+  return hashArray(H);
 }
 
 /** Spread the bits of a hash, so that adding hashes together loses little (murmur3's finalizer). */
@@ -314,19 +364,49 @@ function hashUnordered(hashes: readonly number[]): number {
 
 const hashEntry = (key: number, value: number): number => (Math.imul(mixHash(key), 31) + value) | 0;
 
-/** Hash for sets, whatever the insertion order. Goes with `eqSet`. */
+/**
+ * Hash for sets, whatever the insertion order. Goes with `eqSet`.
+ *
+ * @impl
+ */
 export function hashSet<A>(H: Hash<A>): Hash<Set<A>> {
   return { hash: (s) => hashUnordered([...s].map((x) => H.hash(x))) };
 }
 
-/** Hash for maps, whatever the insertion order. Goes with `eqMap`. */
+/**
+ * {@link hashSet} for a `ReadonlySet`.
+ *
+ * @impl
+ */
+export function hashReadonlySet<A>(H: Hash<A>): Hash<ReadonlySet<A>> {
+  return hashSet(H);
+}
+
+/**
+ * Hash for maps, whatever the insertion order. Goes with `eqMap`.
+ *
+ * @impl
+ */
 export function hashMap<K, V>(HK: Hash<K>, HV: Hash<V>): Hash<Map<K, V>> {
   return {
     hash: (m) => hashUnordered([...m].map(([k, v]) => hashEntry(HK.hash(k), HV.hash(v)))),
   };
 }
 
-/** Hash for records (own enumerable string keys), whatever the key order. Goes with `eqRecord`. */
+/**
+ * {@link hashMap} for a `ReadonlyMap`.
+ *
+ * @impl
+ */
+export function hashReadonlyMap<K, V>(HK: Hash<K>, HV: Hash<V>): Hash<ReadonlyMap<K, V>> {
+  return hashMap(HK, HV);
+}
+
+/**
+ * Hash for records (own enumerable string keys), whatever the key order. Goes with `eqRecord`.
+ *
+ * @impl
+ */
 export function hashRecord<V, K extends string | number = string>(H: Hash<V>): Hash<Record<K, V>> {
   return {
     hash: (r) =>
@@ -502,6 +582,8 @@ export function reverseOrd<A>(O: Ord<A>): Ord<A> {
 
 /**
  * Ord for arrays (lexicographic comparison).
+ *
+ * @impl
  */
 export function ordArray<A>(O: Ord<A>): Ord<A[]> {
   const E = eqArray({ equals: O.equals, notEquals: O.notEquals });
@@ -522,6 +604,15 @@ export function ordArray<A>(O: Ord<A>): Ord<A[]> {
     greaterThan: (xs, ys) => compare(xs, ys) === GT,
     greaterThanOrEqual: (xs, ys) => compare(xs, ys) !== LT,
   };
+}
+
+/**
+ * {@link ordArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function ordReadonlyArray<A>(O: Ord<A>): Ord<readonly A[]> {
+  return ordArray(O);
 }
 
 // ============================================================================
@@ -562,11 +653,22 @@ export const semigroupBigInt: Semigroup<bigint> = {
 
 /**
  * Semigroup for arrays (concatenation).
+ *
+ * @impl
  */
 export function semigroupArray<A>(): Semigroup<A[]> {
   return {
     combine: (a, b) => [...a, ...b],
   };
+}
+
+/**
+ * {@link semigroupArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function semigroupReadonlyArray<A>(): Semigroup<readonly A[]> {
+  return semigroupArray();
 }
 
 // ============================================================================
@@ -613,12 +715,23 @@ export const monoidBigInt: Monoid<bigint> = {
 
 /**
  * Monoid for arrays (concatenation with empty array).
+ *
+ * @impl
  */
 export function monoidArray<A>(): Monoid<A[]> {
   return {
     combine: (a, b) => [...a, ...b],
     empty: () => [],
   };
+}
+
+/**
+ * {@link monoidArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function monoidReadonlyArray<A>(): Monoid<readonly A[]> {
+  return monoidArray();
 }
 
 // Re-export FlatMap typeclass (HKT-based, for seq:/yield: macro)
@@ -1051,9 +1164,74 @@ export function makeClone<A>(cloneFn: (a: A) => A): Clone<A> {
 
 /**
  * Clone for arrays (element-wise deep clone).
+ *
+ * @impl
  */
 export function cloneArray<A>(C: Clone<A>): Clone<A[]> {
   return { clone: (arr) => arr.map((x) => C.clone(x)) };
+}
+
+/**
+ * Clone for sets: each element cloned, in the same order.
+ *
+ * @impl
+ */
+export function cloneSet<A>(C: Clone<A>): Clone<Set<A>> {
+  return { clone: (s) => new Set([...s].map((x) => C.clone(x))) };
+}
+
+/**
+ * {@link cloneSet} for a `ReadonlySet`.
+ *
+ * @impl
+ */
+export function cloneReadonlySet<A>(C: Clone<A>): Clone<ReadonlySet<A>> {
+  return cloneSet(C);
+}
+
+/**
+ * Clone for maps: each value cloned, in the same order. The keys are kept, as a
+ * derived `Clone` keeps them: a `Map` finds an entry by the key itself.
+ *
+ * @impl
+ */
+export function cloneMap<K, V>(C: Clone<V>): Clone<Map<K, V>> {
+  return { clone: (m) => new Map([...m].map(([k, v]) => [k, C.clone(v)])) };
+}
+
+/**
+ * {@link cloneMap} for a `ReadonlyMap`.
+ *
+ * @impl
+ */
+export function cloneReadonlyMap<K, V>(C: Clone<V>): Clone<ReadonlyMap<K, V>> {
+  return cloneMap(C);
+}
+
+/**
+ * Clone for records: the own enumerable string keys, with each value cloned.
+ *
+ * @impl
+ */
+export function cloneRecord<V, K extends string | number = string>(
+  C: Clone<V>
+): Clone<Record<K, V>> {
+  return {
+    clone: (r) =>
+      Object.fromEntries(Object.entries<V>(r).map(([k, v]) => [k, C.clone(v)] as const)) as Record<
+        K,
+        V
+      >,
+  };
+}
+
+/**
+ * {@link cloneArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function cloneReadonlyArray<A>(C: Clone<A>): Clone<readonly A[]> {
+  return cloneArray(C);
 }
 
 // ============================================================================
@@ -1111,9 +1289,20 @@ export function makeDebug<A>(debugFn: (a: A) => string): Debug<A> {
 
 /**
  * Debug for arrays.
+ *
+ * @impl
  */
 export function debugArray<A>(D: Debug<A>): Debug<A[]> {
   return { debug: (arr) => `[${arr.map((x) => D.debug(x)).join(", ")}]` };
+}
+
+/**
+ * {@link debugArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function debugReadonlyArray<A>(D: Debug<A>): Debug<readonly A[]> {
+  return debugArray(D);
 }
 
 // ============================================================================
@@ -1184,9 +1373,20 @@ export function makeShow<A>(show: (a: A) => string): Show<A> {
 
 /**
  * Show for arrays.
+ *
+ * @impl
  */
 export function showArray<A>(S: Show<A>): Show<A[]> {
   return { show: (arr) => `[${arr.map((a) => S.show(a)).join(", ")}]` };
+}
+
+/**
+ * {@link showArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function showReadonlyArray<A>(S: Show<A>): Show<readonly A[]> {
+  return showArray(S);
 }
 
 // ============================================================================
@@ -1268,10 +1468,21 @@ export function makeJson<A>(toJson: (a: A) => unknown, fromJson: (json: unknown)
 
 /**
  * Json for arrays (element-wise serialization).
+ *
+ * @impl
  */
 export function jsonArray<A>(J: Json<A>): Json<A[]> {
   return {
     toJson: (arr) => arr.map((x) => J.toJson(x)),
     fromJson: (json) => (json as unknown[]).map((x) => J.fromJson(x)),
   };
+}
+
+/**
+ * {@link jsonArray} for a `readonly` array.
+ *
+ * @impl
+ */
+export function jsonReadonlyArray<A>(J: Json<A>): Json<readonly A[]> {
+  return jsonArray(J);
 }

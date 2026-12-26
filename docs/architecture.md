@@ -498,9 +498,9 @@ function mapArray<A, B>(fa: Array<A>, f: (a: A) => B): Array<B> {
 ### Source-Based Specialization
 
 Instance method bodies come straight from the instance's own declaration — no
-separate registration step. Tag it `@impl` (or give it a typeclass type
-annotation) and the transformer extracts its method bodies from the AST at
-compile time:
+separate registration step. The transformer extracts its method bodies from the
+AST at compile time. An instance that is passed by hand needs only its type; the
+`@impl` tag is for the ones that typesugar finds by itself:
 
 ```typescript
 /** @impl Functor<Array> */

@@ -146,6 +146,51 @@ describe("pipeline: a file read by a macro is a dependency", () => {
   });
 });
 
+describe("an instance found in another file is a dependency (PEP-073)", () => {
+  const BY = (tag: string, name: string): string => `import type { Eq } from "@typesugar/std";
+${tag}export const ${name}: Eq<string> = { equals: () => true, notEquals: () => false };
+`;
+  const GENERIC = (body: string): string => `import type { Eq } from "@typesugar/std";
+export interface Box<T> { value: T }
+/** @impl */ export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { return ${body}; }
+`;
+  const MAIN = `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import type { Label } from "./label.js";
+import "./by.js";
+/** @derive(Eq) */ export interface Order { labels: Set<Label> }
+export const asked = summon<Eq<Set<Label>>>();
+`;
+
+  it.each([
+    ["in memory", false],
+    ["on disk", true],
+  ])("with the cache %s", (_, isOnDisk) => {
+    const cache = isOnDisk ? path.join(dir, ".cache") : false;
+    write("label.ts", "export type Label = string;\n");
+    write("by.ts", BY("", "caseless"));
+    const main = write("main.ts", MAIN);
+    let p = pipeline(main, cache);
+    const code = (): string => {
+      if (isOnDisk) {
+        p.cleanup();
+        p = pipeline(main, cache);
+      }
+      return p.transform(main).code;
+    };
+    expect(code()).toContain("eqSet(eqString)");
+    write("by.ts", BY("/** @impl */ ", "caseless"));
+    expect(code()).toContain("eqSet(caseless)");
+    // `main.ts` doesn't name this one: it comes with the type of the field.
+    write("box.ts", GENERIC("null!"));
+    write("label.ts", 'import type { Box } from "./box.js";\nexport type Label = Box<number>;\n');
+    write("by.ts", 'export * from "./box.js";\n');
+    expect(code()).toContain("eqSet(eqBox(eqNumber))");
+    write("box.ts", GENERIC("null!").replace("/** @impl */ ", ""));
+    expect(code()).not.toContain("eqBox");
+  });
+});
+
 describe("comptime fs reads are dependencies", () => {
   it("re-expands when a file read through comptime fs changes", () => {
     const text = write("data.txt", "one");

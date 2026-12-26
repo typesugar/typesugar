@@ -292,6 +292,8 @@ export interface TypeParameterUses {
    * where the call needs one.
    */
   readonly assignable?: boolean;
+  /** Does TypeScript take the instance where the call needs one? Undefined if either isn't known. */
+  readonly isTaken?: () => boolean;
 }
 
 /**
@@ -334,9 +336,9 @@ export function typeParameterUses(
           (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
-    return all || !instance || !target
-      ? { seen }
-      : { seen, assignable: checker.isTypeAssignableTo(instance, target) };
+    if (!instance || !target) return { seen };
+    const isTaken = () => checker.isTypeAssignableTo(instance, target);
+    return all ? { seen, isTaken } : { seen, isTaken, assignable: isTaken() };
   });
 }
 
@@ -351,11 +353,13 @@ export interface WantedArgument {
   /** Undefined when the call doesn't say, and the checker has no signature for it. */
   readonly type?: ts.Type;
   /**
-   * What fixes the type. `"nothing"`: neither a written type argument nor an
-   * argument of the call, so it comes from where the result goes, or is empty
+   * What fixes the type. `"call"`: an argument of the call. `"nothing"`: neither
+   * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
+   * `"written"`: it is exactly this type, as in `summon<Conv<Date, "a">>()`, or in the type of
+   * the parameter to fill.
    */
-  readonly by: "call" | "any" | "nothing";
+  readonly by: "call" | "any" | "nothing" | "written";
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
 }
@@ -365,9 +369,31 @@ export interface WantedArgument {
  * way serves a call that has `type` there: what it gives must be a `type`, and
  * it must take every `type`. When `type` was inferred from an empty value
  * (`parseOr("a b", [])`), what the instance gives only has to be able to be one.
+ * A written `null` is no such value: a `Handler<Dog, null>` gives a null.
  */
-function fitsUse(checker: ts.TypeChecker, own: ts.Type, type: ts.Type, taken: boolean): boolean {
-  return taken ? checker.isTypeAssignableTo(type, own) : couldBe(checker, own, type);
+function fitsUse(
+  checker: ts.TypeChecker,
+  own: ts.Type,
+  { type, by }: { readonly type: ts.Type; readonly by: WantedArgument["by"] },
+  taken: boolean,
+  isTaken?: () => boolean
+): boolean {
+  if (taken) return checker.isTypeAssignableTo(type, own);
+  if (by !== "written") return couldBe(checker, own, type);
+  if (checker.isTypeAssignableTo(own, type)) return true;
+  // A function that gives something can stand for one that gives nothing, but not a property or a
+  // promise. TypeScript says which it is, if it can be asked.
+  return !!(type.flags & ts.TypeFlags.Void) && (isTaken?.() ?? true);
+}
+
+/** Do the members that use a type argument in the ways `uses` serve where it is `type`? */
+export function membersServe(
+  checker: ts.TypeChecker,
+  { seen }: TypeParameterUses,
+  type: ts.Type
+): boolean {
+  const wanted = { type, by: "written" } as const;
+  return seen.every(({ taken, type: own }) => !own || fitsUse(checker, own, wanted, taken));
 }
 
 /** Is an `own` a `type`, or is `type` that of an empty value, which can be an `own`? */
@@ -409,12 +435,12 @@ export function servesFor(
   if (!type) return true;
   if (by === "nothing") return couldBe(checker, own, type);
   // A typeclass the host can't resolve.
-  if (!uses) return fitsUse(checker, own, type, false);
-  const { seen, assignable } = uses;
+  if (!uses) return fitsUse(checker, own, { type, by }, false);
+  const { seen, assignable, isTaken } = uses;
   if (seen.length > 0) {
     // TypeScript has no instance for an empty value's type, `never`.
-    if (assignable === false && !isEmptyValue(checker, type)) return false;
-    return seen.every(({ taken }) => fitsUse(checker, own, type, taken));
+    if (assignable === false && (by === "written" || !isEmptyValue(checker, type))) return false;
+    return seen.every(({ taken }) => fitsUse(checker, own, { type, by }, taken, isTaken));
   }
   // Types with only optional members, such as `Partial<A>`, take nearly any other.
   const related = () =>
@@ -439,7 +465,7 @@ export function instanceArgumentFits(
   wanted: WantedArgument,
   { exact, first }: { exact: boolean; first: boolean }
 ): boolean {
-  const { type } = wanted;
+  const { type, by } = wanted;
   if (!type) return !exact;
   const same = (t: ts.Type) => sameTypeArgument(checker, t, type);
   if (read.some(same)) return true;
@@ -453,10 +479,10 @@ export function instanceArgumentFits(
   const own = uses.seen.flatMap(({ taken, type }) => (type ? [{ taken, type }] : []));
   if (own.length === 0) return false;
   if (!exact && !first) {
-    if (wanted.by === "nothing") return own.every((use) => couldBe(checker, use.type, type));
+    if (by === "nothing") return own.every((use) => couldBe(checker, use.type, type));
     // Members that only take a value may take more than the tag says.
     if (own.some((use) => !use.taken)) {
-      return own.every((use) => fitsUse(checker, use.type, type, use.taken));
+      return own.every((use) => fitsUse(checker, use.type, { type, by }, use.taken, uses.isTaken));
     }
   }
   return own.every((use) => same(use.type));

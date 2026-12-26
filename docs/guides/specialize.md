@@ -62,9 +62,10 @@ same way as the `num.add(a, b)` it stands for.
 
 ### Which instances are recognized
 
-- Your project's instances: declared with `/** @impl TC<T> */`, or with an
-  explicit typeclass type annotation (`const x: Functor<F> = { ... }`), whose
-  object-literal bodies the transformer can read from source — including
+- Your project's instances: with an `/** @impl */` tag, or passed by hand with only
+  a type (`const x: Functor<F> = { ... }`), whose object-literal bodies the
+  transformer can read from source. The tag is for the ones that typesugar
+  [finds by itself](./typeclasses.md#which-instance). This includes
   instances imported from other modules (renamed imports too), identifier
   aliases (`const stdFlatMapArray = flatMapArray`), zero-arg factory instances
   (`eitherFunctor<E>()`), members that reference other instances

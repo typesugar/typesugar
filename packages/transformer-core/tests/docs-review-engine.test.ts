@@ -572,7 +572,7 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
       ].join("\n"),
       { fileName: "/virtual/ambiguous.ts" }
     );
-    expect(count(result, /Ambiguous Show instance/)).toBe(1);
+    expect(count(result, /Two instances fit Show<number> equally well/)).toBe(1);
   });
 });
 

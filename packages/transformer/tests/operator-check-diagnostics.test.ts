@@ -454,7 +454,7 @@ import type { Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/eq";
 interface Note { text: string }
-interface Memo { text: string; by?: string; tags?: Set<string> }
+interface Memo { text: string; by?: string; run?: () => void }
 /** @impl Eq<Note> */
 export const eqNote: Eq<Note> = {
   equals: (a, b) => a.text === b.text,

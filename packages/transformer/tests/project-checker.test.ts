@@ -336,6 +336,45 @@ export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => 
 export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
 `;
 
+  /** Which instance is used, and what is said of it (PEP-073): generic ones, and those for several types. */
+  const INSTANCES = `import "typesugar/required";
+import { derive, implicit, summon } from "typesugar";
+import type { Clone, Eq, Json } from "@typesugar/std";
+import type { Codec, Money, Rates } from "./money.js";
+export enum Color { Red, Blue }
+type Either<E, A> = { left: E } | { right: A };
+type Outcome = Either<string, Set<Money>>;
+interface Box<T> { value: T }
+/** @impl */ export function eqEither<E, A>(e: Eq<E>, a: Eq<A>): Eq<Either<E, A>> {
+  return {
+    equals: (x, y) => ("left" in x ? "left" in y && e.equals(x.left, y.left) : "right" in y && a.equals(x.right, y.right)),
+    notEquals: (x, y) => !eqEither(e, a).equals(x, y),
+  };
+}
+/** @impl */ export function eqBox<T extends string>(): Eq<Box<T>> { return { equals: () => true, notEquals: () => false }; }
+/** @impl */ export const caseless: Eq<string> = { equals: (a, b) => a.toLowerCase() === b.toLowerCase(), notEquals: (a, b) => a !== b };
+/** @impl */ export const cloneFn: Clone<(() => void) | null> = { clone: (f) => f };
+/** @impl */ export const text: Codec<Money, string> = { to: (m) => String(m.cents) };
+const same = <A,>(a: A, b: A, E: Eq<A> = implicit()): boolean => E.equals(a, b);
+const encoded = <A, B>(a: A, other: B, C: Codec<A, B> = implicit()): B => C.to(a) ?? other;
+/** @derive(Eq, Clone, Json) */
+export interface Cart { items: Map<string, Set<Money>>; color?: Color; tags: string[]; note: string | null; rates: Rates }
+/** @derive(Clone) */ export interface Hook { n: number; run?: (() => void) | null }
+export const outcome = summon<Eq<Outcome>>();
+export const deep = summon<Eq<ReadonlyMap<Color, readonly Money[]>>>();
+export const box = summon<Eq<Box<"a" | "b">>>();
+export const carts = (a: Set<Cart>, b: Set<Cart>) => same(a, b) && same(a.size, b.size);
+export function none(m: Money): null { return encoded(m, null); }
+export const written = summon<Codec<Money, void>>();
+export function local<A>(a: A, E: Eq<A> = implicit()) { return same(a, a) && E.equals(a, a); }
+`;
+  const MONEY = `import "typesugar/required";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq, Clone, Json) */ export interface Money { cents: number }
+export type Rates = Record<string, number>;
+/** @typeclass */ export interface Codec<A, B> { to(a: A): B }
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -358,6 +397,8 @@ export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
         "printed-lib.ts": PRINTED_LIB,
         "default.ts": DEFAULT,
         "fields.ts": FIELDS,
+        "instances.ts": INSTANCES,
+        "money.ts": MONEY,
         "kinds.d.ts": KINDS,
         "of-kinds.ts": `import { derived, type Eq } from "typesugar";
 import type { Later } from "./kinds";
