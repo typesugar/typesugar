@@ -13,12 +13,15 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
 import { isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
-import { startApi, stopApi, stopApis } from "../src/project-checker/api.js";
+import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
+import { projectProgramMaker } from "../src/project-checker/index.js";
 import { openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
@@ -221,6 +224,14 @@ export interface Tree { l: Leaf; m: Map<string, Leaf>; r?: Tree }
 export const cloneTree = derived<Clone<Tree>>();
 `;
 
+  it("can run a macro that reads the syntax before anything asks the checker", async () => {
+    const dir = makeProject({ "printed.ts": PRINTED, "printed-lib.ts": PRINTED_LIB });
+    const { code, output } = await runCli(dir, ["check", "--strict"], {
+      TYPESUGAR_CHECKER: "project",
+    });
+    expect(`${output}exit ${code}`).toBe("exit 0");
+  });
+
   /** Fields that TypeScript 7 has in another order. */
   const FIELDS = `import "typesugar/required";
 import { derived, type Hash, type Ord } from "typesugar";
@@ -362,6 +373,9 @@ export const eqLater = derived<Eq<Later>>();
     expect(six.output).not.toContain("RangeError");
     // One file at a time: the difference is then readable.
     for (const file of new Set([...Object.keys(six), ...Object.keys(seven)])) {
+      // TypeScript 6 prints a type's part as written, with its position: the `=` after the type
+      // then leads into that annotation, and with 7's checker to the name before it.
+      if (file.endsWith("printed.js.map")) continue;
       expect(seven[file], file).toBe(six[file]);
     }
   });
@@ -417,12 +431,44 @@ export interface User { id: Id; name: string }
       if (typeof api === "string") throw new Error(api);
       const program7 = openProgram(program, configFile, api);
       if (typeof program7 === "string") throw new Error(program7);
-      const failures = new Failures(api.version, () => stopApi(api));
+      const failures = new Failures(api);
       const checker = createChecker(program, api, program7, failures);
       const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
       return { program, checker, failures, file };
     });
   }
+
+  it("doesn't keep the expanded programs from before an edit", async () => {
+    const text = (n: number) => `export const n = [${n}];\n`;
+    const dir = makeProject({ "main.ts": text(0) });
+    const configFile = path.join(dir, "tsconfig.json");
+    const { options, fileNames } = readTsConfig(configFile);
+    const makeExpanded = projectProgramMaker(configFile)!;
+    const before: WeakRef<ts.Program>[] = [];
+    let last: ts.Program | undefined;
+    const edit = (n: number) =>
+      inProject(configFile, () => {
+        fs.writeFileSync(path.join(dir, "src/main.ts"), text(n));
+        const host = createProjectHost(options);
+        const program = ts.createProgram(fileNames, options, host, last);
+        const { program: expanded } = makeExpanded({
+          ...{ program, options, host, rootNames: fileNames, reuse: undefined },
+          expandedText: () => undefined,
+          withoutDirectives: () => false,
+        });
+        expect(expanded.getSemanticDiagnostics()).toEqual([]);
+        before.push(new WeakRef(expanded));
+        last = program;
+      });
+    for (let n = 1; n <= 5; n++) {
+      edit(n);
+      await new Promise((resolve) => setImmediate(resolve)); // what a WeakRef gave is kept until then
+    }
+    setFlagsFromString("--expose-gc");
+    runInNewContext("gc")();
+    // Those of the last two edits can still be needed.
+    expect(before.slice(0, 3).filter((ref) => ref.deref())).toHaveLength(0);
+  });
 
   it("describes types, symbols and signatures as TypeScript 6's does", () => {
     const { program, checker, file } = open({
@@ -758,7 +804,7 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
   });
 
   it("knows that an answer was left unread, also when there was no stack left to say so", () => {
-    const failures = new Failures("7.1.2");
+    const failures = new Failures({ version: "7.1.2" } as Api);
     const outOfStack = () => {
       throw new RangeError("Maximum call stack size exceeded");
     };
@@ -780,9 +826,13 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
       .mockImplementationOnce(() => {
         throw new RangeError("Maximum call stack size exceeded");
       });
+    const write = vi.spyOn(process.getBuiltinModule("node:fs"), "writeSync");
     expect(() => checker.getSymbolsInScope(file, ts.SymbolFlags.Enum)).toThrow(/stack ran out/);
     read.mockRestore();
     expect(() => checker.getTypeAtLocation(file.statements[0])).toThrow(/stack ran out/);
+    // Only the question. On Windows, another message would wait for ever, one to let go of a snapshot too.
+    expect(write).toHaveBeenCalledTimes(1);
+    write.mockRestore();
     const next = open({ "main.ts": "export const a = { b: 1 };" });
     expect(next.checker.getSymbolAtLocation(next.file)?.exports?.size).toBe(1);
   });

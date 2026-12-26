@@ -12,6 +12,7 @@ import * as ts from "typescript";
 import init from "../src/language-service.js";
 import { TransformationPipeline } from "../src/pipeline.js";
 import "@typesugar/macros";
+import { PRELUDE_SOURCE } from "./prelude-macros.js";
 
 const VDIR = path.resolve(__dirname, "__virtual_review__");
 
@@ -69,14 +70,15 @@ afterEach(() => {
 });
 
 describe("finding #17: LS re-transforms a file when a dependency changes", () => {
-  it("fieldNames<T>() output follows an edit to T in another file", () => {
+  it("a macro's output follows an edit to a type in another file", () => {
     const lib = path.join(VDIR, "ls-dep-lib.ts");
     const main = path.join(VDIR, "ls-dep-main.ts");
     const files = new Map([
       [lib, `export interface User { id: number }\n`],
+      [path.join(VDIR, "prelude.ts"), PRELUDE_SOURCE],
       [
         main,
-        `import { fieldNames } from "@typesugar/macros";\nimport type { User } from "./ls-dep-lib";\nexport const f = fieldNames<User>();\n`,
+        `import { keys } from "./prelude";\nimport type { User } from "./ls-dep-lib";\nexport const f = keys<User>();\n`,
       ],
     ]);
     const { host, edit, served } = createProject(files);
@@ -130,7 +132,7 @@ describe("comptime in the editor is opt-in (TYPESUGAR_COMPTIME_IN_EDITOR)", () =
   it("evaluates comptime() when the user opts in", () => {
     process.env.TYPESUGAR_COMPTIME_IN_EDITOR = "1";
     const main = path.join(VDIR, "ls-comptime-on.ts");
-    const { served } = createProject(
+    const { proxy } = createProject(
       new Map([
         [
           main,
@@ -138,7 +140,8 @@ describe("comptime in the editor is opt-in (TYPESUGAR_COMPTIME_IN_EDITOR)", () =
         ],
       ])
     );
-    expect(served(main)).toContain("a = 42");
+    const hints = proxy.provideInlayHints(main, { start: 0, length: 200 }, {});
+    expect(hints.map((hint) => hint.text)).toEqual(["= 42"]);
   });
 });
 
