@@ -44,7 +44,7 @@ import {
   type Value,
 } from "./call-result.js";
 // Circular with extension-imports.ts; the binding is only used at call time.
-import { hasOwnMethod } from "./extension-imports.js";
+import { hasOwnMethod, isGlobalAugmentationStub } from "./extension-imports.js";
 
 /** A call of a member: `receiver.method(...)`. */
 export type MethodCall = ts.CallExpression & { readonly expression: ts.PropertyAccessExpression };
@@ -162,6 +162,8 @@ function mayHaveOwn(
   /** `Record<"clone", V>` has a method, if `V` is a function; `Record<string, V>` one of any name. */
   const mayBeMember = ({ type, parameters }: Value): boolean => {
     const property = checker.getPropertyOfType(type, name);
+    // `"a".capitalize`, which std declares: the extension is what it stands for.
+    if (property && isGlobalAugmentationStub(property)) return false;
     const held = property
       ? checker.getTypeOfSymbol(property)
       : checker.getIndexTypeOfType(type, ts.IndexKind.String);

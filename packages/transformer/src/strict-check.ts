@@ -36,6 +36,7 @@ import {
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
   leftAsMethod,
+  NO_SURE_VALUE,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
 import {
@@ -738,7 +739,7 @@ export function filterExpandedDiagnostics(
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */
 const LEFT_CALL_CODES = {
   name: new Set([2339, 2551]),
-  expression: new Set([2531, 2532, 2533, 2571, 18046, 18047, 18048, 18049]),
+  expression: NO_SURE_VALUE,
 };
 
 /** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */

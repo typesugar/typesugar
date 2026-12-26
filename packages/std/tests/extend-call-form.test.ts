@@ -46,19 +46,45 @@ export const d = extend("hello").capitalize().split("l").map((s: string) => s.le
     expect(r.exports).toMatchObject({ a: "100.0", b: 2, c: 5, d: [2, 0, 1] });
   });
 
-  it("an extension after it is called as a function, as TypeScript has no type for the value", () => {
+  describe("an extension after it is taken as after `value.method()`", () => {
     const run = (last: string) =>
       transformAndRun(`import { extend } from "typesugar";
-/** @extension */
-function next(self: number): number { return self + 1; }
+import { clamp, capitalize } from "@typesugar/std";
+/** @typeclass */
+interface Label<A> { label(a: A): string; next(a: A): A }
+/** @impl Label<number> */
+const labelNumber: Label<number> = { label: (n) => "n" + n, next: (n) => n + 1 };
 /** @extension */
 function text(self: number): string { return "x" + self; }
+/** @extension */
+function shout(self: string): string { return self + "!"; }
 const n: number = 1;
 export const result = ${last};`);
-    const asMethod = run("extend(n).next().text()");
-    expect(asMethod.code).toContain("next(n).text()");
-    expect(asMethod.errors.join()).toContain("left '.text()' as it is");
-    expect(run("text(extend(n).next())").exports).toEqual({ result: "x2" });
+    const both = (last: string) =>
+      ["n", "extend(n)"].map((value) => run(last.replace("$", value)).exports?.result);
+
+    it.each<[string, unknown]>([
+      ["$.text().shout()", "x1!"],
+      ["$.next().label()", "n2"],
+      ["$.next().text().shout().length", 3],
+      ["$.text().capitalize()", "X1"],
+      ["$.text().length.clamp(0, 1)", 1],
+      ["shout($.label())", "n1!"],
+    ])("%s", (last, result) => expect(both(last)).toEqual([result, result]));
+
+    it.each([
+      // Only typesugar knows what a typeclass's method returns.
+      ["$.label().shout()", "so it left '.shout()' as it is instead of calling"],
+      ["$.label().trim().capitalize()", "so it left '.capitalize()' as it is instead of calling"],
+    ])("%s is an error", (last, message) => {
+      for (const value of ["n", "extend(n)"]) {
+        expect(run(last.replace("$", value)).errors.join()).toContain(message);
+      }
+    });
+
+    it("a method that nothing has is an error", () => {
+      expect(run("extend(n).text().nosuch()").errors.join()).toContain("'nosuch' is not a method");
+    });
   });
 
   it("extend(x).show() on a type parameter is an error that says to take the instance as a parameter", () => {

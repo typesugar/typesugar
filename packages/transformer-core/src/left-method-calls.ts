@@ -10,16 +10,29 @@
 
 import * as ts from "typescript";
 import {
+  acceptsArgumentCount,
   forEachDescendant,
   isInOptedOutScope,
   isProjectSource,
   isUnchecked,
+  rewrittenArgumentCount,
   skipWrappers,
 } from "@typesugar/core";
-import { hasExtensionNamed, isGlobalAugmentationStub, operatorActivation } from "@typesugar/macros";
+import {
+  findImportedExtensionMatches,
+  findLocalExtensionMatches,
+  hasExtensionNamed,
+  isGlobalAugmentationStub,
+  operatorActivation,
+} from "@typesugar/macros";
 
 /** TypeScript's "Property '{0}' does not exist on type '{1}'." */
 const NO_SUCH_PROPERTY = 2339;
+
+/** TypeScript's errors about a value that a method is called on and that may be missing or anything. */
+export const NO_SURE_VALUE: ReadonlySet<number> = new Set([
+  2531, 2532, 2533, 2571, 18046, 18047, 18048, 18049,
+]);
 
 /** An error about a call of an extension that is left as a method. */
 export interface LeftAsMethod extends ts.Diagnostic {
@@ -39,9 +52,10 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
 }
 
 /**
- * The calls left in the expanded program `B` of a method that only a `declare global` has, in files
- * that have an extension of that name. `A` is the program as written, whose imports say so. Not one
- * whose name or value has one of the `reported` errors.
+ * The calls left in the expanded program `B` of a method that only a `declare global` has, where an
+ * extension of the file is for that value: with the type that the value has now, the call would have
+ * been rewritten. `A` is the program as written, as the macros import more than that has. Not a call
+ * whose value one of the `reported` errors is about ({@link NO_SURE_VALUE}).
  */
 export function leftGlobalCalls(params: {
   readonly A: ts.Program;
@@ -57,7 +71,9 @@ export function leftGlobalCalls(params: {
     const sourceFile = A.getSourceFile(file.fileName);
     if (!sourceFile || isUnchecked(sourceFile)) continue;
     // The expansion asked the same, and says what failed.
-    const env = { checker: A.getTypeChecker(), program: A, sourceFile, warn: () => {} };
+    const warn = () => {};
+    const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };
+    const expanded = { checker, program: B, sourceFile: file, warn };
     forEachDescendant(file, (node) => {
       if (!ts.isCallExpression(node)) return;
       const callee = skipWrappers(node.expression);
@@ -65,17 +81,30 @@ export function leftGlobalCalls(params: {
       const { name, expression: value } = callee;
       const method = checker.getSymbolAtLocation(name);
       if (!method || !isGlobalAugmentationStub(method)) return;
-      if (!hasExtensionNamed(env, name.text)) return;
+
+      const type = checker.getNonNullableType(checker.getTypeAtLocation(value));
+      const isFor = (count?: number) =>
+        findImportedExtensionMatches(expanded, name.text, type, count).length > 0 ||
+        findLocalExtensionMatches(expanded, node, name.text, type, count).length > 0;
+      /** With a number of arguments that the method takes, and the extension doesn't, it is the method's. */
+      const isMethods = () => {
+        const signatures = checker.getTypeOfSymbolAtLocation(method, name).getCallSignatures();
+        return signatures.some((sig) => acceptsArgumentCount(sig, node.arguments.length));
+      };
+      if (!isFor(rewrittenArgumentCount(node)) && (isMethods() || !isFor())) return;
+      if (!hasExtensionNamed(written, name.text)) return;
       const { tracker } = operatorActivation(B, file);
       if (isInOptedOutScope(file, node, tracker, "extensions")) return;
-      const start = name.getStart(file);
-      const isSaid = reported.some(
-        (d) => d.file === file && (d.start === start || d.start === value.getStart(file))
-      );
-      if (isSaid) return;
-      const type = checker.typeToString(checker.getTypeAtLocation(value), value);
-      const messageText = `Property '${name.text}' does not exist on type '${type}'.`;
+      const isSaid = ({ file: at, start, length = 0, code }: ts.Diagnostic) =>
+        NO_SURE_VALUE.has(code) &&
+        at === file &&
+        start === value.getStart(file) &&
+        start + length === value.end;
+      if (reported.some(isSaid)) return;
+
+      const messageText = `Property '${name.text}' does not exist on type '${checker.typeToString(type, value)}'.`;
       const category = ts.DiagnosticCategory.Error;
+      const start = name.getStart(file);
       const length = name.end - start;
       const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
       found.push(leftAsMethod(error, name.text));

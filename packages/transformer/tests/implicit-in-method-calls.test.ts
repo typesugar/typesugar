@@ -1394,35 +1394,54 @@ export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1)
   });
 
   it("so is one that TypeScript accepts, as the extension is declared on the type too", async () => {
-    const polyfill = `declare global { interface Number { isEven(): boolean } }
-(Number.prototype as { isEven?: unknown }).isEven = function (this: number) { return this % 2 === 0; };
+    // `isEven` is for a string, and `isOver` doesn't take the argument that the method takes.
+    const own = `export const isEven = (self: string): boolean => self.length % 2 === 0;
+export const isOver = (self: number): boolean => self > 0;
+export const print = (text: string): void => console.log(text);
 export const by = (n: number): number => { "use no typesugar extensions"; return n.clamp(0, 9); };
+`;
+    const polyfill = `declare global { interface Number { isEven(): boolean; isOver(n: number): boolean } }
+Object.assign(Number.prototype, {
+  isEven(this: number) { return this % 2 === 0; },
+  isOver(this: number, n: number) { return this > n; },
+});
+export {};
 `;
     const main = `import "typesugar/required";
 import "@typesugar/std/syntax/do";
 import { clamp } from "@typesugar/std";
+import { isEven, isOver, print } from "./own.js";
 import "./polyfill.js";
 const list = seq: { a << [1, 2] } yield: { a };
-export const fine = [clamp(list.length, 0, 1), (list.length as number).clamp(0, 1), list.length.isEven()];
+export const fine = [clamp(list.length, 0, 1), (list.length as number).clamp(0, 1), list.length.isEven(), list.length.isOver(1)];
 export const wrong = [
   list.length.clamp(0, 1),
   list.map((a) => a.clamp(0, 1)),
   (list.length.clamp)(0, 1),
   list.at(0)?.clamp(0, 1),
+  list.length.isOver(),
 ];
 export const said = list.at(0).clamp(0, 1);
+print(list.length.clamp(0, 1));
+void [isEven, isOver];
 `;
-    const { cli } = project("std", { "polyfill.ts": polyfill, "main.ts": main });
+    const { cli } = project("std", { "own.ts": own, "polyfill.ts": polyfill, "main.ts": main });
     const { output } = await cli("check");
-    expect(found(output)).toEqual([
-      "main.ts(10,16) TS2339",
-      "main.ts(11,15) TS2339",
-      "main.ts(13,21) TS2532",
-      "main.ts(8,15) TS2339",
-      "main.ts(9,21) TS2339",
-    ]);
+    const left = [
+      "main.ts(10,21) TS2339",
+      "main.ts(11,16) TS2339",
+      "main.ts(12,15) TS2339",
+      "main.ts(13,15) TS2339",
+      "main.ts(15,21) TS2532",
+      "main.ts(16,19) TS2339",
+      "main.ts(9,15) TS2339",
+    ];
+    expect(found(output)).toEqual(left);
     expect(output).toContain("typesugar didn't call the extension 'clamp' here");
-    expect(found((await cli("check", "--strict")).output)).toEqual(found(output));
+    // And what is wrong with the calls besides.
+    const strict = found((await cli("check", "--strict")).output);
+    const besides = ["main.ts(13,15) TS2554", "main.ts(16,7) TS2345"];
+    expect(strict).toEqual([...left, ...besides].sort());
   });
 
   it("a method of the value's own on what a label gives isn't taken for an extension", async () => {
