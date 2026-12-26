@@ -250,6 +250,48 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     60_000
   );
 
+  it("where only another file imports the package that has the instance (PEP-073)", async () => {
+    begin({});
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const lib = path.join(dir, "lib");
+    const inLib = (name: string, text: string): void =>
+      fs.writeFileSync(path.join(lib, name), text);
+    fs.mkdirSync(lib);
+    fs.mkdirSync(at("node_modules"));
+    fs.symlinkSync(lib, at("node_modules/lib"), "dir");
+    const exports = { ".": "./index.ts", "./tc": "./tc.ts" };
+    inLib("package.json", JSON.stringify({ name: "lib", type: "module", exports }));
+    inLib("tc.ts", `${GUARD}/** @typeclass */ export interface Label<A> { of(): string }\n`);
+    const plain = (tag: string): string =>
+      `${GUARD}${tag}export const plain: import("./tc.js").Label<string> = { of: () => "" };\n`;
+    inLib("index.ts", plain("/** @impl */ "));
+    write(
+      "main.ts",
+      `${GUARD}import { summon } from "typesugar";
+import type { Label } from "lib/tc";
+export const label = summon<Label<string>>();
+`
+    );
+    write("other.ts", "export const z = 1;\n");
+    watch = new Watch();
+    const step = async (expected: string[]): Promise<void> => {
+      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+      expect(codes(report)).toEqual(expected);
+      expect(report).toEqual(fresh);
+      checked.clear();
+    };
+    await step(["main.ts TS9001"]);
+    write("other.ts", 'export * from "lib";\n');
+    await step([]);
+    expect(outputs()["main.js"]).toContain("label = plain");
+    inLib("index.ts", plain(""));
+    await step(["main.ts TS9001"]);
+    inLib("index.ts", plain("/** @impl */ "));
+    await step([]);
+    write("other.ts", "export const z = 1;\n");
+    await step(["main.ts TS9001"]);
+  }, 60_000);
+
   it.each(MODES)(
     "in a project %s",
     async (_, options, args) => {

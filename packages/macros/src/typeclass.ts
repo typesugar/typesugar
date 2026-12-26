@@ -71,6 +71,7 @@ import {
   parseTypeInstantiation,
   isSyntheticNode,
   packageNameOfSourceFile,
+  packageModule,
   resolveModuleInProgram,
 } from "@typesugar/core";
 import {
@@ -4098,7 +4099,7 @@ function declaringPackageExport(
   const declFile = symbol.declarations?.[0]?.getSourceFile();
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
-  const root = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+  const root = packageModule(ctx.program, module, ctx.sourceFile, declFile);
   if (root) {
     const rootSymbol = ctx.typeChecker.getSymbolAtLocation(root);
     const own =

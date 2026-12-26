@@ -326,7 +326,7 @@ namespace A {
 - **Not exported**, so not in the `.d.ts`. The tag on a library's `eqSet` does stay in its `.d.ts`.
 - **An unused one costs nothing.** esbuild drops it.
 - **Arrays stay in place** in derived code when the instance found is std's own, as do the containers that a derived `Clone` copies. The in-place code must agree with that instance, holes included.
-- **Caching and `watch`.** As today, derived code that refers to an instance in scope isn't cached, and a function read from another file is recorded (`recordCrossFileRead`).
+- **Caching and `watch`.** As today, derived code that refers to an instance in scope isn't cached, and a function read from another file is recorded (`recordCrossFileRead`). So is the typeclass's package (`packageModule`): no import of the file has to lead there, and an import in another file can bring it into the program or take it out.
 
 **Run-time cost.** Comparing two sets of three strings takes 104 ns filled on first use and 105 ns with a constant. On two numbers, where the instance does almost nothing, it is 4.3 and 3.9 ns, with overlapping ranges. A loop written by hand takes 12 ns, because `eqSet` allocates two arrays even when nothing is left over. Wave 1 fixes that in `eqSet` and `eqMap`.
 

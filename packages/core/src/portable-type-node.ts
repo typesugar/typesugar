@@ -16,7 +16,8 @@
 
 import * as ts from "typescript";
 import { leftmostIdentifier } from "./type-node-scope.js";
-import { packageNameOfSourceFile, resolveModuleInProgram } from "./typeclass-ref.js";
+import { packageModule } from "./cross-file-facts.js";
+import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
 /** Flags for a type node that is written into code (not a hover). */
 export const PORTABLE_NODE_BUILDER_FLAGS =
@@ -87,7 +88,7 @@ export function importOf(
   if (!home || home === packageNameOfSourceFile(file)) {
     return new SpecifierResolver(program, checker, file).specifierFor(target);
   }
-  const entry = resolveModuleInProgram(program, home, file);
+  const entry = packageModule(program, home, file, declaring);
   const module = entry && checker.getSymbolAtLocation(entry);
   const exported =
     module && checker.getExportsOfModule(module).find((s) => aliased(checker, s) === target);

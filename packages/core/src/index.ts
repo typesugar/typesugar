@@ -368,6 +368,7 @@ export {
   canUseCrossFileFacts,
   startCrossFileReads,
   recordCrossFileRead,
+  packageModule,
   recordExpanded,
   crossFileReadsOf,
   type CrossFileReads,

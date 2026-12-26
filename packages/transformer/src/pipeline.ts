@@ -1711,10 +1711,16 @@ export class TransformationPipeline {
       (file) => readHashes.set(file, this.readFileHash(file, false))
     );
 
+    const reads = crossFileReadsOf(this.program, sourceFile);
+    // A package's module that another file's import brought into the Program, or may bring.
+    const isBroughtIn = [...(reads?.packages ?? [])].some(
+      (file) => !this.isLedTo(file, [normalizedFileName, ...dependencies])
+    );
+    if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
+
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
     // is needed now, and be cached as current.
-    const reads = crossFileReadsOf(this.program, sourceFile);
     if (reads?.isExpanded || reads?.used.size) {
       const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
@@ -1740,7 +1746,7 @@ export class TransformationPipeline {
       imports,
       forAll: this.held!.project.forAll,
       installed: this.held!.project.installed,
-      ...(ofWholeProject ? { projectTexts: this.held!.project.texts } : {}),
+      ...(ofWholeProject || isBroughtIn ? { projectTexts: this.held!.project.texts } : {}),
       // A macro package is loaded once, so its files are hashed as they were then.
       answers: [
         ...answers,
@@ -2814,7 +2820,8 @@ export class TransformationPipeline {
           specifiersIn: (file) => this.specifiersIn(file),
           leadsTo: (file, spec, mode) => {
             const given = this.host.resolutionGiven(file, spec, mode);
-            return given ? pathOf(given.module) : this.leadsTo(file, spec, mode);
+            // A file may have been added since the Program was made.
+            return pathOf(given?.module) ?? this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),
         },
@@ -3092,6 +3099,37 @@ export class TransformationPipeline {
       this.importsOf(f).filter(([, , to]) => to !== null && behind.has(to) && !own.has(to))
     );
     return { files: behind, imports };
+  }
+
+  /**
+   * Does an import of a project file that led nowhere lead to a file now? A Program made from
+   * the last one doesn't ask again.
+   */
+  private lacksFoundFile(): boolean {
+    return !!this.program
+      ?.getSourceFiles()
+      .some(
+        ({ fileName }) =>
+          !isInstalled(fileName) &&
+          this.importsOf(path.normalize(fileName)).some(
+            ([file, spec, to, mode]) =>
+              to === null &&
+              !this.ambientModules().has(spec) &&
+              this.leadsTo(file, spec, mode) !== null
+          )
+      );
+  }
+
+  /** Do the imports of `files` lead to `target` of the Program, directly or not? */
+  private isLedTo(target: string, files: readonly string[]): boolean {
+    if (!this.program?.getSourceFile(target)) return false;
+    const wanted = path.normalize(target);
+    const reached = new Set(files);
+    for (const file of reached) {
+      if (file === wanted) return true;
+      for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
+    }
+    return false;
   }
 
   /**

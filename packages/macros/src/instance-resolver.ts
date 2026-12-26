@@ -26,7 +26,8 @@ import {
   getOrCreateWeak,
   isSyntheticNode,
   packageNameOfSourceFile,
-  recordCrossFileRead,
+  packageModule,
+  recordProjectRead,
   resolveModuleInProgram,
   splitTopLevelTypeArgs,
   TS9001,
@@ -1597,15 +1598,6 @@ export function isWorkingInstance(ctx: MacroContext, instance: ScopeInstance): b
 // ============================================================================
 
 /**
- * Record that the file being expanded rests on what `home`, a module of a typeclass's package,
- * exports: no import of the file has to lead there. An installed one changes only with its
- * package, which a kept result is compared with anyway.
- */
-export function recordHomeRead({ program }: MacroContext, home: ts.SourceFile): void {
-  if (!home.fileName.includes("/node_modules/")) recordCrossFileRead(program, home, "used");
-}
-
-/**
  * Where a typeclass's own instances are, when the file reaches the typeclass
  * through another module: `import type { Ord } from "typesugar"` names
  * `@typesugar/std`'s `Ord`, whose instances (`ordNumber`, ...) are exported
@@ -1638,13 +1630,12 @@ export function resolveFromTypeclassHome(
   if (!homePackage) return { result: undefined };
   // Resolved from this file through the program's own host (so an emitted
   // import of it resolves the same way, in a virtual host too).
-  const entry = resolveModuleInProgram(ctx.program, homePackage, ctx.sourceFile);
+  const entry = packageModule(ctx.program, homePackage, ctx.sourceFile, declFile);
   if (!entry || entry === ctx.sourceFile) return { result: undefined, homePackage };
   // The entry's top-level exports were already searched when the file
   // imports the package itself (`import type { Pretty } from "ns-lib"`);
   // its namespace re-exports never were.
   const imported = getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName);
-  recordHomeRead(ctx, entry);
   const checker = ctx.typeChecker;
   const moduleSymbol = checker.getSymbolAtLocation(entry);
   if (!moduleSymbol) return { result: undefined, homePackage };
@@ -1712,6 +1703,7 @@ function shippingPackages(
   const declFile = tc.symbol?.declarations?.[0]?.getSourceFile();
   const home = declFile && packageNameOfSourceFile(declFile);
   if (home) packages.add(home);
+  recordProjectRead(); // An import in any file can bring a package in.
   for (const sf of ctx.program.getSourceFiles()) {
     const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
     if (name?.startsWith("@typesugar/")) packages.add(name);

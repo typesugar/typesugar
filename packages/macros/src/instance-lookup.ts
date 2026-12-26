@@ -18,7 +18,7 @@ import {
   importOf,
   isSyntheticNode,
   packageNameOfSourceFile,
-  resolveModuleInProgram,
+  packageModule,
 } from "@typesugar/core";
 import {
   asScopeInstances,
@@ -28,7 +28,6 @@ import {
   instancesInScope,
   isCompanionOfBlock,
   isNamedOnly,
-  recordHomeRead,
   isTypeMatch,
   isWorkingInstance,
   otherFits,
@@ -339,14 +338,13 @@ interface HomeModule {
 function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly HomeModule[] {
   const home = homeOf(ctx, tc);
   if (!home) return [];
-  const read = (specifier: string): HomeModule[] => {
-    const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
+  const read = (specifier: string, member?: ts.SourceFile): HomeModule[] => {
+    const file = packageModule(ctx.program, specifier, ctx.sourceFile, member);
     const module = file && ctx.typeChecker.getSymbolAtLocation(file);
     if (!module) return [];
-    recordHomeRead(ctx, file);
     return [{ specifier, file, module }];
   };
-  const own = read(home);
+  const own = read(home, tc.symbol?.declarations?.[0]?.getSourceFile());
   if (own.length > 0) return own;
   const packages = importedModules(ctx).flatMap(
     ({ entry }) => /^(?:@[^/]+\/)?[^./@][^/]*/.exec(entry.specifier)?.[0] ?? []
