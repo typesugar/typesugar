@@ -1,5 +1,5 @@
-// DerivedCompanionAccess: a derived companion is named directly (`Q.Eq`), of a class too. A typeclass
-// that the type doesn't derive is still an error, and so is a wrong argument. From
+// A derived companion is named directly (`Q.Eq`), of a class too. A typeclass that the type doesn't
+// derive is still an error, and so is a wrong argument. From
 // packages/transformer/tests/cli-companion-access.test.ts.
 import { derive, Eq } from "typesugar";
 import { Debug } from "@typesugar/std";

@@ -496,6 +496,7 @@ export interface User { id: Id; name: string }
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
           expandedText: () => undefined,
           withoutDirectives: () => false,
+          isWhole: () => true,
         });
         expect(expanded.getSemanticDiagnostics()).toEqual([]);
         before.push(new WeakRef(expanded));

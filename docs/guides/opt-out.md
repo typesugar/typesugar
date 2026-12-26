@@ -102,6 +102,9 @@ Available features:
 \* `extensions` also turns off operator rewriting, which it gated before `operators` was its own
 feature; existing opt-outs keep working. Use `operators` to turn off only that.
 
+Under `derive` or `macros`, a type with `@derive` stays only a type, in other files too: `Point.Eq` is an
+error there, and `summon`, the operators and the derives of other files find no instance.
+
 Under `typeclasses`, an `@impl` value is still an ordinary object: other files can import it, and
 operator and method sugar (governed by `operators` and `extensions`) can still use it.
 

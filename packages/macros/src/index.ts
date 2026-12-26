@@ -447,7 +447,6 @@ export {
   createOperatorOverloadRule,
   createRewrittenOperatorResultRule,
   createTypeRewriteAssignmentRule,
-  createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
   createLabelImportRule,
@@ -457,6 +456,7 @@ export {
   isDerivedValueName,
   isDerivedValueSymbol,
   isInstantiatedModule,
+  usesDerivedValue,
   statementsOf,
   comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";

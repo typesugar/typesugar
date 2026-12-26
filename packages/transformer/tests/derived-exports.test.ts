@@ -664,11 +664,12 @@ export default Made;
 interface Made { x: number }
 `,
   // Values with the names of what a derive declares in another block.
+  // Nothing here reads a companion, so `check` reads it as written, and `Sale` is the function.
   "outer.ts": `import type { Eq } from "typesugar";
 import { one as Price } from "./values.js";
 const Item = 5;
 function Sale(n: number) { return n + 1; }
-namespace Shop {
+export namespace Shop {
   /** @derive(Eq) */
   export interface Item { n: number }
   /** @derive(Eq) */
@@ -676,10 +677,9 @@ namespace Shop {
   /** @derive(Eq) */
   export interface Sale { n: number }
 }
-namespace Shop {
+export namespace Shop {
   export const values = [Item, Price, Sale(3), { Item }.Item];
 }
-export const outer = [...Shop.values, Shop.Item.Eq.equals({ n: 1 }, { n: 1 })];
 `,
   "values.ts": `export const one = 1;
 `,
@@ -694,7 +694,7 @@ import * as typeAlias from "./type-alias.js";
 import * as ownAlias from "./own-alias.js";
 import * as declared from "./declared.js";
 import * as plainAlias from "./plain-alias.js";
-import { outer } from "./outer.js";
+import { Shop } from "./outer.js";
 import { isSame } from "./above.js";
 import { kinds } from "./kind.js";
 import { mixed } from "./mixed.js";
@@ -703,7 +703,7 @@ import { early } from "./own-early.js";
 import { second } from "./declared-first.js";
 import * as made from "./made.js";
 const exported = [typeImport, typeSpecifier, starDefault, starAgain, point, again, alias, typeAlias, ownAlias, declared, plainAlias].flatMap(Object.keys);
-console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer, isSame, kinds, mixed, shadow: read({ at: seven }), early, second, made: typeof Reflect.get(made, "default") }));
+console.log(JSON.stringify({ exported: exported.filter((k) => k !== "__esModule" && k !== "module.exports"), outer: [...Shop.values, Shop.Item.Eq.equals({ n: 1 }, { n: 1 })], isSame, kinds, mixed, shadow: read({ at: seven }), early, second, made: typeof Reflect.get(made, "default") }));
 `,
 };
 const PLAIN_SAY = {
@@ -1423,7 +1423,7 @@ export const errors = [Vec.Eq, Pair.Eq, new Vec(1).Eq, new Vec(1).b];
       "wrong.ts(7,56): error TS2339",
       "wrong.ts(8,34): error TS2339",
       // Sorted by name: 10 to 12 come before 2.
-      "wrong10.ts(1,10): error TS2305",
+      "wrong10.ts(1,10): error TS2459",
       "wrong10.ts(1,23): error TS2459",
       "wrong10.ts(3,28): error TS2339",
       "wrong10.ts(3,40): error TS2339",
@@ -1443,7 +1443,6 @@ export const errors = [Vec.Eq, Pair.Eq, new Vec(1).Eq, new Vec(1).b];
       "wrong3.ts(2,16): error TS1361",
       "wrong4.ts(3,24): error TS1362",
       "wrong4.ts(3,32): error TS1361",
-      "wrong5.ts(1,1): error TS6192",
       "wrong5.ts(2,26): error TS1361",
       "wrong5.ts(2,33): error TS1361",
       "wrong5.ts(2,44): error TS1361",

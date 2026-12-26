@@ -16,7 +16,6 @@ export interface Point { x: number }
 declare const p: Point;
 export const same = p.equals({ x: 1 });
 export const operand = p.equals(/*!TS2345@expanded*/5);
-export const noSuch = Point.Eq./*!TS2339@expanded*/nope(p);
 
 // Valid: a call on what an extension call returns.
 /** @extension */

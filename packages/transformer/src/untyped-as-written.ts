@@ -32,24 +32,20 @@ export function isUntypedAsWritten(d: ts.Diagnostic, checker: ts.TypeChecker): b
     node = node.parent;
   }
   return (
-    subjectsOf(node, checker).some((subject) => holdsAny(subject, checker)) &&
+    subjectsOf(node).some((subject) => holdsAny(subject, checker)) &&
     !isArgumentOfMacro(node, sf, checker)
   );
 }
 
 /** The expressions an error at `node` can be about: itself, or what it is given or read from. */
-function subjectsOf(node: ts.Node, checker: ts.TypeChecker): readonly ts.Node[] {
+function subjectsOf(node: ts.Node): readonly ts.Node[] {
   if (ts.isReturnStatement(node)) return node.expression ? [node.expression] : [];
   const p = node.parent;
   if (!p) return [];
   const isName = "name" in p && p.name === node;
   // `value.nme`; the arguments too, where it is the function called.
   if (ts.isPropertyAccessExpression(p) && isName) return [p.expression, ...argumentsOf(p)];
-  if (ts.isCallExpression(p) || ts.isNewExpression(p)) {
-    // `Circle("one")`: the parameters are unknown where the function is.
-    const isOfUnknown = p.expression !== node && isAnyAsWritten(p.expression, checker);
-    return [node, ...argumentsOf(node), ...(isOfUnknown ? [p.expression] : [])];
-  }
+  if (ts.isCallExpression(p) || ts.isNewExpression(p)) return [node, ...argumentsOf(node)];
   if (
     (ts.isVariableDeclaration(p) ||
       ts.isPropertyDeclaration(p) ||

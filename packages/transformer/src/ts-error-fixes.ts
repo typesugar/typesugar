@@ -11,6 +11,7 @@
 import * as ts from "typescript";
 import {
   addImportFixes,
+  deriveNamesOf,
   packageNameOfFile,
   topLevelNames,
   type DiagnosticFix,
@@ -77,17 +78,18 @@ export function tsErrorHelp(
   if (!node || !ts.isIdentifier(node) || !access || !ts.isPropertyAccessExpression(access)) {
     return undefined;
   }
-  const isDeclaredHere = sourceFile.statements.some(
+  const file = program.getSourceFile(sourceFile.fileName);
+  const declaration = file?.statements.find(
     (s) =>
       (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === node.text
   );
-  const file = program.getSourceFile(sourceFile.fileName);
+  if (!file || !declaration) return undefined;
+  const checker = program.getTypeChecker();
   const member = access.name.text;
+  // It is written, and made nothing: the derive failed, and says so, or is switched off.
+  if (deriveNamesOf(checker, declaration).includes(member)) return undefined;
   // By what the name means in the file, as `@derive` itself reads it.
-  const typeclass =
-    isDeclaredHere &&
-    file &&
-    resolveTypeclassNameAt(program.getTypeChecker(), member, file, program);
+  const typeclass = resolveTypeclassNameAt(checker, member, file, program);
   if (!typeclass || !hasGenericDerivation(typeclass)) return undefined;
   return (
     `\`${node.text}.${member}\` exists when \`${node.text}\` derives it: ` +

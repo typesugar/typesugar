@@ -27,7 +27,6 @@ import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
   type RawSourceMap,
-  usesOfImport,
 } from "@typesugar/core";
 import {
   type CheckExpandedProgramParams,
@@ -37,7 +36,7 @@ import {
   type ExpandedCheckFile,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
-import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
+import { registerAllDiagnosticSuppressionRules, usesDerivedValue } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import { deepestNodeAt, isAnyAsWritten, isUntypedAsWritten } from "./untyped-as-written.js";
@@ -336,11 +335,9 @@ export function mapExpandedDiagnostics(
  * the expansion makes checkable: they hide "Cannot find name" for the names
  * a construct binds (a comprehension's steps, a `match:` case's pattern, an
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
- * use of those names is unchecked as written; RewrittenOperatorResult,
+ * use of those names is unchecked as written; and RewrittenOperatorResult,
  * which hides the one error TypeScript gives for a literal or a call
- * (statementAround); and DerivedCompanionAccess, which hides the errors of each
- * use of a value that a derive makes, right or wrong. Matched by rule name, the
- * registry's key.
+ * (rewrittenValueRegion). Matched by rule name, the registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -353,11 +350,7 @@ const BLIND_SPOT_RULES = new Set([
   "ContractBlock",
   "MacroCallChain",
   "RewrittenOperatorResult",
-  "DerivedCompanionAccess",
 ]);
-
-/** Those whose region is the statement around it ({@link statementAround}). */
-const STATEMENT_RULES = new Set(["RewrittenOperatorResult", "DerivedCompanionAccess"]);
 
 /** The chain methods of a fluent `match()` (std's match.ts parseArms). */
 const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
@@ -473,11 +466,14 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
  * on a rewritten operator too. The next error can be anywhere in the
  * statement; listing the places it can be let real errors through.
  */
-function statementAround(node: ts.Node, sf: ts.SourceFile): [number, number] {
-  const around =
-    ts.findAncestor(node, (n) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n)) ??
-    sf;
+function rewrittenValueRegion(node: ts.Node, sf: ts.SourceFile): [number, number] {
+  const around = statementAround(node, sf);
   return [around.getStart(sf), around.end];
+}
+
+function statementAround(node: ts.Node, sf: ts.SourceFile): ts.Node {
+  const isPart = (n: ts.Node) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n);
+  return ts.findAncestor(node, isPart) ?? sf;
 }
 
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
@@ -520,8 +516,8 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * the constructs where a {@link BLIND_SPOT_RULES} rule hid a diagnostic: the
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
- * outermost fluent `match()` chain around it; for the others, the
- * statement around it (statementAround). The
+ * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
+ * statement around it (rewrittenValueRegion). The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -533,9 +529,9 @@ export function blindSpotRegions(
   for (const { diagnostic: d, rule } of suppressed) {
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
-    if (STATEMENT_RULES.has(rule)) {
+    if (rule === "RewrittenOperatorResult") {
       const key = path.resolve(sf.fileName);
-      const region = statementAround(deepestNodeAt(sf, d.start), sf);
+      const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
       regions.set(key, [...(regions.get(key) ?? []), region]);
       continue;
     }
@@ -632,71 +628,103 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
   return regions;
 }
 
-/**
- * The rules that hide a name whose value is `any` as written: one a `match` arm
- * binds, or one a derive makes (`Circle`, imported or in the file).
- */
-const UNTYPED_NAME_RULES = new Set([
-  "MacroCallChain",
-  "MatchSwitch",
-  "DerivedCompanionAccess",
-  "DerivedDeclarationReference",
-]);
+/** The rules that hide the names a `match` arm binds. */
+const MATCH_RULES = new Set(["MacroCallChain", "MatchSwitch"]);
 
-/** The statements that use the import at `d`, if what it names is `any` as written. */
-function usesOfUntypedImport(
-  { file: sf, start }: ts.Diagnostic,
-  typeChecker: ts.TypeChecker
-): Array<[number, number]> {
-  const specifier = sf && ts.findAncestor(deepestNodeAt(sf, start ?? 0), ts.isImportSpecifier);
-  if (!specifier || !isAnyAsWritten(specifier.name, typeChecker)) return [];
-  const uses = usesOfImport({ sourceFile: sf, typeChecker }, specifier);
-  return uses.map((use) => statementAround(use, sf));
+/**
+ * The files that use a value which a derive makes: `Point.Eq`,
+ * or the constructor `Circle`, of this file or another. As written it isn't
+ * there, so what TypeScript says of the file isn't what it says of one with the
+ * value written by hand: not only at the use, but of all that is made from it
+ * (`[1].map(Point)[0].x`, "is of type 'unknown'"). All the TypeScript errors of
+ * such a file come from its expansion, as `check --strict` takes those of every
+ * file.
+ *
+ * Such a use is an error as written, so only a file with one is looked at. The
+ * exception is an imported constructor: the import is the error, which the
+ * DerivedDeclarationReference rule hides, and `Circle` is `any` after it.
+ */
+function filesWithDerivedValues(
+  suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
+  reported: readonly ts.Diagnostic[],
+  program: ts.Program
+): Set<ts.SourceFile> {
+  const checker = program.getTypeChecker();
+  const found = new Set<ts.SourceFile>();
+  for (const { diagnostic, rule } of suppressed) {
+    if (!diagnostic.file || rule !== "DerivedDeclarationReference") continue;
+    if (isUntypedImport(diagnostic, checker)) found.add(diagnostic.file);
+  }
+  for (const file of new Set(reported.map((d) => d.file))) {
+    // An error can also be in the tsconfig, which is no file of the program.
+    if (!file || found.has(file) || program.getSourceFile(file.fileName) !== file) continue;
+    if (usesDerivedValue(checker, file)) found.add(file);
+  }
+  return found;
+}
+
+/** Is `d` about an import whose name is `any` as written? */
+function isUntypedImport({ file, start }: ts.Diagnostic, checker: ts.TypeChecker): boolean {
+  const node = file && start !== undefined ? deepestNodeAt(file, start) : undefined;
+  const specifier = node && ts.findAncestor(node, ts.isImportSpecifier);
+  return !!specifier && isAnyAsWritten(specifier.name, checker);
 }
 
 /** Where the expanded check reports, by default ({@link expandedCheckRegions}). */
 export interface BlindSpots {
   /** The files (absolute paths) with any. */
   readonly files: ReadonlySet<string>;
+  /** Those of them that are one from end to end: the source's TypeScript errors there don't count. */
+  readonly whole: ReadonlySet<string>;
+  /** Files that would be `whole`, but for a syntax error in them: the expanded check says nothing. */
+  readonly unparsed: ReadonlySet<string>;
   /** Is `d` (positioned in its file's source text) in one? */
   covers(d: ts.Diagnostic): boolean;
 }
 
 /**
- * Where the expanded check reports, by default: the constructs whose bound
+ * Where the expanded check reports, by default: the files that use a value a
+ * derive makes ({@link filesWithDerivedValues}), the constructs whose bound
  * names the suppression filter hid ({@link blindSpotRegions}), the `@impl`
  * instances ({@link instanceRegions}), and, anywhere in a file where the
- * filter hid a name of a {@link UNTYPED_NAME_RULES} rule, code about a value that is `any` as
+ * filter hid a name a `match` arm binds, code about a value that is `any` as
  * written ({@link isUntypedAsWritten}): `const rows = match(b)...`, a function
  * that returns one, and all that is made from them. What another file makes of
  * an exported one is not covered.
+ *
+ * `reported`: what the filter left of TypeScript's errors.
  */
 export function expandedCheckRegions(
   suppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>,
+  reported: readonly ts.Diagnostic[],
   program: ts.Program
 ): BlindSpots {
+  const whole = new Set<string>();
+  const unparsed = new Set<string>();
+  for (const file of filesWithDerivedValues(suppressed, reported, program)) {
+    const isParsed = program.getSyntacticDiagnostics(file).length === 0;
+    (isParsed ? whole : unparsed).add(path.resolve(file.fileName));
+  }
   const regions = blindSpotRegions(suppressed);
   for (const [file, spans] of instanceRegions(program)) {
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
   const untyped = new Set<string>();
   for (const { diagnostic, rule } of suppressed) {
-    if (!diagnostic.file || !UNTYPED_NAME_RULES.has(rule)) continue;
-    const file = path.resolve(diagnostic.file.fileName);
-    if (rule === "DerivedDeclarationReference") {
-      const uses = usesOfUntypedImport(diagnostic, program.getTypeChecker());
-      if (uses.length === 0) continue;
-      regions.set(file, [...(regions.get(file) ?? []), ...uses]);
+    if (diagnostic.file && MATCH_RULES.has(rule)) {
+      untyped.add(path.resolve(diagnostic.file.fileName));
     }
-    untyped.add(file);
   }
   return {
-    files: new Set([...regions.keys(), ...untyped]),
+    files: new Set([...whole, ...regions.keys(), ...untyped]),
+    whole,
+    unparsed,
     covers(d) {
       if (!d.file || d.start === undefined) return false;
       const { start } = d;
       const file = path.resolve(d.file.fileName);
       return (
+        whole.has(file) ||
         !!regions.get(file)?.some(([s, e]) => s <= start && start < e) ||
         (untyped.has(file) && isUntypedAsWritten(d, program.getTypeChecker()))
       );
@@ -704,7 +732,33 @@ export function expandedCheckRegions(
   };
 }
 
-/** Without those of `program` that the suppression rules explain: for code a macro discarded (policy 8). */
+/** The errors of the source as written that `blindSpots` doesn't leave to the expanded check. */
+export function errorsAsWritten(
+  diagnostics: readonly ts.Diagnostic[],
+  { whole, unparsed }: BlindSpots,
+  program: ts.Program
+): ts.Diagnostic[] {
+  return diagnostics.filter((d) => {
+    const name = d.file && path.resolve(d.file.fileName);
+    if (!d.file || !name) return true;
+    if (!unparsed.has(name)) return !whole.has(name);
+    const isSyntaxError = program
+      .getSyntacticDiagnostics(d.file)
+      .some(({ start, code }) => start === d.start && code === d.code);
+    return isSyntaxError || !isAboutDerivedValue(d, program.getTypeChecker());
+  });
+}
+
+/** Is `d` in a statement that uses a value which a derive makes? */
+function isAboutDerivedValue({ file, start }: ts.Diagnostic, checker: ts.TypeChecker): boolean {
+  if (!file || start === undefined) return false;
+  return usesDerivedValue(checker, statementAround(deepestNodeAt(file, start), file));
+}
+
+/**
+ * Without those of `program` that the suppression rules explain, and those of a statement that uses
+ * a value which a derive makes: for code a macro discarded (policy 8), which isn't in the expansion.
+ */
 export function filterByRules(
   diagnostics: readonly ts.Diagnostic[],
   program: ts.Program
@@ -712,8 +766,11 @@ export function filterByRules(
   if (diagnostics.length === 0) return diagnostics;
   if (getDiagnosticSuppressionRules().length === 0) registerAllDiagnosticSuppressionRules();
   ensureTypeRewriteProviders();
-  const file = (name: string) => program.getSourceFile(name);
-  return filterDiagnostics(diagnostics, program.getTypeChecker(), file, { program });
+  const checker = program.getTypeChecker();
+  const fileOf = (name: string) => program.getSourceFile(name);
+  return filterDiagnostics(diagnostics, checker, fileOf, { program }).filter(
+    (d) => !isAboutDerivedValue(d, checker)
+  );
 }
 
 /**
@@ -740,22 +797,30 @@ export function filterExpandedDiagnostics(
   return [...rest, ...unexpanded];
 }
 
-/** For {@link checkExpandedProgram}: report only what lies in `blindSpots`. */
+/**
+ * For {@link checkExpandedProgram}: report only what lies in `blindSpots`.
+ * `macroDiagnostics`: what the macros said, which the caller reports.
+ */
 export function onlyBlindSpots(
-  blindSpots: BlindSpots
-): Pick<
-  CheckExpandedProgramParams,
-  "files" | "checkDiscarded" | "filterRaw" | "keepAtProgramPosition"
-> {
+  blindSpots: BlindSpots,
+  program: ts.Program,
+  macroDiagnostics: readonly ts.Diagnostic[]
+): Partial<CheckExpandedProgramParams> {
+  const { files, whole } = blindSpots;
   return {
     // Changed by the macros or not: a file that only uses a value another
     // file's comprehension makes has a blind spot too.
-    files: blindSpots.files,
-    checkDiscarded: false,
+    files,
+    whole,
+    macroDiagnostics,
+    filterDiscarded: (ds) => filterByRules(ds, program),
     filterRaw: (ds, p) => {
       if (getDiagnosticSuppressionRules().length === 0) return ds;
       ensureTypeRewriteProviders();
-      return filterExpandedDiagnostics(ds, p);
+      const isInWhole = ({ file }: ts.Diagnostic) =>
+        !!file && whole.has(path.resolve(file.fileName));
+      const inPart = ds.filter((d) => !isInWhole(d));
+      return [...ds.filter(isInWhole), ...filterExpandedDiagnostics(inPart, p)];
     },
     keepAtProgramPosition: (d) => blindSpots.covers(d),
   };

@@ -10,7 +10,6 @@ import {
   createComprehensionBlockRule,
   createJSDocDeriveImportRule,
   createExtensionImportRule,
-  createDerivedCompanionAccessRule,
 } from "./diagnostic-suppression-rules.js";
 import { registerTypeclassMacros } from "./typeclass.js";
 import {
@@ -566,7 +565,6 @@ describe("a bound name that TypeScript has more to say about than TS2304", () =>
       createMatchSwitchRule(),
       createContractBlockRule(),
       createComprehensionBlockRule(),
-      createDerivedCompanionAccessRule(),
     ]) {
       expect(rule.errorCodes, rule.name).toEqual(expect.arrayContaining(forms));
     }

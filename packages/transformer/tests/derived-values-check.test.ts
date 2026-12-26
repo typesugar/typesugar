@@ -1,0 +1,280 @@
+/**
+ * What `check` says of a file that uses a value which a derive makes: it takes the file's errors
+ * from the expansion, as `--strict` does, at the places of the source. Here the projects that the
+ * check corpus can't have: files that switch derives off, a derive that fails, JavaScript,
+ * CommonJS, compiler options, a syntax error, `watch`.
+ *
+ * Spawns the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
+ */
+
+import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import * as path from "node:path";
+import { CLI_TIMEOUT, cliProjects, found, hasBuild, type CliProject } from "./cli-project.js";
+
+const LIB = `import type { Eq } from "typesugar";
+import type { Destructure } from "@typesugar/std";
+/** @derive(Eq) */
+export interface Vec { v: number }
+/** @derive(Destructure) */
+export interface Pt { x: number }
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Item { n: number }
+}
+`;
+
+/** What the built `file` of the project prints, as JSON. */
+const run = ({ dir }: CliProject, file: string): unknown =>
+  JSON.parse(execFileSync(process.execPath, [path.join(dir, "out", file)], { encoding: "utf-8" }));
+
+const errorsIn = (output: string) => found(output.replace(/^.*: warning .*$/gm, ""));
+
+/** `check` and `check --strict` both find `errors`, each said once. */
+async function expectBoth({ cli }: CliProject, errors: string[]): Promise<string> {
+  const [plain, strict] = await Promise.all([cli("check"), cli("check", "--strict")]);
+  expect(errorsIn(plain.output), plain.output).toEqual(errors);
+  expect(errorsIn(strict.output), strict.output).toEqual(errors);
+  return plain.output;
+}
+
+describe.skipIf(!hasBuild)("a file that uses derived values", { timeout: CLI_TIMEOUT }, () => {
+  const project = cliProjects();
+
+  it("a derive that is switched off makes nothing, in its file and in another", async () => {
+    const off = (directive: string, comment = "") => `${directive}
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Off { v: number } ${comment}
+export const p: Off = { v: 1 };
+export { Off as Other };
+`;
+    const use = (name: string) => `import { summon, type Eq } from "typesugar";
+import "@typesugar/std/syntax/eq";
+import { Off, p } from "./${name}.js";
+export { Off } from "./${name}.js";
+export const eq = summon<Eq<Off>>();
+console.log(JSON.stringify([eq.equals(p, { v: 1 }), eq.equals(p, { v: 2 })]));
+`;
+    const right: Record<string, string> = {};
+    const wrong: Record<string, string> = {};
+    const errors: string[] = [];
+    const offs = {
+      all: [`"use no typesugar";`],
+      macros: [`"use no typesugar macros";`],
+      derive: [`"use no typesugar derive";`],
+      line: ["", "// @ts-no-typesugar derive"],
+    };
+    for (const [name, [directive, comment]] of Object.entries(offs)) {
+      right[`${name}.ts`] = off(directive, comment);
+      right[`use-${name}.ts`] = use(name);
+      wrong[`wrong-${name}.ts`] = `import "@typesugar/std/syntax/eq";
+import { Off, p } from "./${name}.js";
+export const errors = [Off.Eq, p.equals(p), Off.nope];
+`;
+      wrong[`own-${name}.ts`] = `${right[`${name}.ts`]}export const errors = [Off.Eq, p.nope];
+`;
+      errors.push(`own-${name}.ts(7,24) TS2693`, `own-${name}.ts(7,34) TS2339`);
+      errors.push(`wrong-${name}.ts(3,24) TS2693`, `wrong-${name}.ts(3,34) TS2339`);
+      errors.push(`wrong-${name}.ts(3,45) TS2693`);
+    }
+    const built = project("off", right);
+    expect((await built.cli("build")).failed).toBe(false);
+    for (const name of Object.keys(offs))
+      expect(run(built, `use-${name}.js`)).toEqual([true, false]);
+    // A type is no value of the module that is left.
+    await expectBoth(project("off-wrong", { ...right, ...wrong }), errors.sort());
+  });
+
+  it("a derive that fails says why, once, and what uses its value is an error as well", async () => {
+    const used = project(
+      "fails",
+      {
+        "lib.ts": LIB,
+        "main.ts": `import { comptime, summon, type Eq } from "typesugar";
+import { Vec } from "./lib.js";
+/** @derive(Eq) */
+export interface Fails { u: Unknown }
+export const right = Vec.Eq.equals({ v: 1 }, { v: 1 });
+export const errors = [Fails.Eq, Fails.nope, Vec.Ord];
+export const text: string = comptime(() => { throw new Error("no"); });
+export const wrong: string = comptime(() => 1 + 1);
+export const none = summon<Eq<symbol[]>>();
+`,
+        // The tag uses the import, also where the derive then writes nothing.
+        "only.ts": `import type { Eq } from "typesugar";
+import { Vec } from "./lib.js";
+/** @derive(Eq) */
+export interface Fails { u: Unknown }
+export const right = Vec.Eq;
+`,
+      },
+      { options: { noUnusedLocals: true } }
+    );
+    const said = await expectBoth(used, [
+      "main.ts(4,18) TS9106",
+      "main.ts(4,29) TS2304",
+      "main.ts(6,24) TS2693",
+      "main.ts(6,34) TS2693",
+      "main.ts(6,50) TS2339",
+      "main.ts(7,29) TS9209",
+      "main.ts(8,14) TS2322",
+      "main.ts(9,21) TS9001",
+      "only.ts(4,18) TS9106",
+      "only.ts(4,29) TS2304",
+    ]);
+    // It is written.
+    expect(said).not.toContain("exists when");
+  });
+
+  it("a type that doesn't derive what is asked of it is told how", async () => {
+    const text = `import type { Eq } from "typesugar";
+export interface Vec { v: number }
+export const same = Vec.Eq;
+`;
+    const said = await expectBoth(project("hint", { "main.ts": text }), ["main.ts(3,21) TS2693"]);
+    expect(said).toContain("`Vec.Eq` exists when `Vec` derives it: write `/** @derive(Eq) */`");
+  });
+
+  it("JavaScript that is checked", async () => {
+    const right = `import { Pt, Shop, Vec } from "./lib.js";
+export const all = [Vec.Eq.equals({ v: 1 }, { v: 1 }), Pt(1).x, Shop.Item.Eq.equals({ n: 1 }, { n: 2 })];
+console.log(JSON.stringify(all));
+`;
+    const wrong = `import { Pt, Vec } from "./lib.js";
+export const errors = [Vec.Ord, Pt("one"), Pt(1).y];
+/** @type {string} */
+export const text = Pt(1).x;
+`;
+    const options = { allowJs: true, checkJs: true };
+    const built = project("js", { "lib.ts": LIB, "right.js": right }, { options });
+    expect((await built.cli("build")).failed).toBe(false);
+    expect(run(built, "right.js")).toEqual([true, 1, false]);
+    const files = { "lib.ts": LIB, "right.js": right, "wrong.js": wrong };
+    await expectBoth(project("js-wrong", files, { options }), [
+      "wrong.js(2,28) TS2339",
+      "wrong.js(2,36) TS2345",
+      "wrong.js(2,50) TS2339",
+      "wrong.js(4,14) TS2322",
+    ]);
+  });
+
+  it("a CommonJS file that imports the module when it runs", async () => {
+    const right = `const load = async () => {
+  const { Vec, Pt } = await import("./lib.cjs");
+  const lib = await import("./lib.cjs");
+  const { Eq } = (await import("./lib.cjs")).Vec;
+  return [Vec.Eq.equals({ v: 1 }, { v: 1 }), Pt(2).x, lib.Shop.Item.Eq.equals({ n: 1 }, { n: 2 }), Eq.equals({ v: 1 }, { v: 1 })];
+};
+void load().then((all) => console.log(JSON.stringify(all)));
+`;
+    const wrong = `export const errors = async () => [
+  (await import("./lib.cjs")).Vec.Ord,
+  (await import("./lib.cjs")).Pt("one"),
+  (await import("./lib.cjs")).Vex,
+];
+`;
+    const built = project("cjs", { "lib.cts": LIB, "right.cts": right });
+    expect((await built.cli("build")).failed).toBe(false);
+    expect(run(built, "right.cjs")).toEqual([true, 2, false, true]);
+    const files = { "lib.cts": LIB, "right.cts": right, "wrong.cts": wrong };
+    const errors = ["wrong.cts(2,35) TS2339", "wrong.cts(3,34) TS2345", "wrong.cts(4,31) TS2339"];
+    await expectBoth(project("cjs-wrong", files), errors);
+  });
+
+  it("names that nothing uses, and none that a derive wrote", async () => {
+    const files = {
+      "lib.ts": LIB,
+      "main.ts": `import type { Destructure } from "@typesugar/std";
+import { Pt, Shop, Vec } from "./lib.js";
+/** @derive(Destructure) */
+interface Own { x: number }
+/** @derive(Destructure) */
+type Way = { kind: "Up"; r: number } | { kind: "Down" };
+const unused = Vec.Eq;
+export const f = (a: number, b: number) => { const { x } = Own(a); return Pt(1); };
+export const up = Up(1);
+let written = Vec.Eq;
+written = Vec.Eq;
+`,
+    };
+    const options = { noUnusedLocals: true, noUnusedParameters: true };
+    await expectBoth(project("unused", files, { options }), [
+      "main.ts(10,5) TS6133",
+      "main.ts(2,14) TS6133",
+      "main.ts(7,7) TS6133",
+      "main.ts(8,30) TS6133",
+      "main.ts(8,52) TS6133",
+    ]);
+  });
+
+  it("`erasableSyntaxOnly` is about the source, not about the namespaces that a derive writes", async () => {
+    const files = {
+      "main.ts": `${LIB}export const same = Vec.Eq;
+export enum Color { Red }
+export class A { constructor(public x: number) {} }
+`,
+    };
+    const errors = ["main.ts(12,13) TS1294", "main.ts(13,30) TS1294"];
+    await expectBoth(project("erasable", files, { options: { erasableSyntaxOnly: true } }), errors);
+  });
+
+  it("a file with a syntax error keeps the other errors that aren't about a derived value", async () => {
+    const files = {
+      "lib.ts": LIB,
+      "main.ts": `import { Vec } from "./lib.js";
+export const right = Vec.Eq.equals({ v: 1 }, { v: 1 });
+export const wrong: number = "text";
+export const unfinished = ;
+`,
+    };
+    const { output } = await project("syntax", files).cli("check");
+    expect(errorsIn(output), output).toEqual(["main.ts(3,14) TS2322", "main.ts(4,27) TS1109"]);
+  });
+
+  it("an error that is in no file of the program", async () => {
+    const files = {
+      "main.ts": `${LIB}export const wrong: number = Vec.Eq;
+`,
+    };
+    const { cli } = project("config", files, { options: { rootDir: "none" } });
+    for (const args of [["check"], ["check", "--strict"]]) {
+      const { output } = await cli(...args);
+      expect(output).toContain("'rootDir' is expected to contain all source files");
+      expect(errorsIn(output), output).toContain("main.ts(11,14) TS2322");
+      expect(output).toContain("Found 2 errors");
+    }
+  });
+
+  it("`watch`, when a file starts and stops using one", async () => {
+    const plain = `import { type Vec } from "./lib.js";
+export const wrong: number = "text";
+export const v: Vec = { v: 1 };
+`;
+    const uses = `import { Vec } from "./lib.js";
+export const wrong: number = "text";
+export const errors = [Vec.Eq.equals({ v: 1 }, { v: 1 }), Vec.Ord];
+`;
+    const { write, watch } = project("watch", { "lib.ts": LIB, "main.ts": plain });
+    const typesugar = { requiredGuard: "off" };
+    write("package.json", JSON.stringify({ type: "module", private: true, typesugar }));
+    const { finds, stop } = watch();
+    try {
+      await finds(["main.ts(2,14) TS2322"]);
+      write("main.ts", uses);
+      await finds(["main.ts(2,14) TS2322", "main.ts(3,63) TS2339"]);
+      // The derive goes from the other file, and comes back.
+      write(
+        "lib.ts",
+        LIB.replace("/** @derive(Eq) */\nexport interface Vec", "export interface Vec")
+      );
+      await finds(["main.ts(2,14) TS2322", "main.ts(3,24) TS2693", "main.ts(3,59) TS2693"]);
+      write("lib.ts", LIB);
+      await finds(["main.ts(2,14) TS2322", "main.ts(3,63) TS2339"]);
+      write("main.ts", plain);
+      await finds(["main.ts(2,14) TS2322"]);
+    } finally {
+      stop();
+    }
+  });
+});

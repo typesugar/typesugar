@@ -39,6 +39,7 @@ import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
 import {
+  errorsAsWritten,
   expandedCheckRegions,
   filterByRules,
   notReportedAsWritten,
@@ -475,8 +476,9 @@ function emitProjectDeclarations(
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
-  const blindSpots = expandedCheckRegions(suppressed, program);
+  const asWritten = withoutUsedDirectives(sourceDiagnostics);
+  const blindSpots = expandedCheckRegions(suppressed, asWritten, program);
+  const diagnostics = [...errorsAsWritten(asWritten, blindSpots, program), ...macroDiagnostics];
   if (blindSpots.files.size > 0) {
     // As `check`: what the rules hid, and `@impl` instances, are checked in the expansion.
     const checked = checkExpandedProgram({
@@ -487,7 +489,7 @@ function emitProjectDeclarations(
       expanded,
       key: (f) => path.resolve(f),
       written: (k) => texts.of(k),
-      ...onlyBlindSpots(blindSpots),
+      ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
     });
     diagnostics.push(...notReportedAsWritten(diagnostics, checked.diagnostics));
   }

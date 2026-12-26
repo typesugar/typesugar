@@ -173,7 +173,7 @@ export function collectDiagnosticSets(params: {
   toWritten: (d: ts.Diagnostic) => ts.Diagnostic | undefined;
 }): DiagnosticSets {
   const projectDir = path.dirname(path.resolve(params.projectPath));
-  const regions = expandedCheckRegions(params.aSuppressed, params.program);
+  const regions = expandedCheckRegions(params.aSuppressed, params.aAfterRules, params.program);
   const ser = (ds: readonly ts.Diagnostic[]) =>
     ds.map((d) => serializeDiagnostic(params.toWritten(d) ?? d, projectDir));
   const b = (suppress: boolean) =>

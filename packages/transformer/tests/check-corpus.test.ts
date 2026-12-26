@@ -268,7 +268,6 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
     expect([...run.suppressedRules].sort()).toEqual([
       "ComprehensionBlock",
       "ContractBlock",
-      "DerivedCompanionAccess",
       "DerivedDeclarationReference",
       "ExtensionImport",
       "ExtensionMethodCall",
@@ -530,6 +529,50 @@ export const a = Some(3).map((x) => x + 1);
     expect(plain.length).toBeGreaterThan(0);
     expect(plain).toEqual(bRaw);
   }, 180_000);
+
+  for (const f of caseFiles) {
+    const known = EXPANDED_KNOWN_FAILURES[f];
+    (known ? it.fails : it)(
+      `${f}: reports exactly its marked errors${known ? ` (fails: ${known})` : ""}`,
+      () => {
+        const text = fs.readFileSync(path.join(casesDir, f), "utf-8");
+        expect(errorsIn(run.reported, `src/${f}`), run.output).toEqual(
+          expectedErrors(text, "expanded")
+        );
+      }
+    );
+  }
+});
+
+/**
+ * Today's check reads a file that uses a value which a derive makes in the expansion, from end to
+ * end. With such a use added to it, a case reports what the expanded check does: no error that is
+ * in the source as written gets lost, and each is still at its place there.
+ */
+describe.skipIf(!hasBuild)("check corpus: with a use of a derived companion in each file", () => {
+  let run: ReturnType<typeof cli>;
+  beforeAll(() => {
+    const files: Record<string, string> = {
+      "src/used.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Used { x: number }
+`,
+    };
+    for (const f of caseFiles) {
+      files[`src/${f}`] = `${fs.readFileSync(path.join(casesDir, f), "utf-8")}
+import { Used } from "./used.js";
+export const isUsed = Used.Eq.equals({ x: 1 }, { x: 1 });
+`;
+    }
+    run = cli(makeProject(files), "check");
+  }, 180_000);
+
+  it("every reported error is in a corpus file (none global)", () => {
+    const stray = run.reported.filter(
+      (d) => d.category === "error" && !caseFiles.some((f) => d.file === `src/${f}`)
+    );
+    expect(stray, run.output).toEqual([]);
+  });
 
   for (const f of caseFiles) {
     const known = EXPANDED_KNOWN_FAILURES[f];

@@ -31,6 +31,7 @@ import {
   recordUndo,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
+import { isDeriveOff } from "./derive-opt-out.js";
 import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
 import {
   unresolvedTagMessage,
@@ -1443,7 +1444,7 @@ function deriveCompanionInstances(
   if (names.length === 0) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
   // The derive makes nothing there.
-  if (!inDeclarationFile && isInDeclaration(decl)) return [];
+  if (!inDeclarationFile && (isInDeclaration(decl) || isDeriveOff(decl))) return [];
   let forType: ts.Type | undefined;
   try {
     forType = typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
@@ -1497,6 +1498,7 @@ function deriveCompanionInstances(
  * followed), with the name as written, which is the derived companion's
  * member (`Point.Eq`). A name that means no typeclass there derives nothing
  * and is left out; so is one the checker fails on, after `onFailure` is told.
+ * Where derives are switched off ({@link isDeriveOff}), none are derived.
  *
  * In a declaration file the name usually means nothing: declaration emit
  * drops an import that only a JSDoc tag used. There the companion member
@@ -1510,8 +1512,10 @@ export function derivedTypeclassesOf(
   onFailure: (name: string, error: unknown) => void
 ): Array<{ name: string; typeclass: TypeclassRef }> {
   const out: Array<{ name: string; typeclass: TypeclassRef }> = [];
+  const names = deriveNamesOf(checker, decl);
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
-  for (const name of deriveNamesOf(checker, decl)) {
+  if (names.length === 0 || (!inDeclarationFile && isDeriveOff(decl))) return out;
+  for (const name of names) {
     try {
       const typeclass =
         resolveTypeclassNameAt(checker, name, decl, program) ??

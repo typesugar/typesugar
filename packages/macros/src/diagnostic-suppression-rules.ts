@@ -38,13 +38,16 @@ import {
   ResolutionScopeTracker,
   scanImportsForScope,
   deriveMacroAt,
+  forEachDescendant,
   isInOptedOutScope,
   deriveNamesOf,
   isImportUsedByJSDocTag,
   isLabelValueTag,
   isLabelValueWrapper,
+  isWriteTarget,
   packageNameOfFile,
   packageOfSpecifier,
+  symbolReadBy,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -53,6 +56,7 @@ import {
   type MethodCandidate,
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
+import { isDeriveOff } from "./derive-opt-out.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { resolveInstance } from "./instance-resolver.js";
 import {
@@ -182,7 +186,7 @@ function isRewrittenMethodCall(
     isInOptedOutScope(
       sourceFile,
       propAccess,
-      extensionScopeTracker(sourceFile, context?.program),
+      scopeTrackerOf(sourceFile, context?.program),
       "extensions"
     )
   ) {
@@ -488,111 +492,59 @@ function derivedTypeclassesAt(
 }
 
 /**
- * Create the DerivedCompanionAccess diagnostic suppression rule: for the uses of a value that a
- * derive makes.
+ * Does the code in `node` name a value that a derive still has to make, or a class, namespace or
+ * module that lacks one?
  *
  * `@derive(Eq)` on `Point` makes a companion, `namespace Point { export const Eq = ... }`, for
  * `Point.Eq.equals(a, b)`, and `@derive(Destructure)` a constructor, for `Point(1, 2)`. As written
- * there is neither yet, so TypeScript reports:
- * - "Property 'Eq' does not exist on type 'typeof Point'" for a class, and the same for the `Item` or
- *   `Circle` of a namespace or module that has a value of its own (MISSING_MEMBER_CODES);
- * - "'Point' only refers to a type" for an interface or type alias, and "Cannot use namespace 'Shop'
- *   as a value" for a namespace that holds only types (TYPE_USED_AS_VALUE_CODES);
- * - "Cannot find name 'Circle'" for a constructor in the scope that has the type.
+ * there is neither, so TypeScript has no type for it or for what is made of it: `Point.Eq`,
+ * `{ ...Shop }.Item`, `[1].map(Point)[0].x`. It can't judge that code before it is expanded.
  *
- * Whether the use is right isn't decided here: the error is hidden too where `Point` derives no
- * `Ord` and the code reads `Point.Ord`. The statement is checked again once it is expanded
- * (BLIND_SPOT_RULES in the transformer's strict-check.ts), where TypeScript has the value and its type,
- * and says what it says of a companion written by hand. What is decided here is that a derive still has
- * to make a value there, so that nothing is hidden in the expanded code, which the editor and `check
- * --strict` show. By identity: the declarations of the symbol or type that the checker gives, and
- * their `@derive` decorators or JSDoc tags.
+ * By identity: the declarations of the symbol that the checker gives, and their `@derive` decorators
+ * or JSDoc tags. What only names a type (`p: Point`), or imports or exports one, isn't such code.
  */
-export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
-  return {
-    name: "DerivedCompanionAccess",
-    errorCodes: [...MISSING_MEMBER_CODES, ...TYPE_USED_AS_VALUE_CODES, ...UNRESOLVED_NAME_CODES],
-
-    shouldSuppress(
-      diagnostic: ts.Diagnostic,
-      checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
-    ): boolean {
-      if (diagnostic.start === undefined || diagnostic.length === undefined) return false;
-      const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
-      if (!node) return false;
-      try {
-        if (MISSING_MEMBER_CODES.includes(diagnostic.code)) {
-          const object = objectReadBy(node);
-          if (!object) return false;
-          if (ts.isQualifiedName(object)) {
-            const named = exportNamedBy(checker, object);
-            return !!named && isUnfinished(checker, named);
-          }
-          return (
-            lacksDerivedValue(checker, checker.getTypeAtLocation(object)) ||
-            (ts.isIdentifier(object) && namesDerivedValue(checker, object))
-          );
-        }
-        if (!ts.isIdentifier(node)) return false;
-        return UNRESOLVED_NAME_CODES.includes(diagnostic.code)
-          ? isDerivedInScope(checker, node)
-          : namesDerivedValue(checker, node);
-      } catch (e) {
-        reportCheckerFailure("DerivedCompanionAccess", e);
-        return false;
-      }
-    },
+export function usesDerivedValue(checker: ts.TypeChecker, node: ts.Node): boolean {
+  let isFound = false;
+  const known = new Map<ts.Symbol | undefined, boolean>([[undefined, false]]);
+  const isLacking = (symbol: ts.Symbol | undefined): boolean => {
+    let answer = known.get(symbol);
+    if (answer === undefined) {
+      // The file's own symbol of `export namespace Shop` has none of its exports, and the exported one
+      // of `export default function Shop` isn't that of the namespace beside it.
+      const symbols = [symbol!, checker.getExportSymbolOfSymbol(symbol!)];
+      known.set(symbol, (answer = symbols.some((s) => isUnfinished(checker, s))));
+    }
+    return answer;
   };
+  forEachDescendant(node, (n) => {
+    if (isFound || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return false;
+    // `import("./shapes.js")`, and `typeof import("./shapes.js")`
+    if (ts.isStringLiteralLike(n) && !isOfType(n)) {
+      isFound = isLacking(checker.getSymbolAtLocation(n));
+    }
+    if (!ts.isIdentifier(n) || isDerivableDeclaration(n.parent) || isOfType(n)) return;
+    // Nor `y = 1`: to ask for its symbol would mark `y` as used.
+    if (ts.isModuleDeclaration(n.parent) || isWriteTarget(n)) return;
+    const symbol = symbolReadBy(checker, n);
+    // What is only a type isn't the symbol of its name where that is read as a value.
+    const { Type, Alias, Namespace } = ts.SymbolFlags;
+    isFound =
+      isLacking(symbol) ||
+      isLacking(checker.resolveName(n.text, n, Type | Alias | Namespace, true)) ||
+      (!symbol && isDerivedInScope(checker, n)) ||
+      // `mk`, of `export const mk = Point;` in another file, has no type yet either.
+      (!!symbol && !!(symbol.flags & Alias) && isErrorType(checker.getTypeAtLocation(n)));
+  });
+  return isFound;
 }
 
-/**
- * What is read of an object isn't there: `Shop.Item`, `Shop["Item"]`, `const { Item } = Shop`,
- * `import Item = Shop.Item`.
- */
-const MISSING_MEMBER_CODES: readonly number[] = [2339, 2551, 2694, 2713, 2724, 7053];
-
-/** A type, or a namespace of types, is used as a value: `Point.Eq`, `Shop.Item.Eq`, `{ Point }`. */
-const TYPE_USED_AS_VALUE_CODES: readonly number[] = [2693, 2702, 2708, 18004];
-
-/** Of what is the member at `node` read? `Shop`, for the ones of {@link MISSING_MEMBER_CODES}. */
-function objectReadBy(node: ts.Node): ts.Node | undefined {
-  // `Shop["Item"]`, where the error is on the name or on all of it.
-  if (ts.isElementAccessExpression(node)) return node.expression;
-  const { parent } = node;
-  if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
-    return parent.expression;
-  }
-  if (ts.isQualifiedName(parent)) return parent.left;
-  const pattern = ts.findAncestor(
-    parent,
-    (n) => ts.isBindingElement(n) || ts.isBinaryExpression(n) || ts.isIndexedAccessTypeNode(n)
-  );
-  if (!pattern) return undefined;
-  // `(typeof Shop)["Item"]`
-  if (ts.isIndexedAccessTypeNode(pattern)) return pattern.objectType;
-  // `({ Item } = Shop)`: the checker has no type for a pattern in it.
-  if (ts.isBinaryExpression(pattern)) return pattern.right;
-  return pattern.parent;
-}
-
-/** What `Shop.Item` names. In `import Eq = Shop.Item.Eq` the checker has no symbol for it, a type. */
-function exportNamedBy(
-  checker: ts.TypeChecker,
-  { left, right }: ts.QualifiedName
-): ts.Symbol | undefined {
-  let from = ts.isQualifiedName(left)
-    ? exportNamedBy(checker, left)
-    : checker.getSymbolAtLocation(left);
-  if (from && from.flags & ts.SymbolFlags.Alias) from = checker.getAliasedSymbol(from);
-  return from && checker.getExportsOfModule(from).find((s) => s.name === right.text);
-}
-
-/** Is `type` that of a class, a namespace or a module to which a derive still has to add a value? */
-function lacksDerivedValue(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (type.isUnionOrIntersection()) return type.types.some((t) => lacksDerivedValue(checker, t));
-  const symbol = type.getSymbol();
-  return !!symbol && isUnfinished(checker, symbol);
+/** Is `name` read in a type, and not as a value: `p: Shop.Item`, but not `typeof Shop`? */
+function isOfType(name: ts.Node): boolean {
+  while (ts.isQualifiedName(name.parent)) name = name.parent;
+  const { parent } = name;
+  if (ts.isLiteralTypeNode(parent))
+    return !ts.isImportTypeNode(parent.parent) || !parent.parent.isTypeOf;
+  return ts.isPartOfTypeNode(name);
 }
 
 /**
@@ -652,19 +604,6 @@ function exportsGeneratedValue(
     generatesValue(checker, module.declarations ?? [], name) ||
     allExportedBy(checker, module).some((m) => exportsGeneratedValue(checker, m, name, seen))
   );
-}
-
-/** Does `id` name a type that a derive still has to make a value, or a namespace that has one? */
-function namesDerivedValue(checker: ts.TypeChecker, id: ts.Identifier): boolean {
-  const { Type, Alias, Namespace } = ts.SymbolFlags;
-  // What is only a type has no meaning as a value: found by its name among the types in scope there.
-  const symbol = checker
-    .getSymbolsInScope(id, Type | Alias | Namespace)
-    .find((s) => s.name === id.text);
-  if (!symbol) return false;
-  // The file's own symbol of `export namespace Shop` has none of its exports.
-  const whole = symbol.exports ? symbol : checker.getExportSymbolOfSymbol(symbol);
-  return isUnfinished(checker, whole);
 }
 
 /** Does a derive on a type in scope at `id` declare a value of its name? */
@@ -763,8 +702,10 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
   };
 }
 
-/** A type is exported, or imported, as a value would be. */
-const TYPE_AS_VALUE_CODES: readonly number[] = [1205, 1269, 1282, 1284, 1288, 1291, 1292, 1484];
+/** A type is exported, or imported, as a value would be (18042, 18043: by a JavaScript file). */
+const TYPE_AS_VALUE_CODES: readonly number[] = [
+  1205, 1269, 1282, 1284, 1288, 1291, 1292, 1484, 18042, 18043,
+];
 
 function isImportOrExport(
   node: ts.Node
@@ -796,6 +737,7 @@ function isDerivableDeclaration(node: ts.Node): node is DerivableDeclaration {
 /** The value names the derives on `decl` declare (each derive's `generatedNames`). */
 function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): string[] {
   const names: string[] = [];
+  if (isDeriveOff(decl)) return names;
   for (const derive of deriveNamesOf(checker, decl)) {
     const macro = deriveMacroAt(checker, derive, decl);
     if (macro?.generatedNames) names.push(...macro.generatedNames(checker, decl));
@@ -1686,7 +1628,7 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       let uses = perFile.get(sourceFile);
       if (!uses) {
         // The rewrite skips calls in a scope opted out of extensions.
-        const tracker = extensionScopeTracker(sourceFile, program);
+        const tracker = scopeTrackerOf(sourceFile, program);
         uses = extensionImportUses(env, (call) =>
           isInOptedOutScope(sourceFile, call, tracker, "extensions")
         );
@@ -1722,10 +1664,10 @@ function reportedNames(node: ts.Node, code: number): ts.Node[] {
 }
 
 /**
- * The file's opt-out scopes, for `isInOptedOutScope(..., "extensions")`: the
+ * The file's opt-out scopes, for `isInOptedOutScope`: the
  * program's cached scan, or a fresh one without a program.
  */
-function extensionScopeTracker(
+function scopeTrackerOf(
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): ResolutionScopeTracker {

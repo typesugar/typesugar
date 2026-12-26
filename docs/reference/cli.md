@@ -157,7 +157,9 @@ typesugar check [options]
 > construct's expansion and report what is wrong inside it at the line you wrote
 > (`fetchAge(user.nme)` in a comprehension). The same goes for an `@impl` instance without a
 > type annotation, which meets its typeclass only in the expansion: a missing or misspelled
-> member is an error at the instance. The editor reports both too. Use `typesugar check`, not `tsc --noEmit`, as the
+> member is an error at the instance. A file that uses a value which a derive makes (`Point.Eq`, or a
+> constructor from `@derive(Destructure)`) is checked in the expansion from end to end, because TypeScript
+> knows no type for that value before it. The editor reports all of these too. Use `typesugar check`, not `tsc --noEmit`, as the
 > CI type-check: `tsc --noEmit` never runs the transformer, so it type-checks the
 > unexpanded source.
 >
@@ -203,7 +205,8 @@ TypeScript, which also writes the JavaScript and the `.d.ts` files
   even where the expansion moved the code. An unused `@ts-expect-error` is reported there. One above a call that
   [breaks a precondition](/guides/contracts#calls-that-break-a-precondition) (TS9901) is used.
 - **Unused bindings**: a binding your code uses as written is not reported unused because
-  the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used.
+  the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used. A name
+  that only a macro declares isn't reported.
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an
   interface) is checked as written.
 

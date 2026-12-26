@@ -1,6 +1,6 @@
-// DerivedCompanionAccess: values a derive declares (`@derive(Destructure)`'s
-// constructors) are called by name in the file that derives them, and
-// imported by name in another (derived-values-use.ts). A wrong argument to
+// Values a derive declares (`@derive(Destructure)`'s constructors) are called
+// by name in the file that derives them, and imported by name in another
+// (derived-values-use.ts, DerivedDeclarationReference). A wrong argument to
 // one is still an error. From packages/transformer/tests/derive-reexports.test.ts.
 import type { Destructure } from "@typesugar/std";
 import type { Eq } from "typesugar";

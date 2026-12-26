@@ -14,6 +14,7 @@ import {
   InstanceScanner,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  derivedTypeclassesOf,
   type ScannedInstance,
 } from "./instance-scanner.js";
 
@@ -585,6 +586,29 @@ export interface Other { y: number }
       mod.resolvedPath
     );
     expect(results.map((r) => `${r.typeclassName}:${r.exportName}`)).toEqual(["Eq:Point.Eq"]);
+  });
+
+  it.each([
+    ["the file", `"use no typesugar";`, ""],
+    ["the derives of the file", `"use no typesugar derive";`, ""],
+    ["the macros of the file, which the derives are", `"use no typesugar macros";`, ""],
+    ["the declaration's line", "", "// @ts-no-typesugar derive"],
+  ])("in source, nothing where typesugar is off for %s", (_, directive, comment) => {
+    const mod = createTestModule(`${directive}
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point { x: number } ${comment}
+/** @derive(Eq) */
+export interface Other { y: number }
+`);
+    const scanner = new InstanceScanner();
+    const results = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    expect(results.map((r) => r.exportName)).toEqual(comment ? ["Other.Eq"] : []);
+    const [point] = mod.program
+      .getSourceFile(mod.resolvedPath)!
+      .statements.filter(ts.isInterfaceDeclaration);
+    const derived = derivedTypeclassesOf(mod.typeChecker, point, mod.program, () => {});
+    expect(derived).toEqual([]);
   });
 
   it("a function whose JSDoc shows an @impl example is not an instance", () => {

@@ -15,8 +15,12 @@ with the markers.
 
 A marker for one model only is `/*!TS<code>@source*/` (today's check) or `/*!TS<code>@expanded*/`
 (`--check=expanded`). Use it only where the two models report the same mistake differently, as
-`derive-companion.ts` does; a case one model gets wrong is listed in that model's known failures in
+`opaque-missed.ts` does; a case one model gets wrong is listed in that model's known failures in
 the test file instead, with the reason, and runs as `it.fails`.
+
+Today's check reads a file that uses a value which a derive makes (`Point.Eq`, a derived constructor)
+in the expansion, from end to end. So the runner also adds such a use to every case, and then
+today's check must report exactly what the expanded check does, at the same places.
 
 A case whose result depends on the host says so in its first lines:
 
@@ -69,17 +73,20 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
 | `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)            | `check-build-agreement.test.ts`         |
 | `extension-objects.ts`   | ExtensionMethodCall, ExtensionImport                       | new (PEP-070)                           |
-| `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
+| `derive-companion.ts`    | none; checked in the expansion                             | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
-| `derived-values.ts`      | DerivedCompanionAccess, DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts` |
+| `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
+| `derived-made.ts`        | none; checked in the expansion                             | new                                     |
+| `derived-directives.ts`  | none; checked in the expansion                             | new                                     |
 | `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
+| `placed-errors.ts`       | none; errors easy to lose or misplace in a rewritten file  | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
-Every one of the thirteen rules hides something in today's check, and the runner checks that it
+Every one of the rules hides something in today's check, and the runner checks that it
 does. The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
 `strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
 by case, as each runs against the new checker. Rule tests that build their input by hand

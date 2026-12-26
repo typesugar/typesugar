@@ -42,6 +42,8 @@ import {
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
 import {
+  type BlindSpots,
+  errorsAsWritten,
   expandedCheckRegions,
   filterByRules,
   notReportedAsWritten,
@@ -116,7 +118,6 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
-  TS9228,
   TS9706,
   TS9232,
   isLinkedSource,
@@ -530,11 +531,6 @@ function dedupeDiagnostics(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic
   return out;
 }
 
-/** The members the macros reported as left in the code, which the expanded check finds there too. */
-function unerasedMembers(macroDiagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
-  return macroDiagnostics.filter((d) => d.code === TS9228.code);
-}
-
 /**
  * `build --emit-expanded <dir>`: every source file of `program` as the
  * expanded check reads it (the expansion where the macros changed it, the
@@ -931,7 +927,7 @@ function build(options: CliOptions): void {
       expandedMode ||
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
-      expandedCheckRegions(suppressed, program).files.size > 0;
+      expandedCheckRegions(suppressed, tsDiagnostics, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
     const expansion = { print, after, javaScript };
@@ -1065,7 +1061,8 @@ function build(options: CliOptions): void {
     // by the same checker, filtered by the rules, and what lies inside those
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
-    const blindSpots = expandedCheckRegions(suppressed, program);
+    const blindSpots = expandedCheckRegions(suppressed, tsDiagnostics, program);
+    const sourceDiagnostics = errorsAsWritten(tsDiagnostics, blindSpots, program);
     if (blindSpots.files.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1077,7 +1074,7 @@ function build(options: CliOptions): void {
         expanded: expandedSources,
         key: (f) => path.resolve(f),
         written: (k) => texts.of(k),
-        ...onlyBlindSpots(blindSpots),
+        ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
       });
       strictDiagnostics = result.diagnostics;
       profiler.end("cli.build.strictTypecheck");
@@ -1088,7 +1085,7 @@ function build(options: CliOptions): void {
       }
     }
     emitDeclarationsUnless(
-      [...tsDiagnostics, ...strictDiagnostics, ...macroDiagnostics].some(
+      [...sourceDiagnostics, ...strictDiagnostics, ...macroDiagnostics].some(
         (d) => d.category === ts.DiagnosticCategory.Error
       )
     );
@@ -1100,12 +1097,12 @@ function build(options: CliOptions): void {
     // text, which they are positioned in. An error the source as written
     // already reports is not repeated by the expanded check: not at the same
     // place, nor with the same message on the same line.
-    const writtenTs = texts.diagnostics(tsDiagnostics);
+    const writtenTs = texts.diagnostics(sourceDiagnostics);
     const writtenMacro = texts.diagnostics(macroDiagnostics);
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
       ...writtenTs,
-      ...notReportedAsWritten([...writtenTs, ...unerasedMembers(writtenMacro)], strictDiagnostics),
+      ...notReportedAsWritten(writtenTs, strictDiagnostics),
       ...writtenMacro,
       ...declarationDiagnostics,
     ]);
@@ -1260,15 +1257,14 @@ function watch(options: CliOptions): void {
 
   // The expanded check `build` and `check` run (strict-check.ts), once per
   // cycle (review 8: watch skipped it, so `user.nme` in a comprehension was
-  // "Found 0 errors"). Per cycle: what the suppression filter hid, and the
-  // TS diagnostics printed (at the positions as written), which the check
-  // doesn't repeat. Across cycles: the expanded text of each file the macros
+  // "Found 0 errors"). Per cycle: what the suppression filter hid, and what it
+  // left (at the program's positions), printed at the end with what the check
+  // adds. Across cycles: the expanded text of each file the macros
   // changed, as last emitted -- the builder re-emits only affected files.
   let suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
+  let tsDiagnostics: ts.Diagnostic[] = [];
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReferencedImports>();
-  // What this cycle printed that its expanded check may find again.
-  let alreadyPrinted: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Keeps what the macros reported in a file until it is expanded again.
   const crossFileEmitter = new CrossFileEmitter(() => transformerState.takeDiagnostics());
@@ -1297,8 +1293,15 @@ function watch(options: CliOptions): void {
     expandedSources.delete(path.resolve(sourceFile.fileName));
     return sourceFile;
   };
-  const expandedCheck = (program: ts.Program): ts.Diagnostic[] => {
-    const blindSpots = expandedMode ? undefined : expandedCheckRegions(suppressed, program);
+  /** What TypeScript says in this cycle: of the source, and of the expansion where that can't see. */
+  const typeErrors = (program: ts.Program): ts.Diagnostic[] => {
+    if (expandedMode) return [...texts.diagnostics(tsDiagnostics), ...expandedCheck(program)];
+    const blindSpots = expandedCheckRegions(suppressed, tsDiagnostics, program);
+    const written = texts.diagnostics(errorsAsWritten(tsDiagnostics, blindSpots, program));
+    if (blindSpots.files.size === 0) return written;
+    return [...written, ...notReportedAsWritten(written, expandedCheck(program, blindSpots))];
+  };
+  const expandedCheck = (program: ts.Program, blindSpots?: BlindSpots): ts.Diagnostic[] => {
     // --check=expanded: the whole program expanded now, as `check` does, not
     // the builder's emit-time expansions. Those exist only for files it
     // re-emitted (none under noEmit, none when noEmitOnError skips the
@@ -1314,7 +1317,6 @@ function watch(options: CliOptions): void {
     }
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    if (blindSpots?.files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
     const host = createProjectHost(program.getCompilerOptions());
@@ -1328,25 +1330,16 @@ function watch(options: CliOptions): void {
         key: (f) => path.resolve(f),
         written: (k) => texts.of(k),
         ...(blindSpots
-          ? onlyBlindSpots(blindSpots)
+          ? onlyBlindSpots(blindSpots, program, crossFileEmitter.diagnostics())
           : {
               macroDiagnostics: macroDiagnostics.filter((d) => d.file),
-              filterDiscarded: (ds: readonly ts.Diagnostic[]) =>
-                getDiagnosticSuppressionRules().length === 0
-                  ? ds
-                  : filterDiagnostics(
-                      ds,
-                      program.getTypeChecker(),
-                      (fn) => program.getSourceFile(fn),
-                      { program }
-                    ),
+              filterDiscarded: (ds: readonly ts.Diagnostic[]) => filterByRules(ds, program),
             }),
       });
-      if (!blindSpots) {
-        if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
-        return result.diagnostics;
+      if (!blindSpots && options.verbose) {
+        reportExpandedCheckSummary(result, performance.now() - startedAt);
       }
-      return notReportedAsWritten(alreadyPrinted, result.diagnostics);
+      return result.diagnostics;
     } catch (e: unknown) {
       // Watch keeps running; say what this cycle didn't check.
       console.error(
@@ -1568,21 +1561,9 @@ function watch(options: CliOptions): void {
         withoutUsedDirectives([diagnostic]),
         macroReferenced
       );
-      if (kept.length === 0) return;
-      for (const d of kept.slice(1)) {
-        const extra = texts.diagnostic(d);
-        if (extra) {
-          alreadyPrinted.push(extra);
-          report([extra]);
-        }
-      }
-      diagnostic = kept[0];
-      // Undefined for one on the comprehension preprocessor's own tag.
-      const written = texts.diagnostic(diagnostic);
-      if (written) {
-        alreadyPrinted.push(written);
-        report([written]);
-      }
+      // One without a file can be the last before the process ends ("Cannot read file").
+      if (diagnostic.file) tsDiagnostics.push(...kept);
+      else report(kept);
     },
     (diagnostic) => {
       // A cycle starts: "Starting compilation in watch mode..." (6031),
@@ -1590,13 +1571,13 @@ function watch(options: CliOptions): void {
       if (diagnostic.code === 6031 || diagnostic.code === 6032) {
         reportedErrors = 0;
         suppressed = [];
-        alreadyPrinted = [];
+        tsDiagnostics = [];
       }
       // TypeScript's summary, "Found N errors. Watching for file changes."
       // (6193 / 6194): replaced by the count of what was printed. It comes
       // after every diagnostic of the cycle, so the expanded check runs here.
       if (diagnostic.code === 6193 || diagnostic.code === 6194) {
-        if (currentProgram) report(expandedCheck(currentProgram));
+        if (currentProgram) report(typeErrors(currentProgram));
         const n = reportedErrors;
         reportedErrors = 0;
         if (n === 0 || !holdsOutput) writeHeld();
@@ -1707,13 +1688,12 @@ function watch(options: CliOptions): void {
       // program's rewritten files; the summary counts both.
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
-      const macroErrors = texts.diagnostics(expandedMode ? [] : crossFileEmitter.diagnostics());
-      alreadyPrinted.push(...unerasedMembers(macroErrors));
+      const macroErrors = expandedMode ? [] : crossFileEmitter.diagnostics();
       report(
         dedupeDiagnostics([
           ...texts.labelDiagnostics(program),
           ...texts.diagnostics(labelExpressionHints(program, options.verbose)),
-          ...macroErrors,
+          ...texts.diagnostics(macroErrors),
         ])
       );
       return result;
