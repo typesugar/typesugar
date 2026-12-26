@@ -694,6 +694,50 @@ export interface Money { readonly value: number }
     expect(code).not.toContain("m.value");
   });
 
+  it("finds the extension calls that an edit elsewhere makes, and no more those that it ends", () => {
+    const kind = (type: string) => `export declare const kind: ${type};\n`;
+    const dir = makeProject({
+      "main.ts": `import { middle } from "./middle.js";
+import { said } from "./extensions.js";
+export const last = middle.said();
+`,
+      // An extension call of its own, whose type says what the call in main.ts is.
+      "middle.ts": `import { kind } from "./kind.js";
+import { copy } from "./extensions.js";
+export const middle = kind.copy();
+`,
+      "alone.ts": `import { said } from "./extensions.js";
+export const none = "a".toUpperCase(), one = (1).said();
+`,
+      "extensions.ts": `/** @extension */
+export function copy<A extends { readonly id: number } | number>(self: A): A { return self; }
+/** @extension */
+export function said(self: number): string { return String(self); }
+`,
+      "kind.ts": kind("string"),
+    });
+    const [kindFile, ...others] = ["kind.ts", "main.ts", "middle.ts", "alone.ts"].map((f) =>
+      path.join(dir, "src", f)
+    );
+    const pipeline = pipelineOf(dir);
+    const codes = (by: ReturnType<typeof pipelineOf>) => others.map((f) => by.transform(f).code);
+    expect(codes(pipeline)[0]).toContain("middle.said()");
+    const calls = ["number", "{ readonly id: 1; said(): 2 }", "string", "number"].map((type) => {
+      fs.writeFileSync(kindFile, kind(type));
+      pipeline.invalidate(kindFile);
+      const found = codes(pipeline);
+      expect(found).toEqual(codes(pipelineOf(dir)));
+      expect(found[2]).toContain("said((1))");
+      return found.slice(0, 2).map((code) => /= (.*);/.exec(code)![1]);
+    });
+    expect(calls).toEqual([
+      ["said(middle)", "copy(kind)"],
+      ["middle.said()", "copy(kind)"],
+      ["middle.said()", "kind.copy()"],
+      ["said(middle)", "copy(kind)"],
+    ]);
+  });
+
   it("asks about the values of shorthand properties together", () => {
     const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = { text, id };`);
     const { program, checker, failures, file } = open({

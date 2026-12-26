@@ -39,7 +39,7 @@ interface Boolean {} interface CallableFunction {} interface Function {} interfa
   const [signature] = checker.getTypeAtLocation(call.expression).getCallSignatures();
   const [given] = call.arguments;
   return {
-    fits: receiverMatchesFirstParam(checker, checker.getTypeAtLocation(given), signature, given),
+    fits: receiverMatchesFirstParam(checker, checker.getTypeAtLocation(given), signature),
     compiles: program.getSemanticDiagnostics(file).length === 0,
   };
 }

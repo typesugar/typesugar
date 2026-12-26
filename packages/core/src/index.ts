@@ -237,6 +237,7 @@ export {
   mappedTypeConstraint,
   setSymbolOfPrintedName,
   symbolOfPrintedName,
+  symbolsAtLocations,
   usesParameter,
 } from "./checker-internals.js";
 export { importModeOf, isNode10Resolution } from "./import-mode.js";

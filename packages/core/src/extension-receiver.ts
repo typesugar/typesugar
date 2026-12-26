@@ -36,7 +36,6 @@ export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
-  location: ts.Node,
   standsFor?: TypeArguments
 ): boolean {
   const params = sig.getParameters();
@@ -47,7 +46,7 @@ export function receiverMatchesFirstParam(
   const decl =
     params.length === 1 && hasRestParameter(sig) ? params[0].valueDeclaration : undefined;
   if (decl && ts.isParameter(decl) && decl.dotDotDotToken) return false;
-  const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
+  const paramType = checker.getTypeOfSymbol(params[0]);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
   const typeParams = sig.getTypeParameters() ?? [];
   if (typeParams.length === 0 && !standsFor) return false;

@@ -7,7 +7,13 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { commentDirectives, declaringFiles, forEachDescendant } from "@typesugar/core";
+import {
+  commentDirectives,
+  declaringFiles,
+  forEachDescendant,
+  getOrCreateWeak,
+  registerKeep,
+} from "@typesugar/core";
 import type {
   ErrorsIfOptional,
   ExpandedProgram,
@@ -443,8 +449,12 @@ export class ProgramOf7 implements ExpandedProgram {
       getSyntacticDiagnostics: found("syntactic"),
       getSemanticDiagnostics: found("semantic"),
       getTypeChecker: () =>
-        (this.checker ??= createChecker(program as ts.Program, this.api, seven, this.failures)),
+        (this.checker ??= createChecker(program as ts.Program, this.api, seven, this.failures, {
+          asksAhead: false,
+        })),
     };
+    // What a file sees here is what it does in A, and what `keepFrom` counts as another.
+    registerKeep(program as ts.Program, this.keep, () => false);
     return program as ts.Program;
   }
 
@@ -678,7 +688,11 @@ const NEEDS: ReadonlyMap<string, (file: ts.SourceFile) => boolean> = new Map([
   ["Disposable", hasUsing],
 ]);
 
+const filesWithUsing = new WeakMap<ts.SourceFile, boolean>();
 function hasUsing(file: ts.SourceFile): boolean {
+  return getOrCreateWeak(filesWithUsing, file, () => findsUsing(file));
+}
+function findsUsing(file: ts.SourceFile): boolean {
   if (!/\busing\b/.test(file.text)) return false;
   let isFound = false;
   forEachDescendant(file, (node) => {

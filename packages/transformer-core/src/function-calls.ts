@@ -27,6 +27,7 @@ import {
   forEachDescendant,
   isInOptedOutScope,
   isOptionalLink,
+  keepFor,
   linkedType,
   type ChainLink,
   type MacroDefinition,
@@ -123,7 +124,10 @@ export class FunctionCalls {
     const found = new Map<ts.SourceFile, WrittenFile>();
     for (const { known, calls, search } of this.searchesIn(program)) {
       const written = calls.next(search);
-      if (!written) continue;
+      if (!written) {
+        if (calls.hasNone) noCallsIn(program, search.file).hasNone = true;
+        continue;
+      }
       known.before = known.text;
       known.text = written.source;
       found.set(search.file, written);
@@ -150,6 +154,8 @@ export class FunctionCalls {
     const searches: { known: KnownFile; calls: CallsOfFile; search: CallSearch }[] = [];
     for (const file of program.getSourceFiles()) {
       if (!this.isProjectFile(file)) continue;
+      const kept = noCallsIn(program, file);
+      if (kept.hasNone) continue;
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -163,10 +169,18 @@ export class FunctionCalls {
       }
       const { calls } = known;
       if (calls) searches.push({ known, calls, search: calls.searchIn(program, file) });
+      else kept.hasNone = true;
     }
     return searches;
   }
 }
+
+/**
+ * Has `file` no call of an extension? What its calls are comes from the types that it can see, so
+ * that is so after an edit that it can't see too.
+ */
+const noCallsIn = (program: ts.Program, file: ts.SourceFile): { hasNone: boolean } =>
+  keepFor(program)("calls of extensions", file.fileName, () => ({ hasNone: false }));
 
 /** The start of a chain, and what tells it from another. */
 interface Start {
@@ -201,6 +215,10 @@ class CallsOfFile {
 
   searchIn(program: ts.Program, file: ts.SourceFile): CallSearch {
     return new CallSearch(program, file, this.bindings);
+  }
+
+  get hasNone(): boolean {
+    return this.callees.size === 0;
   }
 
   next(search: CallSearch): WrittenFile | undefined {

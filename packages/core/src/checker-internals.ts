@@ -96,6 +96,20 @@ export function declaredOnceAt(
   return place === undefined ? undefined : { file: files[0], place };
 }
 
+/**
+ * `checker.getSymbolAtLocation` of each of `nodes`. The project's checker (PEP-072) is asked about
+ * them in one message; ask this where all of them are looked at anyway.
+ */
+export function symbolsAtLocations(
+  checker: ts.TypeChecker,
+  nodes: readonly ts.Node[]
+): readonly (ts.Symbol | undefined)[] {
+  (checker as { aboutToAskSymbolsAt?(nodes: readonly ts.Node[]): void }).aboutToAskSymbolsAt?.(
+    nodes
+  );
+  return nodes.map((node) => checker.getSymbolAtLocation(node));
+}
+
 /** Does `file` declare anything for every file: is it a script, or has it a `declare global`? */
 export function declaresGlobals(file: ts.SourceFile): boolean {
   if (!ts.isExternalModule(file)) return true;

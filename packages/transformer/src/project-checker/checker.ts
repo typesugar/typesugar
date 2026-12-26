@@ -34,6 +34,8 @@ interface Internal {
     flags?: ts.TypeFormatFlags
   ): string;
   createArrayType(element: ts.Type): ts.Type;
+  /** For `@typesugar/core`'s `symbolsAtLocations`: asks about them all in one message. */
+  aboutToAskSymbolsAt(nodes: readonly ts.Node[]): void;
   /** 7.1 can't make a type. `@typesugar/core`'s `hasUnknownKeys` does without this one. */
   getIndexType: undefined;
   /** The same: `withoutShortCircuit` does without. */
@@ -273,6 +275,20 @@ export function createChecker(
       // Not by its node, for which 7 would send the whole file's syntax.
       const isKnown = program.getSourceFile(written.fileName) === written;
       return isKnown ? objects.symbol(ask("getSymbolOfSourceFile", written.fileName)) : undefined;
+    },
+    aboutToAskSymbolsAt(asked) {
+      const method = "getSymbolAtLocation";
+      const unknown = new Set<Node7>();
+      for (const node of asked) {
+        const written = ts.getParseTreeNode(node);
+        const node7 =
+          written && !ts.isSourceFile(written) && counterpart(whereToAsk(method, written));
+        if (node7 && !questions.has(method, [node7])) unknown.add(node7);
+      }
+      if (unknown.size === 0) return;
+      const list = [...unknown];
+      const symbols = questions.send(method, () => seven.getSymbolAtLocation(list));
+      list.forEach((node7, i) => questions.give(method, [node7], symbols[i]));
     },
     getTypeAtLocation: (node) => typeAt("getTypeAtLocation", node) ?? errorType(),
     getTypeFromTypeNode: (node) => typeAt("getTypeFromTypeNode", node) ?? errorType(),

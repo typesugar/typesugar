@@ -165,6 +165,12 @@ function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbo
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
+/** Has the value that an import names a member `name`? */
+function hasMember(checker: ts.TypeChecker, ident: ts.Identifier, name: string): boolean {
+  const symbol = checker.getSymbolAtLocation(ident);
+  return !!symbol && checker.getTypeOfSymbol(symbol).getProperty(name) !== undefined;
+}
+
 /** An import that can provide extensions. */
 interface ExtensionProvider {
   readonly ident: ts.Identifier;
@@ -228,6 +234,11 @@ export function findImportedExtensionMatches(
       // Its members only count if it is an instance, which is a variable.
       if (!optedIn && ident.text !== methodName && !isVariable(importedSymbol(checker, ident)))
         return;
+      if (ident.text !== methodName && !hasMember(checker, ident, methodName)) return;
+      // Most calls are of the receiver's own method, also `ns.find(x)` with `import * as ns`. That
+      // takes fewer questions than what the import's function can be called with.
+      own ??= receiverOwnMember(env, methodName, receiverType);
+      if (own.hasNativeMethod) return;
       ext = checkImportedSymbolForExtension(
         checker,
         ident,
@@ -238,8 +249,6 @@ export function findImportedExtensionMatches(
         env.standsFor
       );
       if (!ext) return;
-      own ??= receiverOwnMember(env, methodName, receiverType);
-      if (own.hasNativeMethod) return;
       if (ext.qualifier !== undefined) {
         // A member of an imported object never replaces a native member,
         // callable or not.
@@ -312,7 +321,7 @@ function receiverOwnMember(
   }
   const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
   let hasNativeMethod = false;
-  if (own && hasNativeMember && own.flags & ts.SymbolFlags.Method) {
+  if (own && hasNativeMember && own.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Function)) {
     hasNativeMethod = true;
   } else if (own && hasNativeMember) {
     try {
@@ -697,7 +706,7 @@ export function extensionCallSignatures(
     .filter(
       (sig) =>
         (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-        receiverMatchesFirstParam(checker, receiverType, sig, at)
+        receiverMatchesFirstParam(checker, receiverType, sig)
     );
   const plain = sigs.find((sig) => !sig.getTypeParameters()?.length);
   return plain ? [plain, ...sigs.filter((sig) => sig !== plain)] : sigs;
@@ -1118,7 +1127,7 @@ export function checkImportedSymbolForExtension(
   const identType = typeChecker.getTypeOfSymbol(symbol);
   const fits = (sig: ts.Signature) =>
     (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-    receiverMatchesFirstParam(typeChecker, receiverType, sig, ident, standsFor);
+    receiverMatchesFirstParam(typeChecker, receiverType, sig, standsFor);
 
   if (ident.text === methodName) {
     for (const sig of identType.getCallSignatures()) {
@@ -1184,12 +1193,21 @@ export function mayBeGlobalAugmentationStub(program: ts.Program, name: string): 
       .getSourceFiles()
       .filter((file) => !program.isSourceFileDefaultLibrary(file) && declaresGlobals(file))
   );
-  // A file's syntax is only read where its text can have the name (PEP-072).
   return files.some((file) => {
-    if (!file.text.includes(name) && !mayHideNames(file)) return false;
-    const names = getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file));
-    return names === "any" || names.has(name);
+    const asked = getOrCreateWeak(askedOfGlobals, file, () => new Map<string, boolean>());
+    let answer = asked.get(name);
+    if (answer === undefined) asked.set(name, (answer = mayDeclareGlobally(file, name)));
+    return answer;
   });
+}
+/** By file, which programs share: its text can be of megabytes, and every file asks about its names. */
+const askedOfGlobals = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+
+function mayDeclareGlobally(file: ts.SourceFile, name: string): boolean {
+  // A file's syntax is only read where its text can have the name (PEP-072).
+  if (!file.text.includes(name) && !mayHideNames(file)) return false;
+  const names = getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file));
+  return names === "any" || names.has(name);
 }
 
 /**

@@ -15,8 +15,10 @@ import {
   isInOptedOutScope,
   isProjectSource,
   isUnchecked,
+  keepFor,
   rewrittenArgumentCount,
   skipWrappers,
+  symbolsAtLocations,
 } from "@typesugar/core";
 import {
   findImportedExtensionMatches,
@@ -69,6 +71,13 @@ export function leftGlobalCalls(params: {
   const found: LeftAsMethod[] = [];
   for (const file of B.getSourceFiles()) {
     if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
+    // Whether it has a call to look at. What is reported about one can rest on other errors.
+    const kept = keepFor(B)("methods of a declare global", file.fileName, () => ({
+      hasNone: false,
+    }));
+    if (kept.hasNone) continue;
+    let hasCall = false;
+    const calls: { node: ts.CallExpression; callee: ts.PropertyAccessExpression }[] = [];
     const sourceFile = A.getSourceFile(file.fileName);
     if (!sourceFile || isUnchecked(sourceFile)) continue;
     // The expansion asked the same, and says what failed.
@@ -88,10 +97,14 @@ export function leftGlobalCalls(params: {
       if (!ts.isCallExpression(node)) return;
       const callee = skipWrappers(node.expression);
       if (!ts.isPropertyAccessExpression(callee)) return;
+      if (canBeLeft(callee.name.text)) calls.push({ node, callee });
+    });
+    const names = calls.map(({ callee }) => callee.name);
+    symbolsAtLocations(checker, names).forEach((method, i) => {
+      const { node, callee } = calls[i];
       const { name, expression: value } = callee;
-      if (!canBeLeft(name.text)) return;
-      const method = checker.getSymbolAtLocation(name);
       if (!method || !isGlobalAugmentationStub(method)) return;
+      hasCall = true;
 
       const type = checker.getNonNullableType(checker.getTypeAtLocation(value));
       const isFor = (count?: number) =>
@@ -119,6 +132,7 @@ export function leftGlobalCalls(params: {
       const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
       found.push(leftAsMethod(error, name.text));
     });
+    kept.hasNone = !hasCall;
   }
   return found;
 }

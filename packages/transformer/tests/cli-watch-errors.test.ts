@@ -595,6 +595,47 @@ export const other = showDot;${more}
     await step([]);
   }, 60_000);
 
+  // Which files have such a call is kept while nothing they see changes.
+  it("after edits that decide whether a method left in the expansion is an extension's", async () => {
+    begin({}, { asks7: true });
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const kind = (type: string): string => `export const kind: ${type} = null!;\n`;
+    write("kind.ts", kind("{ told(): string }"));
+    write(
+      "told.ts",
+      `declare global { interface String { told(): string } }
+/** @extension */
+export function told(self: string): string { return self; }
+`
+    );
+    write(
+      "use.ts",
+      `${GUARD}import "@typesugar/std/syntax/do";
+import { kind } from "./kind.js";
+import { told } from "./told.js";
+const list = seq: { a << [kind] } yield: { a };
+export const texts = list.map((a) => a.told());
+export const text = told("a");
+`
+    );
+    write("beside.ts", "export const beside = 1;\n");
+    watch = new Watch();
+    const step = async (expected: string[]): Promise<void> => {
+      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+      expect(report).toEqual(fresh);
+      expect(codes(report)).toEqual(expected);
+    };
+    await step([]);
+    write("beside.ts", "export const beside = 2;\n");
+    await step([]);
+    write("kind.ts", kind("string"));
+    await step(["use.ts TS2339"]);
+    write("beside.ts", "export const beside = 3;\n");
+    await step(["use.ts TS2339"]);
+    write("kind.ts", kind("{ told(): string }"));
+    await step([]);
+  }, 60_000);
+
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {
     begin();
