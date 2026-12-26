@@ -11,6 +11,6 @@ A `wrap`, `unwrap`, `newtypeCtor`, `packExists`, `useExists` or `unsafeRefine` c
 
 The same goes for `validate`, `is`, `assert` and `assertType` of `@typesugar/validate`: `export const checkUser = validate<User>()` was declared as a function that returns `{ value: User } | { error: any }`, and is now one that returns a `ValidatedNel`. The package exports that type now, so a `.d.ts` can name it in a project that doesn't have `@typesugar/fp` itself (TS2883).
 
-The JavaScript of such a call is its argument, as before, now with the parentheses it needs. Without them, `return unwrap(` with a comment on the line below returned `undefined`, and `-unsafeRefine<Port>(-1)`, `unwrap("p" in o)` at the start of a `for`, and `unwrap(class {});` didn't parse.
+`wrap`, `unwrap` and `unsafeRefine` still compile to their argument, now with the parentheses it needs. Without them, `return unwrap(` with a comment on the line below returned `undefined`, and `-unsafeRefine<Port>(-1)`, `unwrap("p" in o)` at the start of a `for`, and `unwrap(class {});` didn't parse.
 
 In CommonJS output, an exported function that a macro's call gives has the name of its variable: `export const f = Some(() => 1)` left `f` without one.
