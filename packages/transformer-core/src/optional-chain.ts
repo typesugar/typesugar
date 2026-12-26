@@ -62,6 +62,7 @@ import {
   type TypeOf,
 } from "./chain-start.js";
 
+import { isDirective } from "./transformer-utils.js";
 import { type ChainedCall, chainedCallsOf } from "./written-calls.js";
 
 export type { TypeOf } from "./chain-start.js";
@@ -671,10 +672,6 @@ function runOnItsOwn(node: ts.Node): ts.Expression | undefined {
   if (ts.isBindingElement(node)) return isInParameter(node) ? node.initializer : undefined;
   if (ts.isComputedPropertyName(node) && isInParameter(node.parent)) return node.expression;
   return undefined;
-}
-
-function isDirective(s: ts.Statement): boolean {
-  return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
 }
 
 /** The node of the text that `node` stands for. */

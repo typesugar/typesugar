@@ -662,11 +662,11 @@ export class FileBindingCache {
     const key = `${symbol}\0${from}`;
     let entry = this.pendingAliases.get(key);
     if (!entry) {
-      entry = {
-        symbol,
-        from,
-        alias: `__${symbol}_ts${this.aliasCounter++}__`,
-      };
+      let alias: string;
+      do {
+        alias = `__${symbol}_ts${this.aliasCounter++}__`;
+      } while (this.isNameBound(alias));
+      entry = { symbol, from, alias };
       this.pendingAliases.set(key, entry);
     }
     return ts.factory.createIdentifier(entry.alias);

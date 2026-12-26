@@ -24,6 +24,11 @@ export function safeGetNodeText(node: ts.Node, sourceFile?: ts.SourceFile): stri
   }
 }
 
+/** A statement like `"use strict";` or `"use client";`. */
+export function isDirective(s: ts.Statement): boolean {
+  return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
+}
+
 /**
  * Check if a type is a primitive type (number, string, boolean, etc.)
  */

@@ -318,6 +318,8 @@ export {
   extensionCallSignatures,
   extensionCallsOf,
   type ExtensionCalls,
+  extensionCallSite,
+  type ExtensionCallSite,
   hasOwnMethod,
   isBuiltInMethod,
   extensionImportUses,

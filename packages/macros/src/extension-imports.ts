@@ -307,16 +307,30 @@ export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext
   return { match: matches[0], ambiguous: true };
 }
 
+/** A call that an extension may be meant by: `p.same(q)`, also where it is written `same(p, q)`. */
+export interface ExtensionCallSite {
+  readonly method: string;
+  /** `p` counts too. Undefined with a spread argument. */
+  readonly argumentCount: number | undefined;
+  /** Where a name means what it means in the call. */
+  readonly at: ts.Node;
+}
+
+export function extensionCallSite(call: MethodCall): ExtensionCallSite {
+  const { text: method } = call.expression.name;
+  return { method, argumentCount: rewrittenArgumentCount(call), at: call };
+}
+
 /** The extension calls of a file ({@link extensionCallsOf}). */
 export interface ExtensionCalls {
   /** For the type an expression has once the extension calls in it are rewritten. */
   readonly types: SugaredTypeHost;
   /** The imports that provide the method of `call` for a receiver of the type, in import order. */
-  importedFor(call: MethodCall, receiverType: ts.Type): ImportedExtensionMatch[];
+  importedFor(call: ExtensionCallSite, receiverType: ts.Type): ImportedExtensionMatch[];
   /** The file's own declarations that do, which come before the imports. */
-  localFor(call: MethodCall, receiverType: ts.Type): LocalExtensionMatch[];
+  localFor(call: ExtensionCallSite, receiverType: ts.Type): LocalExtensionMatch[];
   /** Does the import still have its name at `call`? */
-  inScope(call: MethodCall, match: ImportedExtensionMatch): boolean;
+  inScope(call: ExtensionCallSite, match: ImportedExtensionMatch): boolean;
 }
 
 /**
@@ -328,32 +342,31 @@ export function extensionCallsOf(env: ExtensionImportEnv): ExtensionCalls {
   // Memoized per receiver type, method and argument count (as the
   // transformer's importExtensionCache).
   const matchCache = new Map<ts.Type, Map<string, ImportedExtensionMatch[]>>();
-  const importedFor = (call: MethodCall, receiverType: ts.Type) => {
-    const methodName = call.expression.name.text;
-    const argumentCount = rewrittenArgumentCount(call);
-    const key = `${methodName}/${argumentCount ?? "..."}`;
+  const importedFor = (
+    { method, argumentCount }: ExtensionCallSite,
+    receiverType: ts.Type
+  ): ImportedExtensionMatch[] => {
+    const key = `${method}/${argumentCount ?? "..."}`;
     let byMethod = matchCache.get(receiverType);
     if (!byMethod) matchCache.set(receiverType, (byMethod = new Map()));
     let found = byMethod.get(key);
     if (!found)
       byMethod.set(
         key,
-        (found = findImportedExtensionMatches(env, methodName, receiverType, argumentCount))
+        (found = findImportedExtensionMatches(env, method, receiverType, argumentCount))
       );
     return found;
   };
-  const localFor = (call: MethodCall, receiverType: ts.Type) =>
-    findLocalExtensionMatches(
-      env,
-      call,
-      call.expression.name.text,
-      receiverType,
-      rewrittenArgumentCount(call)
-    );
-  const inScope = (call: MethodCall, m: ImportedExtensionMatch) =>
-    isImportExtensionInScopeAt(checker, call.expression, m.ext);
-  /** `call` as the rewrite has it: this file's own extensions come first. */
-  const rewrittenCall = (call: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
+  const localFor = (
+    { method, argumentCount, at }: ExtensionCallSite,
+    receiverType: ts.Type
+  ): LocalExtensionMatch[] =>
+    findLocalExtensionMatches(env, at, method, receiverType, argumentCount);
+  const inScope = ({ at }: ExtensionCallSite, m: ImportedExtensionMatch): boolean =>
+    isImportExtensionInScopeAt(checker, at, m.ext);
+  /** The call as the rewrite has it: this file's own extensions come first. */
+  const rewrittenCall = (node: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
+    const call = extensionCallSite(node);
     const local = chooseExtensionMatch(localFor(call, receiverType)).match;
     const imported = local
       ? undefined
@@ -483,10 +496,11 @@ export function extensionImportUses(
   const addImported = (call: MethodCall): void => {
     const receiver = receiverOf(call);
     if (!receiver) return;
-    const matches = matchesFor(call, receiver.type);
+    const site = extensionCallSite(call);
+    const matches = matchesFor(site, receiver.type);
     const { match, ambiguous } = chooseExtensionMatch(matches);
     for (const m of match && !ambiguous && receiver.isKnown ? [match] : matches) {
-      if (inScope(call, m)) (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
+      if (inScope(site, m)) (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
     }
   };
 
@@ -494,7 +508,7 @@ export function extensionImportUses(
   const addOwn = (call: MethodCall): void => {
     const receiver = receiverOf(call);
     if (!receiver) return;
-    const matches = localMatchesFor(call, receiver.type);
+    const matches = localMatchesFor(extensionCallSite(call), receiver.type);
     // As for the imports: every candidate counts when the call is ambiguous,
     // which is an error of its own.
     const { match, ambiguous } = chooseExtensionMatch(matches);
@@ -580,7 +594,7 @@ export function inactiveExtensionImportTags(
  */
 export function extensionCallSignatures(
   checker: ts.TypeChecker,
-  call: MethodCall,
+  { argumentCount, at }: ExtensionCallSite,
   ext: StandaloneExtensionInfo,
   calleeValueType: ts.Type,
   receiverType: ts.Type
@@ -589,15 +603,14 @@ export function extensionCallSignatures(
   if (ext.qualifier !== undefined) {
     const prop = fnType.getProperty(ext.methodName);
     if (!prop) return [];
-    fnType = checker.getTypeOfSymbolAtLocation(prop, call);
+    fnType = checker.getTypeOfSymbolAtLocation(prop, at);
   }
-  const argumentCount = rewrittenArgumentCount(call);
   const sigs = fnType
     .getCallSignatures()
     .filter(
       (sig) =>
         (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-        receiverMatchesFirstParam(checker, receiverType, sig, call)
+        receiverMatchesFirstParam(checker, receiverType, sig, at)
     );
   const plain = sigs.find((sig) => !sig.getTypeParameters()?.length);
   return plain ? [plain, ...sigs.filter((sig) => sig !== plain)] : sigs;

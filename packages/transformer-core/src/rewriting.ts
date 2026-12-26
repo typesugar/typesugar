@@ -33,6 +33,7 @@ import {
   findLocalExtensionMatches,
   mayHaveLocalExtension,
   extensionCallSignatures,
+  extensionCallSite,
   implicitLeft,
   mayRunImplicit,
   reportUnfilledDefaults,
@@ -100,7 +101,7 @@ import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js"
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor, packageOf } from "./module-specifier.js";
-import { extensionImportEnv } from "./import-resolution.js";
+import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
@@ -303,13 +304,9 @@ function checkMethodCallDispatchGuards(
   // `super` is no value: a function can't be given it.
   if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
 
-  if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
-    const calleeName = receiver.expression.text;
-    const calleeMacro = resolveMacroFromSymbol(receiver.expression, calleeName, "expression");
-    if (calleeMacro) {
-      return undefined;
-    }
-  }
+  const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
+    resolveMacroFromSymbol(callee, name, "expression");
+  if (startsMacroChain(ctx, receiver, resolve)) return undefined;
 
   return { propAccess, methodName, receiver };
 }
@@ -477,7 +474,8 @@ function signaturesOf(
   if (!symbol) return undefined;
   const provider = checker.getTypeOfSymbolAtLocation(symbol, location);
   if (isProgramNode(node)) {
-    return extensionCallSignatures(checker, node as MethodCall, ext, provider, receiverType);
+    const site = extensionCallSite(node as MethodCall);
+    return extensionCallSignatures(checker, site, ext, provider, receiverType);
   }
   const member = ext.qualifier === undefined ? undefined : provider.getProperty(ext.methodName);
   const type = member ? checker.getTypeOfSymbolAtLocation(member, location) : provider;
@@ -516,16 +514,19 @@ function reportUnfilledImplicit(
   const values = [receiver, ...node.arguments];
   const [left] = found.flatMap((signature) => implicitLeft(checker, signature, 1, node) ?? []);
   if (!left) return reportUnfilledDefaults(ctx, at, found[0].getDeclaration(), values);
+  // The function call has no type to go by then either.
+  const isUnknown =
+    isProgramNode(receiver) && !ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
   // A macro may have made some of it.
   const text = values.every(isProgramNode) && values.map((value) => value.getText()).join(", ");
-  const isKnown =
-    isProgramNode(receiver) && ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
   ctx.reportError(
     at,
     `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
-      `with what. Write ${text ? `'${functionName}(${text})'` : `a call of '${functionName}'`}` +
-      (isKnown ? "." : `, or give the value before the '.' a type annotation.`)
+      `with what. ` +
+      (isUnknown
+        ? `Give the value before the '.' a variable of its own, with a type annotation.`
+        : `Write ${text ? `'${functionName}(${text})'` : `a call of '${functionName}'`}.`)
   );
 }
 
@@ -870,7 +871,13 @@ function rewrittenExtensionCall(
   // The overload choice is shared with the ExtensionImport rule.
   const providerType = checker.getTypeOfSymbolAtLocation(sym, call);
   return {
-    signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
+    signatures: extensionCallSignatures(
+      checker,
+      extensionCallSite(call),
+      ext,
+      providerType,
+      receiverType
+    ),
     isLocal: match !== undefined,
   };
 }

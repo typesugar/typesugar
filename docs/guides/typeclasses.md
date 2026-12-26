@@ -165,10 +165,12 @@ admin.same(user); // same(admin, user, User.Eq): TypeScript infers User for A
 maybeUser?.same(user); // same(maybeUser, user, User.Eq) if there is one
 ```
 
-In four places TypeScript can't be given the function call. The method call is an error there that says what to write instead:
+A file with such a call has all its extension calls checked as function calls. So plain `typesugar check` reports a wrong argument of any of them, as `--strict` does everywhere.
+
+Where TypeScript can't be given the function call, the method call is an error that says what to write instead:
 
 - a build with a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc), or the `@typesugar/playground` package: the function call;
-- a value whose type only typesugar knows, such as the result of a typeclass method (`user.clone().same(user)`): the function call, or a type annotation on the value;
+- a value whose type only typesugar knows, such as the result of a typeclass method (`user.clone().same(user)`): a variable for it with a type annotation, `const copy: User = user.clone()`;
 - after `extend()`: the function call;
 - after a `?.` in a JavaScript file: the function call.
 

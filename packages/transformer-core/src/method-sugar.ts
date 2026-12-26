@@ -35,9 +35,11 @@ import {
   cloneWithoutComments,
   TypeclassRefSet,
   sameTypeclassRef,
+  type MacroDefinition,
   type TypeclassRef,
 } from "@typesugar/core";
 
+import { startsMacroChain } from "./import-resolution.js";
 import { chainsOf } from "./optional-chain.js";
 import {
   receiverTypeAt,
@@ -159,15 +161,11 @@ export function tryResolveTypeclassMethod(
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
 
-  // A call receiver that is itself an expression-macro invocation
-  // (`someMacro(...).method(...)`) is never typeclass method sugar.
-  if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
-    const calleeName = receiver.expression.text;
-    const calleeMacro = resolveMacroFromSymbol(receiver.expression, calleeName, "expression");
-    if (calleeMacro) {
-      return undefined;
-    }
-  }
+  // The call of a macro that takes the whole chain (`match(x).case(p)`) is never
+  // typeclass method sugar.
+  const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
+    resolveMacroFromSymbol(callee, name, "expression");
+  if (startsMacroChain(ctx, receiver, resolve)) return undefined;
 
   let receiverType = receiverTypeAt(ctx, node as MethodCall);
   // `const c = p.clone(); c.equals(p)`: `c` is typed from a call the checker

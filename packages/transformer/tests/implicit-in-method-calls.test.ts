@@ -55,10 +55,13 @@ export function plus<A>(self: A, by: A, S?: Show<A>): string;
 export function plus(self: unknown, by: unknown, S: Show<any> = implicit()): unknown { return typeof self === "number" ? self + Number(by) : S.show(self); }
 export const three = 3;
 export const ops = { eq<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); } };
+export function between<A>(self: A, low: A, high: A, O: Ord<A> = implicit()): boolean {
+  return O.compare(low, self) <= 0 && O.compare(self, high) <= 0;
+}
 `;
-const HEAD = `import { type Eq, type Show, implicit } from "typesugar";
+const HEAD = `import { type Eq, type Show, comptime, implicit } from "typesugar";
 import {
-  Box, both, boxed, by, constant, each, first, kept, over, plus, put, same, shown, sortedBy, three, uniq, with2, words, wrapped,
+  Box, between, both, boxed, by, constant, each, first, kept, over, plus, put, same, shown, sortedBy, three, uniq, with2, words, wrapped,
 } from "./ops.js";
 /** @extension */
 import { ops } from "./ops.js";
@@ -98,6 +101,7 @@ const CALLS: readonly (readonly [method: string, call: string])[] = [
   [`p.same({ x: 1, name: "a" })`, `same(p, { x: 1, name: "a" })`],
   ["p.same(q, never)", "same(p, q, never)"],
   ["p.same(...([q] as const))", "same(p, ...([q] as const))"],
+  ["(2).between(...([1, 3] as const))", "between((2), ...([1, 3] as const))"],
   ["p.eq(q)", "ops.eq(p, q)"],
   ["(1).same(2)", "same((1), 2)"],
   ["two.same(2)", "same(two, 2)"],
@@ -161,6 +165,9 @@ const CALLS: readonly (readonly [method: string, call: string])[] = [
   ["p.constant([p, r])", "constant(p, [p, r])"],
   ["({ at: 1 }).shown()", "shown(({ at: 1 }))"],
   ["p.same(JSON.parse(''))", "same(p, JSON.parse(''))"],
+  // What a macro makes is a value too, other than that of one that takes the whole chain.
+  [`comptime(() => "a").shown()`, `shown(comptime(() => "a"))`],
+  [`(comptime(() => "a")).shown()`, `shown((comptime(() => "a")))`],
 ];
 
 describe("= implicit() in a call that is written as a method", () => {
@@ -442,6 +449,193 @@ describe("= implicit() in a method of an @opaque type", () => {
   });
 });
 
+describe("the function of an @opaque type's method is imported", () => {
+  const JAR = `import { type Eq, implicit } from "typesugar";
+/** @opaque readonly A[] */
+export interface Jar<A> { has(x: A): string }
+export const jarOf = <A,>(...xs: A[]): Jar<A> => xs as unknown as Jar<A>;
+export function has<A>(self: Jar<A>, x: A, E: Eq<A> = implicit()): string { return "jar " + E.equals(x, x); }
+`;
+  const resultOf = (main: string): { result: unknown; code: string } => {
+    const out = transformAll({ "bag.ts": BAG, "jar.ts": JAR, "main.ts": main });
+    expect(transformErrors(out)).toEqual({});
+    expect(typecheck(out.code)).toEqual([]);
+    const { result } = run(out.code, "main.ts", { "@typesugar/std": std });
+    return { result, code: out.code["main.ts"] };
+  };
+
+  it("under names of their own, for two types with a method of one name", () => {
+    const { result } = resultOf(`import { bagOf } from "./bag.js";
+import { jarOf } from "./jar.js";
+const has = "own", __has_ts0__ = "taken";
+export const result = [bagOf(1).has(1), jarOf(1).has(1), bagOf(1).has(2), has, __has_ts0__];
+`);
+    expect(result).toEqual([true, "jar true", false, "own", "taken"]);
+  });
+
+  it("not again, where the file has it", () => {
+    const { result, code } = resultOf(`import { bagOf, has } from "./bag.js";
+export const result = [bagOf(1).has(1), has(bagOf(1), 2)];
+`);
+    expect(result).toEqual([true, false]);
+    expect(code.match(/\bhas\b.* from/g)).toHaveLength(1);
+  });
+
+  it("after an import with no semicolon", () => {
+    const { result } = resultOf(`import { bagOf } from "./bag.js" // a bag
+export const result = bagOf(1).has(1)
+`);
+    expect(result).toBe(true);
+  });
+
+  it("in a file with no imports, before the first statement's tags", () => {
+    const { result, code } = resultOf(`"use client";
+/** @extension */
+function twice(self: number): number { return 2 * self; }
+export const has2 = (bag: import("./bag.js").Bag<number>) => bag.has((1).twice());
+export const result = has2([2] as never);
+`);
+    expect(result).toBe(true);
+    expect(code.trimStart()).toMatch(/^"use client";/);
+  });
+});
+
+/** Each as a method and as the call of the function, in a file of its own. */
+const NARROWED: Record<string, readonly [method: string, call: string]> = {
+  "a type guard": [
+    "if (pet.isCat()) return pet.same(cat); else return pet.same(dog);",
+    "if (isCat(pet)) return same(pet, cat); else return same(pet, dog);",
+  ],
+  "a type guard in a variable": [
+    "const is = pet.isCat(); return is && pet.same(cat);",
+    "const is = isCat(pet); return is && same(pet, cat);",
+  ],
+  "an assertion": [
+    "pet.mustBeCat(); return pet.same(cat);",
+    "mustBeCat(pet); return same(pet, cat);",
+  ],
+  "a call that never returns": [
+    `if (pet.kind === "dog") pet.fail(); return pet.same(cat);`,
+    `if (pet.kind === "dog") fail(pet); return same(pet, cat);`,
+  ],
+  "one that is only there for the narrower type": [
+    "return pet.isCat() && pet.purr();",
+    "return isCat(pet) && purr(pet);",
+  ],
+  "another function for each type": [
+    "return pet.isCat() ? pet.say() : pet.say();",
+    "return isCat(pet) ? cats.say(pet) : dogs.say(pet);",
+  ],
+  "a method of its own": [
+    "if (pet.isTom()) return pet.purr();",
+    "if (isTom(pet)) return pet.purr();",
+  ],
+  "an assignment": [
+    `let one = pet; if (one.kind === "cat") { one = one.toDog(); return one.same(dog); }`,
+    `let one = pet; if (one.kind === "cat") { one = toDog(one); return same(one, dog); }`,
+  ],
+  "an assignment, and one that is only there for the narrower type": [
+    `let one = pet; if (one.kind === "dog") { one = one.toCat(); return one.purr(); }`,
+    `let one = pet; if (one.kind === "dog") { one = toCat(one); return purr(one); }`,
+  ],
+};
+
+describe("a call whose value has a narrower type once others are written", () => {
+  const PETS = `import { type Eq, implicit } from "typesugar";
+export type Cat = { kind: "cat"; lives: number };
+export type Dog = { kind: "dog"; age: number };
+export interface Tom { kind: "cat"; lives: number; purr(): string }
+const eqAs = <A,>(name: string): Eq<A> =>
+  ({ equals: () => name, notEquals: () => name }) as unknown as Eq<A>;
+/** @impl Eq<Cat> */
+export const eqCat: Eq<Cat> = eqAs("cats");
+/** @impl Eq<Dog> */
+export const eqDog: Eq<Dog> = eqAs("dogs");
+/** @impl Eq<Cat | Dog> */
+export const eqPet: Eq<Cat | Dog> = eqAs("pets");
+export const cat: Cat = { kind: "cat", lives: 9 };
+export const dog: Dog = { kind: "dog", age: 3 };
+export const tom: Tom = { kind: "cat", lives: 9, purr: () => "Tom" };
+export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+export function purr(self: Cat, E: Eq<Cat> = implicit()): string { return "purr " + E.equals(self, self); }
+export function isCat(self: Cat | Dog): self is Cat { return self.kind === "cat"; }
+export function isTom(self: Cat | Dog): self is Tom { return "purr" in self; }
+export function mustBeCat(self: Cat | Dog): asserts self is Cat {
+  if (self.kind !== "cat") throw new Error("no cat");
+}
+export function fail(self: Cat | Dog): never { throw new Error("no " + self.kind); }
+export function toCat(self: Dog): Cat { return { kind: "cat", lives: self.age }; }
+export function toDog(self: Cat): Dog { return { kind: "dog", age: self.lives }; }
+/** @extension */
+export const cats = { say(self: Cat, E: Eq<Cat> = implicit()): string { return "miaow " + E.equals(self, self); } };
+/** @extension */
+export const dogs = { say(self: Dog): string { return "woof"; } };
+`;
+  const HEAD = `import {
+  type Cat, type Dog, cat, dog, tom, same, purr, isCat, isTom, mustBeCat, fail, toCat, toDog,
+} from "./pets.js";
+/** @extension */
+import { cats, dogs } from "./pets.js";
+`;
+  const files: Record<string, string> = { "pets.ts": PETS };
+  Object.values(NARROWED).forEach((written, i) => {
+    written.forEach((body, isCall) => {
+      files[`${isCall ? "call" : "method"}${i}.ts`] =
+        `${HEAD}const f = (pet: Cat | Dog) => { ${body} };
+export const result = [cat, dog, tom].map((pet) => {
+` +
+        `  try { return f(pet); } catch (error) { return String(error); }
+});
+`;
+    });
+  });
+  const out = transformAll(files);
+
+  it.each(Object.keys(NARROWED).map((name, i) => [name, i] as const))("%s", (_name, i) => {
+    const [method, call] = [`method${i}.ts`, `call${i}.ts`];
+    expect(out.diagnostics[method].filter((d) => d.startsWith("error"))).toEqual([]);
+    expect(out.code[method]).toBe(out.code[call]);
+    expect(run(out.code, method).result).toEqual(run(out.code, call).result);
+  });
+
+  it("is of a chain that can't be cut short any more", () => {
+    const main = `import { type Cat, cat, same } from "./pets.js";
+interface Home { cat?: Cat }
+/** @extension */
+function hasCat(self: Home): self is { cat: Cat } { return self.cat !== undefined; }
+declare const home: Home;
+export const found: boolean = home.hasCat() && home.cat?.same(cat);
+export const maybe: boolean = home.cat?.same(cat);
+`;
+    const { program } = writtenProgram({ "pets.ts": PETS, "main.ts": main });
+    const errors = program.getSemanticDiagnostics(
+      program.getSourceFile(path.join(ROOT, "main.ts"))
+    );
+    expect(errors.map(({ file, start }) => file!.text.slice(start).split(":")[0])).toEqual([
+      "maybe",
+    ]);
+  });
+
+  it("is given up where it goes on changing, with an error", () => {
+    const main = `import { type Eq, implicit } from "typesugar";
+interface A { a: 1 }
+interface B { b: 1 }
+/** @extension */
+const ofA = { flip(self: A, E: Eq<A> = implicit()): B { return { b: 1 }; } };
+/** @extension */
+const ofBoth = { flip(self: A | B, E: Eq<A | B> = implicit()): A { return { a: 1 }; } };
+let one: A | B = { a: 1 };
+for (let i = 0; i < 2; i++) one = one.flip();
+`;
+    const { diagnostics } = transformAll({ "main.ts": main });
+    expect(diagnostics["main.ts"]).toEqual([
+      expect.stringMatching(
+        /^error: '\.flip\(\)' leaves 'E: Eq<A \| B> = implicit\(\)' of 'ofBoth\.flip'/
+      ),
+    ]);
+  });
+});
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "__virtual_method_calls__");
 const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
@@ -461,6 +655,25 @@ function onDisk(texts: Record<string, string>) {
     readFile: (name: string) => files.get(name) ?? ts.sys.readFile(name),
     fileExists: (name: string) => files.has(name) || ts.sys.fileExists(name),
   };
+}
+
+/** The program that TypeScript has in the end for the files of `texts`. */
+function writtenProgram(texts: Record<string, string>) {
+  const disk = onDisk(texts);
+  const host: ts.CompilerHost = { ...ts.createCompilerHost(OPTIONS), directoryExists: undefined };
+  const written = new Map<string, string>();
+  host.fileExists = disk.fileExists;
+  host.getSourceFile = (name, options) =>
+    ts.createSourceFile(name, written.get(name) ?? disk.readFile(name) ?? "", options, true);
+  const make = () => ts.createProgram(disk.names, OPTIONS, host);
+  return rewriteProgramTexts(
+    make(),
+    (name) => name,
+    (found) => {
+      for (const [name, { source }] of found) written.set(name, source);
+      return make();
+    }
+  );
 }
 
 describe("where the function call can't be written, an error says to write it", () => {
@@ -504,8 +717,8 @@ export const result = one.clone().same(one);
 `;
     const said = errorOf(main);
     expect(said).toContain("[one.clone().same(one)]");
-    expect(said).toContain(
-      "Write 'same(one.clone(), one)', or give the value before the '.' a type annotation."
+    expect(said).toMatch(
+      / Give the value before the '\.' a variable of its own, with a type annotation\.$/
     );
   });
 
@@ -523,6 +736,15 @@ ${IMPORTS}export const result = extend(p).same(q, undefined);
 ${IMPORTS}export const result = extend(p).same(q);
 `;
     expect(errorOf(main)).toMatch(/^\[extend\(p\)\.same\(q\)\].* Write 'same\(p, q\)'\.$/);
+  });
+
+  it("for extend() of a namespace", () => {
+    const main = `import * as typesugar from "typesugar";
+${IMPORTS}export const result = typesugar.extend(p).same(q);
+`;
+    expect(errorOf(main)).toMatch(
+      /^\[typesugar\.extend\(p\)\.same\(q\)\].* Write 'same\(p, q\)'\.$/
+    );
   });
 
   it("in JavaScript, after a ?.", () => {
@@ -580,22 +802,7 @@ export const block = seq: { a << [p, q].uniq() } yield: { a.name };
 export const all = [
 ${calls}${chains}];
 `;
-    const disk = onDisk({ "ops.ts": OPS, "main.ts": text });
-    const host: ts.CompilerHost = { ...ts.createCompilerHost(OPTIONS), directoryExists: undefined };
-    const texts = new Map<string, string>();
-    const readFile = (name: string) => texts.get(name) ?? disk.readFile(name);
-    host.fileExists = disk.fileExists;
-    host.getSourceFile = (name, options) =>
-      ts.createSourceFile(name, readFile(name) ?? "", options, true);
-    const make = () => ts.createProgram(disk.names, OPTIONS, host);
-    const { rewrites } = rewriteProgramTexts(
-      make(),
-      (name) => name,
-      (found) => {
-        for (const [name, { source }] of found) texts.set(name, source);
-        return make();
-      }
-    );
+    const { rewrites } = writtenProgram({ "ops.ts": OPS, "main.ts": text });
     const { source, mapper } = rewrites.get(main)!;
     const wordsOf = (code: string) => {
       const start = code.indexOf("export const all");

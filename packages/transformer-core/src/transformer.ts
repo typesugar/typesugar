@@ -59,6 +59,7 @@ import {
 } from "./label-activation.js";
 
 import {
+  isDirective,
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
@@ -167,11 +168,6 @@ function invocationName(node: ts.Node): string {
   const tag = ts.getJSDocTags(node)[0];
   if (tag) return `@${tag.tagName.text}`;
   return ts.SyntaxKind[node.kind] ?? "macro";
-}
-
-/** A directive-prologue statement (`"use strict";`, `"use client";`). */
-function isDirectiveStatement(s: ts.Statement): boolean {
-  return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
 }
 
 /**
@@ -1345,7 +1341,7 @@ class MacroTransformer {
         let insertIndex = 0;
         while (
           insertIndex < cleanedStatements.length &&
-          isDirectiveStatement(cleanedStatements[insertIndex])
+          isDirective(cleanedStatements[insertIndex])
         ) {
           insertIndex++;
         }

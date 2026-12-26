@@ -582,7 +582,8 @@ const text = users.get("ann")?.label(readSuffix()).trim(); // string | undefined
 in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typeclass methods and for
 the methods of [`@opaque` types](#opaque-type-macros-pep-012).
 
-One difference is left, in `check --strict` and the editor. When the value before the `?.` isn't just a name or a
+One difference is left, in `check --strict`, the editor, and a file with a call that has an instance
+[filled in](./typeclasses.md#generic-functions-implicit). When the value before the `?.` isn't just a name or a
 property, what it assigns, tests or asserts isn't known in the call's arguments or after the call:
 
 ```typescript
