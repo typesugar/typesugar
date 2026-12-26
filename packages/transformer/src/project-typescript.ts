@@ -61,6 +61,13 @@ function newerTypeScript(configPath: unknown): NewerTypeScript | undefined {
   return known.get(config);
 }
 
+/**
+ * For the key of a cache of expansions: its version, whose library files say what the types of
+ * the expanded code are. Undefined for a project that uses TypeScript 6's.
+ */
+export const newerVersion = (configPath: unknown): string | undefined =>
+  newerTypeScript(configPath)?.version;
+
 /** What the project has, of any version. */
 function installedTypeScript(
   configPath: string

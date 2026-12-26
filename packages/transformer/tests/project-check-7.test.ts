@@ -478,7 +478,7 @@ export const broken = \`x();\n${line("AAAA")}\`;
   });
 
   it.each<[object, string]>([
-    [{ importsNotUsedAsValues: "error" }, "TS5102"],
+    [{ importsNotUsedAsValues: "error" }, "TS5023"],
     [{ target: "ES3" }, "TS6046"],
     [{ module: "None" }, "TS6046"],
   ])("fails on %o, which only TypeScript 6 has", async (options, code) => {
@@ -529,6 +529,7 @@ export const broken = \`x();\n${line("AAAA")}\`;
       // Named like the folder of installed packages, whose files 7 reads itself.
       const uses = (name: string) => `import { b } from "./${name}.js";\nexport const c = b;\n`;
       write("node_modules-list.ts", "export const b = 1;\n");
+      expect(found(await cycle())).toEqual([]);
       write("app.ts", uses("node_modules-list"));
       expect(found(await cycle())).toEqual([]);
       write("node_modules-list.ts", "export const b: number = `3`;\n");

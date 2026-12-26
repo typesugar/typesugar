@@ -11,7 +11,12 @@ valid code: a string key into the `Record<string, number>` that a `comptime` mad
 property that `includeJson<Config>()` declares and the file lacks. This covers `comptime`, `cfg`, `config.when`, and each
 macro that turns plain data into plain data, such as `includeJson`, `typeInfo` and `fieldNames`.
 
+So a `.d.ts` now says the type that your editor shows: `export const max = comptime(() => 42)` is a `number`, no longer
+`42`, and `includeJson("./data.json")` without a type argument is `unknown`. Ask for the narrower type where you want
+it: `comptime(() => 42 as const)`, `includeJson<Data>("./data.json")`.
+
 `checkAsWritten` takes the arguments that an expansion leaves out, and what the check reads for each.
 
 With TypeScript 7.1, an error that it finds while it reads `tsconfig.json`, such as `target: "ES3"` or a removed option,
-fails `check` and `build`. It was dropped.
+fails `check` and `build`. It was dropped. The cache of `typesugar run` tells the project's TypeScript 7.1 from TypeScript 6,
+and from another version of 7.1.

@@ -85,7 +85,7 @@ import {
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
-import { inProject } from "./project-typescript.js";
+import { inProject, newerVersion } from "./project-typescript.js";
 import {
   checkerKey,
   checkerKeyOf,
@@ -2803,6 +2803,7 @@ export class TransformationPipeline {
         transformerConfig: this.configInKey,
         // Undefined, and so not in the key, for TypeScript 6's.
         checker: this.checkerInKey,
+        typescript: newerVersion(this.compilerOptions.configFilePath),
       },
     });
   }
