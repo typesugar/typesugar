@@ -1422,7 +1422,8 @@ same goes for the methods of an @adt type's variants. This use was left in
 the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
-and the checks that use it).
+and the checks that use it). A call of the last kind below is reported by every
+check and build.
 
 The uses typesugar doesn't rewrite:
 1. Inside the module that declares the type. Convert there instead:
@@ -1459,6 +1460,11 @@ The uses typesugar doesn't rewrite:
 7. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
+8. A call of a method of a library's type in a project with "moduleResolution": "node10".
+   That setting doesn't read the library's exports, so there is no module to
+   import the companion function from. In tsconfig.json, for a CommonJS project:
+     "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
+     "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
 
 A value given to a type that asks for one of these members, or copied by a
 spread, is TS9230.`,
