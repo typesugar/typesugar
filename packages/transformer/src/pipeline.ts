@@ -1992,6 +1992,7 @@ export class TransformationPipeline {
   cleanup(): void {
     // Save disk transform cache if enabled
     if (this.diskCache) {
+      this.diskCache.removeUnused();
       if (this.projectFacts.size > 0) {
         this.diskCache.saveFacts(this.now().key, this.projectFacts);
       }

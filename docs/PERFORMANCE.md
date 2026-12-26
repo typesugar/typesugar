@@ -137,14 +137,15 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 
 ```
 .typesugar-cache/
+├── .gitignore                 # Keeps the folder out of git and npm packages
 └── transforms/
-    ├── .gitignore             # Keeps the folder out of git and npm packages
     ├── files.json             # What each file of the project says to all the others
     └── <hash>.json            # A file's expansion, and what it rested on
 ```
 
-Runs at the same time can share the folder. The entry of a source file that you delete or rename stays
-until you delete the folder.
+Each source file has one entry, which the next one replaces. An entry that no run has used for 30 days,
+such as that of a deleted file, goes when a run writes another. Runs at the same time can share the
+folder. A run that can't write to it goes on without it.
 
 ### In CI
 
@@ -162,7 +163,7 @@ can take longer than the second or so that it saves. For GitHub Actions:
 
 GitHub never changes a saved cache, so the key has the commit in it, and `restore-keys` takes the
 newest one there is. The key needs nothing else: an entry that no longer fits, for example after a
-new lockfile or Node version, is expanded again.
+new lockfile, or from another Node version or platform, is expanded again.
 
 - **Don't save a cache that has a secret in it.** The cache holds expanded code, and so every value that
   `comptime` read. After `comptime({ env: "read" }, () => process.env.API_TOKEN)` the token is in it.

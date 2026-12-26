@@ -46,7 +46,7 @@ import {
   serializeDiagnostic,
   writeDiagnosticSets,
 } from "./diagnostic-sets.js";
-import { initHasher } from "./cache.js";
+import { initHasher, makeCacheFolder } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
@@ -1895,9 +1895,7 @@ async function run(options: CliOptions): Promise<void> {
   // Write bundled output inside the project tree (not os.tmpdir()) so that
   // Node's ESM resolution can find `typescript` in the project's node_modules.
   const cacheDir = path.join(fileDir, ".typesugar-cache");
-  if (!fs.existsSync(cacheDir)) {
-    fs.mkdirSync(cacheDir, { recursive: true });
-  }
+  makeCacheFolder(cacheDir);
   const tempFile = path.join(cacheDir, `run-${hash}.mjs`);
 
   // Write transpiled JavaScript to temp file next to original (for import resolution)

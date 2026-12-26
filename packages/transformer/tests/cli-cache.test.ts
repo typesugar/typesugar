@@ -1,10 +1,11 @@
 /** `run` keeps transformed files for the next `run`. No other command does. */
 
 import { describe, expect, it } from "vitest";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { DiskTransformCache } from "../src/cache.js";
-import { buildInCheckout } from "../src/result-record.js";
+import { buildInCheckout, computeCacheConfigKey } from "../src/result-record.js";
 import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 
 const project = cliProjects();
@@ -26,7 +27,7 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     expect(second).toContain(HIT);
     for (const output of [first, second]) expect(output).toContain("got 2");
     // Expanded code can hold what `comptime` read: git and npm leave it out.
-    expect(fs.readFileSync(path.join(kept(dir), ".gitignore"), "utf-8")).toBe("*\n");
+    expect(fs.readFileSync(path.join(dir, ".typesugar-cache/.gitignore"), "utf-8")).toBe("*\n");
   });
 
   it("is neither written nor read with --no-cache", async () => {
@@ -67,13 +68,31 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     fs.rmSync(dir, { recursive: true });
     const same = checkOut();
     const other = project("checkout-elsewhere", FILES);
-    for (const { dir } of [same, other]) fs.cpSync(saved, kept(dir), { recursive: true });
+    for (const { dir } of [same, other]) {
+      fs.cpSync(saved, kept(dir), { recursive: true });
+      // A checkout gives every file a new time.
+      fs.utimesSync(path.join(dir, "a.ts"), new Date(0), new Date(0));
+    }
     const restored = await same.cli("run", "a.ts", "--verbose");
     expect(restored.output).toContain(HIT);
     expect(restored.output).toContain("got 2");
     const elsewhere = await other.cli("run", "a.ts", "--verbose");
     expect(elsewhere.output).not.toContain(HIT);
     expect(elsewhere.output).toContain("got 2");
+  });
+
+  it("isn't needed: a run goes on where it can't be written", async () => {
+    const { cli, dir, write } = project("unwritable", FILES);
+    write("file", "");
+    // `file` is no folder, so nothing can be made in it, whoever runs this.
+    const { output } = await cli("run", "a.ts", "--cache", "file/cache", "--verbose");
+    expect(output).toContain("got 2");
+    expect(output).toContain("0 writes");
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const folder = path.join(dir, "read-only");
+    fs.mkdirSync(folder, { mode: 0o555 });
+    expect((await cli("run", "a.ts", "--cache", "read-only")).output).toContain("got 2");
+    expect(fs.readdirSync(folder)).toEqual([]);
   });
 
   it.each(["build", "check"])("does nothing on `%s`, which says so", async (command) => {
@@ -83,6 +102,95 @@ describe.runIf(hasBuild).concurrent("the cache of `run`", { timeout: CLI_TIMEOUT
     expect(fs.existsSync(path.join(dir, ".typesugar-cache"))).toBe(false);
     expect(fs.existsSync(path.join(dir, "out/a.js"))).toBe(command === "build");
   });
+});
+
+const made = {
+  code: "code",
+  sourceMap: null,
+  record: {
+    contentHash: "h",
+    key: "k",
+    dependencies: {},
+    imports: [],
+    forAll: "",
+    installed: "",
+    answers: [],
+    notCacheable: [],
+  },
+};
+const now = {
+  key: "k",
+  hashOf: () => undefined,
+  leadsTo: () => null,
+  project: () => ({ forAll: "", installed: "", texts: "" }),
+  answer: () => "",
+};
+
+it("keeps no part of an entry when the disk is full", () => {
+  const { dir } = project("full", {});
+  const cache = new DiskTransformCache(path.join(dir, "cache"));
+  cache.set("/a.ts", made);
+  const { writeFileSync } = nodeFs;
+  nodeFs.writeFileSync = ((file: string, text: string) => {
+    writeFileSync(file, text.slice(0, 5));
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  }) as typeof writeFileSync;
+  syncBuiltinESMExports();
+  try {
+    cache.set("/a.ts", { ...made, code: "new" });
+    cache.set("/b.ts", made);
+  } finally {
+    nodeFs.writeFileSync = writeFileSync;
+    syncBuiltinESMExports();
+  }
+  expect(cache.stats.writes).toBe(1);
+  expect(cache.get("/a.ts", "h", now)?.code).toBe("code");
+  expect(cache.get("/b.ts", "h", now)).toBeUndefined();
+  expect(fs.readdirSync(path.join(dir, "cache"))).toHaveLength(2); // `.gitignore` too
+});
+
+it("drops an entry that no run has used for 30 days, and no file that isn't its own", () => {
+  const { dir } = project("unused", {});
+  const folder = path.join(dir, "cache");
+  const cache = new DiskTransformCache(folder);
+  cache.set("/used.ts", made);
+  cache.set("/gone.ts", made);
+  const killed = "0123456789abcdef.json.42.tmp";
+  for (const name of ["data.json", killed]) fs.writeFileSync(path.join(folder, name), "{}");
+  const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+  for (const name of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, name), old, old);
+
+  const next = new DiskTransformCache(folder);
+  expect(next.get("/used.ts", "h", now)).toBeDefined();
+  next.removeUnused();
+  expect(fs.readdirSync(folder)).toHaveLength(5); // Nothing was written.
+  next.set("/new.ts", made);
+  next.removeUnused();
+  expect(next.get("/used.ts", "h", now)).toBeDefined();
+  expect(next.get("/new.ts", "h", now)).toBeDefined();
+  expect(next.get("/gone.ts", "h", now)).toBeUndefined();
+  const left = fs.readdirSync(folder);
+  expect(left).toHaveLength(4);
+  expect(left).toEqual(expect.arrayContaining([".gitignore", "data.json"]));
+});
+
+it("is of one platform and one version of Node", () => {
+  const key = () => computeCacheConfigKey({});
+  const here = key();
+  for (const [name, other] of [
+    ["platform", "other"],
+    ["arch", "other"],
+    ["version", "v0.0.1"],
+  ] as const) {
+    const real = Object.getOwnPropertyDescriptor(process, name)!;
+    Object.defineProperty(process, name, { ...real, value: other });
+    try {
+      expect(key(), name).not.toBe(here);
+    } finally {
+      Object.defineProperty(process, name, real);
+    }
+  }
+  expect(key()).toBe(here);
 });
 
 it("of 0.5.0 goes, and nothing else in the folder", () => {

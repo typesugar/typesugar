@@ -332,6 +332,31 @@ export interface DiskCacheEntry {
   timestamp: number;
 }
 
+/** typesugar's own folder in a project. */
+const OWN_FOLDER = ".typesugar-cache";
+
+/**
+ * Makes `folder`, for expanded code. That has what `comptime` read, which can be a secret, so
+ * git and npm are to leave it out: all of `.typesugar-cache`, or a folder of another name if it
+ * is empty. One with something in it is the user's, who decides.
+ */
+export function makeCacheFolder(folder: string): void {
+  fs.mkdirSync(folder, { recursive: true });
+  const parts = folder.split(path.sep);
+  const own = parts.lastIndexOf(OWN_FOLDER);
+  const ignored = own < 0 ? folder : parts.slice(0, own + 1).join(path.sep);
+  const ignore = path.join(ignored, ".gitignore");
+  if (own < 0 ? fs.readdirSync(folder).length === 0 : !fs.existsSync(ignore)) {
+    fs.writeFileSync(ignore, "*\n", "utf-8");
+  }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+/** An entry that no run has used for so long goes: its source file may be gone, or renamed. */
+const KEPT_UNUSED = 30 * DAY;
+/** An entry, or what a run that was killed left of one. */
+const ENTRY = /^([0-9a-f]{16}|files)\.json(\.\d+\.tmp)?$/;
+
 /**
  * Expansions kept between runs, one file for each source file, in
  * `.typesugar-cache/transforms/<hash of its path>.json`.
@@ -392,7 +417,33 @@ export class DiskTransformCache {
       return undefined;
     }
     this.stats.hits++;
+    this.markUsed(this.entryPath(fileName));
     return entry;
+  }
+
+  /** The time of an entry's file says when it was last used, to the day. */
+  private markUsed(file: string): void {
+    try {
+      const now = new Date();
+      if (now.getTime() - fs.statSync(file).mtimeMs > DAY) fs.utimesSync(file, now, now);
+    } catch {
+      // A read-only folder: nothing is removed from it either.
+    }
+  }
+
+  /** Removes the entries that no run has used for 30 days. Only after a write: else none is new. */
+  removeUnused(): void {
+    if (this.stats.writes === 0) return;
+    try {
+      for (const name of fs.readdirSync(this.cacheDir)) {
+        const file = path.join(this.cacheDir, name);
+        if (ENTRY.test(name) && Date.now() - fs.statSync(file).mtimeMs > KEPT_UNUSED) {
+          fs.rmSync(file, { force: true });
+        }
+      }
+    } catch {
+      // Another run removed it first, or it can't be removed: the next one tries again.
+    }
   }
 
   /**
@@ -441,10 +492,7 @@ export class DiskTransformCache {
   private write(file: string, text: string): boolean {
     const part = `${file}.${process.pid}.tmp`;
     try {
-      // Expanded code has what `comptime` read, so a new folder is kept out of git and npm.
-      if (fs.mkdirSync(this.cacheDir, { recursive: true }) !== undefined) {
-        fs.writeFileSync(path.join(this.cacheDir, ".gitignore"), "*\n", "utf-8");
-      }
+      makeCacheFolder(this.cacheDir);
       fs.writeFileSync(part, text, "utf-8");
       fs.renameSync(part, file);
       return true;
