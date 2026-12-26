@@ -49,7 +49,7 @@ import {
   opaqueTagType,
 } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
-import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
+import { isHiddenByNode10, packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases
@@ -204,7 +204,9 @@ function deriveDtsOpaqueRewrite(
   // EXPORTED names, which is what a consumer imports.
   const methods = new Map<string, string>();
   const constructors = new Map<string, ConstructorRewrite>();
-  const exported = sourceModule === undefined ? [] : getModuleExportSymbols(checker, dtsFile);
+  const isHidden = sourceModule === undefined && isHiddenByNode10(program, dtsFile);
+  const exported =
+    sourceModule === undefined && !isHidden ? [] : getModuleExportSymbols(checker, dtsFile);
   for (const [name, symbol] of exported) {
     const declarations = symbol.declarations ?? [];
     const fn = declarations.find(ts.isFunctionDeclaration);
@@ -252,8 +254,9 @@ function deriveDtsOpaqueRewrite(
     // With no module to import from, there is nothing that would be imported.
     sourceModule: sourceModule ?? dtsFile.fileName,
     declarationFile: dtsFile.fileName,
-    methods: methods.size > 0 ? methods : undefined,
-    constructors: constructors.size > 0 ? constructors : undefined,
+    methods: methods.size > 0 && !isHidden ? methods : undefined,
+    unreachableMethods: methods.size > 0 && isHidden ? new Set(methods.keys()) : undefined,
+    constructors: constructors.size > 0 && !isHidden ? constructors : undefined,
     accessors:
       value?.reads === "representation" ? new Map([["value", { kind: "identity" }]]) : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.

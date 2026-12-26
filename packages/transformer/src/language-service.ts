@@ -36,6 +36,7 @@ import {
   getDiagnosticSuppressionRules,
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
+  TS9228,
   UNUSED_EXPECT_ERROR,
   directiveAbove,
   lineCoveredBy,
@@ -1287,7 +1288,10 @@ function init(modules: { typescript: typeof ts }) {
       const macroDiags = convertMacroDiagnostics(rawDiags, normalizedFileName).filter(
         (d) => d.category !== tsModule.DiagnosticCategory.Suggestion
       );
-      const combined = [...mapped, ...macroDiags];
+      // The macros can have reported a member that wasn't erased already.
+      const isReported = (d: ts.Diagnostic): boolean =>
+        d.code === TS9228.code && macroDiags.some((m) => m.code === d.code && m.start === d.start);
+      const combined = [...mapped.filter((d) => !isReported(d)), ...macroDiags];
 
       if (combined.length > 0 || suppressionFiltered.length < diagnostics.length) {
         const suppressedCount = diagnostics.length - suppressionFiltered.length;
