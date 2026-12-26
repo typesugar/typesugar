@@ -71,7 +71,7 @@ class ModuleScan {
   /** Is it in the last of them? */
   private isInDeclared = false;
 
-  constructor(private readonly text: string) {
+  constructor(text: string) {
     this.scanner = ts.createScanner(
       ts.ScriptTarget.Latest,
       /* skipTrivia */ true,
