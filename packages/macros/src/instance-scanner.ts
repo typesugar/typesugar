@@ -715,14 +715,13 @@ export class InstanceScanner {
         ts.isClassDeclaration(decl) ||
         ts.isTypeAliasDeclaration(decl)
       ) {
-        const typeName = exportedCompanionOwner(sym, decl, exportName);
-        if (typeName === undefined) continue;
+        if (!exportsCompanions(sym)) continue;
         results.push(
           ...deriveCompanionInstances(
             typeChecker,
             resolvedSym,
             decl,
-            typeName,
+            exportName,
             resolvedPath,
             this.scanProgram,
             this.checkerFailed
@@ -1386,23 +1385,14 @@ export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
 }
 
 /**
- * The name by which a module exports the companions of the type `decl`, which it exports as
- * `exportName` through `exported`. Undefined if it exports the type and no value: the companion
- * is a namespace beside the type, which `export type { Money }` leaves out, and `export default
- * interface Money` too: its own module exports that one as `Money`. In a declaration file `export
- * { type Money }` says what declaration emit saw, before there was a companion.
+ * Does a module that exports a type through `exported` export its companions too? They are a
+ * namespace beside the type, a value, which `export type { Money }` leaves out. In a declaration
+ * file `export { type Money }` says what declaration emit saw, before there was a companion.
  */
-export function exportedCompanionOwner(
-  exported: ts.Symbol,
-  decl: ts.Declaration,
-  exportName: string
-): string | undefined {
-  const isOnlyType = (d: ts.Declaration): boolean =>
-    ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile;
-  if (exported.declarations?.some(isOnlyType)) return undefined;
-  const isDefault = ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Default;
-  if (!ts.isInterfaceDeclaration(decl) || !isDefault) return exportName;
-  return exported.flags & ts.SymbolFlags.Alias ? undefined : decl.name.text;
+export function exportsCompanions(exported: ts.Symbol): boolean {
+  return !exported.declarations?.some(
+    (d) => ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile
+  );
 }
 
 /**
