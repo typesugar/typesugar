@@ -109,7 +109,7 @@ import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
-import { returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
+import { derivesMethod, returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -834,11 +834,15 @@ function rewrittenCall(
   call: MethodCall,
   receiverType: ts.Type
 ): RewrittenCall | undefined {
-  return (
-    rewrittenExtendCall(ctx, call) ??
-    rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType) ??
-    rewrittenSugarCall(ctx, call, receiverType)
-  );
+  const extended = rewrittenExtendCall(ctx, call);
+  if (extended) return extended;
+  const extension = rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType);
+  if (!extension) return rewrittenSugarCall(ctx, call, receiverType);
+  // Which of the two `extend(p).show()` calls, where a function `show` is in scope too, depends on
+  // whether the instance is there yet: it isn't above the `@derive(Show)` of a type in a function.
+  const { expression: receiver, name } = call.expression;
+  const isExtend = extendedValue(ctx.typeChecker, receiver) !== undefined;
+  return isExtend && derivesMethod(ctx, receiverType, name.text) ? {} : extension;
 }
 
 /**
@@ -851,7 +855,7 @@ function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): Rewritten
   const value = extendedValue(checker, extended);
   if (!value) return undefined;
   const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(value));
-  const found = instanceExtended(ctx, type, name.text);
+  const found = instanceExtended(ctx, type, name.text, call);
   if (!found) return undefined;
   const { typeclass, instance } = found;
   if (instance.kind === "ambiguous") return {};

@@ -3225,15 +3225,17 @@ function extendWithoutMethodMessage(
 /**
  * The instance whose method `extend(value).method()` calls, for a value of type `valueType` (a
  * literal's base type), and its typeclass by identity. Undefined when no typeclass that declares
- * the method has one: the call is then what `value.method()` is.
+ * the method has one: the call is then what `value.method()` is. `call` is where it is asked for:
+ * a `@derive` further down in the file counts if its instance is there when the call runs.
  */
 export function instanceExtended(
   ctx: MacroContext,
   valueType: ts.Type,
-  method: string
+  method: string,
+  call: ts.CallExpression
 ): { typeclass: TypeclassRef; instance: NonNullable<ResolutionResult> } | undefined {
   for (const { typeclass } of getTypeclassesDeclaringMethod(ctx.program, method)) {
-    const instance = resolveInstance(ctx, typeclass, valueType);
+    const instance = resolveInstance(ctx, typeclass, valueType, undefined, undefined, call);
     if (instance) return { typeclass, instance };
   }
   return undefined;
@@ -3310,7 +3312,7 @@ export const extendMacro = defineExpressionMacro({
     // would blindly win. The emitted call references that resolved instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    const found = valueType && instanceExtended(ctx, valueType, methodName);
+    const found = valueType && instanceExtended(ctx, valueType, methodName, callExpr);
     if (found) {
       const { typeclass, instance } = found;
       if (instance.kind === "ambiguous") {

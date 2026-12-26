@@ -765,6 +765,13 @@ function typeDerivesTypeclass(
   return undefined;
 }
 
+/** Is there, or will there be, a `@derive` instance for `type` that has a method `name`? */
+export function derivesMethod(ctx: MacroContextImpl, type: ts.Type, name: string): boolean {
+  return getTypeclassesDeclaringMethod(ctx.program, name).some(
+    ({ typeclass }) => typeDerivesTypeclass(ctx, type, typeclass) !== undefined
+  );
+}
+
 /**
  * Does the current file itself bind `name` at `location` -- through an import
  * or a local declaration, not a lib/ambient global -- and (when

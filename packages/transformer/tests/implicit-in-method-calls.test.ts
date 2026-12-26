@@ -1409,6 +1409,42 @@ export const shown = [extend(point).show().pad(), extend(point).show().told()];
     ]);
   });
 
+  it("so is a method after `extend()` above the `@derive` of the value's type", async () => {
+    const lib = `export function show(self: { n: number }): number { return self.n; }
+export function pad(self: number): string { return "0" + self; }
+`;
+    const using = (method: string) => `import "typesugar/required";
+import { extend, type Show } from "typesugar";
+import { pad, show } from "./lib.js";
+const calls = (a: Above) => extend(a).show().${method}();
+const reads = () => shown.${method}();
+/** @derive(Show) */
+interface Above { n: number }
+const above: Above = { n: 1 };
+const shown = extend(above).show();
+const inFunction = () => {
+  const reads = () => shown.${method}();
+  /** @derive(Show) */
+  interface Inside { n: number; isIn: boolean }
+  const inside: Inside = { n: 2, isIn: true };
+  const shown = extend(inside).show();
+  return reads();
+};
+console.log(calls(above), reads(), inFunction(), above.show().pad());
+`;
+    // The instance's method gives a string. The function `show` gives a number.
+    const right = project("extend-above", { "lib.ts": lib, "main.ts": using("toUpperCase") });
+    for (const command of ["check", "build"]) expect((await right.cli(command)).output).toBe("");
+    const said = "ABOVE(N = 1) ABOVE(N = 1) INSIDE(N = 2, ISIN = TRUE) 01\n";
+    expect((await right.cli("run", "main.ts")).stdout).toBe(said);
+    const wrong = project("extend-above-wrong", { "lib.ts": lib, "main.ts": using("pad") });
+    expect(found((await wrong.cli("check")).output)).toEqual([
+      "main.ts(11,23) TS9999",
+      "main.ts(4,29) TS9999",
+      "main.ts(5,21) TS9999",
+    ]);
+  });
+
   it("a call on what a label gives is an error that says what to write", async () => {
     const own = `import { type Either } from "@typesugar/fp";
 export function plus(self: number, n: number): number { return self + n; }
