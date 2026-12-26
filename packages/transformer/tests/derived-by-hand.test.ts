@@ -444,6 +444,18 @@ P.Show.show({ r: 1 })./*!TS2339*/loud();
 export function twice(v: { r: number }): number { return v.r * 2; }
 made(1)./*!TS2339*/twice();
 `,
+  // As written, `Price` is the number.
+  "extension-of-hidden.ts": `import type { Eq } from "typesugar";
+const Price = 1;
+/** @extension */
+export function keys(v: object): string[] { return Object.keys(v); }
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Price { n: number }
+  export const all = Price./*!TS2339*/keys();
+}
+export const one: number = Price;
+`,
   "operator.ts": `import type { Destructure, Numeric } from "@typesugar/std";
 import "@typesugar/std/syntax/numeric/ops";
 /** @derive(Destructure) */
@@ -649,6 +661,9 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
       ),
       expect.stringMatching(
         /^typesugar didn't call the extension 'twice' here: .* a type annotation\.$/
+      ),
+      expect.stringMatching(
+        /^typesugar didn't call the extension 'keys' here: .* a type annotation\.$/
       ),
       expect.stringMatching(/^typesugar didn't call the instance's method .* a type annotation\.$/),
     ]);

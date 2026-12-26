@@ -30,16 +30,16 @@ export let last = 1;
 export interface Plain { n: number }
 `;
 
-/** Code that uses one, by what it uses. */
+/** Code that uses one, by what it uses. Each names it in its own way: the names are those of all files. */
 const USES = {
   companion: `import { Vec } from "./lib.js"; export const all = Vec.Eq;`,
   "companion of a class": `import { Box } from "./lib.js"; export const all = [Box];`,
-  "renamed import": `import { Vec as V } from "./lib.js"; export const all = V.Eq;`,
-  "default import": `import V from "./types that derive.js"; export const all = V.Eq;`,
+  "renamed import": `import { Vec as Renamed } from "./lib.js"; export const all = Renamed.Eq;`,
+  "default import": `import Given from "./types that derive.js"; export const all = Given.Eq;`,
   "import with `=`": `import * as lib from "./lib.js"; import V = lib.Shop.Item; export type All = V;`,
   "default of a module": `import * as lib from "./types that derive.js"; export const all = [lib.default];`,
   "renamed export": `import * as lib from "./exported again.js"; export const all = [lib.B];`,
-  "exported module": `import * as lib from "./exported again.js"; export const all = [lib.lib];`,
+  "exported module": `import * as lib from "./exported again.js"; export const all = [lib.whole];`,
   "module that exports all of another": `import * as lib from "./exports all.js"; export const all = lib;`,
   constructor: `import { Pt } from "./lib.js"; export const all = [1].map(Pt);`,
   "constructor, with new": `import { Pt } from "./lib.js"; export const all = new Pt(1);`,
@@ -80,11 +80,11 @@ export type All = Round;`,
 export type Shape = { kind: "Round"; r: number } | { kind: "Dot" };
 Round = 1;`,
   "namespace that has one of its own": `import type { Eq } from "typesugar";
-namespace Own {
+namespace Around {
   /** @derive(Eq) */
   interface Item { n: number }
 }
-export const all = Own;`,
+export const all = Around;`,
   "name of a global": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 interface Map { n: number }
@@ -128,7 +128,7 @@ export type All = Own;`,
   "class of itself, which derives nothing": `export class Box { static all() { return this; } }`,
   "module that exports itself": `export * from "./module that exports itself.js"; import * as lib from "./module that exports itself.js"; export const all = lib;`,
   "type, as a value": `import { Plain } from "./lib.js"; export const all = Plain;`,
-  "exported again": `export { Vec, Pt, Shop, Box as B } from "./lib.js"; export * from "./lib.js"; export * as lib from "./lib.js";`,
+  "exported again": `export { Vec, Pt, Shop, Box as B } from "./lib.js"; export * from "./lib.js"; export * as whole from "./lib.js";`,
   "types that derive": `import type { Eq } from "typesugar";
 /** @derive(Eq) */
 export interface Own { n: number }
