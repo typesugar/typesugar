@@ -31,6 +31,7 @@ import {
   isJSDocTagAtLineStart,
   packageNameOfFile,
   scanImportsForScope,
+  sourceTextOf,
 } from "@typesugar/core";
 import {
   contractLabelKindIn,
@@ -533,7 +534,7 @@ function writtenRequires(program: ts.Program, fn: SummarisedFunction): CalleeReq
     conditions: contract.requires.map(({ expression: written, message }) => ({
       expression: readable(program, written, parameters),
       written,
-      text: written.getText().replace(/\s+/g, " "),
+      text: sourceTextOf(written).replace(/\s+/g, " "),
       ...(message !== undefined && { message }),
     })),
   };

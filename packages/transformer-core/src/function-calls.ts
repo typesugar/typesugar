@@ -2,11 +2,14 @@
  * Calls of extensions, written as the calls of functions that they are: `p.same(q)` is
  * `same(p, q)` in the text that TypeScript parses.
  *
- * For a file with a call of a function with an `= implicit()` parameter. Which instance goes
+ * For a file with an extension that has an `= implicit()` parameter. Which instance goes
  * there is decided by what TypeScript infers for the call: `A` in
  * `same<A>(self: A, other: A, E: Eq<A> = implicit())`. For `p.same(q)` it infers nothing, as it
  * knows no such method, and a call that the transformer makes is none that it can be asked
  * about. So the call is in the program as one of the function, and gets what that gets.
+ *
+ * And for a file with one that is a type guard or an assertion, or returns `never`: which
+ * instance the calls after it get, here and in other files, is decided by the type it leaves.
  *
  * It is a rewrite of the text (CLAUDE.md), as the one of label expressions is, for the same
  * reason: it has to be there before the program is. What each call is comes from the types of the
@@ -36,7 +39,6 @@ import {
   extensionCallSite,
   type ExtensionCallSite,
   extensionCallsOf,
-  extensionCallSignatures,
   importClauseBindings,
   isMethodCall,
   localExtensionDeclarations,
@@ -44,7 +46,7 @@ import {
   type MethodCall,
   operatorActivation,
 } from "@typesugar/macros";
-import { ChainTypes, chainLinkText, type CheckedStart } from "./chain-start.js";
+import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
 import {
   companionFor,
@@ -70,21 +72,16 @@ type Answer =
   /** TypeScript has no type for what it is called on, so far. */
   | "unknown";
 
-/**
- * What to ask about a program's calls, each once the one before finds nothing: those not decided
- * whose type is known, the others of them, and whether each is still what it was found to be.
- */
-const STEPS = ["known", "rest", "again"] as const;
-type Step = (typeof STEPS)[number];
-
-/** How often a call can become another one: that of `x = x.flip()` in a loop could go on. */
-const MAX_CHANGES = 3;
+/** How often a call can be found to be another one: that of `x = x.flip()` in a loop could go on. */
+const MAX_CHANGES = 4;
 
 /** A piece of the written text. */
 interface Piece {
   readonly text: string;
   /** Where it is from: each character of a copy, or all of what is `made` for the place. */
   readonly from: number;
+  /** Where what it is written for ends in the source, where that is something. */
+  readonly to?: number;
   readonly kind: "copy" | "moved" | "made";
   readonly at: number;
 }
@@ -109,40 +106,42 @@ interface KnownFile {
  */
 export class FunctionCalls {
   private readonly files = new Map<string, KnownFile>();
-  private readonly mayHaveAny: boolean;
+  private isPrepared = false;
 
   constructor(
-    program: ts.Program,
     private readonly isProjectFile: (file: ts.SourceFile) => boolean,
     /** Loads the macros of the program: `extend(p)` is no value to call a function with. */
     private readonly prepare: () => void
-  ) {
-    // An `= implicit()` is in a source, never in a declaration file.
-    this.mayHaveAny = program
-      .getSourceFiles()
-      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
-  }
+  ) {}
 
   /**
    * The files with calls that `program` tells the function of and that aren't written yet.
    * The next program is to have those texts. None: `program` is the last one.
    */
   next(program: ts.Program): Map<ts.SourceFile, WrittenFile> {
-    if (!this.mayHaveAny) return new Map();
-    if (this.files.size === 0) this.prepare();
-    const searches = this.searchesIn(program);
-    for (const step of STEPS) {
-      const found = new Map<ts.SourceFile, WrittenFile>();
-      for (const { known, calls, search } of searches) {
-        const written = calls.next(search, step);
-        if (!written) continue;
-        known.before = known.text;
-        known.text = written.source;
-        found.set(search.file, written);
-      }
-      if (found.size > 0) return found;
+    const found = new Map<ts.SourceFile, WrittenFile>();
+    for (const { known, calls, search } of this.searchesIn(program)) {
+      const written = calls.next(search);
+      if (!written) continue;
+      known.before = known.text;
+      known.text = written.source;
+      found.set(search.file, written);
     }
-    return new Map();
+    return found;
+  }
+
+  private callsOf(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
+    const named = methodCallsOf(file);
+    if (named.size === 0) return undefined;
+    const { names, isNeeded } = extensionNames(program, file, named);
+    if (!isNeeded) return undefined;
+    if (!this.isPrepared) this.prepare();
+    this.isPrepared = true;
+    return CallsOfFile.in(
+      program,
+      file,
+      [...names].flatMap((name) => named.get(name) ?? [])
+    );
   }
 
   /** The files of `program` that have such calls. */
@@ -158,7 +157,7 @@ export class FunctionCalls {
             `typesugar can't give TypeScript the text that it wrote for ${file.fileName}`
           );
         }
-        known = { text: file.text, calls: CallsOfFile.in(program, file) };
+        known = { text: file.text, calls: this.callsOf(program, file) };
         this.files.set(file.fileName, known);
       }
       const { calls } = known;
@@ -176,8 +175,6 @@ interface Start {
 
 /** The method calls of a file, by the text that they were found in. */
 class CallsOfFile {
-  /** Those that aren't decided. */
-  private readonly open: Set<MethodCall>;
   private readonly callees = new Map<MethodCall, Callee>();
   /** How the chain after a `?.` starts, by the link with it. */
   private readonly starts = new Map<ChainLink, Start>();
@@ -186,77 +183,46 @@ class CallsOfFile {
 
   private constructor(
     private readonly base: ts.SourceFile,
-    /** Those that may be of an extension, the ones inside another first. */
+    /** Those that may be of an extension. */
     private readonly calls: readonly MethodCall[],
     private readonly bindings: () => FileBindingCache
   ) {
-    this.open = new Set(calls);
     this.text = new CallText(base, this.callees, this.starts, []);
   }
 
-  /** Undefined for a file with no call of a function with an `= implicit()` parameter. */
-  static in(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
-    const named = methodCallsOf(file);
-    if (named.size === 0) return undefined;
-    const { all, implicit, hasGuard } = extensionNames(program, file, named);
-    if (implicit.size === 0) return undefined;
+  static in(program: ts.Program, file: ts.SourceFile, named: readonly MethodCall[]): CallsOfFile {
     let made: FileBindingCache | undefined;
     const bindings = (): FileBindingCache => (made ??= new FileBindingCache(file));
     const search = new CallSearch(program, file, bindings);
-    const calls = [...all]
-      .flatMap((name) => named.get(name) ?? [])
-      .filter((call) => search.canBeExtension(call))
-      .sort((a, b) => a.end - b.end);
-    const isNeeded = calls.some(
-      (call) => implicit.has(call.expression.name.text) && search.mayGetImplicit(call, hasGuard)
-    );
-    return isNeeded ? new CallsOfFile(file, calls, bindings) : undefined;
+    const calls = named.filter((call) => search.canBeExtension(call));
+    return new CallsOfFile(file, calls, bindings);
   }
 
   searchIn(program: ts.Program, file: ts.SourceFile): CallSearch {
     return new CallSearch(program, file, this.bindings);
   }
 
-  next(search: CallSearch, step: Step): WrittenFile | undefined {
-    const isChanged =
-      step === "again"
-        ? [this.askAgain(search), this.findStarts(search, true)].includes(true)
-        : this.askOpen(search, step === "known");
+  next(search: CallSearch): WrittenFile | undefined {
+    const isChanged = [this.findCallees(search), this.findStarts(search)].includes(true);
     if (isChanged) {
-      if (step !== "again") this.findStarts(search, false);
       const imports = this.bindings().getPendingImports();
       this.text = new CallText(this.base, this.callees, this.starts, imports);
       return { original: this.base.text, ...this.text.written() };
     }
-    if (step === "again" && this.callees.size > 0) {
+    if (this.callees.size > 0) {
       const qualifiers = [...this.callees.values()].flatMap((c) => (c.member ? [c.root] : []));
       recordWrittenCalls(search.file, {
         qualifiers: new Set(qualifiers),
         chains: this.text.chains,
+        source: this.base.text,
+        rangeOf: (start, end) => this.text.rangeOf(start, end),
       });
     }
     return undefined;
   }
 
-  /** Is there a call that wasn't decided and is one of a function? */
-  private askOpen(search: CallSearch, isWaiting: boolean): boolean {
-    let isFound = false;
-    for (const call of this.open) {
-      // `xs.map((x) => x.kept()).same(ys)`: an array of something, so far.
-      if (isWaiting && this.hasOpen(call.expression.expression)) continue;
-      const node = callsByName(search.file).get(this.text.nameOf(call));
-      const answer = node ? search.calleeOf(node as MethodCall, isWaiting) : "none";
-      if (answer === "unknown") continue;
-      this.open.delete(call);
-      if (answer === "none") continue;
-      this.callees.set(call, answer);
-      isFound = true;
-    }
-    return isFound;
-  }
-
-  /** Is there a call that is another one, by the types there are with the others written? */
-  private askAgain(search: CallSearch): boolean {
+  /** Finds what each call is, by the types there are with the others written. Is one another now? */
+  private findCallees(search: CallSearch): boolean {
     let isChanged = false;
     for (const call of this.calls) {
       const before = this.callees.get(call);
@@ -269,7 +235,6 @@ class CallsOfFile {
       const after = answer === "none" ? undefined : answer;
       if (after?.root === before?.root && after?.member === before?.member) continue;
       this.count(call);
-      this.open.delete(call);
       // One that goes on changing is left as it is, and the transformer says what is wrong with it.
       if (after && this.canChange(call)) this.callees.set(call, after);
       else this.callees.delete(call);
@@ -286,31 +251,32 @@ class CallsOfFile {
     this.changes.set(node, (this.changes.get(node) ?? 0) + 1);
   }
 
-  private hasOpen(receiver: ts.Expression): boolean {
-    for (const call of this.open) {
-      if (call.pos >= receiver.pos && call.end <= receiver.end) return true;
-    }
-    return false;
-  }
-
-  /** Finds the starts of the chains of the calls, the known ones only `again`. Is there another? */
-  private findStarts({ program, file }: CallSearch, again: boolean): boolean {
+  /** Finds how the chains of the calls start. Is one another now? */
+  private findStarts({ program, file }: CallSearch): boolean {
     const checker = program.getTypeChecker();
     const typeOf = (e: ts.Expression): ts.Type | undefined => {
       const node = this.text.expressionIn(file, e);
-      const type = node && checker.getTypeAtLocation(node);
-      return type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) ? type : undefined;
+      return node && checker.getTypeAtLocation(node);
     };
     const types = new ChainTypes(program, checker, ts.factory, typeOf, {
       has: (call) => this.callees.has(call as MethodCall),
     });
     let isChanged = false;
-    for (const call of this.callees.keys()) {
-      const question = questionBefore(call, this.callees);
-      const before = question && this.starts.get(question);
-      if (!question || (before && !(again && this.canChange(question)))) continue;
-      const start = types.checkedStart(call, question.expression, typeOf);
+    for (const [question, call] of lastCalls(this.callees)) {
+      if (!this.canChange(question)) continue;
+      const { expression: value } = question;
+      const started = this.text.last.get(question);
+      const written = started && callsByName(file).get(this.text.nameOf(started));
+      // Once the start is written, the value is asked about after it, where it is there.
+      const isMissing = written !== undefined && isCutShort(checker, written);
+      const start = types.checkedStart(call, value, (e) => {
+        const type = typeOf(e);
+        return type && isMissing && e === value
+          ? checker.getNullableType(type, ts.TypeFlags.Undefined)
+          : type;
+      });
       const text = start && chainLinkText(ts.factory.createIdentifier("f"), start, this.base);
+      const before = this.starts.get(question);
       if (before && before.text === text) continue;
       this.starts.set(question, { start, text });
       this.count(question);
@@ -318,6 +284,17 @@ class CallsOfFile {
     }
     return isChanged;
   }
+}
+
+/** The last call after each `?.`, which has the start of the chain. */
+function lastCalls(written: ReadonlyMap<MethodCall, unknown>): Map<ChainLink, MethodCall> {
+  const last = new Map<ChainLink, MethodCall>();
+  for (const call of written.keys()) {
+    const question = questionBefore(call, written);
+    const other = question && last.get(question);
+    if (question && (!other || other.end < call.end)) last.set(question, call);
+  }
+  return last;
 }
 
 /**
@@ -377,30 +354,28 @@ function callsByName(file: ts.SourceFile): ReadonlyMap<number, ts.CallExpression
 
 /**
  * The names of methods that `file` may have an extension for, by its imports, its own
- * declarations and the `@opaque` types of the program, and those of them with an
- * `= implicit()` parameter. More than there are: what a call is decided by is `CallSearch`.
- * `hasGuard`: does TypeScript narrow by a call of one, or know that nothing after it is reached?
+ * declarations and the `@opaque` types of the program. More than there are: what a call is
+ * decided by is `CallSearch`.
+ *
+ * `isNeeded`: does TypeScript have to know the call of one of them, for what goes to its
+ * `= implicit()` parameter or for the types after it (`if (u.isCat()) …`)? Not asked for the
+ * files that use this one: what a file becomes is to depend on what it reads, and on nothing else.
  */
 function extensionNames(
   program: ts.Program,
   file: ts.SourceFile,
   named: ReadonlyMap<string, unknown>
-): {
-  readonly all: ReadonlySet<string>;
-  readonly implicit: ReadonlySet<string>;
-  readonly hasGuard: boolean;
-} {
+): { readonly names: ReadonlySet<string>; readonly isNeeded: boolean } {
   const checker = program.getTypeChecker();
-  const all = new Set<string>();
-  const implicit = new Set<string>();
-  let hasGuard = false;
+  const names = new Set<string>();
+  let isNeeded = false;
   const add = (name: string, type: ts.Type): void => {
     const signatures = type.getCallSignatures();
     if (signatures.length === 0) return;
-    all.add(name);
-    if (signatures.some((signature) => mayRunImplicit(checker, signature))) implicit.add(name);
-    hasGuard ||= signatures.some(
+    names.add(name);
+    isNeeded ||= signatures.some(
       (signature) =>
+        mayRunImplicit(checker, signature) ||
         checker.getTypePredicateOfSignature(signature) !== undefined ||
         (signature.getReturnType().flags & ts.TypeFlags.Never) !== 0
     );
@@ -417,9 +392,7 @@ function extensionNames(
   };
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
-    const { importClause } = statement;
-    if (!importClause || importClause.isTypeOnly) continue;
-    importClauseBindings(importClause).forEach(addValue);
+    if (statement.importClause) importClauseBindings(statement.importClause).forEach(addValue);
   }
   for (const { name } of localExtensionDeclarations(file)) addValue(name);
   for (const entry of programTypeRewrites({ program })) {
@@ -429,7 +402,7 @@ function extensionNames(
       if (type) add(method, type);
     }
   }
-  return { all, implicit, hasGuard };
+  return { names, isNeeded };
 }
 
 /** What the method calls of a file are, by the types of a program. */
@@ -437,8 +410,6 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
-  /** The signatures of what a call was found to be one of. */
-  private readonly signatures = new Map<ts.Node, readonly ts.Signature[]>();
 
   constructor(
     readonly program: ts.Program,
@@ -476,10 +447,9 @@ class CallSearch {
     );
   }
 
-  /** `isWaiting`: may another call, which isn't written yet, say more of the type? */
-  calleeOf(call: MethodCall, isWaiting = false): Answer {
+  calleeOf(call: MethodCall): Answer {
     const { checker } = this;
-    return this.ask(extensionCallSite(call), call.expression.expression, isWaiting, (receiver) =>
+    return this.ask(extensionCallSite(call), call.expression.expression, (receiver) =>
       linkedType(checker, call.expression, checker.getTypeAtLocation(receiver))
     );
   }
@@ -488,39 +458,22 @@ class CallSearch {
   calleeOfWritten(call: ts.CallExpression, method: string): Answer {
     const { arguments: args } = call;
     const argumentCount = args.some(ts.isSpreadElement) ? undefined : args.length;
-    return this.ask({ method, argumentCount, at: call }, args[0], false, (receiver) =>
+    return this.ask({ method, argumentCount, at: call }, args[0], (receiver) =>
       this.checker.getTypeAtLocation(receiver)
     );
-  }
-
-  /** Is `call` one of a function with an `= implicit()` parameter, or can it come to be with others written? */
-  mayGetImplicit(call: MethodCall, hasGuard: boolean): boolean {
-    if (this.calleeOf(call) === "unknown" || this.mayRunImplicit(call) || hasGuard) return true;
-    // `x = p.kept(); x.same(q)`
-    return this.checker.getTypeAtLocation(call.expression.expression).isUnion();
-  }
-
-  private mayRunImplicit(call: ts.Node): boolean {
-    const signatures = this.signatures.get(call) ?? [];
-    return signatures.some((signature) => mayRunImplicit(this.checker, signature));
   }
 
   private ask(
     call: ExtensionCallSite,
     receiver: ts.Expression,
-    isWaiting: boolean,
     typeOf: (receiver: ts.Expression) => ts.Type
   ): Answer {
-    try {
-      const type = typeOf(receiver);
-      // Also of a parameter: `xs.kept().map((x) => x.same(y))`.
-      if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return "unknown";
-      if (isWaiting && hasAny(this.checker, type)) return "unknown";
-      return this.companionOf(call, type) ?? this.extensionOf(call, receiver, type) ?? "none";
-    } catch {
-      // The checker failed on it: the transformer's rewrite reports that.
-      return "none";
-    }
+    const type = typeOf(receiver);
+    // Also of a parameter: `xs.kept().map((x) => x.same(y))`.
+    if (type.flags & ts.TypeFlags.Any) return "unknown";
+    // Where nothing gets to: TypeScript says of the method call that there is none.
+    if (type.flags & ts.TypeFlags.Never) return "none";
+    return this.companionOf(call, type) ?? this.extensionOf(call, receiver, type) ?? "none";
   }
 
   private extensionOf(
@@ -528,7 +481,7 @@ class CallSearch {
     receiver: ts.Expression,
     type: ts.Type
   ): Callee | undefined {
-    const { checker, calls } = this;
+    const { calls } = this;
     const own = chooseExtensionMatch(calls.localFor(call, type));
     // Several fit: an error, which the transformer reports.
     if (own.ambiguous) return undefined;
@@ -536,16 +489,10 @@ class CallSearch {
     if (imported?.ambiguous) return undefined;
     if (imported?.match && !calls.inScope(call, imported.match)) return undefined;
     const ext = (own.match ?? imported?.match)?.ext;
-    const provider = own.match?.declaration.name ?? imported?.match?.ident;
-    if (!ext || !provider) return undefined;
+    if (!ext) return undefined;
     // An import's member called on that import itself.
     if (!own.match && ts.isIdentifier(receiver) && receiver.text === ext.qualifier)
       return undefined;
-    const provided = checker.getTypeOfSymbolAtLocation(
-      checker.getSymbolAtLocation(provider)!,
-      provider
-    );
-    this.signatures.set(call.at, extensionCallSignatures(checker, call, ext, provided, type));
     const { qualifier } = ext;
     return qualifier === undefined
       ? { root: call.method }
@@ -553,43 +500,18 @@ class CallSearch {
   }
 
   /** "none" for a method of an `@opaque` type that the transformer makes the call of itself. */
-  private companionOf(
-    { method, at }: ExtensionCallSite,
-    type: ts.Type
-  ): Callee | "none" | undefined {
+  private companionOf({ method }: ExtensionCallSite, type: ts.Type): Callee | "none" | undefined {
     const { program, checker, file } = this;
     if (!programTypeRewrites({ program }).some((e) => e.methods?.has(method))) return undefined;
     const scope = { program, typeChecker: checker, sourceFile: file };
     const companion = companionFor(scope, type, method);
     if (!companion) return undefined;
     const { entry, name } = companion;
-    this.signatures.set(at, companionType(program, entry, name)?.getCallSignatures() ?? []);
-    if (entry.methodInlines?.has(method) || !this.mayRunImplicit(at)) return "none";
+    const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
+    if (!signatures.some((signature) => mayRunImplicit(checker, signature))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
-    if (module) return { root: this.bindings().ensureImport(name, module).text };
-    const bound = checker
-      .getSymbolsInScope(at, ts.SymbolFlags.Value)
-      .find((s) => s.getName() === name);
-    const isOwn = bound?.declarations?.some(
-      (d) => d.getSourceFile() === file && file.fileName === entry.declarationFile
-    );
-    return isOwn ? { root: name } : "none";
+    return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
   }
-}
-
-/** Is a part of `type` not known, as of `[p.kept(), q]` before that call is written? */
-function hasAny(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
-  if (type.flags & ts.TypeFlags.Any) return true;
-  if (depth === 3) return false;
-  const has = (part: ts.Type): boolean => hasAny(checker, part, depth + 1);
-  if (type.isUnionOrIntersection()) return type.types.some(has);
-  if (!(type.flags & ts.TypeFlags.Object)) return false;
-  const { objectFlags } = type as ts.ObjectType;
-  if (objectFlags & ts.ObjectFlags.Reference) {
-    return checker.getTypeArguments(type as ts.TypeReference).some(has);
-  }
-  if (!(objectFlags & ts.ObjectFlags.ObjectLiteral)) return false;
-  return type.getProperties().some((property) => has(checker.getTypeOfSymbol(property)));
 }
 
 /** Something of the source that is written in another way. */
@@ -602,6 +524,8 @@ interface Change {
 /** The text of a file with some of its calls written as calls of functions. */
 class CallText {
   readonly chains: WrittenChain[] = [];
+  /** The calls that have the start of a chain, by its `?.`. */
+  readonly last: ReadonlyMap<ChainLink, MethodCall>;
   private readonly pieces: Piece[] = [];
   private length = 0;
   /** By where they start, the longest first. */
@@ -615,17 +539,12 @@ class CallText {
 
   constructor(
     private readonly base: ts.SourceFile,
-    private readonly callees: ReadonlyMap<MethodCall, Callee>,
+    callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
     imports: readonly ts.ImportDeclaration[]
   ) {
-    /** The last call after each `?.`, which has the start of the chain. */
-    const last = new Map<ChainLink, MethodCall>();
-    for (const call of callees.keys()) {
-      const question = questionBefore(call, callees);
-      const other = question && last.get(question);
-      if (question && (!other || other.end < call.end)) last.set(question, call);
-    }
+    this.last = lastCalls(callees);
+    const { last } = this;
     this.changes = [
       ...(imports.length > 0 ? [this.importing(imports)] : []),
       ...[...callees].map(([call, callee]) => {
@@ -634,10 +553,7 @@ class CallText {
         const write = (): void => this.writeCall(call, callee, chain);
         return { start: call.getStart(base), end: call.end, write };
       }),
-      ...[...last.keys()]
-        // Of a call that is written, it goes with the method's name.
-        .filter((link) => !callees.has(link.parent as MethodCall) || ts.isCallExpression(link))
-        .map((link) => this.valueBefore(link)),
+      ...[...last.keys()].map((link) => this.valueBefore(link)),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
     this.writeRange(0, base.text.length);
   }
@@ -692,10 +608,7 @@ class CallText {
       this.startOf(from),
       ...calls.filter(([call]) => call.getStart(this.base) === from).map(([, at]) => at.start)
     );
-    const end = Math.max(
-      this.endOf(e.end),
-      ...calls.filter(([call]) => call.end === e.end).map(([, at]) => at.end)
-    );
+    const end = this.endOf(e.end);
     let found: ts.Expression | undefined;
     const visit = (node: ts.Node): void => {
       if (node.end < end || node.getStart(file) > start) return;
@@ -704,6 +617,18 @@ class CallText {
     };
     visit(file);
     return found;
+  }
+
+  /** Where in the source the text from `start` to `end` is from. */
+  rangeOf(start: number, end: number): ts.TextRange {
+    let [pos, last] = [Infinity, 0];
+    for (const { at, text, from, kind, to = from } of this.pieces) {
+      if (at + text.length <= start || at >= end) continue;
+      const isMade = kind === "made";
+      pos = Math.min(pos, isMade ? from : from + Math.max(start - at, 0));
+      last = Math.max(last, isMade ? to : from + Math.min(end - at, text.length));
+    }
+    return { pos, end: Math.max(pos, last) };
   }
 
   private startOf(position: number): number {
@@ -735,9 +660,9 @@ class CallText {
   // Writing
   // -------------------------------------------------------------------------
 
-  private add(kind: Piece["kind"], text: string, from: number): void {
+  private add(kind: Piece["kind"], text: string, from: number, to?: number): void {
     if (text === "") return;
-    const piece = { kind, text, from, at: this.length };
+    const piece = { kind, text, from, to, at: this.length };
     this.pieces.push(piece);
     if (kind === "copy") this.copies.push(piece);
     this.length += text.length;
@@ -752,8 +677,8 @@ class CallText {
     this.add("moved", this.base.text.slice(from, node.end), from);
   }
 
-  private make(text: string, from: number): void {
-    this.add("made", text, from);
+  private make(text: string, from: number, to?: number): void {
+    this.add("made", text, from, to);
   }
 
   /** The source from `from` to `to`, with the changes in it. */
@@ -825,7 +750,7 @@ class CallText {
     }
     const name = this.length;
     if (last === access.name.text) this.move(access.name);
-    else this.make(last, from);
+    else this.make(last, from, access.name.end);
 
     const tokens = call.getChildren(base);
     const open = tokens.findIndex((token) => token.kind === ts.SyntaxKind.OpenParenToken);
@@ -854,23 +779,32 @@ class CallText {
     }
   }
 
-  /** The functions of `@opaque` types, imported where the file's imports end. */
+  /**
+   * The functions of `@opaque` types, imported after the directives and imports that the file
+   * starts with: in CommonJS an import after a call that needs it is too late.
+   */
   private importing(imports: readonly ts.ImportDeclaration[]): Change {
     const { base } = this;
-    const last = base.statements.filter((s) => ts.isImportDeclaration(s)).at(-1);
-    // Not within the directives, nor between a statement and the comment with its tags.
-    const first = base.statements.find((s) => !isDirective(s))!;
-    const at = last?.end ?? first.getStart(base, true);
+    const { statements, text: source } = base;
+    const next = statements.findIndex((s) => !isDirective(s) && !ts.isImportDeclaration(s));
+    const last = statements[next - 1];
     const printer = ts.createPrinter({ removeComments: true });
     const text = imports
       .map((node) => printer.printNode(ts.EmitHint.Unspecified, node, base))
       .join(" ");
-    const write = (): void => {
-      if (last) this.make(base.text[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
-      // A comment that starts on the import's line is the import's.
-      else this.make(text + (at < first.getStart(base) ? "\n" : " "), at);
-    };
-    return { start: at, end: at, write };
+    if (last) {
+      const at = last.end;
+      const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
+      return { start: at, end: at, write };
+    }
+    // Before the comments that are about the first statement, and not before `// @ts-nocheck`.
+    const first = statements[next];
+    const comment = ts
+      .getLeadingCommentRanges(source, first.pos)
+      ?.find(({ pos, end }) => /^\/\*\*|@ts-(ignore|expect-error)/.test(source.slice(pos, end)));
+    const at = comment?.pos ?? first.getStart(base);
+    // A comment that starts on the import's line is the import's.
+    return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };
   }
 }
 

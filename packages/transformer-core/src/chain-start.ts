@@ -202,33 +202,60 @@ export function readChainLink(
   f: ts.NodeFactory,
   call: ts.CallExpression
 ): { readonly callee: ts.Expression; readonly start: CheckedStart } | undefined {
-  let held: ts.Expression = call.expression;
-  while (ts.isPropertyAccessExpression(held) && ts.isPropertyAccessExpression(held.expression)) {
-    held = held.expression;
+  const written = writtenLinkOf(call);
+  if (!written) return undefined;
+  const { root, value, narrowing, isUnsure } = written;
+  const calleeOf = (e: ts.Expression): ts.Expression => {
+    if (e === root || !ts.isPropertyAccessExpression(e)) return value;
+    const access = f.createPropertyAccessExpression(calleeOf(e.expression), e.name);
+    return ts.setTextRange(ts.setOriginalNode(access, e), e);
+  };
+  return {
+    callee: calleeOf(call.expression),
+    start: {
+      isUnsure,
+      narrowing: narrowing && ((): ts.Expression => readAgain(f, narrowing, (_, before) => before)),
+    },
+  };
+}
+
+/** Has `call` what {@link chainLinkText} writes before its `(`? */
+export function isChainLink(call: ts.CallExpression): boolean {
+  return writtenLinkOf(call) !== undefined;
+}
+
+/** Does the chain of `call`, as {@link chainLinkText} wrote it, end where it starts: at `it?.constructor`? */
+export function isCutShort(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
+  const narrowing = writtenLinkOf(call)?.narrowing;
+  const type = narrowing && checker.getTypeAtLocation(narrowing);
+  return type !== undefined && checker.getNonNullableType(type) !== type;
+}
+
+/** The parts of what {@link chainLinkText} wrote before the `(` of `call`. */
+function writtenLinkOf(call: ts.CallExpression):
+  | {
+      /** The function, or what it is a member of, as a member of the chain and as it is in the file. */
+      readonly root: ts.Expression;
+      readonly value: ts.Expression;
+      readonly narrowing: ts.Expression | undefined;
+      readonly isUnsure: boolean;
+    }
+  | undefined {
+  let root: ts.Expression = call.expression;
+  while (ts.isPropertyAccessExpression(root) && ts.isPropertyAccessExpression(root.expression)) {
+    root = root.expression;
   }
-  if (!ts.isPropertyAccessExpression(held)) return undefined;
-  const pop = methodCall(held.expression, "pop");
-  const reduce = methodCall(pop?.on ?? held.expression, "reduce");
+  if (!ts.isPropertyAccessExpression(root)) return undefined;
+  const pop = methodCall(root.expression, "pop");
+  const reduce = methodCall(pop?.on ?? root.expression, "reduce");
   const split = reduce && methodCall(reduce.on, "split");
   if (!split) return undefined;
   let holder: ts.Expression | undefined = reduce.args[1];
   if (holder && ts.isArrayLiteralExpression(holder)) holder = holder.elements[0];
   const property = holder && ts.isObjectLiteralExpression(holder) && holder.properties[0];
   if (!property || !ts.isPropertyAssignment(property)) return undefined;
-  const root = held;
-  const calleeOf = (e: ts.Expression): ts.Expression => {
-    if (e === root || !ts.isPropertyAccessExpression(e)) return property.initializer;
-    const access = f.createPropertyAccessExpression(calleeOf(e.expression), e.name);
-    return ts.setTextRange(ts.setOriginalNode(access, e), e);
-  };
   const narrowing = methodCall(split.on, "toString")?.on;
-  return {
-    callee: calleeOf(call.expression),
-    start: {
-      isUnsure: pop !== undefined,
-      narrowing: narrowing && ((): ts.Expression => readAgain(f, narrowing, (_, before) => before)),
-    },
-  };
+  return { root, value: property.initializer, narrowing, isUnsure: pop !== undefined };
 }
 
 function methodCall(

@@ -128,14 +128,15 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   block that returns it (`f(x(), sum: {…})`); everything after the
   reparse (filling the tag, collapsing it) is AST-based (`transformer-core` `label-value.ts`).
 - `packages/transformer-core/src/function-calls.ts` — the text rewrite for an extension that is
-  called as a method and leaves an `= implicit()` parameter: `p.same(q)` becomes `same(p, q)`
-  before the program is made. The instance is for the type arguments TypeScript infers for the
+  called as a method and leaves an `= implicit()` parameter, or is a type guard: `p.same(q)`
+  becomes `same(p, q)` before the program is made. The instance is for the type arguments TypeScript infers for the
   call, and a checker infers them only for calls in its own program: it knows no method `same`,
   and can't be asked about a call the transformer builds. An AST rewrite would have to redo
   TypeScript's inference (built once, in 2026-12, and dropped: it gave other instances than the
   function call for some calls). It moves the user's own text and adds only the function's name,
   the brackets and the comma, a test for a `?.` (`chain-start.ts`), and an import for a method of
-  an `@opaque` type. It finds the calls in the AST and types of the program before.
+  an `@opaque` type. It finds the calls in the AST and types of the program before. A macro that
+  shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
 

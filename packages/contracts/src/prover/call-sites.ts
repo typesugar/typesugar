@@ -28,6 +28,7 @@ import {
   type ContractCallRecord,
   type MacroContext,
   type TrustedFact,
+  sourceTextOf,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
 import {
@@ -325,7 +326,10 @@ class CallSiteWalk extends BodyFacts {
       if (!state || !term) return state;
       if (term.variables.size === 0) return contradict([asFact(term)]) ? undefined : state;
       const next = new Map(state);
-      this.add(next, this.factOf(term, `${s.expression.getText()} ${op} ${e.getText()}`, []));
+      this.add(
+        next,
+        this.factOf(term, `${sourceTextOf(s.expression)} ${op} ${sourceTextOf(e)}`, [])
+      );
       return this.unlessImpossible(this.without(next, changes), [term]);
     };
     for (const e of cases) this.expression(e, base);
@@ -529,7 +533,7 @@ class CallSiteWalk extends BodyFacts {
       if (!term || !mentioned.has(parameter.name)) return [];
       const [variable] = term.variables;
       if (!variable) return [`${parameter.name} is ${this.terms.show(term.expr)}`];
-      const text = given[i].getText();
+      const text = sourceTextOf(given[i]);
       const value = this.terms.constant(variable);
       const constant = needed.find(
         (f) => f.variable === this.terms.nameOf(variable) && isConstant(f, value)

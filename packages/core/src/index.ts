@@ -284,6 +284,13 @@ export {
   type JsValueContext,
 } from "./ast-utils.js";
 export {
+  isWrittenChain,
+  recordSourceOfText,
+  sourceRangeOf,
+  sourceTextOf,
+  type SourceOfText,
+} from "./source-text.js";
+export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
   deriveNamesOf,

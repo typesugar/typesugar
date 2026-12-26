@@ -7,8 +7,8 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant } from "@typesugar/core";
-import { type CheckedStart, readChainLink } from "./chain-start.js";
+import { forEachDescendant, recordSourceOfText, type SourceOfText } from "@typesugar/core";
+import { type CheckedStart, isChainLink, readChainLink } from "./chain-start.js";
 
 export interface WrittenCalls {
   /** What the functions are members of: `ops` for a `p.same(q)` that is `ops.same(p, q)`. */
@@ -37,8 +37,13 @@ export interface ChainedCall {
 
 const written = new WeakMap<ts.SourceFile, WrittenCalls>();
 
-export function recordWrittenCalls(file: ts.SourceFile, calls: WrittenCalls): void {
+export function recordWrittenCalls(
+  file: ts.SourceFile,
+  calls: WrittenCalls & Pick<SourceOfText, "source" | "rangeOf">
+): void {
+  const { source, rangeOf } = calls;
   written.set(file, calls);
+  recordSourceOfText(file, { source, rangeOf, startsChain: isChainLink });
 }
 
 export function writtenCallsOf(file: ts.SourceFile): WrittenCalls | undefined {

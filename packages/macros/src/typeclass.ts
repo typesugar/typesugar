@@ -64,6 +64,7 @@ import {
   defineExpressionMacro,
   deriveMacroAt,
   globalRegistry,
+  sourceTextOf,
 } from "@typesugar/core";
 import {
   type DiagnosticFix,
@@ -3149,7 +3150,7 @@ function extendWithoutMethodMessage(
   value: ts.Expression
 ): string {
   const real = !isSyntheticNode(value);
-  const valueText = real ? value.getText(ctx.sourceFile) : "value";
+  const valueText = real ? sourceTextOf(value) : "value";
 
   // `const e = extend(x)`: find the first `e.m(...)` call in the file, by the
   // variable's SYMBOL (checker identity), not by its name.
@@ -3321,7 +3322,7 @@ export const extendMacro = defineExpressionMacro({
       valueType.flags & ts.TypeFlags.TypeParameter &&
       (!constraint || constraint.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any))
     ) {
-      const valueText = value.getText(ctx.sourceFile);
+      const valueText = sourceTextOf(value);
       const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC";
       ctx.reportError(
         callExpr,

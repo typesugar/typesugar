@@ -270,6 +270,9 @@ export class FileBindingCache {
    */
   readonly localDecls: Set<string>;
 
+  /** See {@link isUsed}. Of the few files that a plain import is added to. */
+  private usedNames: Set<string> | undefined;
+
   /** Pending aliased imports to inject (deduped by symbol+module) */
   private pendingAliases = new Map<string, PendingAliasEntry>();
 
@@ -317,7 +320,10 @@ export class FileBindingCache {
    * @param sourceFile - The TypeScript source file to scan
    * @param verbose - Whether to log instrumentation info
    */
-  constructor(sourceFile: ts.SourceFile, verbose = false) {
+  constructor(
+    private readonly sourceFile: ts.SourceFile,
+    verbose = false
+  ) {
     this.verbose = verbose;
     this.importMap = new Map();
     this.importBindings = new Map();
@@ -498,6 +504,25 @@ export class FileBindingCache {
   }
 
   /**
+   * Whether the source says `name` for something: a global, where the file doesn't bind it. An
+   * import of that name would be what it means then. Also true for a label, which does no harm.
+   */
+  private isUsed(name: string): boolean {
+    if (!this.usedNames) {
+      const names = (this.usedNames = new Set<string>());
+      const visit = (node: ts.Node, parent: ts.Node): void => {
+        if (!ts.isIdentifier(node)) return ts.forEachChild(node, (child) => visit(child, node));
+        const isMember =
+          (ts.isQualifiedName(parent) && parent.right === node) ||
+          ("name" in parent && parent.name === node && !ts.isShorthandPropertyAssignment(parent));
+        if (!isMember) names.add(node.text);
+      };
+      ts.forEachChild(this.sourceFile, (child) => visit(child, this.sourceFile));
+    }
+    return this.usedNames.has(name);
+  }
+
+  /**
    * Get a safe reference to an external symbol.
    *
    * Uses three-tier resolution:
@@ -595,7 +620,7 @@ export class FileBindingCache {
    * - Name already bound (an import of another module or kind — `import type`,
    *   default, namespace, `import =` — a declaration or parameter anywhere in
    *   the file, or a plain import or bare {@link safeRef} result for another
-   *   module earlier this pass) → aliased import.
+   *   module earlier this pass), or used in the source for a global → aliased import.
    * - Otherwise → registers a plain pending import (`import { symbol } from "from"`).
    */
   ensureImport(symbol: string, from: string): ts.Identifier {
@@ -619,11 +644,13 @@ export class FileBindingCache {
       this.importMap.has(symbol) ||
       this.localDecls.has(symbol) ||
       (claimedBy !== undefined && claimedBy !== key) ||
-      (globalFor !== undefined && (globalFor.size > 1 || !globalFor.has(from)))
+      (globalFor !== undefined && (globalFor.size > 1 || !globalFor.has(from))) ||
+      this.isUsed(symbol)
     ) {
       // Conflict: the name is already bound — by an import of another
       // module/kind/export, a declaration or parameter anywhere in the file,
-      // or a bare reference to something else this pass emitted. Alias it
+      // or a bare reference to something else this pass emitted — or it is a
+      // global's in the source. Alias it
       // (getOrCreateAlias also records the pending import).
       this.stats.conflicts++;
       return this.getOrCreateAlias(symbol, from);

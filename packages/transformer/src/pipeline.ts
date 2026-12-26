@@ -2445,9 +2445,7 @@ export class TransformationPipeline {
    */
   private serveCallTexts(): void {
     const first = this.program!;
-    const calls = new FunctionCalls(first, isScannedFile, () =>
-      loadMacroPackages(first, this.verbose)
-    );
+    const calls = new FunctionCalls(isScannedFile, () => loadMacroPackages(first, this.verbose));
     const texts = new Map<string, WrittenFile>();
     try {
       for (;;) {

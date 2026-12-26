@@ -454,6 +454,18 @@ export function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
 users.uniq(); // uniq(users, User.Eq)
 ```
 
+### Type guards
+
+An extension that is a type guard or an assertion narrows the value it is called on, as the function call does:
+
+```typescript
+export function isCat(self: Cat | Dog): self is Cat {
+  return self.kind === "cat";
+}
+
+if (pet.isCat()) pet.lives; // a Cat here
+```
+
 ### Chains through generic extensions
 
 A chain such as `users.sortBy(byScore).groupBy(byGroup)` is rewritten from the inside out:
@@ -583,7 +595,7 @@ in `if (user?.label("!") === "Ann!")`, `user` is there. The same goes for typecl
 the methods of [`@opaque` types](#opaque-type-macros-pep-012).
 
 One difference is left, in `check --strict`, the editor, and a file with a call that has an instance
-[filled in](./typeclasses.md#generic-functions-implicit). When the value before the `?.` isn't just a name or a
+[filled in](./typeclasses.md#generic-functions-implicit) or is a [type guard](#type-guards). When the value before the `?.` isn't just a name or a
 property, what it assigns, tests or asserts isn't known in the call's arguments or after the call:
 
 ```typescript

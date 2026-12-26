@@ -161,6 +161,8 @@ function isRewrittenMethodCall(
 ): boolean {
   const propertyName = propAccess.name.text;
   const receiver = propAccess.expression;
+  // No value that a function can be given: the call is left as it is.
+  if (receiver.kind === ts.SyntaxKind.SuperKeyword) return false;
   let receiverType: ts.Type;
   try {
     receiverType = linkedType(checker, propAccess, checker.getTypeAtLocation(receiver));

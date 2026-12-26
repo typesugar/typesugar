@@ -95,6 +95,7 @@ import {
   isLinkedSource,
   type TypeArguments,
   linkedType,
+  sourceTextOf,
 } from "@typesugar/core";
 
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
@@ -518,7 +519,7 @@ function reportUnfilledImplicit(
   const isUnknown =
     isProgramNode(receiver) && !ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
   // A macro may have made some of it.
-  const text = values.every(isProgramNode) && values.map((value) => value.getText()).join(", ");
+  const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
   ctx.reportError(
     at,
     `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +

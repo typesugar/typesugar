@@ -81,6 +81,27 @@ describe("core #14: reference hygiene sees nested bindings", () => {
   });
 });
 
+describe("an added import doesn't take a name the file uses for a global", () => {
+  it.each([
+    ["called", `const bad = isNaN(Number("x"));`],
+    ["in a shorthand property", `const o = { isNaN };`],
+    ["in a type", `type F = typeof isNaN;`],
+  ])("a global that is %s keeps its meaning", (_label, src) => {
+    const cache = cacheFor(src);
+    const ref = cache.ensureImport("isNaN", "./jar");
+    expect(ref.text).not.toBe("isNaN");
+    expect(printImports(cache)).toEqual([`import { isNaN as ${ref.text} } from "./jar";`]);
+  });
+
+  it.each([
+    ["a property read", `const bad = Number.isNaN(1);`],
+    ["a property's name", `const o = { isNaN: 1 };`],
+    ["a member's name", `interface Jar { isNaN(): boolean }`],
+  ])("%s isn't a use of the global", (_label, src) => {
+    expect(cacheFor(src).ensureImport("isNaN", "./jar").text).toBe("isNaN");
+  });
+});
+
 describe("core #15: type-only and default imports are not value imports of the name", () => {
   it.each([
     ["import type { Point }", `import type { Point } from "./point";`],

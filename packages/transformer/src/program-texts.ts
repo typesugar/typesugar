@@ -114,7 +114,6 @@ export function writeProgramCalls(
 ): RewrittenProgram {
   const first = program;
   const calls = new FunctionCalls(
-    first,
     (file) => isProjectSource(first, file),
     () => loadMacroPackages(first, verbose)
   );

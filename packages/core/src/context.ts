@@ -17,6 +17,7 @@ import {
   bigintToExpression,
   propertyNameFor,
 } from "./ast-utils.js";
+import { sourceTextOf } from "./source-text.js";
 import {
   DiagnosticBuilder,
   type DiagnosticDescriptor,
@@ -305,7 +306,7 @@ export class MacroContextImpl implements MacroContext {
     const type = this.typeChecker.getTypeAtLocation(node);
     if (!this.isTypeReliable(type)) {
       const nodeText = hasSourceText(node)
-        ? node.getText(this.sourceFile)
+        ? sourceTextOf(node, this.sourceFile)
         : this.printer.printNode(ts.EmitHint.Expression, node, this.sourceFile);
       // A macro-generated node has no type in the Program the checker was
       // built from, so "fix upstream type errors" would send the user hunting
