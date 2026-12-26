@@ -582,6 +582,10 @@ const NARROWED: Record<string, readonly [method: string, call: string]> = {
     "return pet.isCat() ? pet.say() : pet.say();",
     "return isCat(pet) ? cats.say(pet) : dogs.say(pet);",
   ],
+  "the file's own function for one type, in place of an import for both": [
+    "return pet.isCat() ? pet.named() : pet.named();",
+    "return isCat(pet) ? own.named(pet) : pets.named(pet);",
+  ],
   "a type guard to any": [
     "return pet.isAny() ? pet.same(cat) : 0;",
     "return isAny(pet) ? same(pet, cat) : 0;",
@@ -657,6 +661,8 @@ export function toDog(self: Cat): Dog { return { kind: "dog", age: self.lives };
 export const cats = { say(self: Cat, E: Eq<Cat> = implicit()): string { return "miaow " + E.equals(self, self); } };
 /** @extension */
 export const dogs = { say(self: Dog): string { return "woof"; } };
+/** @extension */
+export const pets = { named(self: Cat | Dog, E: Eq<Cat | Dog> = implicit()): string { return "a " + self.kind; } };
 `;
   const HEAD = `import {
   type Cat, type Dog, cat, dog, tom, same, purr, isCat, isDog, isTom, isAny, mustBeCat, fail, kept, odd, toCat, toDog,
@@ -664,7 +670,9 @@ export const dogs = { say(self: Dog): string { return "woof"; } };
 } from "./pets.js";
 import { picked } from "./picked.js";
 /** @extension */
-import { cats, dogs } from "./pets.js";
+import { cats, dogs, pets } from "./pets.js";
+/** @extension */
+const own = { named(self: Cat): string { return "Tom"; } };
 `;
   // It has no call that an instance goes to.
   const PICKED = `import { type Cat, type Dog, cat, isCat } from "./pets.js";
