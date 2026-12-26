@@ -166,3 +166,28 @@ extend(point).show().loud();
   expect(["loud", "quiet"].map((name) => used.includes(name))).toEqual([true, false]);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+it("a generic instance is used by a method that it offers, by the source alone", () => {
+  const lib = `import type { Clone, Show } from "typesugar";
+export interface Box<A> { a: A }
+/** @impl */ export function showBox<A>(S: Show<A>): Show<Box<A>> { return { show: (b) => S.show(b.a) }; }
+/** @impl */ export function cloneBox<A>(C: Clone<A>): Clone<Box<A>> { return { clone: (b) => ({ a: C.clone(b.a) }) }; }
+`;
+  const main = `import { cloneBox, showBox, type Box } from "./lib.js";
+declare const box: Box<number>;
+box.show();
+`;
+  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
+  const file = path.join(dir, "src", "main.ts");
+  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
+  const program = ts.createProgram([file], options);
+  const uses = extensionImportUses({
+    checker: program.getTypeChecker(),
+    program,
+    sourceFile: program.getSourceFile(file)!,
+    warn: (_, message) => expect.fail(message),
+  });
+  const names = Object.values(uses).flatMap((all) => [...all].map((name) => name.text));
+  expect(["showBox", "cloneBox"].map((name) => names.includes(name))).toEqual([true, false]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

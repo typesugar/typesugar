@@ -282,6 +282,36 @@ describe.skipIf(!hasBuild)("typesugar check", () => {
       expect(said.filter((e) => isUse(e) && !e.endsWith("TS9054"))).toEqual(errors.sort());
     }
   );
+
+  it(
+    "gives TypeScript's error for a method that nothing gives",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const box = `import type { Show } from "typesugar";
+export interface Box<A> { a: A }
+/** @impl */ export function showBox<A extends number>(S: Show<A>): Show<Box<A>> {
+  return { show: (b) => S.show(b.a) };
+}`;
+      const main = `import "typesugar/required";
+import type { Eq } from "typesugar";
+import "@typesugar/std/syntax/eq";
+import { showBox, type Box } from "./box.js";
+/** @impl */ const same: Eq<Set<string>> = { equals: () => true, notEquals: () => false };
+// showBox has no method for a number, though std has a Show<number>.
+const n: Box<number> = { a: 1 }, s: Box<string> = { a: "" };
+export const is = n.show();
+export const isnt = s.show();
+export const number = n.a.show();
+export const set = new Set(["a"]).equals(new Set(["a"]));
+void same;`;
+      const { output } = await project("nothing", { "box.ts": box, "main.ts": main }).cli("check");
+      expect(found(output).map((e) => e.replace(/,\d+\)/, ")"))).toEqual([
+        "main.ts(10) TS2339",
+        "main.ts(11) TS2339",
+        "main.ts(9) TS2339",
+      ]);
+    }
+  );
 });
 
 const HEAD = `import "typesugar/required";
@@ -507,6 +537,99 @@ const radius = (s: Shape): unknown => {
 export const is = radius({ kind: "circle", r: 2 });`,
     };
     expect(shows(files)).toEqual([2, { kind: "circle", r: 2 }]);
+  });
+});
+
+describe("what decides whether an import offers a method, and what it calls", () => {
+  it("a Functor's import is called itself", () => {
+    const box = `type Kind<F, A> = (F & { readonly __kind__: A })["_" & keyof F];
+export interface Box<A> { value: A }
+export interface BoxF { readonly __kind__: unknown; readonly _: Box<this["__kind__"]> }
+/** @typeclass */
+export interface Functor<F> { mapped<A, B>(fa: Kind<F, A>, f: (a: A) => B): Kind<F, B> }
+/** @impl Functor<BoxF> */
+export const boxFunctor: Functor<BoxF> = { mapped: (fa: any, f: any) => ({ value: f(fa.value) }) } as any;`;
+    const text = `${HEAD}import { boxFunctor, type Box } from "./box.js";
+const box: Box<number> = { value: 1 };
+export const is = [box.mapped((x) => x + 1), extend(box).mapped((x) => x + 1)];`;
+    expect(shows({ "box.ts": box, "main.ts": text })).toEqual([{ value: 2 }, { value: 2 }]);
+  });
+
+  const far = (tag: string, name = "far"): string =>
+    `${tag}export const ${name}: Show<M> = { show: () => "${name}" };\n`;
+  const lib = (instances: string): string =>
+    `import type { Eq, Ord, Show } from "typesugar";\nexport interface M { cents: number }\n${instances}`;
+  const main = (imports: string, own: string, use = "m.show()"): string =>
+    `${HEAD}${imports}\n${own}\nconst m: M = { cents: 1 };\nexport const is = ${use};`;
+  const SYNTAX = `import "@typesugar/std/syntax/show";`;
+  const FAR = `import { far, type M } from "./far.js";`;
+
+  it("a literal has the instance of its base type, also where the typeclass gives its type back", () => {
+    const text = `${HEAD}/** @typeclass */ interface Copy<A> { copy(a: A): A }
+/** @impl */ const copyString: Copy<string> = { copy: (a) => a + "!" };
+export const is = ["a".copy(), extend("a").copy()];`;
+    expect(shows({ "main.ts": text })).toEqual(["a!", "a!"]);
+  });
+
+  it("two that fit, of a typeclass with two types, are one error for each call", () => {
+    const text = `${HEAD}/** @typeclass */ interface Conv<A, B = string> { conv(a: A): B }
+interface P { x: number }
+/** @impl */ const one: Conv<P, string> = { conv: () => "one" };
+/** @impl */ const two: Conv<P, string> = { conv: () => "two" };
+const p: P = { x: 1 };
+export const is = [
+  summon<Conv<P>>().conv(p),
+  extend(p).conv(),
+  p.conv(),
+];`;
+    const errors = transformAll({ "main.ts": text }).located["main.ts"];
+    expect(errors.filter((d) => d.severity === "error").map((d) => d.line)).toEqual([9, 10, 11]);
+  });
+
+  it("TS9054 where 0.5 used a constant of the file without a tag, only if the syntax was there", () => {
+    const own = `const mine: Show<M> = { show: () => "mine" };`;
+    const files = (imports: string): Files => ({
+      "far.ts": lib(far("/** @impl */ ")),
+      "main.ts": main(imports, own),
+    });
+    const [warning, ...others] = said(files(`${SYNTAX}\n${FAR}`));
+    expect(warning).toContain("[TS9054] This show() now uses far. typesugar 0.5 used mine");
+    expect(others).toEqual([]);
+    expect(shows(files(FAR))).toBe("far");
+  });
+
+  it("the equals of an Ord, for a type that has no Eq", () => {
+    const ord = `/** @impl */ export const ordM: Ord<M> = { equals: () => "ord" } as never;`;
+    const text = main(`import { ordM, type M } from "./far.js";`, "", "m.equals(m)");
+    expect(shows({ "far.ts": lib(ord), "main.ts": text })).toBe("ord");
+  });
+
+  it("no method with other arguments: a function that takes them is called", () => {
+    const box = `import type { Show } from "typesugar";
+export interface Box<A> { a: A }
+/** @impl */ export function showBox<A>(S: Show<A>): Show<Box<A>> { return { show: () => "box" }; }
+export const show = <A>(b: Box<A>, n: number): string => "function " + n;`;
+    const text = `${HEAD}import { show, showBox, type Box } from "./box.js";
+const b: Box<number> = { a: 1 };
+export const is = b.show(2);`;
+    expect(shows({ "box.ts": box, "main.ts": text })).toBe("function 2");
+  });
+
+  it("an import with @extension is called itself, beside one of the same object without", () => {
+    const imports = `${FAR}\n/** @extension */ import { far as named } from "./far.js";`;
+    const own = `/** @impl */ const mine: Show<M> = { show: () => "mine" };`;
+    const files = { "far.ts": lib(far("/** @impl */ ")), "main.ts": main(imports, own) };
+    expect(shows(files)).toBe("far");
+  });
+
+  it("TS9054 names the import that 0.5 called, whichever comes first", () => {
+    const instances = far("/** @impl */ ", "bare") + far("/** @impl Show<M> */ ", "long");
+    const imports = `import { bare, long, type M } from "./far.js";`;
+    const own = `/** @impl */ const mine: Show<M> = { show: () => "mine" };`;
+    const files = { "far.ts": lib(instances), "main.ts": main(imports, own) };
+    expect(said(files)).toEqual([
+      "warning: [TS9054] This show() now uses mine. typesugar 0.5 used long",
+    ]);
   });
 });
 

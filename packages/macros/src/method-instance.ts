@@ -1,6 +1,7 @@
 /**
  * The instance whose method `extend(x).m()` and `x.m()` call: the one that `summon` gives for the
- * type of `x` (PEP-073, "Finding one"). The macro, the rewrite of a method, the walks that work
+ * type of `x` (PEP-073, "Finding one"). A `Functor<OptionF>` is for no type of a value: only its
+ * import gives a method, which calls that import (extension-imports.ts). The macro, the rewrite of a method, the walks that work
  * out what a call returns and the rules that hide TypeScript's errors all ask here, so none
  * of them can have another answer.
  *
@@ -19,15 +20,11 @@ import {
   type Place,
 } from "./instance-lookup.js";
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
-import {
-  buildInstanceReferenceAt,
-  resolveInstance,
-  type ResolvedInstance,
-} from "./instance-resolver.js";
+import type { ResolvedInstance } from "./instance-resolver.js";
 import { isOtherInstance, reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
 import type { WantedArgument } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
-import { getTypeclassesDeclaringMethod, isHktTypeclass } from "./typeclass-index.js";
+import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
 export interface MethodInstance {
@@ -112,13 +109,6 @@ function lookUpFor(
   at: ts.Node,
   isQuiet: boolean
 ): ForArguments {
-  // `Functor<OptionF>` is for a type constructor. `summon` is told which, and a value has only its
-  // own type, `Option<number>`: the older lookup compares that with what the methods take.
-  if (isHktTypeclass(ctx.program, typeclass)) {
-    const answer = resolveInstance(ctx, typeclass, type, undefined, undefined, at);
-    if (answer?.kind !== "resolved") return {};
-    return { whole: answer, reference: () => buildInstanceReferenceAt(ctx, answer, at) };
-  }
   const { wanted, types } = askedFor(ctx, type);
   return findForArguments(ctx, typeclass, wanted, types, at, { isQuiet });
 }
