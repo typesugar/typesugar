@@ -362,6 +362,16 @@ const CASES: Record<string, string> = {
   "a comma": `return (say("a", 1), it)?.label();`,
   "a conditional": `return (say("c", it) ? it : none)?.label();`,
   new: `class P { constructor(readonly u: User | undefined) {} } return new P(it).u?.label();`,
+  "a private field": `
+    class R {
+      #u = it; static #all = [it, none];
+      go(): unknown { return this.#u?.label(this.#u.name); }
+      static last(i: number): unknown { return R.#all[i]?.friend()?.label(); }
+      stop() { throw this.#u?.label("!"); }
+      *each() { yield this.#u?.label(); }
+    }
+    const made = () => { try { return new R().stop(); } catch (e) { return e; } };
+    return [new R().go(), R.last(0), R.last(1), made(), ...new R().each()];`,
   this: `class Q { u = it; go() { return this.u?.label(this.u.name); } } return new Q().go();`,
   "a closure in the arguments": `const call = (f: () => string) => f(); return it?.label(call(() => it.label()));`,
   recursion: `

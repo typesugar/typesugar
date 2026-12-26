@@ -86,7 +86,7 @@ interface Tested {
 interface CheckedStart {
   /** Makes `it?.constructor`, a function for any `it`: TypeScript narrows `it` by it. */
   readonly narrowing?: () => ts.Expression;
-  /** Can the value be missing in a way that TypeScript has nothing to narrow for: `find(k)?.label()`? */
+  /** Can the value be missing, and is it something else than a name or a property: `find(k)?.label()`? */
   readonly isUnsure: boolean;
 }
 
@@ -573,9 +573,12 @@ export class TransformedChains {
     // Not before a `?.`: a `!` would end the chain, and TypeScript narrows nothing further back.
     const on = isThere || e.questionDotToken ? before : f.createNonNullChain(before);
     const question = e.questionDotToken && f.createToken(ts.SyntaxKind.QuestionDotToken);
-    const made = ts.isPropertyAccessExpression(e)
-      ? f.createPropertyAccessChain(on, question, cloneOf(e.name))
-      : f.createElementAccessChain(on, question, cloneOf(e.argumentExpression));
+    // `this.#u` never has a `?.` before its name, and TypeScript's factory fails on a chain that ends in one.
+    const made = !ts.isPropertyAccessExpression(e)
+      ? f.createElementAccessChain(on, question, cloneOf(e.argumentExpression))
+      : ts.isPrivateIdentifier(e.name)
+        ? f.createPropertyAccessExpression(on, cloneOf(e.name))
+        : f.createPropertyAccessChain(on, question, cloneOf(e.name));
     // The JavaScript has no such read, so none that typesugar failed to erase.
     return preserveSourceMap(
       eraseTo(f, made, () => made, { isRead: true }),
@@ -598,8 +601,8 @@ export class TransformedChains {
 
   /**
    * `it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x)`, and
-   * `[{ label }].pop()?.label(find(k)!, x)` for a value that TypeScript doesn't narrow. The
-   * members are ES5's.
+   * `[{ label }].pop()?.label(find(k)!, x)` for any other value than a name or a property.
+   * The members are ES5's.
    */
   private asLink(
     value: ts.Expression,

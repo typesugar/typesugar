@@ -582,8 +582,10 @@ user = users.get("ann"); // on a line of its own
 user?.label(user.name); // no error
 ```
 
-The same goes for `users.get((key = "ann"))?.label("!")`, `(isOn && user)?.label(user.name)` and a call in parentheses
-that has a `?.` itself. Such an error is a false one: the program runs as it does with a method.
+The same goes for `users.get((key = "ann"))?.label(key)`, `(user && other)?.label(user.name)` and a call in parentheses
+that has a `?.` itself. Such an error is a false one: the program runs as it does with a method. The wider type can also
+hide an error there, such as TS2367 for a comparison that is never true (`key === "bob"` after that call). `check` and
+`build` report it.
 
 An extension is always there, so `user.label?.("!")` is `user.label("!")`. One that takes a missing
 value itself isn't run after a `?.` either. Call it as a function:
