@@ -96,18 +96,27 @@ console.log(nested(), compose(double, seven)(5));
     expect((await cli("build")).output).toBe("");
     // A JavaScript file can't hold the type.
     const js = `${GUARD}import { compose } from "typesugar";
+import { twice } from "./twice.js";
 /** @param {number} x */
 const double = (x) => x * 2;
 export const nothing = compose(double, () => 3);
 /** @type {string} */
 export const wrong = compose(double, double)(1);
+compose(double, double);
+export const h = twice.of(2);
 /** @type {string} */
 export const mine = double(1);
 `;
-    const { output } = await make({ "plain.js": js }, { allowJs: true, checkJs: true }).cli(
-      "check"
-    );
-    expect(found(output)).toEqual(["plain.js(7,14) TS2322", "plain.js(9,14) TS2322"]);
+    const twice = `${GUARD}/** @typeclass */
+export interface Twice<A> { of(a: A): A }
+/** @impl Twice<number> */
+export const twice: Twice<number> = { of: (a) => a * 2 };
+`;
+    const { output } = await make(
+      { "plain.js": js, "twice.ts": twice },
+      { allowJs: true, checkJs: true }
+    ).cli("check");
+    expect(found(output)).toEqual(["plain.js(12,14) TS2322", "plain.js(8,14) TS2322"]);
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
     expect(stdout).toBe("4 6 8 6 14 2 14\n6 10\n");
     const types = fs.readFileSync(path.join(dir, "out", "app.d.ts"), "utf8");
@@ -193,6 +202,17 @@ const M: Make<number> = {
   or: (a, b) => a ?? b,
   negated: (a) => -a,
 };
+type Cents = number & { readonly __cents: true };
+/** @typeclass */
+interface Signed<A> {
+  neg(a: A): A;
+  pow(a: A, b: number): number;
+}
+/** @impl Signed<Cents> */
+const C: Signed<Cents> = { neg: (a) => -a as Cents, pow: (a, b) => a ** b };
+let cost = 3 as Cents;
+console.log(C.neg(C.neg(cost)), -C.neg(cost), -(C.neg(cost)), C.pow(C.neg(cost), 2), cost);
+console.log(M.negated(M.negated(4)), -M.negated(M.negated(4)));
 const add = M.adder(3);
 const list = [M.adder(1), M.adder(2)];
 const later = (a: number) => M.adder(a);
@@ -220,7 +240,7 @@ console.log(-(M.negated(five) as number), (M.negated(five) as number) ** 2, five
     expect((await cli("build")).output).toBe("");
     const { stdout } = spawnSync(process.execPath, ["out/app.js"], { cwd: dir, encoding: "utf8" });
     expect(stdout).toBe(
-      "4 [ 2, 3 ] 5 1,2,a,3 10 [ 'b', 6 ] [ 4, 5 ]\nfunction 22\n5 6 true 2 false 3\n5 25 5\n"
+      "3 3 3 9 3\n4 -4\n4 [ 2, 3 ] 5 1,2,a,3 10 [ 'b', 6 ] [ 4, 5 ]\nfunction 22\n5 6 true 2 false 3\n5 25 5\n"
     );
     const js = fs.readFileSync(path.join(dir, "out", "app.js"), "utf8");
     expect(js).toMatch(/const add = \(?x\)? => x \+ 3/);

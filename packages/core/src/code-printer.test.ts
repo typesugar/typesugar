@@ -37,6 +37,16 @@ function shapeOf(e: ts.Node): string {
   return `${K[e.kind]}${operator}(${parts.join(" ")})`;
 }
 
+const isAssertion = (e: ts.Node): e is ts.AsExpression | ts.SatisfiesExpression =>
+  ts.isAsExpression(e) || ts.isSatisfiesExpression(e);
+
+/** `e` as JavaScript has it. */
+function withoutAssertions(e: ts.Expression): ts.Expression {
+  const visit = (n: ts.Node): ts.Node =>
+    isAssertion(n) ? visit(n.expression) : ts.visitEachChild(n, visit, undefined);
+  return visit(e) as ts.Expression;
+}
+
 function reparsed(text: string): ts.Node {
   const file = ts.createSourceFile("b.ts", text, ts.ScriptTarget.Latest, true);
   const { parseDiagnostics } = file as unknown as { parseDiagnostics: ts.Diagnostic[] };
@@ -132,6 +142,7 @@ describe("the printer for code that is parsed again", () => {
       ...[K.GreaterThanGreaterThanToken, K.PlusToken, K.AsteriskToken],
       ...[K.InKeyword, K.InstanceOfKeyword, K.AsteriskAsteriskToken],
     ] as const;
+    const UNARY = [K.ExclamationToken, K.MinusToken, K.PlusToken, K.TildeToken] as const;
     const made = (depth: number): ts.Expression => {
       const e = () => made(depth - 1);
       if (depth === 0) return id("abcd"[below(4)]);
@@ -145,7 +156,7 @@ describe("the printer for code that is parsed again", () => {
         case 4:
           return f.createConditionalExpression(e(), undefined, e(), undefined, e());
         case 5:
-          return f.createLogicalNot(e());
+          return f.createPrefixUnaryExpression(UNARY[below(UNARY.length)], e());
         case 6:
           return f.createPropertyAccessExpression(e(), "p");
         case 7:
@@ -170,11 +181,22 @@ describe("the printer for code that is parsed again", () => {
         }
       }
     };
-    for (let i = 0; i < 3000; i++) {
-      const e = made(1 + below(5));
-      const text = print(e);
-      expect(shapeOf(reparsed(text)), text).toBe(shapeOf(e));
-    }
+    const trees = Array.from({ length: 3000 }, () => made(1 + below(5)));
+    const texts = trees.map(print);
+    trees.forEach((e, i) => expect(shapeOf(reparsed(texts[i])), texts[i]).toBe(shapeOf(e)));
+    // And in the JavaScript that TypeScript makes of it.
+    const js = ts.transpileModule(texts.join("\n"), {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+      transformers: { after: [typeScriptParentheses()] },
+    });
+    const { statements } = ts.createSourceFile("b.ts", js.outputText, ts.ScriptTarget.Latest, true);
+    const emitted = statements.filter(ts.isExpressionStatement).map((s) => s.expression);
+    if (ts.isStringLiteral(emitted[0])) emitted.shift(); // "use strict"
+    trees.forEach((e, i) =>
+      expect(shapeOf(emitted[i]), `${texts[i]} became ${emitted[i]?.getText()}`).toBe(
+        shapeOf(withoutAssertions(e))
+      )
+    );
   });
 
   it("keeps JavaScript the same when it is read as TypeScript", () => {

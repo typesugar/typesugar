@@ -801,8 +801,16 @@ export function checkExpandedProgram(
       ? placeInSource(d, fm, [], targetText)
       : placeInSource(d, fm, originSpans(k), targetText, aFile);
 
-    // Policy 10.
-    if (placed.generated && NEEDS_A_TYPE.has(d.code) && /\.[cm]?jsx?$/.test(aFile.fileName)) {
+    // Policy 10. A generated name can be placed at a token of the source, whose text is another.
+    const isWritten = targetText.startsWith(
+      d.file.text.slice(d.start, d.start + (d.length ?? 0)),
+      placed.start
+    );
+    if (
+      (placed.generated || !isWritten) &&
+      NEEDS_A_TYPE.has(d.code) &&
+      /\.[cm]?jsx?$/.test(aFile.fileName)
+    ) {
       dropped.push({ diagnostic: d, reason: "no-types-in-javascript" });
       continue;
     }
