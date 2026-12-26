@@ -927,3 +927,37 @@ type List = number[];
     expect(text).toContain("field `a` has type `() => void` which lacks Eq");
   });
 });
+
+describe("a derived Clone of a field that holds a function", () => {
+  const FN = `type Fn = (x: number) => number;
+/** @impl */ const own: Clone<TYPE> = { clone: () => (() => 7) as never };`;
+  const cloneOf = (type: string, field: string) =>
+    mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { Clone } from "@typesugar/std";
+${FN.replace("TYPE", type)}
+/** @derive(Clone) */ export interface W { n: number; ${field} }
+`,
+    });
+
+  // The first is the smallest: it was TS9106, which asked for a Clone<Fn>.
+  it.each([
+    ["Fn | undefined", "f: Fn | undefined"],
+    ["Fn | null", "f: Fn | null"],
+    ["Fn | null", "f?: Fn | null"],
+    ["Fn[] | undefined", "f: Fn[] | undefined"],
+    ["Fn", "f?: Fn"],
+  ])("uses the instance for %s, for { %s }", (type, field) => {
+    const { said, code } = cloneOf(type, field);
+    // 0.5 used only those for the whole type of a field without `?`, and not one for an array.
+    expect(said).not.toContain("error");
+    expect(code).toContain("own.clone(a.f)");
+  });
+
+  it.each([
+    ["Fn | undefined", "f?: Fn"],
+    ["Fn | null", "f: Fn"],
+  ])("but not one for %s, for { %s }", (type, field) => {
+    expect(cloneOf(type, field).said).toContain("Clone<Fn> — no instance in scope");
+  });
+});

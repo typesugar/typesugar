@@ -1642,10 +1642,12 @@ function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
 function uncopiedFunctions(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): FieldFailure[] {
   const lookUp = (t: ts.Type): Failure | undefined =>
     fieldInstance(ctx, tc, t, { probe: true }) ? undefined : lastMissed(t);
-  const failureOf = ({ name, type: whole }: DataProperty): FieldFailure | undefined => {
+  const failureOf = ({ name, type: whole, optional }: DataProperty): FieldFailure | undefined => {
     const t = ctx.typeChecker.getNonNullableType(whole);
     const part = functionIn(ctx, t);
     try {
+      // First the type as written: one for `Fn | null` copies a field of that type.
+      if (part && fieldInstance(ctx, tc, whole, { probe: true, optional })) return undefined;
       const failure = part && lookUp(t) && lookUp(part);
       if (!failure) return undefined;
       const sought = { typeclass: tc, type: t };
