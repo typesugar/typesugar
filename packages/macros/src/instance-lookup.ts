@@ -37,6 +37,7 @@ import {
 } from "./instance-resolver.js";
 import {
   derivedTypeclassesOf,
+  exportedCompanionOwner,
   instanceScanner,
   isTypeDeclaration,
   isAutomatic,
@@ -419,12 +420,14 @@ function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): Place
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
       .scanCompanions(checker, symbol, file.fileName, program, warn)
-      .filter((i) => isAutomatic(i) && i.exportName.startsWith(`${symbol.name}.`));
+      .filter((i) => isAutomatic(i) && i.exportName.includes("."));
     const companions = asScopeInstances(ctx, scanned, tc, "module-scan");
-    const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol);
+    const nameOf = (exported: ts.Symbol): string | undefined =>
+      exportedCompanionOwner(exported, companions[0].origin as ts.Declaration, exported.name);
+    const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol, nameOf);
     if (!from) return [];
     return companions.map((i): PlacedInstance => {
-      const exportName = from.name + i.exportName.slice(symbol.name.length);
+      const exportName = from.name + i.exportName.slice(i.exportName.indexOf("."));
       return {
         ...placed(ctx, tc, { ...i, exportName, importSpecifier: from.module }),
         place: 4,
