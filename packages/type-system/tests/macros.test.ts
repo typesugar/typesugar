@@ -121,6 +121,25 @@ ${text}
     expect(code).not.toMatch(/(wrap|newtypeCtor|unsafeRefine|packExists|useExists)[(<]/);
     expect(run(code).id).toBe(value);
   });
+
+  // What each compiles to has no error, so only the call as written can give it.
+  it.each([
+    ["unwrap", `export const id: string = unwrap(wrap<Id>(1));`],
+    ["unsafeRefine", `export const id: Port = unsafeRefine<Port>("1");`],
+    ["packExists", `export const id: { v: number } = packExists<{ v: number }>({ v: 1 });`],
+    [
+      "useExists",
+      `declare const e: Exists<{ v: number }>; export const id: string = useExists(e, (w) => w.v);`,
+    ],
+  ])("%s, and finds what is wrong with it", (_, text) => {
+    const { checked } = expand(`import {
+  type Exists, type Newtype, packExists, type Port, unsafeRefine, unwrap, useExists, wrap,
+} from "@typesugar/type-system";
+type Id = Newtype<number, "Id">;
+${text}
+`);
+    expect(typeErrors(checked)).toHaveLength(1);
+  });
 });
 
 describe("TSP-5: @pure / @effect checking", () => {

@@ -185,6 +185,34 @@ export const r = () => { (q.value as number)++; return new P().inc(); };`;
   });
 });
 
+describe("a function that a macro's call gives", () => {
+  // `exports.make = …` gives a function no name, so TypeScript sets a variable first.
+  it.each([
+    ["wrap of a function", `wrap<Newtype<() => number, "F">>(() => 1)`],
+    ["unwrap of a class", "unwrap(class {})"],
+    ["newtypeCtor", "newtypeCtor<Id>()"],
+    ["Some", "Some(function () { return 1; })"],
+  ])("has the name of its variable in CommonJS: %s", (_name, value) => {
+    const main = `import { Some } from "@typesugar/fp";
+import { type Newtype, newtypeCtor, unwrap, wrap } from "@typesugar/type-system";
+type Id = Newtype<number, "Id">;
+export const make = ${value};
+export const other: [typeof make] = [make];`;
+    const out = emit(
+      programOf(
+        { "main.ts": main },
+        { module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Bundler }
+      )
+    );
+    const { make, other } = load(out, "main.js") as { make: () => unknown; other: unknown[] };
+    expect([typeof make, make.name, other[0] === make], out["main.js"]).toEqual([
+      "function",
+      "make",
+      true,
+    ]);
+  });
+});
+
 describe("a rebuild that reuses a SourceFile", () => {
   it("gives what a clean build does when an extension replaces a method", () => {
     const use = `import "typesugar";
