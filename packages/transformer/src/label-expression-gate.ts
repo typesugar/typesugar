@@ -3,7 +3,7 @@
  * ...`, `const r = sum: {...}`; PEP-066): which labels the text rewrite
  * applies to, and the rewrite itself, shared by every way typesugar builds a
  * program: the pipeline (unplugin, `transformCode`), and the CLI's `build`,
- * `check`, `watch` and `expand`, which build their own ts.Program.
+ * `check`, `watch` and `expand`, which build their own ts.Program (program-texts.ts).
  *
  * The rewrite is a text rewrite that has to happen before the program is
  * parsed (arrow-comprehension-preprocess.ts). ts-patch's `tsc` hands
@@ -34,7 +34,6 @@ import {
   type PreprocessResult,
 } from "./arrow-comprehension-preprocess.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
-import { createPositionMapper, type PositionMapper } from "./position-mapper.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
 
 export type { LabelExpressionSyntax } from "./arrow-comprehension-preprocess.js";
@@ -183,68 +182,6 @@ function labeledStatementStarts(sf: ts.SourceFile): ReadonlySet<number> {
     ts.forEachChild(node, (child) => void stack.push(child));
   }
   return starts;
-}
-
-/** One file's label-expression rewrite, for a CLI program. */
-export interface ProgramLabelRewrite {
-  /** The text before the rewrite (the program's, already HKT-preprocessed). */
-  original: string;
-  /** The rewritten text to serve to the next program. */
-  source: string;
-  /** Rewritten → original positions, for the diagnostics of the next program. */
-  mapper: PositionMapper;
-  /** The rewrite's own diagnostics (TS9223), in `original`'s positions. */
-  diagnostics: PreprocessDiagnostic[];
-}
-
-const isRewritten = (rw: ProgramLabelRewrite): boolean => rw.source !== rw.original;
-
-/**
- * Rewrites every source file of `program` that uses a label it imports in expression
- * position. `rebuild` serves the text of the files found and gives the program with it (as
- * the pipeline does through its host). An import below a block in a template only shows in
- * that program, so this goes on until none has a new file. Returns the last program, and the
- * rewrites by resolved file name, whose `mapper`s map its diagnostics back.
- */
-export function rewriteProgramLabelExpressions(
-  program: ts.Program,
-  resolve: (fileName: string) => string,
-  rebuild: (found: ReadonlyMap<string, ProgramLabelRewrite>, old: ts.Program) => ts.Program,
-  verbose?: boolean
-): { program: ts.Program; rewrites: Map<string, ProgramLabelRewrite> } {
-  const rewrites = new Map<string, ProgramLabelRewrite>();
-  const seen = new Set<string>();
-  for (;;) {
-    const found = new Map<string, ProgramLabelRewrite>();
-    for (const sf of program.getSourceFiles()) {
-      if (!isProjectSource(program, sf)) continue;
-      const resolved = resolve(sf.fileName);
-      if (seen.has(resolved)) continue;
-      seen.add(resolved);
-      const syntax = labelExpressionSyntaxOf(sf, program, verbose);
-      const rw = rewriteLabelExpressions(sf.text, sf.fileName, syntax);
-      if (rw) found.set(resolved, rw);
-    }
-    for (const [resolved, rw] of found) rewrites.set(resolved, rw);
-    if (![...found.values()].some(isRewritten)) return { program, rewrites };
-    program = rebuild(found, program);
-  }
-}
-
-/**
- * One file's rewrite for the labels of `syntax` (labelExpressionSyntaxOf),
- * or undefined when the rewrite changes nothing and reports nothing. `watch`
- * calls this per file read, as it serves the text.
- */
-export function rewriteLabelExpressions(
-  text: string,
-  fileName: string,
-  syntax: LabelExpressionSyntax
-): ProgramLabelRewrite | undefined {
-  const { changed, source, sourceMap, diagnostics } = rewriteLabeledText(text, fileName, syntax);
-  if (!changed && diagnostics.length === 0) return undefined;
-  const mapper = createPositionMapper(sourceMap ?? null, text, source);
-  return { original: text, source, mapper, diagnostics };
 }
 
 /**

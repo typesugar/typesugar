@@ -203,6 +203,43 @@ export function decodeMappings(mappings: string): DecodedLine[] {
   return lines;
 }
 
+function encodeVLQ(value: number): string {
+  let rest = value < 0 ? (-value << 1) | 1 : value << 1;
+  let out = "";
+  do {
+    const digit = rest & 31;
+    rest >>>= 5;
+    out += VLQ_CHARS[rest > 0 ? digit | 32 : digit];
+  } while (rest > 0);
+  return out;
+}
+
+/** VLQ-encoded mappings of one source: the reverse of {@link decodeMappings}, without names. */
+export function encodeMappings(
+  lines: readonly (readonly Required<
+    Pick<DecodedSegment, "generatedColumn" | "sourceLine" | "sourceColumn">
+  >[])[]
+): string {
+  let sourceLine = 0;
+  let sourceColumn = 0;
+  return lines
+    .map((line) => {
+      let generatedColumn = 0;
+      return line
+        .map((segment) => {
+          const encoded =
+            encodeVLQ(segment.generatedColumn - generatedColumn) +
+            encodeVLQ(0) +
+            encodeVLQ(segment.sourceLine - sourceLine) +
+            encodeVLQ(segment.sourceColumn - sourceColumn);
+          ({ generatedColumn, sourceLine, sourceColumn } = segment);
+          return encoded;
+        })
+        .join(",");
+    })
+    .join(";");
+}
+
 /**
  * Decode a raw source map into a decoded source map
  */

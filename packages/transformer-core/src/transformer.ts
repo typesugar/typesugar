@@ -131,6 +131,7 @@ import {
   finishExponent,
 } from "./opaque-accessor.js";
 import { chainsOf } from "./optional-chain.js";
+import { writtenCallsOf } from "./written-calls.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
@@ -1396,7 +1397,11 @@ class MacroTransformer {
     // went through. Read after the whole file was visited: the set is what
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
-      reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
+      const written = writtenCallsOf(node)?.qualifiers ?? [];
+      reportInactiveExtensionImportTags(
+        this.ctx,
+        new Set([...this.extensionQualifiersUsed, ...written])
+      );
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
       reportRetiredDirective(this.ctx);

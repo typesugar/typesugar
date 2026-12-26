@@ -307,6 +307,80 @@ export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext
   return { match: matches[0], ambiguous: true };
 }
 
+/** The extension calls of a file ({@link extensionCallsOf}). */
+export interface ExtensionCalls {
+  /** For the type an expression has once the extension calls in it are rewritten. */
+  readonly types: SugaredTypeHost;
+  /** The imports that provide the method of `call` for a receiver of the type, in import order. */
+  importedFor(call: MethodCall, receiverType: ts.Type): ImportedExtensionMatch[];
+  /** The file's own declarations that do, which come before the imports. */
+  localFor(call: MethodCall, receiverType: ts.Type): LocalExtensionMatch[];
+  /** Does the import still have its name at `call`? */
+  inScope(call: MethodCall, match: ImportedExtensionMatch): boolean;
+}
+
+/**
+ * Which extensions the method calls of `env.sourceFile` are for, by the choices of the rewrite
+ * and with no macro context. Typeclass method sugar isn't known here.
+ */
+export function extensionCallsOf(env: ExtensionImportEnv): ExtensionCalls {
+  const { checker } = env;
+  // Memoized per receiver type, method and argument count (as the
+  // transformer's importExtensionCache).
+  const matchCache = new Map<ts.Type, Map<string, ImportedExtensionMatch[]>>();
+  const importedFor = (call: MethodCall, receiverType: ts.Type) => {
+    const methodName = call.expression.name.text;
+    const argumentCount = rewrittenArgumentCount(call);
+    const key = `${methodName}/${argumentCount ?? "..."}`;
+    let byMethod = matchCache.get(receiverType);
+    if (!byMethod) matchCache.set(receiverType, (byMethod = new Map()));
+    let found = byMethod.get(key);
+    if (!found)
+      byMethod.set(
+        key,
+        (found = findImportedExtensionMatches(env, methodName, receiverType, argumentCount))
+      );
+    return found;
+  };
+  const localFor = (call: MethodCall, receiverType: ts.Type) =>
+    findLocalExtensionMatches(
+      env,
+      call,
+      call.expression.name.text,
+      receiverType,
+      rewrittenArgumentCount(call)
+    );
+  const inScope = (call: MethodCall, m: ImportedExtensionMatch) =>
+    isImportExtensionInScopeAt(checker, call.expression, m.ext);
+  /** `call` as the rewrite has it: this file's own extensions come first. */
+  const rewrittenCall = (call: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
+    const local = chooseExtensionMatch(localFor(call, receiverType)).match;
+    const imported = local
+      ? undefined
+      : chooseExtensionMatch(importedFor(call, receiverType)).match;
+    if (imported && !inScope(call, imported)) return undefined;
+    const ext = (local ?? imported)?.ext;
+    const provider = local?.declaration.name ?? imported?.ident;
+    if (!ext || !provider) return undefined;
+    const providerType = checker.getTypeOfSymbolAtLocation(
+      checker.getSymbolAtLocation(provider)!,
+      provider
+    );
+    return {
+      signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
+      isLocal: local !== undefined,
+    };
+  };
+  const types: SugaredTypeHost = {
+    checker,
+    options: env.program?.getCompilerOptions(),
+    warn: env.warn,
+    rewrittenCall,
+    found: new Map(),
+  };
+  return { types, importedFor, localFor, inScope };
+}
+
 /** Which import bindings of a file serve extension calls in it ({@link extensionImportUses}). */
 export interface ExtensionImportUses {
   /** Bindings whose MEMBER some call resolves to (`log` for `user.info()` → `log.info(user)`). */
@@ -372,57 +446,8 @@ export function extensionImportUses(
   if (candidates.size === 0 && localExtensionDeclarations(sourceFile).length === 0)
     return { asMember, asFunction, own };
 
-  // Memoized per receiver type, method and argument count (as the
-  // transformer's importExtensionCache).
-  const matchCache = new Map<ts.Type, Map<string, ImportedExtensionMatch[]>>();
-  const matchesFor = (call: MethodCall, receiverType: ts.Type) => {
-    const methodName = call.expression.name.text;
-    const argumentCount = rewrittenArgumentCount(call);
-    const key = `${methodName}/${argumentCount ?? "..."}`;
-    let byMethod = matchCache.get(receiverType);
-    if (!byMethod) matchCache.set(receiverType, (byMethod = new Map()));
-    let found = byMethod.get(key);
-    if (!found)
-      byMethod.set(
-        key,
-        (found = findImportedExtensionMatches(env, methodName, receiverType, argumentCount))
-      );
-    return found;
-  };
-  const localMatchesFor = (call: MethodCall, receiverType: ts.Type) =>
-    findLocalExtensionMatches(
-      env,
-      call,
-      call.expression.name.text,
-      receiverType,
-      rewrittenArgumentCount(call)
-    );
-  const inScope = (call: MethodCall, m: ImportedExtensionMatch) =>
-    isImportExtensionInScopeAt(checker, call.expression, m.ext);
-  /** `call` as the rewrite has it: this file's own extensions come first. */
-  const rewrittenCall = (call: MethodCall, receiverType: ts.Type): RewrittenCall | undefined => {
-    const local = chooseExtensionMatch(localMatchesFor(call, receiverType)).match;
-    const imported = local ? undefined : chooseExtensionMatch(matchesFor(call, receiverType)).match;
-    if (imported && !inScope(call, imported)) return undefined;
-    const ext = (local ?? imported)?.ext;
-    const provider = local?.declaration.name ?? imported?.ident;
-    if (!ext || !provider) return undefined;
-    const providerType = checker.getTypeOfSymbolAtLocation(
-      checker.getSymbolAtLocation(provider)!,
-      provider
-    );
-    return {
-      signatures: extensionCallSignatures(checker, call, ext, providerType, receiverType),
-      isLocal: local !== undefined,
-    };
-  };
-  const host: SugaredTypeHost = {
-    checker,
-    options: env.program?.getCompilerOptions(),
-    warn: env.warn,
-    rewrittenCall,
-    found: new Map(),
-  };
+  const calls = extensionCallsOf(env);
+  const { types: host, importedFor: matchesFor, localFor: localMatchesFor, inScope } = calls;
   /**
    * The type of the receiver of `call` as the rewrite recovers it (the same walk,
    * {@link sugaredType}). The walk here doesn't know typeclass method sugar,

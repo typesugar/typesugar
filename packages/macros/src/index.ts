@@ -167,9 +167,9 @@ export {
 } from "./instance-extraction.js";
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
-export { activatedOperatorTypeclasses } from "./syntax-activation.js";
+export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
-export { isImplicitDefault, valueParameters } from "./implicit-params.js";
+export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -315,6 +315,8 @@ export {
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
   extensionCallSignatures,
+  extensionCallsOf,
+  type ExtensionCalls,
   hasOwnMethod,
   isBuiltInMethod,
   extensionImportUses,
@@ -331,6 +333,7 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   isMadeWithSugar,
+  isMethodCall,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,

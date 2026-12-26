@@ -40,12 +40,10 @@ import {
   type ChainLink,
   type MacroContextImpl,
   TS9233,
-  cloneWithoutComments,
   eraseTo,
   isLink,
   isOptionalLink,
   isSyntheticNode,
-  linkedType,
   nullishOf,
   preserveSourceMap,
   questionOf,
@@ -54,9 +52,20 @@ import {
   skipNonNull,
   withoutCasts,
 } from "@typesugar/core";
+import {
+  type CheckedStart,
+  ChainTypes,
+  chainLink,
+  cloneOf,
+  isAccess,
+  isThis,
+  readChainLink,
+  type TypeOf,
+} from "./chain-start.js";
 
-/** The type of an expression as written, or undefined where there is none to tell. */
-export type TypeOf = (e: ts.Expression) => ts.Type | undefined;
+import { type ChainedCall, chainedCallsOf } from "./written-calls.js";
+
+export type { TypeOf } from "./chain-start.js";
 
 type Visit = (node: ts.Node) => ts.Node | ts.Node[];
 
@@ -66,8 +75,20 @@ interface Chain {
   readonly links: ReadonlySet<ts.Node>;
   /** The last of its calls that becomes a call of a function. */
   rewritten?: ts.CallExpression;
-  /** The link with the `?.` that is written as a test, and the types to write it by. */
-  cut?: { readonly at: ChainLink; readonly typeOf: TypeOf; tested?: Tested };
+  /** The `?.` that is written as a test. */
+  cut?: Cut;
+}
+
+interface Cut {
+  /** The link with the `?.`, or what the value is part of where the text has the `?.` no more. */
+  readonly at: ts.Node;
+  /** The value that is tested, `it` in `it?.label()`. */
+  readonly value: ts.Expression;
+  /** The types to write it by. */
+  readonly typeOf: TypeOf;
+  /** How the checked text starts, where the text itself says it. */
+  readonly written?: { readonly start?: CheckedStart };
+  tested?: Tested;
 }
 
 /** The value before a `?.`, `it` in `it?.label()`, once it is visited. */
@@ -81,17 +102,6 @@ interface Tested {
   /** Of a call that becomes a call of a function: what cuts the chain short in the checked text. */
   readonly start?: CheckedStart;
 }
-
-/** How a chain starts in the checked text. */
-interface CheckedStart {
-  /** Makes `it?.constructor`, a function for any `it`: TypeScript narrows `it` by it. */
-  readonly narrowing?: () => ts.Expression;
-  /** Can the value be missing, and is it something else than a name or a property: `find(k)?.label()`? */
-  readonly isUnsure: boolean;
-}
-
-/** Functions that every value has. A type can have a member of its own with one of the names. */
-const FUNCTIONS_OF_ALL = ["constructor", "isPrototypeOf", "propertyIsEnumerable"];
 
 const NO_LINKS: ReadonlySet<ts.Node> = new Set();
 
@@ -121,7 +131,22 @@ export class TransformedChains {
   /** The expressions of {@link runOnItsOwn}, each with what it is in. */
   private readonly bodies = new WeakMap<ts.Node, ts.Node>();
 
-  constructor(private readonly ctx: MacroContextImpl) {}
+  /** The calls in chains that the text has as calls of functions already (function-calls.ts). */
+  private readonly calls: ReadonlyMap<ts.Node, ChainedCall>;
+  /** Those that are visited: what comes of one may point to it. */
+  private readonly visitedCalls = new Set<ts.Node>();
+  private readonly types: ChainTypes;
+
+  constructor(private readonly ctx: MacroContextImpl) {
+    this.types = new ChainTypes(
+      ctx.program,
+      ctx.typeChecker,
+      ctx.factory,
+      this.checkedType,
+      this.supplied
+    );
+    this.calls = chainedCallsOf(ctx.sourceFile);
+  }
 
   // -------------------------------------------------------------------------
   // On the way down
@@ -133,18 +158,46 @@ export class TransformedChains {
     if (body) this.bodies.set(body, node);
     return (
       this.bodies.has(node) ||
-      this.open[this.open.length - 1]?.cut?.at.expression === node ||
-      this.opensChain(node)
+      this.isTested(node) ||
+      this.opensChain(node) ||
+      this.chainedCall(node) !== undefined
     );
   }
 
   /** Is `node` the last link of a chain that isn't being visited yet? */
   private opensChain(node: ts.Node): node is ChainLink {
-    return (
-      isOptionalLink(node) &&
-      !isSyntheticNode(node) &&
-      !this.open[this.open.length - 1]?.links.has(node)
-    );
+    if (isSyntheticNode(node) || this.open[this.open.length - 1]?.links.has(node)) return false;
+    return isOptionalLink(node) || this.callBefore(node) !== undefined;
+  }
+
+  /** Is `node` the value that the innermost chain tests? */
+  private isTested(node: ts.Node): boolean {
+    const value = this.open[this.open.length - 1]?.cut?.value;
+    return value !== undefined && (value === node || (this.isCopy(node) && value === parsed(node)));
+  }
+
+  /** Is `node` a node of the text that is made again, for a part of it that changed? */
+  private isCopy(node: ts.Node): boolean {
+    return this.calls.size > 0 && ts.getOriginalNode(node) !== node;
+  }
+
+  /** `node` as a call that the text has as one of a function already, before what comes of it. */
+  private chainedCall(node: ts.Node): ChainedCall | undefined {
+    if (this.calls.size === 0) return undefined;
+    const call = this.calls.get(node);
+    if (call || !this.isCopy(node)) return call;
+    const original = parsed(node);
+    return this.visitedCalls.has(original) ? undefined : this.calls.get(original);
+  }
+
+  /** The call of that kind in the chain that ends in `last`. What the text has before it isn't in the source. */
+  private callBefore(last: ts.Node): ChainedCall | undefined {
+    if (this.calls.size === 0) return undefined;
+    for (let link = last; isLink(link); link = skipNonNull(link.expression)) {
+      const call = this.chainedCall(link);
+      if (call) return call;
+    }
+    return undefined;
   }
 
   /**
@@ -157,11 +210,25 @@ export class TransformedChains {
       this.bodies.delete(node);
       return this.visitBody(node, owner, visit);
     }
-    const chain = this.open[this.open.length - 1];
-    if (chain?.cut?.at.expression === node) {
-      return (chain.cut.tested ??= this.testedValue(chain, chain.cut, visit)).read();
+    if (this.isTested(node)) {
+      const chain = this.open[this.open.length - 1];
+      const cut = chain.cut!;
+      return (cut.tested ??= this.testedValue(chain, cut, visit)).read();
     }
-    return this.opensChain(node) ? this.visitChain(node, visit) : visit(node);
+    return this.opensChain(node) ? this.visitChain(node, visit) : this.visitLink(node, visit);
+  }
+
+  private visitLink(node: ts.Node, visit: Visit): ts.Node | ts.Node[] {
+    const call = this.chainedCall(node);
+    if (!call || !ts.isCallExpression(node)) return visit(node);
+    this.visitedCalls.add(parsed(node));
+    const chain = this.open[this.open.length - 1];
+    chain.rewritten ??= node;
+    const { callee } = call;
+    if (!callee) return this.finishCall(node, visit(node));
+    const f = this.ctx.factory;
+    const made = f.createCallExpression(callee, node.typeArguments, node.arguments);
+    return this.finishCall(node, visit(ts.setTextRange(ts.setOriginalNode(made, node), node)));
   }
 
   /**
@@ -184,18 +251,24 @@ export class TransformedChains {
 
   private visitChain(last: ChainLink, visit: Visit): ts.Node | ts.Node[] {
     const links = new Set<ts.Node>();
-    for (
-      let link: ts.Expression = last;
-      isOptionalLink(link);
-      link = skipNonNull(link.expression)
-    ) {
+    const call = this.callBefore(last);
+    for (let link: ts.Expression = last; isLink(link); link = skipNonNull(link.expression)) {
+      if (!call && !isOptionalLink(link)) break;
       links.add(link);
+      if (call && call === this.chainedCall(link)) break;
     }
     const chain: Chain = { links };
+    if (call) {
+      const { value, start } = call;
+      chain.cut = { at: value.parent, value, typeOf: this.checkedType, written: { start } };
+    }
     // `a?.b.m?.()`: the object `a?.b` can't be kept without ending the chain in it.
     const calleeQuestion = this.callee?.at === last && !last.questionDotToken && questionOf(last);
-    if (calleeQuestion) chain.cut = { at: calleeQuestion, typeOf: this.checkedType };
-    const visited = this.within(chain, () => visit(last));
+    if (calleeQuestion && !call) {
+      const value = calleeQuestion.expression;
+      chain.cut = { at: calleeQuestion, value, typeOf: this.checkedType };
+    }
+    const visited = this.within(chain, () => this.visitLink(last, visit));
     const { cut } = chain;
     if (cut && !cut.tested) this.reportLost(cut.at);
     if (!cut?.tested?.isMissing || Array.isArray(visited)) return visited;
@@ -222,8 +295,17 @@ export class TransformedChains {
     this.supplied.add(call);
     const chain = this.open[this.open.length - 1];
     if (chain?.links.has(call)) chain.rewritten ??= call;
-    const at = questionOf(call.expression);
+    const at = this.questionBefore(call.expression);
     if (at) this.cutAt(at, typeOf);
+  }
+
+  /** The `?.` nearest to `e`, unless a call comes first that the text has with its own already. */
+  private questionBefore(e: ts.Expression): ChainLink | undefined {
+    for (let link = skipNonNull(e); isOptionalLink(link); link = skipNonNull(link.expression)) {
+      if (this.chainedCall(link)) return undefined;
+      if (link.questionDotToken) return link;
+    }
+    return undefined;
   }
 
   /** The `?.` of `at` has to be written as a test. To be told before what is tested is visited. */
@@ -231,10 +313,10 @@ export class TransformedChains {
     const chain = this.open[this.open.length - 1];
     if (!chain?.links.has(at)) return this.reportLost(at);
     // One further back than a call that was rewritten itself, `it?.a.label?.().b()`, replaces it.
-    chain.cut = { at, typeOf };
+    chain.cut = { at, value: at.expression, typeOf };
   }
 
-  private reportLost(at: ChainLink): void {
+  private reportLost(at: ts.Node): void {
     const why = "typesugar lost track of the chain (this is a bug in typesugar)";
     this.ctx.diagnostic(TS9233).at(at).withArgs({ why }).emit();
   }
@@ -256,15 +338,17 @@ export class TransformedChains {
 
   private testedValue(
     { rewritten }: Chain,
-    { at, typeOf }: { readonly at: ChainLink; readonly typeOf: TypeOf },
+    { at, value: tested, typeOf, written }: Cut,
     visit: Visit
   ): Tested {
     const f = this.ctx.factory;
-    const source = at.expression;
+    // The text has `it!` for it where it has the call.
+    const source = written ? (tested as ts.NonNullExpression).expression : tested;
     const outerCallee = this.callee;
-    const callee: typeof this.callee = ts.isCallExpression(at)
-      ? { at: withoutCasts(source) }
-      : undefined;
+    const callee: typeof this.callee =
+      ts.isCallExpression(at) && at.expression === tested
+        ? { at: withoutCasts(source) }
+        : undefined;
     this.callee = callee;
     let value: ts.Expression;
     try {
@@ -273,7 +357,9 @@ export class TransformedChains {
     } finally {
       this.callee = outerCallee;
     }
-    const start = rewritten && this.checkedStart(rewritten, source, typeOf);
+    const start = written
+      ? written.start
+      : rewritten && this.types.checkedStart(rewritten, source, typeOf);
     // A `!` has to be on the line where its value ends, which a comment after that can end.
     const isBeforeComment =
       !isSyntheticNode(source) &&
@@ -283,7 +369,7 @@ export class TransformedChains {
         ? f.createNonNullChain(isBeforeComment ? f.createParenthesizedExpression(value) : value)
         : value;
     const on = callee?.on;
-    const nullish = this.nullishTested(at, typeOf);
+    const nullish = this.nullishTested(at, source, typeOf);
     // Each value it can have is one of the type's own: `?.` never finds it missing.
     if (nullish === "never") return { read: () => eraseTo(f, value, kept), start, on };
 
@@ -291,9 +377,10 @@ export class TransformedChains {
     const isName = ts.isIdentifier(bare) || isThis(bare);
     const name = isName ? undefined : this.variable("_it");
     const again = (): ts.Expression => (name ? f.createIdentifier(name) : cloneOf(bare));
-    const tested = name ? f.createAssignment(f.createIdentifier(name), value) : bare;
     const isMissing = f.createBinaryExpression(
-      name ? f.createParenthesizedExpression(tested) : tested,
+      name
+        ? f.createParenthesizedExpression(f.createAssignment(f.createIdentifier(name), value))
+        : bare,
       nullish === "either"
         ? ts.SyntaxKind.EqualsEqualsToken
         : ts.SyntaxKind.EqualsEqualsEqualsToken,
@@ -308,14 +395,18 @@ export class TransformedChains {
    * is there when it is `null`: only `undefined` is a missing one. Where it can be
    * missing as the same value, nothing at run time can tell the two apart.
    */
-  private nullishTested(at: ChainLink, typeOf: TypeOf): "either" | "null" | "undefined" | "never" {
-    const type = typeOf(at.expression);
+  private nullishTested(
+    at: ts.Node,
+    value: ts.Expression,
+    typeOf: TypeOf
+  ): "either" | "null" | "undefined" | "never" {
+    const type = typeOf(value);
     if (!type) return "either";
     const { declared, erased } = nullishOf(this.ctx.program, type);
     if (!erased.null && !erased.undefined) return "either";
     const missing = {
       null: declared.null,
-      undefined: declared.undefined || this.mayBeCutShort(at.expression, typeOf),
+      undefined: declared.undefined || this.types.mayBeCutShort(value, typeOf),
     };
     const both = (["null", "undefined"] as const).find((value) => missing[value] && erased[value]);
     if (both) this.reportSameValue(at, type, both);
@@ -344,40 +435,6 @@ export class TransformedChains {
       .emit();
   }
 
-  /** The nearest link in `e` whose `?.` can find nothing: that of a supplied method's `()` can't. */
-  private questionIn(e: ts.Expression): ChainLink | undefined {
-    const link = questionOf(e);
-    return link && this.supplied.has(link) ? this.questionIn(link.expression) : link;
-  }
-
-  /** Can the value of `e` be `null` or `undefined`, for all that is known? */
-  private mayBeMissing(e: ts.Expression, typeOf: TypeOf): boolean {
-    const type = typeOf(e);
-    return !type || this.isNullable(type) || this.mayBeCutShort(e, typeOf);
-  }
-
-  /**
-   * Can `e` be `undefined` because of a chain in it that was cut short, where its type
-   * doesn't say so? One that typesugar recovered doesn't: there is no asking for that type.
-   */
-  private mayBeCutShort(e: ts.Expression, typeOf: TypeOf): boolean {
-    if (this.checkedType(e) || ts.isNonNullExpression(e)) return false;
-    if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e)) {
-      return this.mayBeMissing(e.expression, typeOf);
-    }
-    if (ts.isIdentifier(e)) {
-      const declared = this.ctx.typeChecker.getSymbolAtLocation(e)?.valueDeclaration;
-      const from = declared && ts.isVariableDeclaration(declared) && declared.initializer;
-      return !!from && this.mayBeMissing(from, typeOf);
-    }
-    const question = this.questionIn(e);
-    return question !== undefined && this.mayBeMissing(question.expression, typeOf);
-  }
-
-  private isNullable(type: ts.Type): boolean {
-    return this.ctx.typeChecker.getNonNullableType(type) !== type;
-  }
-
   // -------------------------------------------------------------------------
   // On the way up
   // -------------------------------------------------------------------------
@@ -396,12 +453,12 @@ export class TransformedChains {
     if (ts.isTaggedTemplateExpression(node)) this.checkParentheses(node, node.tag);
     if (!isLink(visited) && !ts.isNonNullExpression(visited)) return visited;
     let js: ts.Expression = visited;
-    if (isChained(visited)) {
-      const cut = this.isCut(node) ? this.open[this.open.length - 1]?.cut : undefined;
-      const on = cut?.tested?.on;
+    const cut = this.isCut(node) ? this.open[this.open.length - 1]?.cut : undefined;
+    const on = cut?.tested?.on;
+    if (on && ts.isCallExpression(visited)) js = this.callOn(visited, on);
+    else if (isChained(visited)) {
       const question = isLink(visited) ? visited.questionDotToken : undefined;
-      if (on && ts.isCallExpression(visited)) js = this.callOn(visited, on);
-      else if (cut || (!question && !isChained(visited.expression))) js = this.plain(visited);
+      if (cut || (!question && !isChained(visited.expression))) js = this.plain(visited);
     }
     if (this.callee?.at === node && isAccess(js)) js = this.keepObject(js, this.callee);
     if (js === visited) return visited;
@@ -509,91 +566,6 @@ export class TransformedChains {
   // -------------------------------------------------------------------------
 
   /**
-   * How a chain starts in the checked text, for a `?.` that tests `source`. Undefined where
-   * nothing can be missing. TypeScript has the plain call then, as it has to: a call by the
-   * function's own name is the only one that asserts, or that nothing after it is reached.
-   */
-  private checkedStart(
-    rewritten: ts.CallExpression,
-    source: ts.Expression,
-    typeOf: TypeOf
-  ): CheckedStart | undefined {
-    const mayBeMissing = this.mayBeMissing(source, typeOf);
-    const by = this.narrowingIn(rewritten.expression, typeOf, mayBeMissing);
-    if (!by && !mayBeMissing) return undefined;
-    // Not by `a` in `a?.find()?.label()`, which can be there with nothing found.
-    const isBySource = by !== undefined && by.reference.end >= source.end;
-    return { narrowing: by?.text, isUnsure: mayBeMissing && !isBySource };
-  }
-
-  /**
-   * What TypeScript narrows by the `?.`s of the chain that ends in `last`, as a chain that is a
-   * function: `it?.constructor`. By the longest reference in it, which narrows the others.
-   */
-  private narrowingIn(
-    last: ts.Expression,
-    typeOf: TypeOf,
-    mayBeMissing: boolean
-  ): { readonly reference: ts.Expression; readonly text: () => ts.Expression } | undefined {
-    for (let link: ts.Expression = last; ts.isOptionalChain(link); link = link.expression) {
-      const reference = link.expression;
-      // A method that typesugar supplies isn't there to read.
-      if (!isLink(link) || this.supplied.has(link)) continue;
-      // `it!?.label()` narrows `it`, and is never missing.
-      const canStart = mayBeMissing || ts.isNonNullExpression(reference);
-      const type = canStart && isReference(reference) ? typeOf(reference) : undefined;
-      if (!type || this.isNullable(linkedType(this.ctx.typeChecker, link, type))) continue;
-      const member = this.functionOf(type);
-      if (!member) continue;
-      const f = this.ctx.factory;
-      const question = link.questionDotToken && f.createToken(ts.SyntaxKind.QuestionDotToken);
-      const text = (): ts.Expression =>
-        f.createPropertyAccessChain(this.known(reference), question, member);
-      return { reference, text };
-    }
-    return undefined;
-  }
-
-  /** The name of a member that a value of `type` has if it is there, a function for any value. */
-  private functionOf(type: ts.Type): string | undefined {
-    const { typeChecker: checker, program } = this.ctx;
-    const there = checker.getApparentType(checker.getNonNullableType(type));
-    return FUNCTIONS_OF_ALL.find((name) => {
-      const { declarations = [] } = checker.getPropertyOfType(there, name) ?? {};
-      const isOfAll = (d: ts.Declaration): boolean =>
-        program.isSourceFileDefaultLibrary(d.getSourceFile());
-      return declarations.length > 0 && declarations.every(isOfAll);
-    });
-  }
-
-  /** The reference `e` once more: `a!.b` for `a.b`, with no error of its own for what is before it. */
-  private known(e: ts.Expression): ts.Expression {
-    const f = this.ctx.factory;
-    if (ts.isParenthesizedExpression(e)) {
-      return preserveSourceMap(f.createParenthesizedExpression(this.known(e.expression)), e);
-    }
-    if (ts.isNonNullExpression(e)) return f.createNonNullChain(this.known(e.expression));
-    if (!isAccess(e)) return preserveSourceMap(cloneOf(e), e);
-    const type = this.checkedType(e.expression);
-    const isThere = type && !this.isNullable(linkedType(this.ctx.typeChecker, e, type));
-    const before = this.known(e.expression);
-    // Not before a `?.`: a `!` would end the chain, and TypeScript narrows nothing further back.
-    const on = isThere || e.questionDotToken ? before : f.createNonNullChain(before);
-    const question = e.questionDotToken && f.createToken(ts.SyntaxKind.QuestionDotToken);
-    // `this.#u` never has a `?.` before its name, and TypeScript's factory fails on a chain that ends in one.
-    const made = !ts.isPropertyAccessExpression(e)
-      ? f.createElementAccessChain(on, question, cloneOf(e.argumentExpression))
-      : ts.isPrivateIdentifier(e.name)
-        ? f.createPropertyAccessExpression(on, cloneOf(e.name))
-        : f.createPropertyAccessChain(on, question, cloneOf(e.name));
-    // The JavaScript has no such read, so none that typesugar failed to erase.
-    return preserveSourceMap(
-      eraseTo(f, made, () => made, { isRead: true }),
-      e
-    );
-  }
-
-  /**
    * `node`, a call that became `made`: a link of the chain in the checked text, as
    * the method is in the source.
    */
@@ -602,86 +574,8 @@ export class TransformedChains {
     const start = cut?.tested?.start;
     if (!start || rewritten !== node || Array.isArray(made)) return made;
     const inChain = (value: ts.Expression): ts.Expression =>
-      preserveSourceMap(this.asLink(value, start, rewritten), rewritten);
+      preserveSourceMap(chainLink(this.ctx.factory, value, start, rewritten), rewritten);
     return preserveSourceMap(eraseTo(this.ctx.factory, made as ts.Expression, inChain), node);
-  }
-
-  /**
-   * `it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x)`, and
-   * `[{ label }].pop()?.label(find(k)!, x)` for any other value than a name or a property.
-   * The members are ES5's.
-   */
-  private asLink(
-    value: ts.Expression,
-    { narrowing, isUnsure }: CheckedStart,
-    method: ts.CallExpression
-  ): ts.Expression {
-    const f = this.ctx.factory;
-    const { name } = method.expression as ts.PropertyAccessExpression;
-    const question = f.createToken(ts.SyntaxKind.QuestionDotToken);
-    // As links of a chain: anywhere else the factory puts parentheses around one.
-    const call = (
-      on: ts.Expression,
-      name: string | ts.Identifier,
-      ...args: ts.Expression[]
-    ): ts.Expression =>
-      f.createCallChain(
-        f.createPropertyAccessChain(on, undefined, name),
-        undefined,
-        undefined,
-        args
-      );
-
-    const root = ts.isCallExpression(value) ? rootOf(value.expression) : undefined;
-    const held = f.createObjectLiteralExpression([
-      root
-        ? preserveSourceMap(f.createShorthandPropertyAssignment(cloneOf(root)), name)
-        : f.createPropertyAssignment(cloneOf(name), this.identity()),
-    ]);
-    let from: ts.Expression = isUnsure ? f.createArrayLiteralExpression([held]) : held;
-    if (narrowing) {
-      const first = f.createArrowFunction(
-        undefined,
-        undefined,
-        [f.createParameterDeclaration(undefined, undefined, "f")],
-        undefined,
-        undefined,
-        f.createIdentifier("f")
-      );
-      const letters = call(call(narrowing(), "toString"), "split", f.createStringLiteral(""));
-      from = call(letters, "reduce", first, from);
-    }
-    // An error for the chain so far is where the source's starts, and one for the function is
-    // at the method's name.
-    if (isUnsure) from = call(from, preserveSourceMap(f.createIdentifier("pop"), method));
-    const memberOf = (on: ts.Expression, member: ts.MemberName): ts.Expression => {
-      const mapped = preserveSourceMap(cloneOf(member), name);
-      return f.createPropertyAccessChain(on, isUnsure ? question : undefined, mapped);
-    };
-    if (!root || !ts.isCallExpression(value)) {
-      return f.createCallChain(memberOf(from, name), undefined, undefined, [value]);
-    }
-    const within = (callee: ts.Expression): ts.Expression =>
-      ts.isPropertyAccessExpression(callee)
-        ? f.createPropertyAccessChain(within(callee.expression), undefined, callee.name)
-        : memberOf(from, root);
-    const callee = within(value.expression);
-    return f.createCallChain(callee, undefined, value.typeArguments, value.arguments);
-  }
-
-  /** `<V extends unknown>(v: V): V => v`, which a `.tsx` file can have too. */
-  private identity(): ts.Expression {
-    const f = this.ctx.factory;
-    const V = f.createTypeReferenceNode("V");
-    const unknown = f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword);
-    return f.createArrowFunction(
-      undefined,
-      [f.createTypeParameterDeclaration(undefined, "V", unknown)],
-      [f.createParameterDeclaration(undefined, undefined, "v", undefined, V)],
-      V,
-      undefined,
-      f.createIdentifier("v")
-    );
   }
 
   // -------------------------------------------------------------------------
@@ -759,10 +653,6 @@ export class TransformedChains {
   }
 }
 
-function cloneOf<T extends ts.Expression>(e: T): T {
-  return cloneWithoutComments(e);
-}
-
 /**
  * The expression in `node` that is run again and again, with no list of statements around it:
  * the body of an arrow, the value of a class field, and what is worked out for a parameter.
@@ -778,43 +668,17 @@ function runOnItsOwn(node: ts.Node): ts.Expression | undefined {
   return undefined;
 }
 
-function isThis(n: ts.Node): boolean {
-  return n.kind === ts.SyntaxKind.ThisKeyword;
-}
-
 function isDirective(s: ts.Statement): boolean {
   return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
 }
 
-function isAccess(e: ts.Node): e is ts.PropertyAccessExpression | ts.ElementAccessExpression {
-  return ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+/** The node of the text that `node` stands for. */
+function parsed(node: ts.Node): ts.Node {
+  return ts.getOriginalNode(node);
 }
 
 /** Is `e`, a part of the output, still in an optional chain? */
 function isChained(e: ts.Node): boolean {
   while (ts.isPartiallyEmittedExpression(e)) e = e.expression;
   return (e.flags & ts.NodeFlags.OptionalChain) !== 0;
-}
-
-/** `UserOps` in `UserOps.label`, and `label` itself. Undefined for a member of a value. */
-function rootOf(callee: ts.Expression): ts.Identifier | undefined {
-  while (ts.isPropertyAccessExpression(callee)) callee = callee.expression;
-  return ts.isIdentifier(callee) ? callee : undefined;
-}
-
-/** Does TypeScript narrow `e` by a test of it: `a`, `this.b`, `a?.b`, `a[0]`, `a[key]`, `a!`? */
-function isReference(e: ts.Expression): boolean {
-  if (isSyntheticNode(e)) return false;
-  if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
-    return isReference(e.expression);
-  }
-  if (ts.isIdentifier(e) || isThis(e) || ts.isMetaProperty(e)) return true;
-  const isRead =
-    ts.isPropertyAccessExpression(e) ||
-    (ts.isElementAccessExpression(e) &&
-      (ts.isStringLiteralLike(e.argumentExpression) ||
-        ts.isNumericLiteral(e.argumentExpression) ||
-        rootOf(e.argumentExpression) !== undefined));
-  if (!isRead) return false;
-  return e.expression.kind === ts.SyntaxKind.SuperKeyword || isReference(e.expression);
 }
