@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
+export const cliPath = path.join(pkgRoot, "dist", "cli.js");
 
 /** Build first: `pnpm --filter @typesugar/transformer build`. */
 export const hasBuild = fs.existsSync(cliPath);

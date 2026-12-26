@@ -475,7 +475,8 @@ typesugar run <file> [options]
 
 - `-p, --project <path>` — Path to tsconfig.json
 - `-v, --verbose` — Enable verbose logging
-- `--cache [dir]` — Keep the transformed files on disk, so that the next run is faster (default: `.typesugar-cache/transforms`)
+- `--cache <dir>` — Where to keep the transformed files, so that the next run is faster (default: `.typesugar-cache/transforms`)
+- `--no-cache` — Don't keep them, or use those that are kept. [What the cache can't see, and CI](/PERFORMANCE#what-the-cache-cant-see)
 
 If any macro fails to expand, `run` prints the errors and exits 1 without
 executing the file. Otherwise its exit code is the script's own exit code
@@ -487,8 +488,8 @@ executing the file. Otherwise its exit code is the script's own exit code
 # Run a script
 typesugar run examples/showcase.ts
 
-# Run with caching (faster repeated runs)
-typesugar run examples/showcase.ts --cache
+# Expand every file again
+typesugar run examples/showcase.ts --no-cache
 
 # Run with verbose output
 typesugar run src/script.ts --verbose
