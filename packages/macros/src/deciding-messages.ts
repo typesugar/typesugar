@@ -14,6 +14,7 @@ import {
 } from "./implicit-params.js";
 import { findDeciding, type Found, foundText } from "./instance-lookup.js";
 import { knownType } from "./later-types.js";
+import { isTypeReference } from "./same-type.js";
 import { matchTypeParameters, typeclassArguments } from "./type-arguments.js";
 import { matchHead } from "./type-matching.js";
 
@@ -148,8 +149,8 @@ function isRefused(checker: ts.TypeChecker, call: FillableCall, at: ts.Expressio
 
 /**
  * What `said` has in the place of each type parameter of `own`, a type of the instance: `string` for the
- * `A` of `Order<A>`, given an `Order<string>`. Nothing where they aren't one generic type or two plain
- * functions, as only TypeScript can compare any others.
+ * `A` of `Order<A>`, given an `Order<string>`. Nothing where `said` is neither that generic type nor one
+ * that extends it, and they aren't two plain functions: only TypeScript can compare any others.
  */
 function partsOf(
   checker: ts.TypeChecker,
@@ -160,12 +161,23 @@ function partsOf(
   const parts = new Map<ts.Type, ts.Type>();
   if (matchHead(checker, own, said, params, parts)) return parts;
   parts.clear();
-  if ([own, said].every((type) => type.getCallSignatures().length === 1)) {
+  const isPlainFunction = (type: ts.Type) => type.getCallSignatures().length === 1;
+  if (extendsTarget(checker, said, own) || (isPlainFunction(own) && isPlainFunction(said))) {
     matchTypeParameters(checker, own, said, (parameter, part) => {
       if (part) parts.set(parameter, part);
     });
   }
   return parts;
+}
+
+/** Is `type` of a class or interface that extends the one of `base`, whatever their type arguments? */
+function extendsTarget(checker: ts.TypeChecker, type: ts.Type, base: ts.Type): boolean {
+  const targetOf = (t: ts.Type) => (isTypeReference(t) ? t.target : t);
+  const target = targetOf(type);
+  if (!target.isClassOrInterface()) return false;
+  return checker
+    .getBaseTypes(target)
+    .some((t) => targetOf(t) === targetOf(base) || extendsTarget(checker, t, base));
 }
 
 /**
