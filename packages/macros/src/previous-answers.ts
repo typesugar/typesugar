@@ -385,7 +385,12 @@ export function reportOtherMethod(
     const [subject, before] = called
       ? ["the function", `called the function ${called}`]
       : ["the value's own", "called the value's own"];
-    const helps = [`To call ${subject}, write ${callText(ctx.typeChecker, asked, called)}`];
+    // Not all of the value may have the method: `extend(x)` had no error for that.
+    const isPossible =
+      called || partsOf(receiver.type).every((t) => mayHaveMethod(ctx.typeChecker, t, method));
+    const helps = isPossible
+      ? [`To call ${subject}, write ${callText(ctx.typeChecker, asked, called)}`]
+      : [];
     report(ctx, at, { notes: [], helps }, { ...words, before });
     return;
   }
@@ -396,6 +401,7 @@ export function reportOtherMethod(
   // The error says why an instance that has its tag isn't used.
   if (now === "error" && isAutomatic(resolved)) return;
   const wanted = [{ type, by: "written" as const }];
+  const before = `used ${nameOf(previous)}`;
   // An extension comes before each instance, or is an error beside it, and so does a method that the
   // value declares: no tag or import changes that. `extend(x)` asks for an instance first.
   const isFixed =
@@ -403,22 +409,31 @@ export function reportOtherMethod(
     (now === "own"
       ? hasOwnMethod(ctx.typeChecker, receiver.type, method)
       : typeof now === "object" && "extension" in now);
+  if (isFixed) {
+    const name = nameOf(previous);
+    // Of what the file can't name there is nothing to write.
+    const helps =
+      previous.place > 2
+        ? []
+        : [`To use ${name}, write ${callText(ctx.typeChecker, asked, `${name}.${method}`)}`];
+    report(ctx, at, { notes: [], helps }, { ...words, before });
+    return;
+  }
   const use: Use = {
     typeclass,
     types: [type],
     others: othersOf(ctx, typeclass, wanted, undefined),
     gets: (one) => {
-      if (isFixed) return false;
       const [first, ...more] = asked.again();
       const got = first && foundOf(ctx, first, first.result);
       if (!one || !got || more.length > 0 || !isSameTarget(got, one)) return false;
-      const before = methodThen(ctx, at, asked, got);
-      if (typeof before !== "object" || !("instance" in before)) return false;
-      return before.instance.identity === got.instance.identity;
+      const then = methodThen(ctx, at, asked, got);
+      if (typeof then !== "object" || !("instance" in then)) return false;
+      return then.instance.identity === got.instance.identity;
     },
   };
   const change = changeText(ctx, use, previous, found, { nowOf: found?.sought.typeclass });
-  report(ctx, at, change, { ...words, before: `used ${nameOf(previous)}` });
+  report(ctx, at, change, { ...words, before });
 }
 
 /** What `now` names that no lookup found. */

@@ -1614,6 +1614,10 @@ export const is = [() => ((p?: P) => p?.show())(new P())];`;
       expect(says).toEqual([
         expect.stringContaining("now calls the value's own. typesugar 0.5 used showP"),
       ]);
+      // No tag or import puts an instance before it.
+      expect(says[0].split("\n").slice(1)).toEqual(["  = help: To use showP, write showP.show(p)"]);
+      const direct = both({ "main.ts": main.replace("p?.show()", "showP.show(p)") });
+      expect(direct).toEqual({ is: ["showP"], says: [] });
     });
 
     it('the import for `"a" | undefined`, where the value may be missing', () => {
@@ -1815,6 +1819,22 @@ export const label = (self: Entries): string => (void self, "label");`;
       const { is, says } = both({ "entries.ts": entries, "main.ts": main });
       expect(is).toEqual(["label", "label"]);
       expect(says).toEqual([]);
+    });
+
+    it("no way to have an instance that the file can't name, where the value's own comes first", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+/** @syntax-methods Name */ export const __typesugar_syntax_methods_Name = true;
+export class P { who(): string { return "own"; } }
+/** @impl */ export const maybeP: Name<P | undefined> = { who: () => "maybeP" };`;
+      const main = `import "./names.js";
+import { P } from "./names.js";
+const find = (): P | undefined => new P();
+export const is = [() => find()?.who()];`;
+      const { is, says } = both({ "names.ts": names, "main.ts": main });
+      expect(is).toEqual(["own"]);
+      expect(says).toEqual([
+        "[TS9054] This who() now calls the value's own. typesugar 0.5 used maybeP",
+      ]);
     });
 
     it("nothing for an import, where the `?.` comes before another part of the chain", () => {
