@@ -34,11 +34,11 @@ app.post("/users", sValidator("json", validate<User>()), handler); // Hono
 This PEP
 
 1. **gives `Schema` the schema's own type as its parameter**, `Schema<S>`, in place of a type function, `Schema<F>`;
-2. **covers Zod, Valibot, ArkType, yup, joi and decoders with one instance**, because all six implement [Standard Schema](https://standardschema.dev). A second covers type guards;
-3. **makes `validate<T>()` a Standard Schema**, so it needs no instance of its own, and `NativeSchema` and the `native…` functions go;
+2. **covers Zod, Valibot, ArkType, yup, joi and decoders with one instance**, because all six implement [Standard Schema](https://standardschema.dev). A second covers type guards, ours included, so `NativeSchema` and the `native…` functions go;
+3. **makes `validate<T>()` a Standard Schema**, so routers and form libraries take it, and it needs no instance of its own;
 4. **reports each error's path as an array**, as the standard does.
 
-Items 3 and 4 need nothing from the engine. Items 1 and 2 need one thing from PEP-076: [an instance for every type that meets a bound](#what-it-needs-from-pep-076).
+Items 3 and 4 need nothing from the engine. Items 1 and 2 need [three things from PEP-076](#what-it-needs-from-pep-076), above all an instance for every type that meets a bound.
 
 ## Problem
 
@@ -52,7 +52,7 @@ Items 3 and 4 need nothing from the engine. Items 1 and 2 need one thing from PE
 | An instance for Zod, Valibot or ArkType                   | None exists. The guide tells users to write one                                                   |
 | `validate<User>()` given to a router or a form library    | Refused: it isn't a Standard Schema                                                               |
 
-Nothing in the repository uses `Schema<F>`, and one example uses `nativeSchema`.
+Outside the package's own tests, nothing in the repository uses `Schema<F>`, and one example uses `nativeSchema`.
 
 ## What the libraries have in common
 
