@@ -88,7 +88,7 @@ const tAssert = defineExpressionMacro({
 });
 
 const DECLS = {
-  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\n`,
+  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\nexport interface Checker { assert(v: unknown): boolean; readonly is: { assert: (v: unknown) => boolean } }\nexport declare const checks: { assert(v: unknown): boolean };\nexport declare class Suite { static assert(v: unknown): boolean }\n`,
   "/proj/node_modules/@typesugar/testing/index.d.ts": `export declare function assert(c: boolean): void;\n`,
 };
 
@@ -213,6 +213,25 @@ for (const [label, order] of [
     });
   });
 }
+
+describe("a member of what a macro package declares is not its macro of that name", () => {
+  beforeEach(() => {
+    globalRegistry.clear();
+    globalRegistry.register(vAssert);
+  });
+
+  it.each([
+    ["a method of an interface", "Checker", "Checker", "x.assert"],
+    ["a function in a property", "Checker", "Checker", "x.is.assert"],
+    ["a method of an object", "checks", "typeof checks", "x.assert"],
+    ["a static method", "Suite", "typeof Suite", "x.assert"],
+  ])("%s", (_what, name, type, call) => {
+    const src = (imports: string) =>
+      `import { ${imports} } from "@typesugar/validate";\ndeclare const x: ${type};\n${call}(1);\n`;
+    expect(resolveAt(src(name), call, "assert")).toBeUndefined();
+    expect(resolveAt(src(`${name}, assert`), call, "assert")).toBeUndefined();
+  });
+});
 
 describe("lookupMacroByName (non-import name sites: derive names, JSDoc tags)", () => {
   beforeEach(() => globalRegistry.clear());

@@ -908,6 +908,11 @@ function isModuleExport(decl: ts.Declaration): boolean {
   );
 }
 
+/** A method or property. A module's macro is something it exports, not a member that shares its name. */
+function isMember(decl: ts.Declaration): boolean {
+  return ts.isClassElement(decl) || ts.isTypeElement(decl) || ts.isObjectLiteralElement(decl);
+}
+
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
 function fileImports(sourceFile: ts.SourceFile, mod: string, wildcard: boolean): boolean {
   return sourceFile.statements.some((stmt) => {
@@ -1058,6 +1063,7 @@ export function resolveSymbolToMacro(
   const declaringModules: string[] = [];
 
   for (const decl of declarations) {
+    if (isMember(decl)) continue;
     const declSourceFile = decl.getSourceFile();
     const fileName = declSourceFile.fileName;
 
