@@ -385,3 +385,19 @@ export const eq = summon<Eq<{ [sku: string]: number }>>();
   });
   expect(code).toMatch(/eq = .*\beqRecord\(eqNumber\)/);
 });
+
+it("a parameter that stands in two places is one type", () => {
+  const { said, code } = mainOf({
+    "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
+/** @impl */ function eqTwin<A>(E: Eq<A>): Eq<Pair<A, A>> {
+  return { equals: (x, y) => E.equals(x.a, y.a), notEquals: (x, y) => !E.equals(x.a, y.a) };
+}
+void eqTwin;
+export const twin = summon<Eq<Pair<number, number>>>();
+export const other = summon<Eq<Pair<number, string>>>();
+`,
+  });
+  expect(code).toContain("eqTwin(eqNumber)");
+  expect(code.match(/= eqTwin\(/g)).toHaveLength(1);
+  expect(said).toContain("[TS9001] No instance found for `Eq<Pair<number, string>>`");
+});
