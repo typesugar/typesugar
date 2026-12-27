@@ -140,9 +140,10 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   same reason it adds the instance that says a type which nothing else in a call does:
   `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). Each round chooses that again
   from the call's arguments and place (`deciding-instances.ts`), never from the instance that is
-  written there, so the order of the rounds doesn't matter. It finds the calls in the AST and
-  types of the program before. A macro that shows its argument to the user asks for
-  `sourceTextOf(node)`, not `node.getText()`.
+  written there, so the order of the rounds doesn't matter. Where TypeScript makes another one of a
+  generic instance than it was found for, its types are written too: `setSink<number>()`. It finds
+  the calls in the AST and types of the program before. A macro that shows its argument to the
+  user asks for `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
 

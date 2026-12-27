@@ -105,12 +105,7 @@ import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { reportOtherInstance } from "./previous-answers.js";
-import {
-  isRefusedCall,
-  reportOtherType,
-  reportRefusedCall,
-  reportUnknownResult,
-} from "./deciding-messages.js";
+import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
@@ -613,9 +608,8 @@ export function implicitRequests(
   /**
    * The type that the arguments themselves have for `parameter`, where `actual` is another one because
    * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
-   * makes TypeScript call a `Metres` that), or a wider one (a `setSink()` makes a `Set<string | number>`
-   * of a `Set<number>` when another argument is a string). That matters for the first type, which finds
-   * the instance.
+   * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
+   * `Round`). That matters for the first type, which finds the instance.
    */
   const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
     if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
@@ -967,9 +961,7 @@ function instanceFor(
       return undefined;
     }
     if (found && rest.length > 0) {
-      const decided = { call: callExpr, param, request, found };
-      if (isInCall && !isRefused && reportOtherType(ctx, decided)) return undefined;
-      reportUnknownResult(ctx, decided);
+      reportUnknownResult(ctx, { call: callExpr, param, request, found });
     }
     const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
     // remove-in 0.7.0: this call, with TS9054

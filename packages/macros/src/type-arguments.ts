@@ -179,7 +179,7 @@ function matchMembers(
   const missing = actual === undefined ? undefined : null;
   const signatures = declared.getCallSignatures();
   signatures.forEach((d, n) => {
-    const a = actual?.getCallSignatures()[n];
+    const a = actual ? signatureLike(d, actual.getCallSignatures(), n) : undefined;
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
       const own = a?.getParameters()[i];
@@ -205,6 +205,22 @@ function matchMembers(
     const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
+}
+
+/**
+ * The one of `given` that says what a function has where `declared`, number `n` of its type, has a type
+ * parameter. None where that depends on the call: it has several, or type parameters that `declared` hasn't.
+ */
+function signatureLike(
+  declared: ts.Signature,
+  given: readonly ts.Signature[],
+  n: number
+): ts.Signature | undefined {
+  // `Show<A>` and `Show<number>`: one method, however many signatures it has.
+  if (given[n]?.declaration && given[n].declaration === declared.declaration) return given[n];
+  const typeParameters = (s: ts.Signature): number => s.getTypeParameters()?.length ?? 0;
+  const isOne = given.length === 1 && typeParameters(given[0]) === typeParameters(declared);
+  return isOne ? given[0] : undefined;
 }
 
 /** Is it a `...xs`? */
