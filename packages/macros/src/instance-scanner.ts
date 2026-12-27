@@ -147,7 +147,7 @@ export function wholeInstance(inst: ScannedInstance): ScannedInstance {
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? With a default for each, it is a type. */
-function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
+export function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
   const symbol = type.aliasSymbol ?? type.symbol;
   const hasParameters = (d: ts.Declaration): boolean =>
     (ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isTypeAliasDeclaration(d)) &&

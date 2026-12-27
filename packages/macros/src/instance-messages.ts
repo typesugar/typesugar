@@ -58,13 +58,14 @@ import {
   type Step,
 } from "./instance-lookup.js";
 import { doInstanceWithoutTags } from "./instance-resolver.js";
-import { misplacedImplOf } from "./instance-scanner.js";
+import { isTypeConstructor, misplacedImplOf } from "./instance-scanner.js";
 import { instanceOfOtherCopy, type AskedIn } from "./instances-elsewhere.js";
 import type { DerivationResult } from "./auto-derive.js";
 import type { FieldFailure } from "./field-instances.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { hasParameter } from "./type-matching.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import { isHktTypeclass } from "./typeclass-index.js";
 
 // ============================================================================
 // Words for an instance
@@ -475,18 +476,28 @@ function otherCopyText(ctx: MacroContext, sought: InstanceType): FailureText | u
   };
 }
 
+/** The type that an instance is for, as it is written: `Array` in `Functor<Array>`, whose type is `T[]` to TypeScript. */
+function forText(
+  { typeChecker, program }: MacroContext,
+  { typeclass, type }: InstanceType
+): string {
+  const isBare = isHktTypeclass(program, typeclass) && isTypeConstructor(typeChecker, type);
+  const symbol = isBare ? (type.aliasSymbol ?? type.symbol) : undefined;
+  return symbol?.name ?? typeChecker.typeToString(type);
+}
+
 /** `GraphLike<Links, …, …>`: what to write, with `open(i)` for the types that the call doesn't say. */
 function appliedText(
-  { typeChecker }: MacroContext,
-  { typeclass, type, others }: InstanceType,
+  ctx: MacroContext,
+  sought: InstanceType,
   open: (index: number) => string = () => "…"
 ): string {
   const isKnown = (t: ts.Type | undefined): t is ts.Type =>
     !!t && !(t.flags & ts.TypeFlags.Unknown);
-  const later = (others?.types ?? []).map((t, i) =>
-    isKnown(t) ? typeChecker.typeToString(t) : open(i + 1)
+  const later = (sought.others?.types ?? []).map((t, i) =>
+    isKnown(t) ? ctx.typeChecker.typeToString(t) : open(i + 1)
   );
-  return `${typeclass.name}<${[typeChecker.typeToString(type), ...later].join(", ")}>`;
+  return `${sought.typeclass.name}<${[forText(ctx, sought), ...later].join(", ")}>`;
 }
 
 /** For a type that the caller of the function around `at` chooses: that function needs a parameter. */
@@ -758,9 +769,10 @@ export function reportFailure(
     .at(at)
     .withArgs({
       typeclass: asked.typeclass.name,
-      type: [asked.type, ...(asked.rest ?? [])]
-        .map((t) => (t ? ctx.typeChecker.typeToString(t) : "unknown"))
-        .join(", "),
+      type: [
+        forText(ctx, asked),
+        ...(asked.rest ?? []).map((t) => (t ? ctx.typeChecker.typeToString(t) : "unknown")),
+      ].join(", "),
     });
   for (const note of [...text.notes, ...notes]) builder.note(note);
   const help = text.help ?? deriveHelp(ctx, sought, tryDerive);
@@ -781,12 +793,16 @@ function deriveHelp(
   tryDerive: TryDerive | undefined
 ): string {
   const { typeclass, type } = sought;
-  const text = ctx.typeChecker.typeToString(type);
+  const text = forText(ctx, sought);
   const declaration = ownedDeclaration(ctx, type);
   // An empty list: nothing is missing, and it still can't be derived.
   if (declaration?.name && tryDerive && tryDerive(type, declaration)?.length !== 0) {
     return `Add \`/** @derive(${typeclass.name}) */\` to ${text} (${lineOf(declaration.name)})`;
   }
   const name = freeInstanceName(ctx, typeclass.name, text);
-  return `Declare one: /** @impl */ const ${name}: ${appliedText(ctx, sought)} = …`;
+  const applied = appliedText(ctx, sought);
+  // TypeScript has no `Functor<Array>` for an annotation, so the tag says it.
+  return isHktTypeclass(ctx.program, typeclass)
+    ? `Declare one: /** @impl ${applied} */ const ${name} = …`
+    : `Declare one: /** @impl */ const ${name}: ${applied} = …`;
 }
