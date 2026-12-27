@@ -258,25 +258,27 @@ describe.each(Object.entries(drivers))("%s", (_, { dialect, pool, start }) => {
     expect(await xa.run(ids)).toEqual(kept ? [1] : []);
   });
 
-  it.runIf(dialect === postgres)("sees a failed statement that went past the program", async () => {
-    const { xa, client } = driver;
-    const behind = ConnectionIO.async(() => client!("SELECT nope FROM t").catch(() => {}));
-    await expect(xa.transact(add(1).andThen(behind))).rejects.toThrow(/undone/);
-    expect(await xa.run(ids)).toEqual([]);
-  });
+  if (dialect === postgres)
+    it("sees a failed statement that went past the program", async () => {
+      const { xa, client } = driver;
+      const behind = ConnectionIO.async(() => client!("SELECT nope FROM t").catch(() => {}));
+      await expect(xa.transact(add(1).andThen(behind))).rejects.toThrow(/undone/);
+      expect(await xa.run(ids)).toEqual([]);
+    });
 
   // The stand-in for MySQL has only text.
-  it.runIf(dialect !== mysql)("keeps bytes", async () => {
-    const column = dialect === postgres ? "BYTEA" : "BLOB";
-    await driver.xa.run(ConnectionIO.raw(`CREATE TABLE IF NOT EXISTS b (v ${column})`));
-    const bytes = Buffer.from([0, 1, 255]);
-    await driver.xa.run(
-      ConnectionIO.execute(sql`INSERT INTO b (v) VALUES (${bytes})`.toUpdate() as never)
-    );
-    const [row] = (await driver.xa.run(ConnectionIO.raw("SELECT v FROM b"))) as SqlRow[];
-    const read = Get.buffer.get(row.v);
-    expect(Buffer.isBuffer(read) && read.equals(bytes)).toBe(true);
-  });
+  if (dialect !== mysql)
+    it("keeps bytes", async () => {
+      const column = dialect === postgres ? "BYTEA" : "BLOB";
+      await driver.xa.run(ConnectionIO.raw(`CREATE TABLE IF NOT EXISTS b (v ${column})`));
+      const bytes = Buffer.from([0, 1, 255]);
+      await driver.xa.run(
+        ConnectionIO.execute(sql`INSERT INTO b (v) VALUES (${bytes})`.toUpdate() as never)
+      );
+      const [row] = (await driver.xa.run(ConnectionIO.raw("SELECT v FROM b"))) as SqlRow[];
+      const read = Get.buffer.get(row.v);
+      expect(Buffer.isBuffer(read) && read.equals(bytes)).toBe(true);
+    });
 
   it("keeps programs that run at once apart", async () => {
     const { xa } = driver;
@@ -289,24 +291,26 @@ describe.each(Object.entries(drivers))("%s", (_, { dialect, pool, start }) => {
     expect(await xa.run(ids)).toEqual([3, 4, 5]);
   });
 
-  it.runIf(pool)("gives each connection back", async () => {
-    const { xa, open, lent } = driver;
-    await xa.run(add(1));
-    await expect(xa.transact(add(2).andThen(fail))).rejects.toThrow("boom");
-    // The pool holds one connection, so a second one lent would wait forever.
-    expect(await xa.run(ids)).toEqual([1]);
-    expect(open?.()).toBe(1);
-    if (lent) expect(lent()).toBe(0);
-  });
+  if (pool)
+    it("gives each connection back", async () => {
+      const { xa, open, lent } = driver;
+      await xa.run(add(1));
+      await expect(xa.transact(add(2).andThen(fail))).rejects.toThrow("boom");
+      // The pool holds one connection, so a second one lent would wait forever.
+      expect(await xa.run(ids)).toEqual([1]);
+      expect(open?.()).toBe(1);
+      if (lent) expect(lent()).toBe(0);
+    });
 
-  it.runIf(pool && dialect === mysql)("closes one whose rollback failed", async () => {
-    const { xa, open } = driver;
-    // The program ends the transaction itself, so the Transactor's ROLLBACK is refused.
-    const program = add(1).andThen(ConnectionIO.raw("COMMIT")).andThen(fail);
-    await expect(xa.transact(program)).rejects.toThrow("boom");
-    await expect.poll(() => open?.()).toBe(0);
-    expect(await xa.run(ids)).toEqual([1]);
-  });
+  if (pool && dialect === mysql)
+    it("closes one whose rollback failed", async () => {
+      const { xa, open } = driver;
+      // The program ends the transaction itself, so the Transactor's ROLLBACK is refused.
+      const program = add(1).andThen(ConnectionIO.raw("COMMIT")).andThen(fail);
+      await expect(xa.transact(program)).rejects.toThrow("boom");
+      await expect.poll(() => open?.()).toBe(0);
+      expect(await xa.run(ids)).toEqual([1]);
+    });
 });
 
 describe("a pg pool", () => {
