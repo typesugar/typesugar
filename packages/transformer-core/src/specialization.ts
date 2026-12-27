@@ -966,6 +966,11 @@ function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
 // Function body resolution
 // ---------------------------------------------------------------------------
 
+/**
+ * The body of the function `node` names, if it is declared in `node`'s file. Another file's isn't
+ * copied: its literals would be printed from this file's text. An imported name has no body here,
+ * but `L.f` of `import * as L` is the function itself, so the file is compared.
+ */
 function resolveBodyFromSymbol(
   typeChecker: ts.TypeChecker,
   node: ts.Node,
@@ -975,7 +980,9 @@ function resolveBodyFromSymbol(
     const symbol = typeChecker.getSymbolAtLocation(node);
     if (!symbol) return undefined;
 
+    const file = ts.getOriginalNode(node).getSourceFile();
     for (const decl of declarationsWithCode(symbol)) {
+      if (decl.getSourceFile() !== file) continue;
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           return decl.initializer;
@@ -995,24 +1002,30 @@ function resolveBodyFromSymbol(
 }
 
 /**
- * Was the callee brought into this file by an import (an alias symbol)?
- * Auto-specialization does not follow imports ({@link resolveBodyFromSymbol}),
- * so TS9602 says that instead of advising a different declaration form.
- * A checker failure here answers false (the generic message); the same
- * lookup failing in resolveAutoSpecFunctionBody has already warned.
+ * Is the function that `fnExpr` names declared in another file, so that it isn't copied
+ * ({@link resolveBodyFromSymbol})? A member of an interface says nothing of where its function is.
+ * This only decides what TS9602 says, so a checker failure is a no.
  */
-function isImportedCallee(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
+function isFromAnotherFile(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
   if (isSyntheticNode(fnExpr)) return false;
   try {
-    const symbol = typeChecker.getSymbolAtLocation(fnExpr);
-    return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+    const named = typeChecker.getSymbolAtLocation(fnExpr);
+    if (!named) return false;
+    const isAlias = (named.flags & ts.SymbolFlags.Alias) !== 0;
+    const symbol = isAlias ? typeChecker.getAliasedSymbol(named) : named;
+    // Of a module that the host can't resolve, only the import is known.
+    if (!symbol.declarations?.length) return isAlias;
+    const file = ts.getOriginalNode(fnExpr).getSourceFile();
+    return symbol.declarations.every(
+      (decl) => decl.getSourceFile() !== file && !ts.isTypeElement(decl)
+    );
   } catch {
     return false;
   }
 }
 
 /**
- * The function a call's callee denotes, if its body can be read. `onFailure`
+ * The function a call's callee denotes, if its body is in this file. `onFailure`
  * is told when the checker fails resolving it (the call is then not
  * specialized).
  */
@@ -2008,15 +2021,15 @@ export function tryAutoSpecialize(
     warnCheckerFailure(ctx, node, `specializing the call to '${fnName}' (resolving its body)`, e)
   );
   if (!fnBody) {
-    const imported = isImportedCallee(ctx.typeChecker, node.expression);
-    if (!isQuiet() && !(imported && makesInstance(ctx, node))) {
+    const isElsewhere = isFromAnotherFile(ctx.typeChecker, node.expression);
+    if (!isQuiet() && !(isElsewhere && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
         fnName,
-        imported
-          ? `the function is imported, and only a function declared in the same file is ` +
-              `specialized (its body could reference that module's private helpers). ` +
+        isElsewhere
+          ? `the function is declared in another file, and only a function of the file with the ` +
+              `call is specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
           : isWrittenAsMethod(ctx.typeChecker, markerNode)
             ? `a call written as a method isn't specialized. For a hot path, declare the ` +
