@@ -129,17 +129,21 @@ function lastNameOf(node: NamedTypeNode): ts.Identifier {
 
 /**
  * The package that has the `implicit` of the default `init`, and its type `Implicit`. For one
- * that comes from a file of the project (`export { implicit } from "typesugar"`), what that
- * file has it from.
+ * that comes from a file of the project (`export { implicit } from "typesugar"`), or from a
+ * constant (`const auto = implicit`), what that has it from.
  */
 export function implicitPackage(checker: ts.TypeChecker, init: ts.Expression): string {
-  const name = calledName(init);
-  const symbol = name && !isSyntheticNode(name) ? checker.getSymbolAtLocation(name) : undefined;
-  for (const { declarations: [decl] = [] } of symbol ? aliasesOf(checker, symbol) : []) {
-    const home = decl && declaringPackage(decl);
-    if (home && IMPLICIT_PACKAGES.has(home)) return home;
-  }
-  return "typesugar";
+  const packageOf = (name: ts.Identifier | undefined, depth = 0): string | undefined => {
+    const symbol = name && !isSyntheticNode(name) ? checker.getSymbolAtLocation(name) : undefined;
+    let last: ts.Declaration | undefined;
+    for (const { declarations: [decl] = [] } of symbol ? aliasesOf(checker, symbol) : []) {
+      const home = decl && declaringPackage(decl);
+      if (home && IMPLICIT_PACKAGES.has(home)) return home;
+      last = decl;
+    }
+    return last && depth < 5 ? packageOf(forwardedName(last), depth + 1) : undefined;
+  };
+  return packageOf(calledName(init)) ?? "typesugar";
 }
 
 /** Is `name` typesugar's `implicit`, under whatever name? */

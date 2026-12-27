@@ -105,7 +105,6 @@ import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { reportOtherInstance } from "./previous-answers.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
-  calledName,
   insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
@@ -178,20 +177,12 @@ export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
 // Detection Helpers
 // ============================================================================
 
-/**
- * Check if a function-like declaration has any `= implicit()` parameters.
- * Without a checker, whether it may have: any default that is a call counts,
- * since `implicit` can have another name (`export { implicit as auto }`).
- */
+/** Has a function-like declaration any parameters that calls fill in? */
 export function hasImplicitParams(
   decl: ts.SignatureDeclaration,
   checker?: ts.TypeChecker
 ): boolean {
-  return decl.parameters.some((param) =>
-    checker
-      ? isImplicitParameter(param, checker)
-      : param.initializer !== undefined && calledName(param.initializer) !== undefined
-  );
+  return decl.parameters.some((param) => isImplicitParameter(param, checker));
 }
 
 /**
@@ -829,16 +820,20 @@ export function transformImplicitsCall(
   const params = valueParameters(decl);
 
   const filled = filledArguments(ctx.typeChecker, args);
-  let providedArgs = filled.count;
+  const providedArgs = filled.count;
 
-  // Quick check: any unprovided params with = implicit()?
-  const missing = params.slice(providedArgs).find((p) => isImplicitParameter(p, ctx.typeChecker));
-  if (!missing) return undefined;
-  // `f(...args, S)`: when `args` turns out longer, it passes the last
-  // parameter itself and the added argument is one too many, which is ignored.
-  if (!filled.exact && params.length - providedArgs > 1) {
+  const isFilledIn = params.map((p) => isImplicitParameter(p, ctx.typeChecker));
+  const last = isFilledIn.lastIndexOf(true);
+  if (last < providedArgs) return undefined;
+  // What a spread tuple may have for the parameters that are left: `args[1]` for `f(...args)`.
+  let maybe: readonly ts.Expression[] = [];
+  if (!filled.exact) {
     const written = spreadWrittenOut(ctx, args);
-    if (!written || params.indexOf(missing) < written.length) {
+    if (written) {
+      newArgs = written.slice(0, providedArgs);
+      maybe = written.slice(providedArgs);
+    } else if (params.length - providedArgs > 1) {
+      const missing = params[isFilledIn.indexOf(true, providedArgs)];
       ctx.reportError(
         callExpr,
         `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
@@ -847,21 +842,27 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    newArgs = written;
-    providedArgs = written.length;
+    // Else `f(...args, S)`: when `args` turns out longer, it passes the last parameter itself and
+    // the added argument is one too many, which is ignored.
   }
 
   const requestFor = implicitRequests(ctx, callExpr, decl, args, resolvedSig);
 
   // Fill in missing implicit parameters
-  for (let i = providedArgs; i < params.length; i++) {
+  for (let i = providedArgs; i <= last; i++) {
     const param = params[i];
-    if (!isImplicitParameter(param, ctx.typeChecker)) {
-      // Non-implicit default — leave it alone but keep scanning; implicit
-      // params may appear later (e.g. `f(a, n = 0, eq = implicit())`).
-      newArgs.push(factory.createIdentifier("undefined"));
+    const given = maybe[i - providedArgs];
+    if (!isFilledIn[i]) {
+      // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
+      newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
     }
+    const fillIn = (instance: ts.Expression): void => {
+      const { QuestionQuestionToken } = ts.SyntaxKind;
+      newArgs.push(
+        given ? factory.createBinaryExpression(given, QuestionQuestionToken, instance) : instance
+      );
+    };
 
     let request: ImplicitRequest | undefined;
     try {
@@ -937,7 +938,7 @@ export function transformImplicitsCall(
       } else {
         const ref = factory.createIdentifier(provided.name);
         if (paramSymbol) fillInTargets.set(ref, paramSymbol);
-        newArgs.push(ref);
+        fillIn(ref);
         continue;
       }
     }
@@ -987,7 +988,7 @@ export function transformImplicitsCall(
       );
     }
     if (instanceExpr) {
-      newArgs.push(instanceExpr);
+      fillIn(instanceExpr);
       continue;
     }
     const forParameter = `implicit parameter: ${parameterName(param)}`;
@@ -1033,7 +1034,7 @@ export function transformImplicitsCall(
         );
       };
       warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, fix, untagged);
-      newArgs.push(derived);
+      fillIn(derived);
       continue;
     }
 
@@ -1114,6 +1115,8 @@ export function transformImplicitsCall(
       return undefined;
     }
   }
+
+  newArgs.push(...maybe.slice(last + 1 - providedArgs));
 
   const { expression, typeArguments } = callExpr;
   return ts.isNewExpression(callExpr)
