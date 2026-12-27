@@ -80,12 +80,12 @@ So one instance covers the first group. What the standard lacks is a synchronous
 
 The question is where the result's type comes from. Each shape was tried with plain TypeScript 6.0.3, without the transformer:
 
-| Shape                                                                 | Zod, Valibot, ArkType, yup, joi, decoders | Type guards | superstruct, io-ts, TypeBox                                            |
-| --------------------------------------------------------------------- | ----------------------------------------- | ----------- | ---------------------------------------------------------------------- |
-| **A.** `Schema<F>`, today: `schema: Kind<F, A>`                       | `unknown` (tried with Zod)                | TS2345      | `unknown` (not tried)                                                  |
-| **B.** `Schema<S, A>`, where only the instance knows `A`              | `unknown` (tried with Zod and Valibot)    | `unknown`   | `unknown` (not tried)                                                  |
-| **C.** No typeclass: `schema: StandardSchemaV1<unknown, A>`           | Right                                     | Refused     | Refused                                                                |
-| **D.** `Schema<S, A = Output<S>>`: `A` is read from the schema's type | **Right**                                 | **Right**   | Right if the instance is passed or `A` is written; otherwise `unknown` |
+| Shape                                                                 | Zod, Valibot, ArkType, yup, joi, decoders | Type guards | superstruct, io-ts, TypeBox                                                 |
+| --------------------------------------------------------------------- | ----------------------------------------- | ----------- | --------------------------------------------------------------------------- |
+| **A.** `Schema<F>`, today: `schema: Kind<F, A>`                       | `unknown` (tried with Zod)                | TS2345      | `unknown` (not tried)                                                       |
+| **B.** `Schema<S, A>`, where only the instance knows `A`              | `unknown` (tried with Zod and Valibot)    | `unknown`   | `unknown` (not tried)                                                       |
+| **C.** No typeclass: `schema: StandardSchemaV1<unknown, A>`           | Right                                     | Refused     | Refused                                                                     |
+| **D.** `Schema<S, A = Output<S>>`: `A` is read from the schema's type | **Right**                                 | **Right**   | Right if the instance is in the call or `A` is written; otherwise `unknown` |
 
 **D is proposed.**
 
@@ -129,7 +129,7 @@ parseAsync(schema, data); // a promise of the value
 safeParseAsync(schema, data); // a promise of the ValidatedNel
 ```
 
-Each takes the instance as its last parameter, `how: Schema<S, A> = implicit()`.
+Each takes the instance as its last parameter, `/** @implicit */ how: Schema<S, A> = implicit()`.
 
 **Asynchronous schemas.** The standard's type says `Result | Promise<Result>` for every schema, so the compiler can't tell them apart. `parse` and `safeParse` throw a `TypeError` that names `parseAsync` if they get a promise, which is what the standard tells callers to do. They don't return the promise, because `isValid` of a promise would be a wrong answer. `parseAsync` and `safeParseAsync` take both kinds.
 
@@ -195,11 +195,11 @@ Measured on the branch of PEP-073's Wave 1 (#332), for a goal `Schema<ZodObject<
 
 So even an instance per library wouldn't work: Zod has a class for each kind of schema.
 
-1. **An instance for every type that meets a bound**, the third row. TS9012's reason holds only for a parameter without a constraint. Checking a constraint is one question to the checker, whether the type is assignable to it, and makes no new type. It is the least specific match, so an instance for a named type beats it. Rust writes it `impl<T: Std> Schema for T`.
-2. **A second parameter that the instance decides**, the last row, for libraries outside the standard.
-3. **`= implicit()` in a published function.** Declaration emit drops the initializer, so callers of a published `parse` get `undefined` today (found by PEP-077's thread).
+PEP-076 plans to take all three of these. None is built yet:
 
-If PEP-076 decides against the first, the fallback is an overload: `parse(schema: StandardSchemaV1 | guard, data)` without an instance, and `parse(schema, data, how)` for the rest. It works without the transformer, but gives other people's generic functions nothing.
+1. **An instance for every type that meets a bound**, the third row. TS9012's reason holds only for a parameter without a constraint. Checking a constraint is one question to the checker, whether the type is assignable to it, and makes no new type. Such an instance is less specific than any that names a type, so the named one wins. Rust writes it `impl<T: Std> Schema for T`.
+2. **A second parameter that the instance decides**, the last row. typesugar chooses the instance and writes it into the call before the program is made. TypeScript then infers `A` from it, so superstruct, io-ts and TypeBox get their types too. The default `A = Output<S>` stays for an editor without our plugin.
+3. **`= implicit()` in a published function.** Declaration emit drops the initializer, so callers of a published `parse` get `undefined` today. A tag that the `.d.ts` keeps says it instead: `/** @implicit */ how: Schema<S, A> = implicit()`.
 
 ## `validate<T>()` is a Standard Schema
 
@@ -256,18 +256,18 @@ Today `path` is a string, `$.tags[1].n`. A form library needs the parts, and the
 
 ## Plan
 
-| Wave | What                                                                                                  | Size | Needs            | Done when                                                                                                                                       |
-| ---- | ----------------------------------------------------------------------------------------------------- | ---- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | `path` as an array, `formatPath`, and `validate<T>()` as a Standard Schema                            | M    | [D1](#decisions) | The standard's own type accepts `validate<T>()`. Hono's `sValidator` and TanStack Form take one. `is`, `validate` and `assert` still agree      |
-| 2    | `Schema<S, A>`, the two instances and the four functions. `Schema<F>`, `NativeSchema` and the rest go | M    | PEP-076          | One generic function takes schemas of all six libraries and a type guard, from a published package, with the right types and no instance passed |
-| 3    | `@typesugar/validate/typebox`, and the guide's superstruct example                                    | S    | Wave 2           | Both libraries' schemas give their type without type arguments                                                                                  |
+| Wave | What                                                                                                  | Size | Needs   | Done when                                                                                                                                       |
+| ---- | ----------------------------------------------------------------------------------------------------- | ---- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `path` as an array, `formatPath`, and `validate<T>()` as a Standard Schema                            | M    | None    | The standard's own type accepts `validate<T>()`. Hono's `sValidator` and TanStack Form take one. `is`, `validate` and `assert` still agree      |
+| 2    | `Schema<S, A>`, the two instances and the four functions. `Schema<F>`, `NativeSchema` and the rest go | M    | PEP-076 | One generic function takes schemas of all six libraries and a type guard, from a published package, with the right types and no instance passed |
+| 3    | `@typesugar/validate/typebox`, and the guide's superstruct example                                    | S    | Wave 2  | Both libraries' schemas give their type without type arguments                                                                                  |
 
 Each wave updates the guide, the Zod migration page, the reference, the README, the examples and the playground.
 
-**Risks.** PEP-076 may choose another form for the instances: only Wave 2's two declarations would change. TypeBox has two packages with different types (`@sinclair/typebox` and `typebox`), so Wave 3 may need two instances. The libraries are development dependencies only, but a new major version of one can break our tests.
+**Risks.** Wave 2 can't be finished before PEP-076 is built. If it chose another form for the instances, only the two declarations would change. TypeBox has two packages with different types (`@sinclair/typebox` and `typebox`), so Wave 3 may need two instances. The libraries are development dependencies only, but a new major version of one can break our tests.
 
 ## Decisions
 
-| #   | Question                                                                          | Recommended                                                                                                                                                                                 | Decided |
-| --- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| D1  | Does `ValidationError.path` become an array, or stay a string beside a new array? | An array, with `formatPath` for the string. A second field would be one fact twice, and every form library needs the array. It breaks code that prints a path, and 0.x is the time for that | Open    |
+| #   | Question                                                                          | Recommended                                                                                                                                                                                 | Decided                      |
+| --- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| D1  | Does `ValidationError.path` become an array, or stay a string beside a new array? | An array, with `formatPath` for the string. A second field would be one fact twice, and every form library needs the array. It breaks code that prints a path, and 0.x is the time for that | Yes (Dean, 27 December 2026) |
