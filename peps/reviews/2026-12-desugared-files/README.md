@@ -77,7 +77,7 @@ An instance parameter that is required, in a small stand-in without typesugar:
 
 `export const applied = labelOf<number>` is published as `(a: number, L?: Implicit<Label<number>>) => string`.
 
-## The function written by typesugar (D1's B)
+## The function written by typesugar (Wave 3)
 
 A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` in the text that is checked, and the output shares equal ones. About 260 lines, and small changes where calls are written. Each row was checked, built and run, and compared with the function written by hand.
 
@@ -105,7 +105,7 @@ A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` 
 
 **A plain editor** underlines only the places that pass more than the function takes: `map` and `filter`.
 
-**Faults of the trial**, for Wave 1:
+**Faults of the trial**, for Wave 3:
 
 - TS9001 comes with a TS2345 where the instance is missing.
 - `check --check=expanded` says "Parameter 'a' implicitly has an 'any' type" for a JavaScript file.
