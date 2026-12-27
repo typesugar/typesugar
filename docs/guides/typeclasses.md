@@ -187,13 +187,15 @@ Without the annotation, the instance's own members have to agree with the tag. F
 
 A constructor's parameter is filled in at `new` and at `super(…)`: `new Walker(graph)`.
 
-In a library, `typesugar build` and tsup with `withTypesugar({ dts: true })` write `/** @implicit */` before such a parameter in the `.d.ts`, which has no defaults. That tells a project that uses the library to fill it in. Write the tag yourself if something else makes your declarations ([Authoring libraries](./authoring-libraries.md)):
+Where a parameter can't have a default, its type says that calls fill it in: `Implicit`, in an overload, an interface or a function type.
 
 ```typescript
-export function print<A>(value: A, /** @implicit */ S: Show<A> = implicit()): string {
-  return S.show(value);
-}
+import type { Implicit } from "typesugar";
+
+type Print = <A>(value: A, S?: Implicit<Show<A>>) => void;
 ```
+
+The `.d.ts` that `typesugar build` writes for a library has it too, so the calls in a project that uses the library are filled in. See [Authoring libraries](./authoring-libraries.md) if something else writes yours.
 
 You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
 

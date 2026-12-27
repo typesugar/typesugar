@@ -563,11 +563,10 @@ export const TS9013: DiagnosticDescriptor = {
   severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate:
-    "removeComments drops the {tags} tags of {count} from the .d.ts files, {first} first",
+    "removeComments drops the @impl tags of {count} from the .d.ts files, {first} first",
   explanation: `The compiler option \`removeComments\` also removes the comments of the \`.d.ts\`
-files, and with them the \`@impl\` tags and the \`@implicit\` tags that typesugar writes
-before an \`= implicit()\` parameter. A project that installs the package then doesn't
-find its instances, and its calls leave those parameters out.
+files, and with them the \`@impl\` tags. A project that installs the package then
+doesn't find its instances.
 
 Turn \`removeComments\` off in the tsconfig that builds the package. A bundler or a
 minifier can still remove the comments from the JavaScript.`,

@@ -17,7 +17,7 @@ The transformer recognizes several distinct trigger patterns:
 | HKT Syntax          | `TypeParameter`            | `F<A>`                    | Auto-detected                                   |
 | Extension Method    | `CallExpression`           | `x.show()`                | Auto via `@impl`                                |
 | Operator Overload   | `BinaryExpression`         | `a + b`                   | Via `@op` JSDoc on typeclass methods            |
-| Implicit Parameter  | `CallExpression`, `new`    | `fn(x, ord = implicit())` | `= implicit()` marker                           |
+| Implicit Parameter  | `CallExpression`, `new`    | `fn(x, ord = implicit())` | `= implicit()`, or the type `Implicit<…>`       |
 | Auto-Specialization | `CallExpression`           | `fn(optionMonad, x)`      | Auto via `@impl`                                |
 
 ---

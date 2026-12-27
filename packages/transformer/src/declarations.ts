@@ -28,18 +28,12 @@ import {
   withKeptForms,
   isProjectSource,
 } from "@typesugar/core";
-import { IMPLICIT_TAG, registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
-import {
-  forEachDescendant,
-  isJSDocTagAtLineStart,
-  leadingTag,
-  TS9013,
-  type RawSourceMap,
-} from "@typesugar/core";
+import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
+import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
-import { tagImplicitParameters } from "./implicit-tags.js";
+import { withImplicitTypes } from "./implicit-types.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
@@ -112,6 +106,14 @@ export function createExpandedHost(
   };
 }
 
+/** What the checked text is also for. */
+export interface ExpandedTextOptions {
+  /** With the text for another TypeScript to write the JavaScript from. */
+  javaScript?: boolean;
+  /** The declarations are made from it, so they say which parameters calls fill in. */
+  declarations?: boolean;
+}
+
 /**
  * A `before` transformer that records the checked text of every file the
  * macro transformer changed: the expansion as printed, with what it erased as
@@ -126,22 +128,20 @@ export function createExpandedHost(
 export function captureExpandedSource(
   program: ts.Program,
   expanded: Map<string, ExpandedCheckFile>,
-  /** With the text for another TypeScript to write the JavaScript from. */
-  options: { javaScript?: boolean } = {}
+  options: ExpandedTextOptions = {}
 ): ts.TransformerFactory<ts.SourceFile> {
   const printer = createCodePrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
-    const tagged = (file: ts.SourceFile) => tagImplicitParameters(program.getTypeChecker(), file);
-    if (sourceFile === original && tagged(sourceFile) === sourceFile) return sourceFile;
+    const typed = options.declarations ? withImplicitTypes(program, sourceFile) : sourceFile;
+    if (typed === original) return sourceFile;
     // The source's types of declarations with an inlined call are written as
     // annotations on the printed copy (declaration-annotations.ts).
     const annotated = original
-      ? stillModule(original, annotateInlinedCallTypes(program, original, sourceFile))
-      : sourceFile;
+      ? stillModule(original, annotateInlinedCallTypes(program, original, typed))
+      : typed;
     const kept = withKeptForms(annotated);
-    // The declarations say which parameters a call fills in (implicit-tags.ts).
-    const printed = tagged(kept?.file ?? annotated);
+    const printed = kept?.file ?? annotated;
     const text = printer.printFile(printed);
     let made: { map: RawSourceMap | null; origins: OriginSpan[] } | undefined;
     const make = () => {
@@ -155,7 +155,7 @@ export function captureExpandedSource(
     let erased: ExpandedCheckFile["erased"];
     if (options.javaScript) {
       const [bare] = ts.transform(annotated, [bareWriteTargets()]).transformed;
-      const written = printed !== bare ? printer.printFile(bare) : text;
+      const written = kept || bare !== annotated ? printer.printFile(bare) : text;
       const map = () =>
         original ? generateASTSourceMap(original.text, bare, written, original.fileName) : null;
       if (written !== text) erased = { text: written, map };
@@ -201,10 +201,8 @@ function stillModule(original: ts.SourceFile, expanded: ts.SourceFile): ts.Sourc
 export function expandProgramSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
-  options: {
+  options: ExpandedTextOptions & {
     print?: boolean;
-    /** See {@link captureExpandedSource}. */
-    javaScript?: boolean;
     include?: (file: ts.SourceFile) => boolean;
     after?: readonly ts.TransformerFactory<ts.SourceFile>[];
   } = {}
@@ -212,8 +210,7 @@ export function expandProgramSources(
   const expanded = new Map<string, ExpandedCheckFile>();
   const transformers = [transformerFactory, ...(options.after ?? [])];
   if (options.print !== false) {
-    const { javaScript } = options;
-    transformers.push(captureExpandedSource(program, expanded, { javaScript }));
+    transformers.push(captureExpandedSource(program, expanded, options));
   }
   for (const sourceFile of program.getSourceFiles()) {
     if (!isProjectSource(program, sourceFile) || options.include?.(sourceFile) === false) continue;
@@ -271,9 +268,9 @@ export function emitExpandedDeclarations(params: {
 
 /**
  * TS9013: `removeComments` also drops the comments of the `.d.ts` files, and
- * with them the `@impl` tags by which another project finds an instance, and the
- * `@implicit` tags by which its calls get one. One warning for the build, with the
- * number of each. None if there are none, or if the comments stay.
+ * with them the `@impl` tags by which another project finds an instance. One
+ * warning for the build, with the number of exported instances. None if there
+ * are none, or if the comments stay.
  *
  * It reads the expanded program, which has the instances that a derive wrote.
  */
@@ -283,8 +280,7 @@ export function droppedTags(
 ): ts.Diagnostic[] {
   if (!removeComments) return [];
   const checker = program.getTypeChecker();
-  const instances: string[] = [];
-  const functions: string[] = [];
+  const names: string[] = [];
   const collect = (container: ts.Symbol, file: ts.SourceFile, prefix: string): void => {
     for (const exported of checker.getExportsOfModule(container)) {
       // `const eqMoney = ...; export { eqMoney }` exports an alias.
@@ -298,10 +294,7 @@ export function droppedTags(
             .getJSDocTags(ts.isVariableDeclaration(d) ? d.parent.parent : d)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag))
       );
-      if (isInstance) instances.push(prefix + exported.name);
-      // Those of a namespace are counted one by one.
-      else if (declarations.some((d) => !ts.isModuleDeclaration(d) && takesImplicit(d)))
-        functions.push(prefix + exported.name);
+      if (isInstance) names.push(prefix + exported.name);
       if (declarations.some(ts.isModuleDeclaration))
         collect(symbol, file, `${prefix}${exported.name}.`);
     }
@@ -310,31 +303,16 @@ export function droppedTags(
     const module = isProjectSource(program, file) ? checker.getSymbolAtLocation(file) : undefined;
     if (module) collect(module, file, "");
   }
-  const [first] = [...instances, ...functions];
-  if (first === undefined) return [];
-  const tags: string[] = [];
-  const counts: string[] = [];
-  const notes: string[] = [];
-  const add = (tag: string, names: readonly string[], what: string, note: string): void => {
-    if (names.length === 0) return;
-    tags.push(`@${tag}`);
-    counts.push(`${names.length} exported ${what}${names.length === 1 ? "" : "s"}`);
-    notes.push(`  = note: ${note}\n`);
-  };
-  add("impl", instances, "instance", "A project that installs this package won't find them");
-  const left = "Its calls of these functions won't have their instances filled in";
-  add(IMPLICIT_TAG, functions, "function", left);
-  const message = TS9013.messageTemplate
-    .replace("{tags}", tags.join(" and "))
-    .replace("{count}", counts.join(" and "))
-    .replace("{first}", first);
+  if (names.length === 0) return [];
+  const count = `${names.length} exported instance${names.length === 1 ? "" : "s"}`;
+  const message = TS9013.messageTemplate.replace("{count}", count).replace("{first}", names[0]);
   const warning: ts.Diagnostic = {
     file: undefined,
     start: undefined,
     length: undefined,
     messageText:
       `[typesugar] [TS${TS9013.code}] ${message}\n` +
-      notes.join("") +
+      `  = note: A project that installs this package won't find them\n` +
       `  = help: Turn removeComments off, and let the bundler or minifier remove comments from ` +
       `the JavaScript`,
     category: ts.DiagnosticCategory.Warning,
@@ -342,17 +320,6 @@ export function droppedTags(
     source: "typesugar",
   };
   return [warning];
-}
-
-/** Has a parameter of the exported `declaration`, or of a member of it, the tag `@implicit`? */
-function takesImplicit(declaration: ts.Declaration): boolean {
-  let takes = false;
-  forEachDescendant(declaration, (node) => {
-    if (takes || ts.isBlock(node)) return false;
-    takes = ts.isParameter(node) && leadingTag(node, IMPLICIT_TAG) !== undefined;
-    return !takes;
-  });
-  return takes;
 }
 
 // ---------------------------------------------------------------------------
@@ -484,7 +451,7 @@ function emitProjectDeclarations(
     ...(options.rootDir !== undefined && { rootDir: options.rootDir }),
   });
   if (makeProgram) {
-    const expanded = expandProgramSources(program, transformerFactory);
+    const expanded = expandProgramSources(program, transformerFactory, { declarations: true });
     let program7: ProgramOf7 | undefined;
     const checked = checkExpandedProgram({
       program,
@@ -526,7 +493,7 @@ function emitProjectDeclarations(
     );
   }
 
-  const expanded = expandProgramSources(program, transformerFactory);
+  const expanded = expandProgramSources(program, transformerFactory, { declarations: true });
   const diagnostics = [
     ...ofLabels(),
     ...texts.diagnostics([...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics]),
