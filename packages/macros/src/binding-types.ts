@@ -8,7 +8,7 @@
 import * as ts from "typescript";
 import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
-import { isPrimitiveByFlags, PRIMITIVE_RESULT_OPERATORS } from "./operator-chain-types.js";
+import { operatorInstance } from "./rewritten-syntax.js";
 import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
 
 /** Reports `type` for a place of `parameter`: undefined when it isn't known. */
@@ -16,21 +16,21 @@ type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: bool
 
 const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
 
-/**
- * Reads the types of a call's arguments, or of a comprehension's binds.
- * `isPartly` is for the question which type constructor a value has: `Box<any>`
- * answers that, and so does `Box.of(x)`, whatever `x` is.
- */
+/** Reads the types of a call's arguments, or of a comprehension's binds. */
 export class BindingTypes {
   private readonly checker: ts.TypeChecker;
   /** The types of names, by what they are declared or bound with. Undefined while one is read. */
   private readonly names = new Map<ts.Node, ts.Type | undefined>();
 
+  /** Is it enough to know which type constructor a value has? `Box<any>` says, and `Box.of(x)`, whatever `x` is. */
+  private readonly constructorOnly: boolean;
+
   constructor(
     private readonly program: ts.Program,
-    private readonly isPartly = false
+    { constructorOnly = false } = {}
   ) {
     this.checker = program.getTypeChecker();
+    this.constructorOnly = constructorOnly;
   }
 
   /** {@link matchTypeParameters} of the type `declared` for a parameter, and the argument `value`. */
@@ -75,10 +75,10 @@ export class BindingTypes {
   /**
    * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
    * method's own declaration. Undefined when that can't be told, or when the
-   * value is made with an operator that a typeclass's method may replace.
+   * value is made with an operator that is rewritten to a typeclass's method.
    */
   mappedFrom(value: ts.Expression): ts.Type | undefined {
-    if (isSyntheticNode(value) || this.usesOperator(value)) return undefined;
+    if (isSyntheticNode(value) || this.usesRewrittenOperator(value)) return undefined;
     const type = this.passedByMap(this.typeHere(value));
     // `Valid<A> | Invalid`, whose one `map` never calls back.
     return type && type.flags & ts.TypeFlags.Never ? undefined : type;
@@ -120,23 +120,24 @@ export class BindingTypes {
   }
 
   /**
-   * Is an operator on other than primitives in `node`, or in a `const` it
-   * reads? To the checker, `v * w` of two vectors is a number.
+   * Is an operator in `node`, or in a `const` it reads, rewritten to a
+   * typeclass's method? To the checker, `v * w` of two vectors is a number.
    */
-  private usesOperator(node: ts.Node, seen = new Set<ts.Node>()): boolean {
-    const { checker } = this;
+  private usesRewrittenOperator(node: ts.Node, seen = new Set<ts.Node>()): boolean {
     if (seen.has(node)) return false;
     seen.add(node);
-    if (ts.isBinaryExpression(node) && PRIMITIVE_RESULT_OPERATORS.has(node.operatorToken.kind)) {
-      const isPrimitive = (e: ts.Expression) => isPrimitiveByFlags(checker.getTypeAtLocation(e));
-      const isBoolean = checker.getTypeAtLocation(node).flags & ts.TypeFlags.BooleanLike;
-      if (!isBoolean && !(isPrimitive(node.left) && isPrimitive(node.right))) return true;
+    if (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node)) {
+      try {
+        if (operatorInstance({ typeChecker: this.checker }, this.program, node)) return true;
+      } catch {
+        return true; // It may be: the rewrite of the operator itself says what failed.
+      }
     }
-    const from = ts.isIdentifier(node) && checker.getSymbolAtLocation(node)?.valueDeclaration;
+    const from = ts.isIdentifier(node) && this.checker.getSymbolAtLocation(node)?.valueDeclaration;
     if (from && ts.isVariableDeclaration(from) && !from.type && from.initializer && isConst(from)) {
-      return this.usesOperator(from.initializer, seen);
+      return this.usesRewrittenOperator(from.initializer, seen);
     }
-    return ts.forEachChild(node, (child) => this.usesOperator(child, seen)) === true;
+    return ts.forEachChild(node, (child) => this.usesRewrittenOperator(child, seen)) === true;
   }
 
   /** The type of `e`, or undefined when it isn't {@link isKnown}. */
@@ -156,7 +157,7 @@ export class BindingTypes {
 
   private isKnown(type: ts.Type): boolean {
     const { Any, TypeParameter } = ts.TypeFlags;
-    return this.isPartly
+    return this.constructorOnly
       ? !(type.flags & (Any | TypeParameter))
       : !mentions(this.checker, type, Any);
   }
@@ -172,7 +173,7 @@ export class BindingTypes {
       return e.questionDotToken ? undefined : this.typeOfMember(e);
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const method = this.typeOfMember(e.expression);
-      return this.fromSignatures(method, returned, this.isPartly);
+      return this.fromSignatures(method, returned, { allowOwn: this.constructorOnly });
     }
     return undefined;
   }
@@ -187,20 +188,21 @@ export class BindingTypes {
   }
 
   /**
-   * What `read` gives for each signature of a method, if that is one type and
-   * the call has no part in it, or `isPartly` allows that it has: `Box<A>`.
+   * What `read` gives for each signature of a method, if that is one type. The
+   * method's own type parameters, which are up to the call, may only be in it
+   * with `allowOwn`: `Box<A>`.
    */
   private fromSignatures(
     method: ts.Type | undefined,
     read: (signature: ts.Signature) => ts.Type | undefined,
-    isPartly = false
+    { allowOwn = false } = {}
   ): ts.Type | undefined {
     const signatures = method?.getCallSignatures() ?? [];
     const [type, ...others] = signatures.map((signature) => {
       const own = signature.getTypeParameters() ?? [];
       const type = read(signature);
       let fixed = true;
-      if (type && !isPartly) {
+      if (type && !allowOwn) {
         matchTypeParameters(this.checker, type, undefined, (p) => (fixed &&= !own.includes(p)));
       }
       return fixed ? type : undefined;

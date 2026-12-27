@@ -17,6 +17,17 @@ import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 const DO = `import "@typesugar/std/syntax/do";\n`;
 const WITH_BOX = `${DO}import { Box } from "./box.js";\n`;
 
+const VEC = `${WITH_BOX}import type { Numeric } from "@typesugar/std";
+import "@typesugar/std/syntax/numeric/ops";
+class Vec { constructor(readonly x: number) {} }
+/** @impl Numeric<Vec> */
+export const numericVec: Numeric<Vec> = {
+  mul: (a: Vec, b: Vec) => new Vec(a.x * b.x),
+  negate: (a: Vec) => new Vec(-a.x),
+} as any;
+const v = new Vec(2);
+`;
+
 const BOX = `export class Box<A> {
   constructor(readonly value: A) {}
   static of<A>(value: A): Box<A> { return new Box(value); }
@@ -58,6 +69,14 @@ function f() {
 }
 console.log(f().value);`,
     "8",
+  ],
+  // No instance of `Numeric` is for a Date, so TypeScript's type of `-` holds.
+  "native-operator": [
+    `${WITH_BOX}import "@typesugar/std/syntax/numeric/ops";
+const [start, end] = [new Date(1), new Date(4)];
+const r = par: { a << Box.of(1); b << Box.of(+end - +start); c << Box.of(end > start); } yield: { a + b.toFixed(0) + c };
+console.log(r.value);`,
+    "13true",
   ],
   "box-of-any": [
     `${WITH_BOX}const json: Box<any> = Box.of(JSON.parse("3"));
@@ -157,16 +176,14 @@ const faulty: Record<string, [source: string, error: string]> = {
 const r = par: { a << Box.of(1); b << hidden(); } yield: { b.nope + a };`,
     "error TS7006: Parameter 'b' implicitly has an 'any' type",
   ],
-  // To the checker `v * v` is a number, and `(...args: [A]) => B` takes a list.
+  // To the checker `v * v` and `-v` are numbers, and `(...args: [A]) => B` takes a list.
   "result-of-operator": [
-    `${WITH_BOX}import type { Numeric } from "@typesugar/std";
-import "@typesugar/std/syntax/numeric/ops";
-class Vec { constructor(readonly x: number) {} }
-/** @impl Numeric<Vec> */
-export const numericVec: Numeric<Vec> = { mul: (a: Vec, b: Vec) => new Vec(a.x * b.x) } as any;
-const v = new Vec(2);
-const w = v * v;
+    `${VEC}const w = v * v;
 const r = par: { a << Box.of(1); b << Box.of(w); } yield: { a + b.x };`,
+    "error TS7006: Parameter 'b' implicitly has an 'any' type",
+  ],
+  "result-of-negation": [
+    `${VEC}const r = par: { a << Box.of(1); b << Box.of(-v); } yield: { a + b.x };`,
     "error TS7006: Parameter 'b' implicitly has an 'any' type",
   ],
   "rest-callback": [

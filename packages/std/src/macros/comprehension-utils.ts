@@ -10,7 +10,6 @@ import {
   isJavaScript,
   isSyntheticNode,
   isTypeNodeNameableAt,
-  leftmostIdentifier,
   recordUndo,
   TS9225,
   typeclassModuleOf,
@@ -319,14 +318,16 @@ export function kindOfBind(
 ): { brand: string; type: ts.Type | undefined } | undefined {
   // A bind of a stored comprehension is typed as that comprehension's own bind.
   const { source, problem } = comprehensionBindSource(bind.effect, ctx.program);
-  const bindings = new BindingTypes(ctx.program, true);
+  const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
   let type: ts.Type | undefined;
   let hiding: ts.Identifier | undefined;
+  let brand: string | undefined;
   try {
     type = bindings.typeOfBind(source);
-    if (!type) hiding = bindings.hidingNameIn(source);
-  } catch {
-    // inferTypeConstructor warns about this expression.
+    if (type) brand = brandOfType(type, ctx.typeChecker);
+    else hiding = bindings.hidingNameIn(source);
+  } catch (error) {
+    brand = brandWithoutChecker(source, error, ctx);
   }
   if (!type && problem) {
     ctx.reportError(bind.effect, problem);
@@ -339,9 +340,7 @@ export function kindOfBind(
         `which an enclosing comprehension hides. Rename one of the two, or state the type of the bind with \`as\`.`
     );
   }
-  const brand =
-    (type && brandOfType(type, ctx.typeChecker)) ??
-    inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
+  brand ??= inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
   if (!brand) {
     ctx.reportError(
       bind.effect,
@@ -351,6 +350,24 @@ export function kindOfBind(
     return undefined;
   }
   return { brand, type };
+}
+
+/** The type constructor that the syntax of `expr` shows, and a warning, when the checker threw `error`. */
+function brandWithoutChecker(
+  expr: ts.Expression,
+  error: unknown,
+  ctx?: Pick<MacroContext, "reportWarning">
+): string | undefined {
+  const fromAst = inferTypeConstructorFromAST(expr);
+  // Degrading is fine, silently degrading is not (deep review #32).
+  ctx?.reportWarning(
+    expr,
+    `do-notation: the type checker failed on this expression (${error instanceof Error ? error.message : String(error)}); ` +
+      (fromAst
+        ? `inferred '${fromAst}' from its syntax instead.`
+        : `its type constructor could not be inferred.`)
+  );
+  return fromAst;
 }
 
 /** The name of the type constructor of `type`: `Option` for an `Option<number>`. */
@@ -413,16 +430,7 @@ export function inferTypeConstructor(
     type = typeChecker.getTypeAtLocation(expr);
     brand = brandOfType(type, typeChecker);
   } catch (e) {
-    const fromAst = inferTypeConstructorFromAST(expr);
-    // Degrading is fine, silently degrading is not (deep review #32).
-    ctx?.reportWarning(
-      expr,
-      `do-notation: the type checker failed on this expression (${e instanceof Error ? e.message : String(e)}); ` +
-        (fromAst
-          ? `inferred '${fromAst}' from its syntax instead.`
-          : `its type constructor could not be inferred.`)
-    );
-    return fromAst;
+    return brandWithoutChecker(expr, e, ctx);
   }
 
   if (brand) return brand;
@@ -846,22 +854,10 @@ function mappedTypeNode(
   if (isJavaScript(sourceFile)) return undefined;
   const type = new BindingTypes(program).mappedFrom(value);
   const node = type && typeToPortableTypeNode(program, typeChecker, sourceFile, type, value);
-  if (!node || !isTypeNodeNameableAt(typeChecker, node, value)) return undefined;
-  const bound = new Set([...names, ...namesBoundAround(value, program)]);
-  return readsValueNamed(node, bound) ? undefined : node;
-}
-
-/** Is a value of one of `names` read in a type, by `typeof x` or the key `[x]`? */
-function readsValueNamed(node: ts.Node, names: ReadonlySet<string>): boolean {
-  if (ts.isTypeQueryNode(node) && !ts.isImportTypeNode(node.exprName)) {
-    if (names.has(leftmostIdentifier(node.exprName).text)) return true;
-  }
-  if (ts.isComputedPropertyName(node)) {
-    let key = node.expression;
-    while (ts.isPropertyAccessExpression(key)) key = key.expression;
-    if (ts.isIdentifier(key) && names.has(key.text)) return true;
-  }
-  return ts.forEachChild(node, (child) => readsValueNamed(child, names)) === true;
+  const hiddenValues = new Set([...names, ...namesBoundAround(value, program)]);
+  return node && isTypeNodeNameableAt(typeChecker, node, value, { hiddenValues })
+    ? node
+    : undefined;
 }
 
 /**
