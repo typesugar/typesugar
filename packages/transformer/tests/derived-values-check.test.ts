@@ -9,9 +9,14 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { execFileSync } from "node:child_process";
-import * as path from "node:path";
-import { CLI_TIMEOUT, cliProjects, found, hasBuild, type CliProject } from "./cli-project.js";
+import {
+  CLI_TIMEOUT,
+  cliProjects,
+  errorsIn,
+  hasBuild,
+  UNGUARDED,
+  type CliProject,
+} from "./cli-project.js";
 
 const LIB = `import type { Eq } from "typesugar";
 import type { Destructure } from "@typesugar/std";
@@ -24,12 +29,6 @@ export namespace Shop {
   export interface Item { n: number }
 }
 `;
-
-/** What the built `file` of the project prints, as JSON. */
-const run = ({ dir }: CliProject, file: string): unknown =>
-  JSON.parse(execFileSync(process.execPath, [path.join(dir, "out", file)], { encoding: "utf-8" }));
-
-const errorsIn = (output: string) => found(output.replace(/^.*: warning .*$/gm, ""));
 
 /** `check` and `check --strict` both find `errors`, each said once. */
 async function expectBoth({ cli }: CliProject, errors: string[]): Promise<string> {
@@ -82,7 +81,7 @@ export const errors = [Off.Eq, p.equals(p), Off.nope];
     const built = project("off", right);
     expect((await built.cli("build")).failed).toBe(false);
     for (const name of Object.keys(offs))
-      expect(run(built, `use-${name}.js`)).toEqual([true, false]);
+      expect(built.run(`use-${name}.js`)).toEqual([true, false]);
     // A type is no value of the module that is left.
     await expectBoth(project("off-wrong", { ...right, ...wrong }), errors.sort());
   });
@@ -150,7 +149,7 @@ export const text = Pt(1).x;
     const options = { allowJs: true, checkJs: true };
     const built = project("js", { "lib.ts": LIB, "right.js": right }, { options });
     expect((await built.cli("build")).failed).toBe(false);
-    expect(run(built, "right.js")).toEqual([true, 1, false]);
+    expect(built.run("right.js")).toEqual([true, 1, false]);
     const files = { "lib.ts": LIB, "right.js": right, "wrong.js": wrong };
     await expectBoth(project("js-wrong", files, { options }), [
       "wrong.js(2,28) TS2339",
@@ -177,7 +176,7 @@ void load().then((all) => console.log(JSON.stringify(all)));
 `;
     const built = project("cjs", { "lib.cts": LIB, "right.cts": right });
     expect((await built.cli("build")).failed).toBe(false);
-    expect(run(built, "right.cjs")).toEqual([true, 2, false, true]);
+    expect(built.run("right.cjs")).toEqual([true, 2, false, true]);
     const files = { "lib.cts": LIB, "right.cts": right, "wrong.cts": wrong };
     const errors = ["wrong.cts(2,35) TS2339", "wrong.cts(3,34) TS2345", "wrong.cts(4,31) TS2339"];
     await expectBoth(project("cjs-wrong", files), errors);
@@ -283,9 +282,11 @@ export const v: Vec = { v: 1 };
 export const wrong: number = "text";
 export const errors = [Vec.Eq.equals({ v: 1 }, { v: 1 }), Vec.Ord];
 `;
-    const { write, watch } = project("watch", { "lib.ts": LIB, "main.ts": plain });
-    const typesugar = { requiredGuard: "off" };
-    write("package.json", JSON.stringify({ type: "module", private: true, typesugar }));
+    const { write, watch } = project(
+      "watch",
+      { "lib.ts": LIB, "main.ts": plain },
+      { pkg: UNGUARDED }
+    );
     const { finds, stop } = watch();
     try {
       await finds(["main.ts(2,14) TS2322"]);
@@ -321,9 +322,7 @@ export function twice(n: number): number { return n * 2; }
       "other.ts": "export {};\n",
       "main.ts": main,
     };
-    const { write, watch } = project("watch-other", files);
-    const typesugar = { requiredGuard: "off" };
-    write("package.json", JSON.stringify({ type: "module", private: true, typesugar }));
+    const { write, watch } = project("watch-other", files, { pkg: UNGUARDED });
     const { finds, stop } = watch();
     try {
       await finds([]);
