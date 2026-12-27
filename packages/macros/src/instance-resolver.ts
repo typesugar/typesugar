@@ -63,6 +63,7 @@ import {
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
+import { isGenericDeclaration, typeFunctionResult } from "./type-declarations.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import {
   instanceArgumentFits,
@@ -332,13 +333,9 @@ export function isDefaultInstantiation(
 ): boolean {
   const sym = declared.aliasSymbol ?? declared.symbol;
   if (!sym || inst === declared) return false;
-  const decl = sym.declarations?.find(
-    (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-      (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0
-  );
-  const params = decl?.typeParameters;
-  if (!params || !params.every((tp) => tp.default)) return false;
+  const decl = sym.declarations?.find(isGenericDeclaration);
+  if (!decl?.typeParameters.every((tp) => tp.default)) return false;
+  const params = decl.typeParameters;
   try {
     if (checker.getDeclaredTypeOfSymbol(sym) !== declared) return false;
     const args =
@@ -354,7 +351,7 @@ export function isDefaultInstantiation(
     // A declaration the checker can't resolve: no match, so an instance
     // declared for `Box` may not be found for `Box<string>`. Said, not
     // swallowed (CLAUDE.md).
-    onFailure(decl!, error, `matching '${sym.name}' against its default type arguments`);
+    onFailure(decl, error, `matching '${sym.name}' against its default type arguments`);
     return false;
   }
 }
@@ -2322,8 +2319,9 @@ function resolveDoNotationInstanceUncached(
     find((inst) => baseTypeName(inst.forTypeString) === brand && ok(inst)) ??
     find((inst) => brandMatchesForType(baseTypeName(inst.forTypeString), brand) && ok(inst));
   // Then by type: a bind typed `Ok<…>` is served by the instance for
-  // `Result = Ok | Err` (PEP-062 "match by type, not by name"). Last, a brand
-  // that isn't the bind type's own name was chosen for it, so it decides.
+  // `Result = Ok | Err` (PEP-062 "match by type, not by name"). Last, for a
+  // type with no name of its own, the brand it was given decides: `Task<A> |
+  // Retried<A>` is `Task`, whose instance doesn't cover the other member.
   const ownName = (valueType?.aliasSymbol ?? valueType?.getSymbol())?.name;
   const hit =
     findNamed((inst) => covers(inst) !== false) ??
@@ -2363,15 +2361,27 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> 
 }
 
 /**
+ * The type whose values an instance is for: the one a type function makes
+ * (`Option` for `OptionF { _: Option<this["__kind__"]> }`), else the declared
+ * type. Undefined for a tag (`_ArrayTag`, `interface TaskF { _tag: "Task" }`):
+ * a type without type parameters says nothing about the one it stands for.
+ */
+function typeServedBy(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type | undefined {
+  if (!inst.forType) return undefined;
+  const made = typeFunctionResult(inst.forType);
+  if (made) return checker.getTypeOfSymbol(made);
+  const parts = declarationsOf(checker, inst.forType);
+  const isTag = parts && ![...parts].some((s) => s.declarations?.some(isGenericDeclaration));
+  return isTag ? undefined : inst.forType;
+}
+
+/**
  * Whether an instance's declared type (`Result` in `@impl FlatMap<Result>`,
  * resolved in the instance's own scope) is made of every declaration the
  * bind's type is made of: `Ok<…>`, `Err<…>`, `Result<…>` and an alias of it
  * are all served by an instance for `Result = Ok | Err`; an unrelated class
- * that happens to share a member's name is not. A type function stands for the
- * type it makes: `OptionF { _: Option<this["__kind__"]> }` for `Option`.
- * Undefined when the two can't be compared, as when the instance is for a tag
- * (`_ArrayTag`, `interface EffectF { _tag: "Effect" }`): a type without type
- * parameters says nothing about the one it stands for.
+ * that happens to share a member's name is not. Undefined when the two can't
+ * be compared.
  */
 function instanceCoversType(
   checker: ts.TypeChecker,
@@ -2379,13 +2389,11 @@ function instanceCoversType(
   valueType: ts.Type,
   brand: string
 ): boolean | undefined {
-  if (!inst.forType) return undefined;
-  const made = inst.forType.getProperty("__kind__") && inst.forType.getProperty("_");
-  const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
+  const type = typeServedBy(checker, inst);
+  if (!type) return undefined;
   const alias = valueType.aliasSymbol;
   if (alias && alias === type.aliasSymbol) return true;
   const instParts = declarationsOf(checker, type);
-  if (instParts && !made && ![...instParts].some(isGeneric)) return undefined;
   const valueParts = declarationsOf(checker, valueType);
   if (!valueParts) {
     // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias
@@ -2397,14 +2405,6 @@ function instanceCoversType(
   if (!instParts) return type.isUnion() ? false : undefined;
   for (const part of valueParts) if (!instParts.has(part)) return false;
   return true;
-}
-
-/** Whether a class or interface is declared with type parameters. */
-function isGeneric(symbol: ts.Symbol): boolean {
-  return (symbol.declarations ?? []).some(
-    (d) =>
-      (ts.isClassLike(d) || ts.isInterfaceDeclaration(d)) && (d.typeParameters?.length ?? 0) > 0
-  );
 }
 
 function pickResult(

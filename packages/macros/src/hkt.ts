@@ -57,6 +57,7 @@ import {
   isSyntheticNode,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
+import { isGenericDeclaration, typeFunctionResult } from "./type-declarations.js";
 
 // Import HKT registries from typeclass.ts (single source of truth)
 // Re-export for backward compatibility.
@@ -229,23 +230,8 @@ function resolveTypeConstructorViaTypeCheckerUncached(
   const declarations = symbol.getDeclarations();
   if (!declarations || declarations.length === 0) return undefined;
 
-  let typeParams: readonly ts.TypeParameterDeclaration[] | undefined;
-  for (const decl of declarations) {
-    if (
-      ts.isInterfaceDeclaration(decl) ||
-      ts.isTypeAliasDeclaration(decl) ||
-      ts.isClassDeclaration(decl)
-    ) {
-      if (decl.typeParameters && decl.typeParameters.length > 0) {
-        typeParams = decl.typeParameters;
-        break;
-      }
-    }
-  }
-
-  if (!typeParams || typeParams.length === 0) {
-    return undefined; // Not a generic type
-  }
+  const typeParams = declarations.find(isGenericDeclaration)?.typeParameters;
+  if (!typeParams) return undefined; // Not a generic type
 
   const arity = typeParams.length;
 
@@ -262,7 +248,7 @@ function resolveTypeConstructorViaTypeCheckerUncached(
 
   let isTypeFunction = false;
   try {
-    isTypeFunction = checker.getDeclaredTypeOfSymbol(symbol).getProperty("__kind__") !== undefined;
+    isTypeFunction = typeFunctionResult(checker.getDeclaredTypeOfSymbol(symbol)) !== undefined;
   } catch (error) {
     // Treated as a data type constructor, as before — said so (CLAUDE.md: a
     // caught checker failure that degrades leaves a visible trace). Once per
@@ -294,8 +280,7 @@ export function namesTypeFunction(ctx: MacroContext, name: string): boolean {
   let symbol = checker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Type, false);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   if (!symbol) return false;
-  const type = checker.getDeclaredTypeOfSymbol(symbol);
-  return type.getProperty("__kind__") !== undefined && type.getProperty("_") !== undefined;
+  return typeFunctionResult(checker.getDeclaredTypeOfSymbol(symbol)) !== undefined;
 }
 
 // ============================================================================

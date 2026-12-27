@@ -129,6 +129,7 @@ import {
 } from "./union-members.js";
 import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
+import { isGenericDeclaration } from "./type-declarations.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import {
   namesTypeFunction,
@@ -2303,10 +2304,7 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
   if (ts.isTypeReferenceNode(innerType) && !innerType.typeArguments?.length) {
     let sym = checker.getSymbolAtLocation(innerType.typeName);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const isGenericDecl = (d: ts.Declaration) =>
-      (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0;
-    if (sym && sym.flags & ts.SymbolFlags.Type && (sym.declarations ?? []).some(isGenericDecl)) {
+    if (sym && sym.flags & ts.SymbolFlags.Type && sym.declarations?.some(isGenericDeclaration)) {
       return checker.getDeclaredTypeOfSymbol(sym);
     }
   }
@@ -2426,14 +2424,8 @@ function defaultedGenericType(ctx: MacroContext, typeNode: ts.TypeNode): ts.Type
   try {
     let sym = ctx.typeChecker.getSymbolAtLocation(typeNode.typeName);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = ctx.typeChecker.getAliasedSymbol(sym);
-    const generic = sym?.declarations?.find(
-      (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-        (ts.isInterfaceDeclaration(d) ||
-          ts.isTypeAliasDeclaration(d) ||
-          ts.isClassDeclaration(d)) &&
-        (d.typeParameters?.length ?? 0) > 0
-    );
-    if (!generic || !generic.typeParameters!.every((tp) => tp.default)) return undefined;
+    const generic = sym?.declarations?.find(isGenericDeclaration);
+    if (!generic?.typeParameters.every((tp) => tp.default)) return undefined;
     return ctx.typeChecker.getTypeFromTypeNode(typeNode);
   } catch (e) {
     ctx.reportWarning(
