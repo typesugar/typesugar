@@ -323,7 +323,7 @@ date.format(pattern);
 // Error: Ambiguous extension method 'format' for type 'Date'. Multiple extensions match:
 //   - dateA.format (from "./date-utils-a")
 //   - dateB.format (from "./date-utils-b")
-// Use an explicit qualifier or rename one of the imports to disambiguate.
+// Call the one you mean by name (dateA.format(...)), or import only one of them.
 ```
 
 Fix by using qualified calls:
@@ -487,6 +487,8 @@ import { first, mapTo } from "./generic-ext";
 ["a", "b"].first(); // "a"
 [1, 2, 3].mapTo("x"); // ["x", "x", "x"]
 ```
+
+The receiver only has to fit the first parameter by its members. With `contains<T>(self: Iterable<T>, value: T)`, `new Set([1]).contains(1)` works, and so does the call on a class of yours that has a `[Symbol.iterator]`. Write the function call for a parameter such as `Partial<T>` or `Record<K, V>`, whose members depend on a type parameter: typesugar can't tell what fits it.
 
 An extension can take a typeclass instance that is [filled in at each call](./typeclasses.md#generic-functions-implicit). The method call gets the instance that the function call gets:
 
