@@ -49,9 +49,8 @@ export function implicitCallTarget(
 }
 
 /**
- * What `call` calls (`sortWith()`, `new Sorter()`), when it leaves an `= implicit()` parameter
- * unfilled: the transformer adds the argument at the call,
- * so a copy of the call would run `implicit()`.
+ * What `call` calls (`sortWith()`, `new Sorter()`), when it leaves an implicit parameter unfilled:
+ * the transformer adds the argument at the call, so a copy of the call would have none.
  */
 export function unfilledImplicitCallee(
   host: Pick<MacroContext, "typeChecker" | "program">,
@@ -117,8 +116,8 @@ export function spreadWrittenOut(
 }
 
 /**
- * The first `= implicit()` parameter that a call of a function with `signature` leaves for
- * typesugar to fill, where its first `before` arguments aren't in `call` (`same(p, q)` for
+ * The first implicit parameter that a call of a function with `signature` leaves for typesugar to
+ * fill, where its first `before` arguments aren't in `call` (`same(p, q)` for
  * `p.same(q)`).
  */
 export function implicitLeft(
@@ -133,8 +132,8 @@ export function implicitLeft(
   return firstImplicitFrom(checker, decl, before + filled);
 }
 
-/** The first `= implicit()` parameter of `decl` that a call leaves out, which fills `filled`. */
-export function firstImplicitFrom(
+/** The first implicit parameter of `decl` that a call leaves out, which fills `filled`. */
+function firstImplicitFrom(
   checker: ts.TypeChecker,
   decl: ts.SignatureDeclaration,
   filled: number

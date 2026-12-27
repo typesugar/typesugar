@@ -48,7 +48,7 @@ export function typeNameOf(node: NamedTypeNode): ts.EntityName {
   return ts.isTypeReferenceNode(node) ? node.typeName : node.qualifier;
 }
 
-function isNamedType(node: ts.TypeNode): node is NamedTypeNode {
+export function isNamedType(node: ts.Node): node is NamedTypeNode {
   return (
     ts.isTypeReferenceNode(node) || (ts.isImportTypeNode(node) && node.qualifier !== undefined)
   );
