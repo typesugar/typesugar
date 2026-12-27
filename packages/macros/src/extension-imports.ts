@@ -57,6 +57,7 @@ import {
   keepFor,
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
+  writtenImportsOf,
   type MacroContext,
   type OfferedMethod,
   type StandaloneExtensionInfo,
@@ -239,7 +240,7 @@ const providers = new WeakMap<ts.SourceFile, readonly ExtensionProvider[]>();
 /** The names a file's imports give a value, in order. */
 const providersIn = (sourceFile: ts.SourceFile): readonly ExtensionProvider[] =>
   getOrCreateWeak(providers, sourceFile, () =>
-    sourceFile.statements.filter(ts.isImportDeclaration).flatMap((stmt) => {
+    writtenImportsOf(sourceFile).flatMap((stmt) => {
       const clause = stmt.importClause;
       // A type-only binding is erased from the emit, so a call through it
       // would throw at run time: never a provider, tag or not.

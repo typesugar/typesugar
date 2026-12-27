@@ -34,6 +34,7 @@ import {
   declaringFiles,
   fileOfModule,
   typeclassRefOfSymbol,
+  writtenImportsOf,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -182,8 +183,7 @@ function getImportMap(
 
   const checker = ctx.typeChecker;
   const entries: ImportMapEntry[] = [];
-  for (const stmt of ctx.sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt)) continue;
+  for (const stmt of writtenImportsOf(ctx.sourceFile)) {
     if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
 
     const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;

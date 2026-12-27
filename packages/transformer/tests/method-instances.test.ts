@@ -498,6 +498,25 @@ export const is = ({ cents: 1 } as Money).show();`,
   });
 });
 
+it("an import that typesugar adds for a call makes no instance nearer for another", () => {
+  const files = (more: string): Files => ({
+    "wide.ts": `import type { Show } from "@typesugar/std";
+/** @impl */ export const wide: Show<number | undefined> = { show: () => "wide" };`,
+    "loud.ts": `/** @typeclass */ export interface Loud<A> { show(a: A): string }
+/** @impl */ export const loud: Loud<number> = { show: () => "loud" };`,
+    "main.ts": `import { extend } from "typesugar";
+import { wide } from "./wide.js";
+import type { Loud } from "./loud.js";
+export type L = Loud<number>;
+void wide;
+const x: number = 5;
+export const is = [${more}extend(x).show()];`,
+  });
+  // `wide` offers only a `Show`, and std's is the best one. `extend` asks for a `Loud` too.
+  expect(shows(files(""))).toEqual(["loud"]);
+  expect(shows(files("x.show(), "))).toEqual(["5", "loud"]);
+});
+
 describe("two typeclasses with a method of one name", () => {
   const own = `${HEAD.replace("type Show, ", "")}
 /** @typeclass */ interface Show<A> { show(a: A): string }
