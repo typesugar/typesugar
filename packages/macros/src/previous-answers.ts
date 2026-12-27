@@ -54,12 +54,12 @@ import {
   resolveFromTypeclassHome,
   resolveInstance,
   resolveOperatorInstance,
-  withoutTags,
   type InstanceMatch,
   type ResolutionResult,
   type ResolvedInstance,
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
+import { withoutTags } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -129,7 +129,10 @@ export function previousAnswer(
     resolveInstance(ctx, tc, t, undefined, exclude, useSite, match) ??
     (tc.symbol && !isNearOnly ? resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result : undefined);
   const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
-  const answer = withoutTags(() => look(type) ?? (base === type ? undefined : look(base)));
+  const answer = withoutTags(
+    ctx.program,
+    () => look(type) ?? (base === type ? undefined : look(base))
+  );
   if (answer?.kind !== "resolved") return "none";
   // 0.5 also took the companion of a type of another function, which can't be read here.
   if (!isReadable(ctx, answer, within)) return "the same";
@@ -323,7 +326,7 @@ function previousFor(
     return whole && answer?.identity === now.instance.identity ? undefined : answer;
   };
   const byAll = (): PlacedInstance | undefined => {
-    const before = withoutTags(() =>
+    const before = withoutTags(ctx.program, () =>
       findInstanceForArguments(ctx, typeclass, wanted, at, { target, exclude })
     );
     if (before.kind !== "whole" || !isReadable(ctx, before.resolved, at)) return undefined;
@@ -452,7 +455,7 @@ function usedBy(
     }
     return [];
   };
-  const before = withoutTags(() =>
+  const before = withoutTags(ctx.program, () =>
     candidates.flatMap(({ typeclass }, i) => look(typeclass).map((a) => ({ ...a, typeclass, i })))
   );
   // Two typeclasses with an instance, or two instances: 0.5 refused that.

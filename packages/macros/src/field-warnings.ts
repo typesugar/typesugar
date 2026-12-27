@@ -74,6 +74,7 @@ export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): b
 /** What a derivation says of the instances that its fields use. */
 export interface FieldReport {
   readonly fieldUses?: readonly FieldUse[];
+  // remove-in 0.7.0: this, with TS9054
   readonly fieldChanges?: readonly FieldChange[];
   /** Derives it again. Undefined if that fails. */
   readonly again?: () => FieldReport | undefined;

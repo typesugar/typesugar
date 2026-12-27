@@ -69,7 +69,7 @@ import {
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
-import { keptBy, supposed, type ImportedName } from "./supposed.js";
+import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import type { Fit } from "./type-matching.js";
 import {
@@ -407,22 +407,6 @@ export function isDefaultInstantiation(
 // Which values count
 // ============================================================================
 
-let isTagNeeded = true;
-
-/**
- * Runs `ask` as typesugar 0.5 looked instances up: a type annotation is enough
- * for one. To say what lacks a tag, and for TS9054.
- */
-export function withoutTags<T>(ask: () => T): T {
-  const outer = isTagNeeded;
-  isTagNeeded = false;
-  try {
-    return ask();
-  } finally {
-    isTagNeeded = outer;
-  }
-}
-
 const untagged = new WeakMap<object, Map<string, boolean>>();
 
 /** Does the file, or a module that it imports, have an instance of `tc` that lacks only the tag? */
@@ -446,12 +430,13 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
 
 /** `inst` as the lookup in progress reads it: 0.5 read less of a long tag. */
 function asRead(inst: ScannedInstance): ScannedInstance {
-  return isTagNeeded ? wholeInstance(inst) : (inst.before ?? inst);
+  // remove-in 0.7.0: `before`, with TS9054
+  return isTagNeeded() ? wholeInstance(inst) : (inst.before ?? inst);
 }
 
 /** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
 function isCandidate(inst: ScannedInstance): boolean {
-  return !inst.generic && (!isTagNeeded || isAutomatic(inst));
+  return !inst.generic && (!isTagNeeded() || isAutomatic(inst));
 }
 
 // ============================================================================
@@ -708,7 +693,7 @@ export function resolveDictionaryInScope(
       whole = whole.parent;
     }
     // A parameter was asked for as an instance; a constant is one only with a tag.
-    if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded && !hasImplTag(whole))))
+    if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded() && !hasImplTag(whole))))
       continue;
     if (
       isDictionaryType(checker, checker.getTypeOfSymbolAtLocation(symbol, useSite), ref, typeParam)
@@ -1457,9 +1442,10 @@ function isStaticModifier(m: ts.ModifierLike): boolean {
   return m.kind === ts.SyntaxKind.StaticKeyword;
 }
 
+// remove-in 0.7.0: this, with TS9054: then it is `entry.defaultImport`
 /** The default import counts as one by name. It didn't in typesugar 0.5 ({@link withoutTags}). */
 function defaultImportOf(entry: ImportMapEntry): NamedImportBinding | undefined {
-  return isTagNeeded ? entry.defaultImport : undefined;
+  return isTagNeeded() ? entry.defaultImport : undefined;
 }
 
 function resolveFromImports(
@@ -1847,8 +1833,9 @@ function filterMatches(
     // symbol), not one that serves it as well.
     const sameTypeIdentity =
       isSameTypeIdentity(typeChecker, forType, inst.forType) ||
-      // 0.5 didn't compare the type arguments: an `Eq<number[]>` was for a `Color[]` itself.
-      (!isTagNeeded && isOfOneDeclaration(typeChecker, forType, inst.forType));
+      // remove-in 0.7.0: this line, with TS9054. 0.5 didn't compare the type arguments: an
+      // `Eq<number[]>` was for a `Color[]` itself.
+      (!isTagNeeded() && isOfOneDeclaration(typeChecker, forType, inst.forType));
     if (identityOnly && !sameTypeIdentity) continue;
     if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure, match)) continue;
 
@@ -1970,7 +1957,7 @@ export function findInstanceForArguments(
   if (!hit) return { kind: "none", unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
-    if (isTagNeeded && !isQuiet && !supposed()) {
+    if (!isQuiet && !supposed()) {
       reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     }
     return { kind: "ambiguous" };
@@ -2508,7 +2495,7 @@ export function doInstanceWithoutTags(
   valueType?: ts.Type
 ): ResolvedInstance | undefined {
   if (!hasUntagged(ctx, tc)) return undefined;
-  const result = withoutTags(() =>
+  const result = withoutTags(ctx.program, () =>
     resolveDoNotationInstanceCached(ctx, tc, brand, defaultScanner, valueType)
   );
   return result && !("ambiguous" in result) ? result.resolved : undefined;
@@ -2531,7 +2518,7 @@ function resolveDoNotationInstanceCached(
   // The typeclass is keyed by its declaration when it has one (a per-program
   // id, like the type's), else by (module, name).
   const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${isTagNeeded}`;
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}`;
   // The type-based match depends on the bind's type too: by identity.
   let byType = cache.get(cacheKey);
   if (!byType) cache.set(cacheKey, (byType = new Map()));

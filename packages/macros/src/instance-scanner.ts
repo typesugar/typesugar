@@ -145,6 +145,12 @@ export function wholeInstance(inst: ScannedInstance): ScannedInstance {
   return whole;
 }
 
+// remove-in 0.7.0: this and `ScannedInstance.before`, with TS9054
+/** `now`, with what 0.5 read as its type, if that is another. */
+function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): ScannedInstance {
+  return now.forType === forType ? now : { ...now, before: { ...now, forType } };
+}
+
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? With a default for each, it is a type. */
 function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
   const symbol = type.aliasSymbol ?? type.symbol;
@@ -839,13 +845,11 @@ export class InstanceScanner {
       // 0.5 took it from the annotation only for a tag with one type that it couldn't read.
       const isOne = implResult.tagArguments?.length === 1;
       const old = named ?? (sameTypeclass && isOne ? written : undefined);
-      const before = { ...implResult, forType: old };
       if (written && sameTypeclass) {
         if (named && isTypeConstructor(typeChecker, named)) implResult.writtenType = written;
         else if (!named || !(written.flags & ts.TypeFlags.Any)) implResult.forType = written;
       }
-      const now: ScannedInstance =
-        implResult.forType === old ? implResult : { ...implResult, before };
+      const now = withOldReading(implResult, old);
       results.push(typeResult || !varDecl ? now : this.withMembers(typeChecker, now, varDecl));
       return results; // @impl tag takes precedence
     }
@@ -862,8 +866,7 @@ export class InstanceScanner {
       typeResult.origin = varDecl;
       // 0.5 read an annotation with one type only, and a long tag with several only for `implicit()`.
       const isOne = !varDecl?.type || (appliedName(varDecl.type)?.typeArguments ?? []).length < 2;
-      const before = { ...typeResult, forType: undefined };
-      results.push(isOne ? typeResult : { ...typeResult, before });
+      results.push(withOldReading(typeResult, isOne ? typeResult.forType : undefined));
       return results;
     }
 

@@ -231,6 +231,7 @@ export interface DerivationResult {
   failures?: readonly FieldFailure[];
   /** The instances that the fields use. None are listed when the instance comes from a cache. */
   fieldUses?: readonly FieldUse[];
+  // remove-in 0.7.0: this, with TS9054
   /** The fields that 0.5.0 handled by another instance. */
   fieldChanges?: readonly FieldChange[];
   /** Derives it again, for a message: with what is supposed then ({@link supposing}). */

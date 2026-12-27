@@ -265,6 +265,7 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
   return read;
 }
 
+// remove-in 0.7.0: this, with TS9054
 /** Has the file no instance of `tc` that is nearer than `instance`, for whatever type? */
 export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedInstance): boolean {
   const { all } = poolsOf(ctx, tc).near;

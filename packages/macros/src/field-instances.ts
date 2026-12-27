@@ -144,7 +144,7 @@ export interface FieldUse {
   readonly parts: readonly BroughtIn[];
 }
 
-// remove-in 0.7.0: this, `changes` and `notePrevious`, with TS9054
+// remove-in 0.7.0: this and `changes`, with TS9054
 /** A field that 0.5.0 handled by another instance than it is now. */
 export interface FieldChange {
   readonly field: string;
@@ -644,7 +644,7 @@ function instead(
 // Lookups of other types
 // ============================================================================
 
-export interface FieldLookup {
+export interface FieldLookup extends OldField {
   /** An optional field, whose `undefined` isn't part of the type written for it. */
   readonly optional?: boolean;
   /** Only ask: nothing is recorded. */
@@ -653,9 +653,14 @@ export interface FieldLookup {
   readonly inPlace?: () => boolean | Found;
   /** The derive makes the same as std's instances do, so those aren't used. */
   readonly skipsStd?: boolean;
-  /** 0.5.0 handled such a field in place, whatever was in scope ({@link FieldUse.isNew}). */
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** What 0.5.0 did with such a field. */
+export interface OldField {
+  /** It handled it in place, whatever was in scope ({@link FieldUse.isNew}). */
   readonly isNew?: boolean;
-  /** A copy: 0.5.0 made it with an instance for a similar type too, or in place if there was none. */
+  /** A copy: it made it with an instance for a similar type too, or in place if there was none. */
   readonly isCopy?: boolean;
 }
 
@@ -669,40 +674,47 @@ export function fieldInstance(
   ctx: MacroContext,
   tc: TypeclassRef,
   t: ts.Type,
-  {
-    optional = false,
-    probe = false,
-    inPlace = () => false,
-    skipsStd = false,
-    isNew = false,
-    isCopy = false,
-  }: FieldLookup = {}
+  lookup: FieldLookup = {}
 ): Found | undefined {
+  const { optional = false, probe = false, inPlace = () => false, skipsStd = false } = lookup;
   const goal = goalOfField(t, optional);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
-  let hadNone = false;
-  if (!probe) {
-    const base = ctx.typeChecker.getNonNullableType(t);
-    const whole = goal.type;
-    const isNull = goal.members.some((m) => m.flags & ts.TypeFlags.Null);
-    // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
-    // or if nothing here was for the type with its `null`, it looked for the type without them.
-    const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];
-    const asked = new Set(isNull && !found ? first : optional || isNull ? [...first, base] : first);
-    hadNone = [...asked].every((type) => {
-      const isUnsettled = type !== whole;
-      const how = { now: found, goal, skipsStd, isUnsettled, isCopy };
-      return notePrevious(ctx, { typeclass: tc, type }, how);
-    });
-  }
+  // remove-in 0.7.0: this call, with TS9054
+  const isNew = !probe && noteOldField(ctx, tc, t, goal, found, lookup);
   if (!found) {
     progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.at);
     return undefined;
   }
-  // Only a program for this version has a generic one.
-  const isFirst = isCopy && hadNone && !found.instance.resolved.generic;
-  if (!probe) recordUse(ctx, tc, t, found, goal, { isNew: isNew || isFirst, inPlace });
+  if (!probe) recordUse(ctx, tc, t, found, goal, { isNew, inPlace });
   return found;
+}
+
+// remove-in 0.7.0: this and its call, with TS9054
+/**
+ * Notes what 0.5.0 used for the field, if that is another instance than `found`. Gives whether it
+ * handled the field in place.
+ */
+function noteOldField(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  t: ts.Type,
+  goal: Goal,
+  found: Found | undefined,
+  { optional = false, skipsStd = false, isNew = false, isCopy = false }: FieldLookup
+): boolean {
+  const base = ctx.typeChecker.getNonNullableType(t);
+  const isNull = goal.members.some((m) => m.flags & ts.TypeFlags.Null);
+  // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
+  // or if nothing here was for the type with its `null`, it looked for the type without them.
+  const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];
+  const asked = new Set(isNull && !found ? first : optional || isNull ? [...first, base] : first);
+  const hadNone = [...asked].every((type) => {
+    const isUnsettled = type !== goal.type;
+    const how = { now: found, goal, skipsStd, isUnsettled, isCopy };
+    return notePrevious(ctx, { typeclass: tc, type }, how);
+  });
+  // Only a program for this version has a generic one.
+  return isNew || (isCopy && hadNone && !found?.instance.resolved.generic);
 }
 
 /**
@@ -725,6 +737,7 @@ export function typeOfGoal(
   );
 }
 
+// remove-in 0.7.0: this and its calls, with TS9054
 /** Notes what 0.5.0 used for a field, if that is another instance than `now`. Returns whether it had none. */
 export function notePrevious(
   ctx: MacroContext,
