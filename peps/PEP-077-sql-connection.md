@@ -243,7 +243,7 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 **A `Meta` becomes a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. Until now the types only differed in `_tag`. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
 
-**`@derive(Read)` then takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope.
+**`@derive(Read)` then takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope. **What it writes is then found, too**: `ReadUser` has no `@impl` tag, and `summon<Read<User>>()` is TS9001, also in the file with the `@derive`.
 
 ### The second API goes
 

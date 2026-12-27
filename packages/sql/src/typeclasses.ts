@@ -38,9 +38,7 @@
  * // - ReadUser: Read<User> from field Get instances
  * // - WriteUser: Write<User> from field Put instances
  *
- * // Use with summon:
- * const reader = summon<Read<User>>();
- * const user = reader.read(row);
+ * const user = ReadUser.read(row);
  * ```
  *
  * ## Zero-Cost Specialization
@@ -764,6 +762,8 @@ export namespace Read {
 
   /**
    * Unit Read — always succeeds with undefined.
+   *
+   * @impl
    */
   export const unit = {
     _tag: "Read",
@@ -889,6 +889,8 @@ export namespace Write {
 
   /**
    * Unit Write — produces no parameters.
+   *
+   * @impl
    */
   export const unit = {
     _tag: "Write",

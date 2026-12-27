@@ -23,6 +23,6 @@ The instances that stay read more than those did:
 - `Meta.dateOnly` writes the day of a `Date` at local midnight, as `pg` gives it. `dateOnlyMeta` wrote the day before in time zones ahead of UTC.
 - `Meta.nullable(m).unsafeGet(null)` is `null`. `nullable(m).unsafeGet(null)` threw.
 
-**`summon` and `= implicit()` find `Get`, `Put` and `Meta` for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`**: `summon<Get<Date>>()` is `Get.date`. It was TS9001. The others, such as `Meta.int` and `Meta.uuid`, are second instances for a type, so you pass them.
+**`summon` and `= implicit()` find `Get`, `Put` and `Meta` for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`**: `summon<Get<Date>>()` is `Get.date`. It was TS9001. The others, such as `Meta.int` and `Meta.uuid`, are second instances for a type, so you pass them. `Read.unit` and `Write.unit` are found for `void`.
 
 **A `Meta` is now a `Get` and a `Put`, and a `Codec` is a `Read` and a `Write`**, for TypeScript too, so `Read.column("name", Meta.string)` compiles. For that, `_tag` in the type `Get` is `"Get" | "Meta"`, and likewise in the other three.

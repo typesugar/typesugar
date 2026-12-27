@@ -427,7 +427,7 @@ assert(kept === "effect" && skipped === null);
 // const findById = (id: number) =>
 //   ConnectionIO.query(
 //     sql`SELECT id, name, email FROM users WHERE id = ${id}`.toQuery<User>(),
-//     summon<Read<User>>()
+//     ReadUser
 //   );
 //
 // const updateEmail = (id: number, email: string) =>

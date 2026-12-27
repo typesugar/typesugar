@@ -347,25 +347,10 @@ console.log("ConnectionIO program created");
 
 console.log("\n=== Implicit Resolution ===");
 
-/**
- * Instances are resolved at compile time; there is no runtime registry
- * (no `Read.registerInstance` / `Read.summon`).
- *
- * `summon<Read<User>>()` is an expression macro. The transformer replaces it
- * with a reference to the `Read<User>` instance that is in scope for `User`,
- * such as the one `@derive(Read, Write)` generates and attaches to the
- * companion namespace (`User.Read`). If no instance can be resolved, it is a
- * compile-time error, not a runtime lookup failure.
- *
- * ```typescript
- * @derive(Read, Write)
- * interface User { id: number; name: string; }
- *
- * const reader = summon<Read<User>>(); // resolved at compile time
- * ```
- */
-
-// summon resolves to the @impl instance in scope, at compile time
+// The transformer replaces `summon<Read<User>>()` with the instance that is in
+// scope: `ReadUser` of section 4, which has an `@impl` tag. If there is none, it
+// is a compile error. What `@derive(Read)` writes has no tag yet: use it by its
+// name, `ReadUser`.
 const summonedReader = summon<Read<User>>();
 console.log("Summoned Read<User>:", summonedReader ? "Found!" : "Not found");
 console.log("Summoned Read<User>.columns:", summonedReader?.columns);
@@ -373,106 +358,6 @@ console.log("Summoned Read<User>.columns:", summonedReader?.columns);
 const summonedWriter = summon<Write<User>>();
 console.log("Summoned Write<User>:", summonedWriter ? "Found!" : "Not found");
 console.log("Summoned Write<User>.columns:", summonedWriter?.columns);
-
-/**
- * ## Auto-Derivation Flow
- *
- * When you use @derive(Read), the macro:
- *
- * 1. Inspects all field types
- * 2. Resolves Get instances for each field via companion access
- * 3. Generates the Read instance
- * 4. Assigns it to the companion namespace (User.Read)
- *
- * ## Benefits
- *
- * - Generic code can work with any type that has instances:
- *
- *   ```typescript
- *   function insert<T>(table: string, value: T, W: Write<T> = implicit()): Update {
- *     // W is resolved via summon<Write<T>>() at compile time
- *   }
- *   ```
- */
-
-// ============================================================================
-// 11. Scala 3-Style Auto-Derivation via Mirror
-// ============================================================================
-
-console.log("\n=== Scala 3-Style Auto-Derivation ===");
-
-/**
- * ## Scala 3-Style Typeclass Derivation
- *
- * typesugar follows the Scala 3 `derives` model for automatic typeclass derivation.
- *
- * ### Scala 3 recap
- *
- * ```scala
- * case class User(id: Int, name: String, email: String) derives Show, Eq
- *
- * // The compiler provides Mirror.ProductOf[User]:
- * //   MirroredElemTypes  = (Int, String, String)
- * //   MirroredElemLabels = ("id", "name", "email")
- * //
- * // Show companion defines:
- * //   given derived[T](using m: Mirror.ProductOf[T], ...): Show[T]
- * //
- * // summon[Show[User]] resolves via `derived` + Mirror
- * ```
- *
- * ### typesugar equivalent
- *
- * ```typescript
- * // Just define the type — no annotations needed:
- * interface User { id: number; name: string; email: string; }
- *
- * // summon synthesizes the Mirror automatically via the TypeChecker:
- * //   GenericMeta("User") = {
- * //     kind: "product",
- * //     fieldNames: ["id", "name", "email"],    // ≈ MirroredElemLabels
- * //     fieldTypes: ["number", "string", "string"] // ≈ MirroredElemTypes
- * //   }
- *
- * // Read.derived (registered via registerGenericDerivation) uses:
- * //   Mirror + Get instances per element type → Read<User>
- *
- * const reader = summon<Read<User>>(); // auto-derived at compile time!
- * ```
- *
- * ### Key difference from @derive
- *
- * - `@derive(Read)` is explicit — you annotate each type with each typeclass
- * - Scala 3-style is implicit — summon inspects the type and derives automatically
- * - Both are compile-time, zero-cost
- * - Scala 3-style is more general: any typeclass that defines `derived`
- *   (via registerGenericDerivation) gets auto-derivation for free
- * - No `@derive(Generic)` needed — the TypeChecker is the Mirror
- *
- * ### How to add `derived` for a new typeclass:
- *
- * ```typescript
- * import { registerGenericDerivation, makePrimitiveChecker } from "@typesugar/macros";
- *
- * // ≈ object MyTC { given derived[T](using Mirror.ProductOf[T], ...): MyTC[T] }
- * // Keyed by the typeclass's declaration: the package that declares MyTC, and its name.
- * registerGenericDerivation({ module: "my-package", name: "MyTC" }, {
- *   typeclassName: "MyTC",
- *   fieldTypeclass: { module: "my-package", name: "MyFieldTC" }, // required given for each element type
- *   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string"])),
- *   deriveProduct(ctx, typeName, meta) {
- *     return `{ ... }`;
- *   },
- * });
- *
- * // Now summon<MyTC<AnyType>>() auto-derives!
- * ```
- *
- * ### Built-in `derived` strategies:
- *
- * Core (auto-derive.ts): Show, Eq, Ord, Hash, Clone
- * SQL: Read/Write/Codec/Meta via @derive(...) (summon-based SQL auto-derivation was removed: it was never wired up)
- */
 
 // ============================================================================
 // Summary
@@ -499,25 +384,18 @@ SQL Typeclasses provide:
 4. Read<A> — Read entire rows
    - deriveRead() for manual derivation
    - @derive(Read) for explicit derivation
-   - Scala 3-style: summon<Read<T>>() auto-derives via Mirror + Get instances
    - Combinators: Read.product, Read.tuple, Read.map
 
 5. Write<A> — Write as multiple parameters
    - deriveWrite() for manual derivation
    - @derive(Write) for explicit derivation
-   - Scala 3-style: summon<Write<T>>() auto-derives via Mirror + Put instances
    - Combinators: Write.product, Write.tuple, Write.contramap
 
 6. Codec<A> — Bidirectional row-level (Read + Write)
    - deriveCodec() for manual derivation
    - @derive(Codec) for explicit derivation
-   - Scala 3-style: summon<Codec<T>>() auto-derives via Mirror + Read + Write
 
 Key features:
-- Scala 3-style derives: summon() auto-derives via TypeChecker inspection
-- No annotations needed: summon synthesizes the Mirror from the type definition
-- Mirror ≈ GenericMeta: fieldNames (MirroredElemLabels) + fieldTypes (MirroredElemTypes)
 - Zero-cost: specialize() inlines all typeclass operations at compile time
-- General: any typeclass can register a derived strategy via registerGenericDerivation()
 - Compile error on failure: summon never silently falls back to runtime
 `);

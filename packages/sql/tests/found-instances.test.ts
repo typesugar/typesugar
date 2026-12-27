@@ -137,7 +137,7 @@ describe("the instances for a column's type", () => {
     const types = ["string", "number", "bigint", "boolean", "Date", "Buffer"];
     const { code, errors } = expand(
       `import { summon } from "typesugar";
-       import type { ${typeclass} } from "@typesugar/sql";
+       import { ${typeclass} } from "@typesugar/sql";
        export const all = [${types.map((type) => `summon<${typeclass}<${type}>>()`).join(", ")}];`,
       { strict: true }
     );
@@ -146,17 +146,15 @@ describe("the instances for a column's type", () => {
     expect(code).toContain(`[${instances.join(", ")}]`);
   });
 
-  it("are found for what `@derive` wrote", () => {
+  it("are found for no value: Read<void> and Write<void>", () => {
     const { code, errors } = expand(
       `import { summon } from "typesugar";
-       import type { Codec, Read, Write } from "@typesugar/sql";
-       /** @derive(Codec) */
-       interface User { id: number }
-       export const all = [summon<Read<User>>(), summon<Write<User>>(), summon<Codec<User>>()];`,
+       import { Read, Write } from "@typesugar/sql";
+       export const all = [summon<Read<void>>(), summon<Write<void>>()];`,
       { strict: true }
     );
     expect(errors).toEqual([]);
-    expect(code).toContain("[ReadUser, WriteUser, CodecUser]");
+    expect(code).toContain("[Read.unit, Write.unit]");
   });
 
   it("can be a Meta where a Get or a Put is asked for", () => {
