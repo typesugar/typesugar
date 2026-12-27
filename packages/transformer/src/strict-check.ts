@@ -507,6 +507,8 @@ function enclosingCallChain(node: ts.Node): ts.Expression | undefined {
   }
 }
 
+const isCallOrNew = (n: ts.Node): boolean => ts.isCallExpression(n) || ts.isNewExpression(n);
+
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
 const CONTINUATION_LABELS = new Set(["yield", "pure", "return"]);
 
@@ -534,16 +536,17 @@ export function blindSpotRegions(
   for (const { diagnostic: d, rule } of suppressed) {
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
-    if (rule === "RewrittenOperatorResult") {
+    const add = (...spans: Array<[number, number]>): void => {
       const key = path.resolve(sf.fileName);
-      const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
-      regions.set(key, [...(regions.get(key) ?? []), region]);
+      regions.set(key, [...(regions.get(key) ?? []), ...spans]);
+    };
+    if (rule === "RewrittenOperatorResult") {
+      add(rewrittenValueRegion(deepestNodeAt(sf, d.start), sf));
       continue;
     }
     if (rule === "DecidingInstance") {
-      const key = path.resolve(sf.fileName);
-      const call = enclosingCallChain(deepestNodeAt(sf, d.start));
-      if (call) regions.set(key, [...(regions.get(key) ?? []), [call.getStart(sf), call.end]]);
+      const call = ts.findAncestor(deepestNodeAt(sf, d.start), isCallOrNew);
+      if (call) add([call.getStart(sf), call.end]);
       continue;
     }
     if (rule === "MacroCallChain") {
@@ -554,15 +557,9 @@ export function blindSpotRegions(
       // inside a chain: it is on `return` or on the declared name) is a
       // region of its own, so the expanded check reports it there if the
       // expansion's type is wrong too.
-      const key = path.resolve(sf.fileName);
-      const list = regions.get(key) ?? [];
       const chain = enclosingMatchChain(deepestNodeAt(sf, d.start));
-      if (chain) {
-        list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
-      } else {
-        list.push([d.start, d.start + Math.max(d.length ?? 0, 1)]);
-      }
-      regions.set(key, list);
+      if (chain) add([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
+      else add([d.start, d.start + Math.max(d.length ?? 0, 1)]);
       continue;
     }
     if (IMPLICIT_ANY_PARAMETER_CODES.has(d.code)) {
@@ -572,12 +569,7 @@ export function blindSpotRegions(
       // Its value was `any` as written, so the places that value meets a
       // declared type are checked there too (chainSinks).
       const chain = enclosingCallChain(deepestNodeAt(sf, d.start));
-      if (chain) {
-        const key = path.resolve(sf.fileName);
-        const list = regions.get(key) ?? [];
-        list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
-        regions.set(key, list);
-      }
+      if (chain) add([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
     }
     let labeled: ts.LabeledStatement | undefined;
     for (let n: ts.Node | undefined = deepestNodeAt(sf, d.start); n; n = n.parent) {
@@ -597,10 +589,7 @@ export function blindSpotRegions(
         last = siblings[i + 1];
       }
     }
-    const key = path.resolve(sf.fileName);
-    const list = regions.get(key) ?? [];
-    list.push([first.getStart(sf), last.end]);
-    regions.set(key, list);
+    add([first.getStart(sf), last.end]);
   }
   return regions;
 }

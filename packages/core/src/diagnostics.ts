@@ -579,7 +579,7 @@ export const TS9014: DiagnosticDescriptor = {
   code: 9014,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "An argument of this call has `{said}` where `{instance}` has `{has}`",
+  messageTemplate: "This call passes `{said}` where `{instance}` has `{has}`",
   explanation: `The function takes an instance of a typeclass that is applied to several types,
 such as \`GraphLike<G, N, E>\`. The first type of the call has an instance, and one of the
 arguments is of another type than that instance has:
@@ -587,7 +587,7 @@ arguments is of another type than that instance has:
   has(links, "one") // the nodes of \`links\` are numbers
 
 Pass an argument of the instance's type. If you meant another instance, pass that
-by hand, as the function's last argument.`,
+by hand, in the place of its parameter.`,
   seeAlso: "https://typesugar.org/errors/TS9014",
 };
 
@@ -596,15 +596,18 @@ export const TS9015: DiagnosticDescriptor = {
   severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate:
-    "`{instance}` says a type of this call that TypeScript doesn't know, and has as `unknown`",
+    "The type of this call has `unknown` in it, as typesugar couldn't pass `{instance}` before TypeScript checked it",
   explanation: `Where only an instance says what a call gives, typesugar writes the instance into
 the call before TypeScript checks it. It couldn't do that here. The call gets the
-instance when it runs, but its type has \`unknown\` in it. The reason is one of these:
+instance when it runs, but its type has \`unknown\` in it. The usual reasons are:
 
 - Another variable has the instance's name where the call is
+- The instance is a default export
+- The call has a spread argument, or its function isn't called by a name
 - A macro made the call
 - The types of the call kept changing, because it depends on others that also need
   an instance
+- ts-patch or ts-jest made the program: they check the text as it is written
 
 Pass the instance by hand. If another variable has its name there, rename one of
 the two.`,

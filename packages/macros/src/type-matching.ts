@@ -258,7 +258,7 @@ export function isComparable(
 }
 
 /** A reference's type arguments, without the `this` that a class or interface can carry as one more. */
-export function argumentsOf(checker: ts.TypeChecker, t: ts.TypeReference): readonly ts.Type[] {
+function argumentsOf(checker: ts.TypeChecker, t: ts.TypeReference): readonly ts.Type[] {
   // TypeScript 7 gives a tuple's target no type parameters.
   const { elementFlags, typeParameters } = t.target as Partial<ts.TupleType>;
   return checker.getTypeArguments(t).slice(0, (elementFlags ?? typeParameters)?.length ?? 0);

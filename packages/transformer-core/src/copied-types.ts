@@ -8,6 +8,7 @@
  */
 
 import * as ts from "typescript";
+import { isJavaScript } from "./transformer-utils.js";
 import {
   canonicalSymbol,
   cloneNodeDeep,
@@ -510,7 +511,7 @@ export function callTypeInCopy(
   typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
 ): ts.TypeNode | undefined {
   const { typeChecker: checker } = ctx;
-  if (isSyntheticNode(call) || isInJavaScript(ctx)) return undefined;
+  if (isSyntheticNode(call) || isJavaScript(ctx.sourceFile)) return undefined;
   if (ts.isExpressionStatement(call.parent)) return undefined;
   const type = operator
     ? resultOfMethod(checker, call, operator.binding, operator.method)
@@ -526,8 +527,6 @@ export function callTypeInCopy(
   }
   return isOfContext ? undefined : written;
 }
-
-const isInJavaScript = (ctx: MacroContext): boolean => /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
 
 /** `type`, that of something at `at` in the function, as the copy for a call writes it. */
 function writeForCall(
@@ -640,7 +639,8 @@ export function guardInCopy(
   typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
 ): GuardInCopy | undefined {
   const { typeChecker: checker } = ctx;
-  if (!ts.isCallExpression(call) || isSyntheticNode(call) || isInJavaScript(ctx)) return undefined;
+  if (!ts.isCallExpression(call) || isSyntheticNode(call) || isJavaScript(ctx.sourceFile))
+    return undefined;
   if (!method || narrowsByItself(checker, method)) return undefined;
   if (call.arguments.some(ts.isSpreadElement)) return undefined;
   const predicate = predicateOf(checker, call);

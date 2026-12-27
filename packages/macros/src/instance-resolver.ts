@@ -32,6 +32,7 @@ import {
   splitTopLevelTypeArgs,
   TS9001,
 } from "@typesugar/core";
+import { isAddedImport } from "./added-text.js";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
   firstUnresolvedTagReport,
@@ -181,7 +182,7 @@ function getImportMap(
   const checker = ctx.typeChecker;
   const entries: ImportMapEntry[] = [];
   for (const stmt of ctx.sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt)) continue;
+    if (!ts.isImportDeclaration(stmt) || isAddedImport(ctx.sourceFile, stmt)) continue;
     if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
 
     const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;

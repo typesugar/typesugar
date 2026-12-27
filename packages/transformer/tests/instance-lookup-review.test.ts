@@ -992,11 +992,15 @@ declare const dog: Dog;
     ["summon<Handler<string, []>>()", "Handler<string, []>"],
     ["summon<Handler<string, never[]>>()", "Handler<string, never[]>"],
     ["summon<Handler<string, null[]>>()", "Handler<string, null[]>"],
-    ["call<Dog, null>(dog, null)", "Handler<Dog, null>"],
     ["one(dog)", "Handler<Dog, null>"],
     ["new Late().run()", "Handler<Dog, undefined>"],
   ])("has no instance for another type: %s", (expression, type) => {
     expect(use(expression).said).toContain(`[TS9001] No instance found for \`${type}\``);
+  });
+
+  it("which the argument says, if it is that type", () => {
+    const { said } = use("call<Dog, null>(dog, null)");
+    expect(said).toContain("[TS9014] This call passes `null` where `text` has `string`");
   });
 
   it.each([
@@ -1082,9 +1086,7 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
       "part` has `string | null",
     ],
   ])("isn't for another type that a callback takes%s", (_, line, has) => {
-    expect(inForms(line).said).toContain(
-      `[TS9014] An argument of this call has \`null\` where \`${has}\``
-    );
+    expect(inForms(line).said).toContain(`[TS9014] This call passes \`null\` where \`${has}\``);
   });
 
   it.each([

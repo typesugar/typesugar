@@ -85,6 +85,20 @@ describe("the instance decides what a call gives", () => {
       1,
     ],
     "a callback before it": ["export const out = total(links, (e) => e.hours.getTime());", 1],
+    "a method without types before it": [
+      `function totalBy<G, N, E>(g: G, how: { by(e: E): number }, GL: GraphLike<G, N, E> = implicit()): number { return total(g, how.by, GL); }
+export const out = totalBy(links, { by(e) { return e.hours.getTime(); } });`,
+      1,
+    ],
+    "one of two, chosen by the type that another call gives a callback": [
+      `class Both { at = 5 }
+/** @impl */ const bothText: Runs<Both, string> = { run: (b) => "" + b.at };
+/** @impl */ const bothDate: Runs<Both, Date> = { run: (b) => new Date(b.at) };
+function done<C, R>(c: C, then: (r: R) => number, R: Runs<C, R> = implicit()): number { return then(R.run(c)); }
+const onDate = <T,>(f: (d: Date) => T) => f;
+export const out = done(new Both(), onDate((d) => d.getTime()));`,
+      5,
+    ],
     "a value for a type that it also has": ["export const out = has(links, 2);", true],
     "a value or a promise": [
       "export const out: number = runOn(new Sync()).length; void runOn(new Async()).then((r) => r.length);",
@@ -106,6 +120,16 @@ describe("the instance decides what a call gives", () => {
     "the enclosing function's instance": [
       "function first<G, N, E>(g: G, GL: GraphLike<G, N, E> = implicit()): N { return nodeList(g)[0]; } export const out: number = first(links) + 1;",
       2,
+    ],
+    "a function that isn't called by its name alone": [
+      'import * as gl from "./gl.js"; export const out: number[] = (gl.nodeList)(links);',
+      [1, 2],
+    ],
+    "an argument that may be left out before it": [
+      `import type { Implicit } from "typesugar";
+function named<G, N, E>(g: G, name?: string, GL?: Implicit<GraphLike<G, N, E>>): N[] { return name ? [] : [...GL!.nodes(g)]; }
+export const out: number[] = named(links);`,
+      [1, 2],
     ],
     "a trailing comma and a comment": [
       "export const out = nodeList(\n  links, // the graph\n).map((n) => n + 1);",
@@ -200,9 +224,7 @@ describe("an argument of another type than the instance has", () => {
       () => {
         const errors = errorsOf(main);
         expect(errors).toHaveLength(1);
-        expect(errors[0]).toContain(
-          `An argument of this call has \`${said}\` where \`linksGraph\` has`
-        );
+        expect(errors[0]).toContain(`This call passes \`${said}\` where \`linksGraph\` has`);
       },
       CLI_TIMEOUT
     );
@@ -249,6 +271,96 @@ export const out: number = runTo(new Old()).getTime();`;
   );
 });
 
+describe("a lone instance for the first type goes in, and TypeScript says whether it fits", () => {
+  const BOX = `class Box<A> { constructor(readonly value: A) {} }
+type Listed<A, Name> = A[];
+interface Fill<T, R> { fill(t: T): Partial<R> }
+/** @impl */ function listed<A>(): Runs<Box<A>, Listed<A, "a">> { return { run: (b) => [b.value] }; }
+/** @impl */ function filled<A>(): Fill<Box<A>, A> { return { fill: (b) => b.value as Partial<A> }; }
+function runOr<C, R>(c: C, other: R, R: Runs<C, R> = implicit()): R { return R.run(c) ?? other; }
+function fill<T, R>(t: T, full: R, F: Fill<T, R> = implicit()): Partial<R> { return { ...full, ...F.fill(t) }; }
+function readonlyOf(b: Box<number>, R: Runs<Box<number>, readonly number[]> = implicit()) { return R.run(b); }
+const box = new Box(1);
+`;
+  const USES = `const named = new Box<{ name: string }>({ name: "a" });
+const full = { name: "b", age: 1 };
+export const all = [readonlyOf, fill, runOr, named];
+`;
+  it.each([
+    ["a null argument", "runOr(box, null)", [1]],
+    ["an alias that ignores a parameter", 'runOn<Box<number>, Listed<number, "b">>(box)', [1]],
+    ["a typeclass that gives a Partial", "fill(named, full)", { name: "a", age: 1 }],
+    ["a wider type argument", "runOn<Box<number>, readonly number[]>(box)", [1]],
+    ["a wider type in the parameter", "readonlyOf(box)", [1]],
+  ])(
+    "%s",
+    (_, call, out) => {
+      expect(outOf(`${BOX}${USES}export const out = ${call};`)).toEqual(out);
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "a type argument that it isn't for",
+    () => {
+      const errors = errorsOf(`${BOX}export const out = runOn<Box<number>, Date>(box);`);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("TS9001");
+    },
+    CLI_TIMEOUT
+  );
+  /** What is said of `calls`, with an instance in each of two files that main.ts imports for something else. */
+  const both = (...calls: string[]) => {
+    const of = (
+      name: string,
+      result: string,
+      value: string
+    ) => `import type { Runs } from "./gl.js";
+import type { Old } from "./old.js";
+export const ${name}Name = "${name}";
+/** @impl */
+export const ${name}Runs: Runs<Old, ${result}> = { run: (o) => ${value} };
+`;
+    return errorsOf(
+      `import { Old } from "./old.js";
+import { textName } from "./text.js";
+import { dateName } from "./date.js";
+export const names = [textName, dateName];
+${calls.map((call, i) => `export const out${i} = ${call};`).join("\n")}`,
+      {
+        "old.ts": "export class Old { at = 0 }",
+        "text.ts": of("text", "string", '"" + o.at'),
+        "date.ts": of("date", "Date", "new Date(o.at)"),
+      }
+    );
+  };
+  const TEXT = `${BOX}/** @impl */ function text<A>(): Runs<Box<A>, string> { return { run: () => "wrong" }; }
+export const used = [runOr, readonlyOf];
+`;
+  it.each([
+    'runOn<Box<number>, Listed<number, "b">>(box)',
+    "runOn<Box<number>, readonly number[]>(box)",
+  ])(
+    "never the wrong one of two: %s",
+    (call) => {
+      expect(outOf(`${TEXT}export const out = ${call};`)).toEqual([1]);
+    },
+    CLI_TIMEOUT
+  );
+  it("a null argument doesn't choose between two", () => {
+    expect(errorsOf(`${TEXT}export const out = runOr(box, null);`).join()).toContain("TS9052");
+  });
+  it("two that fit as well as each other are an error, also with the types written", () => {
+    const errors = both("runOn<Old, string | Date>(new Old())");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("TS9052");
+  });
+  it("the import that typesugar writes for one call doesn't bring an instance nearer for another", () => {
+    const errors = both("runOn<Old, Date>(new Old())", "runOn(new Old())");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("TS9052");
+  });
+});
+
 describe("a type with a default that is worked out", () => {
   const SCHEMA = `import { implicit, type Implicit } from "typesugar";
 /** @typeclass */ export interface Schema<S, A> { parse(schema: S, data: unknown): A }
@@ -281,6 +393,27 @@ export const out = [exact, wide, parse(text, 1).length, parse(isNumber, 2).toFix
   });
 });
 
+describe("a copy of a function, made for one type", () => {
+  it(
+    "has the instances of the calls in it",
+    () => {
+      const main = `
+/** @typeclass */ interface Sized<A> { size(a: A): number }
+/** @typeclass */ interface Item<C, A> { item(c: C): A }
+class Dog { legs = 4 }
+class Box<A> { constructor(readonly held: A) {} }
+/** @impl */ const sizedDog: Sized<Dog> = { size: (d) => d.legs };
+/** @impl */ function boxItem<T>(S: Sized<T>): Item<Box<T>, T> { return { item: (b) => (S.size(b.held), b.held) }; }
+function sizeIn<C, A>(c: C, I: Item<C, A> = implicit(), S: Sized<A> = implicit()): number { return S.size(I.item(c)); }
+const box = new Box(new Dog());
+function withGeneric<K>(a: K, S: Sized<K> = implicit()): number { return S.size(a) + sizeIn(box); }
+export const out = withGeneric(new Dog());`;
+      expect(outOf(main)).toBe(8);
+    },
+    CLI_TIMEOUT
+  );
+});
+
 describe("the order in which the calls get their instances doesn't matter", () => {
   it(
     "a better match that only a later round can see",
@@ -309,7 +442,7 @@ describe("a type that stays unknown", () => {
         files("export function f(syncRuns: string) { void syncRuns; return runOn(new Sync()); }")
       );
       expect(transformed.diagnostics["main.ts"].join()).toContain(
-        "`syncRuns` says a type of this call"
+        "couldn't pass `syncRuns` before"
       );
     },
     CLI_TIMEOUT
@@ -322,7 +455,7 @@ describe("a type that stays unknown", () => {
       const fileName = path.join(ROOT, "main.ts");
       const { code, diagnostics } = transformCode(sources["main.ts"], { fileName, program });
       expect(diagnostics.map((d) => d.message).join()).toContain(
-        "`linksGraph` says a type of this call"
+        "couldn't pass `linksGraph` before"
       );
       expect(code).toContain("nodeList(links, linksGraph)");
     },

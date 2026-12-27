@@ -49,6 +49,7 @@ const EXAMPLE_ORDER: Record<string, Record<string, number>> = {
     "Operator Overloading": 5,
     comptime: 10,
     "@typeclass": 15,
+    "Types from an Instance": 17,
     specialize: 20,
     "cfg() — Dead Code Elimination": 25,
     "pipe & compose": 30,
