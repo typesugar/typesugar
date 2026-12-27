@@ -19,6 +19,7 @@ import {
   instanceForMethod,
   isBuiltinMethodReceiver,
   isExportedAsType,
+  mayHoldMethod,
   methodInstanceReference,
   methodBefore,
   receiverTypes,
@@ -226,6 +227,7 @@ export function tryResolveTypeclassMethod(
   if (!chosen) {
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
     reportChange();
+    if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
       reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     }
@@ -359,7 +361,8 @@ export function rewrittenSugarCall(
   if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
-  const chosen = chosenInstances(ctx, call, { method: methodName }, views);
+  const use = { method: methodName, receiver: { type: receiverType } };
+  const chosen = chosenInstances(ctx, call, use, views);
   if (!chosen) return undefined;
   const [instance, another] = chosen.instances;
   // An error, which the call's own rewrite reports.
@@ -464,7 +467,7 @@ function isPlainReference(e: ts.Expression): boolean {
 function chosenInstances(
   ctx: MacroContextImpl,
   call: ts.CallExpression,
-  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  use: Omit<MethodUse, "at">,
   views: readonly ReceiverView[]
 ) {
   return firstForMethod(

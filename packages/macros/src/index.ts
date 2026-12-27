@@ -362,6 +362,8 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   hasOwnMethod,
+  entriesNamed,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,

@@ -525,6 +525,38 @@ export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: strin
   return own !== undefined && !isGlobalAugmentationStub(own) && isCallable(checker, own);
 }
 
+/**
+ * The types of the entries of a `type` whose key can be `name`: `V` for a `Record<string, V>`, and
+ * nothing for ``{ [key: `data-${string}`]: V }`` and `label`.
+ */
+export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Type[] {
+  const key = checker.getStringLiteralType(name);
+  return checker
+    .getIndexInfosOfType(checker.getApparentType(checker.getNonNullableType(type)))
+    .filter(({ keyType }) => checker.isTypeAssignableTo(key, keyType))
+    .map((entry) => entry.type);
+}
+
+/**
+ * May a value of `type` have a method `name` as an entry, `lib.equals(1)` for a
+ * `Record<string, any>`? TypeScript takes the call, so it is no error that no instance and no
+ * extension fits.
+ */
+export function mayHoldMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const entries = entriesNamed(checker, type, name);
+  if (entries.length === 0) return false;
+  // As TypeScript decides it: an `any`, a function, a union of functions or a `Function`.
+  const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  const callable = symbol && checker.getDeclaredTypeOfSymbol(symbol);
+  return entries
+    .map((entry) => checker.getNonNullableType(entry))
+    .some(
+      (entry) =>
+        (entry.flags & ts.TypeFlags.Never) === 0 &&
+        (!callable || checker.isTypeAssignableTo(entry, callable))
+    );
+}
+
 /** Has an array, a string or another of the common built-in values a method `name`? */
 export function isBuiltInMethod(checker: ts.TypeChecker, name: string): boolean {
   return ["Array", "String", "Number", "Map", "Set", "Promise"].some((type) => {

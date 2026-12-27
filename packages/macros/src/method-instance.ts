@@ -19,6 +19,7 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
+import { mayHoldMethod } from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -163,6 +164,13 @@ function basesWith(ctx: AskingContext, { symbol }: TypeclassRef, method: string)
   });
 }
 
+/** Is there no instance, and not two, or one that comes too late? */
+function isNone({ result }: FromTypeclass): boolean {
+  if (result?.kind !== "none") return false;
+  const { failure } = result;
+  return !["ambiguous", "early"].includes(failure.why) && !isLater(failure);
+}
+
 function isLater(failure: Failure): boolean {
   return failure.why === "missing" && !!failure.later;
 }
@@ -267,18 +275,22 @@ export function typeclassesOfMethodFor(
 /**
  * What the call gets: what `find` gives for the first of the `views` of the receiver that has any.
  * Several if they fit equally well ({@link bestMethods}). The one place that says which
- * typeclasses are asked, for which types and in which order.
+ * typeclasses are asked, for which types and in which order. Nothing, and no error, where one can't
+ * be made and the value may have the method itself.
  */
 export function firstForMethod<V extends { readonly type: ts.Type }, T extends FromTypeclass>(
   ctx: AskingContext,
-  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  use: Omit<MethodUse, "at">,
   views: readonly V[],
   find: (typeclass: TypeclassRef, type: ts.Type) => T | undefined
 ): { readonly view: V; readonly instances: readonly T[] } | undefined {
+  const { method, receiver } = use;
   for (const view of views) {
     for (const typeclasses of typeclassesOfMethod(ctx, use, view.type)) {
-      const all = typeclasses.flatMap((typeclass) => find(typeclass, view.type) ?? []);
-      if (all.length > 0) return { view, instances: bestMethods(ctx, all, use.method) };
+      const all = typeclasses
+        .flatMap((typeclass) => find(typeclass, view.type) ?? [])
+        .filter((one) => !isNone(one) || !mayHoldMethod(ctx.typeChecker, receiver.type, method));
+      if (all.length > 0) return { view, instances: bestMethods(ctx, all, method) };
     }
   }
   return undefined;
@@ -295,6 +307,7 @@ export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
 export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
   if (instancesForMethod(ctx, use).length > 0) return true;
+  if (mayHoldMethod(ctx.typeChecker, use.receiver.type, use.method)) return false;
   const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
   // The error of reportOnlyForWhole.
   return typeclasses.some((tc) => !!failureForPart(ctx, tc, use.receiver.type, use.at));

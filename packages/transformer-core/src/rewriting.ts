@@ -43,6 +43,7 @@ import {
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
@@ -696,9 +697,7 @@ export function reportNothingExtends(
     );
     return;
   }
-  const isName = ({ keyType }: ts.IndexInfo): boolean =>
-    (keyType.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)) === 0;
-  if (type.getProperty(method) || checker.getIndexInfosOfType(type).some(isName)) return;
+  if (type.getProperty(method) || mayHoldMethod(checker, type, method)) return;
   const typeText = checker.typeToString(type);
   // Any file can declare a typeclass with this method, also one that no import leads to.
   recordProjectRead();
@@ -848,7 +847,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    if (apparent.getProperty(methodName)) return "yes";
+    if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&
