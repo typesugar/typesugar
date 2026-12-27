@@ -54,7 +54,7 @@ import {
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { askingContext } from "./instance-resolver.js";
-import { isBuiltinMethodReceiver, isInstanceCall } from "./method-instance.js";
+import { isInstanceCall } from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -347,7 +347,7 @@ function resolveInstanceMethod(
 ): boolean {
   // The rewrite resolves the instance from scope (method-sugar.ts), so this
   // does too: without the program it can't, and suppresses nothing.
-  if (!program || isBuiltinMethodReceiver(receiverType)) return false;
+  if (!program) return false;
   const receiver = { type: receiverType, expression: receiverOf(call) };
   try {
     const ctx = askingContext(program, sourceFile);
