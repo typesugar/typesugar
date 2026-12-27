@@ -548,7 +548,7 @@ class CallSearch {
     const [base, ...rest] = name.split(".");
     let symbol = aliased(checker, checker.resolveName(base, at, ts.SymbolFlags.Value, false));
     for (const part of rest) {
-      symbol = symbol && checker.getTypeOfSymbolAtLocation(symbol, at).getProperty(part);
+      symbol = symbol && checker.getTypeOfSymbol(symbol).getProperty(part);
     }
     return !!symbol?.declarations?.some((d) => d === origin);
   }

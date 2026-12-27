@@ -69,7 +69,6 @@ function namelessPart(
   written: ts.TypeNode,
   params: readonly ts.Type[]
 ): ts.TypeNode | undefined {
-  if (!namesOne(checker, written, symbolsOf(params))) return undefined;
   const parts =
     ts.isTypeReferenceNode(written) || ts.isImportTypeNode(written)
       ? (written.typeArguments ?? [])
@@ -83,9 +82,10 @@ function namelessPart(
               ts.isRestTypeNode(written) ||
               (ts.isTypeOperatorNode(written) && written.operator === ts.SyntaxKind.ReadonlyKeyword)
             ? [written.type]
-            : [written];
+            : undefined;
+  if (!parts) return namesOne(checker, written, symbolsOf(params)) ? written : undefined;
   for (const part of parts) {
-    const nameless = part === written ? written : namelessPart(checker, part, params);
+    const nameless = namelessPart(checker, part, params);
     if (nameless) return nameless;
   }
   return undefined;
@@ -109,9 +109,9 @@ export function readGenericInstance(
   const text = (t: ts.Type): string => checker.typeToString(t);
   const show = ({ typeclass, type }: InstanceType): string => `${typeclass.name}<${text(type)}>`;
   if (!decl.type) return { fault: "the function has no written return type" };
-  const signature = checker.getSignatureFromDeclaration(decl);
-  const made = signature?.getReturnType();
-  if (!made || made.flags & ts.TypeFlags.Any) return undefined;
+  // Not by the signature: about written types, the project's checker is asked in one message.
+  const made = checker.getTypeFromTypeNode(decl.type);
+  if (made.flags & ts.TypeFlags.Any) return undefined;
   const [as] = named ? argumentsFor(checker, made, named) : [];
   const head =
     named && as?.length === 1 ? { typeclass: named, type: as[0] } : instanceTypeOf(checker, made);
@@ -120,9 +120,9 @@ export function readGenericInstance(
       fault: `the function returns ${decl.type.getText()}, not a typeclass applied to a type`,
     };
   }
-  const params = signature?.typeParameters ?? [];
+  const params = (decl.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
   const { type } = head;
-  if (params.includes(type as ts.TypeParameter)) {
+  if (params.includes(type)) {
     return { fault: `an instance for ${text(type)} alone would fit every type` };
   }
   if (membersOf(type).some((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) {
@@ -152,7 +152,7 @@ export function readGenericInstance(
         fault: `the parameter ${name} takes ${show(need)}, and ${need.typeclass.name} has no @typeclass tag`,
       };
     }
-    if (!params.includes(need.type as ts.TypeParameter)) {
+    if (!params.includes(need.type)) {
       return {
         fault: `the parameter ${name} takes ${show(need)}, which isn't for one of the function's own type parameters`,
       };
@@ -164,7 +164,7 @@ export function readGenericInstance(
       return { fault: `nothing in ${text(type)} says what ${text(param)} is` };
     }
     const limit = constraintOf(param);
-    if (!limit || params.includes(checker.getTypeFromTypeNode(limit) as ts.TypeParameter)) continue;
+    if (!limit || params.includes(checker.getTypeFromTypeNode(limit))) continue;
     if (namesOne(checker, limit, symbolsOf(params))) {
       return {
         fault: `${text(param)} extends ${limit.getText()}, which is made from another type parameter`,

@@ -16,6 +16,7 @@ import type { AskingContext } from "./instance-resolver.js";
 import type { MacroContext } from "@typesugar/core";
 import {
   aliased,
+  declaringFiles,
   getOrCreateWeak,
   importOf,
   isSyntheticNode,
@@ -353,7 +354,7 @@ function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): Plac
   const { typeChecker: checker, program, sourceFile } = ctx;
   const symbols = new Set([type.aliasSymbol, type.symbol]);
   return [...symbols].flatMap((symbol) => {
-    const file = symbol?.declarations?.[0]?.getSourceFile();
+    const file = symbol && declaringFiles(symbol)[0];
     if (!symbol || !file || file === sourceFile || !checker.getSymbolAtLocation(file)) return [];
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
@@ -916,9 +917,7 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   const lacksTag = (i: ScannedInstance): boolean => !isAutomatic(i);
   const functionsOf = (module: ts.Symbol): ScannedInstance[] =>
     checker.getExportsOfModule(module).flatMap((exported) => {
-      const target =
-        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-      const decl = target.declarations?.find(ts.isFunctionDeclaration);
+      const decl = aliased(checker, exported).declarations?.find(ts.isFunctionDeclaration);
       return decl ? scan.scanFunction(checker, decl, exported.name, program, warn) : [];
     });
   const own = [
@@ -1018,5 +1017,5 @@ function comesWithItsType({ resolved }: PlacedInstance, { members, type }: Goal)
   // Some of a union have lost the name it was written with; the instance's own type has it.
   return [...members, type ?? forType]
     .flatMap((t) => [t.aliasSymbol, t.symbol])
-    .some((s) => s?.declarations?.some((d) => d.getSourceFile() === file));
+    .some((s) => s && declaringFiles(s).includes(file));
 }

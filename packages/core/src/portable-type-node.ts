@@ -87,7 +87,7 @@ export function importOf(
   target: ts.Symbol,
   nameOf: ExportName = (exported) => exported.name
 ): { module: string; name: string } | undefined {
-  const declaring = target.declarations?.[0]?.getSourceFile();
+  const declaring = declaringFiles(target)[0];
   const home = declaring && packageNameOfSourceFile(declaring);
   if (!home || home === packageNameOfSourceFile(file)) {
     return new SpecifierResolver(program, checker, file).specifierFor(target, nameOf);

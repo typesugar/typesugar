@@ -48,6 +48,7 @@
 
 import * as ts from "typescript";
 import {
+  aliased,
   acceptsArgumentCount,
   declaredOnceAt,
   getOrCreateWeak,
@@ -199,8 +200,7 @@ const makesInstance = (symbol: ts.Symbol): boolean =>
   !!symbol.declarations?.some((d) => ts.isFunctionDeclaration(d) && implTagOf(d));
 
 function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
-  const symbol = checker.getSymbolAtLocation(ident);
-  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  return aliased(checker, checker.getSymbolAtLocation(ident));
 }
 
 /** An import that can provide extensions. */

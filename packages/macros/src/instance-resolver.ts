@@ -1651,7 +1651,7 @@ export function isWorkingInstance(
 
 /** The package that declares the typeclass. */
 export function declaringPackage({ symbol }: TypeclassRef): string | undefined {
-  const declaring = symbol?.declarations?.[0]?.getSourceFile();
+  const declaring = symbol && declaringFiles(symbol)[0];
   return declaring && packageNameOfSourceFile(declaring);
 }
 
@@ -1690,7 +1690,7 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name ? moduleAt(ctx, name, tc.symbol?.declarations?.[0]?.getSourceFile()) : [];
+  return name && tc.symbol ? moduleAt(ctx, name, declaringFiles(tc.symbol)[0]) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */

@@ -43,6 +43,7 @@ import {
 } from "@typesugar/macros";
 
 import {
+  aliased,
   KNOWN_GLOBALS,
   MacroContextImpl,
   globalResolutionScope,
@@ -673,10 +674,9 @@ function exportsOf(
   declaration: ts.Node
 ): ts.Symbol[] {
   if (!container) return [];
-  return checker.getExportsOfModule(container).filter((e) => {
-    const target = e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e;
-    return target.declarations?.some((d) => d === declaration);
-  });
+  return checker
+    .getExportsOfModule(container)
+    .filter((e) => aliased(checker, e).declarations?.some((d) => d === declaration));
 }
 
 /**
