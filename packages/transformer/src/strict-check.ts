@@ -344,7 +344,8 @@ export function mapExpandedDiagnostics(
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
  * use of those names is unchecked as written; and RewrittenOperatorResult,
  * which hides the one error TypeScript gives for a literal or a call
- * (rewrittenValueRegion); and DecidingInstance, the same for a call. Matched by rule name, the registry's key.
+ * (rewrittenValueRegion); and DecidingInstance, the same for a call. Matched by rule name, the
+ * registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion

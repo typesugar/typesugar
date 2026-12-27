@@ -174,3 +174,4 @@ export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 // Calls of extensions written as calls of functions, before the program that is
 // expanded is made: `p.same(q)` as `same(p, q)`, so that TypeScript infers its types.
 export { FunctionCalls, type WrittenFile } from "./function-calls.js";
+export { importedFile, importsOf } from "./module-imports.js";

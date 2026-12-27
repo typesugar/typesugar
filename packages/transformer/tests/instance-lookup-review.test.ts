@@ -1000,7 +1000,7 @@ declare const dog: Dog;
 
   it("which the argument says, if it is that type", () => {
     const { said } = use("call<Dog, null>(dog, null)");
-    expect(said).toContain("[TS9014] This call passes `null` where `text` has `string`");
+    expect(said).toContain("[TS9014] This call has `null` where `text` has `string`");
   });
 
   it.each([
@@ -1086,7 +1086,7 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
       "part` has `string | null",
     ],
   ])("isn't for another type that a callback takes%s", (_, line, has) => {
-    expect(inForms(line).said).toContain(`[TS9014] This call passes \`null\` where \`${has}\``);
+    expect(inForms(line).said).toContain(`[TS9014] This call has \`null\` where \`${has}\``);
   });
 
   it.each([
