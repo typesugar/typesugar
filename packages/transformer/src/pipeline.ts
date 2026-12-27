@@ -1716,9 +1716,10 @@ export class TransformationPipeline {
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
     // is needed now, and be cached as current.
-    if (reads?.isExpanded || reads?.used.size) {
+    if (reads && (reads.isExpanded || reads.used.size > 0)) {
       const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
+      reads.seen.forEach((dep) => dependencies.add(path.normalize(dep)));
       imports.push(...this.thatCanMove(behind.imports));
       const isOutdated =
         !leadToTheSame(behind.imports, this.leadsTo) ||

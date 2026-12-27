@@ -228,6 +228,24 @@ class Watch {
   }
 }
 
+/** A macro package in the project's folder, for a label `ten` whose block is worth 10. */
+function writeLabelPackage(name: string): void {
+  const folder = path.join(dir, name);
+  fs.mkdirSync(folder);
+  const macros = { macros: "./macros.cjs" };
+  const texts = {
+    "package.json": JSON.stringify({ name, types: "./index.d.ts", typesugar: macros }),
+    "index.d.ts": `/** @syntax-labels ten */
+export declare const marker: true;
+export declare const ten: 1;
+`,
+    "macros.cjs": `const expandExpression = ({ factory }) => factory.createNumericLiteral(10);
+exports.__typesugar_macros__ = [{ kind: "labeled-block", name: "ten", module: "${name}", label: "ten", syntaxModule: "${name}", description: "", expandExpression }];
+`,
+  };
+  for (const [file, text] of Object.entries(texts)) fs.writeFileSync(path.join(folder, file), text);
+}
+
 let watch: Watch | undefined;
 afterEach(async () => {
   await watch?.stop();
@@ -699,9 +717,13 @@ export const text = told("a");
   }, 60_000);
 
   // The method's file doesn't see the package's entry, which decides what can be imported from it.
-  it.each([{}, { asks7: true as const }])(
-    "after a linked package exports the function of an @opaque method: %j",
-    async (typescript) => {
+  it.each([
+    { equals: "E: Eq<A> = implicit()" },
+    { equals: "E: Eq<A> = implicit()", asks7: true as const },
+    { equals: "E?: Eq<A>" },
+  ])(
+    "after a linked package exports the function of an @opaque method, or doesn't any more: %j",
+    async ({ equals, ...typescript }) => {
       begin({}, { ...typescript, files: {} });
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
@@ -717,8 +739,8 @@ export const text = told("a");
 import type { Eq } from "@typesugar/std";
 /** @opaque readonly A[] */
 export interface Money<A> { total(x: A): boolean }
-export function total<A>(self: Money<A>, x: A, E: Eq<A> = implicit()): boolean {
-  return E.equals(x, x);
+export function total<A>(self: Money<A>, x: A, ${equals}): boolean {
+  return E !== undefined && E.equals(x, x);
 }
 `
       );
@@ -744,6 +766,186 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
       await step(false);
       inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
       await step(true);
+      inLib("index.ts", `export { type Money } from "./money.js";\n`);
+      await step(false);
+    },
+    60_000
+  );
+
+  it("after another file's import says where an installed @opaque type's functions come from", async () => {
+    begin({}, { files: {} });
+    fs.mkdirSync(at("node_modules"));
+    const install = (name: string, types: string): void => {
+      const folder = at(`node_modules/${name}`);
+      fs.mkdirSync(folder);
+      const manifest = { name, version: "1.0.0", type: "module", types: "index.d.ts" };
+      fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+      fs.writeFileSync(path.join(folder, "index.d.ts"), types);
+      fs.writeFileSync(path.join(folder, "index.js"), "");
+    };
+    install(
+      "money",
+      `/** @opaque number */
+export interface Money { doubled(): number }
+export declare function doubled(self: Money): number;
+`
+    );
+    install("till", `import type { Money } from "money";\nexport declare const cash: Money;\n`);
+    write("use.ts", `${GUARD}import { cash } from "till";\nexport const all = cash.doubled();\n`);
+    const beside = (first: string): void => write("beside.ts", `${first}export const one = 1;\n`);
+    beside("");
+    watch = new Watch();
+    const call = async (): Promise<string> => {
+      await watch!.asCheck();
+      return outputs()["use.js"];
+    };
+    expect(await call()).toContain("cash.doubled()");
+    beside(`import "money";\n`);
+    expect(await call()).toContain("doubled(cash)");
+    beside("");
+    expect(await call()).toContain("cash.doubled()");
+  }, 60_000);
+
+  it("after a module gives a label another name", async () => {
+    begin({}, { files: {} });
+    const labels = (name: string): void =>
+      write(
+        "labels.ts",
+        `export { ${name}, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";\n`
+      );
+    labels("seq");
+    write(
+      "use.ts",
+      `${GUARD}import { seq, flatMapArray, parCombineArray } from "./labels.js";
+export const list = seq: { a << [1, 2] } yield: { a + 1 };
+export const plain: string = 1;
+`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    labels("par as seq");
+    await watch.expect(["use.ts TS2322"]);
+    labels("seq as other");
+    // Without the label the text doesn't parse, and then TypeScript's watch says only that.
+    expect(codes(await watch.settled())).toContain("use.ts TS1005");
+    labels("seq");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("after a module gives the label of a macro package that nothing has loaded yet", async () => {
+    begin({}, { files: {} });
+    writeLabelPackage("one");
+    writeLabelPackage("two");
+    write("labels.ts", `export { ten } from "../one/index.js";\n`);
+    write(
+      "use.ts",
+      `${GUARD}import { ten } from "./labels.js";\nexport const n = ten: { 1; };\nexport const plain: string = 1;\n`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    write("labels.ts", `export { ten } from "../two/index.js";\n`);
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("after an edit behind a syntax module of the project", async () => {
+    begin({}, { files: {} });
+    const more = (label: string): void =>
+      write(
+        "more.ts",
+        `export { ${label}, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";\n`
+      );
+    more("seq");
+    write(
+      "syntax.ts",
+      `/** @syntax-labels letYield */\nexport const marker = true;\nexport * from "./more.js";\n`
+    );
+    write(
+      "use.ts",
+      `${GUARD}import "./syntax.js";\nexport const list = seq: { a << [1] } yield: { a };\nexport const plain: string = 1;\n`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    more("par");
+    expect(codes(await watch.settled())).toContain("use.ts TS1005");
+    more("seq");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  // What is below such a block in a template only shows in the program with the rewritten text.
+  const IN_TEMPLATE = `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
+export const text = \`a\${seq: { a << [1, 2] } yield: { a }}b\`;
+`;
+
+  it("in a file whose import of a label only shows once another label is rewritten", async () => {
+    begin({}, { files: {} });
+    write(
+      "use.ts",
+      `${IN_TEMPLATE}import { seq as again } from "@typesugar/std/syntax/do";
+export const list = again: { a << [1] } yield: { a };
+export const plain: string = 1;
+`
+    );
+    write("plain.ts", "export const n: string = 1;\n");
+    watch = new Watch();
+    await watch.expect(["plain.ts TS2322", "use.ts TS2322"]);
+    write("plain.ts", "export const n = 1;\n");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("in a file that only a rewritten text imports, after an edit of that one", async () => {
+    begin({ rootDir: "." }, { files: {} });
+    write(
+      "../lib.ts",
+      `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
+export const list = [seq: { a << [1, 2] } yield: { a }], plain: string = 1;
+`
+    );
+    const use = `${IN_TEMPLATE}export * from "../lib.js";\n`;
+    write("use.ts", use);
+    watch = new Watch();
+    await watch.expect(["lib.ts TS2322"]);
+    write("use.ts", `${use}export const more = 1;\n`);
+    await watch.expect(["lib.ts TS2322"]);
+  }, 60_000);
+
+  it("with a macro package that only a rewritten text imports", async () => {
+    begin({ rootDir: "." }, { files: {} });
+    writeLabelPackage("one");
+    write("../lib.ts", `export { ten } from "./one/index.js";\n`);
+    write("labels.ts", `${IN_TEMPLATE}export * from "../lib.js";\n`);
+    write(
+      "use.ts",
+      `${GUARD}import { ten } from "./labels.js";\nexport const n = ten: { 1; };\nexport const plain: string = 1;\n`
+    );
+    write("plain.ts", "export const n = 1;\n");
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    write("plain.ts", "export const n: string = 1;\n");
+    await watch.expect(["plain.ts TS2322", "use.ts TS2322"]);
+  }, 60_000);
+
+  it.each([{ asks7: false }, { asks7: true }])(
+    "after a setting that decides how a file with a label is parsed: %j",
+    async (typescript) => {
+      begin({ jsx: "react" }, { files: {}, ...typescript });
+      write(
+        "list.tsx",
+        `${GUARD}import { seq } from "@typesugar/std/syntax/do";
+declare const React: any;
+declare global { namespace JSX { interface IntrinsicElements { div: object } } }
+export const list = seq: { a << [1, 2] } yield: { a + 1 };
+export const div = <div />;
+export const plain: string = 1;
+`
+      );
+      watch = new Watch();
+      await watch.expect(["list.tsx TS2322"]);
+      const config = path.join(dir, "tsconfig.json");
+      const text = fs.readFileSync(config, "utf8");
+      fs.writeFileSync(config, text.replace('"react"', '"react-jsx"'));
+      expect(codes(await watch.asCheck())).not.toEqual([]);
+      write("plain.ts", "export const n: string = 1;\n");
+      expect(codes(await watch.asCheck())).toContain("plain.ts TS2322");
     },
     60_000
   );
