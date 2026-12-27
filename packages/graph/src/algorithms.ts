@@ -84,42 +84,30 @@ function findOneCycle<N>(
   eq: Eq<N>,
   hash: Hash<N>
 ): N[] | null {
-  const WHITE = 0,
-    GRAY = 1,
-    BLACK = 2;
-  const color = new HashMap<N, number>(eq, hash);
+  // Where on the stack a visited node is, or DONE when it has left it.
+  const DONE = -1;
+  const depth = new HashMap<N, number>(eq, hash);
 
   for (const startNode of nodes) {
-    if ((color.get(startNode) ?? WHITE) !== WHITE) continue;
-    const stack: Array<{ node: N; neighbors: N[]; idx: number }> = [];
-    const succs = [...successors(startNode)];
-    stack.push({ node: startNode, neighbors: succs, idx: 0 });
-    color.set(startNode, GRAY);
+    if (depth.has(startNode)) continue;
+    const stack: { node: N; pending: Iterator<N> }[] = [];
+    const enter = (node: N): void => {
+      depth.set(node, stack.length);
+      stack.push({ node, pending: successors(node)[Symbol.iterator]() });
+    };
+    enter(startNode);
 
     while (stack.length > 0) {
-      const top = stack[stack.length - 1];
-      if (top.idx >= top.neighbors.length) {
-        color.set(top.node, BLACK);
+      const { node, pending } = stack[stack.length - 1];
+      const step = pending.next();
+      if (step.done) {
+        depth.set(node, DONE);
         stack.pop();
         continue;
       }
-      const next = top.neighbors[top.idx];
-      top.idx++;
-      const nextColor = color.get(next) ?? WHITE;
-      if (nextColor === GRAY) {
-        const cycle: N[] = [next];
-        for (let i = stack.length - 1; i >= 0; i--) {
-          cycle.push(stack[i].node);
-          if (eq.equals(stack[i].node, next)) break;
-        }
-        cycle.reverse();
-        return cycle;
-      }
-      if (nextColor === WHITE) {
-        color.set(next, GRAY);
-        const nextSuccs = [...successors(next)];
-        stack.push({ node: next, neighbors: nextSuccs, idx: 0 });
-      }
+      const at = depth.get(step.value);
+      if (at === undefined) enter(step.value);
+      else if (at !== DONE) return [...stack.slice(at).map((frame) => frame.node), step.value];
     }
   }
   return null;
