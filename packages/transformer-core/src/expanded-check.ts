@@ -164,8 +164,12 @@ export interface CheckExpandedProgramParams {
    * the written layers): the legacy check's blind-spot regions. The source
    * check reports A's own errors itself, and the macros', so policies 8 and 9
    * and unused directives are left to it. `isGenerated`: about code that only the expansion has.
+   * What it returns is reported: the diagnostic, or the same with more to say.
    */
-  readonly keepAtProgramPosition?: (d: ts.Diagnostic, isGenerated: boolean) => boolean;
+  readonly keepAtProgramPosition?: (
+    d: ts.Diagnostic,
+    isGenerated: boolean
+  ) => ts.Diagnostic | undefined;
   /** `false`: return B's diagnostics in the expanded text, unmapped (strictOutput). */
   readonly mapPositions?: boolean;
   /** The program B reuses SourceFiles and resolutions from (default: `program`). */
@@ -380,6 +384,8 @@ function counterpartOf(
   if (last < 0) last = path.length - 1;
   if (!isAt(path[last])) return undefined;
 
+  const isSame = (here: ts.Node, there: ts.Node): boolean =>
+    sourceOf(here.getStart(file)) === there.getStart(target);
   let tried = 0;
   for (let i = last - 1; i > 0; i--) {
     const names: ts.Node[] = [];
@@ -400,14 +406,14 @@ function counterpartOf(
         here = ancestorIn(file, here);
         there = ancestorIn(target, there);
       }
-      // `map(o, f)`, for `o.map(f)`.
+      // `map(o, f)` or `Point.Eq.equals(o, f)`, for `o.map(f)`.
       if (here && ts.isCallExpression(here) && there && ts.isPropertyAccessExpression(there)) {
         const call = ancestorIn(target, there);
         if (call && ts.isCallExpression(call) && call.expression === there) there = call;
       }
       if (here !== path[i] || here.kind !== there?.kind) continue;
       for (let k = i; there && k < last; k++) {
-        there = sameChild(path[k], path[k + 1], there);
+        there = sameChild(path[k], path[k + 1], there, isSame);
       }
       if (there) return there;
     }
@@ -415,14 +421,23 @@ function counterpartOf(
   return undefined;
 }
 
-/** The child of `other` that `child` is of `parent`, if they have as many and it is of that kind. */
-function sameChild(parent: ts.Node, child: ts.Node, other: ts.Node): ts.Node | undefined {
+/**
+ * The child of `other` that `child` is of `parent`, if they have as many and it is of that kind.
+ * `isSame`: do two names or literals, of the two, have one place in the source?
+ */
+function sameChild(
+  parent: ts.Node,
+  child: ts.Node,
+  other: ts.Node,
+  isSame: (node: ts.Node, other: ts.Node) => boolean
+): ts.Node | undefined {
   if (
     ts.isCallExpression(parent) &&
     ts.isCallExpression(other) &&
     ts.isPropertyAccessExpression(other.expression) &&
-    !ts.isPropertyAccessExpression(parent.expression) &&
-    parent.arguments.length === other.arguments.length + 1
+    parent.arguments.length === other.arguments.length + 1 &&
+    (!ts.isPropertyAccessExpression(parent.expression) ||
+      isSame(parent.arguments[0], other.expression.expression))
   ) {
     // The receiver of a method call became the first argument.
     const found = other.arguments[parent.arguments.indexOf(child as ts.Expression) - 1];
@@ -1021,10 +1036,11 @@ export function checkExpandedProgram(
           continue;
         }
       }
-      if (params.keepAtProgramPosition && !params.keepAtProgramPosition(aDiag, placed.generated)) {
-        continue;
-      }
-      result = atWritten(d, aFile, placed.start, placed.length);
+      const kept = params.keepAtProgramPosition
+        ? params.keepAtProgramPosition(aDiag, placed.generated)
+        : aDiag;
+      if (!kept) continue;
+      result = atWritten(kept, aFile, placed.start, placed.length);
     }
     if (placed.generated) {
       generated.add(result);

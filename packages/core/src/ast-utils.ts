@@ -328,6 +328,15 @@ const freshNodeArrays = ((
 }) as ts.NodesVisitor;
 
 /**
+ * The `=` of `({ b = 1 } = o)`: `visitEachChild` doesn't visit it, and hands the original's on to the
+ * copy, where it would be stripped for both.
+ */
+function copyEqualsToken(clone: ts.Node, copy: <T extends ts.Node>(node: T) => T): void {
+  if (!ts.isShorthandPropertyAssignment(clone) || !clone.equalsToken) return;
+  (clone as { equalsToken?: ts.EqualsToken }).equalsToken = copy(clone.equalsToken);
+}
+
+/**
  * Deep-clone an AST subtree into fresh synthetic nodes (pos/end -1, comment
  * ranges cleared).
  *
@@ -353,6 +362,7 @@ export function cloneNodeDeep<T extends ts.Node>(node: T): T {
     // NodeFactory typings.
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneNodeDeep);
   ts.setTextRange(clone, { pos: -1, end: -1 });
   ts.setCommentRange(clone, { pos: -1, end: -1 });
   ts.setSyntheticLeadingComments(clone, undefined);
@@ -385,6 +395,7 @@ function cloneKeepingOriginal<T extends ts.Node>(node: T): T {
   if (clone === node) {
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneKeepingOriginal);
   ts.setOriginalNode(clone, node);
   return clone;
 }

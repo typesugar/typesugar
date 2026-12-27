@@ -101,7 +101,7 @@ const indexCache = new WeakMap<ts.Program, TypeclassIndex>();
 const SEED_MODULE = "@typesugar/std";
 
 /** Does this declaration carry a `@typeclass` JSDoc tag? */
-function hasTypeclassTag(node: ts.Node): boolean {
+export function hasTypeclassTag(node: ts.Node): boolean {
   return ts.getJSDocTags(node).some((tag) => tag.tagName.text === "typeclass");
 }
 

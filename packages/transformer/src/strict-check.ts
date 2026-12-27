@@ -41,12 +41,17 @@ import {
   type HiddenDiagnostic,
   leftAsMethod,
   NO_SURE_VALUE,
+  OF_OPERANDS,
   type PlaceWithDerivedCode,
   reusableSourceFile,
+  withInstanceAdvice,
+  withOperatorAdvice,
 } from "@typesugar/transformer-core";
 import {
   hasExtensionNamed,
   hasOwnMethod,
+  hasTypeclassTag,
+  implicitLeft,
   registerAllDiagnosticSuppressionRules,
   usesDerivedValue,
 } from "@typesugar/macros";
@@ -57,6 +62,7 @@ import {
   isCallee,
   isUntypedAsWritten,
   statementAround,
+  subjectsOf,
   widestNodeAt,
 } from "./untyped-as-written.js";
 
@@ -717,10 +723,10 @@ export interface BlindSpots {
   /** The files (absolute paths) with any. */
   readonly files: ReadonlySet<string>;
   /**
-   * Is `d` (positioned in its file's source text) in one? `isGenerated`: it is about code that only
-   * the expansion has.
+   * What to report of `d` (positioned in its file's source text): it, if it is in one. `isGenerated`:
+   * it is about code that only the expansion has.
    */
-  covers(d: ts.Diagnostic, isGenerated: boolean): boolean;
+  reported(d: ts.Diagnostic, isGenerated: boolean): ts.Diagnostic | undefined;
 }
 
 /**
@@ -737,13 +743,13 @@ export interface BlindSpots {
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
  * And in a file of `derived`, where the macros had no type for some values, what they left as it was
- * (an extension called as a method, a member of an `@opaque` type), and an argument of what only the
- * macros know ({@link isGivenToAnother}), in a statement that has no error yet.
+ * (an extension called as a method, a member of an `@opaque` type), and what they gave to an instance
+ * or a method that isn't for it ({@link wrongInCall}, {@link isOperandOfAnother}, {@link isAboutInstanceOfAnother}).
  */
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
   program: ts.Program,
-  derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
+  derived?: Pick<CheckWithDerivedCodeResult, "diagnostics" | "placeOf"> & {
     readonly files: ReadonlySet<string>;
   }
 ): BlindSpots {
@@ -760,22 +766,30 @@ export function expandedCheckRegions(
     if (rule === "ComprehensionBlock") withUntyped.add(file);
   }
   const checker = program.getTypeChecker();
-  /** Has the statement that `d` is in an error already? The rewrite moves one to another place in it. */
+  const isBlind = (d: ts.Diagnostic, place: PlaceWithDerivedCode | undefined): boolean => {
+    const file = path.resolve(d.file!.fileName);
+    const start = d.start!;
+    if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
+    if ("leftAsMethod" in d && derived?.files.has(file)) return true;
+    if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
+    if (!withMatch.has(file)) return false;
+    return place
+      ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
+      : isUntypedAsWritten(d, checker);
+  };
   return {
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
-    covers(d, isGenerated) {
-      if (!d.file || d.start === undefined) return false;
-      const { start } = d;
-      const file = path.resolve(d.file.fileName);
-      if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
-      if ("leftAsMethod" in d && derived?.files.has(file)) return true;
-      if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
-      const place = derived?.placeOf(d.file, start);
-      if (place && isGivenToAnother(d, isGenerated, place)) return true;
-      if (!withMatch.has(file)) return false;
-      return place
-        ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
-        : isUntypedAsWritten(d, checker);
+    reported(d, isGenerated) {
+      if (!d.file || d.start === undefined) return undefined;
+      const place = derived?.placeOf(d.file, d.start);
+      if (place && isOperandOfAnother(d, isGenerated, place, derived!.diagnostics)) {
+        return withOperatorAdvice(d);
+      }
+      const wrong = place && wrongInCall(d, isGenerated, place);
+      if (wrong === "instance" || (place && isAboutInstanceOfAnother(d, checker, derived!))) {
+        return withInstanceAdvice(d);
+      }
+      return wrong || isBlind(d, place) ? d : undefined;
     },
   };
 }
@@ -893,63 +907,204 @@ function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
 }
 
-/** TypeScript's "Argument of type '{0}' is not assignable to parameter of type '{1}'." */
-const NOT_ASSIGNABLE_TO_PARAMETER = 2345;
+/** TypeScript's errors about what a call is given: of an argument, or of a part of an object literal. */
+const OF_ARGUMENT = new Set([2322, 2345, 2353, 2561, 2739, 2740, 2741]);
+/** TypeScript's "Expected {0} arguments, but got {1}." and "Expected at least …". */
+const OF_ARGUMENT_COUNT = new Set([2554, 2555]);
 
-/** An error about an argument in the expansion. */
+/** An error about what a call is given in the expansion. */
 interface AboutArgument extends ts.Diagnostic {
-  /** The type that the argument has there. */
-  readonly argumentType: string;
+  /** The function that is called there ({@link functionCalled}). */
+  readonly called: string | undefined;
+  /** The type that the argument has there. Without one, the error is about how many there are. */
+  readonly argumentType?: string;
 }
 
 /** As TypeScript writes it: a type of one program is never one of another. */
-function typeText(checker: ts.TypeChecker, node: ts.Node): string {
+function typeText(checker: ts.TypeChecker, node: ts.Node, isSure = false): string {
   const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType;
-  return checker.typeToString(checker.getTypeAtLocation(node), undefined, flags);
+  const type = checker.getTypeAtLocation(node);
+  return checker.typeToString(isSure ? checker.getNonNullableType(type) : type, undefined, flags);
+}
+
+/**
+ * The function that TypeScript found for `call`, by the file and the names it is declared in: a
+ * declaration of one program is never one of another. Undefined where it found none.
+ */
+function functionCalled(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression | ts.NewExpression
+): string | undefined {
+  const decl = checker.getResolvedSignature(call)?.declaration;
+  if (!decl) return undefined;
+  const names: string[] = [];
+  for (let node: ts.Node = decl; !ts.isSourceFile(node); node = node.parent) {
+    const name = ts.getNameOfDeclaration(node as ts.Declaration);
+    if (name) names.unshift(name.getText());
+  }
+  return [decl.getSourceFile().fileName, ...names].join("\0");
+}
+
+/** The call that has `node` in its arguments, and the argument. */
+function givenIn(
+  node: ts.Node
+): { call: ts.CallExpression | ts.NewExpression; argument: ts.Node } | undefined {
+  for (let n = node; n.parent && !ts.isStatement(n); n = n.parent) {
+    const { parent } = n;
+    if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== n) {
+      return { call: parent, argument: n };
+    }
+  }
+  return undefined;
 }
 
 function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnostic {
   const { file, start, length = 0, code } = d;
-  if (code !== NOT_ASSIGNABLE_TO_PARAMETER || !file || start === undefined) return d;
-  // TypeScript places it in the parentheses.
-  let node = widestNodeAt(file, start, start + length);
-  while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent;
-  const { parent: call } = node;
-  if (!call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return d;
-  return { ...d, argumentType: typeText(checker, node) } as AboutArgument;
+  const isOfCount = OF_ARGUMENT_COUNT.has(code);
+  if (!(isOfCount || OF_ARGUMENT.has(code)) || !file || start === undefined) return d;
+  const node = widestNodeAt(file, start, start + length);
+  // Of too few, TypeScript says it at the function's name.
+  const callee = isOfCount ? ts.findAncestor(node, isCallee) : undefined;
+  if (callee && callee.end === node.end) {
+    const call = ts.findAncestor(callee, ts.isCallOrNewExpression)!;
+    return { ...d, called: functionCalled(checker, call) } as AboutArgument;
+  }
+  const given = givenIn(node);
+  if (!given) return d;
+  const argumentType = isOfCount ? undefined : typeText(checker, given.argument);
+  return { ...d, called: functionCalled(checker, given.call), argumentType } as AboutArgument;
 }
 
 /**
- * Is `d` about an argument of a call that TypeScript didn't check at its `place` in the source with
- * the derived code: of a method that it doesn't know, or an instance, which isn't there?
- * `pick(V(1))` was that of the first overload to the macros, as `V(1)` was `any`, and so they called
- * `W`'s instance with it, or gave that to an `= implicit()` parameter after it.
+ * Is `d` about an operand, at its `place` in the source with the derived code? The macros made the
+ * operator a call of an instance that isn't for its type: `pick(V(1)) === pick(V(2))` was that of the
+ * first overload to them, as `V(1)` was `any`, and so they called `W`'s instance with it. Not where
+ * one of the `reported` errors is about the operator: it has that with an annotation too.
+ */
+function isOperandOfAnother(
+  d: ts.Diagnostic,
+  isGenerated: boolean,
+  { file, start, checker }: PlaceWithDerivedCode,
+  reported: readonly ts.Diagnostic[]
+): boolean {
+  const { argumentType } = d as AboutArgument;
+  if (argumentType === undefined) return false;
+  // TypeScript places it in the parentheses.
+  const isOfOperand = (node: ts.Node) =>
+    ts.isParenthesizedExpression(node) || node.getStart(file) === start;
+  for (let node = deepestNodeAt(file, start); isOfOperand(node); node = node.parent) {
+    const { parent } = node;
+    if (!parent || ts.isStatement(parent)) return false;
+    if (!ts.isBinaryExpression(parent) && !ts.isPrefixUnaryExpression(parent)) continue;
+    // It is about either one, if the macros put them in variables first.
+    const isAbout = isGenerated && ts.isBinaryExpression(parent) ? [node, parent.right] : [node];
+    if (!isAbout.some((operand) => typeText(checker, operand) === argumentType)) continue;
+    const operator = d.start! - (start - parent.getStart(file));
+    return !reported.some(
+      (r) =>
+        OF_OPERANDS.has(r.code) && r.start === operator && r.file?.fileName === d.file!.fileName
+    );
+  }
+  return false;
+}
+
+/**
+ * What `d` says is wrong with a call that TypeScript didn't check at its `place` in the source with
+ * the derived code, if it is about one. The macros call another function there than TypeScript does
+ * (it doesn't know a derived method, nor which one `extend(x)` or `summon<Eq<V>>()` stands for), or
+ * they added an instance for an `= implicit()` parameter. Either an argument is wrong, or they took
+ * the instance of another type, as that of `x` was `any` to them.
  *
  * An argument has to have the type there that it has in the expansion, which can lose one: what a
  * comprehension gives is an `Either<unknown, number>` in it, for an `Either<string, number>`.
  */
-function isGivenToAnother(
+function wrongInCall(
   d: ts.Diagnostic,
   isGenerated: boolean,
   { file, start, checker }: PlaceWithDerivedCode
-): boolean {
-  if (!("argumentType" in d)) return false;
+): "argument" | "instance" | undefined {
+  if (!("called" in d)) return undefined;
+  const { called, argumentType } = d as AboutArgument;
   for (let node = deepestNodeAt(file, start); !ts.isStatement(node); node = node.parent) {
     const { parent } = node;
-    if (!parent) return false;
+    if (!parent) return undefined;
     const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
     const call = isReceiver && isCallee(parent) ? parent.parent : parent;
-    if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) continue;
+    if (!ts.isCallOrNewExpression(call)) continue;
+    const known = functionCalled(checker, call);
+    if (argumentType === undefined) return known === called ? undefined : "argument";
     if (call.expression === node) {
-      if (isGenerated) return true;
+      if (isGenerated) return "instance";
       continue;
     }
-    const isKnown = checker.getResolvedSignature(call)?.declaration !== undefined;
-    if (!isKnown && typeText(checker, node) === (d as AboutArgument).argumentType) return true;
+    // After `x?.`, it isn't `undefined`.
+    const type = typeText(checker, node, isReceiver && ts.isOptionalChain(parent));
+    if (type === argumentType && (known !== called || leavesInstance(checker, call))) {
+      // One that TypeScript knows took the arguments, and a receiver is of its own type.
+      return known || isReceiver ? "instance" : "argument";
+    }
     // The `ops` of `ops.same(p, q)` isn't given.
-    if (!isReceiver) return false;
+    if (!isReceiver) return undefined;
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Is `d` about an instance that was another type's to the macros (they asked `source`), or about what
+ * comes from one: `const eq: Eq<V> = summon<Eq<typeof x>>()`, `ofX.empty.n`, or an argument of a method
+ * of it? Two hand-written instances both have `Eq`'s own `equals`, so {@link wrongInCall} takes them
+ * for one.
+ */
+function isAboutInstanceOfAnother(
+  d: ts.Diagnostic,
+  source: ts.TypeChecker,
+  { placeOf }: Pick<CheckWithDerivedCodeResult, "placeOf">
+): boolean {
+  const { file, start } = d;
+  if (!file || start === undefined) return false;
+  const withDerivedCode = (
+    node: ts.Node
+  ): { node: ts.Node; checker: ts.TypeChecker } | undefined => {
+    const place = placeOf(file, node.getStart(file));
+    if (!place) return undefined;
+    let same = deepestNodeAt(place.file, place.start);
+    while (same.kind !== node.kind || same.getText(place.file) !== node.getText(file)) {
+      if (!same.parent || ts.isStatement(same)) return undefined;
+      same = same.parent;
+    }
+    return { node: same, checker: place.checker };
+  };
+  const isOfAnother = (value: ts.Node): boolean => {
+    const now = withDerivedCode(value);
+    if (!now) return false;
+    // An instance, or a method of one, by the interface it is declared in, not by a name.
+    const { declarations = [] } = now.checker.getTypeAtLocation(now.node).getSymbol() ?? {};
+    const isOne = declarations.some((of) => ts.findAncestor(of, hasTypeclassTag));
+    if (isOne && typeText(now.checker, now.node) !== typeText(source, value)) return true;
+    const isFrom =
+      ts.isPropertyAccessExpression(value) ||
+      ts.isElementAccessExpression(value) ||
+      ts.isCallExpression(value);
+    return isFrom && isOfAnother(value.expression);
+  };
+  // Of a `summon<Eq<V>>()`, `d` may have only the start.
+  const node = deepestNodeAt(file, start);
+  for (let n = node; n.getStart(file) === start && !ts.isSourceFile(n); n = n.parent) {
+    if (isOfAnother(n) || subjectsOf(n).some(isOfAnother)) return true;
+  }
+  const given = givenIn(node);
+  const callee = given && withDerivedCode(given.call.expression);
+  if (!callee || !isOfAnother(given.call.expression)) return false;
+  // By its number: an extension call in it is written as a function call there.
+  const { arguments: args = [] } = callee.node.parent as ts.CallExpression | ts.NewExpression;
+  const argument = args[given.call.arguments!.indexOf(given.argument as ts.Expression)];
+  return !!argument && typeText(callee.checker, argument) === (d as AboutArgument).argumentType;
+}
+
+/** Does `call` leave an `= implicit()` parameter for the macros to fill? */
+function leavesInstance(checker: ts.TypeChecker, call: ts.CallExpression | ts.NewExpression) {
+  const signature = ts.isCallExpression(call) && checker.getResolvedSignature(call);
+  return !!signature && implicitLeft(checker, signature, 0, call) !== undefined;
 }
 
 /**
@@ -971,7 +1126,7 @@ export function onlyBlindSpots(
       ensureTypeRewriteProviders();
       return filterExpandedDiagnostics(ds, p, program);
     },
-    keepAtProgramPosition: (d, isGenerated) => blindSpots.covers(d, isGenerated),
+    keepAtProgramPosition: (d, isGenerated) => blindSpots.reported(d, isGenerated),
   };
 }
 

@@ -376,6 +376,7 @@ export {
   getInactiveOperatorCandidates,
   getMethodCandidates,
   getTypeclassesDeclaringMethod,
+  hasTypeclassTag,
   isHktTypeclass,
   isTypeclassDeclared,
   type TypeclassOpInfo,

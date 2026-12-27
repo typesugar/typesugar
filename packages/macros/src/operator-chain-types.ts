@@ -573,8 +573,8 @@ export function operatorRewriteKind(
 export interface TypeclassOperator {
   /** The types of its operands, as rewritten. */
   readonly operands: readonly ts.Type[];
-  /** The method and instance that it is rewritten to call. Undefined if the rewrite reports it instead. */
-  readonly calls: string | undefined;
+  /** Is it rewritten to a call of the instance's method? The rewrite reports it otherwise. */
+  readonly isCall: boolean;
 }
 
 /**
@@ -617,16 +617,11 @@ export function operandsOfTypeclass(
     const step = isBinary
       ? binaryOperatorStep(ctx, node, activated, hooks)
       : unaryOperatorStep(ctx, node, activated, hooks);
-    return { operands: second ? [first, second] : [first], calls: step && calledBy(step) };
+    return { operands: second ? [first, second] : [first], isCall: step !== undefined };
   } catch (error) {
     failed(error);
     return undefined;
   }
-}
-
-/** What `step` calls, by where it is exported: that is one thing for a use, in any program. */
-function calledBy({ method, resolved }: Pick<OperatorRewriteStep, "method" | "resolved">): string {
-  return `${resolved.exportName}.${method} of ${resolved.sourceModule}`;
 }
 
 /** Does `type`, by its declaration, derive a typeclass of `candidates`? By identity (PEP-060 item 13). */

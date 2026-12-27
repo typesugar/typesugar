@@ -49,7 +49,7 @@ export function isUntypedAsWritten(d: ts.Diagnostic, checker: ts.TypeChecker): b
 }
 
 /** The expressions an error at `node` can be about: itself, or what it is given or read from. */
-function subjectsOf(node: ts.Node): readonly ts.Node[] {
+export function subjectsOf(node: ts.Node): readonly ts.Node[] {
   if (ts.isReturnStatement(node)) return node.expression ? [node.expression] : [];
   const p = node.parent;
   if (!p) return [];

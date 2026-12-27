@@ -48,6 +48,7 @@ export interface LeftAsMethod extends ts.Diagnostic {
 }
 
 const TYPE_COMES_LATER = "the value's type is known only once the code before it has been expanded";
+const ANNOTATE_IT = "Give the value a type annotation, or put it in a variable that has one.";
 
 /** `d`, about a call of the extension `name` that is left as a method, with what to write. */
 export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
@@ -60,10 +61,12 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
 type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
 
 /**
- * An error for each operator of `written.file` that the macros would have rewritten in another way
- * with the types of `derived`: the same file with what the derives make in it, which they don't have.
- * They left `V(1) + V(2)` and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
- * And `V(1)` is `any` to them: it fits as an operand of any type, and as an argument of any overload.
+ * An error for each operator of `written.file` that the macros left, and wouldn't have with the types
+ * of `derived`: the same file with what the derives make in it, which they don't have. `V(1)` is `any`
+ * to them, so `V(1) + V(2)` and `V(1) < V(2)` stay as they are, and TypeScript says nothing of the
+ * second. Also for one that they rewrote and would have reported: `a + W(2)`.
+ *
+ * Whether they called the right instance is told by TypeScript, which checks the call in the expansion.
  */
 export function leftOperators(
   written: { readonly program: ts.Program; readonly file: ts.SourceFile },
@@ -89,17 +92,13 @@ export function leftOperators(
   const left = operationsIn(file).flatMap((operation, i) => {
     const typeclass = typeclassOf(typed[i]);
     const asWritten = typeclassAsWritten?.(operation);
-    // Rewritten as it should be, or reported by the rewrite with the right type.
-    if (!typeclass || (asWritten && asWritten.calls === typeclass.calls)) return [];
+    if (!typeclass || (asWritten && asWritten.isCall === typeclass.isCall)) return [];
     return [{ operation, ...typeclass }];
   });
   const checker = derived.program.getTypeChecker();
   // As TypeScript does: `number`, not `5`.
   const nameOf = (type: ts.Type) => checker.typeToString(checker.getBaseTypeOfLiteralType(type));
-  const advice =
-    `typesugar couldn't call the right instance's method for this operator: ${TYPE_COMES_LATER}. Give ` +
-    `the value a type annotation, or put it in a variable that has one.`;
-  return left.flatMap(({ operation, operands, calls }) => {
+  return left.flatMap(({ operation, operands, isCall }) => {
     const isBinary = ts.isBinaryExpression(operation);
     // Of `a + b + c`, the inner one says it.
     const parts: ts.Node[] = isBinary
@@ -120,8 +119,24 @@ export function leftOperators(
         `type${isBinary ? "s" : ""} ${types}.`,
     };
     // With an annotation too, `a + W(2)` would be an error.
-    return [calls ? withAdvice(error, advice) : error];
+    return [isCall ? withOperatorAdvice(error) : error];
   });
+}
+
+/** `d`, about an operator that isn't rewritten as the types of its operands say, with what to write. */
+export function withOperatorAdvice(d: ts.Diagnostic): ts.Diagnostic {
+  return withAdvice(
+    d,
+    `typesugar couldn't call the right instance's method for this operator: ${TYPE_COMES_LATER}. ${ANNOTATE_IT}`
+  );
+}
+
+/** `d`, about a call for which the macros took the instance of another type, with what to write. */
+export function withInstanceAdvice(d: ts.Diagnostic): ts.Diagnostic {
+  return withAdvice(
+    d,
+    `typesugar took the instance of another type here: ${TYPE_COMES_LATER}. ${ANNOTATE_IT}`
+  );
 }
 
 function withAdvice(d: ts.Diagnostic, advice: string): ts.Diagnostic {

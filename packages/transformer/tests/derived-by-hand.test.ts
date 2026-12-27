@@ -605,7 +605,12 @@ export const method = a.equals(/*!TS2345*/B(1));
 function pick(x: A): A;
 function pick(x: B): B;
 function pick(x: A | B) { return x; }
-export const same = /*!TS2365*/pick(B(1)) === pick(B(2));
+export const same = [
+  /*!TS2345*/pick(B(1)) === pick(B(2)),
+  /*!TS2345*/pick(B(1)) < pick(B(2)),
+  (/*!TS2345*/pick(B(1))) !== pick(B(2)),
+];
+export const joined = /*!TS2345*/pick(B(1)) + pick(B(2));
 const made = { a: A(1), b: B(1), picked: pick(B(1)) }, b: B = { b: 1 };
 export const picked = [
   /*!TS2345*/pick(B(1)).equals(b),
@@ -619,6 +624,12 @@ const ops = { isSame };
 export const givenToMember = /*!TS2345*/ops.isSame(pick(B(1)), pick(B(2)));
 export const both = [/*!TS2345*/pick(B(1)).equals(b), isSame(a, /*!TS2345*/1)];
 export const count: number = /*!TS2322*/a + A(2);
+// The first overload's type has no instance, which the macros say.
+interface C { c: number }
+function take(x: C): C;
+function take(x: A): A;
+function take(x: A | C) { return x; }
+export const none = /*!TS2365*//*!TS9999*/a < take(A(2));
 `,
   // Two types of one name.
   "of-another-file.ts": `import type { Destructure, Eq } from "@typesugar/std";
@@ -629,8 +640,100 @@ export interface A { n: number }
 function pick(x: Far): Far;
 function pick(x: A): A;
 function pick(x: Far | A) { return x; }
-export const same = /*!TS2365*/pick(A(1)) === pick(A(2));
+export const same = /*!TS2345*/pick(A(1)) === pick(A(2));
 export const right = pick(Far(1)) === pick(Far(2));
+`,
+  // The same in one file.
+  "of-another-block.ts": `import type { Destructure, Eq, Semigroup } from "@typesugar/std";
+import { extend } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/semigroup/ops";
+/** @derive(Eq, Semigroup, Destructure) */
+export interface A { a: number }
+type Outer = A;
+export function inFunction() {
+  /** @derive(Eq, Semigroup, Destructure) */
+  interface A { b: number }
+  function pick(x: Outer): Outer;
+  function pick(x: A): A;
+  function pick(x: Outer | A) { return x; }
+  const a = pick(A(1)), b = pick(A(2));
+  return [/*!TS2345*/a === b, /*!TS2345*/a + b, /*!TS2345*/a.equals(b), extend(/*!TS2345*/a).equals(b)];
+}
+`,
+  // Without the type, the macros also don't know that a value can be missing, or that no instance is
+  // for it. `missing.ts` in RIGHT is the same with annotations.
+  "missing.ts": `import type { Destructure, Eq, Ord, Semigroup } from "@typesugar/std";
+${OPERATORS}/** @derive(Eq, Ord, Semigroup, Destructure) */
+export interface A { a: number }
+const a: A = { a: 1 };
+const all = [A(1)];
+export const same = [a === /*!TS2345*/all.find((x) => x.a > 5), a !== /*!TS2345*/all.pop()];
+export const either = (/*!TS2345*/a.a ? a : null) === all.find((x) => x.a > 5);
+function key(x: string): A;
+function key(x: A): number;
+function key(x: A | string) { return typeof x === "string" ? { a: 1 } : x.a; }
+export const keys = [/*!TS2345*/key(A(1)) === key(A(2)), /*!TS2345*/key(A(1)) < key(A(2))];
+export const sum: number = /*!TS2345*/key(A(1)) + key(A(2));
+`,
+  // TypeScript doesn't know these functions, nor for which type the macros called them.
+  "given.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq";
+import { extend, implicit, summon } from "typesugar";
+/** @derive(Eq, Destructure) */
+export interface A { a: number }
+/** @derive(Eq, Destructure) */
+export interface B { b: number }
+function pick(x: A): A;
+function pick(x: B): B;
+function pick(x: A | B) { return x; }
+const x = pick(B(1)), y = pick(B(2)), b: B = { b: 1 };
+const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
+const eqOfX = summon<Eq<typeof x>>();
+const maybe = [x].find(() => true);
+export const extended = [extend(/*!TS2345*/x).equals(y), extend(/*!TS2345*/pick(B(1))).notEquals(y)];
+export const optional = [/*!TS2345*/maybe?.equals(y), { maybe: /*!TS2345*/maybe?.equals(y) }];
+export const summoned = [summon<Eq<typeof x>>().equals(/*!TS2345*/x, y), eqOfX.equals(/*!TS2345*/x, y)];
+export const elements = isSame([/*!TS2741*/x], [y]);
+export const tooFew = b./*!TS2554*/equals();
+export const tooMany = b.equals(b, /*!TS2554*/b);
+export const part = [b.equals({ /*!TS2322*/b: B(1) }), b.equals({ /*!TS2322*/b: "1" })];
+export const other = [b.equals({ /*!TS2353*/c: 1 }), b.equals(/*!TS2345*/{}), b.equals(/*!TS2345*/[])];
+`,
+  // Both have `Sized`'s own methods: a derived instance has its own.
+  "given-with-type.ts": `import type { Destructure } from "@typesugar/std";
+import * as sugar from "typesugar";
+import { extend, implicit, summon } from "typesugar";
+/** @typeclass */
+export interface Sized<T> { fits(x: T, y: T): boolean; readonly none: T }
+/** @derive(Destructure) */
+export interface A { a: number }
+/** @derive(Destructure) */
+export interface B { b: number }
+/** @impl Sized<A> */
+export const sizedA: Sized<A> = { fits: (x, y) => x.a > y.a, none: { a: 0 } };
+/** @impl Sized<B> */
+export const sizedB: Sized<B> = { fits: (x, y) => x.b > y.b, none: { b: 0 } };
+/** @extension */
+export function self<T extends object>(x: T): T { return x; }
+function pick(x: A): A;
+function pick(x: B): B;
+function pick(x: A | B) { return x; }
+const x = pick(B(1)), y = pick(B(2)), b: B = { b: 1 };
+const fits = <T>(x: T, y: T, of: Sized<T> = implicit()) => of.fits(x, y);
+const ofX = summon<Sized<typeof x>>(), held = { ofX }, { fits: fitsX } = ofX;
+export const called = [
+  summon<Sized<typeof x>>().fits(/*!TS2345*/x, y), sugar.summon<Sized<typeof x>>().fits(/*!TS2345*/x, y),
+  ofX.fits(/*!TS2345*/x, y), held["ofX"].fits(/*!TS2345*/x, y), fitsX(/*!TS2345*/x, y), extend(/*!TS2345*/x).fits(y),
+  ofX.fits(x./*!TS2345*/self(), y),
+];
+export const given = [fits(/*!TS2345*/x, y), fits(x, y, /*!TS2345*/ofX), fits(x, y, /*!TS2345*/summon<Sized<typeof x>>())];
+export const /*!TS2322*/assigned: Sized<B> = summon<Sized<typeof x>>();
+export const all: { of: Sized<B> } = { /*!TS2322*/of: sugar.summon<Sized<typeof x>>() };
+export const made = (/*!TS2322*/of: Sized<B> = ofX): Sized<B> => of;
+export function get(): Sized<B> { /*!TS2322*/return ofX; }
+export const none = [ofX.none./*!TS2339*/b, summon<Sized<typeof x>>().none./*!TS2339*/b];
+export const right = [summon<Sized<B>>().fits(b, b), fits(b, b), fits(b, b, sizedB), extend(b).fits(b), sizedB.none.b];
 `,
   // Two errors at one place of two files.
   "place-one.ts": `import { W } from "./unfit.js";
@@ -788,7 +891,7 @@ console.log(JSON.stringify([r, id]));
 import "@typesugar/std/syntax/do";
 import "@typesugar/std/syntax/eq";
 import { type Either, Right } from "@typesugar/fp";
-import type { Eq } from "typesugar";
+import { type Eq, summon } from "typesugar";
 /** @impl */
 export const eqEither: Eq<Either<string, number>> = {
   equals: (a: Either<string, number>, b: Either<string, number>) => sizeOf(a) === sizeOf(b),
@@ -808,9 +911,15 @@ const p = { e: sum, v: V(2) };
 class Held { e = sum; constructor(readonly v: V) {} }
 const pair: Pair = { e: parse(2), v: { n: 2 } };
 const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5)))];
-console.log(JSON.stringify([sizes, pair.equals(p), pair.equals({ e: sum, v: V(3) })]));
+const typed = { e: pair.e, v: V(2) };
+const ofTyped = summon<Eq<typeof typed>>();
+const same = [pair.equals(p), pair.equals({ e: sum, v: V(3) }), ofTyped.equals({ e: sum, v: V(2) }, typed)];
+console.log(JSON.stringify([sizes, same]));
 `,
-    prints: [[2, 3, 4, 7], true, false],
+    prints: [
+      [2, 3, 4, 7],
+      [true, false, true],
+    ],
   },
   // The same, in a call that is an argument, beside another.
   "lost-given.ts": {
@@ -823,9 +932,12 @@ const parse = (n: number): Either<string, number> => Right(n);
 const next = (n: number) => seq: { a << parse(n) } yield: (a + 1);
 const add = (n: number, e: Either<string, number>) => n + (e as { right: number }).right;
 const n = V(1).n;
-console.log(add(n, next(n)));
+// An argument of an argument is the inner call's.
+const widen = (e: Either<string, number>): Either<unknown, number> => e;
+const run: any = (e: { right: number }) => e.right;
+console.log(JSON.stringify([add(n, next(n)), run(widen(next(n)))]));
 `,
-    prints: 3,
+    prints: [3, 2],
   },
   // The expansion has the same assignment, which is right for an `@opaque` type.
   "instance.ts": {
@@ -973,6 +1085,37 @@ console.log(JSON.stringify([c === c, c === C(1), c.n === 1, 3 === c.n]));
     ),
     prints: { r: 3 },
   },
+  // TypeScript has `Circle` for `shape` after such an assignment, and the macros have `Shape`.
+  "narrowed.ts": {
+    text: `import type { Destructure, Eq } from "@typesugar/std";
+import { summon } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
+/** @derive(Eq, Destructure) */
+export interface Circle { kind: "circle"; r: number }
+/** @derive(Eq, Destructure) */
+export interface Square { kind: "square"; w: number }
+/** @derive(Eq) */
+export type Shape = Circle | Square;
+const shape: Shape = Circle("circle", 1), same: Shape = Circle("circle", 1);
+let other: Shape;
+other = Square("square", 1);
+const isSame = (a: Shape, b: Shape) => a === b;
+const ofShape: Eq<typeof shape> = summon<Eq<typeof shape>>();
+const all = [shape === same, shape !== same, other === other, isSame(shape, other)];
+console.log(JSON.stringify([...all, ofShape.equals(shape, same)]));
+`,
+    prints: [true, false, true, false, true],
+  },
+  "missing.ts": {
+    text:
+      LEFT["missing.ts"]
+        .replaceAll("A(1)", "a")
+        .replaceAll("A(2)", "b")
+        .replace("const all", "const b: A = { a: 2 };\nconst all")
+        .replace(/^export const either.*$/m, "") +
+      "console.log(JSON.stringify([same, keys, sum]));\n",
+    prints: [[false, false], [false, true], 3],
+  },
   "made.ts": {
     text: `import { made, Track } from "./makes.js";
 console.log(JSON.stringify([made(1), new Track().points.length]));
@@ -1044,11 +1187,14 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
         )
       );
     expect(output.match(/typesugar (?:didn't|couldn't) call the .*$/gm)?.sort()).toEqual([
-      ...Array(16).fill(about("right instance's method for this operator:")),
+      ...Array(28).fill(about("right instance's method for this operator:")),
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
     ]);
+    const another =
+      /typesugar took the instance of another type here: .* a type annotation, or .*\.$/gm;
+    expect(output.match(another)).toHaveLength(30);
     expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
     expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
     expect(output).toContain(`Operator '===' cannot be applied to types 'W' and 'W'.`);
@@ -1067,7 +1213,10 @@ export type Twice = { n: 2 };
     const { output } = await cli("check");
     const told = [...output.matchAll(/([\w-]+\.ts)\(.*error .*\n {2}= help: (.*)$/gm)];
     const { "values.ts": _, ...clashing } = CLASHES;
-    expect(new Set(told.map(([, file]) => file)), output).toEqual(new Set(Object.keys(clashing)));
+    const files = told.map(([, file]) => file);
+    expect(new Set(files), output).toEqual(new Set(Object.keys(clashing)));
+    // In both blocks of the namespace.
+    expect(files.filter((file) => file === "own-blocks.ts")).toHaveLength(2);
     const why = (name: string) =>
       `\`@derive(Eq)\` makes a \`namespace ${name}\` for what it derives, and TypeScript can't ` +
       `merge it with the other declaration.`;

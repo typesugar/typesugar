@@ -28,7 +28,7 @@ import { leftOperators } from "./left-method-calls.js";
 const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2451]);
 
 /** TypeScript's errors about the operands of an operator. The place starts with the left one's. */
-const OF_OPERANDS: ReadonlySet<number> = new Set([2362, 2365, 2367]);
+export const OF_OPERANDS: ReadonlySet<number> = new Set([2362, 2365, 2367]);
 
 export interface HiddenDiagnostic {
   readonly diagnostic: ts.Diagnostic;
