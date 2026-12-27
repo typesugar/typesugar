@@ -4,22 +4,15 @@
  * The programs run as ES modules in Node: a value that isn't ready throws there, as in CommonJS
  * it doesn't.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
+import { projectFolder } from "./cli-project.js";
 import { transformAll, typecheck, type Files } from "./external-types-harness.js";
 
-const nodeModules = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../node_modules"
-);
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-emission-")));
-fs.symlinkSync(nodeModules, path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("emission");
 
 /** Transforms `files`, which have to be right, and still type-check after it. */
 function expand(files: Files): Files {

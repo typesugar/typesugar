@@ -21,7 +21,6 @@ import type {
   DiagnosticSuppressionContext,
   DiagnosticSuppressionRule,
   LabelBinding,
-  MacroContext,
   TypeRewriteEntry,
   TypeclassRef,
 } from "@typesugar/core";
@@ -44,6 +43,7 @@ import {
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
+  fileOfModule,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -53,14 +53,8 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { askingContext } from "./instance-resolver.js";
-import {
-  instanceForMethod,
-  instancesForMethod,
-  isBuiltinMethodReceiver,
-  isOnlyForWhole,
-  receiverTypes,
-} from "./method-instance.js";
+import { askingContext, type AskingContext } from "./instance-resolver.js";
+import { isInstanceCall } from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -71,6 +65,7 @@ import {
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
+  isGlobalAugmentationStub,
 } from "./extension-imports.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -292,7 +287,7 @@ function isCallbackOfRewrittenCall(
       checker.getApparentType(checker.getNonNullableType(receiverType)),
       callee.name.text
     );
-    if (own && !isGlobalAugmentationStubSymbol(own)) return false;
+    if (own && !isGlobalAugmentationStub(own)) return false;
   } catch (e) {
     reportCheckerFailure("ExtensionMethodCall callback", e);
     return false;
@@ -323,26 +318,12 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
   }
 }
 
-/** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
-function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
-    for (let n: ts.Node | undefined = d.parent; n; n = n.parent) {
-      if (ts.isModuleDeclaration(n) && (n.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-        return true;
-    }
-    return false;
-  });
-}
-
 /**
  * Is `methodName` a method that the transformer calls on an instance of a
  * typeclass with active method syntax? Decided by the lookup that the rewrite
- * uses (`instanceForMethod`). Activation alone isn't enough: with
+ * uses (`isInstanceCall`). Activation alone isn't enough: with
  * `import "@typesugar/std/syntax/eq"` and no instance in scope the call is
- * left as written, a TypeError at run time, and `typesugar build` used to
- * hide its TS2339 while `typesugar check` reported it.
+ * left as written, a TypeError at run time, so its TS2339 is real.
  */
 function resolveInstanceMethod(
   methodName: string,
@@ -354,27 +335,14 @@ function resolveInstanceMethod(
   // The rewrite resolves the instance from scope (method-sugar.ts), so this
   // does too: without the program it can't, and suppresses nothing.
   if (!program) return false;
-  const candidates = typeclassesForMethod(methodName, program);
-  if (!candidates) return false;
-
-  if (isBuiltinMethodReceiver(receiverType)) return false;
-  const ctx = askingContext(program, sourceFile);
-
-  for (const candidate of candidates) {
-    const tc = candidate.typeclass;
-    if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
-    try {
-      const types = receiverTypes(ctx, { type: receiverType, expression: receiverOf(call) });
-      if (types.some((type) => instanceForMethod(ctx, tc, type, call))) return true;
-      // Reported by typesugar, with the instance that there is.
-      if (isOnlyForWhole(ctx, tc, receiverType, call)) return true;
-    } catch (e) {
-      if (isDiagnosticSuppressionAuditEnabled()) {
-        console.error(`[DiagnosticSuppression] resolveInstanceMethod: ${e}`);
-      }
-    }
+  const receiver = { type: receiverType, expression: receiverOf(call) };
+  try {
+    const ctx = askingContext(program, sourceFile);
+    return isInstanceCall(ctx, { method: methodName, receiver, at: call });
+  } catch (e) {
+    reportCheckerFailure("ExtensionMethodCall", `lookup of the instance failed: ${e}`);
+    return false;
   }
-  return false;
 }
 
 /**
@@ -628,9 +596,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
           : spec.parent.parent;
         const moduleSpecifier = declaration.moduleSpecifier;
         if (!moduleSpecifier) return false;
-        const target = checker
-          .getSymbolAtLocation(moduleSpecifier)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        const target = fileOfModule(checker.getSymbolAtLocation(moduleSpecifier));
         // A .d.ts already declares what its derives generated.
         if (!target || target.isDeclarationFile) return false;
         return generatedValueNames(checker, target, true).has(exported.text);
@@ -755,9 +721,7 @@ export function generatedValueNames(
 function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
   let symbol =
     checker.getSymbolAtLocation(id) ??
-    checker
-      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-      .find((s) => s.name === id.text);
+    checker.resolveName(id.text, id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol;
 }
@@ -858,14 +822,9 @@ function resolveExtensionFromImports(
   // that lookup is said at the call.
   if (offers && program) {
     const call = location.parent;
-    const ctx = askingContext(program, sourceFile);
     const receiver = { type: receiverType, expression: receiverOf(call) };
-    if (
-      instancesForMethod(ctx, offers, receiver, methodName, call).length === 0 &&
-      !offers.typeclasses.some((tc) => isOnlyForWhole(ctx, tc, receiverType, call))
-    ) {
-      return false;
-    }
+    const use = { method: methodName, receiver, at: call, offers };
+    if (!isInstanceCall(askingContext(program, sourceFile), use)) return false;
   }
   try {
     return isImportExtensionInScopeAt(checker, location, match.ext);
@@ -3659,7 +3618,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         );
         if (!operandOf) return false;
         const { activated, tracker } = operatorActivation(program, sourceFile);
-        const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+        const ctx = askingContext(program, sourceFile);
         return (
           operatorRewriteResult(
             ctx,
@@ -3693,7 +3652,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       // type by its flags, one instance from scope, the operands' declared
       // types for a narrowed operand, and a right operand that fits.
       const { tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       if (
         operatorRewriteResult(
           ctx,
@@ -3824,7 +3783,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value) return false;
       const { activated, tracker } = operatorActivation(program, sourceFile);
       if (activated.size === 0) return false;
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       try {
         if (diagnostic.code === 2322) {
@@ -3861,7 +3820,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value || !call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return [];
       const args = call.arguments ?? ts.factory.createNodeArray<ts.Expression>();
       const { activated, tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       // Throws propagate: the framework then keeps the original diagnostic.
       // An overloaded callee: the parameter types below are the overload
@@ -4032,7 +3991,7 @@ function anyOverloadAccepts(
  * callee isn't overloaded, or the choice can't be told.
  */
 function overloadReturnTypeWithRewrittenArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4115,7 +4074,7 @@ function rewrittenValueMisuse(
 ): ts.Diagnostic | undefined {
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
-  const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+  const ctx = askingContext(program, sourceFile);
   const hooks = filterChainHooks(sourceFile, tracker, rule);
   const result = operatorRewriteResult(ctx, binary, activated, hooks);
   if (!result || result === true) return undefined;
@@ -4311,7 +4270,7 @@ function isLiteralOrFunction(e: ts.Expression): boolean {
 
 /** Is there an operator in `node` that the transform rewrites? */
 function containsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.Node,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4333,7 +4292,7 @@ function containsRewritten(
  * doesn't. By assignability, through the checker.
  */
 function fitsAsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   target: ts.Type,
   activated: TypeclassRefSet,

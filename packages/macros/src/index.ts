@@ -103,7 +103,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -129,6 +128,7 @@ export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   extractMethodsFromObjectLiteral,
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
@@ -163,6 +163,7 @@ export {
 // --- Source-based instance extraction for auto-specialization (PEP-053) ---
 export {
   tryExtractInstanceFromSource,
+  mayNameInstance,
   getInstanceName,
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
@@ -172,6 +173,7 @@ export {
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export {
+  activatedCandidates,
   activatedMethodTypeclasses,
   activatedOperatorTypeclasses,
   operatorActivation,
@@ -184,12 +186,15 @@ export {
   lacksImplicitType,
 } from "./implicit-names.js";
 export { type FillableCall, implicitLeft, valueParameters } from "./implicit-params.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export {
+  hasImplicitParameters,
+  mayRunImplicit,
+  reportUnfilledDefaults,
+} from "./unfilled-implicits.js";
 export { isTypeReference } from "./type-arguments.js";
 export {
   summonAllMacro,
   hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -278,6 +283,8 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
   isExportedAsType,
@@ -322,27 +329,28 @@ export {
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
-  bestMethods,
   constantOf,
   constantForMethod,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  previousMethod,
+  methodBefore,
   receiverTypes,
   reportAmbiguousMethod,
   reportMethodChange,
   reportOnlyForWhole,
-  typeclassesOfMethod,
+  typeclassesOfMethodFor,
   writtenInstance,
   type MethodInstance,
-  type MethodTypeclasses,
+  type MethodUse,
   type Receiver,
 } from "./method-instance.js";
+export { EXACT, typesToTry } from "./type-matching.js";
 export type { Place } from "./instance-lookup.js";
-export { askingContext } from "./instance-resolver.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,
@@ -350,6 +358,7 @@ export {
   findLocalExtensionMatches,
   localExtensionDeclarations,
   mayHaveLocalExtension,
+  mayHaveExtensionNamed,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
@@ -360,6 +369,8 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   hasOwnMethod,
+  entriesNamed,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
@@ -375,9 +386,11 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  builtOn,
   extendedValue,
   isMadeWithSugar,
   isMethodCall,
+  untypedInitializer,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,

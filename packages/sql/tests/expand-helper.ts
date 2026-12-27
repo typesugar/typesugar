@@ -70,12 +70,14 @@ export function expand(code: string, opts: { strict?: boolean; files?: Files } =
 
 /**
  * Transpile expanded TS to CommonJS and evaluate it (as an async function body,
- * so top-level `await` works). `globals` are injected as free variables.
+ * so top-level `await` works). `globals` are injected as free variables, and
+ * `modules` are what it may import besides `@typesugar/sql`.
  * Resolves to the module's exports.
  */
 export async function execute(
   tsCode: string,
-  globals: Record<string, unknown> = {}
+  globals: Record<string, unknown> = {},
+  modules: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
   const js = ts.transpileModule(tsCode, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -83,6 +85,7 @@ export async function execute(
   const exports: Record<string, unknown> = {};
   const req = (id: string): unknown => {
     if (id === "@typesugar/sql") return runtime;
+    if (id in modules) return modules[id];
     throw new Error(`unexpected import in expanded output: ${id}`);
   };
   const names = Object.keys(globals);
@@ -97,11 +100,15 @@ export async function execute(
 /** expand + assert no errors + execute. */
 export async function expandAndRun(
   code: string,
-  opts: { strict?: boolean; globals?: Record<string, unknown> } = {}
+  opts: {
+    strict?: boolean;
+    globals?: Record<string, unknown>;
+    modules?: Record<string, unknown>;
+  } = {}
 ): Promise<{ exports: Record<string, unknown>; expanded: Expanded }> {
   const expanded = expand(code, opts);
   if (expanded.errors.length > 0) {
     throw new Error(`transform errors: ${expanded.errors.join("; ")}\n${expanded.code}`);
   }
-  return { exports: await execute(expanded.code, opts.globals), expanded };
+  return { exports: await execute(expanded.code, opts.globals, opts.modules), expanded };
 }

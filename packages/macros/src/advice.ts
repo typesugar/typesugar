@@ -60,7 +60,7 @@ export interface Advice {
 }
 
 /** The words of a line. */
-export interface AdviceWords {
+interface AdviceWords {
   /** `To use it`. */
   readonly to: string;
   /** Said of a line that is only for this file: `here`. */
@@ -140,7 +140,7 @@ function ownConstant(ctx: MacroContext, { resolved }: PlacedInstance): ts.Node |
 }
 
 /** What to import to have the name of `instance`. */
-function importedName(instance: PlacedInstance): ImportedName | undefined {
+export function importedName(instance: PlacedInstance): ImportedName | undefined {
   const { exportName, importSpecifier: module } = instance.resolved;
   if (!module) return undefined;
   if (isDefaultExport(instance.resolved))

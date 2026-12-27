@@ -71,7 +71,8 @@ export interface CurrentState {
   /** The current hash of a dependency. It is given the stored one, whose form says how it was made. */
   hashOf(dependency: string, stored: string): string | undefined;
   readonly leadsTo: LeadsTo;
-  project(): ProjectState;
+  /** As last looked at. `lookAgain` also finds an edit that nobody has reported. */
+  project(lookAgain?: boolean): ProjectState;
   /** The hash of the answer to a macro's question now (`answerNow`). */
   answer(question: Question, name: string): string;
 }
@@ -86,9 +87,10 @@ export function stillHolds(record: ResultRecord, contentHash: string, now: Curre
     if (now.hashOf(file, stored) !== stored) return false;
   }
   if (!leadToTheSame(record.imports, now.leadsTo)) return false;
-  const { forAll, installed, texts } = now.project();
+  const ofWholeProject = record.projectTexts !== undefined;
+  const { forAll, installed, texts } = now.project(ofWholeProject);
   if (record.forAll !== forAll || record.installed !== installed) return false;
-  if (record.projectTexts !== undefined && record.projectTexts !== texts) return false;
+  if (ofWholeProject && record.projectTexts !== texts) return false;
   return record.answers.every(([question, name, answer]) => now.answer(question, name) === answer);
 }
 

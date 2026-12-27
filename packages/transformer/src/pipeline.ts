@@ -48,6 +48,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -126,7 +127,6 @@ import {
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,
-  modulesInComments,
 } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
@@ -1413,7 +1413,7 @@ export class TransformationPipeline {
       fileExists: options.fileExists,
     });
 
-    // Fire-and-forget hasher init (fallback works fine if not ready)
+    // Not waited for: a hash that is made before it has loaded uses the fallback.
     initHasher().catch(() => {
       /* ignore - fallback available */
     });
@@ -1421,7 +1421,7 @@ export class TransformationPipeline {
 
   /**
    * Create a pipeline with async initialization.
-   * Use this for optimal hashing performance (xxhash64 vs DJB2 fallback).
+   * Use this for optimal hashing performance (xxhash64 instead of its fallback).
    */
   static async create(
     compilerOptions: ts.CompilerOptions,
@@ -1497,6 +1497,8 @@ export class TransformationPipeline {
       return cached;
     }
 
+    this.dropOldProgram(normalizedFileName, now);
+
     // Check disk cache if in-memory missed
     if (this.diskCache) {
       // Read again, as in checkCache: nobody reports an edited declaration file.
@@ -1553,26 +1555,8 @@ export class TransformationPipeline {
       }
     }
 
-    // The Program was made when what every file rests on was something else.
-    if (this.program && this.held) {
-      const isOtherKey = this.held.key !== now.key;
-      const { forAll, installed } = now.project();
-      const { project } = this.held;
-      if (isOtherKey || project.forAll !== forAll || project.installed !== installed) {
-        this.resetProgram();
-      }
-      if (isOtherKey) this.oldProgram = null;
-    }
-
     // Ensure program exists (lazy creation)
     this.ensureProgram();
-
-    // The file changed since the Program was built (no invalidate() call):
-    // rebuild, or the transformer would see the old AST and types.
-    if (this.isOldInProgram(normalizedFileName)) {
-      this.resetProgram();
-      this.ensureProgram();
-    }
 
     // Get preprocessed content from host
     const preprocessStart = PROFILING_ENABLED ? performance.now() : 0;
@@ -1725,17 +1709,17 @@ export class TransformationPipeline {
 
     const reads = crossFileReadsOf(this.program, sourceFile);
     // A package's module that another file's import brought into the Program, or may bring.
-    const isBroughtIn = [...(reads?.packages ?? [])].some(
-      (file) => !this.isLedTo(file, [normalizedFileName, ...dependencies])
-    );
+    const ledTo = this.leadsFrom([normalizedFileName, ...dependencies]);
+    const isBroughtIn = [...(reads?.packages ?? [])].some((file) => !ledTo(file));
     if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
     // is needed now, and be cached as current.
-    if (reads?.isExpanded || reads?.used.size) {
+    if (reads && (reads.isExpanded || reads.used.size > 0)) {
       const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
+      reads.seen.forEach((dep) => dependencies.add(path.normalize(dep)));
       imports.push(...this.thatCanMove(behind.imports));
       const isOutdated =
         !leadToTheSame(behind.imports, this.leadsTo) ||
@@ -1923,10 +1907,22 @@ export class TransformationPipeline {
   /** Add a root file to this pipeline's Program (rebuilt lazily). */
   addRootFile(fileName: string): void {
     const normalized = path.normalize(fileName);
-    if (this.fileNames.includes(normalized)) return;
-    this.fileNames = [...this.fileNames, normalized];
+    if (!this.fileNames.includes(normalized)) this.setRootFiles([...this.fileNames, normalized]);
+  }
+
+  /**
+   * The root files of this pipeline's Program (rebuilt lazily) from now on. False when they are
+   * the ones it has.
+   */
+  setRootFiles(fileNames: readonly string[]): boolean {
+    const isSame =
+      fileNames.length === this.fileNames.length &&
+      fileNames.every((fileName, i) => fileName === this.fileNames[i]);
+    if (isSame) return false;
+    this.fileNames = [...fileNames];
     this.projectFiles?.forget();
     this.resetProgram();
+    return true;
   }
 
   /**
@@ -2474,7 +2470,9 @@ export class TransformationPipeline {
     );
     // Typeclass identity reads package.json through this host (PEP-060 item 13).
     registerProgramHost(program, this.host);
-    if (this.options.projectChecker) this.withProjectConfig(() => useProjectChecker(program));
+    if (this.options.projectChecker) {
+      this.withProjectConfig(() => useProjectChecker(program, { last: old ?? undefined }));
+    }
     return program;
   }
 
@@ -2799,26 +2797,35 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    if (!this.cache.holds(fileName, contentHash, now)) {
-      // A stale entry means something this file's output depends on
-      // changed; the Program still holds the old ASTs/types for it.
-      this.resetProgram();
-      // TypeScript would take over where the package's import led.
-      const isUpgraded =
-        old.record.key !== now.key ||
-        old.record.installed !== now.project().installed ||
-        Object.entries(old.record.dependencies).some(
-          ([dep, hash]) =>
-            (isManifest(dep) || isInstallList(dep)) &&
-            this.currentDependencyHash(dep, hash) !== hash
-        );
-      if (isUpgraded) this.oldProgram = null;
-      return null;
-    }
+    if (!this.cache.holds(fileName, contentHash, now)) return null;
     const { result } = old;
     if (result.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
       return null;
     return result;
+  }
+
+  /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
+  private dropOldProgram(fileName: string, now: CurrentState): void {
+    if (!this.held) return;
+    const { key, project } = this.held;
+    const record = this.cache.getTransformed(fileName)?.record;
+    const dependencies = record?.dependencies ?? {};
+    const ofWholeProject = record?.projectTexts !== undefined;
+    const { forAll, installed, texts } = now.project(ofWholeProject);
+    const isOtherSetup =
+      key !== now.key ||
+      project.installed !== installed ||
+      Object.entries(dependencies).some(
+        ([dep, hash]) =>
+          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
+      );
+    // Nobody may have reported an edit of these with invalidate().
+    const isOldText =
+      (ofWholeProject && project.texts !== texts) ||
+      [fileName, ...Object.keys(dependencies)].some((file) => this.isOldInProgram(file));
+    if (isOtherSetup || project.forAll !== forAll || isOldText) this.resetProgram();
+    // TypeScript would take over where a package's import led.
+    if (isOtherSetup) this.oldProgram = null;
   }
 
   /** How things are now, for a record to be compared with. Its key is taken once. */
@@ -2828,7 +2835,10 @@ export class TransformationPipeline {
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
-      project: () => this.project(),
+      project: (lookAgain) => {
+        if (lookAgain) this.projectFiles?.forget();
+        return this.project();
+      },
       answer: (question, name) => {
         if (question !== "bytes") return answerNow(question, name);
         // A macro stays as it was loaded, whatever is in its file now.
@@ -3202,16 +3212,18 @@ export class TransformationPipeline {
       );
   }
 
-  /** Do the imports of `files` lead to `target` of the Program, directly or not? */
-  private isLedTo(target: string, files: readonly string[]): boolean {
-    if (!this.program?.getSourceFile(target)) return false;
-    const wanted = path.normalize(target);
-    const reached = new Set(files);
-    for (const file of reached) {
-      if (file === wanted) return true;
-      for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
-    }
-    return false;
+  /** Do the imports of `files` lead to a file of the Program, directly or not? */
+  private leadsFrom(files: readonly string[]): (target: string) => boolean {
+    let reached: Set<string> | undefined;
+    const all = (): ReadonlySet<string> => {
+      if (reached) return reached;
+      reached = new Set(files);
+      for (const file of reached) {
+        for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
+      }
+      return reached;
+    };
+    return (target) => !!this.program?.getSourceFile(target) && all().has(path.normalize(target));
   }
 
   /**
@@ -3325,7 +3337,7 @@ export class TransformationPipeline {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const mode = sf.impliedNodeFormat;
-      for (const text of modulesInComments(sf)) {
+      for (const text of modulesNamedIn(sf)) {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const jsx = jsxRuntimeOf(sf, this.compilerOptions);

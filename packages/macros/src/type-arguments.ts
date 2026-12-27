@@ -337,7 +337,8 @@ export function typeParameterUses(
       ts.forEachChild(
         d,
         (n) =>
-          (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
+          (!ts.isTypeParameterDeclaration(n) && namesOne(checker, n, [parameters[i].symbol])) ||
+          undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
     if (!instance || !target) return { seen };
@@ -346,10 +347,20 @@ export function typeParameterUses(
   });
 }
 
-/** Is the type parameter `type` named anywhere in `node`, as it is written? */
-export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type): boolean {
-  if (ts.isIdentifier(node)) return checker.getSymbolAtLocation(node) === type.symbol;
-  return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
+/** Is `node`, or something in it, what `test` says? */
+export function holdsNode(node: ts.Node, test: (n: ts.Node) => boolean): boolean {
+  return test(node) || !!ts.forEachChild(node, (child) => holdsNode(child, test) || undefined);
+}
+
+/** Does `node` name one of the type parameters `params`? Asks the checker only for a name that could. */
+export function namesOne(
+  checker: ts.TypeChecker,
+  node: ts.Node,
+  params: readonly (ts.Symbol | undefined)[]
+): boolean {
+  const isParam = (n: ts.Identifier): boolean =>
+    params.some((own) => own?.name === n.text && checker.getSymbolAtLocation(n) === own);
+  return holdsNode(node, (n) => ts.isIdentifier(n) && isParam(n));
 }
 
 /** A typeclass argument that a call asks for. */

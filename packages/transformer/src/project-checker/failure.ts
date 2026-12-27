@@ -1,3 +1,4 @@
+import type * as ts from "typescript";
 import { type Api, messageOf, stopApi, stopIfEnded } from "./api.js";
 
 /**
@@ -73,3 +74,19 @@ export class Failures {
     return error;
   }
 }
+
+const failuresOf = new WeakMap<ts.Program, Failures>();
+
+/** What couldn't be answered about `program` is in `failures`: {@link unansweredByProject}. */
+export function registerFailures(program: ts.Program, failures: Failures): void {
+  failuresOf.set(program, failures);
+}
+
+/**
+ * The error (TS9706) for what the project's checker couldn't answer about `program`.
+ * The command has to report it, as the macro that asked may have caught the exception,
+ * and no cache may keep what was made.
+ */
+export const unansweredByProject = (
+  program: ts.Program | null | undefined
+): ProjectCheckerError | undefined => (program ? failuresOf.get(program)?.first : undefined);

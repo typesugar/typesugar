@@ -241,6 +241,9 @@ function bareDefaultInstantiation(
   location: ts.Node
 ): ts.TypeNode | undefined {
   const sym = t.aliasSymbol ?? t.symbol;
+  // `Array<T>` has none: that is known without its declaration, in a large file of the library.
+  const [first] = (!t.aliasSymbol && (t as ts.TypeReference).target?.localTypeParameters) || [];
+  if (first && !checker.getDefaultFromTypeParameter(first)) return undefined;
   const decl = sym?.declarations?.find(
     (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
       (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&

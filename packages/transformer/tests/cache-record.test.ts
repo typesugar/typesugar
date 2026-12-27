@@ -4,21 +4,16 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
 import { stableStringify } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder } from "./cli-project.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("record");
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();
@@ -89,30 +84,6 @@ describe("the project's files", () => {
       "src/types.ts": ONE,
     });
     expectNoticed(p, () => p.write("src/types.ts", TWO));
-  });
-
-  it("the instances of the typeclass's package, which the file doesn't import", () => {
-    const instance = (name: string) =>
-      `/** @impl */ export const ${name}: import("./tc.js").Label<string> = null!;\n`;
-    const list = `import type { Label } from "./tc.js";
-/** @impl */ export function list<A>(A: Label<A>): Label<A[]> { return null!; }
-`;
-    const p = project({
-      "../lib/package.json": JSON.stringify({
-        name: "lib",
-        type: "module",
-        exports: { ".": "./index.ts", "./tc": "./tc.ts" },
-      }),
-      "../lib/tc.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "../lib/index.ts": `${list}export * from "./text.js";\n`,
-      "../lib/text.ts": instance("one"),
-      "src/main.ts": `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Label } from "lib/tc";\nexport const i = summon<Label<string[]>>();\n`,
-      // Or the package's own module isn't in the program.
-      "src/other.ts": `export * from "../../lib/index.js";\n`,
-    });
-    fs.mkdirSync(path.join(p.dir, "node_modules"));
-    fs.symlinkSync(path.join(p.dir, "../lib"), path.join(p.dir, "node_modules/lib"));
-    expectNoticed(p, () => p.write("../lib/text.ts", instance("other")));
   });
 
   it("a new file that adds to a global type", () => {

@@ -147,7 +147,7 @@
     "macros": "@typesugar/macros"
   },
   "scripts": {
-    "build": "tsup && node scripts/mention-instances.mjs",
+    "build": "node ../../scripts/build-cached.mjs \"tsup && node scripts/mention-instances.mjs\"",
     "build:watch": "tsup --watch",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",

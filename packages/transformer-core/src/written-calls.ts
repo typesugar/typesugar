@@ -19,6 +19,7 @@ export interface WrittenCalls {
   /** What the functions are members of: `ops` for a `p.same(q)` that is `ops.same(p, q)`. */
   readonly qualifiers: ReadonlySet<string>;
   readonly chains: readonly WrittenChain[];
+  // remove-in 0.7.0: this, which only TS9054 reads
   /** What offers the method, for a call of an instance's (`near.join(a, b)`), by where `join` starts. */
   readonly offered: ReadonlyMap<number, OfferedMethod>;
 }

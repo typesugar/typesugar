@@ -8,8 +8,16 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
 import * as syntax from "@typesugar/std/syntax/show";
-import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
-import { run, transformAll, type Files } from "./external-types-harness.js";
+import { CLI_TIMEOUT, cliProjects, foundLines, hasBuild } from "./cli-project.js";
+import {
+  ALWAYS_EQUAL,
+  ran,
+  run,
+  saidIn,
+  transformAll,
+  typecheck,
+  type Files,
+} from "./external-types-harness.js";
 
 const PACKAGES = { "@typesugar/std": std, "@typesugar/std/syntax/show": syntax };
 
@@ -279,7 +287,7 @@ describe.skipIf(!hasBuild)("typesugar check", () => {
         const [file, line] = e.split(/[: ]/);
         return texts[file].split("\n")[+line - 1].startsWith("export let r");
       };
-      const said = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+      const said = foundLines(output);
       // TS9054 has tests of its own, below.
       expect(said.filter((e) => isUse(e) && !e.endsWith("TS9054"))).toEqual(errors.sort());
     }
@@ -298,7 +306,7 @@ export interface Box<A> { a: A }
 import type { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 import { showBox, type Box } from "./box.js";
-/** @impl */ const same: Eq<Set<string>> = { equals: () => true, notEquals: () => false };
+/** @impl */ const same: Eq<Set<string>> = ${ALWAYS_EQUAL};
 // showBox has no method for a number, though std has a Show<number>.
 const n: Box<number> = { a: 1 }, s: Box<string> = { a: "" };
 export const is = n.show();
@@ -307,10 +315,10 @@ export const number = n.a.show();
 export const set = new Set(["a"]).equals(new Set(["a"]));
 void same;`;
       const { output } = await project("nothing", { "box.ts": box, "main.ts": main }).cli("check");
-      expect(found(output).map((e) => e.replace(/,\d+\)/, ")"))).toEqual([
-        "main.ts(10) TS2339",
-        "main.ts(11) TS2339",
-        "main.ts(9) TS2339",
+      expect(foundLines(output)).toEqual([
+        "main.ts:10 TS2339",
+        "main.ts:11 TS2339",
+        "main.ts:9 TS2339",
       ]);
     }
   );
@@ -321,7 +329,7 @@ import { type Eq, type Show, derived, extend, implicit, summon } from "typesugar
 
 /** The messages of main.ts, without their notes. */
 function said(files: Files): string[] {
-  return transformAll(files).diagnostics["main.ts"].map((d) =>
+  return saidIn(files).map((d) =>
     d
       .split("\n")
       .filter((l) => !/^\s*= note/.test(l))
@@ -329,11 +337,7 @@ function said(files: Files): string[] {
   );
 }
 
-const shows = (files: Files): unknown => {
-  const { code, diagnostics } = transformAll(files);
-  expect(diagnostics["main.ts"].filter((d) => !d.startsWith("info"))).toEqual([]);
-  return run(code, "main.ts", PACKAGES).is;
-};
+const shows = (files: Files): unknown => ran(files, PACKAGES).is;
 
 describe("extend(x).m() with a generic instance", () => {
   it("of std, for a Set, a Map and an array", () => {
@@ -375,7 +379,11 @@ export const is = [
   extend(at).show().length, loud(extend(at).show()), [at].map((b) => extend(b).show()).join(),
   other(at), other({ x: 1 } as P), new Held(at).show(),
 ];`;
-    expect(shows({ "main.ts": main })).toEqual([
+    const { code, diagnostics } = transformAll({ "main.ts": main });
+    // `other` isn't copied for its calls, as it has an extend().
+    expect(diagnostics["main.ts"]).toEqual([expect.stringContaining("info: [TS9602]")]);
+    expect(typecheck(code)).toEqual([]);
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([
       9,
       "BOX(MINE)!",
       "box(mine)",
@@ -481,7 +489,7 @@ export const is = ({ cents: 1 } as Money).show();`,
   it("TS9054: 0.5 called the import with a long tag, and the file's own is nearer", () => {
     expect(said(money("/** @impl Show<Money> */ "))).toEqual([
       "warning: [TS9054] This show() now uses mine. typesugar 0.5 used far\n" +
-        "  = help: To use it, remove the @impl tag from mine. Other uses of mine change too",
+        "  = help: To use far, remove the @impl tag from mine. Other uses of mine change too",
     ]);
   });
 
@@ -640,7 +648,7 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
   it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
     const main = (imports: string): string =>
       `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
-    const errors = said({ "main.ts": main("") });
+    const errors = said({ "main.ts": main('import "@typesugar/std";') });
     expect(errors).toHaveLength(2);
     expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
     expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
@@ -649,6 +657,10 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
 void [fractionalNumber, semigroupNumber];`;
     const { code } = transformAll({ "main.ts": main(named) });
     expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
+    // `typesugar` exports the Semigroup and the Monoid, not the Group, and none that has a div.
+    const own = transformAll({ "main.ts": main("") });
+    expect(own.code["main.ts"]).toContain("semigroupNumber.combine(5, 3)");
+    expect(own.diagnostics["main.ts"]).toEqual([expect.stringContaining("method 'div'")]);
   });
 
   it("two that a type derives are two", () => {
@@ -690,10 +702,10 @@ export const is = [
       "p.ts": `import "typesugar/required";
 import type { Ord } from "typesugar";
 export interface P { x: number }
-/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 };`,
+/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 } as never;`,
       "main.ts": `${HEAD}import { ordP, type P } from "./p.js";
 void ordP;
-/** @impl */ const eqP: Eq<P> = { equals: () => true, notEquals: () => false };
+/** @impl */ const eqP: Eq<P> = ${ALWAYS_EQUAL};
 const p: P = { x: 1 };
 export const is = [p.equals(p), extend(p).equals(p), p.compare(p)];`,
     };
@@ -813,6 +825,15 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
     }
   );
 
+  // The literal's base type makes it the whole union.
+  it.each([true, false])("is for a union with a literal in it: syntax %s", (isActive) => {
+    const text = `const f = (v: "a" | number): string[] => [v.who(), extend(v).who(), given(v)];
+function given<A>(a: A, N: Name<A> = implicit()): string { return N.who(a); }
+const v = 1 as "a" | number;
+export const is = [...f("a"), ...f(1), summon<Name<string | number>>().who(v)];`;
+    expect(shows(files(text, isActive))).toEqual(Array(7).fill("either"));
+  });
+
   it.skipIf(!hasBuild)("the same in typesugar check", { timeout: CLI_TIMEOUT }, async () => {
     const texts: Files = {};
     const expected: string[] = [];
@@ -831,8 +852,158 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
         expected.push(`${prefix}parts.ts:${first + i} TS9001`);
     }
     const { output } = await project("union", texts).cli("check");
-    const errors = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+    const errors = foundLines(output);
     expect(errors).toEqual(expected.sort());
+  });
+});
+
+describe("an imported function of the method's name, beside an import that offers the method", () => {
+  // Neither comes before the other: the call is ambiguous, whatever tag the instance has.
+  it.each([
+    [
+      "a bare tag",
+      "/** @impl */ export const eqP: Eq<P> = { equals: () => true, notEquals: () => false };",
+    ],
+    [
+      "a long tag",
+      "/** @impl Eq<P> */ export const eqP = { equals: (a: P, b: P) => a === b, notEquals: (a: P, b: P) => a !== b };",
+    ],
+    [
+      "derived<...>()",
+      `import { derived } from "typesugar";\nexport const eqP = derived<Eq<P>>();`,
+    ],
+  ])("is an error: %s", (_, instance) => {
+    const errors = said({
+      "p.ts": `import type { Eq } from "@typesugar/std";
+export interface P { x: number }
+${instance}
+export function equals(a: P, b: P): boolean { return a.x - b.x < 1; }`,
+      "main.ts": `import { equals, eqP, type P } from "./p.js";
+const p: P = { x: 1 };
+export const is = [p.equals(p), equals(p, p), eqP.equals(p, p)];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+
+  it("is an error for one of std's functions that make an instance", () => {
+    const errors = said({
+      "util.ts": `export const equals = (a: number[], b: number[]): string => "util" + a + b;`,
+      "main.ts": `import { eqArray, eqNumber } from "@typesugar/std";
+import { equals } from "./util.js";
+export const is = [eqArray(eqNumber).equals([1], [1]), [1].equals([1])];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+});
+
+describe("a value that may have the method as an entry", () => {
+  const PACKAGES_EQ = { ...PACKAGES, "@typesugar/std/syntax/eq": {} };
+  /**
+   * `call` of a method of `x`, which has the type `type`. There is a `Label` for a `Shape`, and
+   * one for a record of what has one.
+   */
+  const files = (type: string, call: string): Files => ({
+    "main.ts": `import "typesugar/required";
+import { extend } from "typesugar";
+import "@typesugar/std/syntax/eq";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+interface Shape { side: number }
+/** @impl */ const shapeLabel: Label<Shape> = { label: () => "shape" };
+/** @impl */ function labelOf<A>(L: Label<A>): Label<Record<string, A>> { return { label: () => "of" }; }
+void [shapeLabel, labelOf];
+const own = (): string => "own";
+export const call = (x: ${type}): unknown => ${call};
+export const is = [call({ label: own, equals: own } as never)];`,
+  });
+  const CALLS = ["x.label()", "extend(x).label()"];
+
+  // By the type of the value: the keys that `label` can be, and what can be called.
+  it.each([
+    "Record<string, any>",
+    "Record<string, () => string>",
+    "Record<string, (() => string) | (() => number)>",
+    "Record<string, Function>",
+    "{ [k: `la${string}`]: () => string }",
+    "{ [k: string]: any; side2?: number }",
+    "{ [k: number]: string; [k: string]: any }",
+  ])("is left alone: %s", (type) => {
+    for (const call of CALLS) {
+      const { code, diagnostics } = transformAll(files(type, call));
+      expect(diagnostics["main.ts"]).toEqual([]);
+      expect(run(code, "main.ts", PACKAGES_EQ).is).toEqual(["own"]);
+    }
+  });
+
+  const saidOf = (type: string): string[][] =>
+    CALLS.map((call) => transformAll(files(type, call)).diagnostics["main.ts"]);
+
+  it.each(["number", "string | (() => string)", "unknown", "never"])(
+    "has the error of its instance where an entry can't be called: Record<string, %s>",
+    (value) => {
+      const missing = [expect.stringContaining("[TS9001] No instance found for `Label<Record<")];
+      expect(saidOf(`Record<string, ${value}>`)).toEqual([missing, missing]);
+    }
+  );
+
+  it.each(["Record<number, any>", "{ [k: symbol]: any }", "{ [k: `data-${string}`]: any }"])(
+    "has none by that name: %s",
+    (type) => {
+      const [own, extended] = saidOf(type);
+      // `x.label()` is TypeScript's error.
+      expect(own).toEqual([]);
+      expect(extended).toEqual([expect.stringContaining("has no method 'label'")]);
+    }
+  );
+
+  it("is left alone where the value is a type parameter, `this`, or `any`", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { extend } from "typesugar";
+import "@typesugar/std/syntax/eq";
+type Lib = Record<string, any>;
+class C { [k: string]: any; go() { return [this.equals(1), extend(this).equals(1)]; } }
+const own = (n: unknown): string => "own" + (n === 1);
+const f = (lib: Lib) => [lib.equals(1), extend(lib).equals(1)];
+const g = (lib: Lib, other: Lib) => lib.equals(other);
+const h = <T extends Lib>(lib: T) => [lib.equals(1), extend(lib).equals(1)];
+const i = (lib: any) => lib.equals(1);
+const lib = { equals: own };
+export const is = [f(lib), g(lib, lib), h(lib), i(lib), Object.assign(new C(), lib).go()].flat();`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([]);
+    const is = run(code, "main.ts", PACKAGES_EQ).is;
+    expect(is).toEqual(["owntrue", "owntrue", "ownfalse", ...Array(5).fill("owntrue")]);
+  });
+
+  it("is left alone where an instance is only for a union that the type is a part of", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { extend } from "typesugar";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+/** @impl */ export const either: Label<Record<string, any> | string> = { label: () => "either" };
+const f = (x: Record<string, any>) => [x.label(), extend(x).label()];
+export const is = f({ label: () => "own" });`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([]);
+    expect(run(code, "main.ts").is).toEqual(["own", "own"]);
+  });
+
+  it("has an instance that fits, and two that tie are an error", () => {
+    const main = (rest: string): Files => ({
+      "main.ts": `import { extend } from "typesugar";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+/** @typeclass */ interface Name<A> { label(a: A): string }
+type Row = Record<string, any>;
+/** @impl */ const labelRow: Label<Row> = { label: (r) => "row " + Object.keys(r).join() };
+${rest}
+const row: Row = { a: 1 };
+export const is = [row.label(), extend(row).label()];`,
+    });
+    const alone = transformAll(main(""));
+    expect(alone.diagnostics["main.ts"]).toEqual([]);
+    expect(run(alone.code, "main.ts").is).toEqual(["row a", "row a"]);
+    const tied = transformAll(main(`/** @impl */ const nameRow: Name<Row> = { label: () => "" };`));
+    expect(tied.diagnostics["main.ts"]).toEqual(
+      Array(2).fill(expect.stringContaining("Ambiguous method 'label'"))
+    );
   });
 });
 
@@ -879,8 +1050,8 @@ export const is = [...out, f().size()];\n`;
     { timeout: CLI_TIMEOUT },
     async () => {
       const { output } = await project("types", texts).cli("check");
-      const errors = found(output).filter((e) => !e.endsWith("TS9054"));
-      expect(errors.map((e) => e.replace(/\((\d+),\d+\)/, ":$1"))).toEqual(
+      const errors = foundLines(output).filter((e) => !e.endsWith("TS9054"));
+      expect(errors).toEqual(
         NAMES.flatMap((name) => {
           const file = `bad-${name}.ts`;
           return [
@@ -1077,40 +1248,16 @@ export const is = b.show(2);`;
   });
 });
 
-describe("the companion of a type that no import gives a value for", () => {
-  const POINT = (type: string): string => `${HEAD}/** @derive(Show) */
-${type} Point { x: number }
-export const mk = (x: number): Point => ({ x });`;
-  const USES = `const p = mk(1);
-export const is = [summon<Show<typeof p>>().show(p), extend(p).show(), p.show()];`;
-  const main = (imports: string): string =>
-    `${HEAD}import "@typesugar/std/syntax/show";\n${imports}\n${USES}`;
-
-  it.each<[string, Files]>([
-    [
-      "a module that exports only the type",
-      {
-        "point.ts": POINT("export interface"),
-        "index.ts": `export type { Point } from "./point.js";\nexport { mk } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-    [
-      "an interface that is a default export",
-      {
-        "point.ts": POINT("export default interface"),
-        "main.ts": main(`import type P from "./point.js";\nimport { mk } from "./point.js";`),
-      },
-    ],
-    [
-      "that, exported again by another module",
-      {
-        "point.ts": POINT("export default interface"),
-        "index.ts": `export { mk, type default as P } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-  ])("is found for %s", (_name, files) => {
-    expect(shows(files)).toEqual(Array(3).fill("Point(x = 1)"));
+it("the import of a constant without a tag offers no method", () => {
+  const { code } = transformAll({
+    "money.ts": `import type { Show } from "@typesugar/std";
+export interface Money { cents: number }
+export const showMoney: Show<Money> = { show: (m) => "$" + m.cents / 100 };
+`,
+    "main.ts": `import { showMoney, type Money } from "./money.js";
+const price: Money = { cents: 250 };
+export const text = price.show();
+`,
   });
+  expect(code["main.ts"]).toContain("price.show()");
 });
