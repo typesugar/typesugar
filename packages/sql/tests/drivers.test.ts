@@ -8,7 +8,18 @@ import pg from "pg";
 import Database from "better-sqlite3";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { ConnectionIO, Fragment, Get, Transactor, sql, type SqlRow } from "../src/index.js";
+import {
+  ConnectionIO,
+  Fragment,
+  Get,
+  Transactor,
+  mysql,
+  postgres,
+  sql,
+  sqlite,
+  type SqlDialect,
+  type SqlRow,
+} from "../src/index.js";
 import { pgClient, pgPool, pgPoolClient } from "../src/drivers/pg.js";
 import { mysqlConnection, mysqlPool, mysqlPoolConnection } from "../src/drivers/mysql2.js";
 import { betterSqlite3 } from "../src/drivers/better-sqlite3.js";
@@ -21,7 +32,7 @@ const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 /** A driver under test: how to make a Transactor on it, and how to close everything. */
 interface Driver {
   xa: Transactor;
-  /** Runs a statement on the same connection, but not through a program. */
+  /** Runs a statement on the same connection, but not through a program. For Postgres. */
   client?: (text: string) => Promise<unknown>;
   /** Connections still lent by the pool, if there is one. */
   lent?: () => number;
@@ -50,80 +61,120 @@ async function startPgServer() {
   return { config, close };
 }
 
-const drivers: Record<string, () => Promise<Driver>> = {
-  "pg Pool": async () => {
-    const { config } = await pgServer();
-    const pool = new pg.Pool({ ...config, max: 1 });
-    return {
-      xa: Transactor.fromPool(pool, pgPool),
-      lent: () => pool.totalCount - pool.idleCount,
-      open: () => pool.totalCount,
-      close: () => pool.end(),
-    };
+interface Subject {
+  dialect: SqlDialect;
+  /** Set for a pool. It is made to hold one connection. */
+  pool?: true;
+  start(): Promise<Driver>;
+}
+
+const drivers: Record<string, Subject> = {
+  "pg Pool": {
+    dialect: postgres,
+    pool: true,
+    start: async () => {
+      const { config } = await pgServer();
+      const pool = new pg.Pool({ ...config, max: 1 });
+      let client: pg.PoolClient;
+      pool.on("connect", (connected) => (client = connected));
+      return {
+        xa: Transactor.fromPool(pool, pgPool),
+        client: (text) => client.query(text),
+        lent: () => pool.totalCount - pool.idleCount,
+        open: () => pool.totalCount,
+        close: () => pool.end(),
+      };
+    },
   },
-  "pg Client": async () => {
-    const { config } = await pgServer();
-    const client = new pg.Client(config);
-    await client.connect();
-    return {
-      xa: Transactor.fromConnection(client, pgClient),
-      client: (text) => client.query(text),
-      close: () => client.end(),
-    };
+  "pg Client": {
+    dialect: postgres,
+    start: async () => {
+      const { config } = await pgServer();
+      const client = new pg.Client(config);
+      await client.connect();
+      return {
+        xa: Transactor.fromConnection(client, pgClient),
+        client: (text) => client.query(text),
+        close: () => client.end(),
+      };
+    },
   },
-  "pg PoolClient": async () => {
-    const { config } = await pgServer();
-    const pool = new pg.Pool({ ...config, max: 1 });
-    const client = await pool.connect();
-    return {
-      xa: Transactor.fromConnection(client, pgPoolClient),
-      close: async () => (client.release(), await pool.end()),
-    };
+  "pg PoolClient": {
+    dialect: postgres,
+    start: async () => {
+      const { config } = await pgServer();
+      const pool = new pg.Pool({ ...config, max: 1 });
+      const client = await pool.connect();
+      return {
+        xa: Transactor.fromConnection(client, pgPoolClient),
+        client: (text) => client.query(text),
+        close: async () => (client.release(), await pool.end()),
+      };
+    },
   },
-  PGlite: async () => {
-    const db = await PGlite.create();
-    return {
-      xa: Transactor.fromConnection(db, pglite),
-      client: (text) => db.query(text),
-      close: () => db.close(),
-    };
+  PGlite: {
+    dialect: postgres,
+    start: async () => {
+      const db = await PGlite.create();
+      return {
+        xa: Transactor.fromConnection(db, pglite),
+        client: (text) => db.query(text),
+        close: () => db.close(),
+      };
+    },
   },
-  "better-sqlite3": async () => {
-    const db = new Database(":memory:");
-    return {
-      xa: Transactor.fromConnection(db, betterSqlite3),
-      close: async () => void db.close(),
-    };
+  "better-sqlite3": {
+    dialect: sqlite,
+    start: async () => {
+      const db = new Database(":memory:");
+      return {
+        xa: Transactor.fromConnection(db, betterSqlite3),
+        close: async () => void db.close(),
+      };
+    },
   },
-  "node:sqlite": async () => {
-    const db = new DatabaseSync(":memory:");
-    return { xa: Transactor.fromConnection(db, nodeSqlite), close: async () => db.close() };
+  "node:sqlite": {
+    dialect: sqlite,
+    start: async () => {
+      const db = new DatabaseSync(":memory:");
+      return { xa: Transactor.fromConnection(db, nodeSqlite), close: async () => db.close() };
+    },
   },
-  "mysql2 Pool, on the stand-in": async () => {
-    const server = await startStandIn();
-    const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
-    return {
-      xa: Transactor.fromPool(pool, mysqlPool),
-      open: () => server.connections(),
-      close: async () => (await pool.end(), server.close()),
-    };
+  "mysql2 Pool, on the stand-in": {
+    dialect: mysql,
+    pool: true,
+    start: async () => {
+      const server = await startStandIn();
+      const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
+      return {
+        xa: Transactor.fromPool(pool, mysqlPool),
+        open: () => server.connections(),
+        close: async () => (await pool.end(), server.close()),
+      };
+    },
   },
-  "mysql2 Connection, on the stand-in": async () => {
-    const server = await startStandIn();
-    const connection = await server.mysql.createConnection(server.config);
-    return {
-      xa: Transactor.fromConnection(connection, mysqlConnection),
-      close: async () => (await connection.end(), server.close()),
-    };
+  "mysql2 Connection, on the stand-in": {
+    dialect: mysql,
+    start: async () => {
+      const server = await startStandIn();
+      const connection = await server.mysql.createConnection(server.config);
+      return {
+        xa: Transactor.fromConnection(connection, mysqlConnection),
+        close: async () => (await connection.end(), server.close()),
+      };
+    },
   },
-  "mysql2 PoolConnection, on the stand-in": async () => {
-    const server = await startStandIn();
-    const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
-    const connection = await pool.getConnection();
-    return {
-      xa: Transactor.fromConnection(connection, mysqlPoolConnection),
-      close: async () => (connection.release(), await pool.end(), server.close()),
-    };
+  "mysql2 PoolConnection, on the stand-in": {
+    dialect: mysql,
+    start: async () => {
+      const server = await startStandIn();
+      const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
+      const connection = await pool.getConnection();
+      return {
+        xa: Transactor.fromConnection(connection, mysqlPoolConnection),
+        close: async () => (connection.release(), await pool.end(), server.close()),
+      };
+    },
   },
 };
 
@@ -136,12 +187,10 @@ const fail = ConnectionIO.delay((): number => {
   throw new Error("boom");
 });
 
-describe.each(Object.entries(drivers))("%s", (name, start) => {
+describe.each(Object.entries(drivers))("%s", (_, { dialect, pool, start }) => {
   let driver: Driver;
-  let client: Driver["client"];
   beforeAll(async () => {
     driver = await start();
-    client = driver.client;
     await driver.xa.run(ConnectionIO.raw("DROP TABLE IF EXISTS t"));
     await driver.xa.run(ConnectionIO.raw("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"));
   });
@@ -164,20 +213,16 @@ describe.each(Object.entries(drivers))("%s", (name, start) => {
     expect(await xa.run(ConnectionIO.query(none))).toBeNull();
   });
 
-  it("takes booleans, dates, null and undefined as values", async () => {
-    const value = (v: unknown) =>
-      driver.xa.run(
-        ConnectionIO.execute(sql`INSERT INTO t (id, name) VALUES (1, ${v})`.toUpdate()).andThen(
-          ConnectionIO.query(sql`SELECT name FROM t`.toQuery<{ name: unknown }>())
-        )
-      );
-    expect((await value(null))?.name).toBeNull();
-    await driver.xa.run(ConnectionIO.raw("DELETE FROM t"));
-    expect((await value(undefined))?.name).toBeNull();
-    await driver.xa.run(ConnectionIO.raw("DELETE FROM t"));
-    expect(["true", "1", "1.0"]).toContain(String((await value(true))?.name));
-    await driver.xa.run(ConnectionIO.raw("DELETE FROM t"));
-    expect(String((await value(new Date("2026-01-02T03:04:05Z")))?.name)).toContain("2026-01-02");
+  it.each([
+    [null, /^null$/],
+    [undefined, /^null$/],
+    [true, /^"?(true|1|1\.0)"?$/],
+    [new Date("2026-01-02T03:04:05Z"), /2026-01-02/],
+  ])("takes %o as a value", async (value, expected) => {
+    const insert = sql`INSERT INTO t (id, name) VALUES (1, ${value})`.toUpdate();
+    const read = ConnectionIO.query(sql`SELECT name FROM t`.toQuery<{ name: unknown }>());
+    const row = await driver.xa.run(ConnectionIO.execute(insert).andThen(read));
+    expect(JSON.stringify(row?.name)).toMatch(expected);
   });
 
   it("commits a transaction, and undoes a failed one", async () => {
@@ -202,27 +247,27 @@ describe.each(Object.entries(drivers))("%s", (name, start) => {
     expect(await xa.run(ids)).toEqual([1, 3]);
   });
 
-  it("never says a transaction was kept that the database undid", async () => {
+  it("says whether the database kept a transaction with a refused statement", async () => {
     const { xa } = driver;
     const refused = ConnectionIO.raw("SELECT nope FROM t").attempt();
     const kept = await xa.transact(add(1).andThen(refused)).then(
       () => true,
       () => false
     );
+    expect(kept).toBe(dialect !== postgres);
     expect(await xa.run(ids)).toEqual(kept ? [1] : []);
   });
 
-  it("nor when the statement that failed went past the program", async () => {
-    const { xa } = driver;
-    if (!client) return;
+  it.runIf(dialect === postgres)("sees a failed statement that went past the program", async () => {
+    const { xa, client } = driver;
     const behind = ConnectionIO.async(() => client!("SELECT nope FROM t").catch(() => {}));
     await expect(xa.transact(add(1).andThen(behind))).rejects.toThrow(/undone/);
     expect(await xa.run(ids)).toEqual([]);
   });
 
-  it("keeps bytes", async () => {
-    if (name.startsWith("mysql2")) return; // the stand-in has only text
-    const column = name.includes("sqlite") ? "BLOB" : "BYTEA";
+  // The stand-in for MySQL has only text.
+  it.runIf(dialect !== mysql)("keeps bytes", async () => {
+    const column = dialect === postgres ? "BYTEA" : "BLOB";
     await driver.xa.run(ConnectionIO.raw(`CREATE TABLE IF NOT EXISTS b (v ${column})`));
     const bytes = Buffer.from([0, 1, 255]);
     await driver.xa.run(
@@ -244,7 +289,7 @@ describe.each(Object.entries(drivers))("%s", (name, start) => {
     expect(await xa.run(ids)).toEqual([3, 4, 5]);
   });
 
-  it.runIf(name.includes("Pool,") || name === "pg Pool")("gives each connection back", async () => {
+  it.runIf(pool)("gives each connection back", async () => {
     const { xa, open, lent } = driver;
     await xa.run(add(1));
     await expect(xa.transact(add(2).andThen(fail))).rejects.toThrow("boom");
@@ -254,7 +299,7 @@ describe.each(Object.entries(drivers))("%s", (name, start) => {
     if (lent) expect(lent()).toBe(0);
   });
 
-  it.runIf(name.startsWith("mysql2 Pool,"))("closes one whose rollback failed", async () => {
+  it.runIf(pool && dialect === mysql)("closes one whose rollback failed", async () => {
     const { xa, open } = driver;
     // The program ends the transaction itself, so the Transactor's ROLLBACK is refused.
     const program = add(1).andThen(ConnectionIO.raw("COMMIT")).andThen(fail);
@@ -270,11 +315,10 @@ describe("a pg client lost while a program has it", () => {
     const pool = new pg.Pool({ ...config, max: 1 });
     pool.on("error", () => {});
     const xa = Transactor.fromPool(pool, pgPool);
-    const lose = ConnectionIO.async(async () => {
-      // An error event with no listener would throw here.
-      const [client] = (pool as unknown as { _clients: pg.PoolClient[] })._clients;
-      client.emit("error", new Error("lost") as never);
-    });
+    let client: pg.PoolClient;
+    pool.on("connect", (connected) => (client = connected));
+    // An error event with no listener would throw here.
+    const lose = ConnectionIO.async(async () => client.emit("error", new Error("lost") as never));
     await xa.run(lose);
     expect(pool.totalCount).toBe(0);
     expect(await xa.run(ConnectionIO.raw("SELECT 1 AS one"))).toEqual([{ one: 1 }]);
