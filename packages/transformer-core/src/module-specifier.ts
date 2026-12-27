@@ -11,8 +11,7 @@
  * specifier is never emitted on the strength of a path pattern alone.
  *
  * Browser-safe: where there is no file system to resolve against (`ts.sys`
- * is missing), the round trips are skipped and callers fall back to what the
- * provider chose.
+ * is missing), only the imports that the program resolved are used.
  */
 
 import * as ts from "typescript";
@@ -21,12 +20,14 @@ import {
   fileImported,
   fileRead,
   getOrCreateWeak,
+  hostOf,
   importModeOf,
   isLinkedSource,
   isNode10Resolution,
   isProjectSource,
   isSyntheticNode,
   recordCrossFileRead,
+  recordImport,
   recordProjectRead,
   relativeImportStyleOf,
   sourceSpecifierExtension,
@@ -46,29 +47,21 @@ function isBareSpecifier(spec: string): boolean {
   return !spec.startsWith(".") && !spec.startsWith("/") && !/^[A-Za-z]:[/\\]/.test(spec);
 }
 
-/** The file system module resolution reads, or undefined in a browser. */
-function resolutionHost(): ts.ModuleResolutionHost | undefined {
-  const sys = (ts as { sys?: ts.System }).sys;
-  if (!sys || typeof sys.fileExists !== "function" || typeof sys.readFile !== "function") {
-    return undefined;
-  }
-  return sys;
+/** The files that `program` resolves imports by, or undefined in a browser. */
+function resolutionHost(program: ts.Program): ts.ModuleResolutionHost | undefined {
+  return (ts as { sys?: ts.System }).sys ? hostOf(program) : undefined;
 }
 
 const resolutionCaches = new WeakMap<ts.Program, ts.ModuleResolutionCache>();
 
-function resolutionCacheFor(program: ts.Program, host: ts.ModuleResolutionHost) {
-  let cache = resolutionCaches.get(program);
-  if (!cache) {
-    const sys = host as ts.System;
-    cache = ts.createModuleResolutionCache(
+function resolutionCacheFor(program: ts.Program): ts.ModuleResolutionCache {
+  return getOrCreateWeak(resolutionCaches, program, () =>
+    ts.createModuleResolutionCache(
       program.getCurrentDirectory(),
-      (f) => (sys.useCaseSensitiveFileNames ? f : f.toLowerCase()),
+      (f) => (ts.sys.useCaseSensitiveFileNames ? f : f.toLowerCase()),
       program.getCompilerOptions()
-    );
-    resolutionCaches.set(program, cache);
-  }
-  return cache;
+    )
+  );
 }
 
 /**
@@ -81,7 +74,7 @@ export function specifierResolvesTo(
   specifier: string,
   target: ts.SourceFile
 ): boolean | undefined {
-  if (!resolutionHost()) return undefined;
+  if (!resolutionHost(program)) return undefined;
   const resolved = resolveSpecifier(program, from, specifier);
   if (resolved === undefined) return false;
   return isFileAt(program, target, resolved);
@@ -95,19 +88,23 @@ const isFileAt = (program: ts.Program, file: ts.SourceFile, fileName: string): b
 function resolveSpecifier(
   program: ts.Program,
   from: ts.SourceFile,
-  specifier: string
+  specifier: string,
+  mode = resolutionModeOf(program, from)
 ): string | undefined {
-  const host = resolutionHost();
+  const host = resolutionHost(program);
   if (!host) return undefined;
+  const { fileName } = from;
+  const options = program.getCompilerOptions();
+  const cache = resolutionCacheFor(program);
+  let found: string | undefined;
   try {
-    const options = program.getCompilerOptions();
-    const cache = resolutionCacheFor(program, host);
-    const mode = resolutionModeOf(program, from, host);
-    return ts.resolveModuleName(specifier, from.fileName, options, host, cache, undefined, mode)
+    found = ts.resolveModuleName(specifier, fileName, options, host, cache, undefined, mode)
       .resolvedModule?.resolvedFileName;
   } catch {
-    return undefined;
+    // It leads nowhere.
   }
+  recordImport(fileName, specifier, found, mode); // An install can have it lead elsewhere.
+  return found;
 }
 
 /**
@@ -116,17 +113,13 @@ function resolveSpecifier(
  * none recorded; it is worked out from the file name and its package.json, as the program would,
  * rather than resolve an ESM file's imports with CommonJS conditions.
  */
-function resolutionModeOf(
-  program: ts.Program,
-  from: ts.SourceFile,
-  host: ts.ModuleResolutionHost
-): ts.ResolutionMode {
+function resolutionModeOf(program: ts.Program, from: ts.SourceFile): ts.ResolutionMode {
   const options = program.getCompilerOptions();
-  const packages = resolutionCacheFor(program, host).getPackageJsonInfoCache();
-  return (
-    importModeOf(from, options) ??
-    ts.getImpliedNodeFormatForFile(from.fileName as ts.Path, packages, host, options)
-  );
+  const known = importModeOf(from, options);
+  const host = resolutionHost(program);
+  if (known !== undefined || !host) return known;
+  const packages = resolutionCacheFor(program).getPackageJsonInfoCache();
+  return ts.getImpliedNodeFormatForFile(from.fileName as ts.Path, packages, host, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +142,7 @@ const packagesByProgram = new WeakMap<ts.Program, Map<string, PackageInfo | null
 
 /** The nearest enclosing directory with a named package.json. */
 export function packageOf(program: ts.Program, fileName: string): PackageInfo | undefined {
-  const host = resolutionHost();
+  const host = resolutionHost(program);
   if (!host) return undefined;
   let packageByDir = packagesByProgram.get(program);
   if (!packageByDir) {
@@ -204,6 +197,13 @@ function exportTargets(value: unknown, out: string[] = []): string[] {
   return out;
 }
 
+/** Does an entry of `exports` have only types? An import of it fails when it is run. */
+function hasOnlyTypes(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (Array.isArray(value)) return value.every(hasOnlyTypes);
+  return Object.entries(value).every(([key, v]) => key.startsWith("types") || hasOnlyTypes(v));
+}
+
 /**
  * The specifiers `pkg` might expose `fileName` under, most specific first:
  * its `exports` keys (a `./*` pattern expanded against the file's path), then,
@@ -232,7 +232,10 @@ function packageCandidates(pkg: PackageInfo, fileName: string): string[] {
     exportsField = { ".": exportsField }; // a bare conditions object
   }
   if (exportsField && typeof exportsField === "object") {
-    const entries = Object.entries(exportsField as Record<string, unknown>);
+    const isOfTypes = (pkg.json.name as string).startsWith("@types/"); // The JavaScript is elsewhere.
+    const entries = Object.entries(exportsField as Record<string, unknown>).filter(
+      ([, value]) => isOfTypes || !hasOnlyTypes(value)
+    );
     const plain = entries.filter(([k]) => k.startsWith(".") && !k.includes("*"));
     const patterns = entries.filter(([k]) => k.startsWith(".") && k.includes("*"));
     for (const [key] of plain) add(key === "." ? "" : key.slice(2));
@@ -274,12 +277,13 @@ function packageCandidates(pkg: PackageInfo, fileName: string): string[] {
 function* entriesFrom(
   program: ts.Program,
   from: ts.SourceFile,
-  target: ts.SourceFile
+  target: ts.SourceFile,
+  mode?: ts.ResolutionMode
 ): Generator<{ readonly specifier: string; readonly fileName: string }> {
   const pkg = packageOf(program, target.fileName);
   if (!pkg) return;
   for (const specifier of packageCandidates(pkg, target.fileName)) {
-    const fileName = resolveSpecifier(program, from, specifier);
+    const fileName = resolveSpecifier(program, from, specifier, mode);
     if (fileName !== undefined) yield { specifier, fileName };
   }
 }
@@ -309,15 +313,23 @@ function packageSpecifierResolvingTo(
  *   be asked about `target`;
  * - `not-installed`: `from` finds no package of that name;
  * - `other-copy`: the one that it finds is in another folder than `target`, `installed`;
- * - `not-for-format`: the `exports` have nothing for the module format of `from`;
- * - `not-exported`: no entry that the program read exports the function;
+ * - `not-for-format`: the `exports` only have something for the other module format;
+ * - `no-entry`: no specifier in {@link packageCandidates} leads to a file of it, with the options of
+ *   the project. A pattern in its `exports` may have others;
+ * - `not-exported`: no entry that the program read exports the function. `unread` is one that it
+ *   didn't read;
  * - `no-package`: `target` is in no package, or in the package of `from`.
  */
 export type Unreachable =
   | { readonly because: "no-package" }
   | {
-      readonly because: "node10" | "not-installed" | "not-exported";
+      readonly because: "node10" | "not-installed" | "no-entry";
       readonly library: string;
+    }
+  | {
+      readonly because: "not-exported";
+      readonly library: string;
+      readonly unread?: string;
     }
   | {
       readonly because: "not-for-format";
@@ -336,7 +348,7 @@ export function whyUnreachable(
   from: ts.SourceFile,
   target: ts.SourceFile
 ): Unreachable {
-  const host = resolutionHost();
+  const host = resolutionHost(program);
   const pkg = packageOf(program, target.fileName);
   if (!host || !pkg || pkg.root === packageOf(program, from.fileName)?.root) {
     return { because: "no-package" };
@@ -346,21 +358,23 @@ export function whyUnreachable(
   if (pkg.json.exports !== undefined && isNode10Resolution(program.getCompilerOptions())) {
     return { because: "node10", library };
   }
-  const found = [...entriesFrom(program, from, target)].map((entry) => entry.fileName);
-  if (found.some((file) => normalizeSlashes(file).startsWith(`${root}/`))) {
-    return { because: "not-exported", library };
+  const entries = [...entriesFrom(program, from, target)];
+  const isOfThis = ({ fileName }: { fileName: string }) =>
+    normalizeSlashes(fileName).startsWith(`${root}/`);
+  if (entries.some(isOfThis)) {
+    const unread = entries.find((e) => isOfThis(e) && !fileRead(program, e.fileName))?.specifier;
+    return { because: "not-exported", library, unread };
   }
   const installed =
     installedIn(host, from.fileName, pkg.json.name as string) ??
-    (found.length > 0 ? packageOf(program, found[0]!)?.root : undefined);
+    (entries.length > 0 ? packageOf(program, entries[0]!.fileName)?.root : undefined);
   if (installed === undefined) return { because: "not-installed", library };
   if (installed !== root) return { because: "other-copy", library, root, installed };
-  // It is this one, and none of its entries resolved: there is none for the file, or for the format.
-  if (packageCandidates(pkg, target.fileName).length === 0) {
-    return { because: "not-exported", library };
-  }
-  const isCommonJS = resolutionModeOf(program, from, host) === ts.ModuleKind.CommonJS;
-  return { because: "not-for-format", library, isCommonJS };
+  const isCommonJS = resolutionModeOf(program, from) === ts.ModuleKind.CommonJS;
+  const otherFormat = isCommonJS ? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS;
+  return [...entriesFrom(program, from, target, otherFormat)].some(isOfThis)
+    ? { because: "not-for-format", library, isCommonJS }
+    : { because: "no-entry", library };
 }
 
 /** The folder of the package `name` that an import in the file `from` finds, by its real path. */
@@ -377,6 +391,28 @@ function installedIn(
     return normalizeSlashes(host.realpath?.(folder) ?? folder);
   }
   return undefined;
+}
+
+/**
+ * The specifiers that `file` imports and re-exports modules by, as a function would be imported:
+ * not one that asks for the other module format (`with { "resolution-mode": "import" }`).
+ */
+function* writtenImportsOf(
+  program: ts.Program,
+  file: ts.SourceFile
+): Generator<{ readonly specifier: ts.StringLiteral; readonly isTypeOnly: boolean }> {
+  for (const stmt of file.statements) {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
+    const specifier = stmt.moduleSpecifier;
+    if (!specifier || !ts.isStringLiteral(specifier) || isSyntheticNode(specifier)) continue;
+    const asked = stmt.attributes?.elements.find((a) => a.name.text === "resolution-mode")?.value;
+    if (asked && ts.isStringLiteral(asked)) {
+      const isCommonJS = resolutionModeOf(program, file) === ts.ModuleKind.CommonJS;
+      if ((asked.text === "require") !== isCommonJS) continue;
+    }
+    const { isTypeOnly } = ts.isImportDeclaration(stmt) ? (stmt.importClause ?? {}) : stmt;
+    yield { specifier, isTypeOnly: isTypeOnly === true };
+  }
 }
 
 /** The module that an import or export of `consumer` names, if the checker has its source. */
@@ -413,36 +449,49 @@ function specifierExporting(
   if (!declared) return undefined;
   const wanted = meantBy(declared);
 
-  const isExportedBy = (file: ts.SourceFile, seen: Set<ts.SourceFile>): boolean => {
-    if (seen.has(file)) return false;
+  /**
+   * What `file` exports at run time as `name`, or null for something that isn't one value: of two
+   * `export *` with other functions of one name, a CommonJS module has the first, and an ES module
+   * doesn't load.
+   */
+  const exportOf = (
+    file: ts.SourceFile,
+    seen: Set<ts.SourceFile>
+  ): ts.Symbol | null | undefined => {
+    if (seen.has(file)) return undefined;
     seen.add(file);
     recordCrossFileRead(program, file, "seen");
     const own = ownExport(file);
-    if (own) return meantBy(own) === wanted && !isTypeOnlyBinding(checker, own);
-    return file.statements.some((stmt) => {
-      if (!ts.isExportDeclaration(stmt) || stmt.exportClause || stmt.isTypeOnly) return false;
+    if (own) {
+      const meant = meantBy(own);
+      const isValue = meant.flags & ts.SymbolFlags.Value && !isTypeOnlyBinding(checker, own);
+      return isValue ? meant : null;
+    }
+    let found: ts.Symbol | null | undefined;
+    for (const stmt of file.statements) {
+      if (!ts.isExportDeclaration(stmt) || stmt.exportClause || stmt.isTypeOnly) continue;
       const module = stmt.moduleSpecifier && moduleOf(checker, stmt.moduleSpecifier);
-      return module !== undefined && isExportedBy(module, seen);
-    });
+      const exported = module && exportOf(module, seen);
+      if (exported === undefined) continue;
+      found = found === undefined || found === exported ? exported : null;
+    }
+    return found;
   };
+  const isExportedBy = (file: ts.SourceFile): boolean => exportOf(file, new Set()) === wanted;
 
   const loaded: ts.StringLiteral[] = [];
   const typesOnly: ts.StringLiteral[] = [];
-  for (const stmt of from.statements) {
-    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
-    const spec = stmt.moduleSpecifier;
-    if (!spec || !ts.isStringLiteral(spec) || isSyntheticNode(spec)) continue;
-    const { isTypeOnly } = ts.isImportDeclaration(stmt) ? (stmt.importClause ?? {}) : stmt;
-    (isTypeOnly ? typesOnly : loaded).push(spec);
+  for (const { specifier, isTypeOnly } of writtenImportsOf(program, from)) {
+    (isTypeOnly ? typesOnly : loaded).push(specifier);
   }
   const exporting = (specifiers: ts.StringLiteral[]): string | undefined =>
     specifiers.find((spec) => {
       const module = moduleOf(checker, spec);
-      return module !== undefined && isExportedBy(module, new Set());
+      return module !== undefined && isExportedBy(module);
     })?.text;
   const isExportedFrom = (specifier: string): boolean => {
     const file = fileRead(program, resolveSpecifier(program, from, specifier) ?? "");
-    return file !== undefined && isExportedBy(file, new Set());
+    return file !== undefined && isExportedBy(file);
   };
   const entry = (): string | undefined => {
     const pkg = packageOf(program, target.fileName);
@@ -460,9 +509,7 @@ function specifierExporting(
       for (const file of files) {
         if (packageOf(program, file.fileName)?.root !== root) continue;
         // Without a file system, what it leads to from the other file is all there is to go by.
-        const isExported = resolutionHost()
-          ? isExportedFrom(specifier)
-          : isExportedBy(file, new Set());
+        const isExported = resolutionHost(program) ? isExportedFrom(specifier) : isExportedBy(file);
         if (isExported) return specifier;
       }
     }
@@ -592,12 +639,9 @@ export function moduleSpecifierFor(
 
   const checker = program.getTypeChecker();
   let style: RelativeImportStyle;
-  for (const stmt of consumer.statements) {
-    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
-    const spec = stmt.moduleSpecifier;
-    if (!spec || !ts.isStringLiteral(spec) || isSyntheticNode(spec)) continue;
-    if (spec.text.startsWith(".")) style ??= relativeImportStyleOf(spec.text);
-    if (moduleOf(checker, spec) === declaringFile) return spec.text;
+  for (const { specifier } of writtenImportsOf(program, consumer)) {
+    if (specifier.text.startsWith(".")) style ??= relativeImportStyleOf(specifier.text);
+    if (moduleOf(checker, specifier) === declaringFile) return specifier.text;
   }
 
   const declaringPackage = packageOf(program, declaringFile.fileName);

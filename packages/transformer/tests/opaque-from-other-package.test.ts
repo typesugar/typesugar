@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createPipeline } from "../src/pipeline.js";
+import * as ts from "typescript";
+import { createPipeline, transformCode } from "../src/pipeline.js";
 import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
 
 const project = cliProjects();
@@ -27,17 +28,19 @@ interface Installed {
   version?: string;
   /** The conditions of its one entry; both of a type's declarations and of its JavaScript. */
   exports?: object;
+  /** More entries. */
+  entries?: Record<string, object>;
   /** More files, by name. */
   more?: Record<string, string>;
 }
 
 function install(dir: string, name: string, library: Installed): void {
-  const { types, js, version, exports, more = {} } = library;
+  const { types, js, version, exports, entries, more = {} } = library;
   const folder = path.join(dir, "node_modules", name);
   fs.mkdirSync(folder, { recursive: true });
   const manifest = {
     ...{ name, version: version ?? "1.0.0", type: "module" },
-    exports: { ".": exports ?? { types: "./index.d.ts", default: "./index.js" } },
+    exports: { ".": exports ?? { types: "./index.d.ts", default: "./index.js" }, ...entries },
   };
   const texts = { "index.d.ts": types, "index.js": js, ...more };
   for (const [file, text] of Object.entries(texts)) fs.writeFileSync(path.join(folder, file), text);
@@ -225,5 +228,177 @@ export declare const tip: Tip;
     const leads = `import type { Weight } from "./weight.js";\nexport type W = Weight;\n`;
     expect(expanded(leads + plain)).toEqual([true]);
     expect(expanded(plain)).toEqual([false, 9228]);
+  });
+
+  it(
+    "is looked at again by a cached run and a bundler, when an install has the import lead elsewhere",
+    async () => {
+      const { cli, dir, write } = project("installed", {}, { files: ["app/a.ts"] });
+      fs.mkdirSync(path.join(dir, "app"));
+      write("app/a.ts", `${GUARD}import { cash } from "till";\nconsole.log(cash.doubled());\n`);
+      write("app/package.json", `{ "type": "module", "private": true }`);
+      install(dir, "money", amount("Money"));
+      install(dir, "till", {
+        types: `import type { Money } from "money";\nexport declare const cash: Money;\n`,
+        js: `export const cash = 1;\n`,
+      });
+      const pipeline = createPipeline(path.join(dir, "tsconfig.json"), {});
+      const codes = () =>
+        pipeline.transform(path.join(dir, "app/a.ts")).diagnostics.map((d) => d.code);
+      expect(codes()).toEqual([]);
+      expect((await cli("run", "app/a.ts")).output).toBe("2\n");
+
+      install(path.join(dir, "app"), "money", { ...amount("Money"), version: "2.0.0" });
+      pipeline.invalidate(path.join(dir, "app/node_modules/money/package.json"));
+      expect(codes()).toEqual([9228]);
+      expect((await cli("run", "app/a.ts")).output).toContain("TS9228");
+
+      fs.rmSync(path.join(dir, "app/node_modules"), { recursive: true });
+      pipeline.invalidate(path.join(dir, "app/node_modules/money/package.json"));
+      expect(codes()).toEqual([]);
+      expect((await cli("run", "app/a.ts")).output).toBe("2\n");
+    },
+    CLI_TIMEOUT
+  );
+});
+
+describe("the import of an @opaque type's function", () => {
+  const TILL = {
+    types: `import type { Money } from "money";\nexport declare const cash: Money;\n`,
+    js: `export const cash = 1;\n`,
+  };
+  const USE = `${GUARD}import { cash } from "till";\nconsole.log(cash.doubled());\n`;
+
+  /** The code of `file`, and what was reported: the code, the note and the first help. */
+  function expand(
+    name: string,
+    file: string,
+    text: string,
+    libraries: Record<string, Installed>,
+    options: object = {}
+  ) {
+    const { dir } = project(name, { [file]: text }, { options });
+    for (const [library, installed] of Object.entries(libraries)) install(dir, library, installed);
+    const pipeline = createPipeline(path.join(dir, "tsconfig.json"), {});
+    const { code, diagnostics } = pipeline.transform(path.join(dir, file));
+    return { code, said: diagnostics.map((d) => `TS${d.code} ${d.message}`).join("\n") };
+  }
+
+  it("isn't from an entry with another function of the name in an earlier `export *`", () => {
+    const stars = (...from: string[]) => ({
+      types: `${from.map((f) => `export * from "./${f}.js";\n`).join("")}export type { Money } from "./coin.js";\n`,
+      js: "",
+      more: { "coin.d.ts": amount("Money").types, "other.d.ts": amount("Other").types },
+    });
+    const both = expand("stars", "a.ts", USE, { till: TILL, money: stars("other", "coin") });
+    expect(both.said).toContain("no entry of 'money' that this project loads exports it");
+    const one = expand("star", "a.ts", USE, { till: TILL, money: stars("coin") });
+    expect(one.said).toBe("");
+    expect(one.code).toContain(`import { doubled } from "money"`);
+  });
+
+  it("isn't by an entry with types alone, nor by an import of the other module format", () => {
+    const { code, said } = expand("types-only", "a.ts", USE, {
+      till: TILL,
+      money: {
+        types: `export * from "./coin.js";\n`,
+        js: "",
+        entries: { "./coin": { types: "./coin.d.ts" } },
+        more: { "coin.d.ts": amount("Money").types },
+      },
+    });
+    expect(said).toBe("");
+    expect(code).toContain(`import { doubled } from "money"`);
+
+    const asked = `${GUARD}import type { Money } from "money" with { "resolution-mode": "import" };
+export const twice = (m: Money) => m.doubled();\n`;
+    const money = { ...amount("Money"), exports: IMPORT_ONLY };
+    expect(expand("mode", "a.cts", asked, { money }).said).toContain(
+      `the "exports" of 'money' have nothing for a CommonJS module`
+    );
+  });
+
+  it("has a reason of its own where the module format isn't it", () => {
+    const till = { ...TILL, types: TILL.types.replace(`"money"`, `"../money/index.js"`) };
+    const money = {
+      ...amount("Money"),
+      exports: { node: { types: "./index.d.ts", default: "./index.js" } },
+    };
+    const options = { module: "ESNext", moduleResolution: "bundler" };
+    expect(expand("no-entry", "a.ts", USE, { till, money }, options).said).toContain(
+      "none of the entries of 'money' that typesugar tried leads to it"
+    );
+  });
+
+  it("names an entry that the project doesn't load", () => {
+    const { said } = expand("unread", "a.ts", USE, {
+      till: { ...TILL, types: TILL.types.replace(`"money"`, `"money/types"`) },
+      money: {
+        types: `export * from "./coin.js";\n`,
+        js: "",
+        entries: { "./types": { types: "./types.d.ts", default: "./index.js" } },
+        more: {
+          "coin.d.ts": amount("Money").types,
+          "types.d.ts": `export type { Money } from "./coin.js";\n`,
+        },
+      },
+    });
+    expect(said).toContain("Import 'money' in this file, if it exports 'doubled'");
+  });
+
+  it("isn't for a union that no single call takes, which is an error", () => {
+    const text = `${GUARD}import type { Money, Coin, Box } from "money";
+export const either = (x: Money | Coin) => x.doubled();
+export const boxes = (x: Box<number> | Box<string>) => x.list();
+export const one = (x: Box<number>) => x.list();\n`;
+    const money = {
+      types: `import type { Coin } from "coins";
+export type { Coin };
+${amount("Money").types}/** @opaque A */
+export interface Box<A> { list(): A[] }
+export declare function list<A>(self: Box<A>): A[];\n`,
+      js: "",
+    };
+    const { code, said } = expand("unions", "a.ts", text, { money, coins: amount("Coin") });
+    expect(said.match(/^TS\d+/gm)).toEqual(["TS9228", "TS9228"]);
+    // The checker lists the two in the order that it came across them.
+    expect(said).toMatch(
+      /'(Money' and 'Coin|Coin' and 'Money)' each have a function of their own for '\.doubled\(\)'/
+    );
+    expect(said).toContain("no single call of 'list'");
+    expect(code).toContain("one = (x: Box<number>) => list(x)");
+  });
+
+  it("is found in files that only the caller has", () => {
+    const text = `${GUARD}import { cash } from "till";\nimport "./b.js";\nconsole.log(cash.doubled());\n`;
+    const dir = path.resolve("/nowhere/only-in-memory");
+    const manifest = JSON.stringify({
+      type: "module",
+      exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+    });
+    const files = new Map(
+      Object.entries({
+        "a.ts": text,
+        "b.ts": `import type { Money } from "money";\nexport type M = Money;\n`,
+        "package.json": `{ "type": "module" }`,
+        "node_modules/till/package.json": manifest.replace("{", `{ "name": "till", `),
+        "node_modules/till/index.d.ts": TILL.types,
+        "node_modules/money/package.json": manifest.replace("{", `{ "name": "money", `),
+        "node_modules/money/index.d.ts": `export * from "./coin.js";\n`,
+        "node_modules/money/coin.d.ts": amount("Money").types,
+      }).map(([file, content]) => [path.join(dir, file), content])
+    );
+    const { code, diagnostics } = transformCode(text, {
+      fileName: path.join(dir, "a.ts"),
+      compilerOptions: {
+        module: ts.ModuleKind.NodeNext,
+        moduleResolution: ts.ModuleResolutionKind.NodeNext,
+        types: [],
+      },
+      readFile: (file) => files.get(path.normalize(file)) ?? ts.sys.readFile(file),
+      fileExists: (file) => files.has(path.normalize(file)) || ts.sys.fileExists(file),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain(`import { doubled } from "money"`);
   });
 });

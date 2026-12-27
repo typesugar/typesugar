@@ -241,7 +241,6 @@ function deriveDtsOpaqueRewrite(
   const entry: TypeRewriteEntry = {
     typeName: declaration.name.text,
     underlyingTypeText: underlying,
-    sourceModule: dtsFile.fileName,
     declarationFile: dtsFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,

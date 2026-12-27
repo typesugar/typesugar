@@ -60,3 +60,12 @@ export function fileImported(
 ): ts.SourceFile | undefined {
   return fileRead(program, fileNameImported(program, file, specifier) ?? "");
 }
+
+/**
+ * What `program` reads files by: those that its caller has only in memory are there too. Without
+ * `directoryExists`, which may know only the disk; module resolution does without it.
+ */
+export function hostOf(program: ts.Program): ts.ModuleResolutionHost {
+  const { fileExists, readFile, realpath } = program as unknown as ts.ModuleResolutionHost;
+  return { fileExists, readFile, realpath };
+}

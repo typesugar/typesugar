@@ -11,6 +11,7 @@ import {
   globalExpansionTracker,
   answerNow,
   collectFileDependencies,
+  type ResolvedImport,
   hashFileOnDisk,
   settledFileStamp,
   globalRegistry,
@@ -119,7 +120,6 @@ import {
   type ResultRecord,
   type LeadsTo,
   type ProjectState,
-  type ResolvedImport,
 } from "./result-record.js";
 import { ProjectFiles, type FileFacts } from "./project-files.js";
 import {
@@ -1698,6 +1698,7 @@ export class TransformationPipeline {
       },
       files: macroReadFiles,
       answers,
+      imports: askedImports,
       ofWholeProject,
       notCacheable,
     } = collectFileDependencies(
@@ -1706,6 +1707,8 @@ export class TransformationPipeline {
       // between would store what the old contents gave as current.
       (file) => readHashes.set(file, this.readFileHash(file, false))
     );
+
+    imports.push(...askedImports);
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that

@@ -1694,7 +1694,7 @@ class MacroTransformer {
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
-      let reportUnreachable: (() => void) | undefined;
+      let reportLeft: (() => void) | undefined;
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,
@@ -1702,7 +1702,7 @@ class MacroTransformer {
         this.resolveMacroFromSymbol.bind(this),
         this.resolveExtensionFromImports.bind(this),
         node,
-        (report) => (reportUnreachable = report)
+        (report) => (reportLeft = report)
       );
       if (opaqueResult !== undefined) {
         if (this.expansionTracker) {
@@ -1765,7 +1765,7 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
-      reportUnreachable?.();
+      reportLeft?.();
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),
