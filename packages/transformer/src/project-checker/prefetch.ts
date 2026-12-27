@@ -5,6 +5,7 @@
 import * as ts from "typescript";
 import { addToList, getOrCreateWeak } from "@typesugar/core";
 import type { Api, Node7, Symbol7, Sync, Type7 } from "./api.js";
+import { childrenOf } from "./jsdoc-nodes.js";
 import type { Nodes } from "./nodes.js";
 import { whereToAsk } from "./one-place.js";
 import type { Questions } from "./questions.js";
@@ -250,12 +251,6 @@ function inNewText(asked: AskedNodes, was: ts.SourceFile, now: ts.SourceFile): A
     else if (i >= last) pair(statement, now.statements[i + more]);
   });
   return ofEach((method) => new Set([...asked[method]].flatMap((node) => same.get(node) ?? [])));
-}
-
-function childrenOf(node: ts.Node): ts.Node[] {
-  const children: ts.Node[] = [];
-  ts.forEachChild(node, (child) => void children.push(child));
-  return children;
 }
 
 /** By place, for every program that has the file. */

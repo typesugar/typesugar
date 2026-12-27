@@ -12,7 +12,13 @@ import {
   keepFor,
   type MacroContext,
 } from "@typesugar/core";
-import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
+import { mayDeclareImplicits } from "./implicit-files.js";
+import {
+  isImplicitDefault,
+  isImplicitParameter,
+  isNamedType,
+  unfilledDefault,
+} from "./implicit-names.js";
 import { type FillableCall, filledArguments, valueParameters } from "./implicit-params.js";
 
 /**
@@ -64,15 +70,14 @@ export function reportUnfilledDefaults(
 }
 
 /**
- * Has the function with `signature` a default that calls `implicit()`, in whatever way? Then a
- * call of it is one to fill in, or to report something about.
+ * Has the function with `signature` a parameter that calls fill in, or a default that calls
+ * `implicit()` in whatever way? Then a call of it is one to fill in, or to report something about.
  */
 export function mayRunImplicit(checker: ts.TypeChecker, signature: ts.Signature): boolean {
   const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
   if (!decl?.parameters) return false;
   const mayRun = (node: ts.ParameterDeclaration | ts.BindingElement): boolean =>
-    runsImplicit(checker, node) ||
-    unfilledDefault(node.initializer, checker) !== undefined ||
+    asksForInstance(checker, node) ||
     (!ts.isIdentifier(node.name) &&
       node.name.elements.some((element) => !ts.isOmittedExpression(element) && mayRun(element)));
   return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(mayRun));
@@ -260,6 +265,14 @@ function runsImplicit(
   return isFilledIn || unfilledDefault(node.initializer, checker) === "throws";
 }
 
+/** Does a call that leaves `node` out fill it in, or does its default run `implicit()`, or maybe? */
+function asksForInstance(
+  checker: ts.TypeChecker,
+  node: ts.ParameterDeclaration | ts.BindingElement
+): boolean {
+  return runsImplicit(checker, node) || unfilledDefault(node.initializer, checker) !== undefined;
+}
+
 const programsWithImplicits = new WeakMap<ts.Program, boolean>();
 
 /**
@@ -270,19 +283,15 @@ const programsWithImplicits = new WeakMap<ts.Program, boolean>();
  * Derived from the declarations, per program: a macro adds no such parameter. What is found about a
  * file is kept for the next program while it can't see a change.
  */
-export function hasImplicitParameters({
+export function programHasImplicits({
   program,
   typeChecker: checker,
 }: Pick<MacroContext, "program" | "typeChecker">): boolean {
-  const isOne = (node: ts.ParameterDeclaration | ts.BindingElement): boolean =>
-    ts.isParameter(node) && isImplicitParameter(node, checker);
-  const mayRun = ({ initializer }: ts.ParameterDeclaration | ts.BindingElement): boolean =>
-    isImplicitDefault(initializer, checker) || unfilledDefault(initializer, checker) !== undefined;
   return getOrCreateWeak(programsWithImplicits, program, () => {
-    const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
+    const files = program.getSourceFiles().filter((file) => mayDeclareImplicits(program, file));
     return files.some((file) =>
       keepFor(program)("implicit parameters", file.fileName, () =>
-        possibleParameters(file).some((node) => isOne(node) || mayRun(node))
+        possibleParameters(file).some((node) => asksForInstance(checker, node))
       )
     );
   });
@@ -309,9 +318,6 @@ const possibleParameters = (file: ts.SourceFile) =>
     });
     return found;
   });
-
-const isNamedType = (node: ts.Node): boolean =>
-  ts.isTypeReferenceNode(node) || ts.isImportTypeNode(node);
 
 /** Is `node`, or something in it, `one`? */
 const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
