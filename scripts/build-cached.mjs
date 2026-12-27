@@ -5,7 +5,7 @@
  *
  * The key covers everything a build reads: the command, the package's own files, the `dist` and files of the workspace
  * packages it depends on (as they are on disk, so a stale `dist` never matches a fresh one), the root config, `scripts/`,
- * the lockfile, every package's manifest, Node's version and the variables that change the output.
+ * the lockfile, what pnpm installed, every package's manifest, Node's version and the variables that change the output.
  * It is off in CI, so a release never uses it, and with TYPESUGAR_BUILD_CACHE=0. TYPESUGAR_BUILD_CACHE_DIR moves it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
@@ -27,6 +27,8 @@ const cacheDir =
         process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"),
         "typesugar-build"
       ));
+/** pnpm's record of what is installed. The root lockfile only says what should be: it can be newer than `node_modules`. */
+const installedLockfile = path.join(root, "node_modules/.pnpm/lock.yaml");
 const MAX_AGE_DAYS = 7;
 const MAX_ENTRIES = 400;
 
@@ -109,6 +111,7 @@ function cacheKey() {
     for (const part of parts) hash.update(`${Buffer.byteLength(part)}:`).update(part);
   };
   add(path.relative(root, packageDir), command, process.version, process.platform, process.arch);
+  add(fs.readFileSync(installedLockfile));
   for (const name of Object.keys(process.env).filter(isOutputVariable).sort())
     add(name, process.env[name]);
   for (const file of [...files].sort()) {
@@ -137,9 +140,10 @@ function store(entry) {
     fs.mkdirSync(cacheDir, { recursive: true });
     copy(dist, partial);
     fs.renameSync(partial, entry);
-  } catch {
-    // Another checkout stored the same build first, or the disk is full: the build itself is done.
+  } catch (error) {
     fs.rmSync(partial, { recursive: true, force: true });
+    // Another checkout may have stored the same build first.
+    if (!fs.existsSync(entry)) throw error;
   }
 }
 
@@ -173,6 +177,13 @@ if (
   process.exit(build());
 }
 
+if (!fs.existsSync(installedLockfile)) {
+  console.warn(
+    "Built without the build cache: node_modules/.pnpm/lock.yaml is missing, so what is installed isn't known"
+  );
+  process.exit(build());
+}
+
 const key = cacheKey();
 const entry = path.join(cacheDir, key);
 if (fs.existsSync(entry)) {
@@ -183,9 +194,16 @@ if (fs.existsSync(entry)) {
   process.exit(0);
 }
 const status = build();
-// A file that changed during the build may or may not be in the output, so that build isn't kept.
-if (status === 0 && cacheKey() === key) {
-  store(entry);
-  prune();
+if (status === 0) {
+  try {
+    // A file that changed during the build may or may not be in the output, so that build isn't kept.
+    if (cacheKey() === key) {
+      store(entry);
+      prune();
+    }
+  } catch (error) {
+    // The build itself is done, so this isn't a failure.
+    console.warn(`The build cache in ${cacheDir} doesn't work: ${error.message}`);
+  }
 }
 process.exit(status);

@@ -23,6 +23,7 @@ function checkout(name: string) {
      fs.writeFileSync("dist/index.js", ${from});`;
   write(name, ".gitignore", "dist/\nnode_modules/\nruns\n");
   write(name, "package.json", "{}");
+  write(name, "node_modules/.pnpm/lock.yaml", "installed");
   write(name, "packages/lib/package.json", '{"name":"lib"}');
   write(name, "packages/lib/src.txt", "one");
   write(name, "packages/lib/build.js", build('fs.readFileSync("src.txt", "utf-8")'));
@@ -100,6 +101,31 @@ describe("the build cache that checkouts share", () => {
     write("a", "pnpm-lock.yaml", "changed");
     build("a", "lib");
     expect(runs("a", "lib")).toBe(4);
+  });
+
+  it("builds when something else is installed, though the root lockfile is the same", () => {
+    for (const name of ["a", "b"]) write(name, "pnpm-lock.yaml", "new");
+    write("b", "node_modules/.pnpm/lock.yaml", "not installed again yet");
+    build("a", "lib");
+    build("b", "lib");
+    expect(runs("b", "lib")).toBe(1);
+  });
+
+  it("doesn't use the cache when what is installed isn't known", () => {
+    build("a", "lib");
+    fs.rmSync(path.join(home, "b/node_modules"), { recursive: true });
+    const { status, stderr } = build("b", "lib");
+    expect([status, runs("b", "lib")]).toEqual([0, 1]);
+    expect(stderr).toContain("Built without the build cache");
+  });
+
+  it("says that the cache can't be written, and the build still succeeds", () => {
+    write(".", "file", "");
+    const { status, stderr } = build("a", "lib", {
+      TYPESUGAR_BUILD_CACHE_DIR: path.join(home, "file/cache"),
+    });
+    expect([status, read("a", "packages/lib/dist/index.js")]).toEqual([0, "one"]);
+    expect(stderr).toMatch(/^The build cache in .* doesn't work: .+\n$/);
   });
 
   it("removes files that the kept build doesn't have", () => {
