@@ -865,7 +865,8 @@ export function findDeciding(
   how: ForArgumentsOptions
 ): ForArguments {
   const found = findForArguments(ctx, tc, wanted, types, at, how);
-  if (found.found || found.whole || found.ambiguous) return found;
+  const isMissing = !!found.failure && !found.ambiguous && isOnlyMissing(found.failure);
+  if (!isMissing) return found;
   const [first, ...others] = wanted;
   const open = others.map((other): WantedArgument => ({ ...other, type: undefined }));
   const any = findForArguments(ctx, tc, [first, ...open], types, at, how);

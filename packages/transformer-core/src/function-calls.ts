@@ -45,7 +45,7 @@ import {
   calledFunctionName,
   decidingInstances,
   type FillableCall,
-  recordDecidingArguments,
+  recordAddedText,
   type ResolvedInstance,
   takesDecidingInstance,
   chooseExtensionMatch,
@@ -229,11 +229,14 @@ class CallsOfFile {
   }
 
   next(search: CallSearch): WrittenFile | undefined {
-    // Every round has to tell them from the arguments that the user wrote.
-    const written = [...this.instances].map(
-      ([call, instances]) => [this.text.nameOf(call), instances.length] as const
-    );
-    if (written.length > 0) recordDecidingArguments(search.file, new Map(written));
+    // Every round has to tell this from what the user wrote.
+    const { imports } = this.text;
+    if (this.instances.size > 0 || imports) {
+      const counts = [...this.instances].map(
+        ([call, instances]) => [this.text.nameOf(call), instances.length] as const
+      );
+      recordAddedText(search.file, { instances: new Map(counts), imports });
+    }
     const isChanged = [
       this.findCallees(search),
       this.findStarts(search),
@@ -675,6 +678,8 @@ interface Change {
 /** The text of a file with some of its calls written as calls of functions. */
 class CallText {
   readonly chains: WrittenChain[] = [];
+  /** Where the imports are that the written calls need. */
+  imports?: ts.TextRange;
   /** The calls that have the start of a chain, by its `?.`. */
   readonly last: ReadonlyMap<ChainLink, MethodCall>;
   private readonly pieces: Piece[] = [];
@@ -968,9 +973,14 @@ class CallText {
     const text = imports
       .map((node) => printer.printNode(ts.EmitHint.Unspecified, node, base))
       .join(" ");
+    const make = (written: string, at: number): void => {
+      const pos = this.length;
+      this.make(written, at);
+      this.imports = { pos, end: this.length };
+    };
     if (last) {
       const at = last.end;
-      const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
+      const write = () => make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
       return { start: at, end: at, write };
     }
     // Before the comments that are about the first statement, and after those about the file, like
@@ -983,7 +993,7 @@ class CallText {
     const comment = comments.slice(ofFile + 1).find(has(/^\/\*\*|@ts-(ignore|expect-error)/));
     const at = comment?.pos ?? first.getStart(base);
     // A comment that starts on the import's line is the import's.
-    return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };
+    return { start: at, end: at, write: () => make(text + (comment ? "\n" : " "), at) };
   }
 }
 

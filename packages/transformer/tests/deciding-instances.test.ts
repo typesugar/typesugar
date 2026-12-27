@@ -283,16 +283,13 @@ function readonlyOf(b: Box<number>, R: Runs<Box<number>, readonly number[]> = im
 const box = new Box(1);
 `;
   const USES = `const named = new Box<{ name: string }>({ name: "a" });
+const full = { name: "b", age: 1 };
 export const all = [readonlyOf, fill, runOr, named];
 `;
   it.each([
     ["a null argument", "runOr(box, null)", [1]],
     ["an alias that ignores a parameter", 'runOn<Box<number>, Listed<number, "b">>(box)', [1]],
-    [
-      "a typeclass that gives a Partial",
-      'fill(named, { name: "b", age: 1 })',
-      { name: "a", age: 1 },
-    ],
+    ["a typeclass that gives a Partial", "fill(named, full)", { name: "a", age: 1 }],
     ["a wider type argument", "runOn<Box<number>, readonly number[]>(box)", [1]],
     ["a wider type in the parameter", "readonlyOf(box)", [1]],
   ])(
@@ -311,23 +308,57 @@ export const all = [readonlyOf, fill, runOr, named];
     },
     CLI_TIMEOUT
   );
-  // With a second one for a `Box`, these can't be told apart, or only the other is for the call.
+  /** What is said of `calls`, with an instance in each of two files that main.ts imports for something else. */
+  const both = (...calls: string[]) => {
+    const of = (
+      name: string,
+      result: string,
+      value: string
+    ) => `import type { Runs } from "./gl.js";
+import type { Old } from "./old.js";
+export const ${name}Name = "${name}";
+/** @impl */
+export const ${name}Runs: Runs<Old, ${result}> = { run: (o) => ${value} };
+`;
+    return errorsOf(
+      `import { Old } from "./old.js";
+import { textName } from "./text.js";
+import { dateName } from "./date.js";
+export const names = [textName, dateName];
+${calls.map((call, i) => `export const out${i} = ${call};`).join("\n")}`,
+      {
+        "old.ts": "export class Old { at = 0 }",
+        "text.ts": of("text", "string", '"" + o.at'),
+        "date.ts": of("date", "Date", "new Date(o.at)"),
+      }
+    );
+  };
+  const TEXT = `${BOX}/** @impl */ function text<A>(): Runs<Box<A>, string> { return { run: () => "wrong" }; }
+export const used = [runOr, readonlyOf];
+`;
   it.each([
-    "runOr(box, null)",
     'runOn<Box<number>, Listed<number, "b">>(box)',
     "runOn<Box<number>, readonly number[]>(box)",
   ])(
     "never the wrong one of two: %s",
     (call) => {
-      const text = `${BOX}/** @impl */ function text<A>(): Runs<Box<A>, string> { return { run: () => "wrong" }; }
-export const out = ${call};
-export const used = [runOr, readonlyOf];`;
-      const errors = errorsOf(text);
-      if (errors.length > 0) expect(errors.join()).toContain("TS9052");
-      else expect(outOf(text)).toEqual([1]);
+      expect(outOf(`${TEXT}export const out = ${call};`)).toEqual([1]);
     },
     CLI_TIMEOUT
   );
+  it("a null argument doesn't choose between two", () => {
+    expect(errorsOf(`${TEXT}export const out = runOr(box, null);`).join()).toContain("TS9052");
+  });
+  it("two that fit as well as each other are an error, also with the types written", () => {
+    const errors = both("runOn<Old, string | Date>(new Old())");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("TS9052");
+  });
+  it("the import that typesugar writes for one call doesn't bring an instance nearer for another", () => {
+    const errors = both("runOn<Old, Date>(new Old())", "runOn(new Old())");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("TS9052");
+  });
 });
 
 describe("a type with a default that is worked out", () => {

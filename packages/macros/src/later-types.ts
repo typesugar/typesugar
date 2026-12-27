@@ -55,11 +55,13 @@ export function genericOtherFits(
     if (!own) return 1;
     const known = knownType(checker, own, params, bound);
     if (known) return otherFit(checker, [known], usesOf(i), asked);
-    const { type, by } = asked;
+    const { type, by, fromEmpty } = asked;
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
     if (by === "summon" && isComparable(checker, own, params)) return undefined;
-    return mayGoWith(checker, own, type, bound, 1) ? 1 : undefined;
+    // A `null` that is passed says nothing of the type that it may stand for.
+    const said = fromEmpty ? checker.getNonNullableType(type) : type;
+    return mayGoWith(checker, own, said, bound, 1) ? 1 : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
