@@ -121,13 +121,11 @@ export {
   tryExtractSumType,
   describeSumTypeProblem,
   type SumType,
-  getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
   type TypeclassInfo,
   type TypeclassMethod,
   type InstanceInfo,
-  type SyntaxEntry,
 } from "./typeclass.js";
 export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
