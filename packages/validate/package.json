@@ -46,7 +46,7 @@
     "macros": "./macros"
   },
   "scripts": {
-    "build": "tsup",
+    "build": "node ../../scripts/build-cached.mjs tsup",
     "build:watch": "tsup --watch",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
@@ -62,17 +62,23 @@
     "zero-cost"
   ],
   "dependencies": {
+    "@standard-schema/spec": "^1.1.0",
     "@typesugar/core": "workspace:*",
     "@typesugar/fp": "workspace:*",
     "@typesugar/type-system": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
-    "tsup": "^8.0.0",
-    "vitest": "^3.0.0",
-    "unplugin-typesugar": "workspace:*",
+    "@hono/standard-validator": "^0.4.3",
+    "@tanstack/form-core": "^1.33.6",
+    "@typesugar/testing": "workspace:*",
     "@typesugar/transformer": "workspace:*",
-    "@typesugar/testing": "workspace:*"
+    "esbuild": "^0.20.0",
+    "hono": "^4",
+    "tsup": "^8.0.0",
+    "unplugin-typesugar": "workspace:*",
+    "vitest": "^3.0.0",
+    "zod": "^4"
   },
   "files": [
     "dist",

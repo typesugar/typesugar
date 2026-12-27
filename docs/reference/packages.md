@@ -438,7 +438,8 @@ npm install @typesugar/validate
 ```typescript
 is<T>(); // type guard
 assert<T>(); // assertion (also exported as assertType<T>())
-validate<T>(); // validation with error accumulation
+validate<T>(); // validation with error accumulation; also a Standard Schema
+formatPath(error.path); // "$.tags[1]"
 nativeSchema; // Schema instance for the native validators
 ```
 
@@ -753,7 +754,10 @@ sql`...`; // tagged template
 (Query, Update, Fragment);
 ConnectionIO;
 Transactor;
+(Connection, ConnectionPool); // typeclasses: a driver's client, a driver's pool
 ```
+
+Instances for drivers: `@typesugar/sql/pg`, `/mysql2`, `/better-sqlite3`, `/node-sqlite`, `/pglite`. For query builders: `/kysely`, `/drizzle`.
 
 **Inspired by:** Scala Doobie
 

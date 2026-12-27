@@ -129,11 +129,24 @@ import { validate } from "@typesugar/validate";
 
 const checkUser = validate<User>();
 const result = checkUser({ name: 1 });
-// → { error: { head: { path: "$.name", message: "expected string" }, tail: null } }
+// → { error: { head: { path: ["name"], message: "expected string" }, tail: null } }
 ```
 
 The result is a `ValidatedNel` from `@typesugar/fp`: a success value, or a non-empty
-list of `{ path, message }` errors.
+list of `{ path, message }` errors. As in Zod, a path is an array of keys.
+
+### In Routers and Forms
+
+```typescript
+// Zod
+app.post("/users", sValidator("json", UserSchema), handler);
+
+// typesugar
+app.post("/users", sValidator("json", validate<User>()), handler);
+```
+
+`validate<T>()` is a [Standard Schema](https://standardschema.dev), as a Zod schema is, so Hono,
+TanStack Form and the other libraries that accept one accept both.
 
 ## Type Inference
 
