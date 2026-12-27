@@ -83,4 +83,5 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [073](PEP-073-generic-instances.md)                     | Generic Instances                                             | Draft (all eight questions decided)                                          |
 | [074](PEP-074-copying-generic-functions.md)             | What typesugar Copies When It Specializes a Call              | Accepted; Waves 1 and 2 built (#320, #325)                                   |
 | [075](PEP-075-one-cache.md)                             | One Cache, and One Record of What a Result Depends On         | Implemented (Waves 1-3)                                                      |
+| [077](PEP-077-sql-connection.md)                        | sql Runs on the Driver's Own Client                           | Draft                                                                        |
 | [079](PEP-079-graph-and-collections.md)                 | One Graph API and Collections for Any Library                 | Draft                                                                        |
