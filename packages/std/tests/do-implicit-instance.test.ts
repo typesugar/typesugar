@@ -96,6 +96,7 @@ function outer<A>(xs: { json(): any }[], S: Show<A> = implicit()) {
 
   it.each([
     ["one of two type arguments", "r: Two<A, E>", "b << r"],
+    ["one of two that its `map` doesn't pass", "r: Two<A, E> & Mapped<string>", "b << r"],
     ["a value with a fallback of another type", "p: Promise<A>, q: Promise<string>", "b << p || q"],
     ["an alias of a list in a promise", "p: Many<A>", "b << p"],
     [
@@ -109,7 +110,8 @@ function outer<A>(xs: { json(): any }[], S: Show<A> = implicit()) {
     const { code } = transformShared(`${HEAD}
 import type { FlatMap } from "@typesugar/std";
 type Many<A> = Promise<A[]>;
-declare class Two<A, E> { ok: A; error: E; map<B>(f: (a: A) => B): Two<B, E>; flatMap<B>(f: (a: A) => Two<B, E>): Two<B, E> }
+interface Mapped<A> { map<B>(f: (a: A) => B): any }
+interface Two<A, E> { ok: A; error: E }
 /** @impl FlatMap<Two> */
 const flatMapTwo = { map: (fa: any, f: any) => fa.map(f), flatMap: (fa: any, f: any) => fa.flatMap(f) };
 function outer<A, E>(${params}, S: Show<A> = implicit(), T: Show<E> = implicit()) {
@@ -117,6 +119,18 @@ function outer<A, E>(${params}, S: Show<A> = implicit(), T: Show<E> = implicit()
 }
 `);
     expect(code).toContain(`_any_0__(${value})`);
+  });
+
+  it("a binding from one of two type arguments is what the value's `map` passes", () => {
+    const { code } = transformShared(`${HEAD}
+declare class Two<A, E> { ok: A; error: E; map<B>(f: (a: A) => B): Two<B, E> }
+/** @impl import("@typesugar/std").FlatMap<Two> */
+const flatMapTwo: any = {};
+function outer<A, E>(r: Two<A, E>, S: Show<A> = implicit(), T: Show<E> = implicit()) {
+  return seq: { b << r; } yield: { one(b) };
+}
+`);
+    expect(code).toContain("one(b, S)");
   });
 
   it("a variable of type any beside a binding, inside an object", () => {

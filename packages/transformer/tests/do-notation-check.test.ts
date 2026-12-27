@@ -24,14 +24,19 @@ const TASK = `class Task<A> { constructor(readonly run: () => A) {} }
  */
 const taskFlatMap: any = {};
 `;
-const VEC = `${WITH_BOX}import type { Numeric } from "@typesugar/std";
-import "@typesugar/std/syntax/numeric/ops";
+const VEC = `${WITH_BOX}/** @typeclass */
+export interface VecOps<A> {
+  /** @op * */
+  mul(a: A, b: A): A;
+  /** @op - */
+  negate(a: A): A;
+}
 class Vec { constructor(readonly x: number) {} }
-/** @impl Numeric<Vec> */
-export const numericVec: Numeric<Vec> = {
-  mul: (a: Vec, b: Vec) => new Vec(a.x * b.x),
-  negate: (a: Vec) => new Vec(-a.x),
-} as any;
+/** @impl VecOps<Vec> */
+export const vecOps: VecOps<Vec> = {
+  mul: (a, b) => new Vec(a.x * b.x),
+  negate: (a) => new Vec(-a.x),
+};
 const v = new Vec(2);
 `;
 
