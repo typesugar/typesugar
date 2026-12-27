@@ -256,6 +256,9 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["A[]", "Record<string, Dog>", "Dog"],
       ["A[]", "{ name?: string }", "Dog"],
       ["Box<A>", "new () => unknown", "Dog"],
+      ["(a: A) => void", "{ title?: string }", "Dog"],
+      ["Box<A> & { name: string }", "Record<string, unknown>", "Dog"],
+      ["A & { tag: 1 }", "Record<string, unknown>", "Dog"],
       ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
     ])("%s isn't a %s, from a %s", (type, place, from) => {
       expect(allErrorsOf(made(type, place, from))).toMatch(NO_FIT);
