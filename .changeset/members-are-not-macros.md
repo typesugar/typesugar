@@ -3,4 +3,4 @@
 "@typesugar/transformer": patch
 ---
 
-A method that shares a macro's name, on a type of the package that has the macro, is no longer taken for the macro: `checker.validate(data)`, with `checker` of an interface that `@typesugar/validate` declares, was expanded as `validate<T>()`.
+A method or property that shares a macro's name is no longer taken for the macro. `checker.validate(data)`, with `checker` of an interface that `@typesugar/validate` declares, was expanded as `validate<T>()`, which is an error. In a file that imports `unwrap` from `@typesugar/type-system`, `ops.unwrap(value)` with `ops: Record<"unwrap", …>` became `value`, without an error.

@@ -883,19 +883,21 @@ function packageExportsOf(
   return out;
 }
 
-/** `export { x }`, `export { x } from "…"`, or a function or variable at a file's top level. */
+/**
+ * `export { x }`, `export { x } from "…"`, or a declaration at a file's top
+ * level: no member, parameter or function of a namespace.
+ */
 function isModuleExport(decl: ts.Declaration): boolean {
   if (ts.isExportSpecifier(decl)) return true;
   const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
   return (
-    (ts.isFunctionDeclaration(statement) || ts.isVariableStatement(statement)) &&
+    (ts.isFunctionDeclaration(statement) ||
+      ts.isVariableStatement(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement)) &&
     ts.isSourceFile(statement.parent)
   );
-}
-
-/** A method or property. A module's macro is something it exports, not a member that shares its name. */
-function isMember(decl: ts.Declaration): boolean {
-  return ts.isClassElement(decl) || ts.isTypeElement(decl) || ts.isObjectLiteralElement(decl);
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
@@ -1032,6 +1034,8 @@ export function resolveSymbolToMacro(
 
   const declarations = resolved.getDeclarations();
   if (!declarations || declarations.length === 0) {
+    // A property of a mapped type has no declaration, and no import brings it in.
+    if (!wasImported) return undefined;
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
       fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
@@ -1048,7 +1052,7 @@ export function resolveSymbolToMacro(
   const declaringModules: string[] = [];
 
   for (const decl of declarations) {
-    if (isMember(decl)) continue;
+    if (!isModuleExport(decl)) continue;
     const declSourceFile = decl.getSourceFile();
     const fileName = declSourceFile.fileName;
 
@@ -1227,13 +1231,18 @@ export function resolveMacroFromSymbol(
   onMacroImport?: (symbol: ts.Symbol) => void,
   program?: ts.Program
 ): MacroDefinition | undefined {
+  // An import brings in a name, never a member: `x.assert` is not the `assert` a file imports.
+  const byImport = () =>
+    ts.isPropertyAccessExpression(node)
+      ? undefined
+      : fallbackNameLookupWithImports(sourceFile, macroName, kind);
   // A macro-generated node is outside the checker's contract (CLAUDE.md):
   // resolve it by name + the file's imports without asking the checker.
   // So is a node of a SourceFile that is not the program's own (bound) copy
   // -- e.g. the detached copy packages/transformer's pipeline makes when the
   // preprocessed text differs: the checker throws on it ("reading 'members'").
   if (isSyntheticNode(node) || (program && !isNodeInProgram(program, node))) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
   }
   let symbol: ts.Symbol | undefined;
   try {
@@ -1244,10 +1253,10 @@ export function resolveMacroFromSymbol(
       `[typesugar] symbol lookup for '${macroName}' in ${sourceFile.fileName} failed ` +
         `(${e instanceof Error ? e.message : String(e)}); resolving by name and imports instead`
     );
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
   }
   if (!symbol) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
   }
 
   // Key by symbol AND kind: callers probe the same symbol under several kinds

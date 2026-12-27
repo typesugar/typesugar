@@ -88,7 +88,7 @@ const tAssert = defineExpressionMacro({
 });
 
 const DECLS = {
-  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\nexport interface Checker { assert(v: unknown): boolean; readonly is: { assert: (v: unknown) => boolean } }\nexport declare const checks: { assert(v: unknown): boolean };\nexport declare class Suite { static assert(v: unknown): boolean }\n`,
+  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\nexport interface Checker { assert(v: unknown): boolean; readonly is: { assert: (v: unknown) => boolean } }\nexport declare const checks: { assert(v: unknown): boolean };\nexport declare class Suite { static assert(v: unknown): boolean }\nexport declare namespace Checks { function assert(v: unknown): boolean }\n`,
   "/proj/node_modules/@typesugar/testing/index.d.ts": `export declare function assert(c: boolean): void;\n`,
 };
 
@@ -214,22 +214,48 @@ for (const [label, order] of [
   });
 }
 
-describe("a member of what a macro package declares is not its macro of that name", () => {
+describe("only what a macro package exports is its macro, not all that has the name", () => {
   beforeEach(() => {
     globalRegistry.clear();
     globalRegistry.register(vAssert);
   });
 
   it.each([
-    ["a method of an interface", "Checker", "Checker", "x.assert"],
-    ["a function in a property", "Checker", "Checker", "x.is.assert"],
-    ["a method of an object", "checks", "typeof checks", "x.assert"],
-    ["a static method", "Suite", "typeof Suite", "x.assert"],
-  ])("%s", (_what, name, type, call) => {
+    ["a method of an interface", "Checker", "Checker"],
+    ["a function in a property", "Checker", 'Checker["is"]'],
+    ["a method of an object", "checks", "typeof checks"],
+    ["a static method", "Suite", "typeof Suite"],
+    ["a function in a namespace", "Checks", "typeof Checks"],
+    ["a property of a mapped type", "Checker", '{ [K in "assert"]: (v: unknown) => boolean }'],
+    ["a property of a value without a type", "Checker", "any"],
+  ])("%s", (_what, name, type) => {
     const src = (imports: string) =>
-      `import { ${imports} } from "@typesugar/validate";\ndeclare const x: ${type};\n${call}(1);\n`;
-    expect(resolveAt(src(name), call, "assert")).toBeUndefined();
-    expect(resolveAt(src(`${name}, assert`), call, "assert")).toBeUndefined();
+      `import { ${imports} } from "@typesugar/validate";\ndeclare const x: ${type};\nx.assert(1);\n`;
+    expect(resolveAt(src(name), "x.assert", "assert")).toBeUndefined();
+    expect(resolveAt(src(`${name}, assert`), "x.assert", "assert")).toBeUndefined();
+  });
+
+  it("a member of a value that a macro made", () => {
+    const { program, checker } = buildProgram({
+      "/proj/main.ts": `import { assert } from "@typesugar/validate";\n`,
+      ...DECLS,
+    });
+    const sf = program.getSourceFile("/proj/main.ts")!;
+    const resolve = (node: ts.Expression) =>
+      resolveMacroFromSymbol(
+        checker,
+        sf,
+        new Map(),
+        node,
+        "assert",
+        "expression",
+        undefined,
+        program
+      );
+    const name = ts.factory.createIdentifier("assert");
+    expect(resolve(name)).toBe(vAssert);
+    const x = ts.factory.createIdentifier("x");
+    expect(resolve(ts.factory.createPropertyAccessExpression(x, name))).toBeUndefined();
   });
 });
 
