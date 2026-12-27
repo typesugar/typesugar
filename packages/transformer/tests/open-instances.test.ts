@@ -287,6 +287,10 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
       ["{ item?: A }", "{ item: Dog | undefined }", "Dog"],
       ["{ item: A | undefined }", "Record<string, Dog>", "Dog"],
+      // Only TypeScript can compare these, and it does: the instance is in the call.
+      ["Readonly<A>", "{ readonly name: number }", "Dog"],
+      ["Promise<Partial<A>>", "Promise<string>", "Dog"],
+      ["A extends string ? 1 : 2", "1", "Dog"],
       ["Cage<A>", "Cage<Cat>", "Dog"],
       ["Json<A>", "Json<Cat>", "Dog"],
       ["A & { tag: 1 }", "{ readonly name: number; tag: 1 }", "Cat"],
@@ -323,8 +327,8 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       const main = (place: string) => `${all.join("\n")}
 /** @impl */ function wrapped<A>(): Convert<Set<A>, Q0<A>> { return null!; }
 export const out: ${place} = convert(new Set([1]));`;
-      expect(errorsOf(main("Q0<number | string>"))).toBe("");
-      expect(errorsOf(main("Q0<string>"))).toContain("TS9001");
+      expect(allErrorsOf(main("Q0<number | string>"))).toBe("");
+      expect(allErrorsOf(main("Q0<string>"))).toMatch(NO_FIT);
     }, 15_000);
     const LISTED = `/** @impl */ function elements<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
 /** @impl */ function later<A>(): Convert<A[], Promise<A>> { return { convert: async (a) => a[0] }; }

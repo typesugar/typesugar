@@ -350,7 +350,7 @@ export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
 }
 ```
 
-The other types have to agree with the first, as far as TypeScript would take one for the other. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`: that is TS9001. What TypeScript works out from the parameter, such as `Partial<A>` or `A["id"]`, can't be compared, so such an instance is used whatever the call needs there.
+The other types have to agree with the first, as far as TypeScript would take one for the other. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`: that is TS9001. What TypeScript works out from the parameter, such as `Partial<A>` or `A["id"]`, isn't compared beforehand. TypeScript checks it once the instance is in the call.
 
 **For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
