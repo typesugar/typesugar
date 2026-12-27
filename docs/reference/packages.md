@@ -438,7 +438,8 @@ npm install @typesugar/validate
 ```typescript
 is<T>(); // type guard
 assert<T>(); // assertion (also exported as assertType<T>())
-validate<T>(); // validation with error accumulation
+validate<T>(); // validation with error accumulation; also a Standard Schema
+formatPath(error.path); // "$.tags[1]"
 nativeSchema; // Schema instance for the native validators
 ```
 
