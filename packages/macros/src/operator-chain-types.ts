@@ -624,9 +624,9 @@ export function operandsOfTypeclass(
   }
 }
 
-/** What `step` calls, by the name that the instance has at the use: that is one thing there, in any program. */
+/** What `step` calls, by where it is exported: that is one thing for a use, in any program. */
 function calledBy({ method, resolved }: Pick<OperatorRewriteStep, "method" | "resolved">): string {
-  return `${resolved.localName ?? resolved.exportName}.${method} of ${resolved.sourceModule}`;
+  return `${resolved.exportName}.${method} of ${resolved.sourceModule}`;
 }
 
 /** Does `type`, by its declaration, derive a typeclass of `candidates`? By identity (PEP-060 item 13). */

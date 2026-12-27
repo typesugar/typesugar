@@ -151,7 +151,7 @@ function serializeB(
     if (failed) extra.mappingFailure = true;
     if (generated.has(d)) extra.generated = true;
     // `d` is positioned in A's text, which the regions refer to.
-    if (params.regions.covers(d)) extra.blindSpot = true;
+    if (params.regions.covers(d, generated.has(d))) extra.blindSpot = true;
     out.push(serializeDiagnostic(site, params.projectDir, extra));
   }
   for (const d of unmapped) out.push(serializeDiagnostic(d, params.projectDir, { unmapped: true }));

@@ -716,8 +716,11 @@ export function checkSource(params: {
 export interface BlindSpots {
   /** The files (absolute paths) with any. */
   readonly files: ReadonlySet<string>;
-  /** Is `d` (positioned in its file's source text) in one? */
-  covers(d: ts.Diagnostic): boolean;
+  /**
+   * Is `d` (positioned in its file's source text) in one? `isGenerated`: it is about code that only
+   * the expansion has.
+   */
+  covers(d: ts.Diagnostic, isGenerated: boolean): boolean;
 }
 
 /**
@@ -740,7 +743,7 @@ export interface BlindSpots {
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
   program: ts.Program,
-  derived?: Pick<CheckWithDerivedCodeResult, "placeOf" | "diagnostics"> & {
+  derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
     readonly files: ReadonlySet<string>;
   }
 ): BlindSpots {
@@ -758,19 +761,9 @@ export function expandedCheckRegions(
   }
   const checker = program.getTypeChecker();
   /** Has the statement that `d` is in an error already? The rewrite moves one to another place in it. */
-  const isSaidBeside = ({ file: sf, start }: ts.Diagnostic): boolean => {
-    const statement = statementAround(deepestNodeAt(sf!, start!), sf!);
-    return derived!.diagnostics.some(
-      (said) =>
-        said.category === ts.DiagnosticCategory.Error &&
-        said.file === sf &&
-        statement.getStart(sf) <= said.start! &&
-        said.start! < statement.end
-    );
-  };
   return {
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
-    covers(d) {
+    covers(d, isGenerated) {
       if (!d.file || d.start === undefined) return false;
       const { start } = d;
       const file = path.resolve(d.file.fileName);
@@ -778,7 +771,7 @@ export function expandedCheckRegions(
       if ("leftAsMethod" in d && derived?.files.has(file)) return true;
       if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
       const place = derived?.placeOf(d.file, start);
-      if (place && isGivenToAnother(d, place) && !isSaidBeside(d)) return true;
+      if (place && isGivenToAnother(d, isGenerated, place)) return true;
       if (!withMatch.has(file)) return false;
       return place
         ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
@@ -852,7 +845,7 @@ export function filterExpandedDiagnostics(
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
   const checker = program.getTypeChecker();
   return reported.map((d) =>
-    names.has(d) ? leftAsMethod(d, names.get(d)!) : withArgumentTypes(d, checker)
+    names.has(d) ? leftAsMethod(d, names.get(d)!) : withArgumentType(d, checker)
   );
 }
 
@@ -905,8 +898,8 @@ const NOT_ASSIGNABLE_TO_PARAMETER = 2345;
 
 /** An error about an argument in the expansion. */
 interface AboutArgument extends ts.Diagnostic {
-  /** The types there of the call's arguments, up to that one. */
-  readonly argumentTypes: readonly string[];
+  /** The type that the argument has there. */
+  readonly argumentType: string;
 }
 
 /** As TypeScript writes it: a type of one program is never one of another. */
@@ -915,7 +908,7 @@ function typeText(checker: ts.TypeChecker, node: ts.Node): string {
   return checker.typeToString(checker.getTypeAtLocation(node), undefined, flags);
 }
 
-function withArgumentTypes(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnostic {
+function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnostic {
   const { file, start, length = 0, code } = d;
   if (code !== NOT_ASSIGNABLE_TO_PARAMETER || !file || start === undefined) return d;
   // TypeScript places it in the parentheses.
@@ -923,43 +916,38 @@ function withArgumentTypes(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagno
   while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent;
   const { parent: call } = node;
   if (!call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return d;
-  const given = call.arguments?.slice(0, call.arguments.indexOf(node as ts.Expression) + 1) ?? [];
-  return { ...d, argumentTypes: given.map((a) => typeText(checker, a)) } as AboutArgument;
+  return { ...d, argumentType: typeText(checker, node) } as AboutArgument;
 }
 
 /**
  * Is `d` about an argument of a call that TypeScript didn't check at its `place` in the source with
- * the derived code: of a method that it doesn't know, or with an instance that isn't there?
+ * the derived code: of a method that it doesn't know, or an instance, which isn't there?
  * `pick(V(1))` was that of the first overload to the macros, as `V(1)` was `any`, and so they called
  * `W`'s instance with it, or gave that to an `= implicit()` parameter after it.
  *
- * The argument has to have the type there that it has in the expansion, which can lose one: what a
+ * An argument has to have the type there that it has in the expansion, which can lose one: what a
  * comprehension gives is an `Either<unknown, number>` in it, for an `Either<string, number>`.
  */
 function isGivenToAnother(
   d: ts.Diagnostic,
+  isGenerated: boolean,
   { file, start, checker }: PlaceWithDerivedCode
 ): boolean {
-  if (!("argumentTypes" in d)) return false;
-  const types = (d as AboutArgument).argumentTypes;
-  const isLast = (node: ts.Node) => typeText(checker, node) === types.at(-1);
+  if (!("argumentType" in d)) return false;
   for (let node = deepestNodeAt(file, start); !ts.isStatement(node); node = node.parent) {
     const { parent } = node;
     if (!parent) return false;
     const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
     const call = isReceiver && isCallee(parent) ? parent.parent : parent;
     if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) continue;
-    const { expression, arguments: given = [] } = call;
-    if (expression !== node) {
-      const isKnown = checker.getResolvedSignature(call)?.declaration !== undefined;
-      if (!isKnown && isLast(node)) return true;
-      // The `ops` of `ops.same(p, q)` isn't given.
-      if (isReceiver) continue;
-      return false;
+    if (call.expression === node) {
+      if (isGenerated) return true;
+      continue;
     }
-    // The instance is after them.
-    const hasInstance = given.length > 0 && given.length < types.length;
-    if (hasInstance && given.every((a, i) => typeText(checker, a) === types[i])) return true;
+    const isKnown = checker.getResolvedSignature(call)?.declaration !== undefined;
+    if (!isKnown && typeText(checker, node) === (d as AboutArgument).argumentType) return true;
+    // The `ops` of `ops.same(p, q)` isn't given.
+    if (!isReceiver) return false;
   }
   return false;
 }
@@ -983,7 +971,7 @@ export function onlyBlindSpots(
       ensureTypeRewriteProviders();
       return filterExpandedDiagnostics(ds, p, program);
     },
-    keepAtProgramPosition: (d) => blindSpots.covers(d),
+    keepAtProgramPosition: (d, isGenerated) => blindSpots.covers(d, isGenerated),
   };
 }
 

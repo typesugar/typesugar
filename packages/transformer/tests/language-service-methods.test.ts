@@ -665,6 +665,8 @@ describe("declarations around generated code", () => {
     ["x: number", true],
     // Generated code mentions these.
     ["Money {", true],
+    ["ax = new", true],
+    ["ax + bx", true],
     ["showNumber: ", false],
     ["cents: ", false],
   ])(
@@ -709,19 +711,16 @@ describe("declarations around generated code", () => {
     "Clone)\nexport class",
     "Rect>(), after",
     "keys<Rect>(), after",
-    "ax + bx",
   ])("a macro replaced %s, whose definition isn't that of the name beside it", (name) => {
     expect(proxy.getDefinitionAtPosition(MAIN, at(name))).toBeUndefined();
     expect(proxy.getRenameInfo(MAIN, at(name), {}).canRename).toBe(false);
     expect(proxy.findRenameLocations(MAIN, at(name), false, false, {})).toBeUndefined();
   });
 
-  it.each([
-    ["an operator's operands", "ax = new"],
-    ["a macro's type arguments", "Rect { width"],
-  ])("refuses to rename %s, which a macro replaced", (_, declaration) => {
-    expect(proxy.findRenameLocations(MAIN, at(declaration), false, false, {})).toBeUndefined();
-    const info = proxy.getRenameInfo(MAIN, at(declaration), {});
+  it("refuses to rename a macro's type arguments, which it replaced", () => {
+    const position = at("Rect { width");
+    expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toBeUndefined();
+    const info = proxy.getRenameInfo(MAIN, position, {});
     expect(info.canRename || info.localizedErrorMessage).toMatch(/^A macro rewrites code/);
   });
 
@@ -849,6 +848,30 @@ export const s = p + q;
   ],
 ];
 
+/** Operands of an operator that a macro rewrote: they keep their places in its call. */
+const OPERANDS: [string, string, string[]][] = [
+  [
+    "an operand, although a comment has the name",
+    vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"),
+    ["pp = p", "pp + q"],
+  ],
+  [
+    "an operand in a file with a syntax error",
+    vector("export const s = p + q;\nexport const u = s.\n"),
+    ["p = new", "p + q"],
+  ],
+  [
+    "an operand in a block with a label",
+    vector(`export function walk(vs: V[], start: V): V {
+  let total = start;
+  scan: { if (!vs.length) break scan; total = total + vs[0]; }
+  return total;
+}
+`),
+    ["total = start", "total = total", "total + vs", "total;"],
+  ],
+];
+
 /** Names in files where a rename from them could change too little or too much. */
 const REFUSED: [string, string, string[]][] = [
   [
@@ -878,26 +901,6 @@ export const now = pos.x;
     "a typeclass that an @impl tag names",
     vector("export const s = p + q;\n"),
     ["Semi<A> {", "Semi<V> = {"],
-  ],
-  [
-    "an operand, although a comment has the name",
-    vector("// pp is a vector\nconst pp = p;\nexport const s = pp + q;\n"),
-    ["pp = p", "pp + q"],
-  ],
-  [
-    "an operand in a file with a syntax error",
-    vector("export const s = p + q;\nexport const u = s.\n"),
-    ["p = new", "p + q"],
-  ],
-  [
-    "an operand in a block with a label",
-    vector(`export function walk(vs: V[], start: V): V {
-  let total = start;
-  scan: { if (!vs.length) break scan; total = total + vs[0]; }
-  return total;
-}
-`),
-    ["total = start", "total = total", "total + vs", "total;"],
   ],
   [
     "a member whose object a macro computes",
@@ -1027,6 +1030,20 @@ describe("a short file whose generated code shares letters with the source", () 
       }
     }
   );
+
+  it.each(OPERANDS)("renames %s as plain TypeScript does", (_, main, names) => {
+    const { proxy, plain } = services(main);
+    const starts = (service: ts.LanguageService, position: number) =>
+      service
+        .findRenameLocations(MAIN, position, false, false, {})
+        ?.map(({ textSpan }) => textSpan.start);
+    for (const name of names) {
+      const position = main.indexOf(name);
+      expect(position, name).toBeGreaterThan(-1);
+      expect(starts(proxy, position), name).toEqual(starts(plain, position));
+      expect(proxy.getRenameInfo(MAIN, position, {}).canRename, name).toBe(true);
+    }
+  });
 
   it.each<[string, string, string[], string]>([
     [
@@ -1491,41 +1508,41 @@ describe("a rename in an expanded file changes what plain TypeScript's does, or 
   /** How many of the names (each with and without affixes) can't be renamed: fewer is better. */
   const REFUSALS: Record<string, string> = {
     "the shared fixture": "18 of 46",
-    "declarations around generated code": "69 of 171",
+    "declarations around generated code": "57 of 171",
     "a derived class in two files": "14 of 64",
-    "a method that numbers have too": "36 of 110",
+    "a method that numbers have too": "26 of 110",
     "patterns that bind names": "22 of 28",
-    "a name in strings and comments too": "38 of 74",
-    "export follows": "28 of 68",
-    "const follows": "28 of 70",
-    "a function": "32 of 82",
-    "a local named as a member": "48 of 84",
-    "names on one line": "28 of 74",
-    "a shorthand after an operator": "38 of 92",
-    "a value beside a shorthand": "30 of 70",
-    "exports after an operator": "32 of 70",
-    "a property that a shorthand declares": "36 of 86",
-    "names outside ASCII": "32 of 74",
-    "aliases in two files": "46 of 112",
-    "an alias of a derived type": "28 of 80",
-    "a property that an operator's untyped result has": "54 of 106",
+    "a name in strings and comments too": "26 of 74",
+    "export follows": "20 of 68",
+    "const follows": "20 of 70",
+    "a function": "24 of 82",
+    "a local named as a member": "24 of 84",
+    "names on one line": "20 of 74",
+    "a shorthand after an operator": "24 of 92",
+    "a value beside a shorthand": "20 of 70",
+    "exports after an operator": "20 of 70",
+    "a property that a shorthand declares": "20 of 86",
+    "names outside ASCII": "24 of 74",
+    "aliases in two files": "30 of 112",
+    "an alias of a derived type": "20 of 80",
+    "a property that an operator's untyped result has": "46 of 106",
     "a derived class or its field, and a typeclass that @derive names": "12 of 38",
-    "a typeclass that an @impl tag names": "28 of 66",
-    "an operand, although a comment has the name": "28 of 70",
-    "an operand in a file with a syntax error": "28 of 70",
-    "an operand in a block with a label": "40 of 90",
-    "a member whose object a macro computes": "40 of 86",
-    "a key beside an operator": "64 of 110",
-    "a literal typed by a macro's result": "44 of 74",
+    "a typeclass that an @impl tag names": "20 of 66",
+    "an operand, although a comment has the name": "20 of 70",
+    "an operand in a file with a syntax error": "20 of 70",
+    "an operand in a block with a label": "26 of 90",
+    "a member whose object a macro computes": "28 of 86",
+    "a key beside an operator": "32 of 110",
+    "a literal typed by a macro's result": "36 of 74",
     "a name that a let: block binds": "16 of 22",
     "a name outside a let: block that binds the same one": "14 of 20",
     "a name that a let: expression binds": "14 of 20",
     "the key of a match pattern": "18 of 24",
     "a name that a match pattern binds, or one like it outside": "32 of 38",
     names: "8 of 18",
-    both: "28 of 68",
-    add: "28 of 70",
-    cell: "28 of 68",
+    both: "20 of 68",
+    add: "20 of 70",
+    cell: "20 of 68",
   };
   const FIXTURES: [name: string, main: string, use?: string][] = [
     ["the shared fixture", SOURCE],
@@ -1541,7 +1558,7 @@ export const first: Money = new Money(2), all = [first.cents, new Cash(1).half()
     ["a method that numbers have too", NUMBERS],
     ["patterns that bind names", GEOMETRY],
     ...VECTORS.map(([name, rest, use]) => [name, vector(rest), use] as [string, string, string?]),
-    ...REFUSED.map(([name, main]) => [name, main] as [string, string]),
+    ...[...REFUSED, ...OPERANDS].map(([name, main]) => [name, main] as [string, string]),
     ...SEARCHED,
   ];
 

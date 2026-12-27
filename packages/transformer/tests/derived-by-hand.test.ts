@@ -257,7 +257,8 @@ export namespace Other {
   /** @derive(Ord) */
   export interface P { x: number }
 }
-export namespace InBlocks {
+`),
+  "own-blocks.ts": deriving(`export namespace InBlocks {
   /** @derive(Eq) */
   export interface /*!TS2300*/P { x: number }
 }
@@ -616,7 +617,20 @@ const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
 export const given = /*!TS2345*/isSame(pick(B(1)), pick(B(2)));
 const ops = { isSame };
 export const givenToMember = /*!TS2345*/ops.isSame(pick(B(1)), pick(B(2)));
+export const both = [/*!TS2345*/pick(B(1)).equals(b), isSame(a, /*!TS2345*/1)];
 export const count: number = /*!TS2322*/a + A(2);
+`,
+  // Two types of one name.
+  "of-another-file.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+import { A as Far } from "./of-another.js";
+/** @derive(Eq, Destructure) */
+export interface A { n: number }
+function pick(x: Far): Far;
+function pick(x: A): A;
+function pick(x: Far | A) { return x; }
+export const same = /*!TS2365*/pick(A(1)) === pick(A(2));
+export const right = pick(Far(1)) === pick(Far(2));
 `,
   // Two errors at one place of two files.
   "place-one.ts": `import { W } from "./unfit.js";
@@ -638,10 +652,6 @@ export interface Sum { n: number }
 /** @impl Neg<Sum> */
 export const negSum: Neg<Sum> = { neg: (a) => ({ n: -a.n }) };
 export const less = [1].map(Sum).map((v) => /*!TS2736*/-v);
-export const typed = (v: Sum) => -v;
-/** @impl Neg<number> */
-export const negNumber: Neg<number> = { neg: (a) => 0 - a };
-export const ofNumber = -Sum(1).n;
 `,
   // These places have no name for the type.
   "far.ts": `import type { Destructure, Eq } from "@typesugar/std";
@@ -801,6 +811,21 @@ const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5)))];
 console.log(JSON.stringify([sizes, pair.equals(p), pair.equals({ e: sum, v: V(3) })]));
 `,
     prints: [[2, 3, 4, 7], true, false],
+  },
+  // The same, in a call that is an argument, beside another.
+  "lost-given.ts": {
+    text: `import type { Destructure } from "@typesugar/std";
+import "@typesugar/std/syntax/do";
+import { type Either, Right } from "@typesugar/fp";
+/** @derive(Destructure) */
+export interface V { n: number }
+const parse = (n: number): Either<string, number> => Right(n);
+const next = (n: number) => seq: { a << parse(n) } yield: (a + 1);
+const add = (n: number, e: Either<string, number>) => n + (e as { right: number }).right;
+const n = V(1).n;
+console.log(add(n, next(n)));
+`,
+    prints: 3,
   },
   // The expansion has the same assignment, which is right for an `@opaque` type.
   "instance.ts": {
@@ -1019,7 +1044,7 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
         )
       );
     expect(output.match(/typesugar (?:didn't|couldn't) call the .*$/gm)?.sort()).toEqual([
-      ...Array(15).fill(about("right instance's method for this operator:")),
+      ...Array(16).fill(about("right instance's method for this operator:")),
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),

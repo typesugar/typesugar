@@ -21,7 +21,7 @@ import { globalRegistry } from "./registry.js";
  * caller's check ({@link isJSDocTagAtLineStart}).
  */
 export function jsDocTagSpelledNames(tag: ts.JSDocTag): string[] {
-  return [...new Set([tag.tagName.text, ...namesInTag(tag).map(({ name }) => name)])];
+  return [tag.tagName.text, ...namesInTag(tag).map(({ name }) => name)];
 }
 
 /** A name in the text of a tag, and what it can mean there. */

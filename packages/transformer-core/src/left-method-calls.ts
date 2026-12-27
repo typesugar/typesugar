@@ -89,10 +89,8 @@ export function leftOperators(
   const left = operationsIn(file).flatMap((operation, i) => {
     const typeclass = typeclassOf(typed[i]);
     const asWritten = typeclassAsWritten?.(operation);
-    // Rewritten as it should be, or reported by the rewrite.
-    if (!typeclass || (asWritten && (!asWritten.calls || asWritten.calls === typeclass.calls))) {
-      return [];
-    }
+    // Rewritten as it should be, or reported by the rewrite with the right type.
+    if (!typeclass || (asWritten && asWritten.calls === typeclass.calls)) return [];
     return [{ operation, ...typeclass }];
   });
   const checker = derived.program.getTypeChecker();

@@ -163,9 +163,9 @@ export interface CheckExpandedProgramParams {
    * Keep only the diagnostics this accepts, judged at A's positions (before
    * the written layers): the legacy check's blind-spot regions. The source
    * check reports A's own errors itself, and the macros', so policies 8 and 9
-   * and unused directives are left to it.
+   * and unused directives are left to it. `isGenerated`: about code that only the expansion has.
    */
-  readonly keepAtProgramPosition?: (d: ts.Diagnostic) => boolean;
+  readonly keepAtProgramPosition?: (d: ts.Diagnostic, isGenerated: boolean) => boolean;
   /** `false`: return B's diagnostics in the expanded text, unmapped (strictOutput). */
   readonly mapPositions?: boolean;
   /** The program B reuses SourceFiles and resolutions from (default: `program`). */
@@ -911,7 +911,7 @@ export function checkExpandedProgram(
         }
         if (
           params.keepAtProgramPosition &&
-          !params.keepAtProgramPosition({ ...placed, file: aFile, start })
+          !params.keepAtProgramPosition({ ...placed, file: aFile, start }, false)
         )
           continue;
         mapped.push(placed);
@@ -1015,13 +1015,15 @@ export function checkExpandedProgram(
         // One error for several names ("All variables are unused"), of which the source uses some.
         if (unused.length < names) {
           for (const one of unused.map(unusedBinding)) {
-            if (params.keepAtProgramPosition && !params.keepAtProgramPosition(one)) continue;
+            if (params.keepAtProgramPosition && !params.keepAtProgramPosition(one, false)) continue;
             report(atWritten(one, aFile, one.start, one.length));
           }
           continue;
         }
       }
-      if (params.keepAtProgramPosition && !params.keepAtProgramPosition(aDiag)) continue;
+      if (params.keepAtProgramPosition && !params.keepAtProgramPosition(aDiag, placed.generated)) {
+        continue;
+      }
       result = atWritten(d, aFile, placed.start, placed.length);
     }
     if (placed.generated) {
