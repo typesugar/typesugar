@@ -1335,8 +1335,15 @@ export class TransformationPipeline {
   private projectFiles: ProjectFiles | undefined;
   /** What {@link ProjectFiles} knows of each file, for the disk cache to keep. */
   private projectFacts = new Map<string, FileFacts>();
-  /** The key and the project as the Program holds them. */
-  private held: { readonly key: string; readonly project: ProjectState } | undefined;
+  /** The key, the project and the {@link manifestsNow} as the Program holds them. */
+  private held:
+    | { readonly key: string; readonly project: ProjectState; readonly manifests: string }
+    | undefined;
+  /**
+   * The package manifests and install lists that changed after a file that rests on them was
+   * expanded. Until it is expanded again its record names the old one, whatever the Program holds.
+   */
+  private readonly changedManifests = new Set<string>();
   /**
    * The hashes of macro packages' files, asked for once: a process loads a macro once, so
    * expanding again after an edit to it would give the same.
@@ -2438,6 +2445,9 @@ export class TransformationPipeline {
         );
       }
       const key = this.now().key;
+      const manifests = this.manifestsNow();
+      // TypeScript would take over where a package's import led.
+      if (this.held?.manifests !== manifests) this.oldProgram = null;
       // Before the Program reads the files, so that an edit in between makes the record
       // too old, not too new. Without a disk cache nothing was kept that this could match,
       // and then the Program's own files save parsing them here.
@@ -2445,7 +2455,7 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
-      this.held = { key, project: before ?? this.project() };
+      this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2798,28 +2808,25 @@ export class TransformationPipeline {
     return result;
   }
 
-  /**
-   * The hashes of package manifests and install lists that the Program was last dropped for. The one
-   * since then has them, whatever the record of a file says that hasn't been expanded again yet.
-   */
-  private readonly upgrades = new Map<string, string | undefined>();
+  /** The {@link changedManifests} with their hashes now. */
+  private manifestsNow(): string {
+    return JSON.stringify([...this.changedManifests].map((file) => [file, this.currentHash(file)]));
+  }
 
   /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
   private dropOldProgram(fileName: string, now: CurrentState): void {
     if (!this.held) return;
-    const { key, project } = this.held;
+    const { key, project, manifests } = this.held;
     const record = this.cache.getTransformed(fileName)?.record;
     const dependencies = record?.dependencies ?? {};
     const ofWholeProject = record?.projectTexts !== undefined;
     const { forAll, installed, texts } = now.project(ofWholeProject);
-    let isOtherSetup = key !== now.key || project.installed !== installed;
     for (const [dep, was] of Object.entries(dependencies)) {
-      if (!isManifest(dep) && !isInstallList(dep)) continue;
-      const is = this.currentDependencyHash(dep, was);
-      if (is === (this.upgrades.has(dep) ? this.upgrades.get(dep) : was)) continue;
-      this.upgrades.set(dep, is);
-      isOtherSetup = true;
+      if ((isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, was) !== was)
+        this.changedManifests.add(dep);
     }
+    const isOtherSetup =
+      key !== now.key || project.installed !== installed || manifests !== this.manifestsNow();
     // Nobody may have reported an edit of these with invalidate().
     const isOldText =
       (ofWholeProject && project.texts !== texts) ||

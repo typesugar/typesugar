@@ -480,6 +480,32 @@ describe("installed packages", () => {
     expectNoticed(p, () => put(p, "deep", "1.0.1", TWO));
   });
 
+  it("without a list: one goes, returns as another changes, and goes again while a process runs", () => {
+    const imports = `import type { Base } from "dep";\nimport type { Glob } from "other";\n`;
+    const both = `${imports}export interface Both extends Base, Glob {}\n`;
+    const p = project({ "src/main.ts": eqOf("Both", both) });
+    put(p, "dep", "1.0.0", `export * from "deep";\n`);
+    put(p, "deep", "1.0.0", ONE);
+    put(p, "other", "1.0.0", `export * from "deeper";\n`);
+    const deeper = (version: string, fields: string) =>
+      put(p, "deeper", version, `export interface Glob { ${fields} }\n`);
+    deeper("1.0.0", "c: number");
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+    const remove = () => fs.rmSync(path.join(p.dir, "node_modules/deep/package.json"));
+    expect(expand()).toBe(p.expand(false).code);
+    remove();
+    const without = expand();
+    expect(without).toBe(p.expand(false).code);
+    put(p, "deep", "1.0.0", ONE);
+    deeper("1.0.1", "c: number; d: number");
+    const other = expand();
+    expect(other).toBe(p.expand(false).code);
+    remove();
+    expect(expand()).toBe(p.expand(false).code);
+    expect(new Set([without, other, expand()]).size).toBe(3);
+  });
+
   it("without a list: a new package that every file gets", () => {
     const p = project(GLOBAL, { types: ["*"] });
     put(p, "first", "1.0.0", "interface Other { c: number }", "node_modules/@types");
