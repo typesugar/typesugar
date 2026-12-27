@@ -7,7 +7,7 @@
  * with those of an earlier program.
  */
 
-import type * as ts from "typescript";
+import * as ts from "typescript";
 
 export interface AddedText {
   /** How many arguments of a call are instances (deciding-instances.ts), by where the function's name starts. */
@@ -27,8 +27,15 @@ export function addedInstances(file: ts.SourceFile, name: ts.Identifier): number
   return added.get(file)?.instances.get(name.getStart(file)) ?? 0;
 }
 
-/** Did typesugar write this import? It doesn't bring an instance nearer. */
-export function isAddedImport(file: ts.SourceFile, node: ts.ImportDeclaration): boolean {
+/**
+ * The imports that the user wrote. One of typesugar's is only for the call that it was added for: it
+ * brings no instance nearer, and offers no methods.
+ */
+export function writtenImports(file: ts.SourceFile): readonly ts.ImportDeclaration[] {
   const range = added.get(file)?.imports;
-  return !!range && range.pos <= node.getStart(file) && node.end <= range.end;
+  const isAdded = (node: ts.Node): boolean =>
+    !!range && range.pos <= node.getStart(file) && node.end <= range.end;
+  return file.statements.filter(
+    (node): node is ts.ImportDeclaration => ts.isImportDeclaration(node) && !isAdded(node)
+  );
 }

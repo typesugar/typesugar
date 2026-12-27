@@ -60,6 +60,7 @@ import {
   type TypeclassRef,
   TypeclassRefSet,
 } from "@typesugar/core";
+import { writtenImports } from "./added-text.js";
 import { isDefaultLibMember } from "./default-lib-member.js";
 import {
   functionTarget,
@@ -287,8 +288,7 @@ export function findImportedExtensionMatches(
     found.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
   };
 
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt)) continue;
+  for (const stmt of writtenImports(sourceFile)) {
     const clause = stmt.importClause;
     if (!clause) continue;
     const importSource = ts.isStringLiteral(stmt.moduleSpecifier)
@@ -577,8 +577,8 @@ export function extensionImportUses(
   const asFunction = new Set<ts.Identifier>();
   const own = new Set<ts.Symbol>();
   const candidates = new Set<string>();
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
+  for (const stmt of writtenImports(sourceFile)) {
+    if (!stmt.importClause) continue;
     for (const ident of importClauseBindings(stmt.importClause)) {
       candidates.add(ident.text);
       try {
