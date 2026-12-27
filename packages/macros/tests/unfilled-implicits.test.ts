@@ -1,0 +1,98 @@
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+import { unfilledImplicitCallee } from "../src/implicit-params.js";
+import { hasImplicitDefaults } from "../src/unfilled-implicits.js";
+
+function programOf(files: Record<string, string>): ts.Program {
+  const options: ts.CompilerOptions = {
+    noLib: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const host = ts.createCompilerHost(options);
+  host.getCurrentDirectory = () => "/";
+  host.getSourceFile = (name, target) => {
+    const text = files[name.slice(1)];
+    return text === undefined ? undefined : ts.createSourceFile(name, text, target, true);
+  };
+  host.fileExists = (name) => name.slice(1) in files;
+  return ts.createProgram(
+    Object.keys(files).map((f) => `/${f}`),
+    options,
+    host
+  );
+}
+
+function has(files: Record<string, string>): boolean {
+  const program = programOf(files);
+  return hasImplicitDefaults({ program, typeChecker: program.getTypeChecker() });
+}
+
+const SUGAR = `declare module "typesugar" { export function implicit<T>(): T; }`;
+
+describe("hasImplicitDefaults", () => {
+  it.each([
+    ["a default", `import { implicit } from "typesugar"; function f(x = implicit()) {}`],
+    ["under another name", `import { implicit as i } from "typesugar"; const f = (x = i()) => x;`],
+    ["in a namespace", `import * as t from "typesugar"; class A { m(x = t.implicit()) {} }`],
+    ["in a pattern", `import { implicit } from "typesugar"; function f({ S = implicit() }) {}`],
+    [
+      "part of a default",
+      `import { implicit } from "typesugar"; function f(x = 1 ?? implicit()) {}`,
+    ],
+  ])("%s", (_what, code) => expect(has({ "sugar.d.ts": SUGAR, "a.ts": code })).toBe(true));
+
+  it("called by a function of another file", () => {
+    const files = {
+      "sugar.d.ts": SUGAR,
+      "help.ts": `import { implicit } from "typesugar"; export const need = () => [implicit()];`,
+      "a.ts": `import { need } from "./help"; export function f(x = need()) {}`,
+    };
+    expect(has(files)).toBe(true);
+  });
+
+  it("under a name that a package's declarations give it", () => {
+    const files = {
+      "sugar.d.ts": SUGAR,
+      "lib.d.ts": `export { implicit as given } from "typesugar";`,
+      "a.ts": `import { given } from "./lib"; export function f(x = given()) {}`,
+    };
+    expect(has(files)).toBe(true);
+  });
+
+  it.each([
+    ["none", `function f(x = g()) {} function g() { return 1; }`],
+    ["the name only", `// implicit()\nfunction f(implicit = 1) {}`],
+    ["a call that isn't a default", `import { implicit } from "typesugar"; const x = implicit();`],
+    [
+      "another function of the name",
+      `function implicit() { return 1; } function f(x = implicit()) {}`,
+    ],
+  ])("not %s", (_what, code) => expect(has({ "sugar.d.ts": SUGAR, "a.ts": code })).toBe(false));
+});
+
+describe("unfilledImplicitCallee", () => {
+  const callee = (files: Record<string, string>, text: string) => {
+    const program = programOf({ "sugar.d.ts": SUGAR, ...files, "main.ts": text });
+    const last = program.getSourceFile("/main.ts")!.statements.at(-1) as ts.ExpressionStatement;
+    return unfilledImplicitCallee(
+      { program, typeChecker: program.getTypeChecker() },
+      last.expression as ts.CallExpression
+    );
+  };
+
+  it("names a function of a file that has `implicit` only by another name", () => {
+    const files = {
+      "given.ts": `export { implicit as given } from "typesugar";`,
+      "sort.ts": `import { given } from "./given"; export function sort(xs: 1, o = given()) {}`,
+    };
+    const from = `import { sort } from "./sort";`;
+    expect(callee(files, `${from} sort(1);`)).toBe("sort");
+    expect(callee(files, `${from} sort(1, 2);`)).toBeUndefined();
+  });
+
+  it("names none for a function of a declaration file, which has no defaults", () => {
+    const files = { "sort.d.ts": `export declare function sort(xs: 1, o?: unknown): void;` };
+    expect(callee(files, `import { sort } from "./sort"; sort(1);`)).toBeUndefined();
+  });
+});

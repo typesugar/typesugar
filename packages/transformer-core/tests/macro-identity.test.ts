@@ -327,8 +327,13 @@ describe("what a macro package exports, however it declares it", () => {
     ]) {
       expect(settings(declarations, main(binding), "x.when").found).toBe(when);
     }
-    const other = "declare const x: { when(c: string): void }";
-    expect(settings(declarations, main(other), "x.when").found).toBeUndefined();
+    for (const other of [
+      "declare const x: { when(c: string): void }",
+      "const x = main ? settings : { when(c: string) {} }",
+      "const x = { ...settings, when(c: string) {} }",
+    ]) {
+      expect(settings(declarations, main(other), "x.when").found).toBeUndefined();
+    }
   });
 
   it.each([

@@ -32,6 +32,7 @@ import {
   chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
+  mayHaveExtensionNamed,
   extensionCallSignatures,
   extensionCallSite,
   implicitLeft,
@@ -57,6 +58,10 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
+  hasImplicitDefaults,
+  untypedInitializer,
+  builtOn,
+  isMethodCall,
 } from "@typesugar/macros";
 
 import {
@@ -76,6 +81,7 @@ import {
   acceptsError,
   globalResolutionScope,
   isInOptedOutScope,
+  bindingOf,
   isSyntheticNode,
   preserveSourceMap,
   getProgramTypeRewrites,
@@ -97,6 +103,7 @@ import {
   isLinkedSource,
   type TypeArguments,
   linkedType,
+  recordProjectRead,
   sourceTextOf,
 } from "@typesugar/core";
 
@@ -109,7 +116,12 @@ import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
-import { derivesMethod, returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
+import {
+  activatedCandidates,
+  derivesMethod,
+  returnedByMethod,
+  rewrittenSugarCall,
+} from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -327,9 +339,11 @@ export function tryRewriteExtensionMethod(
    */
   onRewrite?: (ext: StandaloneExtensionInfo) => void
 ): ts.Expression | undefined {
+  const { text: methodName } = (node.expression as ts.PropertyAccessExpression).name;
+  if (!mayHaveExtension(ctx, methodName)) return undefined;
   const guarded = checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node);
   if (!guarded) return undefined;
-  const { methodName, receiver } = guarded;
+  const { receiver } = guarded;
 
   let receiverType = receiverTypeAt(ctx, node as MethodCall);
   let recovered: KnownType | undefined;
@@ -349,7 +363,6 @@ export function tryRewriteExtensionMethod(
     recovered = found;
   }
 
-  const existingProp = receiverType.getProperty(methodName);
   const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
   /** An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. */
   const notOwnQualifier = (ext: StandaloneExtensionInfo | undefined) =>
@@ -384,13 +397,8 @@ export function tryRewriteExtensionMethod(
     }
   }
 
-  // An extension found here replaces a member the receiver's type already
-  // has (a `declare global` stub, Range's own `step` field).
-  if (existingProp && !localExt && !importExt && !shadowedExt) {
-    return undefined;
-  }
-
-  const typeName = ctx.typeChecker.typeToString(receiverType);
+  // It also replaces a member the receiver's type already has (a `declare
+  // global` stub, Range's own `step` field).
   const standaloneExt = localExt ?? importExt ?? shadowedExt;
   const viaImport = importExt !== undefined || shadowedViaImport;
   const shadowed = shadowedExt !== undefined;
@@ -406,6 +414,7 @@ export function tryRewriteExtensionMethod(
     const qual = standaloneExt.qualifier
       ? `${standaloneExt.qualifier}.${standaloneExt.methodName}`
       : standaloneExt.methodName;
+    const typeName = ctx.typeChecker.typeToString(receiverType);
     console.log(
       `[typesugar] Rewriting standalone extension: ${typeName}.${methodName}() → ${qual}(...)`
     );
@@ -485,9 +494,6 @@ function signaturesOf(
   return type.getCallSignatures();
 }
 
-/** By program: may a function in it have an `= implicit()` parameter? One of a package has none. */
-const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
-
 /**
  * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
  * isn't an instance. Which instance goes
@@ -501,15 +507,8 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  const { program, typeChecker: checker } = ctx;
-  let isPossible = mayHaveImplicit.get(program);
-  if (isPossible === undefined) {
-    isPossible = program
-      .getSourceFiles()
-      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
-    mayHaveImplicit.set(program, isPossible);
-  }
-  if (!isPossible) return;
+  if (!hasImplicitDefaults(ctx)) return;
+  const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
@@ -624,6 +623,7 @@ export function reportUnrewrittenSugaredReceiverCall(
 ): void {
   if (isSyntheticNode(node) || !ts.isPropertyAccessExpression(node.expression)) return;
   const receiver = node.expression.expression;
+  if (!mayBeBuiltOnSugar(ctx, receiver)) return;
   const methodName = node.expression.name.text;
   const checker = ctx.typeChecker;
   let written: ts.Type;
@@ -655,6 +655,28 @@ export function reportUnrewrittenSugaredReceiverCall(
       `receiver a type annotation.`
   );
 }
+
+/**
+ * Could a call in what `expression` is built on be rewritten? Read from the code as written, so that
+ * a receiver's type is only asked for where it may be one.
+ */
+function mayBeBuiltOnSugar(ctx: MacroContextImpl, expression: ts.Expression): boolean {
+  const initializerOf = (name: ts.Identifier) => untypedInitializer(bindingOf(name));
+  for (const part of builtOn(expression, initializerOf)) {
+    if (extendedValue(ctx.typeChecker, part)) return true;
+    if (isMethodCall(part)) {
+      const { text: method } = part.expression.name;
+      if (mayHaveExtension(ctx, method) || activatedCandidates(ctx, method).length > 0) return true;
+    }
+    // Something of another file, or whose declaration the file alone doesn't tell.
+    if (ts.isIdentifier(part) && !bindingOf(part)) return true;
+  }
+  return false;
+}
+
+/** Could an extension of the file, its own or an imported one, be meant by a method `name`? */
+const mayHaveExtension = (ctx: MacroContextImpl, name: string): boolean =>
+  mayHaveExtensionNamed(ctx.sourceFile, name, { checker: ctx.typeChecker, program: ctx.program });
 
 /**
  * Report that `node` (`recv.method(...)`) stays a method call because the type of
@@ -935,9 +957,12 @@ function extensionSymbol(
   const rootName = ext.qualifier ?? ext.methodName;
   // `Alias` too: an import binding is an alias symbol, which a plain
   // `Value` scope query leaves out.
-  const symbol = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.getName() === rootName);
+  const symbol = checker.resolveName(
+    rootName,
+    location,
+    ts.SymbolFlags.Value | ts.SymbolFlags.Alias,
+    false
+  );
   return symbol && skipAlias(checker, symbol);
 }
 
@@ -1993,9 +2018,7 @@ function resolveReferencedSymbol(
       if (original !== node && ts.isIdentifier(original) && isProgramNode(original)) {
         sym = checker.getSymbolAtLocation(original);
       } else {
-        sym = checker
-          .getSymbolsInScope(ctx.sourceFile, meaning)
-          .find((s) => s.getName() === node.text);
+        sym = checker.resolveName(node.text, ctx.sourceFile, meaning, false);
       }
     }
     return sym ? skipAlias(checker, sym) : undefined;
@@ -2162,9 +2185,7 @@ function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.S
   const location = isProgramNode(ident) ? ident : ctx.sourceFile;
   const checker = ctx.typeChecker;
   try {
-    const binding = checker
-      .getSymbolsInScope(location, ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === ident.text);
+    const binding = checker.resolveName(ident.text, location, ts.SymbolFlags.Alias, false);
     return binding ? skipAlias(checker, binding) : undefined;
   } catch (error) {
     ctx.reportWarning(
@@ -2456,6 +2477,7 @@ export function tryRewriteOpaqueMethodCall(
   const companionModule = companionModuleSpecifier(ctx, entry, standaloneFnName);
   const declaredIn = entry.declarationFile && ctx.program.getSourceFile(entry.declarationFile);
   if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
+    recordProjectRead(); // An entry of the package can export it later, which this file doesn't see.
     ctx.reportError(
       node,
       `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +
