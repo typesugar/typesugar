@@ -226,6 +226,18 @@ const f = (t: ${outer}) => { return seq: { t << xs; } yield: { ${call} }; };
     expect(code).toContain(expected);
   });
 
+  it("the error for a type without an instance names the type of the bound value", () => {
+    const { diagnostics } = transformShared(`${NAMED}
+declare class Admin extends User { readonly level: number; }
+declare const t: User;
+declare const admins: Admin[];
+const r = seq: { t << admins; } yield: { one(t) };
+`);
+    expect(diagnostics.map((d) => d.message)).toEqual([
+      expect.stringContaining("No instance found for `Show<Admin>`"),
+    ]);
+  });
+
   it("only a copy that would have the hidden variable's type isn't made", () => {
     const { code } = transformShared(`${NO_ANY}
 /** @impl Show<string> */

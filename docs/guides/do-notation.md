@@ -414,12 +414,12 @@ loadConfig().then((config) =>
 
 Built-in `FlatMap` instances:
 
-| Type            | Method Used                                                      |
-| --------------- | ---------------------------------------------------------------- |
-| `Array`         | `.flatMap()` / `.map()`                                          |
-| `Promise`       | `.then()`                                                        |
-| `Iterable`      | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
-| `AsyncIterable` | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
+| Type                       | Method Used                                                      |
+| -------------------------- | ---------------------------------------------------------------- |
+| `Array`, `readonly` or not | `.flatMap()` / `.map()`                                          |
+| `Promise`                  | `.then()`                                                        |
+| `Iterable`                 | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
+| `AsyncIterable`            | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
 
 From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
@@ -431,7 +431,7 @@ Iterables and async iterables have no `.flatMap` method, so the comprehension ca
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `Promise`                        | `Promise.all([...]).then(([a,b,c]) => expr)`                                     |
 | `AsyncIterable`                  | Collect each via async iteration, then `Promise.all`                             |
-| `Array`                          | Cartesian product: `as.flatMap(a => bs.map(b => expr))`                          |
+| `Array`, `readonly` or not       | Cartesian product: `as.flatMap(a => bs.map(b => expr))`                          |
 | `Iterable`                       | Collect to arrays, then cartesian product                                        |
 | `Effect`                         | `Effect.map(Effect.all([...]), ([a,b,c]) => expr)`                               |
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |

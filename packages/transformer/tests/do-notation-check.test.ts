@@ -186,6 +186,29 @@ const inside = seq: { values << [[7, 7]]; r << (par: { a << [1]; b << ["z"]; } y
 console.log(r.join(), nested.join(), inside.join());`,
     "12,12,13,13,22,22,23,23 1z3 1z2",
   ],
+  "readonly-arrays": [
+    `${DO}const n: readonly number[] = [1, 2], s: ReadonlyArray<string> = ["yy"];
+const both = par: { a << n; b << s; } yield: { a + b.length };
+const chained = seq: { a << n; if (a > 1) {} b << s; } yield: { a + b.length };
+const t = { xs: [1] };
+const hidden = seq: { t << [{ xs: n }]; u << (seq: { v << t.xs; } yield: { v + 1 }); } yield: { u };
+console.log(both.join(), chained.join(), hidden.join(), t.xs.length);`,
+    "3,4 4 2,3 1",
+  ],
+  // The order of the runtime instance, whatever the lengths.
+  "array-lengths": [
+    `${DO}import { parCombineArray } from "@typesugar/std/syntax/do";
+const upTo = (k: number, from: number) => Array.from({ length: k }, (_, i) => from + i);
+const lengths = [0, 1, 2, 3];
+const wrong: string[] = [];
+for (const i of lengths) for (const j of lengths) for (const k of lengths) {
+  const [xs, ys, zs] = [upTo(i, 0), upTo(j, 10), upTo(k, 20)];
+  const is = par: { x << xs; y << ys; z << zs; } yield: { [x, y, z] };
+  if (JSON.stringify(is) !== JSON.stringify(parCombineArray.all([xs, ys, zs]))) wrong.push([i, j, k].join());
+}
+console.log("wrong:", wrong.length);`,
+    "wrong: 0",
+  ],
   iterables: [
     `${DO}const n: Iterable<number> = new Set([1, 2]);
 const s: Iterable<string> = new Set(["yy"]);

@@ -22,6 +22,9 @@ import {
   comprehensionBindSource,
   getDoInstanceModule,
   namesBoundAround,
+  resolveDoNotationInstance,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
@@ -354,7 +357,29 @@ export function kindOfBind(
     );
     return undefined;
   }
-  return { brand, type };
+  return (type && arrayInsteadOf(ctx, type, brand)) ?? { brand, type };
+}
+
+/**
+ * `Array`, where `type` is a `ReadonlyArray` that no instance in scope is for: it then gets the instance
+ * that a mutable array gets. Either typeclass counts, so that a file's own instance for readonly arrays
+ * is never mixed with one for `Array`.
+ */
+function arrayInsteadOf(
+  ctx: MacroContext,
+  type: ts.Type,
+  brand: string
+): { brand: string; type: ts.Type | undefined } | undefined {
+  const checker = ctx.typeChecker;
+  // The checker's own test, of the declarations: it is true for `Array` and `ReadonlyArray` alone.
+  if (brand === "Array" || !checker.isArrayType(type)) return undefined;
+  const hasInstance = [STD_FLATMAP, STD_PAR_COMBINE].some((typeclass) =>
+    resolveDoNotationInstance(ctx, typeclass, brand, undefined, undefined, type)
+  );
+  if (hasInstance) return undefined;
+  // The global one, by its declaration: a file may have a class `Array`, with an instance.
+  const array = checker.resolveName("Array", undefined, ts.SymbolFlags.Interface, false);
+  return { brand: "Array", type: array && checker.getDeclaredTypeOfSymbol(array) };
 }
 
 /** The type constructor that the syntax of `expr` shows, and a warning, when the checker threw `error`. */
