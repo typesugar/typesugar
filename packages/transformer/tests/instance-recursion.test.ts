@@ -99,16 +99,24 @@ export const same = [
   it.each([
     [
       "a derived one that a generic one needs",
+      "Set<Late>",
       "/** @derive(Eq) */ export interface Late { n: number }",
-      "Late.Eq",
+      "Late.Eq is made at",
+    ],
+    [
+      "a derived one that a generic one needs after another",
+      "Map<string, Late>",
+      "/** @derive(Eq) */ export interface Late { n: number }",
+      "Late.Eq is made at",
     ],
     [
       "a constant that a generic one needs",
+      "Set<Late>",
       `export interface Late { n: number }\n/** @impl */ export const eqLate: Eq<Late> = ${ALWAYS_EQUAL};`,
       "eqLate",
     ],
-  ])("is refused for %s", (_, declaration, instance) => {
-    const { said } = expanded(`export const it = summon<Eq<Set<Late>>>();\n${declaration}\n`);
+  ])("is refused for %s", (_, type, declaration, instance) => {
+    const { said } = expanded(`export const it = summon<Eq<${type}>>();\n${declaration}\n`);
     expect(said).toContain("[TS9001]");
     expect(said).toContain(instance);
     expect(said).toMatch(/Move/i);

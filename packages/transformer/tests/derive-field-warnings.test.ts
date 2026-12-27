@@ -4,7 +4,7 @@
  * that decided, and the way out.
  */
 import { describe, it, expect } from "vitest";
-import { ALWAYS_EQUAL as EQ, saidIn, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL as EQ, mainOf, saidIn, type Files } from "./external-types-harness.js";
 
 /** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
 function said(code: string, others: Files = {}): string[] {
@@ -389,5 +389,20 @@ describe("TS9109: Eq uses an instance for a field, and Hash doesn't", () => {
 /** @derive(Eq, Hash) */ interface Key { name: string }
 /** @derive(Eq) */ interface Only { name: string }`);
     expect(codes.filter((d) => d.includes("TS9109"))).toEqual([]);
+  });
+});
+
+describe("the help for a field that a derive refuses", () => {
+  it.each(["Ord", "Hash", "Show"])("%s doesn't ask for an instance that it wouldn't use", (tc) => {
+    const derive = (type: string): string =>
+      mainOf({
+        "main.ts": `import type { ${tc} } from "typesugar";
+class Money { constructor(readonly cents: number) {} }
+/** @derive(${tc}) */ export interface Order { at: ${type} }
+`,
+      }).said;
+    expect(derive("Money")).toContain("[TS9106]");
+    expect(derive("Money")).not.toContain("Declare one");
+    expect(derive("Money[]")).toContain(`: ${tc}<Money[]> = …`);
   });
 });
