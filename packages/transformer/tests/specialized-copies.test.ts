@@ -1285,6 +1285,16 @@ import { eqId, Inner } from "./lib.js";
 export const out = [alias.shown(null, eqId), alias.Inner.size(1, eqId)];`;
     expect(resultOf(main)).toEqual(["-", 20]);
   });
+  it("which isn't the reason for a member of its interface", () => {
+    const t = transformAll({
+      "lib.ts": `${lib}\nexport interface Shows { show<A>(a: A, E: Same<A>): boolean }`,
+      "main.ts": `import { eqId, type Shows } from "./lib.js";
+const own: Shows = { show: (a, E) => E.equals(a, a) };
+export const out = own.show(1, eqId);`,
+    });
+    const [said] = t.diagnostics["main.ts"].filter((d) => d.includes("TS9602"));
+    expect(said).toContain("Declare it as a const arrow function");
+  });
   it("also where this file has a number at the same place", () => {
     const main = `/*${"1".repeat(1000)}*/ ${uses}export const out = [Inner.size(1, eqId), all.Inner.size(1, eqId)];`;
     expect(resultOf(main)).toEqual([20, 20]);

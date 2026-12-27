@@ -996,8 +996,8 @@ function resolveBodyFromSymbol(
 
 /**
  * Is the function that `fnExpr` names declared in another file, so that it isn't copied
- * ({@link resolveBodyFromSymbol})? Only words TS9602's reason, so a checker failure is a no: the
- * same lookup has already warned in resolveAutoSpecFunctionBody.
+ * ({@link resolveBodyFromSymbol})? A member of an interface says nothing of where its function is.
+ * This only decides what TS9602 says, so a checker failure is a no.
  */
 function isFromAnotherFile(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
   if (isSyntheticNode(fnExpr)) return false;
@@ -1009,7 +1009,9 @@ function isFromAnotherFile(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): 
     // Of a module that the host can't resolve, only the import is known.
     if (!symbol.declarations?.length) return isAlias;
     const file = ts.getOriginalNode(fnExpr).getSourceFile();
-    return symbol.declarations.every((decl) => decl.getSourceFile() !== file);
+    return symbol.declarations.every(
+      (decl) => decl.getSourceFile() !== file && !ts.isTypeElement(decl)
+    );
   } catch {
     return false;
   }
@@ -2019,8 +2021,8 @@ export function tryAutoSpecialize(
         node,
         fnName,
         isElsewhere
-          ? `the function is declared in another file, and only one of the same file is ` +
-              `specialized (its body could reference that module's private helpers). ` +
+          ? `the function is declared in another file, and only a function of the file with the ` +
+              `call is specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
           : isWrittenAsMethod(ctx.typeChecker, markerNode)
             ? `a call written as a method isn't specialized. For a hot path, declare the ` +
