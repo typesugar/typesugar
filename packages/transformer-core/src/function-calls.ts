@@ -195,8 +195,8 @@ interface Start {
 interface WrittenInstance {
   readonly name: string;
   readonly text: string;
-  /** For a generic one without its type arguments: those, and the text with them. */
-  readonly inferred?: { readonly types: string; readonly text: string };
+  /** For a generic one: are its type arguments in the text? */
+  readonly hasTypes?: boolean;
 }
 
 /** The calls of a file that are written in another way, by the text that they were found in. */
@@ -320,7 +320,12 @@ class CallsOfFile {
       const after = search.instancesFor(node, before);
       const textOf = (all?: readonly WrittenInstance[]) => all?.map(({ text }) => text).join();
       if (textOf(after) === textOf(before)) continue;
-      this.count(call);
+      // Adding its types to an instance comes once after such a change: the rounds end without counting it.
+      const addsTypes = after?.every(({ name, text, hasTypes }, i) => {
+        const old = before?.[i];
+        return text === old?.text || (name === old?.name && hasTypes && !old.hasTypes);
+      });
+      if (!addsTypes) this.count(call);
       if (after && this.canChange(call)) this.instances.set(call, after);
       else this.instances.delete(call);
       isChanged = true;
@@ -637,32 +642,21 @@ class CallSearch {
     // An instance that isn't known yet, for TypeScript to infer nothing from.
     const open = isJavaScript(this.file) ? "/** @type {never} */ (undefined)" : "undefined!";
     const instances = decidingInstances(this.askingAs(), call);
-    // TypeScript has made one of `before` for other types than it was found for. What the call asks for now
-    // is by that one, so what there was goes in, with its types.
-    const isOther = before.map(({ inferred, name }, i) => {
-      const one = instances[i];
-      const isSame = one && "instance" in one && this.nameOfInstance(one.instance, call) === name;
-      return inferred && !(isSame && one.generic?.made === inferred.types);
-    });
-    if (isOther.includes(true)) {
-      return before.map((one, i) =>
-        isOther[i] ? { name: one.name, text: one.inferred!.text } : one
-      );
-    }
     const written = instances.flatMap((one, i): readonly WrittenInstance[] => {
       if (!one) return [{ name: "undefined", text: "undefined" }];
       if ("parameter" in one) return [{ name: one.parameter, text: one.parameter }];
       const name = this.nameOfInstance(one.instance, call);
       if (name === undefined) return [];
       if (!one.generic) return [{ name, text: name }];
-      const { needs, types } = one.generic;
+      const { needs, types, made } = one.generic;
       const args = `(${Array(needs).fill(open).join(", ")})`;
-      const text = name + args;
-      if (types === undefined || isJavaScript(this.file)) return [{ name, text }];
-      const inferred = { types, text: `${name}<${types}>${args}` };
-      // Once they are written they stay, for the types that the call has by then.
-      const isWritten = before[i]?.name === name && !before[i].inferred;
-      return isWritten ? [{ name, text: inferred.text }] : [{ name, text, inferred }];
+      // TypeScript has made one for other types than the call asks for. Once they are written they
+      // stay, for the types that it asks for by then.
+      const isIn = before[i]?.name === name;
+      const hasTypes = isIn && types !== undefined && (before[i].hasTypes || made !== types);
+      return hasTypes && !isJavaScript(this.file)
+        ? [{ name, text: `${name}<${types}>${args}`, hasTypes }]
+        : [{ name, text: name + args }];
     });
     return written.length > 0 && written.length === instances.length ? written : undefined;
   }

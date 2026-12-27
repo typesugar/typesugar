@@ -23,56 +23,75 @@ export function filesThatMayAsk(program: ts.Program): FilesThatMayAsk {
   return may;
 }
 
+type Files = readonly ts.SourceFile[];
+
+/** Whether a file declares such a function, and what it saw then: its own imports, and the global files. */
+interface Answer {
+  readonly declares: boolean;
+  readonly imports: Files;
+  readonly globals: Files;
+}
+
+/** Kept from program to program: a dev server makes one for each file that it loads. */
+const answers = new WeakMap<ts.SourceFile, Answer>();
+
 function findFiles(program: ts.Program): FilesThatMayAsk {
+  const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
+  const globals = files.filter(declaresGlobally);
+  const imports = new Map(files.map((file) => [file, importedFiles(program, file)]));
+  const importers = new Map<ts.SourceFile, ts.SourceFile[]>(files.map((file) => [file, []]));
+  imports.forEach((all, file) => all.forEach((imported) => importers.get(imported)?.push(file)));
+  /** `start`, and all who see one of them, also through others. */
+  const whoSee = (start: Files): ReadonlySet<ts.SourceFile> => {
+    const found = new Set(start);
+    // A set also gives what is added while it is gone through.
+    for (const file of found) {
+      if (globals.includes(file)) return new Set(files);
+      importers.get(file)!.forEach((importer) => found.add(importer));
+    }
+    return found;
+  };
+
+  const changed = files.filter((file) => {
+    const answer = answers.get(file);
+    return (
+      !answer || !isSame(answer.imports, imports.get(file)!) || !isSame(answer.globals, globals)
+    );
+  });
   const checker = program.getTypeChecker();
-  const declare = program
-    .getSourceFiles()
-    .filter((file) => takesDecidingInstance(checker, functionsToAsk(program, file)));
-  if (declare.length === 0) return () => false;
-  const importers = importersIn(program);
-  const found = new Set(declare);
-  // A set also gives what is added while it is gone through.
-  for (const file of found) {
-    if (declaresGlobally(file)) return () => true;
-    importers.get(file)?.forEach((importer) => found.add(importer));
+  for (const file of whoSee(changed)) {
+    const declares = takesDecidingInstance(checker, functionsToAsk(file));
+    answers.set(file, { declares, imports: imports.get(file)!, globals });
   }
+  const found = whoSee(files.filter((file) => answers.get(file)!.declares));
   return (file) => found.has(file);
 }
 
-/** The files that import each file. */
-function importersIn(program: ts.Program): ReadonlyMap<ts.SourceFile, readonly ts.SourceFile[]> {
-  const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
-  for (const file of program.getSourceFiles()) {
-    for (const specifier of importsOf(file)) {
-      const name = importedFile(program, file, specifier);
-      const imported = name === undefined ? undefined : program.getSourceFile(name);
-      if (!imported) continue;
-      const all = importers.get(imported);
-      if (all) all.push(file);
-      else importers.set(imported, [file]);
-    }
-  }
-  return importers;
+const isSame = (a: Files, b: Files): boolean =>
+  a === b || (a.length === b.length && a.every((file, i) => file === b[i]));
+
+function importedFiles(program: ts.Program, file: ts.SourceFile): Files {
+  return importsOf(file).flatMap((specifier) => {
+    const name = importedFile(program, file, specifier);
+    return (name !== undefined && program.getSourceFile(name)) || [];
+  });
 }
 
-/** Has `file` something for files that don't import it: `declare global`, `declare module`, or a script? */
+/** Has `file` something for files that don't import it: a script, `declare global`, `declare module`, `export as namespace`? */
 function declaresGlobally(file: ts.SourceFile): boolean {
   if (!ts.isExternalModule(file)) return true;
   return file.statements.some(
     (st) =>
-      ts.isModuleDeclaration(st) &&
-      (ts.isStringLiteral(st.name) || !!(st.flags & ts.NodeFlags.GlobalAugmentation))
+      ts.isNamespaceExportDeclaration(st) ||
+      (ts.isModuleDeclaration(st) &&
+        (ts.isStringLiteral(st.name) || !!(st.flags & ts.NodeFlags.GlobalAugmentation)))
   );
 }
 
 const functionsOf = new WeakMap<ts.SourceFile, readonly ts.SignatureDeclaration[]>();
 
 /** The functions of `file` that can have an implicit parameter, as far as their syntax says. */
-function functionsToAsk(
-  program: ts.Program,
-  file: ts.SourceFile
-): readonly ts.SignatureDeclaration[] {
-  if (program.isSourceFileDefaultLibrary(file)) return [];
+function functionsToAsk(file: ts.SourceFile): readonly ts.SignatureDeclaration[] {
   let functions = functionsOf.get(file);
   if (!functions) {
     const found: ts.SignatureDeclaration[] = [];

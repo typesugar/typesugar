@@ -607,21 +607,38 @@ export function implicitRequests(
    * The type that the arguments themselves have for `parameter`, where `actual` is another one because
    * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
    * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
-   * `Round`). That matters for the first type, which finds the instance.
+   * `Round`). That matters for the first type, which finds the instance, also where it is a `T[]`.
    */
-  const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
-    if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
-    if (callExpr.typeArguments) return undefined;
+  const ownType = (wanted: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || callExpr.typeArguments) return undefined;
+    if (!isFirst && !own.includes(wanted)) return undefined;
+    const types = own.includes(wanted) ? typesFor(wanted) : typesOfWhole(wanted, actual);
+    if (types.includes(actual)) return undefined;
+    return (
+      sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
+    );
+  };
+  /** What the arguments have in the places of `parameter`. */
+  const typesFor = (parameter: ts.Type): ts.Type[] => {
     const types: ts.Type[] = [];
     for (const { declared, arg } of evidence(parameter).from) {
       matchTypeParameters(checker, declared, checker.getTypeAtLocation(arg), (p, type, taken) => {
         if (p === parameter && type && !taken) types.push(type);
       });
     }
-    if (types.includes(actual)) return undefined;
-    return (
-      sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
-    );
+    return types;
+  };
+  /** The types of the arguments for `wanted` itself, such as `T[]`, that are an array as `actual` is. */
+  const typesOfWhole = (wanted: ts.Type, actual: ts.Type): ts.Type[] => {
+    const args = new Set<ts.Expression>();
+    matchTypeParameters(checker, wanted, undefined, (p) => {
+      if (!own.includes(p)) return;
+      evidence(p).from.forEach(({ declared, arg }) => declared === wanted && args.add(arg));
+    });
+    const targetOf = (type: ts.Type) => (isTypeReference(type) ? type.target : undefined);
+    const target = targetOf(actual);
+    const types = [...args].map((arg) => checker.getTypeAtLocation(arg));
+    return target ? types.filter((type) => targetOf(type) === target) : [];
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
@@ -720,7 +737,8 @@ function narrower(
   if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
   const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
   const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
-  const widest = bases.find((type) => bases.every((other) => goes(other, type)));
+  // Where they don't go together, TypeScript takes the first, and refuses the others.
+  const widest = bases.find((type) => bases.every((other) => goes(other, type))) ?? bases[0];
   return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 

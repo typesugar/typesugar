@@ -357,8 +357,55 @@ export const instances = [setRecord, listBox, mapHandler, listSink];
     expect(errorsOf(SINKS + code)).toEqual([]);
   });
 
+  // The first round doesn't have the type of `out(box)` yet.
+  describe("and an argument gets its type from another call", () => {
+    const BOX = `${SINKS}
+class Box<A> { constructor(readonly value: A) {} }
+/** @typeclass */ interface Out<C, A> { out(c: C): A }
+/** @impl */ function boxOut<A>(): Out<Box<A>, A> { return { out: (c) => c.value }; }
+/** @impl */ function listOut<A>(): Out<A[], A> { return { out: (c) => c[0] }; }
+function out<C, A>(c: C, O: Out<C, A> = implicit()): A { return O.out(c); }
+function headOf<T, R>(c: T[], O: Out<T[], R> = implicit()): R { return O.out(c); }
+function keyed<K, V>(m: Map<K, V>, k: K, other: V, G: Get<Map<K, V>, K, V> = implicit()): V { return G.get(m, k) ?? other; }
+/** @extension */ function twice(n: number): number { return n * 2; }
+/** @impl */ function boxAll<A>(): Ordered<Box<A>, A[]> { return { order: (c) => [c.value] }; }
+/** @extension */ function opened<C, O>(c: C, O: Ordered<C, O> = implicit()): O { return O.order(c); }
+const box = new Box(1), one = out(box), two = out(new Box(one));
+export const more = [boxOut, listOut, boxAll, twice, opened, one, two, keyed, out, headOf];
+`;
+    it.each([
+      "const a: number = headOf([out(box)]); a; push([out(box)], 1); pushAny([out(box)], 1);",
+      "headOf([(1).twice()]).toFixed(); headOf([two]).toFixed();",
+      "out([{ one, two }]).two.toFixed();",
+      "const a: number = keyed(new Map([[one, two]]), 1, out(box)); a;",
+      "put(new Set([two]), one);",
+      "const a: number[][][] = new Box(new Box(new Box(1).opened()).opened()).opened(); a;",
+      "const a: number[][][] = opened(new Box(opened(new Box(opened(new Box(1)))))); a;",
+      `const a = new Box(1).opened(), b = new Box(a).opened(), c = new Box(b).opened(), d = new Box(c).opened();
+const e: number[][][][][] = new Box(d).opened(); e;`,
+    ])("isn't one: %s", (code) => {
+      expect(errorsOf(BOX + code)).toEqual([]);
+    });
+    it.each([
+      ["const a: string = headOf([(1).twice()]); a;", "is not assignable to type 'string'"],
+      ["headOf([(1).twice()]).nope;", "Property 'nope' does not exist on type 'number'"],
+      [`pushAny([out(box)], "text");`, "`string` where `listSink()` has `number`"],
+      [`pushAny([(1).twice()], "text");`, "`string` where `listSink()` has `number`"],
+      [`put(new Set([two]), "text");`, "`string` where `setSink()` has `number`"],
+      [`keyed(new Map([[one, two]]), 1, "text");`, "'string' is not assignable to parameter"],
+    ])("is an error: %s", (code, message) => {
+      const errors = errorsOf(BOX + code);
+      expect(errors, errors.join("\n")).toHaveLength(1);
+      expect(errors[0]).toContain(message);
+    });
+  });
+
   it("is TypeScript's own error where it has one", () => {
     for (const [code, message] of [
+      [
+        `both(set, new Set(["a"]), 1);`,
+        "'Set<string>' is not assignable to parameter of type 'Set<number>'",
+      ],
       ["const order: number = orderOf(set); order;", "is not assignable to type 'number'"],
       ["const order: Order<string> = orderOf(set); order;", "to type 'Order<string>'"],
       [`push([1], "text");`, "Argument of type 'string'"],
@@ -368,11 +415,6 @@ export const instances = [setRecord, listBox, mapHandler, listSink];
       expect(errors, errors.join("\n")).toHaveLength(1);
       expect(errors[0]).toContain(message);
     }
-  });
-  it("is both, where TypeScript refuses the instance too", () => {
-    const errors = errorsOf(`${SINKS}both(set, new Set(["a"]), "text");`);
-    expect(errors[0]).toContain("[TS9014] This call has `Set<string>`");
-    expect(errors[1]).toContain("Argument of type 'Set<string>'");
   });
 });
 
@@ -456,6 +498,28 @@ export const out: number = runOn(picked);
       "rounds",
       { "runs.ts": runs, "main.ts": main },
       { noUnusedLocals: true }
+    );
+    expect(failed, output).toBe(false);
+  });
+
+  // The guide says so: `setSink<Hidden>()` can't be written there, and JavaScript has no types to write.
+  it("a call whose instance can't be given its types takes what TypeScript takes", async () => {
+    const sink = `import { implicit, type Implicit } from "typesugar";
+/** @typeclass */ export interface Sink<C, A> { add(c: C, a: A): void }
+/** @impl */ export function setSink<A>(): Sink<Set<A>, A> { return { add: (c, a) => void c.add(a) }; }
+export function put<C, A>(c: C, a: A, S: Implicit<Sink<C, A>> = implicit()): void { S.add(c, a); }
+class Hidden { secret = 1 }
+export const hidden = new Set([new Hidden()]);
+`;
+    const main = `import { hidden, put } from "./sink.js";
+put(hidden, [...hidden][0]);
+put(hidden, "text");
+`;
+    const js = `import { put } from "./sink.js"; put(new Set([1]), 2); put(new Set([1]), "text");`;
+    const { output, failed } = await checked(
+      "unnamed",
+      { "sink.ts": sink, "main.ts": main, "script.js": js },
+      { checkJs: true }
     );
     expect(failed, output).toBe(false);
   });
