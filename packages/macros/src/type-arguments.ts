@@ -53,24 +53,27 @@ export function holds(checker: ts.TypeChecker, type: ts.Type, flags: ts.TypeFlag
 
 /**
  * Where in `type` one of `flags` is, by the numbers of the parts: `.1.0` for the `unknown` in
- * `{ v: number; w: Box<unknown> }`. The same places in another program have the same numbers. The last one
- * is `more` where `type` has more parts than are looked at.
+ * `{ v: number; w: Box<unknown> }`. They are the same in another program, but for the order of a union.
+ * Ends with `more` where `type` has more parts than are looked at.
  */
 export function* placesOf(
   checker: ts.TypeChecker,
   type: ts.Type,
-  flags: ts.TypeFlags,
-  place = "",
-  seen = new Set<ts.Type>()
+  flags: ts.TypeFlags
 ): Generator<string, void> {
-  if (seen.size > 100) return yield "more";
-  if (type.flags & flags) return yield place;
-  if (seen.has(type) || hasNoTypeParameters(type)) return;
-  seen.add(type);
-  for (const [i, part] of partsOf(checker, type).entries()) {
-    yield* placesOf(checker, part, flags, `${place}.${i}`, seen);
-    if (seen.size > 100) return yield "more";
+  let count = 0;
+  /** A type can hold itself, so not into one of those that it is `inside`. */
+  function* walk(one: ts.Type, place: string, inside: readonly ts.Type[]): Generator<string, void> {
+    if (one.flags & flags) return yield place;
+    if (inside.includes(one) || hasNoTypeParameters(one)) return;
+    if (++count > 100) return yield "more";
+    const within = [...inside, one];
+    for (const [i, part] of partsOf(checker, one).entries()) {
+      yield* walk(part, `${place}.${i}`, within);
+      if (count > 100) return;
+    }
   }
+  yield* walk(type, "", []);
 }
 
 /** The types that `type` is made of: type arguments, or the types of its members and signatures. */

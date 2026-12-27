@@ -211,8 +211,10 @@ export class FunctionCalls {
   /** The files of `program` that have such calls. */
   private searchesIn(program: ts.Program): FileSearch[] {
     const searches: FileSearch[] = [];
-    for (const file of program.getSourceFiles()) {
-      if (!this.isProjectFile(file)) continue;
+    const files = program.getSourceFiles().filter(this.isProjectFile);
+    // Before anything else is asked: a file can have the type of another one's function.
+    for (const file of files) resolveInOrder(program.getTypeChecker(), file);
+    for (const file of files) {
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -273,7 +275,10 @@ class CallsOfFile {
   private readonly changeCounts = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
   private readonly instances = new Map<FillableCall, CallInstances>();
-  /** What isn't known of the arguments of a call with an instance in every call either: no call says it. */
+  /**
+   * The places in the arguments of a call that were still unknown when every call had its instances. No
+   * call can say them, so the call doesn't wait for them.
+   */
   private readonly neverKnown = new Map<FillableCall, readonly string[]>();
   /**
    * What a call seemed to need when its instances were last taken out, and the types that it had got
@@ -322,23 +327,11 @@ class CallsOfFile {
       );
       recordAddedText(search.file, { instances: new Map(counts), imports });
     }
-    if (this.mayNeed().length > this.instances.size) this.resolveDecided(search);
     const before = this.changed;
     this.changed = new Set();
     this.findCallees(search);
     this.findStarts(search);
     for (const call of before) this.addTypes(call, search);
-  }
-
-  /**
-   * Has TypeScript work out the calls with an instance, before others are asked about. It gives another type
-   * for `xs[0]` after `const xs = []; xs.push(first(ys))` if that is asked before it knows `first(ys)`.
-   */
-  private resolveDecided(search: CallSearch): void {
-    for (const call of this.instances.keys()) {
-      const node = this.nodeOf(call, search);
-      if (node) search.checker.getResolvedSignature(node);
-    }
   }
 
   /** The text for the next program, if it is another one than `search` has. */
@@ -618,6 +611,45 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
     }
     return takes;
   };
+}
+
+/**
+ * Has TypeScript work out the calls around a variable that gets its type from what is put in it, in
+ * their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
+ * says nothing, if it is asked about the second call before it knows the first.
+ */
+function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
+  for (const call of callsAroundUntyped(file)) checker.getResolvedSignature(call);
+}
+
+const aroundUntyped = new WeakMap<ts.SourceFile, readonly ts.CallLikeExpression[]>();
+
+/** The calls in the blocks that declare such a variable: `const xs = []`, or `let xs`. */
+function callsAroundUntyped(file: ts.SourceFile): readonly ts.CallLikeExpression[] {
+  let calls = aroundUntyped.get(file);
+  if (!calls) {
+    const blocks = new Set<ts.Node>();
+    forEachDescendant(file, (node) => {
+      if (ts.isVariableStatement(node) && node.declarationList.declarations.some(isUntyped)) {
+        blocks.add(node.parent);
+      }
+    });
+    const found = new Set<ts.CallLikeExpression>();
+    for (const block of blocks) {
+      forEachDescendant(block, (node) => {
+        // A function in it doesn't change what the variable holds here.
+        if (node !== block && ts.isFunctionLike(node)) return false;
+        if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
+      });
+    }
+    aroundUntyped.set(file, (calls = [...found]));
+  }
+  return calls;
+}
+
+function isUntyped({ name, type, initializer: value }: ts.VariableDeclaration): boolean {
+  if (type || !ts.isIdentifier(name)) return false;
+  return !value || (ts.isArrayLiteralExpression(value) && value.elements.length === 0);
 }
 
 const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();

@@ -121,7 +121,7 @@ import {
   type FillableCall,
   filledArguments,
   implicitCallTarget,
-  partsOfLiteral,
+  writtenParts,
   spreadWrittenOut,
   valueParameters,
   writtenArguments,
@@ -746,7 +746,7 @@ function takesTypesFromCall(arg: ts.Node): boolean {
   if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
     return arg.parameters.some((p) => !p.type);
   }
-  return !!partsOfLiteral(arg)?.some(takesTypesFromCall);
+  return !!writtenParts(arg)?.some(takesTypesFromCall);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */

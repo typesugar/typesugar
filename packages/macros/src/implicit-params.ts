@@ -44,7 +44,7 @@ export function writtenArguments(call: FillableCall): readonly ts.Expression[] {
  * What `value` is put together from where it is written: `f` and `1` in `{ on: f, at: 1 }`. Each gets
  * its type from the place of `value`, as `value` does. Undefined for one that isn't.
  */
-export function partsOfLiteral(value: ts.Node): readonly ts.Node[] | undefined {
+export function writtenParts(value: ts.Node): readonly ts.Node[] | undefined {
   if (ts.isObjectLiteralExpression(value)) return value.properties;
   if (ts.isPropertyAssignment(value)) return [value.initializer];
   if (ts.isArrayLiteralExpression(value)) return value.elements;

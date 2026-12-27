@@ -35,7 +35,7 @@ import {
   decidingArguments,
   type FillableCall,
   filledArguments,
-  partsOfLiteral,
+  writtenParts,
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";
@@ -94,7 +94,7 @@ const Unknown = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
  */
 export function unknownPlaces(checker: ts.TypeChecker, call: FillableCall): readonly string[] {
   return passedTypes(checker, call).flatMap((type, i) =>
-    type ? [...placesOf(checker, type, Unknown, `${i}`)] : []
+    type ? [...placesOf(checker, type, Unknown)].map((place) => i + place) : []
   );
 }
 
@@ -115,7 +115,7 @@ function passedTypes(
   call: FillableCall
 ): readonly (ts.Type | undefined)[] {
   const typesOf = (value: ts.Node): readonly (ts.Type | undefined)[] => {
-    const parts = partsOfLiteral(value);
+    const parts = writtenParts(value);
     if (parts) return parts.flatMap(typesOf);
     if (!ts.isFunctionLike(value)) return [checker.getTypeAtLocation(value)];
     const waits = value.parameters.some(
@@ -128,43 +128,73 @@ function passedTypes(
   const signature = decl && checker.getSignatureFromDeclaration(decl);
   // After a spread, which parameter an argument is for isn't known.
   if (!signature || args.some(ts.isSpreadElement)) return args.flatMap(typesOf);
-  const decides = decidingParameters(checker, signature);
-  return args.filter((_, i) => decides(i)).flatMap(typesOf);
+  return args.filter((_, i) => isDeciding(checker, signature, i)).flatMap(typesOf);
 }
 
-const decidingParametersOf = new WeakMap<ts.Signature, (index: number) => boolean>();
+/**
+ * Can what goes into the parameter at `index` say a type that an instance is for? `xs` and `f` can in
+ * `log<C, T, A>(ctx: C, xs: T[], f: (x: T) => A, S: Show<A> = implicit())`, and `ctx` can't. A call that
+ * waited for a `ctx` which is `any` would be asked too early, and again at the end.
+ */
+function isDeciding(checker: ts.TypeChecker, signature: ts.Signature, index: number): boolean {
+  const type = argumentType(checker, signature, index);
+  const own = type && typeParametersIn(checker, type);
+  const deciding = decidingTypeParameters(checker, signature);
+  return !own || !deciding || own.some((parameter) => deciding.has(parameter));
+}
+
+const decidingOf = new WeakMap<ts.Signature, ReadonlySet<ts.Type> | undefined>();
 
 /**
- * Whether what goes into a parameter of `signature` says a type that an instance is for: `xs` in
- * `log<C, A>(ctx: C, xs: A[], S: Show<A> = implicit())`, and not `ctx`.
+ * The type parameters that the implicit parameters of `signature` have, and those that can say
+ * something of one: `T` of `A` where both are in the type of one parameter, or `A` has a constraint
+ * or default with `T`. Undefined if TypeScript has to work out which those are.
  */
-function decidingParameters(
+function decidingTypeParameters(
   checker: ts.TypeChecker,
   signature: ts.Signature
-): (index: number) => boolean {
-  let decides = decidingParametersOf.get(signature);
-  if (!decides) {
-    /** Undefined if TypeScript has to work out which it has. */
-    const typeParametersOf = (type: ts.Type): ReadonlySet<ts.Type> | undefined => {
-      const found = new Set<ts.Type>();
-      let isAll = true;
-      const add = (parameter: ts.Type): void => void found.add(parameter);
-      const isOther = (): void => void (isAll = false);
-      matchTypeParameters(checker, type, undefined, add, false, 0, new Set(), isOther);
-      return isAll ? found : undefined;
-    };
-    const asked = signature.getDeclaration().parameters.flatMap((parameter) => {
+): ReadonlySet<ts.Type> | undefined {
+  if (decidingOf.has(signature)) return decidingOf.get(signature);
+  const { parameters } = signature.getDeclaration();
+  let isAll = true;
+  const parametersIn = (type: ts.Type | undefined): readonly ts.Type[] => {
+    const found = type && typeParametersIn(checker, type);
+    if (type && !found) isAll = false;
+    return found ?? [];
+  };
+  const deciding = new Set(
+    parameters.flatMap((parameter) => {
       const node = isImplicitParameter(parameter, checker) && typeclassNodeOf(parameter, checker);
-      return node ? [typeParametersOf(checker.getTypeFromTypeNode(node))] : [];
-    });
-    decides = (index) => {
-      const type = argumentType(checker, signature, index);
-      const has = type && typeParametersOf(type);
-      return !has || asked.some((types) => !types || [...types].some((one) => has.has(one)));
-    };
-    decidingParametersOf.set(signature, decides);
+      return node ? parametersIn(checker.getTypeFromTypeNode(node)) : [];
+    })
+  );
+  const linked = [
+    ...parameters.map((_, i) => [argumentType(checker, signature, i)]),
+    ...(signature.typeParameters ?? []).map((parameter) => [
+      parameter,
+      parameter.getConstraint(),
+      checker.getDefaultFromTypeParameter(parameter),
+    ]),
+  ].map((types) => types.flatMap(parametersIn));
+  for (let size = -1; size !== deciding.size; ) {
+    size = deciding.size;
+    for (const group of linked) {
+      if (group.some((one) => deciding.has(one))) group.forEach((one) => deciding.add(one));
+    }
   }
-  return decides;
+  const result = isAll ? deciding : undefined;
+  decidingOf.set(signature, result);
+  return result;
+}
+
+/** Undefined if TypeScript has to work out which they are, as for a conditional type. */
+function typeParametersIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] | undefined {
+  const found = new Set<ts.Type>();
+  let isAll = true;
+  const add = (parameter: ts.Type): void => void found.add(parameter);
+  const isOther = (): void => void (isAll = false);
+  matchTypeParameters(checker, type, undefined, add, false, 0, new Set(), isOther);
+  return isAll ? [...found] : undefined;
 }
 
 function isKnown(checker: ts.TypeChecker, type: ts.Type): boolean {

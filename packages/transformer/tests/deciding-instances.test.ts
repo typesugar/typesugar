@@ -3,7 +3,9 @@
  * `nodeList(links)` with a `GraphLike<Links, number, Link>`. TypeScript is given the call with the
  * instance in it, so it knows what the call gives. The output has the instance once, as before.
  */
+import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import { type FillableCall, unknownPlaces } from "@typesugar/macros";
 import * as std from "@typesugar/std";
 import * as path from "node:path";
 import { transformCode } from "@typesugar/transformer-core";
@@ -848,6 +850,12 @@ function nextIn<A, R>(o: { ctx: unknown; a: A }, N: Next<A, R> = implicit()): R 
 const box = <A>(a: A) => ({ ctx, a: new Box(a) });
 function kindOf<A, R>(ctx: unknown, a: A[], f: (r: R) => void, K: Kind<Box<A>, R> = implicit()): R { return K.kind(new Box(a[0]!)); }
 /** @impl */ const kindOfNum: Kind<Box<"num">, "num"> = { kind: () => "num" };
+const bx = <A>(a: A) => new Box(a);
+function kindBy<T, A, R>(t: T, f: (t: T) => A, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
+type Make<T, A> = (t: T) => A;
+function kindMade<T, A, R>(t: T, f: Make<T, A>, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
+function kindIn<T, A, R>(t: T, o: { make(t: T): A }, K: Kind<A, R> = implicit()): R { return K.kind(o.make(t)); }
+function kindBoxed<T, A = Box<T>, R = unknown>(t: T, K: Kind<A, R> = implicit()): R { return K.kind(new Box(t) as never); }
 declare const ctx: any;
 const nums: number[] = [1];
 export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kindOfNum];
@@ -876,8 +884,17 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       "last; const got = kindOf(ctx, [1], (r) => void r); const last = kindOf(ctx, [got], (r) => void r);",
       "next(ctx, new Box({ a, b, c, d, e })); const a = next(ctx, new Box(1)), b = next(ctx, new Box(a)), c = next(ctx, new Box(b)), d = next(ctx, new Box(c)), e = next(ctx, new Box(d));",
       "nextIn(box({ a, b, c, d, e })); const a = nextIn(box(1)), b = nextIn(box(a)), c = nextIn(box(b)), d = nextIn(box(c)), e = nextIn(box(d));",
-      // TypeScript says something else of this one where it's asked about before what is pushed.
+      // An argument says the type that the instance is for by another parameter.
+      "kindBy(first(nums), bx)",
+      "kindBy(o.v, bx); const o = { v: first(nums) };",
+      "kindMade(first(nums), bx)",
+      "kindIn(first(nums), { make: bx })",
+      "kindBoxed(first(nums))",
+      // TypeScript says something else of these where it's asked about before what is pushed.
       "pushed(); function pushed() { const xs = []; xs.push(first(nums)); return kind(new Box(xs[0]!)); }",
+      "two(); function two() { const xs = []; xs.push(first(nums)); xs.push(next(ctx, new Box(xs[0]!))); return kind(new Box(xs[1]!)); }",
+      "late(); function late() { let xs; xs = []; xs[0] = first(nums); xs[1] = next(ctx, new Box(xs[0]!)); return kind(new Box(xs[1]!)); }",
+      "byHand(); function byHand() { const xs = []; xs.push(first(nums, arrFirst())); xs.push(next(ctx, new Box(xs[0]!), nextNum)); return kind(new Box(xs[1]!)); }",
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",
       "destructured(new Box(first(nums))); const { kind: destructured } = first([{ kind }]);",
@@ -890,6 +907,18 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       ).toEqual([]);
     });
   });
+});
+
+it("the places of an argument that aren't known: each one of a type that it has twice", () => {
+  const main = `interface Box<A> { v: A; inner?: Box<A> }
+declare const f: any;
+declare const o: { ctx: Box<unknown>; n: Box<number>; a: Box<unknown> };
+f(o);`;
+  const program = createProgram({ "main.ts": main });
+  const last = program.getSourceFile(path.join(ROOT, "main.ts"))!.statements.at(-1);
+  const { expression: call } = last as ts.ExpressionStatement;
+  const places = unknownPlaces(program.getTypeChecker(), call as FillableCall);
+  expect(places).toEqual(["0.0.0", "0.2.0"]);
 });
 
 describe("a type that stays unknown", () => {
