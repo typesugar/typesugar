@@ -52,8 +52,6 @@ interface LabelRewrite extends TextRewrite {
 
 type LabelRewrites = ReadonlyMap<string, LabelRewrite>;
 
-const isRewritten = ({ source, original }: TextRewrite): boolean => source !== original;
-
 /**
  * Both rewrites of `program`'s files: the last program, and what was done to each file.
  * `labels` go to the next call as `known`, by `watch`, whose program then has their texts already.
@@ -76,47 +74,47 @@ export function rewriteProgramTexts(
 
 /**
  * Rewrites every source file of `program` that uses a label it imports in expression
- * position. An import below a block in a template only shows in the program with the
- * rewritten text, so this goes on until none has a new file.
+ * position. An import or export below a block in a template only shows in the program with the
+ * rewritten text, and can give a file other labels, so this goes on until no text changes.
  */
 function rewriteProgramLabelExpressions(
   program: ts.Program,
   resolve: (fileName: string) => string,
   rebuild: Rebuild,
   verbose?: boolean,
-  known?: LabelRewrites
+  known: LabelRewrites = new Map()
 ): RewrittenProgram & { readonly rewrites: LabelRewrites } {
-  const rewrites = new Map<string, LabelRewrite>();
-  const seen = new Set<string>();
   let isPrepared = false;
-  for (;;) {
+  const given = new Set<string>();
+  for (let last = known; ; ) {
+    const rewrites = new Map<string, LabelRewrite>();
     const found = new Map<string, LabelRewrite>();
     for (const sf of program.getSourceFiles()) {
       if (!isProjectSource(program, sf)) continue;
       const resolved = resolve(sf.fileName);
-      if (seen.has(resolved)) continue;
-      seen.add(resolved);
-      const last = known?.get(resolved);
-      if (last?.source === sf.text) {
-        const syntax = labelExpressionSyntaxOf(sf, program, verbose, last.original);
-        if (isSameSyntax(syntax, last.syntax)) rewrites.set(resolved, last);
-        // Also where that leaves nothing to rewrite: the program has the text for the old labels.
-        else found.set(resolved, rewriteLabelExpressions(last.original, sf.fileName, syntax));
-        continue;
-      }
-      if (!mayHaveLabelExpression(program, sf)) continue;
+      let rewrite = last.get(resolved);
+      if (rewrite?.source !== sf.text) rewrite = undefined;
+      if (!rewrite && !mayHaveLabelExpression(program, sf)) continue;
       // All of them: a label can come through a file of the project that alone imports its package.
       if (!isPrepared) loadMacroPackages(program, verbose);
       isPrepared = true;
-      const syntax = labelExpressionSyntaxOf(sf, program, verbose);
-      const rw = rewriteLabelExpressions(sf.text, sf.fileName, syntax);
-      if (isRewritten(rw) || rw.diagnostics.length > 0) found.set(resolved, rw);
+      const text = rewrite?.original ?? sf.text;
+      const syntax = labelExpressionSyntaxOf(sf, program, verbose, text);
+      if (!rewrite || !isSameSyntax(syntax, rewrite.syntax)) {
+        const next = rewriteLabelExpressions(text, sf.fileName, syntax);
+        const id = `${resolved}\0${next.source}`;
+        // An import that only one of two texts shows could take the file back and forth for ever.
+        if (!rewrite || !given.has(id)) {
+          rewrite = next;
+          if (next.source !== sf.text) found.set(resolved, next);
+          given.add(id);
+        }
+      }
+      rewrites.set(resolved, rewrite);
     }
-    for (const [resolved, rw] of found) rewrites.set(resolved, rw);
-    const isOld = ([resolved, rw]: [string, LabelRewrite]): boolean =>
-      isRewritten(rw) || known?.get(resolved) !== undefined;
-    if (![...found].some(isOld)) return { program, rewrites };
+    if (found.size === 0) return { program, rewrites };
     program = rebuild(found, program);
+    last = rewrites;
   }
 }
 

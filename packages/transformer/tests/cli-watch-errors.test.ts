@@ -741,6 +741,79 @@ export const plain: string = 1;
     await watch.expect(["use.ts TS2322"]);
   }, 60_000);
 
+  it("after a module gives the label of a macro package that nothing has loaded yet", async () => {
+    begin({}, { files: {} });
+    for (const name of ["one", "two"]) {
+      const folder = path.join(dir, name);
+      fs.mkdirSync(folder);
+      const macros = { macros: "./macros.cjs" };
+      const texts = {
+        "package.json": JSON.stringify({ name, types: "./index.d.ts", typesugar: macros }),
+        "index.d.ts": `/** @syntax-labels ten */
+export declare const marker: true;
+export declare const ten: 1;
+`,
+        "macros.cjs": `const expandExpression = ({ factory }) => factory.createNumericLiteral(10);
+exports.__typesugar_macros__ = [{ kind: "labeled-block", name: "ten", module: "${name}", label: "ten", syntaxModule: "${name}", description: "", expandExpression }];
+`,
+      };
+      for (const [file, text] of Object.entries(texts)) {
+        fs.writeFileSync(path.join(folder, file), text);
+      }
+    }
+    write("labels.ts", `export { ten } from "../one/index.js";\n`);
+    write(
+      "use.ts",
+      `${GUARD}import { ten } from "./labels.js";\nexport const n = ten: { 1; };\nexport const plain: string = 1;\n`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    write("labels.ts", `export { ten } from "../two/index.js";\n`);
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("after an edit behind a syntax module of the project", async () => {
+    begin({}, { files: {} });
+    const more = (label: string): void =>
+      write(
+        "more.ts",
+        `export { ${label}, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";\n`
+      );
+    more("seq");
+    write(
+      "syntax.ts",
+      `/** @syntax-labels letYield */\nexport const marker = true;\nexport * from "./more.js";\n`
+    );
+    write(
+      "use.ts",
+      `${GUARD}import "./syntax.js";\nexport const list = seq: { a << [1] } yield: { a };\nexport const plain: string = 1;\n`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    more("par");
+    expect(codes(await watch.settled())).toContain("use.ts TS1005");
+    more("seq");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("in a file whose import of a label only shows once another label is rewritten", async () => {
+    begin({}, { files: {} });
+    write(
+      "use.ts",
+      `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
+export const text = \`a\${seq: { a << [1, 2] } yield: { a }}b\`;
+import { seq as again } from "@typesugar/std/syntax/do";
+export const list = again: { a << [1] } yield: { a };
+export const plain: string = 1;
+`
+    );
+    write("plain.ts", "export const n: string = 1;\n");
+    watch = new Watch();
+    await watch.expect(["plain.ts TS2322", "use.ts TS2322"]);
+    write("plain.ts", "export const n = 1;\n");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
   it.each([{ asks7: false }, { asks7: true }])(
     "after a setting that decides how a file with a label is parsed: %j",
     async (typescript) => {
