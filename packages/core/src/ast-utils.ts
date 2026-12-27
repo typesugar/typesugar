@@ -10,6 +10,7 @@ import type { MacroContext } from "./types.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
 // hasExportModifier — Check for `export` keyword on a node
@@ -765,20 +766,30 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   return jsDocTagPosition(tag) === "line start";
 }
 
-const mayHave = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+/** Asks about the text of a file, once for each `word`: programs share files, and all ask the same. */
+function askingText(
+  find: (text: string, word: string) => boolean
+): (file: ts.SourceFile, word: string) => boolean {
+  const byFile = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+  return (file, word) => {
+    const known = getOrCreateWeak(byFile, file, () => new Map<string, boolean>());
+    let answer = known.get(word);
+    if (answer === undefined) known.set(word, (answer = find(file.text, word)));
+    return answer;
+  };
+}
+
+/**
+ * Is `word` anywhere in the file's text? Ask it before `file.statements`, for which a declaration
+ * file may have to be parsed (PEP-072).
+ */
+export const mentions = askingText((text, word) => text.includes(word));
 
 /**
  * Can `file` have `tag` ("@opaque") at a real tag position ({@link isJSDocTagAtLineStart})? Only
- * its text is read, so ask it before `file.statements`, for which a declaration file may have to be
- * parsed (PEP-072). It can be true of a file without one: in a string, or in a fenced example.
+ * its text is read, as for {@link mentions}. It can be true of a file without one: in a string, or in a fenced example.
  */
-export function mayHaveTag(file: ts.SourceFile, tag: `@${string}`): boolean {
-  let known = mayHave.get(file);
-  if (!known) mayHave.set(file, (known = new Map()));
-  let answer = known.get(tag);
-  if (answer === undefined) known.set(tag, (answer = findsTag(file.text, tag)));
-  return answer;
-}
+export const mayHaveTag: (file: ts.SourceFile, tag: `@${string}`) => boolean = askingText(findsTag);
 
 function findsTag(text: string, tag: string): boolean {
   for (let at = text.indexOf(tag); at >= 0; at = text.indexOf(tag, at + 1)) {

@@ -28,7 +28,7 @@
 
 import * as ts from "typescript";
 import { hasStrictNullChecks, isErrorType } from "./checker-internals.js";
-import { isSeenBy, keepFor } from "./kept.js";
+import { isSeenBy, notedFor } from "./kept.js";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
 import { hostOfProgram, resolveModuleInProgram } from "./typeclass-ref.js";
@@ -309,7 +309,7 @@ export function keepWithTags<T>(
   find: () => T,
   tags: () => Representations = () => declaredTags(program)
 ): T {
-  const kept = keepFor(program)(what, fileName, (): { last?: Kept<T> } => ({}));
+  const kept = notedFor<Kept<T>>(program)(what, fileName);
   const { last } = kept;
   if (last?.modules.every((named) => leadsTo(program, named) === named.to)) return last.answer;
   // An edit from here on may go unnoticed for the last one, also when its modules are back.
@@ -369,7 +369,7 @@ class Probe {
   private readonly P: ts.Program;
   private readonly added: Insertions;
 
-  constructor(program: ts.Program, tags: Representations, options: Parameters<MakeProgram>[1]) {
+  constructor(program: ts.Program, tags: Representations, options: ChangedOptions) {
     this.added = insertionsOf(tags);
     this.P = programWithInsertions(program, this.added, options);
     this.checker = this.P.getTypeChecker();
@@ -514,10 +514,8 @@ interface MadeSourceFile extends ts.SourceFile {
   packageJsonScope?: unknown;
 }
 
-type MakeProgram = (
-  texts: ReadonlyMap<string, string>,
-  changed: Pick<ts.CompilerOptions, "strictNullChecks">
-) => ts.Program;
+type ChangedOptions = Pick<ts.CompilerOptions, "strictNullChecks">;
+type MakeProgram = (texts: ReadonlyMap<string, string>, changed: ChangedOptions) => ts.Program;
 const makers = new WeakMap<ts.Program, MakeProgram>();
 
 /**
@@ -536,7 +534,7 @@ export function registerProgramWithTexts(program: ts.Program, make: MakeProgram)
 export function programWithInsertions(
   A: ts.Program,
   added: Insertions,
-  changed: Parameters<MakeProgram>[1] = {}
+  changed: ChangedOptions = {}
 ): ts.Program {
   const make = makers.get(A);
   if (make) {

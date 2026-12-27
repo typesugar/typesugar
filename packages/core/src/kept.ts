@@ -37,6 +37,20 @@ const findAgain: Keep = (_what, _fileName, find) => find();
 export const keepFor = (program: ts.Program | undefined): Keep =>
   (program && keepers.get(program)?.keep) ?? findAgain;
 
+/** The last thing noted under a name about a file. For who finds it out over several steps. */
+export interface Noted<T> {
+  last?: T;
+}
+
+/**
+ * As {@link keepFor}, for an answer that isn't there when it is asked for: the finder writes it to
+ * `last` when it is. For a program that nothing is kept for, that is lost, and found again.
+ */
+export const notedFor =
+  <T>(program: ts.Program | undefined) =>
+  (what: string, fileName: string): Noted<T> =>
+    keepFor(program)(what, fileName, () => ({}));
+
 /** For an answer that rests on `to` by what a comment in `from` says. */
 export const isSeenBy = (program: ts.Program, from: ts.SourceFile, to: ts.SourceFile): boolean =>
   from === to || (keepers.get(program)?.sees(from, to) ?? false);

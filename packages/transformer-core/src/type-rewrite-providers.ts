@@ -29,6 +29,7 @@ import * as path from "path";
 import {
   OPAQUE_IDENTITY_TAG,
   ResolutionScopeTracker,
+  collectedFrom,
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
@@ -44,6 +45,8 @@ import {
   type TypeRewriteProvider,
   isProjectSource,
   keepWithTags,
+  mentions,
+  fileOfModule,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -96,17 +99,6 @@ function macroWouldRun(
   if (!triggers) return false;
   const sourceFile = declaration.getSourceFile();
   return !isInOptedOutScope(sourceFile, declaration, scopeFor(sourceFile, program), "macros");
-}
-
-const mentioned = new WeakMap<ts.SourceFile, Map<string, boolean>>();
-
-/** Is `tag` anywhere in the file's text? Asked about every file of each program an edit makes. */
-function mentions(sourceFile: ts.SourceFile, tag: string): boolean {
-  let known = mentioned.get(sourceFile);
-  if (!known) mentioned.set(sourceFile, (known = new Map()));
-  let isThere = known.get(tag);
-  if (isThere === undefined) known.set(tag, (isThere = sourceFile.text.includes(tag)));
-  return isThere;
 }
 
 const sourceOpaqueProvider: TypeRewriteProvider = {
@@ -434,7 +426,7 @@ function collectPackageImports(program: ts.Program): PackageImport[] {
       let entryFile: ts.SourceFile | undefined;
       try {
         moduleSymbol = checker.getSymbolAtLocation(spec);
-        entryFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        entryFile = fileOfModule(moduleSymbol);
       } catch {
         entryFile = undefined;
       }
@@ -468,8 +460,7 @@ function reExportedDtsFiles(entry: ts.SourceFile, program: ts.Program): ts.Sourc
     if (!file.isDeclarationFile) continue;
     out.push(file);
     // As the program collected them: a file's statements may not be parsed yet (PEP-072).
-    const { imports } = file as { imports?: readonly ts.StringLiteralLike[] };
-    for (const { parent, text } of imports ?? []) {
+    for (const { parent, text } of collectedFrom(file).imports ?? []) {
       if (!parent || !ts.isExportDeclaration(parent) || !text.startsWith(".")) continue;
       const target = resolveRelativeDts(file.fileName, text, program);
       if (target && !seen.has(target.fileName)) stack.push(target);

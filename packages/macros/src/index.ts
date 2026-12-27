@@ -161,7 +161,7 @@ export {
 // --- Source-based instance extraction for auto-specialization (PEP-053) ---
 export {
   tryExtractInstanceFromSource,
-  mayBeInstance,
+  mayNameInstance,
   getInstanceName,
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
@@ -173,7 +173,11 @@ export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export {
+  hasImplicitDefaults,
+  mayRunImplicit,
+  reportUnfilledDefaults,
+} from "./unfilled-implicits.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -315,7 +319,7 @@ export {
   findLocalExtensionMatches,
   localExtensionDeclarations,
   mayHaveLocalExtension,
-  mayImportExtension,
+  mayHaveExtensionNamed,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
@@ -334,7 +338,6 @@ export {
   type ExtensionImportUses,
   checkImportedSymbolForExtension,
   isGlobalAugmentationStub,
-  mayBeGlobalAugmentationStub,
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
@@ -342,9 +345,11 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  builtOn,
   extendedValue,
   isMadeWithSugar,
   isMethodCall,
+  untypedInitializer,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,

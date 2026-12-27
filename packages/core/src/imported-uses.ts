@@ -15,6 +15,7 @@ import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
 import { declaringFiles } from "./checker-internals.js";
 import { declaredExportOfSymbol } from "./package-identity.js";
+import { collectedFrom } from "./program-internals.js";
 
 export class ImportedUses {
   /** Names imported by themselves that are one of the exports. */
@@ -31,8 +32,7 @@ export class ImportedUses {
     private readonly exports: ReadonlySet<string>
   ) {
     // What the program resolved, `import()` calls included.
-    const { imports } = file as { imports?: readonly unknown[] };
-    this.isEmpty = imports?.length === 0;
+    this.isEmpty = collectedFrom(file).imports?.length === 0;
     for (const statement of file.statements) {
       if (ts.isImportEqualsDeclaration(statement)) {
         if (this.exportOf(checker.getSymbolAtLocation(statement.name))) {

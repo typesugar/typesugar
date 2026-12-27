@@ -5,10 +5,14 @@
 
 import * as ts from "typescript";
 import {
+  addToList,
+  collectedFrom,
   declaresGlobals,
+  fileImported,
   getOrCreateWeak,
   isInCommentLine,
   isSyntheticNode,
+  modulesDeclaredIn,
   packageNameOfFile,
 } from "@typesugar/core";
 
@@ -86,27 +90,23 @@ interface User {
 function usersOfFiles(program: ts.Program): ReadonlyMap<ts.SourceFile, readonly User[]> {
   const all = program.getSourceFiles();
   const users = new Map<ts.SourceFile, User[]>();
-  const add = (file: ts.SourceFile, user: User): void => {
-    const list = users.get(file);
-    if (list) list.push(user);
-    else users.set(file, [user]);
-  };
+  const add = (file: ts.SourceFile, user: User): void => addToList(users, file, user);
   // Scripts, by the modules they declare. One with a `*` can be any.
   const declaring = new Map<string, ts.SourceFile[]>();
   for (const file of all) {
     for (const name of modulesDeclaredIn(file)) {
       const key = name.includes("*") ? "*" : name;
-      declaring.set(key, [...(declaring.get(key) ?? []), file]);
+      addToList(declaring, key, file);
     }
   }
   // The file that a name leads to, and a `declare module "x"` that it can mean: TypeScript takes
   // that one if there are both.
   const named = (user: ts.SourceFile, name: ts.StringLiteralLike): ts.SourceFile[] =>
-    [moduleFile(program, user, name), declaring.get(name.text), declaring.get("*")]
+    [fileImported(program, user, name), declaring.get(name.text), declaring.get("*")]
       .flat()
       .filter((f) => f !== undefined);
   for (const user of all) {
-    const { imports = [], moduleAugmentations = [] } = collected(user);
+    const { imports = [], moduleAugmentations = [] } = collectedFrom(user);
     for (const specifier of imports) {
       // One that TypeScript added (`react/jsx-runtime`) isn't in the text. It is for the JSX, which
       // has its types from there by no name.
@@ -124,7 +124,7 @@ function usersOfFiles(program: ts.Program): ReadonlyMap<ts.SourceFile, readonly 
       // file is added to there. A set gives what is added to it while it is gone through.
       for (const file of files) {
         add(user, { user: file });
-        for (const specifier of collected(file).imports ?? []) {
+        for (const specifier of collectedFrom(file).imports ?? []) {
           if (isExportedAgain(file, specifier)) named(file, specifier).forEach((f) => files.add(f));
         }
       }
@@ -139,67 +139,10 @@ function isExportedAgain(file: ts.SourceFile, specifier: ts.StringLiteralLike): 
   if (!parent || ts.isLiteralTypeNode(parent) || ts.isCallExpression(parent)) return false;
   if (!ts.isImportDeclaration(parent)) return true;
   const names = namesImported(specifier, "all");
-  if (names === "all") return true;
-  const exported = getOrCreateWeak(
-    exportedAgain,
-    file,
-    () => (file.isDeclarationFile && readExportedAgain(file.text)) || partsOf(file).exported
-  );
+  // `effect`'s `Effect.d.ts`, which other files add to, is 1 MB: it isn't parsed for this (PEP-072).
+  if (names === "all" || file.isDeclarationFile) return true;
+  const { exported } = partsOf(file);
   return [...names].some((name) => exported.has(name));
-}
-
-/** By file: the names that it exports, or gives another name to, though it declares them elsewhere. */
-const exportedAgain = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-
-/** What follows an `export` of a declaration that it belongs to, or of a `*`. */
-const OF_DECLARATION =
-  /[ \t]+(?:declare|const|let|var|function|class|abstract|interface|enum|namespace|module)[ \t]|[ \t]+type[ \t]+[\w$]+[ \t]*[<=]|[ \t]*\*/y;
-/** What follows the `import` of `import x = A.B`, or may. */
-const OF_ALIAS = /\s*(?:type\s+)?[^\s{}*"',;()=/]*\s*[=/]/y;
-const OF_NAMES = /\s*(?:type\s*)?\{/y;
-
-/**
- * What `Parts.exported` has of a declaration file, read from its text: the names in every
- * `export {…}`. Undefined where another form exports something, or may. `effect`'s `Effect.d.ts`,
- * which other files add to, is 1 MB, and is parsed for nothing else (PEP-072).
- */
-function readExportedAgain(text: string): ReadonlySet<string> | undefined {
-  const found = new Set<string>();
-  const words = /\b(?:export|import)\b/g;
-  /** Where `what` ends, if the word is followed by it. */
-  const after = (what: RegExp): number | undefined => {
-    what.lastIndex = words.lastIndex;
-    return what.test(text) ? what.lastIndex : undefined;
-  };
-  let scanner: ts.Scanner | undefined;
-  let line = 0;
-  let lineEnd = text.indexOf("\n");
-  for (let word = words.exec(text); word; word = words.exec(text)) {
-    while (lineEnd >= 0 && lineEnd < word.index) {
-      line = lineEnd + 1;
-      lineEnd = text.indexOf("\n", line);
-    }
-    const before = text.slice(line, word.index);
-    if (isInCommentLine(before)) continue;
-    if (word[0] === "import") {
-      // `import x = A.B` gives something else a name. The others don't export.
-      if (after(OF_ALIAS)) return undefined;
-      continue;
-    }
-    if (after(OF_DECLARATION)) continue;
-    const start = after(OF_NAMES);
-    // Where no statement can start, it is in a string or a comment.
-    if (!start || !/(?:^|[;{}]|\*\/)\s*$/.test(before.slice(-100))) return undefined;
-    scanner ??= ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true);
-    scanner.setText(text, start);
-    for (let token = scanner.scan(); token !== ts.SyntaxKind.CloseBraceToken; ) {
-      if (token === ts.SyntaxKind.EndOfFileToken || scanner.isUnterminated()) return undefined;
-      if (scanner.isIdentifier() || scanner.isReservedWord()) found.add(scanner.getTokenValue());
-      token = scanner.scan();
-    }
-    words.lastIndex = scanner.getTokenEnd();
-  }
-  return found;
 }
 
 /** Of a CommonJS module, these can be all that it exports. */
@@ -348,51 +291,6 @@ function namesDeclaredBy(statement: ts.Statement): readonly string[] | undefined
     return [...(statement.name ? [statement.name.text] : []), ...(isDefault ? ["default"] : [])];
   }
   return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// What TypeScript has found
-// ---------------------------------------------------------------------------
-
-/**
- * What TypeScript collected from a file to make the program: the specifiers of its imports,
- * re-exports, `import(...)` types and calls, the names in the `declare module` and `declare
- * global` of a module, and the modules that a script declares. Its statements may not be parsed
- * yet (PEP-072).
- */
-const collected = (file: ts.SourceFile) =>
-  file as {
-    readonly imports?: readonly ts.StringLiteralLike[];
-    readonly moduleAugmentations?: readonly (ts.StringLiteral | ts.Identifier)[];
-    readonly ambientModuleNames?: readonly string[];
-  };
-
-/** The names of the modules that a script declares. TypeScript only collects a declaration file's. */
-function modulesDeclaredIn(file: ts.SourceFile): readonly string[] {
-  if (file.isDeclarationFile) return collected(file).ambientModuleNames ?? [];
-  if (ts.isExternalModule(file)) return []; // There it adds to a module.
-  return file.statements.flatMap((s) =>
-    ts.isModuleDeclaration(s) && ts.isStringLiteral(s.name) ? s.name.text : []
-  );
-}
-
-/** The file that the program resolved `specifier` to. */
-function moduleFile(
-  program: ts.Program,
-  file: ts.SourceFile,
-  specifier: ts.StringLiteralLike
-): ts.SourceFile | undefined {
-  const { getResolvedModuleFromModuleSpecifier: resolve } = program as unknown as {
-    getResolvedModuleFromModuleSpecifier(
-      specifier: ts.StringLiteralLike,
-      file: ts.SourceFile
-    ): ts.ResolvedModuleWithFailedLookupLocations | undefined;
-  };
-  const found = resolve(specifier, file)?.resolvedModule;
-  const target = found && program.getSourceFile(found.resolvedFileName);
-  // Of a package that is installed twice, TypeScript reads one copy, and has only its imports.
-  const { redirectInfo } = (target ?? {}) as { redirectInfo?: { redirectTarget: ts.SourceFile } };
-  return redirectInfo?.redirectTarget ?? target;
 }
 
 /**

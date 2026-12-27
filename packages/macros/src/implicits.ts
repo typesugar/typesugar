@@ -743,16 +743,14 @@ export function transformImplicitsCall(
 ): ts.Expression | undefined {
   let decl: ts.SignatureDeclaration | undefined;
   let resolvedSig: ts.Signature | undefined;
+  let target: ReturnType<typeof functionCallTarget>;
   try {
     if (!hasImplicitDefaults(ctx)) return undefined;
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
-    // A declaration file has no defaults: only `f.call(…)` can lead to one that has.
-    const { expression: callee } = callExpr;
-    const isCall = ts.isPropertyAccessExpression(callee) && callee.name.text === "call";
-    if (!isCall && declaringFileOf(resolvedSig)?.isDeclarationFile) {
-      return undefined;
-    }
+    target = functionCallTarget(ctx, callExpr);
+    // A declaration file has no defaults.
+    if (!target && declaringFileOf(resolvedSig)?.isDeclarationFile) return undefined;
     decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
   } catch {
     return undefined;
@@ -766,7 +764,6 @@ export function transformImplicitsCall(
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
   let args: readonly ts.Expression[] = callExpr.arguments;
   if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const target = functionCallTarget(ctx, callExpr);
     const through = target ? callExpr.arguments.slice(1) : args;
     reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
     if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;

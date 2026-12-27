@@ -7,6 +7,7 @@
  */
 
 import * as ts from "typescript";
+import { collectedFrom } from "./program-internals.js";
 
 const intrinsicNameOf = (type: ts.Type): string | undefined =>
   (type as { intrinsicName?: string }).intrinsicName;
@@ -113,9 +114,8 @@ export function symbolsAtLocations(
 /** Does `file` declare anything for every file: is it a script, or has it a `declare global`? */
 export function declaresGlobals(file: ts.SourceFile): boolean {
   if (!ts.isExternalModule(file)) return true;
-  // The names in `declare global` and `declare module "…"`, which TypeScript collects from a file
-  // to make the program. Its statements may not be parsed yet.
-  const { moduleAugmentations } = file as { moduleAugmentations?: readonly ts.Node[] };
+  // A program has collected them: the file's statements may not be parsed yet.
+  const { moduleAugmentations } = collectedFrom(file);
   return moduleAugmentations
     ? moduleAugmentations.some(ts.isIdentifier)
     : file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);

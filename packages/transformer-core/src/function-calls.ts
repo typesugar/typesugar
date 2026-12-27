@@ -27,12 +27,13 @@ import {
   forEachDescendant,
   isInOptedOutScope,
   isOptionalLink,
-  keepFor,
   linkedType,
   type ChainLink,
   type MacroDefinition,
   type RawSourceMap,
   skipNonNull,
+  notedFor,
+  type Noted,
 } from "@typesugar/core";
 import {
   assignedType,
@@ -42,8 +43,7 @@ import {
   type ExtensionCallSite,
   extensionCallsOf,
   isMethodCall,
-  mayHaveLocalExtension,
-  mayImportExtension,
+  mayHaveExtensionNamed,
   mayRunImplicit,
   type MethodCall,
   operatorActivation,
@@ -126,7 +126,7 @@ export class FunctionCalls {
       const written = calls.next(search);
       if (!written) {
         const hasNone = calls.hasNone && !search.lacksImport;
-        if (hasNone) noCallsIn(program, search.file).hasNone = true;
+        if (hasNone) noCallsIn(program, search.file).last = true;
         continue;
       }
       known.before = known.text;
@@ -156,7 +156,7 @@ export class FunctionCalls {
     for (const file of program.getSourceFiles()) {
       if (!this.isProjectFile(file)) continue;
       const kept = noCallsIn(program, file);
-      if (kept.hasNone) continue;
+      if (kept.last) continue;
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -170,7 +170,7 @@ export class FunctionCalls {
       }
       const { calls } = known;
       if (calls) searches.push({ known, calls, search: calls.searchIn(program, file) });
-      else kept.hasNone = true;
+      else kept.last = true;
     }
     return searches;
   }
@@ -181,8 +181,8 @@ export class FunctionCalls {
  * that is so after an edit that it can't see too. Which module exports the function of an `@opaque`
  * type does not: that isn't kept ({@link CallSearch.lacksImport}).
  */
-const noCallsIn = (program: ts.Program, file: ts.SourceFile): { hasNone: boolean } =>
-  keepFor(program)("calls of extensions", file.fileName, () => ({ hasNone: false }));
+const noCallsIn = (program: ts.Program, file: ts.SourceFile): Noted<true> =>
+  notedFor<true>(program)("no calls of extensions", file.fileName);
 
 /** The start of a chain, and what tells it from another. */
 interface Start {
@@ -385,9 +385,7 @@ function extensionNames(
 ): ReadonlySet<string> {
   const env = { checker: program.getTypeChecker(), program };
   const names = new Set(
-    [...named.keys()].filter(
-      (method) => mayHaveLocalExtension(file, method, env) || mayImportExtension(file, method, env)
-    )
+    [...named.keys()].filter((method) => mayHaveExtensionNamed(file, method, env))
   );
   for (const entry of programTypeRewrites({ program })) {
     for (const [method, companion] of entry.methods ?? []) {

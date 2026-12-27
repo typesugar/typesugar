@@ -44,7 +44,7 @@ import {
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
-  declaringFiles,
+  fileOfModule,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -65,6 +65,7 @@ import {
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
+  isGlobalAugmentationStub,
 } from "./extension-imports.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -297,7 +298,7 @@ function isCallbackOfRewrittenCall(
       checker.getApparentType(checker.getNonNullableType(receiverType)),
       callee.name.text
     );
-    if (own && !isGlobalAugmentationStubSymbol(own)) return false;
+    if (own && !isGlobalAugmentationStub(own)) return false;
   } catch (e) {
     reportCheckerFailure("ExtensionMethodCall callback", e);
     return false;
@@ -326,19 +327,6 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
       return node;
     }
   }
-}
-
-/** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
-function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
-  const files = declaringFiles(prop);
-  if (files.length === 0 || !files.every((f) => /\bglobal\b/.test(f.text))) return false;
-  return prop.getDeclarations()!.every((d) => {
-    for (let n: ts.Node | undefined = d.parent; n; n = n.parent) {
-      if (ts.isModuleDeclaration(n) && (n.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-        return true;
-    }
-    return false;
-  });
 }
 
 /**
@@ -646,9 +634,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
           : spec.parent.parent;
         const moduleSpecifier = declaration.moduleSpecifier;
         if (!moduleSpecifier) return false;
-        const target = checker
-          .getSymbolAtLocation(moduleSpecifier)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        const target = fileOfModule(checker.getSymbolAtLocation(moduleSpecifier));
         // A .d.ts already declares what its derives generated.
         if (!target || target.isDeclarationFile) return false;
         return generatedValueNames(checker, target, true).has(exported.text);

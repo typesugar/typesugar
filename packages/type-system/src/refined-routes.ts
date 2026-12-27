@@ -42,7 +42,7 @@ import {
   recordUncheckedRoute,
   refinedBrandOf,
   type MacroContext,
-  getOrCreateWeak,
+  mentions,
 } from "@typesugar/core";
 import { canHoldRefined, declaresBrand, TYPE_SYSTEM } from "./refined-reach.js";
 
@@ -712,8 +712,7 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
   };
 
   /** `structuredClone(v)` and `Object.assign({}, v)`. */
-  const copyingCall = (call: ts.CallExpression, called: string | undefined): void => {
-    if (called !== undefined && !COPIERS.has(called)) return;
+  const copyingCall = (call: ts.CallExpression): void => {
     const by = copierOf(ctx.program, call);
     if (by === "structuredClone") copied(call, by);
     // It returns its target, and what the others hold is still what it was.
@@ -786,10 +785,9 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       for (const arg of node.arguments ?? []) flows(arg);
       spread(node);
       if (ts.isCallExpression(node)) {
-        const called = functionCalled(checker, node);
         passedOn(node);
-        copyingCall(node, called);
-        if (called === undefined || FREEZERS.has(called)) freezing(node);
+        copyingCall(node);
+        freezing(node);
       }
     } else if (
       ts.isVariableDeclaration(node) ||
@@ -1093,26 +1091,29 @@ function functionCalled(
   return hasOthers ? undefined : symbol.name;
 }
 
-/** By {@link functionCalled}: what {@link copierOf} and {@link freezerOf} tell apart further. */
-const COPIERS: ReadonlySet<string> = new Set(["assign", "structuredClone"]);
-const FREEZERS: ReadonlySet<string> = new Set(["freeze", "frozen"]);
-
-const withCopiers = new WeakMap<ts.SourceFile, boolean>();
-/** By its text, as a library file is large and isn't parsed before something reads its syntax. */
-const mayDeclareCopier = (file: ts.SourceFile): boolean =>
-  getOrCreateWeak(withCopiers, file, () => /\b(assign|structuredClone)\b/.test(file.text));
+/** The signature that `call` has, if it can be of a function that is declared as one of `names`. */
+function signatureNamed(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression,
+  names: readonly string[]
+): ts.Signature | undefined {
+  const called = functionCalled(checker, call);
+  if (called !== undefined && !names.includes(called)) return undefined;
+  const signature = checker.getResolvedSignature(call);
+  const file = signature && declaringFileOf(signature);
+  return file && names.some((name) => mentions(file, name)) ? signature : undefined;
+}
 
 /** The standard function that `call` runs, if it is one that copies a value and keeps its type. */
 function copierOf(
   program: ts.Program,
   call: ts.CallExpression
 ): "Object.assign" | "structuredClone" | undefined {
-  const checker = program.getTypeChecker();
-  const signature = checker.getResolvedSignature(call);
+  const names = ["assign", "structuredClone"];
+  const signature = signatureNamed(program.getTypeChecker(), call, names);
   const file = signature && declaringFileOf(signature);
-  if (!file || !mayDeclareCopier(file)) return undefined;
-  const called = signature.declaration;
-  if (!called || ts.isJSDocSignature(called)) return undefined;
+  const called = signature?.declaration;
+  if (!file || !called || ts.isJSDocSignature(called)) return undefined;
   const { fileName } = file;
   const isLibrary = program.isSourceFileDefaultLibrary(file);
   const name = called.name && ts.isIdentifier(called.name) ? called.name.text : undefined;
@@ -1149,7 +1150,7 @@ function freezerOf(
   checker: ts.TypeChecker,
   call: ts.CallExpression
 ): "freeze" | "frozen" | undefined {
-  const signature = checker.getResolvedSignature(call);
+  const signature = signatureNamed(checker, call, ["freeze", "frozen"]);
   if (!signature || !isOurs(signature)) return undefined;
   const { declaration: called } = signature;
   const name = called && ts.isFunctionDeclaration(called) ? called.name?.text : undefined;
@@ -1346,8 +1347,7 @@ const VEC_FROM = "vecFrom";
  * callee is called: `Vec["from"]`, `const { from } = Vec`.
  */
 function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
-  if ((functionCalled(checker, call) ?? VEC_FROM) !== VEC_FROM) return false;
-  const called = checker.getResolvedSignature(call);
+  const called = signatureNamed(checker, call, [VEC_FROM]);
   const signature = called && isOurs(called) ? called.declaration : undefined;
   return (
     signature !== undefined &&

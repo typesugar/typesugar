@@ -28,7 +28,6 @@ import {
   type DiagnosticDescriptor,
   type ErasedReads,
   type HasMember,
-  type Keep,
   type TypeRewriteEntry,
   askMember,
   findErasedReads,
@@ -37,6 +36,7 @@ import {
   hasMember,
   valueAccessorOf,
   isProjectSource,
+  keepFor,
 } from "@typesugar/core";
 import { type ErrorsIfOptional, structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
@@ -76,13 +76,12 @@ export interface SurvivingMemberParams {
   /** Collects the "unused `@ts-expect-error`" errors of `reported` that one of these answers. */
   readonly answered?: Set<ts.Diagnostic>;
   readonly errorsIfOptional?: ErrorsIfOptional;
-  readonly keep?: Keep;
 }
 
 /** The members of erased types that the expansion left in B's files, or that a value loses there. */
 export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Diagnostic[] {
   const { A, B, inScope, reported, erasedReads, answered } = params;
-  const { keep = (_what, _file, find) => find() } = params;
+  const keep = keepFor(B);
   ensureTypeRewriteProviders();
   const erased = erasedTypesOf(A);
   if (erased.byDeclaration.size === 0) return [];

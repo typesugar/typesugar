@@ -300,10 +300,8 @@ export function unfilledImplicitCallee(
   const checker = host.typeChecker;
   const through = implicitCallTarget(host, call);
   const signature = through ? undefined : checker.getResolvedSignature(call);
-  // A declaration file without the word isn't parsed to see that (PEP-072). In other files the
-  // default can be `implicit` by any name.
-  const file = signature && declaringFileOf(signature);
-  if (file?.isDeclarationFile && !file.text.includes("implicit")) return undefined;
+  // A declaration file has no defaults.
+  if (signature && declaringFileOf(signature)?.isDeclarationFile) return undefined;
   const decl = through ?? (signature?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
   const { count: filled } = filledArguments(checker, call.arguments);

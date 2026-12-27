@@ -376,6 +376,20 @@ function isPossiblyMutatedInstance(decl: ts.VariableDeclaration): boolean {
   return mutatedObjectNames(decl.getSourceFile()).has(decl.name.text);
 }
 
+const isImportedName = (binding: ts.Node): boolean =>
+  ts.isImportSpecifier(binding) || ts.isImportClause(binding);
+
+/** The code that `name` can mean. The type checker is asked only where the file alone doesn't tell. */
+function codeNamed(
+  checker: ts.TypeChecker,
+  name: ts.Identifier | ts.PropertyAccessExpression
+): readonly ts.Declaration[] {
+  const binding = ts.isIdentifier(name) ? bindingOf(name) : undefined;
+  if (binding && !isImportedName(binding) && !ts.isFunctionDeclaration(binding)) return [binding];
+  const symbol = resolveAliasedSymbol(checker, name);
+  return symbol ? declarationsWithCode(symbol) : [];
+}
+
 function resolveInstanceObjectLiteral(
   checker: ts.TypeChecker,
   expr: ts.Expression,
@@ -390,10 +404,8 @@ function resolveInstanceObjectLiteral(
     if (expr.arguments.length !== 0) return undefined;
     const callee = unwrapExpression(expr.expression);
     if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return undefined;
-    const symbol = resolveAliasedSymbol(checker, callee);
-    if (!symbol) return undefined;
 
-    for (const decl of declarationsWithCode(symbol)) {
+    for (const decl of codeNamed(checker, callee)) {
       let fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined;
       let hostDecl: ts.Declaration = decl;
       if (ts.isFunctionDeclaration(decl)) {
@@ -428,10 +440,7 @@ function resolveInstanceObjectLiteral(
 
   if (!ts.isIdentifier(expr) && !ts.isPropertyAccessExpression(expr)) return undefined;
 
-  const symbol = resolveAliasedSymbol(checker, expr);
-  if (!symbol) return undefined;
-
-  for (const decl of declarationsWithCode(symbol)) {
+  for (const decl of codeNamed(checker, expr)) {
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) continue;
 
     const accepted =
@@ -875,25 +884,12 @@ function propertyIsValueOf(
 }
 
 /**
- * Could `expression` name an instance whose methods can be read, which is a variable with an
- * object literal? Read from the code as written: most of what a call is given is a parameter or
- * what another call returned, and the type checker needn't be asked about it.
+ * Could `name` be an instance's, whose methods can be read? Not that of a parameter, a function or a
+ * class of its file, which is most of what a call is given: the type checker needn't be asked.
  */
-export function mayBeInstance(expression: ts.Expression, depth = MAX_RESOLUTION_DEPTH): boolean {
-  const named = unwrapExpression(expression);
-  if (depth <= 0) return true;
-  if (ts.isObjectLiteralExpression(named)) return true;
-  // Only a factory without parameters can be read (resolveInstanceObjectLiteral).
-  if (ts.isCallExpression(named)) return named.arguments.length === 0;
-  if (ts.isPropertyAccessExpression(named)) return true;
-  if (!ts.isIdentifier(named)) return false;
-  const binding = bindingOf(named);
-  if (!binding || ts.isImportSpecifier(binding) || ts.isImportClause(binding)) return true;
-  return (
-    ts.isVariableDeclaration(binding) &&
-    !!binding.initializer &&
-    mayBeInstance(binding.initializer, depth - 1)
-  );
+export function mayNameInstance(name: ts.Identifier): boolean {
+  const binding = bindingOf(name);
+  return !binding || ts.isVariableDeclaration(binding) || isImportedName(binding);
 }
 
 /**
@@ -910,7 +906,7 @@ export function tryExtractInstanceFromSource(
   argExpr: ts.Expression
 ): DictMethodMap | undefined {
   const argName = getInstanceName(argExpr);
-  if (!argName || !mayBeInstance(argExpr)) return undefined;
+  if (!argName) return undefined;
 
   try {
     const checker = ctx.typeChecker;

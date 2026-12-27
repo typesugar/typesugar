@@ -15,7 +15,7 @@ import {
   isInOptedOutScope,
   isProjectSource,
   isUnchecked,
-  keepFor,
+  notedFor,
   rewrittenArgumentCount,
   skipWrappers,
   symbolsAtLocations,
@@ -25,7 +25,6 @@ import {
   findLocalExtensionMatches,
   hasExtensionNamed,
   isGlobalAugmentationStub,
-  mayBeGlobalAugmentationStub,
   operatorActivation,
 } from "@typesugar/macros";
 
@@ -72,10 +71,8 @@ export function leftGlobalCalls(params: {
   for (const file of B.getSourceFiles()) {
     if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
     // Whether it has a call to look at. What is reported about one can rest on other errors.
-    const kept = keepFor(B)("methods of a declare global", file.fileName, () => ({
-      hasNone: false,
-    }));
-    if (kept.hasNone) continue;
+    const hasNone = notedFor<true>(B)("no methods of a declare global", file.fileName);
+    if (hasNone.last) continue;
     let hasCall = false;
     const calls: { node: ts.CallExpression; callee: ts.PropertyAccessExpression }[] = [];
     const sourceFile = A.getSourceFile(file.fileName);
@@ -85,11 +82,11 @@ export function leftGlobalCalls(params: {
     const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };
     const expanded = { checker, program: B, sourceFile: file, warn };
     const named = new Map<string, boolean>();
-    /** Few names are both. That is asked first, and once, as each method is a question to the checker. */
+    /** Few names are an extension's. That is asked first, as each method is a question to the checker. */
     const canBeLeft = (name: string): boolean => {
       const known = named.get(name);
       if (known !== undefined) return known;
-      const can = mayBeGlobalAugmentationStub(B, name) && hasExtensionNamed(written, name);
+      const can = hasExtensionNamed(written, name);
       named.set(name, can);
       return can;
     };
@@ -132,7 +129,7 @@ export function leftGlobalCalls(params: {
       const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
       found.push(leftAsMethod(error, name.text));
     });
-    kept.hasNone = !hasCall;
+    if (!hasCall) hasNone.last = true;
   }
   return found;
 }

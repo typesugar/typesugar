@@ -14,7 +14,7 @@ import { fileOfModule } from "./checker-internals.js";
 import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isSyntheticNode, mentions } from "./ast-utils.js";
 import {
   TypeclassRefSet,
   isDeclaredOnlyInDefaultLib,
@@ -546,17 +546,9 @@ export function hasInlineOptOut(
   return comments.some((c) => c.includes("@ts-no-typesugar"));
 }
 
-const optOutMentioned = new WeakMap<ts.SourceFile, boolean>();
-
-/** Is the marker anywhere in the file? Asked of every node, and hardly any file has it. */
-function mentionsOptOut(sourceFile: ts.SourceFile): boolean {
-  let isMentioned = optOutMentioned.get(sourceFile);
-  if (isMentioned === undefined) {
-    isMentioned = sourceFile.text.includes("@ts-no-typesugar");
-    optOutMentioned.set(sourceFile, isMentioned);
-  }
-  return isMentioned;
-}
+/** Asked of every node, and hardly any file has it. */
+const mentionsOptOut = (sourceFile: ts.SourceFile): boolean =>
+  mentions(sourceFile, "@ts-no-typesugar");
 
 /** `@ts-no-typesugar` not followed by `-all`/a word char or by a feature name. */
 const BARE_OPT_OUT = /@ts-no-typesugar(?![\w-]|[ \t]+\w)/;

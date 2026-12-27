@@ -32,7 +32,7 @@ import {
   chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
-  mayImportExtension,
+  mayHaveExtensionNamed,
   extensionCallSignatures,
   extensionCallSite,
   implicitLeft,
@@ -58,6 +58,9 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
+  untypedInitializer,
+  builtOn,
+  isMethodCall,
 } from "@typesugar/macros";
 
 import {
@@ -336,13 +339,7 @@ export function tryRewriteExtensionMethod(
   onRewrite?: (ext: StandaloneExtensionInfo) => void
 ): ts.Expression | undefined {
   const { text: methodName } = (node.expression as ts.PropertyAccessExpression).name;
-  const env = { checker: ctx.typeChecker, program: ctx.program };
-  if (
-    !mayHaveLocalExtension(ctx.sourceFile, methodName, env) &&
-    !mayImportExtension(ctx.sourceFile, methodName, env)
-  ) {
-    return undefined;
-  }
+  if (!mayHaveExtension(ctx, methodName)) return undefined;
   const guarded = checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node);
   if (!guarded) return undefined;
   const { receiver } = guarded;
@@ -669,44 +666,26 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
- * Could a call in what `expression` is built on be rewritten? Read from the code as written, by the
- * same steps as `sugaredType` takes, so that a receiver's type is only asked for where it may be one.
+ * Could a call in what `expression` is built on be rewritten? Read from the code as written, so that
+ * a receiver's type is only asked for where it may be one.
  */
 function mayBeBuiltOnSugar(ctx: MacroContextImpl, expression: ts.Expression): boolean {
-  const env = { checker: ctx.typeChecker, program: ctx.program };
-  let at = expression;
-  for (let steps = 0; steps < 1000; steps++) {
-    if (extendedValue(ctx.typeChecker, at)) return true;
-    if (ts.isCallExpression(at) && ts.isPropertyAccessExpression(at.expression)) {
-      const method = at.expression.name.text;
-      if (
-        mayHaveLocalExtension(ctx.sourceFile, method, env) ||
-        mayImportExtension(ctx.sourceFile, method, env) ||
-        activatedCandidates(ctx, method).length > 0
-      ) {
-        return true;
-      }
+  const initializerOf = (name: ts.Identifier) => untypedInitializer(bindingOf(name));
+  for (const part of builtOn(expression, initializerOf)) {
+    if (extendedValue(ctx.typeChecker, part)) return true;
+    if (isMethodCall(part)) {
+      const { text: method } = part.expression.name;
+      if (mayHaveExtension(ctx, method) || activatedCandidates(ctx, method).length > 0) return true;
     }
-    if (
-      ts.isCallExpression(at) ||
-      ts.isPropertyAccessExpression(at) ||
-      ts.isElementAccessExpression(at) ||
-      ts.isParenthesizedExpression(at) ||
-      ts.isNonNullExpression(at) ||
-      ts.isSatisfiesExpression(at) ||
-      ts.isAwaitExpression(at)
-    ) {
-      at = at.expression;
-      continue;
-    }
-    if (!ts.isIdentifier(at)) return false;
-    const binding = bindingOf(at);
-    if (!binding) return true;
-    if (!ts.isVariableDeclaration(binding) || binding.type || !binding.initializer) return false;
-    at = binding.initializer;
+    // Something of another file, or whose declaration the file alone doesn't tell.
+    if (ts.isIdentifier(part) && !bindingOf(part)) return true;
   }
-  return true;
+  return false;
 }
+
+/** Could an extension of the file, its own or an imported one, be meant by a method `name`? */
+const mayHaveExtension = (ctx: MacroContextImpl, name: string): boolean =>
+  mayHaveExtensionNamed(ctx.sourceFile, name, { checker: ctx.typeChecker, program: ctx.program });
 
 /**
  * Report that `node` (`recv.method(...)`) stays a method call because the type of

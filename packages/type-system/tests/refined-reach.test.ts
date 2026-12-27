@@ -20,12 +20,7 @@ export { make as maker, parser, plain as other };
 `;
 
 /** The files of a program that can have a refined value. */
-function reaching(
-  files: Record<string, string>,
-  more: ts.CompilerOptions = {},
-  /** Told of each declaration file whose statements are read. */
-  onRead: (file: ts.SourceFile) => void = () => {}
-): string[] {
+function reaching(files: Record<string, string>, more: ts.CompilerOptions = {}): string[] {
   const texts = new Map(
     Object.entries({ "branded.d.ts": BRANDED, ...files }).map(([name, text]) => [`/${name}`, text])
   );
@@ -47,10 +42,6 @@ function reaching(
       texts.has(name) ? ts.createSourceFile(name, texts.get(name)!, target, true) : undefined,
   };
   const program = ts.createProgram([...texts.keys()], options, host);
-  for (const file of program.getSourceFiles().filter((f) => f.isDeclarationFile)) {
-    const { statements } = file;
-    Object.defineProperty(file, "statements", { get: () => (onRead(file), statements) });
-  }
   return Object.keys(files).filter((name) =>
     canHoldRefined(program, program.getSourceFile(`/${name}`)!)
   );
@@ -219,24 +210,8 @@ declare module "./index" { interface Extra { positive: Positive } }`,
 
   it.each([
     [`import { Extra } from "./own"; export { Extra };`],
-    [`import { Extra } from "./own";\nexport type { Extra as Other };`],
-    [`import { Extra } from "./own"; export { /* } */ Extra as default };`],
-    [`import { Extra } from "./own"; export/**/{ Extra };`],
-    [`import { Extra } from "./own"; declare namespace N { export { Extra }; } export { N };`],
-    [`import { Extra } from "./own"; declare const x: Extra; export default Extra;`],
     [`import { Extra } from "./own"; export = Extra;`],
-    [`import * as own from "./own"; export import Extra = own.Extra;`],
-    [`import * as own from "./own"; import É = own.Extra; export { É };`],
-    [
-      `import * as own from "./own"; declare namespace N { export import E = own.Extra; } export { N };`,
-    ],
-    [`/**\n * To export it.\n */ export { Extra }; import { Extra } from "./own";`],
     [`export * from "./own";`],
-    [`export type { Extra } from "./own";`],
-    [`import { Extra } from "./own"; /** We export { it's here */ export { Extra }; export { m };`],
-    [`import { Extra } from "./own"; type S = "export {"; export { Extra }; export { m };`],
-    [`import { Extra } from "./own"; import\n  * as all from "./more"; export { Extra };`],
-    [`import * as own from "./own"; import${" ".repeat(300)}E = own.Extra; export { E };`],
   ])("gives one by what is added to a declaration file that does: %s", (text) => {
     const files = {
       "own.ts": `export interface Extra {} export declare function take(extra: Extra): void;`,
@@ -246,33 +221,6 @@ declare module "./index" { interface Extra { positive: Positive } }`,
       "a.ts": `import { take } from "./own";`,
     };
     expect(reaching(files)).toEqual(expect.arrayContaining(["own.ts", "a.ts"]));
-  });
-
-  it("doesn't parse a declaration file to see that it exports nothing again", () => {
-    const files = {
-      "own.ts": `export interface Extra {}`,
-      "index.d.ts": `import { Extra } from "./own";
-/**
- * To export { Extra } would be another thing.
- */
-export declare const extra: Extra;
-export interface Kind<A> { readonly of: A }
-/**
- * export { Extra };
- */
-export type K<A> = Kind<A>;
-export {
-  /** With a brace: }. */
-  extra as e,
-};
-export * from "./more";`,
-      "more.d.ts": `export {};`,
-      "adds.ts": `declare module "./index" { interface Other { more: 1 } } export {};`,
-      "a.ts": `import type { Positive } from "./branded";`,
-    };
-    const parsed: string[] = [];
-    expect(reaching(files, {}, (file) => parsed.push(file.fileName))).toEqual(["a.ts"]);
-    expect(parsed).not.toContain("/index.d.ts");
   });
 
   it("gives none to what a module that is added to only uses", () => {

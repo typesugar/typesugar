@@ -62,7 +62,6 @@ import {
   type StandaloneExtensionInfo,
   declaresGlobals,
   declaringFiles,
-  forEachDescendant,
   isDeclaredOnlyInDefaultLib,
   type TypeArguments,
 } from "@typesugar/core";
@@ -118,44 +117,60 @@ export interface ImportedExtensionMatch {
   target: ExtensionTarget | undefined;
 }
 
-/** Per program and file: which methods {@link mayImportExtension} found an import for. */
-const importedMethods = new WeakMap<ts.Program, WeakMap<ts.SourceFile, Map<string, boolean>>>();
+const providersByMethod = new WeakMap<
+  ts.Program,
+  WeakMap<ts.SourceFile, Map<string, readonly ExtensionProvider[]>>
+>();
 
 /**
- * Could an import of the file provide `methodName` for some receiver? Where none could, the
- * receiver's type needn't be asked. {@link findImportedExtensionMatches} decides for one receiver.
+ * The imports of `sourceFile` that may provide `methodName` for some receiver: one of that name, or
+ * whose value has such a member and may give extensions. One that the checker fails on is among them.
  */
-export function mayImportExtension(
+function providersOf(
   sourceFile: ts.SourceFile,
   methodName: string,
-  { checker, program }: Pick<ExtensionImportEnv, "checker"> & { readonly program: ts.Program }
-): boolean {
-  const byFile = getOrCreateWeak(importedMethods, program, () => new WeakMap());
-  const byName = getOrCreateWeak(byFile, sourceFile, () => new Map<string, boolean>());
-  let may = byName.get(methodName);
-  if (may === undefined) {
-    may = providersIn(sourceFile).some(({ ident, optedIn }) => {
+  { checker, program }: Pick<ExtensionImportEnv, "checker" | "program">
+): readonly ExtensionProvider[] {
+  const find = () =>
+    providersIn(sourceFile).filter(({ ident, optedIn }) => {
       if (ident.text === methodName) return true;
       try {
         const symbol = importedSymbol(checker, ident);
+        // Without an opt-in, its members only count if it is an instance, which is a variable.
         if (!symbol || (!optedIn && !isVariable(symbol))) return false;
-        const find = (): boolean => {
+        const hasMember = (): boolean => {
           const member = checker.getTypeOfSymbol(symbol).getProperty(methodName);
           return !!member && !isDefaultLibMember(member, program);
         };
         const declared = declaredOnceAt(symbol);
-        if (!declared) return find();
+        if (!declared) return hasMember();
         const what = `what is declared at ${declared.place} has the member ${methodName}`;
-        return keepFor(program)(what, declared.file.fileName, find);
+        return keepFor(program)(what, declared.file.fileName, hasMember);
       } catch {
         // "Maybe": findImportedExtensionMatches asks again, and warns if it fails.
         return true;
       }
     });
-    byName.set(methodName, may);
-  }
-  return may;
+  if (!program) return find();
+  const byFile = getOrCreateWeak(providersByMethod, program, () => new WeakMap());
+  const byName = getOrCreateWeak(byFile, sourceFile, () => new Map());
+  let found = byName.get(methodName);
+  if (!found) byName.set(methodName, (found = find()));
+  return found;
 }
+
+/**
+ * Could `sourceFile` have an extension `methodName` for some receiver, imported or its own? Where it
+ * has none, the receiver's type needn't be asked. {@link findImportedExtensionMatches} and
+ * {@link findLocalExtensionMatches} decide for one receiver.
+ */
+export const mayHaveExtensionNamed = (
+  sourceFile: ts.SourceFile,
+  methodName: string,
+  env: Pick<ExtensionImportEnv, "checker" | "program">
+): boolean =>
+  mayHaveLocalExtension(sourceFile, methodName, env) ||
+  providersOf(sourceFile, methodName, env).length > 0;
 
 const isVariable = (symbol: ts.Symbol | undefined): boolean =>
   !!symbol && (symbol.flags & ts.SymbolFlags.Variable) !== 0;
@@ -163,12 +178,6 @@ const isVariable = (symbol: ts.Symbol | undefined): boolean =>
 function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
   const symbol = checker.getSymbolAtLocation(ident);
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-}
-
-/** Has the value that an import names a member `name`? */
-function hasMember(checker: ts.TypeChecker, ident: ts.Identifier, name: string): boolean {
-  const symbol = checker.getSymbolAtLocation(ident);
-  return !!symbol && checker.getTypeOfSymbol(symbol).getProperty(name) !== undefined;
 }
 
 /** An import that can provide extensions. */
@@ -226,19 +235,15 @@ export function findImportedExtensionMatches(
 
   let own: ReturnType<typeof receiverOwnMember> | undefined;
 
-  const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
+  for (const { ident, importSource, optedIn } of providersOf(sourceFile, methodName, env)) {
     let ext: StandaloneExtensionInfo | undefined;
     let target: ExtensionTarget | undefined;
     let isInstance = false;
     try {
-      // Its members only count if it is an instance, which is a variable.
-      if (!optedIn && ident.text !== methodName && !isVariable(importedSymbol(checker, ident)))
-        return;
-      if (ident.text !== methodName && !hasMember(checker, ident, methodName)) return;
       // Most calls are of the receiver's own method, also `ns.find(x)` with `import * as ns`. That
       // takes fewer questions than what the import's function can be called with.
       own ??= receiverOwnMember(env, methodName, receiverType);
-      if (own.hasNativeMethod) return;
+      if (own.hasNativeMethod) continue;
       ext = checkImportedSymbolForExtension(
         checker,
         ident,
@@ -248,11 +253,11 @@ export function findImportedExtensionMatches(
         argumentCount,
         env.standsFor
       );
-      if (!ext) return;
+      if (!ext) continue;
       if (ext.qualifier !== undefined) {
         // A member of an imported object never replaces a native member,
         // callable or not.
-        if (own.hasNativeMember) return;
+        if (own.hasNativeMember) continue;
         const instances = importedInstances(env, ident);
         // Not opted in: only an instance declared in a form that reads the
         // same from source and from a published `.d.ts` supplies its members:
@@ -260,8 +265,8 @@ export function findImportedExtensionMatches(
         // annotation with a bare tag in the `.d.ts`, and an annotation doesn't
         // open the gate: whether `TC` is a typeclass is read by name
         // (isTypeclassDeclared), and without a program not at all.
-        if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) return;
-        if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
+        if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) continue;
+        if (instances && !instancesServeReceiver(env, instances, receiverType)) continue;
         isInstance = instances !== undefined && instances.length > 0;
       }
       target = extensionTarget(env, ident, ext, isInstance);
@@ -271,13 +276,9 @@ export function findImportedExtensionMatches(
         `typesugar could not check whether the import '${ident.text}' provides '.${methodName}()' ` +
           `(${error}); it is not used as an extension provider.`
       );
-      return;
+      continue;
     }
     matches.push({ ext, importSource, ident, target });
-  };
-
-  for (const { ident, importSource, optedIn } of providersIn(sourceFile)) {
-    consider(ident, importSource, optedIn);
   }
   return matches;
 }
@@ -1182,77 +1183,6 @@ export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
     return false;
   });
 }
-
-/**
- * Can a member `name` be one of those ({@link isGlobalAugmentationStub})? By the names in the
- * `declare global` blocks of the program, which few methods have, and without the checker.
- */
-export function mayBeGlobalAugmentationStub(program: ts.Program, name: string): boolean {
-  const files = getOrCreateWeak(filesWithGlobals, program, () =>
-    program
-      .getSourceFiles()
-      .filter((file) => !program.isSourceFileDefaultLibrary(file) && declaresGlobals(file))
-  );
-  return files.some((file) => {
-    const asked = getOrCreateWeak(askedOfGlobals, file, () => new Map<string, boolean>());
-    let answer = asked.get(name);
-    if (answer === undefined) asked.set(name, (answer = mayDeclareGlobally(file, name)));
-    return answer;
-  });
-}
-/** By file, which programs share: its text can be of megabytes, and every file asks about its names. */
-const askedOfGlobals = new WeakMap<ts.SourceFile, Map<string, boolean>>();
-
-function mayDeclareGlobally(file: ts.SourceFile, name: string): boolean {
-  // A file's syntax is only read where its text can have the name (PEP-072).
-  if (!file.text.includes(name) && !mayHideNames(file)) return false;
-  const names = getOrCreateWeak(namesInGlobals, file, () => findNamesInGlobals(file));
-  return names === "any" || names.has(name);
-}
-
-/**
- * Can `file` have a member whose name isn't in its text: `[NAME](): void`, or `\\u0061bs(): void`?
- * By its text. A yes costs a look at its syntax.
- */
-const mayHideNames = (file: ts.SourceFile): boolean =>
-  getOrCreateWeak(hidesNames, file, () => HIDDEN_NAME.test(file.text));
-/**
- * An escape, or `[…]` before what follows a member's name or a comment, or with a comment in it. Not
- * `[Symbol.iterator]`.
- */
-const HIDDEN_NAME =
-  /\\[ux]|\]\s*(?:\]|\/[/*])|\[(?!\s*Symbol\.)[^[\]"'`]+\]\s*[?(:</]|\[[^[\]]*\/[/*]/;
-const hidesNames = new WeakMap<ts.SourceFile, boolean>();
-
-const filesWithGlobals = new WeakMap<ts.Program, readonly ts.SourceFile[]>();
-const namesInGlobals = new WeakMap<ts.SourceFile, ReadonlySet<string> | "any">();
-
-function findNamesInGlobals(file: ts.SourceFile): ReadonlySet<string> | "any" {
-  const names = new Set<string>();
-  let isAny = false;
-  const visit = (statement: ts.Statement): void => {
-    if (!ts.isModuleDeclaration(statement)) return;
-    if (statement.flags & ts.NodeFlags.GlobalAugmentation) {
-      forEachDescendant(statement, (node) => {
-        if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) names.add(node.text);
-        // `[NAME]`: only its type says which name that is.
-        isAny ||= ts.isComputedPropertyName(node) && !isPlainKey(node.expression);
-      });
-    } else if (statement.body && ts.isModuleBlock(statement.body)) {
-      statement.body.statements.forEach(visit); // `declare module "x" { global { … } }`
-    }
-  };
-  file.statements.forEach(visit);
-  return isAny ? "any" : names;
-}
-
-/** A literal, or `Symbol.iterator` and its like, which is no method that a call names. */
-const isPlainKey = (key: ts.Expression): boolean =>
-  ts.isStringLiteralLike(key) ||
-  ts.isNumericLiteral(key) ||
-  (ts.isPropertyAccessExpression(key) &&
-    ts.isIdentifier(key.expression) &&
-    key.expression.text === "Symbol");
 
 /**
  * What an extension match runs, for de-duplication ({@link ExtensionTarget}):

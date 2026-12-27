@@ -215,6 +215,7 @@ export {
 } from "./source-map.js";
 
 export { getOrCreateWeak } from "./weak-cache.js";
+export { addToList } from "./lists.js";
 
 // What the checker knows and its public API doesn't tell (PEP-072)
 export {
@@ -240,6 +241,12 @@ export {
   symbolsAtLocations,
   usesParameter,
 } from "./checker-internals.js";
+export {
+  collectedFrom,
+  fileImported,
+  fileNameImported,
+  modulesDeclaredIn,
+} from "./program-internals.js";
 export { importModeOf, isNode10Resolution } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
@@ -287,6 +294,7 @@ export {
   isInCommentLine,
   isJSDocTagAtLineStart,
   mayHaveTag,
+  mentions,
   jsDocTagPosition,
   tagsOfEarlierComments,
   deriveTagNames,
@@ -526,7 +534,7 @@ export {
   type ValueAccessor,
 } from "./representation-probe.js";
 export { bindingOf, isDeclaredHere, isLocalVariable, type Binding } from "./bindings.js";
-export { keepFor, registerKeep, type Keep } from "./kept.js";
+export { keepFor, notedFor, registerKeep, type Keep, type Noted } from "./kept.js";
 
 // Optional chains: their links, and the type each reads from
 export {

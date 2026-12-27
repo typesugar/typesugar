@@ -40,13 +40,14 @@ import {
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
-export { canHoldRefined } from "./refined-reach.js";
 import {
   BUILT_IN_EFFECTS,
   checkEffectAnnotations,
   type EffectAnnotation,
   type EffectKind,
 } from "./effects.js";
+
+export { canHoldRefined } from "./refined-reach.js";
 
 /**
  * Every macro in this file is scoped to this module (TSP-1): it only fires on an

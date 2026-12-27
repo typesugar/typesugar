@@ -207,6 +207,9 @@ function isReferenceType(type: ts.Type): type is ts.TypeReference {
   );
 }
 
+/** `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`). */
+const OPEN = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
+
 /** Structural match of `recv` against `param`, treating `typeParams` as wildcards bounded by their constraints. */
 function matchesErased(
   checker: ts.TypeChecker,
@@ -215,19 +218,23 @@ function matchesErased(
   typeParams: Pick<ReadonlySet<ts.Type>, "has">,
   /** For the ones left in `recv`; without it, they are only what they extend. */
   standsFor: TypeArguments | undefined,
-  depth: number,
-  /** Is it known that `recv` can't be passed as `param` as they are? */
-  isRefused = false
+  depth: number
 ): boolean {
   if (depth > 8) return false;
-  // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
-  const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
   // What can be passed as `A` can be as what `A` extends, which is asked below.
-  const isAskedBelow = typeParams.has(param) && (recv.flags & open) === 0;
-  if (!isAskedBelow && !isRefused && checker.isTypeAssignableTo(recv, param)) return true;
-  const next = (r: ts.Type, p: ts.Type, isRefused?: boolean) =>
-    matchesErased(checker, r, p, typeParams, standsFor, depth + 1, isRefused);
-  if (standsFor && recv.flags & open) {
+  const isAskedBelow = typeParams.has(param) && (recv.flags & OPEN) === 0;
+  if (!isAskedBelow && checker.isTypeAssignableTo(recv, param)) return true;
+  return matchesByParts(checker, recv, param, typeParams, standsFor, depth);
+}
+
+/** {@link matchesErased}, where `recv` can't be passed as `param` as they are. */
+function matchesByParts(
+  ...[checker, recv, param, typeParams, standsFor, depth]: Parameters<typeof matchesErased>
+): boolean {
+  if (depth > 8) return false;
+  const next = (r: ts.Type, p: ts.Type) =>
+    matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
+  if (standsFor && recv.flags & OPEN) {
     return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
   }
 
@@ -241,7 +248,11 @@ function matchesErased(
   }
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   // A type that could be passed as one of them could be passed as `param`.
-  if (param.isUnion()) return param.types.some((t) => next(recv, t, true));
+  if (param.isUnion()) {
+    return param.types.some((t) =>
+      matchesByParts(checker, recv, t, typeParams, standsFor, depth + 1)
+    );
+  }
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
   // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
   if (recv.isIntersection()) return recv.types.some((t) => next(t, param));

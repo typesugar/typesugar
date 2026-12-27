@@ -382,7 +382,8 @@ syntax. So, in code that runs for every file or every value:
 - To learn what one name means, use `checker.resolveName`, not `getSymbolsInScope`, which lists every DOM global.
 - To search the program's declaration files, look for the word in `file.text` before reading `file.statements`.
 - What is found about one file and what it can see may be kept over an edit with `keepFor(program)`
-  (`@typesugar/core` `kept.ts`): text, numbers and places only, never a type, symbol or node.
+  (`@typesugar/core` `kept.ts`): text, numbers and places only, never a type, symbol or node. One exception:
+  `surviving-members.ts` keeps TypeScript's diagnostics of a file, which hold that file's node until it is parsed again.
 
 When you do catch a checker failure and choose to degrade rather than
 propagate, **the user needs to see that something was skipped** — a

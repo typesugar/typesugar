@@ -27,7 +27,7 @@ import {
   getInstanceName,
   rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
-  mayBeInstance,
+  mayNameInstance,
   collectMethodFreeNames,
   collectMethodLocalBindings,
   forEachMethodFreeReference,
@@ -66,6 +66,7 @@ import {
   eraseStatement,
   eraseTo,
   recordJavaScriptOnly,
+  mentions,
 } from "@typesugar/core";
 import {
   isDeclaredInside,
@@ -870,7 +871,7 @@ function resolveDictForIdentifier(
   let extractFrom: ts.Expression | undefined;
 
   if (!isSyntheticNode(ident) && ident.parent) {
-    if (!mayBeInstance(ident)) return undefined;
+    if (!mayNameInstance(ident)) return undefined;
     try {
       symbol = ctx.typeChecker.getSymbolAtLocation(ident);
     } catch (error) {
@@ -917,18 +918,14 @@ function resolveDictForIdentifier(
       if (r === "error") return undefined;
       if (r) symbol = r;
     }
-    if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
-    const decl = symbol?.declarations?.[0];
-    if (decl) {
-      const declName = (decl as { name?: ts.Node }).name;
-      if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) {
-        extractFrom = declName;
-      }
-    }
   }
 
   // `console`, `document`: no instance, whatever it is called.
   if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
+  if (!extractFrom && location) {
+    const declName = (symbol?.declarations?.[0] as { name?: ts.Node } | undefined)?.name;
+    if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) extractFrom = declName;
+  }
   if (symbol && declaringFiles(symbol).length > 0) {
     const primitive = allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
     if (primitive && isTypesugarPrimitive(ctx, symbol, extractFrom ?? location ?? ctx.sourceFile)) {
@@ -1537,7 +1534,7 @@ function outOfReachInstance(
     // survives into the emitted .d.ts).
     const isMarked = (d: ts.Declaration) =>
       ts.getJSDocTags(d).some((t) => t.tagName.text === "impl");
-    const mayBeMarked = files.some((f) => f.text.includes("@impl"));
+    const mayBeMarked = files.some((f) => mentions(f, "@impl"));
     return mayBeMarked && sym!.declarations!.some(isMarked) ? where : undefined;
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (where an instance is declared)", error);
@@ -1914,7 +1911,7 @@ export function tryAutoSpecialize(
     // and the spread may pass the caller's own.
     if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
-    if (!argName || (ts.isIdentifier(arg) && !mayBeInstance(arg))) continue;
+    if (!argName || (ts.isIdentifier(arg) && !mayNameInstance(arg))) continue;
 
     let methods = tryExtractInstanceFromSource(ctx, arg);
 

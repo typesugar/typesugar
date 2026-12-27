@@ -1247,9 +1247,10 @@ export function resolveMacroFromSymbol(
     return fallbackNameLookupWithImports(sourceFile, macroName, kind);
   }
   if (!globalRegistry.hasKind(kind)) return undefined;
-  if (kind !== "type" && isLocalVariable(node)) return undefined;
   // What the file declares itself can only be the macro that this file defines, by its own name.
-  if (isDeclaredHere(node) && !isMacroNameRegistered(macroName, kind)) return undefined;
+  if (isDeclaredHere(node) && (isLocalVariable(node) || !isMacroNameRegistered(macroName, kind))) {
+    return undefined;
+  }
   let symbol: ts.Symbol | undefined;
   try {
     symbol = typeChecker.getSymbolAtLocation(node);

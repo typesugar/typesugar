@@ -60,6 +60,7 @@ import {
   parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
+  keepFor,
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
@@ -212,8 +213,6 @@ export interface ExpandedProgram {
   readonly program: ts.Program;
   /** See {@link ErrorsIfOptional}. Default: TypeScript 6 is asked. */
   readonly errorsIfOptional?: ErrorsIfOptional;
-  /** For what is found about one of its files. */
-  readonly keep?: Keep;
 }
 
 /** B's unused-binding codes that policy 5 reads. */
@@ -565,11 +564,7 @@ export function checkExpandedProgram(
     fileExists: (f: string) => lookup(f) !== undefined || base.fileExists(f),
     readFile,
   });
-  const {
-    program: B,
-    errorsIfOptional,
-    keep = (_what, _file, find) => find(),
-  } = (params.makeProgram ?? makeProgram)({
+  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeProgram)({
     program: A,
     rootNames: params.rootNames ?? A.getRootFileNames(),
     options: copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
@@ -644,7 +639,6 @@ export function checkExpandedProgram(
     erasedReads,
     answered,
     errorsIfOptional,
-    keep,
   });
   const leftCalls = leftGlobalCalls({ A, B, inScope: unbroken, reported: raw });
   raw = [...raw.filter((d) => !answered.has(d)), ...left, ...leftCalls];
@@ -755,7 +749,7 @@ export function checkExpandedProgram(
   const discarded =
     params.checkDiscarded === false
       ? new Map<string, DiscardedSpan[]>()
-      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier, keep);
+      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier, keepFor(B));
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   /**
    * Policy 4 for discarded code: A applied its own directives there, so a

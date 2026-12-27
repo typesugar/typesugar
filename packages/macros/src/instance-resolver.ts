@@ -29,6 +29,7 @@ import {
   resolveModuleInProgram,
   TS9001,
   declaringFiles,
+  fileOfModule,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -177,9 +178,7 @@ function getImportMap(
     // no symbol for (a script with no exports) is resolved through the
     // program's own host, never the disk behind the program's back.
     const moduleSymbol = checker.getSymbolAtLocation(stmt.moduleSpecifier);
-    const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-      ts.isSourceFile(d)
-    );
+    const moduleFile = fileOfModule(moduleSymbol);
     const resolvedPath =
       moduleFile?.fileName ??
       resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile)?.fileName;
