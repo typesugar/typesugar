@@ -47,7 +47,7 @@
 // value import here would be a runtime import cycle.
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
 import { Read, SqlRow } from "./meta.js";
-import { Queryable } from "./queryable.js";
+import type { Queryable, SelfRunningQueryable } from "./queryable.js";
 import {
   type Identifier,
   Query,
@@ -157,7 +157,7 @@ export type ConnectionOp<A> =
   | {
       readonly _tag: "ExecuteQueryable";
       readonly query: unknown;
-      readonly queryable: Queryable<unknown>;
+      readonly queryable: Queryable<unknown> | SelfRunningQueryable<unknown>;
     }
   | { readonly _tag: "Transact"; readonly cio: ConnectionIO<A> }
   | {
@@ -300,7 +300,7 @@ export class ConnectionIO<A> {
   /** @deprecated Give the instance `toSql` instead of `execute`. */
   static fromQueryable<Q, A = unknown>(
     query: Q,
-    queryable: Queryable<Q> & Required<Pick<Queryable<Q>, "execute">>
+    queryable: SelfRunningQueryable<Q>
   ): ConnectionIO<A>;
   /**
    * Lift a query that another library has built into a program. The Transactor runs it like
@@ -746,7 +746,7 @@ export class Transactor {
 
       case "ExecuteQueryable": {
         // remove-in 0.7.0: `execute`, and `own` in session.ts
-        if (op.queryable.execute) {
+        if ("execute" in op.queryable) {
           return await op.queryable.execute(op.query, session.own ?? session);
         }
         const { sql, params } = op.queryable.toSql(op.query);

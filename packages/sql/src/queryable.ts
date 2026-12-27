@@ -11,22 +11,24 @@ import type { DbConnection } from "./db-connection.js";
 export interface Queryable<Q> {
   /** The statement, with the placeholders of the database it is for, and their values. */
   toSql(query: Q): { readonly sql: string; readonly params: readonly unknown[] };
-
-  // remove-in 0.7.0: with `make`
-  /** @deprecated */
-  readonly _tag?: "Queryable";
-  // remove-in 0.7.0: with `make`
-  /** @deprecated Give the SQL with `toSql`; the Transactor runs it. */
-  readonly execute?: (query: Q, conn: DbConnection) => Promise<unknown>;
 }
 
-// remove-in 0.7.0: the namespace, its export as `QueryableCompanion`, and its use in connection-io.ts
+// remove-in 0.7.0: with `make`, and its use in connection-io.ts
+/**
+ * An instance that runs its queries itself, on the connection.
+ *
+ * @deprecated Give the SQL with `toSql`; the Transactor runs it.
+ */
+export interface SelfRunningQueryable<Q> extends Queryable<Q> {
+  readonly _tag: "Queryable";
+  readonly execute: (query: Q, conn: DbConnection) => Promise<unknown>;
+}
+
+// remove-in 0.7.0: the namespace, and its export as `QueryableCompanion`
 export namespace Queryable {
   // remove-in 0.7.0: with the namespace
   /** @deprecated Write the instance as an object with `toSql`. */
-  export function make<Q>(
-    execute: (query: Q, conn: DbConnection) => Promise<unknown>
-  ): Queryable<Q> & Required<Pick<Queryable<Q>, "_tag" | "execute">> {
+  export function make<Q>(execute: SelfRunningQueryable<Q>["execute"]): SelfRunningQueryable<Q> {
     return {
       _tag: "Queryable",
       execute,
