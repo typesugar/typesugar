@@ -4,7 +4,8 @@
  * program has hundreds of those.
  *
  * It goes by imports: a file that has `implicit` or `Implicit` under another name gets it from one
- * that names it, also through others.
+ * that names it, also through others. Not followed yet: a global alias of the type, which
+ * another file has without an import (`declare global { type Given<T> = Implicit<T> }`).
  */
 
 import * as ts from "typescript";
