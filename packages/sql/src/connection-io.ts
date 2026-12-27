@@ -57,8 +57,8 @@ import {
   withReturning,
 } from "./types.js";
 import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
-import type { Connection, ConnectionPool } from "./connection.js";
-import { sessionsFrom, sessionsOn, type Session } from "./session.js";
+import { lendInTurn, type Connection, type ConnectionPool } from "./connection.js";
+import { sessionOn, type Session } from "./session.js";
 import {
   dbConnectionSessions,
   type DbConnection,
@@ -485,14 +485,14 @@ async function inTransaction<A>(
         }
         await session.commit();
       },
-      () => session.rollback(),
-      () => (session.broken = true)
+      () => session.rollback()
     );
   }
 
   const fail = (error: unknown): void => {
     outer.failed ??= { error };
   };
+  // remove-in 0.7.0: this branch, with DbConnection
   if (!session.savepoint) {
     try {
       return await body(outer);
@@ -510,6 +510,7 @@ async function inTransaction<A>(
   );
 }
 
+// remove-in 0.7.0: pass the function itself. The class tells it from DbConnection's constructor.
 /** Where a Transactor gets its connections. */
 class Sessions {
   constructor(readonly acquire: () => Promise<Session>) {}
@@ -577,7 +578,7 @@ export class Transactor {
     instance?: ConnectionPool<unknown> | TransactorOptions
   ): Transactor {
     if (instance && "acquire" in instance) {
-      return new Transactor(new Sessions(sessionsFrom(pool, instance)));
+      return new Transactor(new Sessions(async () => sessionOn(await instance.acquire(pool))));
     }
     const old = pool as DbConnectionPool;
     if (typeof old?.connect !== "function" || typeof old.release !== "function") {
@@ -609,7 +610,9 @@ export class Transactor {
     instance?: Connection<unknown> | TransactorOptions
   ): Transactor {
     if (instance && "run" in instance) {
-      return new Transactor(new Sessions(sessionsOn(connection, instance)));
+      return new Transactor(
+        new Sessions(async () => sessionOn(await lendInTurn(connection, instance)))
+      );
     }
     const old = connection as DbConnection;
     if (typeof old?.query !== "function" || typeof old.begin !== "function") {

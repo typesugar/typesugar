@@ -44,7 +44,8 @@ export interface Connection<C> {
    * Run one statement. `params` are the values for its placeholders, in order, and an
    * instance converts those that the driver doesn't take. A synchronous driver returns
    * the result itself, and one that waits returns a promise. If `sql` holds several
-   * statements, run them all or fail.
+   * statements, run them all or fail. A COMMIT must fail if the database rolled back
+   * instead, where the driver can tell.
    */
   run(
     connection: C,
@@ -108,8 +109,8 @@ async function settle<C>(connection: C, instance: Connection<C>): Promise<void> 
     try {
       await run("ROLLBACK");
     } catch (error) {
-      // SQLite, for one, also refuses it when no transaction is open, and then it takes a BEGIN.
-      if (instance.dialect.beginCommits) throw error;
+      // If nothing is open, a BEGIN works now. Elsewhere it might commit what is open.
+      if (!instance.dialect.idleRollbackFails) throw error;
       await run(instance.begin ?? "BEGIN");
       await run("ROLLBACK");
     }

@@ -4,7 +4,9 @@ import {
   ConnectionIO,
   Transactor,
   QueryableCompanion,
+  mysql,
   postgres,
+  sql,
   sqlite,
   type Connection,
   type ConnectionPool,
@@ -194,13 +196,20 @@ describe("a Transactor on a driver's own client", () => {
     return { state, xa: Transactor.fromConnection(state, strict) };
   }
 
-  it.each([sqlite, { ...sqlite, name: "other" as never }])(
-    "goes on after a program that ended its transaction itself (%o)",
+  it("goes on after a program that ended its transaction itself", async () => {
+    const { state, xa } = strictClient(sqlite);
+    await expect(xa.transact(ConnectionIO.raw("COMMIT").andThen(boom))).rejects.toThrow("boom");
+    await xa.run(ConnectionIO.raw("next"));
+    expect(state.log.slice(-4)).toEqual(["ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+  });
+
+  it.each([mysql, { ...mysql, name: "by hand" }])(
+    "sends no BEGIN, which may commit, after a ROLLBACK that failed ($name)",
     async (dialect) => {
       const { state, xa } = strictClient(dialect);
       await expect(xa.transact(ConnectionIO.raw("COMMIT").andThen(boom))).rejects.toThrow("boom");
-      await xa.run(ConnectionIO.raw("next"));
-      expect(state.log.slice(-4)).toEqual(["ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+      await expect(xa.run(ConnectionIO.raw("next"))).rejects.toThrow(/may still be open/);
+      expect(state.log.slice(1)).toEqual(["COMMIT", "ROLLBACK", "ROLLBACK"]);
     }
   );
 
@@ -240,15 +249,14 @@ describe("a Transactor on a driver's own client", () => {
   it("gives the connection back when the instance itself is wrong", async () => {
     const client = new Client();
     const wrong = { ...onClient, dialect: "oracle" as never };
-    await expect(Transactor.fromConnection(client, wrong).run(ConnectionIO.unit)).rejects.toThrow(
-      /oracle/
-    );
+    const query = ConnectionIO.execute(sql`x`.toUpdate());
+    await expect(Transactor.fromConnection(client, wrong).run(query)).rejects.toThrow(/oracle/);
     await Transactor.fromConnection(client, onClient).run(ConnectionIO.raw("next"));
     const pool = new ClientPool(client);
     const wrongPool: ConnectionPool<ClientPool> = {
       acquire: async (p) => ({ ...(await onPool.acquire(p)), instance: wrong }),
     };
-    await expect(Transactor.fromPool(pool, wrongPool).run(ConnectionIO.unit)).rejects.toThrow();
+    await expect(Transactor.fromPool(pool, wrongPool).run(query)).rejects.toThrow(/oracle/);
     expect(pool.log).toEqual(["given back"]);
   });
 

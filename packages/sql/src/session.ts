@@ -3,13 +3,8 @@
  *
  * @module
  */
-import {
-  lendInTurn,
-  type Connection,
-  type ConnectionPool,
-  type LentConnection,
-} from "./connection.js";
-import { resolveDialect, type DialectLike } from "./dialect.js";
+import type { LentConnection } from "./connection.js";
+import type { DialectLike } from "./dialect.js";
 import type { DbConnection } from "./db-connection.js";
 import type { SqlRow } from "./row.js";
 
@@ -28,9 +23,8 @@ export interface Session {
   begin(): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
+  // remove-in 0.7.0: the `?`, with DbConnection
   savepoint?(name: string): Promise<Savepoint>;
-  /** Set when a transaction may still be open on the connection after the program. */
-  broken: boolean;
   /** The hand-written connection behind this session, if there is one. */
   // remove-in 0.7.0: with DbConnection
   readonly own?: DbConnection;
@@ -38,8 +32,10 @@ export interface Session {
   release(): void | Promise<void>;
 }
 
-function sessionOn(lent: LentConnection): Session {
+export function sessionOn(lent: LentConnection): Session {
   const { connection, instance } = lent;
+  /** A transaction may still be open on the connection. */
+  let broken = false;
   let failure: { readonly cause: unknown } | undefined;
   const run = async (sql: string, params: readonly unknown[]) => {
     try {
@@ -69,17 +65,17 @@ function sessionOn(lent: LentConnection): Session {
     }
   };
   return {
-    dialect: resolveDialect(instance.dialect),
+    dialect: instance.dialect,
     query: async (sql, params) => (await run(sql, params)).rows,
     execute: async (sql, params) => (await run(sql, params)).rowCount,
-    async begin() {
+    begin: async () => {
       failure = undefined;
       // A driver that throws at once has refused it, so a transaction that is open isn't ours.
       const begun = instance.run(connection, instance.begin ?? "BEGIN", []);
       try {
         await begun;
       } catch (error) {
-        this.broken = true;
+        broken = true;
         throw error;
       }
     },
@@ -87,7 +83,14 @@ function sessionOn(lent: LentConnection): Session {
       await checkStillOpen();
       await command("COMMIT");
     },
-    rollback: () => command("ROLLBACK"),
+    rollback: async () => {
+      try {
+        await command("ROLLBACK");
+      } catch (error) {
+        broken = true;
+        throw error;
+      }
+    },
     savepoint: async (name) => {
       await command(`SAVEPOINT ${name}`);
       const before = failure;
@@ -105,29 +108,6 @@ function sessionOn(lent: LentConnection): Session {
         },
       };
     },
-    broken: false,
-    release() {
-      return lent.release(this.broken);
-    },
+    release: () => lent.release(broken),
   };
-}
-
-/** A session on what is lent; given back if there can't be one. */
-async function open(lent: LentConnection): Promise<Session> {
-  try {
-    return sessionOn(lent);
-  } catch (error) {
-    await lent.release(false);
-    throw error;
-  }
-}
-
-/** Sessions on `connection` itself, one at a time. */
-export function sessionsOn<C>(connection: C, instance: Connection<C>): () => Promise<Session> {
-  return async () => open(await lendInTurn(connection, instance));
-}
-
-/** Sessions on the connections that `pool` lends. */
-export function sessionsFrom<P>(pool: P, instance: ConnectionPool<P>): () => Promise<Session> {
-  return async () => open(await instance.acquire(pool));
 }

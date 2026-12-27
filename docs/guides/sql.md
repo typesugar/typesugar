@@ -1029,6 +1029,7 @@ const reserved: Connection<ReservedSql> = {
   dialect: postgres,
   run: async (client, sql, params) => {
     const result = await client.unsafe(sql, [...params] as never[]);
+    if (sql === "COMMIT" && result.command === "ROLLBACK") throw new Error("Rolled back instead");
     return { rows: [...result], rowCount: result.count ?? 0 };
   },
 };
@@ -1045,6 +1046,8 @@ export const postgresJs: ConnectionPool<Sql> = {
   promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
   must reach the same database session. If the database opens a transaction with another statement,
   give that as `begin`. When `sql` holds several statements, run them all or fail.
+- A `COMMIT` must fail if the database rolled back instead, as Postgres does after an error that the
+  program didn't see. The driver's result may say so, as above.
 - `release` is called with `true` when a transaction may still be open on the connection. If the
   driver can close one connection, do that then, rather than lend it again.
 
