@@ -235,11 +235,6 @@ export const used = [near, by, takes, text, number];
 `;
   it.each([
     [
-      "in the place of the result",
-      "const z: Compare<string> = use(new Box(1)); z;",
-      "This call has `Compare<string>` where `near()` has `Compare<A>`",
-    ],
-    [
       "in an argument",
       "holds(new Box(1), text);",
       "This call has `Compare<string>` where `by()` has `Compare<A>`",
@@ -254,6 +249,11 @@ export const used = [near, by, takes, text, number];
     expect(errors, errors.join("\n")).toHaveLength(1);
     expect(errors[0]).toContain(`[TS9014] ${message}`);
     expect(errors[0]).toContain("`A` is `number` there");
+  });
+  it("is TypeScript's own in the place of the result", () => {
+    const errors = errorsOf(COMPARES + "const z: Compare<string> = use(new Box(1)); z;");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("'Compare<number>' is not assignable to type 'Compare<string>'");
   });
   it("is none where the call has it", () => {
     const code = `const z: Compare<number> = use(new Box(1)); z;
@@ -286,6 +286,21 @@ const set = new Set<number>(), dogs = new Set<Dog>(), map = new Map([["a", 1]]);
 declare function log(a: string): void;
 declare function log(a: number): void;
 declare function same<T>(a: T): T;
+declare function show(a: string): void;
+declare function show(a: number | null): void;
+declare function show(a: Animal): void;
+function look<M, K, V>(m: M, k: K, other: V, f: (v: V) => void, G: Get<M, K, V> = implicit()): void { void G; }
+function addOr<C, A>(c: C, a: A, f: (a: A) => void, S: Sink<C, A> = implicit()): void { void S; }
+/** @impl */ function listSink<A>(): Sink<A[], A> { return { add: (c, a) => void c.push(a) }; }
+function push<T>(c: T[], a: T, S: Sink<T[], T> = implicit()): void { S.add(c, a); }
+function pushAny<T, A>(c: T[], a: A, S: Sink<T[], A> = implicit()): void { S.add(c, a); }
+function both<C, A>(c: C, d: C, a: A, S: Sink<C, A> = implicit()): void { S.add(c, a); S.add(d, a); }
+function putFrom<C, A>(c: C, as: Iterable<A>, S: Sink<C, A> = implicit()): void { for (const a of as) S.add(c, a); }
+function putMany<C, A>(c: C, a: A | readonly A[], S: Sink<C, A> = implicit()): void { void [c, a, S]; }
+function putPart<C, A>(c: C, a: Partial<A>, S: Sink<C, A> = implicit()): void { void [c, a, S]; }
+type Shape = { kind: "a"; x: number } | { kind: "b"; y: number };
+declare const shapes: Set<Shape>, rows: Set<{ a: number }>, maybe: Set<string | undefined>;
+declare function lengthOf(a: { length: number } | undefined): void;
 type Handler<Args extends unknown[]> = (...args: Args) => void;
 declare const onNumber: Handler<[number]>, onText: Handler<[string]>;
 /** @typeclass */ interface Holds<C, O> { holds(c: C, o: O): void }
@@ -294,8 +309,8 @@ declare const onNumber: Handler<[number]>, onText: Handler<[string]>;
 /** @impl */ function mapHandler<K, V>(): Holds<Map<K, V>, Handler<[K, V]>> { return { holds: () => {} }; }
 function hold<C, O>(c: C, o: O, H: Holds<C, O> = implicit()): void { H.holds(c, o); }
 declare const byText: Order<string>, byNumber: Order<number>;
-export const used = [put, putAll, each, getOr, sorted, orderOf, hold, setSink, mapGet, setBy, setOrder, dogs];
-export const instances = [setRecord, listBox, mapHandler];
+export const used = [put, putAll, each, getOr, sorted, orderOf, hold, look, addOr, push, pushAny, both, putFrom, putMany, putPart, setSink, mapGet, setBy, setOrder, dogs];
+export const instances = [setRecord, listBox, mapHandler, listSink];
 `;
   it.each([
     [`put(set, "text");`, "`string` where `setSink()` has `number`"],
@@ -309,10 +324,11 @@ export const instances = [setRecord, listBox, mapHandler];
     [`getOr(map, "a", "x");`, "`string` where `mapGet()` has `number`"],
     ["getOr(map, 7, 1);", "`number` where `mapGet()` has `string`"],
     ["sorted(set, byText);", "`Order<string>` where `setBy()` has `Order<A>`"],
-    [
-      "const order: Order<string> = orderOf(set); order;",
-      "`Order<string>` where `setOrder()` has `Order<A>`",
-    ],
+    [`pushAny([1], "text");`, "`string` where `listSink()` has `number`"],
+    [`putFrom(set, ["text"]);`, "`string` where `setSink()` has `number`"],
+    [`putMany(set, "text");`, "`string` where `setSink()` has `number`"],
+    [`putMany(set, ["text"]);`, "`string` where `setSink()` has `number`"],
+    [`put(set, ...(["text"] as [string]));`, "`string` where `setSink()` has `number`"],
   ])("is an error: %s", (code, message) => {
     const errors = errorsOf(SINKS + code);
     expect(errors, errors.join("\n")).toHaveLength(1);
@@ -325,19 +341,80 @@ export const instances = [setRecord, listBox, mapHandler];
     // Functions whose types only TypeScript can compare.
     "each(set, log); each(set, (...xs: number[]) => {}); each(set, same);",
     "each(set, (...xs: (string | number)[]) => {}); each(set, onNumber);",
+    `look(map, "a", null, same);`,
+    "addOr(dogs, new Animal(), same); addOr(dogs, new Animal(), show);",
     "hold(map, (k: string, v: number) => {}); hold(map, (...all: (string | number)[]) => {});",
     "hold(set, { toString: () => 'a' } as { toString(): string });",
     "hold([1 as number | undefined], {} as { value: unknown });",
     "put(dogs, new Animal());",
     "const order: Order<number> = orderOf(set); order;",
+    "const any: unknown = orderOf(set); any;",
+    `put(shapes, { kind: "a", x: 1 }); putAll(shapes, [{ kind: "b", y: 1 }]);`,
+    `getOr<Map<string, number>, string, number | string>(map, "a", "x");`,
+    "each(maybe, lengthOf); each(maybe, (a: {} | undefined) => {});",
+    "putFrom(set, new Set([1])); putMany(set, [1, 2]); putPart(rows, {}); push([1], 2);",
   ])("isn't one: %s", (code) => {
     expect(errorsOf(SINKS + code)).toEqual([]);
   });
 
   it("is TypeScript's own error where it has one", () => {
-    const errors = errorsOf(`${SINKS}const order: number = orderOf(set); order;`);
-    expect(errors, errors.join("\n")).toHaveLength(1);
-    expect(errors[0]).toContain("is not assignable to type 'number'");
+    for (const [code, message] of [
+      ["const order: number = orderOf(set); order;", "is not assignable to type 'number'"],
+      ["const order: Order<string> = orderOf(set); order;", "to type 'Order<string>'"],
+      [`push([1], "text");`, "Argument of type 'string'"],
+      [`putPart(rows, { a: "text" });`, "'string' is not assignable to type 'number'"],
+    ]) {
+      const errors = errorsOf(SINKS + code);
+      expect(errors, errors.join("\n")).toHaveLength(1);
+      expect(errors[0]).toContain(message);
+    }
+  });
+  it("is both, where TypeScript refuses the instance too", () => {
+    const errors = errorsOf(`${SINKS}both(set, new Set(["a"]), "text");`);
+    expect(errors[0]).toContain("[TS9014] This call has `Set<string>`");
+    expect(errors[1]).toContain("Argument of type 'Set<string>'");
+  });
+});
+
+// Only files that can have such a call are asked for one (deciding-files.ts).
+describe("the function comes from another file", () => {
+  it.each<[string, Record<string, string>, string]>([
+    [
+      "in an object that a third one exports under another name",
+      {
+        "ops.ts": `import { nodeList } from "./gl.js"; export const ops = { list: nodeList };`,
+        "tools.ts": `export { ops as tools } from "./ops.js";`,
+      },
+      `import { tools } from "./tools.js"; export const out: number[] = tools.list(links);`,
+    ],
+    [
+      "as what a call gives, and only its type is imported there",
+      {
+        "tools.ts": `export function toolsOf(): { list: typeof import("./gl.js").nodeList } { return null!; }`,
+      },
+      `import { toolsOf } from "./tools.js"; export const out: number[] = toolsOf().list(links);`,
+    ],
+    [
+      "as a global",
+      {
+        "global.ts": `import type { nodeList } from "./gl.js"; declare global { var listOf: typeof nodeList }`,
+      },
+      `export const out: number[] = listOf(links);`,
+    ],
+    [
+      "where implicit() has another name",
+      {
+        "sugar.ts": `export { implicit as auto } from "typesugar";`,
+        "own.ts": `import { auto } from "./sugar.js";
+/** @typeclass */ export interface Held<C, A> { held(c: C): A }
+export function heldIn<C, A>(c: C, H: Held<C, A> = auto()): A { return H.held(c); }`,
+      },
+      `import { type Held, heldIn } from "./own.js";
+/** @impl */ const heldSync: Held<Sync, string[]> = { held: (c) => c.rows };
+export const out: string[] = heldIn(new Sync()); void heldSync;`,
+    ],
+  ])("%s", (_, others, main) => {
+    expect(errorsOf(main, others)).toEqual([]);
   });
 });
 

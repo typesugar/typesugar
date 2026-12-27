@@ -203,6 +203,8 @@ So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in 
 
 An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
 
+A generic instance is held to your value's type in the same way. With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, `put(numbers, "a")` is checked as `put(numbers, "a", setSink<number>())`. That needs a type which the file can name. For a type that its module doesn't export, and in a JavaScript file, TypeScript works out the `A` from all the arguments and can take a wider one, so export the type.
+
 An editor without typesugar's plugin shows `unknown` for such a type: `nodeList(links)` is an `unknown[]` there. Pass the instance by hand, and it shows the right types too:
 
 ```typescript

@@ -65,6 +65,7 @@ import {
   type Receiver,
 } from "@typesugar/macros";
 import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
+import { filesThatMayAsk } from "./deciding-files.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
 import {
   companionFor,
@@ -194,6 +195,8 @@ interface Start {
 interface WrittenInstance {
   readonly name: string;
   readonly text: string;
+  /** For a generic one without its type arguments: those, and the text with them. */
+  readonly inferred?: { readonly types: string; readonly text: string };
 }
 
 /** The calls of a file that are written in another way, by the text that they were found in. */
@@ -314,7 +317,7 @@ class CallsOfFile {
       const node = callsByName(search.file).get(this.text.nameOf(call));
       if (!node || !this.canChange(call) || !search.mayAsk(node)) continue;
       const before = this.instances.get(call);
-      const after = search.instancesFor(node);
+      const after = search.instancesFor(node, before);
       const textOf = (all?: readonly WrittenInstance[]) => all?.map(({ text }) => text).join();
       if (textOf(after) === textOf(before)) continue;
       this.count(call);
@@ -420,6 +423,7 @@ function methodCallsOf(file: ts.SourceFile): ReadonlyMap<string, readonly Method
 function asksOf(program: ts.Program, file: ts.SourceFile): readonly FillableCall[] {
   // The transformer skips such a file, and would leave them in.
   if (operatorActivation(program, file).tracker.getScope(file.fileName).optedOut) return [];
+  if (!filesThatMayAsk(program)(file)) return [];
   const mayAsk = asker(program);
   return [...callsByName(file).values()].filter(mayAsk);
 }
@@ -438,7 +442,8 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
       const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, name));
       const isNew = ts.isNewExpression(call);
       const signatures = isNew ? type.getConstructSignatures() : type.getCallSignatures();
-      known.set(symbol, (takes = takesDecidingInstance(checker, signatures)));
+      const functions = signatures.map((s) => s.getDeclaration() as ts.SignatureDeclaration);
+      known.set(symbol, (takes = takesDecidingInstance(checker, functions)));
     }
     return takes;
   };
@@ -625,18 +630,39 @@ class CallSearch {
   }
 
   /** The instances that `call` needs for its types, as the text has them. */
-  instancesFor(call: FillableCall): readonly WrittenInstance[] | undefined {
+  instancesFor(
+    call: FillableCall,
+    before: readonly WrittenInstance[] = []
+  ): readonly WrittenInstance[] | undefined {
     // An instance that isn't known yet, for TypeScript to infer nothing from.
     const open = isJavaScript(this.file) ? "/** @type {never} */ (undefined)" : "undefined!";
     const instances = decidingInstances(this.askingAs(), call);
-    const written = instances.flatMap((one): readonly WrittenInstance[] => {
+    // TypeScript has made one of `before` for other types than it was found for. What the call asks for now
+    // is by that one, so what there was goes in, with its types.
+    const isOther = before.map(({ inferred, name }, i) => {
+      const one = instances[i];
+      const isSame = one && "instance" in one && this.nameOfInstance(one.instance, call) === name;
+      return inferred && !(isSame && one.generic?.made === inferred.types);
+    });
+    if (isOther.includes(true)) {
+      return before.map((one, i) =>
+        isOther[i] ? { name: one.name, text: one.inferred!.text } : one
+      );
+    }
+    const written = instances.flatMap((one, i): readonly WrittenInstance[] => {
       if (!one) return [{ name: "undefined", text: "undefined" }];
       if ("parameter" in one) return [{ name: one.parameter, text: one.parameter }];
       const name = this.nameOfInstance(one.instance, call);
       if (name === undefined) return [];
-      const { needs } = one;
-      const args = needs === undefined ? "" : `(${Array(needs).fill(open).join(", ")})`;
-      return [{ name, text: name + args }];
+      if (!one.generic) return [{ name, text: name }];
+      const { needs, types } = one.generic;
+      const args = `(${Array(needs).fill(open).join(", ")})`;
+      const text = name + args;
+      if (types === undefined || isJavaScript(this.file)) return [{ name, text }];
+      const inferred = { types, text: `${name}<${types}>${args}` };
+      // Once they are written they stay, for the types that the call has by then.
+      const isWritten = before[i]?.name === name && !before[i].inferred;
+      return isWritten ? [{ name, text: inferred.text }] : [{ name, text, inferred }];
     });
     return written.length > 0 && written.length === instances.length ? written : undefined;
   }
