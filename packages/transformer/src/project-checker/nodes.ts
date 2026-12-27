@@ -8,7 +8,13 @@ import * as ts from "typescript";
 import { getOrCreateWeak } from "@typesugar/core";
 import type { Api, Node7, Sync } from "./api.js";
 import type { Failures } from "./failure.js";
-import { type CommentNodes, JSDocNodes, STARTS_AT_TAG } from "./jsdoc-nodes.js";
+import {
+  childrenOf,
+  type CommentNodes,
+  commentsOf,
+  JSDocNodes,
+  STARTS_AT_TAG,
+} from "./jsdoc-nodes.js";
 import { isParsed } from "./lazy-file.js";
 
 type Handle = NonNullable<Sync.Symbol["valueDeclaration"]>;
@@ -251,7 +257,7 @@ export class Nodes {
     const docs7 = (parent7 as { jsDoc?: readonly Node7[] }).jsDoc;
     if (docs7) children7.push(...docs7);
     let next = 0;
-    for (const child of childrenOf(parent)) {
+    for (const child of childrenAndCommentsOf(parent)) {
       // The two list them in the same order, as a rule.
       const same = children7[next];
       if (same && this.isPair(child, same)) {
@@ -281,7 +287,7 @@ export class Nodes {
         else high = middle - 1;
       }
     }
-    return childrenOf(parent).find((child) => this.isPair(child, node7));
+    return childrenAndCommentsOf(parent).find((child) => this.isPair(child, node7));
   }
 }
 
@@ -305,12 +311,8 @@ function hasFunctionType(node: ts.Node): boolean {
   return ts.isJSDocFunctionType(node) || ts.forEachChild(node, hasFunctionType) === true;
 }
 
-function childrenOf(node: ts.Node): ts.Node[] {
-  const children: ts.Node[] = [];
-  ts.forEachChild(node, (child) => void children.push(child));
-  const docs = (node as { jsDoc?: readonly ts.Node[] }).jsDoc;
-  if (docs) children.push(...docs);
-  return children;
+function childrenAndCommentsOf(node: ts.Node): ts.Node[] {
+  return [...childrenOf(node), ...commentsOf(node)];
 }
 
 export function placeOf(file: ts.SourceFile, position: number): string {

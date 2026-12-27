@@ -147,7 +147,7 @@ function* allInside<Node>(root: Node, inside: (node: Node) => Node[]): Generator
   }
 }
 
-function childrenOf(node: ts.Node): ts.Node[] {
+export function childrenOf(node: ts.Node): ts.Node[] {
   const children: ts.Node[] = [];
   ts.forEachChild(node, (child) => void children.push(child));
   return children;
@@ -159,7 +159,7 @@ function childrenOf7(node: Node7): Node7[] {
   return children;
 }
 
-function commentsOf(node: ts.Node): readonly ts.Node[] {
+export function commentsOf(node: ts.Node): readonly ts.Node[] {
   return (node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? [];
 }
 
