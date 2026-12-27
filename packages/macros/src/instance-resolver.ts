@@ -427,10 +427,8 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
   const lacksTag = (all: readonly ScannedInstance[]): boolean => all.some((i) => !isAutomatic(i));
   const has =
     lacksTag(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn, tc)) ||
-    importedModules(ctx).some(({ entry, module }) =>
-      lacksTag(
-        defaultScanner.scanModule(typeChecker, module, entry.resolvedPath, program, warn, tc)
-      )
+    importedModules(ctx).some(({ module, resolvedPath }) =>
+      lacksTag(defaultScanner.scanModule(typeChecker, module, resolvedPath, program, warn, tc))
     );
   byFile.set(key, has);
   return has;
@@ -1606,19 +1604,14 @@ export function asScopeInstances(
   });
 }
 
-/** A module whose exports a file can have. */
-export interface ImportedModule {
-  readonly entry: ImportMapEntry;
-  readonly module: ts.Symbol;
-}
+/** An import of a file that has exports. */
+export type ImportedModule = ImportMapEntry & { readonly module: ts.Symbol };
 
 /** The modules that `ctx`'s file imports, each with what it imports by name. */
 export function importedModules(
   ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">
 ): ImportedModule[] {
-  return getImportMap(ctx).flatMap((entry) =>
-    entry.module ? [{ entry, module: entry.module }] : []
-  );
+  return getImportMap(ctx).filter((entry): entry is ImportedModule => !!entry.module);
 }
 
 /**
@@ -1643,9 +1636,16 @@ export function instancesInScope(ctx: AskingContext, tc: TypeclassRef): readonly
       defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn, tc),
       "local-scope"
     ),
-    ...importedModules(ctx).flatMap(({ entry, module }) => {
-      const path = entry.resolvedPath;
-      const scanned = defaultScanner.scanModule(typeChecker, module, path, program, warn, tc);
+    ...importedModules(ctx).flatMap((entry) => {
+      const { module, resolvedPath } = entry;
+      const scanned = defaultScanner.scanModule(
+        typeChecker,
+        module,
+        resolvedPath,
+        program,
+        warn,
+        tc
+      );
       return read(scanned, "module-scan", entry);
     }),
     ...read(defaultScanner.getSynthesized(program, sourceFile.fileName), "local-scope"),
@@ -1700,7 +1700,7 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
   const own = declaringModule(ctx, tc);
   if (own.length > 0) return own;
   const packages = importedModules(ctx).flatMap(
-    ({ entry }) => packageNameOfSpecifier(entry.specifier) ?? []
+    ({ specifier }) => packageNameOfSpecifier(specifier) ?? []
   );
   return [...new Set(packages)].flatMap((name) => moduleAt(ctx, `${name}/instances`));
 }
@@ -1720,28 +1720,28 @@ function moduleAt(
   const file = packageModule(program, specifier, sourceFile, member);
   const module = file && file !== sourceFile && typeChecker.getSymbolAtLocation(file);
   if (!module) return [];
-  const entry = { specifier, resolvedPath: file.fileName, module, namedImports: [] };
-  return [{ entry, module }];
+  return [{ specifier, resolvedPath: file.fileName, module, namedImports: [] }];
 }
 
-/**
- * What the module has for a file that doesn't import it by name: its exports, unless an import
- * of the file brings those, or what it exports only in a namespace, as `TC.prettyNumber`
- * (`export * as TC from "./instances"`).
- */
-export function scanHome(
+/** What the module exports, unless an import of the file brings that. */
+export function homeExports(
   ctx: AskingContext,
-  { entry: { specifier, resolvedPath }, module }: ImportedModule,
-  what: "exports" | "namespaces",
+  { module, resolvedPath }: ImportedModule,
+  tc: TypeclassRef
+): readonly ScannedInstance[] {
+  if (importedModules(ctx).some((entry) => entry.resolvedPath === resolvedPath)) return [];
+  const { typeChecker: checker, program } = ctx;
+  return defaultScanner.scanModule(checker, module, resolvedPath, program, scanWarnings(ctx), tc);
+}
+
+/** What it exports only in a namespace: `TC.prettyNumber`, for `export * as TC from "./instances"`. */
+export function homeNamespaces(
+  ctx: AskingContext,
+  { module, resolvedPath }: ImportedModule,
   tc: TypeclassRef
 ): readonly ScannedInstance[] {
   const { typeChecker: checker, program } = ctx;
   const warn = scanWarnings(ctx);
-  if (what === "exports") {
-    return importedModules(ctx).some(({ entry }) => entry.resolvedPath === resolvedPath)
-      ? []
-      : defaultScanner.scanModule(checker, module, resolvedPath, program, warn, tc);
-  }
   return defaultScanner.scanNamespaceReexports(checker, module, resolvedPath, program, warn, tc);
 }
 
@@ -1755,11 +1755,11 @@ export function resolveInModules(
 ): ResolutionResult {
   const { typeChecker: checker } = ctx;
   const matches = modules.flatMap((home): ResolvedInstance[] => {
-    const { specifier, resolvedPath } = home.entry;
-    const matching = (what: "exports" | "namespaces"): ResolvedInstance[] =>
+    const { specifier, resolvedPath } = home;
+    const matching = (scanned: readonly ScannedInstance[]): ResolvedInstance[] =>
       filterMatches(
         checker,
-        scanHome(ctx, home, what, tc),
+        scanned,
         tc,
         forType,
         checker.typeToString(forType),
@@ -1770,8 +1770,8 @@ export function resolveInModules(
         false,
         match
       );
-    const exported = matching("exports");
-    return exported.length > 0 ? exported : matching("namespaces");
+    const exported = matching(homeExports(ctx, home, tc));
+    return exported.length > 0 ? exported : matching(homeNamespaces(ctx, home, tc));
   });
   return pickResult(matches, tc.name, forType);
 }
@@ -1798,7 +1798,7 @@ function shippingPackages(ctx: MacroContext, tc: TypeclassRef): readonly Importe
     if (name?.startsWith("@typesugar/")) packages.add(name);
   }
   const all = [...modules, ...[...packages].flatMap((name) => moduleAt(ctx, name))];
-  return [...new Map(all.map((m) => [m.entry.resolvedPath, m])).values()];
+  return [...new Map(all.map((m) => [m.resolvedPath, m])).values()];
 }
 
 /**
@@ -1819,8 +1819,7 @@ export function findShippedInstance(
   const ref = typeclassRefOf(tc);
   const checker = ctx.typeChecker;
   const found = new Map<ts.Node | string, ShippedInstance>();
-  for (const { entry, module: symbol } of shippingPackages(ctx, ref)) {
-    const { specifier: module, resolvedPath } = entry;
+  for (const { specifier: module, module: symbol, resolvedPath } of shippingPackages(ctx, ref)) {
     const matches = filterMatches(
       checker,
       scanner.scanModule(checker, symbol, resolvedPath, ctx.program, scanWarnings(ctx), ref),

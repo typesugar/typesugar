@@ -36,7 +36,8 @@ import {
   isWorkingInstance,
   originKey,
   otherFits,
-  scanHome,
+  homeExports,
+  homeNamespaces,
   scanWarnings,
   type ByAllArguments,
   type ForArgumentsOptions,
@@ -342,9 +343,8 @@ function isLocalConstant(
 function homeInstances(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
   return homeModules(ctx, tc)
     .flatMap((home) => {
-      const all = [...scanHome(ctx, home, "exports", tc), ...scanHome(ctx, home, "namespaces", tc)];
-      const scanned = all.filter(isAutomatic);
-      return asScopeInstances(ctx, scanned, tc, "module-scan", home.entry);
+      const all = [...homeExports(ctx, home, tc), ...homeNamespaces(ctx, home, tc)];
+      return asScopeInstances(ctx, all.filter(isAutomatic), tc, "module-scan", home);
     })
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
@@ -929,8 +929,9 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     ),
   ];
   const all = asScopeInstances(ctx, own.filter(lacksTag), tc, "local-scope");
-  for (const { entry, module } of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
-    const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn, tc);
+  for (const entry of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
+    const { module, resolvedPath } = entry;
+    const theirs = scan.scanModule(checker, module, resolvedPath, program, warn, tc);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }
