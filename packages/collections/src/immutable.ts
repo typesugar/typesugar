@@ -16,7 +16,7 @@ const list: Seq<List<any>, any> = {
 };
 
 /** @impl */
-export function listSeq<A>(): Seq<List<A>, A> {
+export function listSeqOf<A>(): Seq<List<A>, A> {
   return list;
 }
 
@@ -80,20 +80,19 @@ export function immutablePersistentMapLike<K, V>(): PersistentMapLike<ImmutableM
   return map;
 }
 
-/** For the type of `Map({ ann: 3 })`, a map made from an object. @impl */
+/**
+ * For the type of `Map({ ann: 3 })`, a map made from an object. That type says which keys the
+ * map has, so there is no `PersistentMapLike` for it: `remove` would give a map whose type still
+ * has the key. `filterEntries` does too; give the map the type `Map<K, V>` before using it.
+ *
+ * @impl
+ */
 export function immutableMapOfLike<R extends { [key in PropertyKey]: unknown }>(): MapLike<
   MapOf<R>,
   keyof R,
   R[keyof R]
 > {
   return map as unknown as MapLike<MapOf<R>, keyof R, R[keyof R]>;
-}
-
-/** For the type of `Map({ ann: 3 })`, a map made from an object. @impl */
-export function immutablePersistentMapOfLike<
-  R extends { [key in PropertyKey]: unknown },
->(): PersistentMapLike<MapOf<R>, keyof R, R[keyof R]> {
-  return map as unknown as PersistentMapLike<MapOf<R>, keyof R, R[keyof R]>;
 }
 
 /** @impl */
