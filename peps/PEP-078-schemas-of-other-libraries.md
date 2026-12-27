@@ -131,7 +131,7 @@ safeParseAsync(schema, data); // a promise of the ValidatedNel
 
 Each takes the instance as its last parameter, `how: Implicit<Schema<S, A>> = implicit()`.
 
-**Asynchronous schemas.** The standard's type says `Result | Promise<Result>` for every schema, so the compiler can't tell them apart. `parse` and `safeParse` throw a `TypeError` that names `parseAsync` if they get a promise, which is what the standard tells callers to do. They don't return the promise, because `isValid` of a promise would be a wrong answer. `parseAsync` and `safeParseAsync` take both kinds.
+**Asynchronous schemas.** The standard's type says `Result | Promise<Result>` for every schema, so the compiler can't tell them apart. `parse` and `safeParse` throw a `TypeError` that names `parseAsync` if they get a promise, which is what the standard tells callers to do. They don't return the promise, because `isValid` of a promise would be a wrong answer. `parseAsync` and `safeParseAsync` take both kinds. A type guard that returns a promise is no guard, so all four refuse it with a `TypeError`.
 
 **These go**, because the job has another form ([PEP-070](PEP-070-one-form-per-feature.md)):
 
@@ -177,7 +177,7 @@ parse(Type.Object({ name: Type.String() }), data);
 It is never in the main entry: without the library installed its types are `any`, and an instance for `any` could fit everything. A package of its own is only for support that needs run-time code or macros.
 
 - **TypeBox** gets one, last. It has the most users of the libraries that nothing else covers.
-- **Effect Schema** belongs in `@typesugar/effect`. Until it is there, `Schema.toStandardSchemaV1(s)` does it.
+- **Effect Schema** belongs in `@typesugar/effect`. Until it is there, `Schema.standardSchemaV1(s)` does it for Effect 3, which `@typesugar/effect` supports, and `Schema.toStandardSchemaV1(s)` for Effect 4.
 - **yup and joi** need no more. Use `parseAsync` for yup, and `schema.options({ abortEarly: false })` for all of joi's errors.
 - **superstruct and io-ts** get none. The guide shows how to write one, with superstruct as its example, and a test compiles it.
 

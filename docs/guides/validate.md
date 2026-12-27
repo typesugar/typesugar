@@ -203,7 +203,7 @@ Zod, Valibot, ArkType, decoders and `validate<T>()` need nothing more. For other
 | joi                                                      | Write `Joi.object<User>(…)`, or the result is `any`. It stops at the first error, unless the schema has `.options({ abortEarly: false })` |
 | Effect Schema                                            | Pass `Schema.standardSchemaV1(schema)`; in Effect 4, `Schema.toStandardSchemaV1(schema)`                                                  |
 | A type guard: `is<T>()`, your own, or Ajv's `compile<T>` | Says only yes or no: one error, "Validation failed", with the path `[]`. It has to answer at once                                         |
-| Zod, with asynchronous checks of your own                | Use Zod's own `parseAsync`. Through the standard, Zod 4 runs each of them twice, and one that throws ends a Node.js process               |
+| Zod, with asynchronous checks of your own                | Use Zod's own `parseAsync`. Through the standard, Zod may run them twice, and one that throws ends a Node.js process                      |
 
 `parse` and `safeParse` throw a `TypeError` for a schema that answers with a promise.
 
