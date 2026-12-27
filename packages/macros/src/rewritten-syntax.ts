@@ -200,9 +200,9 @@ function isMacro(
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
   if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
+  if (host.isMacro) return host.isMacro(callee, name.text);
   const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
   if (!isAlias && !isMacroName(name.text)) return false;
-  if (host.isMacro) return host.isMacro(callee, name.text);
   if (!isAlias) {
     return (
       (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
