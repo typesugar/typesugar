@@ -273,6 +273,7 @@ export {
   derivedTypeclassesOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  isExportedAsType,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,

@@ -713,14 +713,12 @@ export class InstanceScanner {
         ts.isClassDeclaration(decl) ||
         ts.isTypeAliasDeclaration(decl)
       ) {
-        const typeName = exportedCompanionOwner(sym, decl, exportName);
-        if (typeName === undefined) continue;
         results.push(
           ...deriveCompanionInstances(
             typeChecker,
             resolvedSym,
             decl,
-            typeName,
+            () => exportedCompanionOwner(typeChecker, sym, decl, exportName),
             resolvedPath,
             this.scanProgram,
             this.checkerFailed
@@ -1164,7 +1162,7 @@ export class InstanceScanner {
       typeChecker,
       symbol,
       decl,
-      name.text,
+      () => name.text,
       fileName,
       this.scanProgram,
       this.checkerFailed
@@ -1395,20 +1393,37 @@ export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
 }
 
 /**
+ * Is what a module exports as `exported` a type only, so that JavaScript has no such export?
+ * `export type { Money }` is, and a name that leads there: `export { Money } from "./money.js"`.
+ * In a declaration file `export { type Money }` says what declaration emit saw, before there
+ * was a companion.
+ */
+export function isExportedAsType(checker: ts.TypeChecker, exported: ts.Symbol): boolean {
+  const isOnlyType = (d: ts.Declaration): boolean =>
+    ts.isTypeOnlyImportOrExportDeclaration(d) && !d.getSourceFile().isDeclarationFile;
+  let symbol: ts.Symbol | undefined = exported;
+  for (const seen = new Set<ts.Symbol>(); symbol && !seen.has(symbol); ) {
+    if (symbol.declarations?.some(isOnlyType)) return true;
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
+    seen.add(symbol);
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return false;
+}
+
+/**
  * The name by which a module exports the companions of the type `decl`, which it exports as
  * `exportName` through `exported`. Undefined if it exports the type and no value: the companion
- * is a namespace beside the type, which `export type { Money }` leaves out, and `export default
- * interface Money` too: its own module exports that one as `Money`. In a declaration file `export
- * { type Money }` says what declaration emit saw, before there was a companion.
+ * is a namespace beside the type, which {@link isExportedAsType} leaves out, and `export default
+ * interface Money` too: its own module exports that one as `Money`.
  */
 export function exportedCompanionOwner(
+  checker: ts.TypeChecker,
   exported: ts.Symbol,
   decl: ts.Declaration,
   exportName: string
 ): string | undefined {
-  const isOnlyType = (d: ts.Declaration): boolean =>
-    ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile;
-  if (exported.declarations?.some(isOnlyType)) return undefined;
+  if (isExportedAsType(checker, exported)) return undefined;
   const isDefault = ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Default;
   if (!ts.isInterfaceDeclaration(decl) || !isDefault) return exportName;
   return exported.flags & ts.SymbolFlags.Alias ? undefined : decl.name.text;
@@ -1443,13 +1458,15 @@ function deriveCompanionInstances(
   typeChecker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
   decl: TypeDeclaration,
-  exportName: string,
+  /** Undefined for a type whose companion can't be read. Asked only if there is one. */
+  nameOfType: () => string | undefined,
   resolvedPath: string,
   program: ts.Program | undefined,
   onFailure: ScannerCheckerFailure
 ): ScannedInstance[] {
   const names = deriveNamesOf(typeChecker, decl);
-  if (names.length === 0) return [];
+  const exportName = names.length > 0 ? nameOfType() : undefined;
+  if (exportName === undefined) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
   let forType: ts.Type | undefined;
   try {

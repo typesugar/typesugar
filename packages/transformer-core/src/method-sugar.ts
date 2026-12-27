@@ -18,6 +18,7 @@ import {
   instanceForMethod,
   getMethodCandidates,
   isBuiltinMethodReceiver,
+  isExportedAsType,
   methodInstanceReference,
   previousMethod,
   receiverTypes,
@@ -619,8 +620,15 @@ function companionReference(
   const declFile = decl.getSourceFile();
   if (declFile.fileName === ctx.sourceFile.fileName) return { reference: path.join(".") };
 
-  const { imported, importsDeclaringModule } = importableNameOf(ctx, root);
+  const { imported, importsDeclaringModule, isTypeOnly } = importableNameOf(ctx, root);
   if (!imported) {
+    if (isTypeOnly) {
+      return unreachable(
+        `the modules that this file imports export '${path[0]}' as a type only, so its companion ` +
+          `can't be imported.`,
+        `Export it with 'export { ${path[0]} }', not 'export type'`
+      );
+    }
     return importsDeclaringModule
       ? unreachable(
           `'${path[0]}' is declared in '${declFile.fileName}', which does not export it.`,
@@ -642,6 +650,8 @@ interface ImportableName {
   /** An import that names the value: the exported name and the module. */
   imported?: { name: string; specifier: string };
   importsDeclaringModule: boolean;
+  /** An import exports the type, and not its value. */
+  isTypeOnly: boolean;
 }
 
 /** One answer per declaration and pass: it depends on the file's imports alone. */
@@ -654,7 +664,7 @@ function importableNameOf(ctx: MacroContextImpl, declaration: ts.Node): Importab
   const cached = known.get(declaration);
   if (cached) return cached;
 
-  const result: ImportableName = { importsDeclaringModule: false };
+  const result: ImportableName = { importsDeclaringModule: false, isTypeOnly: false };
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const moduleSymbol = ctx.typeChecker.getSymbolAtLocation(stmt.moduleSpecifier);
@@ -664,6 +674,11 @@ function importableNameOf(ctx: MacroContextImpl, declaration: ts.Node): Importab
     if (result.imported && !declaresIt) continue;
     const name = exportedNameOf(ctx.typeChecker, moduleSymbol, declaration);
     if (name !== undefined) result.imported = { name, specifier: stmt.moduleSpecifier.text };
+    else {
+      result.isTypeOnly ||= exportsOf(ctx.typeChecker, moduleSymbol, declaration).some((e) =>
+        isExportedAsType(ctx.typeChecker, e)
+      );
+    }
   }
   known.set(declaration, result);
   return result;
@@ -689,23 +704,23 @@ function exportedNameOf(
     const isItsModule = container.declarations?.some((d) => d === declaration.parent);
     return isItsModule ? declaration.name.text : undefined;
   }
-  const names = checker
-    .getExportsOfModule(container)
-    .filter((e) => {
-      // In a declaration file `export { type Point }` says what declaration
-      // emit saw, before the companion existed; the JavaScript may export it.
-      if (
-        e.declarations?.some(
-          (d) => ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile
-        )
-      ) {
-        return false;
-      }
-      const target = e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e;
-      return target.declarations?.some((d) => d === declaration);
-    })
+  const names = exportsOf(checker, container, declaration)
+    .filter((e) => !isExportedAsType(checker, e))
     .map((e) => e.name);
   return names.find((n) => n !== "default") ?? names[0];
+}
+
+/** What `container` exports that `declaration` declares. */
+function exportsOf(
+  checker: ts.TypeChecker,
+  container: ts.Symbol | undefined,
+  declaration: ts.Node
+): ts.Symbol[] {
+  if (!container) return [];
+  return checker.getExportsOfModule(container).filter((e) => {
+    const target = e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e;
+    return target.declarations?.some((d) => d === declaration);
+  });
 }
 
 /**

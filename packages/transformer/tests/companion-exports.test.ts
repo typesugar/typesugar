@@ -47,3 +47,52 @@ describe("summon finds the companion", () => {
     expect(run(code, "main.ts", { "@typesugar/std": std }).is).toBe("Point(x = 1)");
   });
 });
+
+// `export type { Point }` has no value, so nothing can import `Point.Show` from it.
+describe("a type that every module that is imported exports without its value", () => {
+  const POINT = `${point("interface")}\nexport type { Point };`;
+  const uses = (from: string): string => `import "typesugar/required";
+import { extend, type Show, summon } from "typesugar";
+import "@typesugar/std/syntax/show";
+import { mk } from "${from}";
+import type { Point } from "${from}";
+const p = mk(1);
+export const derived = summon<Show<Point>>().show(p);
+export const is = [
+  extend(p).show(),
+  p.show(),
+];`;
+
+  it.each<[string, Files]>([
+    ["its own module", { "point.ts": POINT, "main.ts": uses("./point.js") }],
+    [
+      "a module that exports it again as a value",
+      {
+        "point.ts": POINT,
+        "index.ts": `export { Point, mk } from "./point.js";`,
+        "main.ts": uses("./index.js"),
+      },
+    ],
+    [
+      "one that imports it and exports it",
+      {
+        "point.ts": POINT,
+        "index.ts": `import { mk, Point } from "./point.js";\nexport { Point, mk };`,
+        "main.ts": uses("./index.js"),
+      },
+    ],
+  ])("%s: an error for a method, and no import that fails when the file loads", (_name, files) => {
+    const { code, located } = transformAll(files);
+    expect(code["main.ts"]).not.toMatch(/import \{[^}]*\bPoint\b/);
+    const errors = located["main.ts"].filter((d) => d.severity === "error");
+    expect(errors.map((d) => d.line)).toEqual([9, 10]);
+    for (const { message } of errors) {
+      expect(message).toContain(
+        "export 'Point' as a type only, so its companion can't be imported"
+      );
+      expect(message).toContain("Export it with 'export { Point }', not 'export type'");
+    }
+    // `summon` derives a copy, and says so.
+    expect(located["main.ts"].some((d) => d.message.includes("TS9009"))).toBe(true);
+  });
+});
