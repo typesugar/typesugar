@@ -49,6 +49,11 @@ describe("JSDoc macro tags only dispatch at a real tag position", () => {
     expect(out.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   });
 
+  it("a tag below a line that is code of its own dispatches", () => {
+    const code = `/**\n * ${FENCE}Row${FENCE}\n * @derive(Eq)\n */\nexport interface Row { id: number }\n`;
+    expect(hasJSDocMacroTags(firstStatement(code))).toBe(true);
+  });
+
   it("a nested `/** @x *\\/` example comment does not dispatch", () => {
     const code = [
       "/**",
