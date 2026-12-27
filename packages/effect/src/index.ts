@@ -199,31 +199,8 @@ export {
 // Typeclass instances for Effect
 // ============================================================================
 
-export {
-  // Effect.Effect instances
-  effectFunctor,
-  effectApply,
-  effectApplicative,
-  effectMonad,
-  effectMonadError,
-  // Chunk instances
-  chunkFunctor,
-  chunkFoldable,
-  chunkTraverse,
-  // Effect's Option instances
-  effectOptionFunctor,
-  effectOptionMonad,
-  effectOptionMonadError,
-  // Effect's Either instances
-  effectEitherFunctor,
-  effectEitherMonad,
-  effectEitherMonadError,
-  // All typeclass instances (auto-specialization candidates)
-  effectInstances,
-} from "./instances.js";
-
+export * from "./instances.js";
 export * from "./data-instances.js";
-export * from "./do-instances.js";
 
 // ============================================================================
 // Extension namespaces (import these to enable .method() syntax on Effect types)

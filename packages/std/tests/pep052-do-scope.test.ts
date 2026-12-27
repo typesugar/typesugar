@@ -216,12 +216,12 @@ describe("PEP-052 in-memory fallback vs @do-methods tag consistency", () => {
       "map=then all=all receiver=Promise",
     ],
     [
-      `${root}../../effect/src/do-instances.ts`,
+      `${root}../../effect/src/instances.ts`,
       "flatMapEffect",
       "bind=flatMap map=map orElse=catchAll style=static receiver=Effect",
     ],
     [
-      `${root}../../effect/src/do-instances.ts`,
+      `${root}../../effect/src/instances.ts`,
       "parCombineEffect",
       "map=map all=all style=static receiver=Effect",
     ],

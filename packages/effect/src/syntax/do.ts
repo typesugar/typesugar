@@ -27,9 +27,7 @@ export {
   flatMapEffectEither,
   flatMapEffectStream,
   flatMapEffectSTM,
-  // From the entry, so that the build puts all the package's declarations in one
-  // file: an `@impl` tag names a type (`ChunkF`) that has to be in the same one.
-} from "../index.js";
+} from "../instances.js";
 // std's do-notation labels, so `import { seq as doSeq } from
 // "@typesugar/effect/syntax/do"` is the same label as std's (PEP-066 §6:
 // a label is identified by the export it resolves to, re-exports followed).
