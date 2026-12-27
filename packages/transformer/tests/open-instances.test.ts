@@ -194,6 +194,9 @@ interface Cell<A> { readonly get: () => A; readonly set: (a: A) => void }
 interface Stream<A> { each(f: (a: A) => void): void; next(): Stream<A> }
 interface Folded<A> { fold(f: (a: A, b: A) => A): A }
 interface Box<A> { readonly get: () => A }
+interface Rec<A> { readonly all: { [K in keyof A]: A[K] } }
+interface Node<A> { readonly id: number; readonly link: Link<A>; readonly value: A }
+interface Link<A> { readonly back: Node<A> }
 class Secret<A> { constructor(private readonly secret: A) {} get(): A { return this.secret; } }
 /** @impl */ function make<A>(): Convert<Promise<A>, ${type}> { return null!; }
 export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
@@ -219,6 +222,11 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["(a: A) => void", "(a: Dog, b: string) => unknown", "Dog"],
       ["(a: A, b: A) => void", "(...all: Cat[]) => void", "Dog"],
       ["(...all: A[]) => void", "(a: Cat, b: Cat) => void", "Dog"],
+      ["{ rec: Rec<A> }", "{ rec: Rec<Dog> }", "Dog"],
+      ["Rec<A>[]", "readonly Rec<Dog>[]", "Cat"],
+      ["() => A", "() => void", "Dog"],
+      ["Holder<A>", "Record<string, any>", "Dog"],
+      ["{ item?: A }", "Record<string, Dog>", "Cat"],
     ])("%s is a %s, from a %s", (type, place, from) => {
       expect(errorsOf(made(type, place, from))).toBe("");
     });
@@ -250,6 +258,20 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["Box<A> & { name: string }", "Record<string, unknown>", "Dog"],
       ["A & { tag: 1 }", "Record<string, unknown>", "Dog"],
       ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
+      ["{ item?: A }", "{ item: Dog | undefined }", "Dog"],
+      ["{ item: A | undefined }", "Record<string, Dog>", "Dog"],
+      // Only what a method's callback gives may be wider.
+      [
+        "{ readonly on: (f: (a: A) => void) => void }",
+        "{ readonly on: (f?: (a: Dog) => void) => void }",
+        "Dog",
+      ],
+      // The node isn't one, and so the link isn't either.
+      [
+        "{ node: Node<A>; link: Link<A> }",
+        "{ node: Node<Cat> | { id: number }; link: Link<Cat> }",
+        "Dog",
+      ],
     ])("%s isn't a %s, from a %s", (type, place, from) => {
       expect(errorsOf(made(type, place, from))).toContain("TS9001");
     });
