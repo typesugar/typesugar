@@ -46,7 +46,12 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
 // remove-in 0.7.0: this, with TS9054
-export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
+export {
+  reportOtherInDo,
+  reportOtherNamed,
+  reportOtherUse,
+  type MethodNow,
+} from "./previous-answers.js";
 export { untaggedDoText } from "./instance-messages.js";
 export {
   comptimeMacro,
@@ -330,7 +335,6 @@ export {
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  methodBefore,
   receiverTypes,
   reportAmbiguousMethod,
   reportMethodChange,

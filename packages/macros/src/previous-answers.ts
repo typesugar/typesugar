@@ -14,7 +14,13 @@
 import * as ts from "typescript";
 import { EXACT } from "./type-matching.js";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { packageNameOfSourceFile, TS9054 } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  isWrittenChain,
+  packageNameOfSourceFile,
+  sourceTextOf,
+  TS9054,
+} from "@typesugar/core";
 import {
   adviceFor,
   alone,
@@ -24,6 +30,7 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
+import { mayHaveMethod } from "./extension-imports.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   fitsBetter,
@@ -62,6 +69,7 @@ import {
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
 import type { InstanceUse, MethodBefore } from "./instance-use.js";
+import type { MethodInstance } from "./method-instance.js";
 import { withoutTags } from "./supposed.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -154,11 +162,14 @@ export function changeText(
   {
     isAlone = true,
     ways,
+    nowOf = use.typeclass,
   }: {
     /** The message is about this change only, so "it" says which instance is meant. */
     readonly isAlone?: boolean;
     /** The ways to have `previous`, if not all can be tried. */
     readonly ways?: readonly Way[];
+    /** What `now` is of, if that is another typeclass than the one of `previous`. */
+    readonly nowOf?: TypeclassRef;
   } = {}
 ): ChangeText {
   const { typeclass } = use;
@@ -200,8 +211,9 @@ export function changeText(
   } else if (now && back.way !== "tag") {
     notes.push(...isBetter(ctx, use, previous, now));
   }
+  const kept = { ...use, typeclass: nowOf };
   const keep =
-    now && adviceFor(ctx, use, now, { to: `To keep ${used}`, taken }, ["import", "declare"]);
+    now && adviceFor(ctx, kept, now, { to: `To keep ${used}`, taken }, ["import", "declare"]);
   return {
     notes,
     helps: [back, keep].flatMap((advice) => advice?.help ?? []),
@@ -237,6 +249,12 @@ export function reportOtherInstance(
   known: readonly PlacedInstance["identity"][] = []
 ): void {
   const { typeclass, wanted, before: { target, method } = {} } = asked;
+  if (method) {
+    if (result.kind !== "none") {
+      reportOtherMethod(ctx, at, method, { typeclass, type: wanted[0].type!, result }, known);
+    }
+    return;
+  }
   const { previous, now } = previousFor(ctx, at, asked, result);
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
@@ -252,8 +270,8 @@ export function reportOtherInstance(
   };
   const what = typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, now.sought);
   report(ctx, at, changeText(ctx, use, previous, now), {
-    subject: method ? `This ${method.text}` : `This ${what} is`,
-    answer: method ? `uses ${foundText(now)}` : foundText(now),
+    subject: `This ${what} is`,
+    answer: foundText(now),
     before: `used ${nameOf(previous)}`,
   });
 }
@@ -262,21 +280,14 @@ export function reportOtherInstance(
 function previousFor(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclass, wanted, before: { exclude, target, isWidened, method } = {} }: Asked,
+  { typeclass, wanted, before: { exclude, target, isWidened } = {} }: Asked,
   result: ForArguments
 ): { readonly now?: Found; readonly previous?: PlacedInstance } {
-  const found = result.kind === "found" ? result.found : undefined;
-  const whole = result.kind === "whole" ? result.resolved : undefined;
-  const type = found?.sought.type ?? wanted[0].type;
-  if (!type || (!found && !whole)) return {};
-  const sought: InstanceType = { typeclass, type };
-  const now: Found = found ?? {
-    sought,
-    instance: placedAs(ctx, typeclass, whole!),
-    fit: EXACT,
-    needs: [],
-  };
-  if (method) return { now, previous: previousOfMethod(ctx, at, method, now) };
+  const now = foundOf(ctx, { typeclass, type: wanted[0].type }, result);
+  if (!now) return {};
+  const { sought } = now;
+  const found = result.kind === "found" ? now : undefined;
+  const whole = !found;
   const isSeveral = wanted.length > 1;
   const byFirst = (): PlacedInstance | undefined => {
     const isUnsettled = isSeveral || !!whole;
@@ -300,29 +311,138 @@ function previousFor(
   return { now, previous };
 }
 
-/** The instance whose method 0.5 called, if that isn't `now`. */
-function previousOfMethod(
+/** What `result` found, or undefined for an error. */
+function foundOf(
+  ctx: MacroContext,
+  { typeclass, type }: { readonly typeclass: TypeclassRef; readonly type: ts.Type | undefined },
+  result: ForArguments
+): Found | undefined {
+  if (result.kind === "found") return result.found;
+  if (result.kind !== "whole" || !type) return undefined;
+  const instance = placedAs(ctx, typeclass, result.resolved);
+  return { sought: { typeclass, type }, instance, fit: EXACT, needs: [] };
+}
+
+// ============================================================================
+// Methods
+// ============================================================================
+
+/** What a call of a method gets: an instance, the value's own method, or an error. */
+export type MethodNow =
+  | Pick<MethodInstance, "typeclass" | "type" | "result">
+  /** The companion of a type that has no name here (method-sugar.ts). */
+  | { readonly companion: PlacedInstance["identity"]; readonly name: string }
+  | "own"
+  | "error";
+
+/** What 0.5 called: an instance, or the value's own method. Undefined for an error, or for nothing. */
+type MethodThen =
+  | { readonly typeclass: TypeclassRef; readonly type: ts.Type; readonly instance: PlacedInstance }
+  | "own"
+  | undefined;
+
+/** TS9054 for the call of a method at `at` that gets `now`, if 0.5 called something else. */
+export function reportOtherMethod(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclasses, type, imported }: MethodBefore,
-  now: Found
-): PlacedInstance | undefined {
-  const { typeclass } = now.sought;
-  if (imported) {
-    const previous = placedConstant(ctx, typeclass, imported, type);
-    return previous.identity === now.instance.identity ? undefined : previous;
+  asked: MethodBefore,
+  now: MethodNow,
+  /** The instances that TS9053 has named as the ones not used. */
+  known: readonly PlacedInstance["identity"][] = []
+): void {
+  const { method } = asked;
+  const found =
+    typeof now === "object" && "result" in now ? foundOf(ctx, now, now.result) : undefined;
+  const companion = typeof now === "object" && "companion" in now ? now : undefined;
+  const then = methodThen(ctx, at, asked, found);
+  if (!then || then === now || (then === "own" && !found)) return;
+  const previous = then === "own" ? undefined : then.instance;
+  if (previous) {
+    const { identity, resolved } = previous;
+    if (identity === (found?.instance.identity ?? companion?.companion)) return;
+    if (known.includes(identity)) return;
+    // The error says why an instance that has its tag isn't used.
+    if (now === "error" && isAutomatic(resolved)) return;
   }
-  for (const tc of typeclasses) {
-    const isSame = sameTypeclassRef(tc, typeclass);
-    const answer = previousAnswer(ctx, { typeclass: tc, type }, isSame ? now : undefined, {
-      at,
-      isWidened: true,
-      isUnsettled: type !== now.sought.type,
-      isNearOnly: true,
-    });
-    if (answer !== "none") return typeof answer === "object" ? answer : undefined;
+  const { typeclass, type } = then === "own" ? found!.sought : then;
+  const wanted = [{ type, by: "written" as const }];
+  const use: Use = {
+    typeclass,
+    types: [type],
+    others: othersOf(ctx, typeclass, wanted, undefined),
+    gets: (one) => {
+      const [first, ...more] = asked.again();
+      const got = first && foundOf(ctx, first, first.result);
+      if (!one || !got || more.length > 0 || !isSameTarget(got, one)) return false;
+      const before = methodThen(ctx, at, asked, got);
+      return typeof before === "object" && before.instance.identity === got.instance.identity;
+    },
+  };
+  const change = previous
+    ? changeText(ctx, use, previous, found, { nowOf: found?.sought.typeclass })
+    : { notes: [], helps: [`To call the value's own, write ${ownCallText(asked)}`] };
+  report(ctx, at, change, {
+    subject: `This ${method}()`,
+    answer: found
+      ? `uses ${foundText(found)}`
+      : companion
+        ? `uses ${companion.name}`
+        : now === "own"
+          ? "calls the value's own"
+          : "has no instance",
+    before: previous ? `used ${nameOf(previous)}` : "called the value's own",
+  });
+}
+
+/** `row["label"]()`, which is no call of an instance's method. */
+function ownCallText({ method, receiver: { expression }, argumentCount }: MethodBefore): string {
+  const args = argumentCount === 1 ? "()" : "(...)";
+  if (!expression || isSyntheticNode(expression)) return `x["${method}"]${args}`;
+  const text = sourceTextOf(expression);
+  const { parent } = expression;
+  const isChain = ts.isPropertyAccessExpression(parent)
+    ? parent.questionDotToken !== undefined
+    : ts.isCallExpression(parent) && isWrittenChain(parent);
+  const value = ts.isLeftHandSideExpression(expression) ? text : `(${text})`;
+  return `${value}${isChain ? "?." : ""}["${method}"]${args}`;
+}
+
+/** What 0.5 called where `now` is called. */
+function methodThen(
+  ctx: MacroContext,
+  at: ts.Node,
+  { method, receiver, typeclasses, types, imported, isExtend }: MethodBefore,
+  now: Found | undefined
+): MethodThen {
+  const isThis = (tc: TypeclassRef, t: ts.Type): boolean =>
+    !!now && sameTypeclassRef(tc, now.sought.typeclass) && t === now.sought.type;
+  const nearest = typeclasses.flatMap((typeclass) => {
+    for (const type of types) {
+      const sought = { typeclass, type };
+      const options = { at, isWidened: true, isNearOnly: true };
+      const answer = previousAnswer(
+        ctx,
+        sought,
+        isThis(typeclass, type) ? now : undefined,
+        options
+      );
+      if (answer === "the same") return now ? [{ ...sought, instance: now.instance }] : [];
+      if (typeof answer === "object") return [{ ...sought, instance: answer }];
+    }
+    return [];
+  });
+  const byImport = imported && {
+    typeclass: imported.typeclass,
+    type: receiver.type,
+    instance: placedConstant(ctx, imported.typeclass, imported, receiver.type),
+  };
+  const [first, another] = nearest;
+  const instance = isExtend ? (first ?? byImport) : (byImport ?? first);
+  if (instance) {
+    // Two typeclasses with an instance: 0.5 refused that for `x.m()`.
+    return another && instance === first && !isExtend ? undefined : instance;
   }
-  return undefined;
+  return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : undefined;
 }
 
 function report(
@@ -339,9 +459,9 @@ function report(
     .emit();
 }
 
-/** A use that looks an instance up as 0.5 did, tags aside: an operator, or a method. */
+/** An operator, which looks an instance up as 0.5 did, tags aside. */
 interface OtherUse {
-  /** What is written: `===`, or `show()`. */
+  /** What is written: `===`. */
   readonly text: string;
   readonly candidates: readonly { readonly typeclass: TypeclassRef }[];
   /** The types to look for, in turn. */
@@ -350,13 +470,11 @@ interface OtherUse {
   readonly native?: string;
   /** How to say that this is meant. */
   readonly keep?: string;
-  /** Is it known that nothing is used now? */
-  readonly isLeft?: boolean;
   /** Could 0.5 use this instance? */
   readonly fits?: (candidate: number, instance: ResolvedInstance) => boolean;
 }
 
-/** TS9054 for an operator or a method at `node` that gets another instance than it did, or none. */
+/** TS9054 for an operator at `node` that gets another instance than it did, or none. */
 export function reportOtherUse(
   ctx: MacroContext,
   at: ts.Node,
@@ -394,11 +512,11 @@ export function reportOtherUse(
   );
 }
 
-/** What an operator or a method uses, and what it did. Undefined where either is refused. */
+/** What an operator uses, and what it did. Undefined where either is refused. */
 function usedBy(
   ctx: MacroContext,
   node: ts.Expression,
-  { candidates, types, fits, isLeft }: OtherUse
+  { candidates, types, fits }: OtherUse
 ):
   | {
       readonly typeclass: TypeclassRef;
@@ -422,7 +540,7 @@ function usedBy(
   if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
   if (fits && !fits(first.i, first.answer)) return undefined;
   const { typeclass, type } = first;
-  const [now] = isLeft ? [] : look(typeclass);
+  const [now] = look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;
   const previous = placedAs(ctx, typeclass, first.answer);
   return { typeclass, type, previous, now: now && placedAs(ctx, typeclass, now.answer) };

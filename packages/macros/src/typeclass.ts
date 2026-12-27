@@ -64,6 +64,7 @@ import {
   defineExpressionMacro,
   deriveMacroAt,
   globalRegistry,
+  rewrittenArgumentCount,
   sourceTextOf,
 } from "@typesugar/core";
 import {
@@ -100,6 +101,7 @@ import {
   reportAmbiguousMethod,
   writtenInstance,
   methodInstanceReference,
+  reportMethodChange,
 } from "./method-instance.js";
 import {
   derivationNotes,
@@ -119,7 +121,6 @@ import {
 import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
 import { useInstance } from "./instance-use.js";
-import { reportOtherUse } from "./previous-answers.js";
 import { keptBy } from "./supposed.js";
 import {
   globalResolutionScope,
@@ -3337,7 +3338,8 @@ export const extendMacro = defineExpressionMacro({
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
       const receiver = { type: valueType, expression: value };
-      const use = { method: methodName, receiver, at: callExpr, isExtend: true };
+      const argumentCount = rewrittenArgumentCount(callExpr);
+      const use = { method: methodName, receiver, at: callExpr, isExtend: true, argumentCount };
       const [found, ...tied] = instancesForMethod(ctx, use);
       if (tied.length > 0) {
         const named = [found, ...tied].map((one) => ({
@@ -3347,14 +3349,8 @@ export const extendMacro = defineExpressionMacro({
         reportAmbiguousMethod(ctx, callExpr, methodName, found.type, named, true);
         return callExpr;
       }
-      // remove-in 0.7.0: these three, `typeclasses` and `before`, with TS9054
-      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
-      const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
-      const text = `${methodName}()`;
       if (found) {
-        const typeclasses = candidates.map((c) => c.typeclass);
-        const before = { text, typeclasses, type };
-        const instance = methodInstanceReference(ctx, found, callExpr, before);
+        const instance = methodInstanceReference(ctx, found, use);
         if (!instance) return callExpr;
         return f.createCallExpression(
           f.createPropertyAccessExpression(instance, methodName),
@@ -3363,12 +3359,7 @@ export const extendMacro = defineExpressionMacro({
         );
       }
       // remove-in 0.7.0: this call, with TS9054
-      reportOtherUse(ctx, callExpr, callExpr, {
-        text,
-        candidates,
-        types: type.flags & ts.TypeFlags.TypeParameter ? [] : [type],
-        isLeft: true,
-      });
+      reportMethodChange(ctx, use, undefined);
     }
 
     // An unconstrained type parameter has no instance or extension to

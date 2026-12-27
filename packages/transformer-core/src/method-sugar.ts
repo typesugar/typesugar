@@ -17,17 +17,16 @@ import {
   firstForMethod,
   hasMethodInstance,
   instanceForMethod,
+  instancesForMethod,
   isBuiltinMethodReceiver,
   isExportedAsType,
   mayHaveMethod,
   methodInstanceReference,
-  methodBefore,
   receiverTypes,
   reportNearInstance,
   reportAmbiguousMethod,
   reportMethodChange,
   reportOnlyForWhole,
-  reportOtherUse,
   isExtendFallbackCall,
   typeclassesOfMethodFor,
   writtenInstance,
@@ -36,10 +35,10 @@ import {
   derivedTypeclassesOf,
   type MethodCall,
   type MethodInstance,
+  type MethodNow,
   type MethodUse,
   type RewrittenCall,
   EXACT,
-  typesToTry,
 } from "@typesugar/macros";
 
 import {
@@ -50,6 +49,7 @@ import {
   isInOptedOutScope,
   isSyntheticNode,
   preserveSourceMap,
+  rewrittenArgumentCount,
   cloneWithoutComments,
   sameTypeclassRef,
   type MacroDefinition,
@@ -190,7 +190,8 @@ export function tryResolveTypeclassMethod(
 
   const views = receiverViews(ctx, receiver, receiverType, offers);
   const value = { type: receiverType, expression: receiver };
-  const use = { method: methodName, receiver: value, at: node, offers, isExtend };
+  const argumentCount = rewrittenArgumentCount(node);
+  const use = { method: methodName, receiver: value, at: node, offers, isExtend, argumentCount };
   const types = views.map((view) => view.type);
   const typeclasses = typeclassesOfMethodFor(ctx, use, types);
   if (typeclasses.length === 0) return undefined;
@@ -210,19 +211,12 @@ export function tryResolveTypeclassMethod(
 
   const askedTypes = types.filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void => {
+  const reportChange = (now?: MethodNow): void => {
     // `extend` has done it.
     if (isExtend) return;
-    reportOtherUse(ctx, at, node, {
-      text: `${methodName}()`,
-      // An import that only offers the method did nothing in 0.5.
-      candidates: activated,
-      // A generic function's own instance is for operators only.
-      types: askedTypes
-        .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
-        .flatMap((t) => typesToTry(ctx.typeChecker, t)),
-      isLeft: !matched,
-    });
+    // 0.5 looked for the instance type of a class too, and not for what a value is narrowed from.
+    const before = views.filter((v, i) => i === 0 || v.isStatic).map((v) => v.type);
+    reportMethodChange(ctx, { ...use, at }, now, before);
   };
   if (!chosen) {
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
@@ -236,10 +230,9 @@ export function tryResolveTypeclassMethod(
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    // remove-in 0.7.0: `methodBefore`, with TS9054
-    instance = methodInstanceReference(ctx, matched, node, methodBefore(ctx, use));
+    instance = methodInstanceReference(ctx, matched, use);
   } else {
-    reportChange();
+    reportChange({ companion: matched.match.identity, name: matched.reference });
     instance = companionExpression(ctx, node, methodName, matched);
   }
   if (!instance) return undefined;
@@ -283,7 +276,10 @@ export function reportWrittenMethod(ctx: MacroContextImpl, node: ts.CallExpressi
   const [value] = args;
   const receiver = { type: ctx.typeChecker.getTypeAtLocation(value), expression: value };
   // The value is where the call starts in the source.
-  reportMethodChange(ctx, { method: callee.name.text, receiver, at: value, offers });
+  const argumentCount = args.some(ts.isSpreadElement) ? undefined : args.length;
+  const use = { method: callee.name.text, receiver, at: value, offers, argumentCount };
+  const [instance] = instancesForMethod(ctx, use);
+  if (instance) reportMethodChange(ctx, use, instance);
 }
 
 /** The code for the companion `matched`, or undefined after an error that says why there is none. */

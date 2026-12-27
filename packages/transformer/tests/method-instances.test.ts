@@ -611,9 +611,9 @@ export const is = [
       const texts = files(`import "./syntax.js";\n${text}`, "far");
       const { code, diagnostics } = transformAll(texts);
       expect(run(code, "main.ts", PACKAGES).is).toEqual([name, name]);
-      // In 0.5, `extend` took the first typeclass that had one.
+      // In 0.5, `extend` took the first typeclass that had one, and `p.join(p)` was ambiguous.
       const changed = `This join\\(\\) now uses ${name}. typesugar 0.5 used far`;
-      expect(diagnostics["main.ts"]).toEqual(Array(2).fill(expect.stringMatching(changed)));
+      expect(diagnostics["main.ts"]).toEqual([expect.stringMatching(changed)]);
     }
   });
 
@@ -1020,6 +1020,11 @@ export { either };`;
         expect(run(transformAll(files).code, "main.ts").is).toEqual(["own", "own"]);
       }
       expect(said(own)).toEqual([]);
+      // 0.5 called an import with a long tag.
+      const change = expect.stringContaining(
+        "[TS9054] This label() now calls the value's own. typesugar 0.5 used either"
+      );
+      expect(said(imported)).toEqual(tag === "@impl" ? [] : [change, change]);
     });
   });
 
@@ -1313,7 +1318,8 @@ export const text = price.show();
   expect(code["main.ts"]).toContain("price.show()");
 });
 
-describe("a value that has the method, and no instance that fits", () => {
+// What 0.5 did was read off the published 0.5.0.
+describe("a call that ran something else in 0.5", () => {
   /** What the uses run, or "throws", and what is said of each. */
   function both(files: Files): { is: string[]; says: string[] } {
     const { is } = run(transformAll(files).code, "main.ts", PACKAGES) as { is: (() => unknown)[] };
@@ -1328,6 +1334,96 @@ describe("a value that has the method, and no instance that fits", () => {
   }
   const uses = (method: string, args = ""): string =>
     `export const is = [() => x.${method}(${args}), () => extend(x).${method}(${args})];`;
+
+  // remove-in 0.7.0: these, with TS9054
+  describe("an instance for a union, imported with a long tag, and std's fits better", () => {
+    const wide = (tc: string, method: string, type: string, value: string): Files => ({
+      "wide.ts": `import type { ${tc} } from "@typesugar/std";
+export type T = ${type};
+/** @impl ${tc}<T | undefined> */ export const wide: ${tc}<T | undefined> = {
+  ${method}: () => "wide" as never,
+};`,
+      "main.ts": `import { extend } from "typesugar";
+import { wide, type T } from "./wide.js";
+void wide;
+const x: T = ${value};
+${uses(method)}`,
+    });
+    it.each([
+      ["Show", "show", "number", "5", "5", "showNumber"],
+      ["Show", "show", "number[]", "[5]", "[5]", "showArray(showNumber)"],
+      ["Show", "show", "Date", "new Date(0)", "Date(1970-01-01T00:00:00.000Z)", "showDate"],
+      [
+        "Clone",
+        "clone",
+        "Record<string, number>",
+        "{}",
+        "[object Object]",
+        "cloneRecord(cloneNumber)",
+      ],
+    ])("%s, %s() on a %s", (tc, method, type, value, shown, name) => {
+      const { is, says } = both(wide(tc, method, type, value));
+      expect(is).toEqual([shown, shown]);
+      const change = expect.stringContaining(
+        `[TS9054] This ${method}() now uses ${name}. typesugar 0.5 used wide`
+      );
+      expect(says).toEqual([change, change]);
+    });
+  });
+
+  it("an instance for a union, and a generic one of std lacks its part: the value's own", () => {
+    const files = (more = ""): Files => ({
+      "configs.ts": `import type { Eq } from "typesugar";
+export type Config = Record<string, any>;
+/** @impl Eq<Config | undefined> */ export const eqC: Eq<Config | undefined> = ${ALWAYS_EQUAL};`,
+      "main.ts": `import { extend, type Eq } from "typesugar";
+import { eqC, type Config } from "./configs.js";
+void eqC;
+${more}const x: Config = { port: 1 };
+${uses("equals", "x")}`,
+    });
+    const line = "/** @impl */ const eqConfig: Eq<Config> = eqC;";
+    const change =
+      "[TS9054] This equals() now calls the value's own. typesugar 0.5 used eqC\n" +
+      `  = help: To use eqC here, declare: ${line}`;
+    expect(both(files())).toEqual({ is: ["throws", "throws"], says: [change, change] });
+    expect(both(files(`${line}\n`))).toEqual({ is: ["true", "true"], says: [] });
+  });
+
+  it("the value's own entry, and an import with a bare tag is for the type", () => {
+    const files = (use: string): Files => ({
+      "rows.ts": `/** @typeclass */ export interface Label<A> { label(a: A, n?: number): string }
+export type Row = Record<string, any>;
+/** @impl */ export const labelRow: Label<Row> = { label: () => "labelRow" };`,
+      "main.ts": `import { extend } from "typesugar";
+import { labelRow, type Row } from "./rows.js";
+void labelRow;
+const x: Row = { label: () => "own" };
+export const is = [() => ${use}];`,
+    });
+    expect(both(files("x.label()"))).toEqual({
+      is: ["labelRow"],
+      says: [
+        "[TS9054] This label() now uses labelRow. typesugar 0.5 called the value's own\n" +
+          '  = help: To call the value\'s own, write x["label"]()',
+      ],
+    });
+    expect(both(files('x["label"]()'))).toEqual({ is: ["own"], says: [] });
+    for (const [use, instead] of [
+      ["x.label(1)", 'x["label"](...)'],
+      ["({ r: x } as { r?: Row }).r?.label()", '({ r: x } as { r?: Row }).r?.["label"]()'],
+      ["(x ?? {}).label()", '(x ?? {})["label"]()'],
+    ]) {
+      expect(both(files(use)).says).toEqual([expect.stringContaining(`write ${instead}`)]);
+      const followed = files(instead.replace("...", "1"));
+      expect(both(followed)).toEqual({ is: ["own"], says: [] });
+      for (const noPropertyAccessFromIndexSignature of [true, false]) {
+        expect(typecheck(followed, { noPropertyAccessFromIndexSignature })).toEqual([]);
+      }
+    }
+    // `extend` found it in 0.5 too.
+    expect(both(files("extend(x).label()"))).toEqual({ is: ["labelRow"], says: [] });
+  });
 
   describe("a value with a method of its own, that merely fits into the union of an instance", () => {
     const json = `import type { Show } from "typesugar";

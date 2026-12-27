@@ -281,7 +281,6 @@ function declaringTypeclass(
 /** What `instances` say of a call of their `method`: whose instance the lookup is to find. */
 function offersOf(
   env: ExtensionImportEnv,
-  ident: ts.Identifier,
   method: string,
   instances: readonly ScannedInstance[]
 ): OfferedMethod | undefined {
@@ -294,13 +293,7 @@ function offersOf(
     own.flatMap((tc) => declaringTypeclass(env, tc, method) ?? [])
   );
   const inheriting = own.filter((tc) => !typeclasses.has(tc));
-  // remove-in 0.7.0: `imported`, with TS9054. In 0.5 only a long tag offered the methods.
-  const origin = instances.find(({ origin: from }) => from && hasLongTag(from))?.origin;
-  const imported =
-    origin && ts.isVariableDeclaration(origin)
-      ? { exportName: ident.text, declaration: origin }
-      : undefined;
-  return { typeclasses: [...typeclasses], inheriting, imported };
+  return { typeclasses: [...typeclasses], inheriting };
 }
 
 /** The generic instance that `ident` imports: a function with an `@impl` tag. */
@@ -350,7 +343,7 @@ function offeredByMaker(
   const isFor =
     receiverType.flags & ts.TypeFlags.Any ||
     bindingsFor(checker, { type: made.forType, params: made.generic.params }, receiverType);
-  const offers = isFor && offersOf(env, ident, methodName, [made]);
+  const offers = isFor && offersOf(env, methodName, [made]);
   if (!offers) return undefined;
   return {
     ext: { methodName, forType: "", qualifier: ident.text, offers },
@@ -419,7 +412,7 @@ export function findImportedExtensionMatches(
         // The lookup has the type that the receiver is narrowed from, and says if there is none.
         isForWhole = !optedIn && served === "part";
         isInstance = instances !== undefined && instances.length > 0;
-        if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? []);
+        if (!optedIn) offers = offersOf(env, methodName, instances ?? []);
       }
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
@@ -434,14 +427,63 @@ export function findImportedExtensionMatches(
     found.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
   }
   if (matches.length === 0) matches.push(...forWhole);
-  // The lookup decides between all that offer it. 0.5 called the first with a long tag.
+  // The lookup decides between all that offer it.
   const offers = matches.flatMap(({ ext }) => ext.offers ?? []);
   const all: OfferedMethod = {
     typeclasses: [...new TypeclassRefSet(offers.flatMap((o) => o.typeclasses))],
     inheriting: [...new TypeclassRefSet(offers.flatMap((o) => o.inheriting))],
-    imported: offers.find((o) => o.imported)?.imported,
   };
   return matches.map((m) => (m.ext.offers ? { ...m, ext: { ...m.ext, offers: all } } : m));
+}
+
+// remove-in 0.7.0: this and importedInstanceBefore, with TS9054
+/** An instance that the file imports by name. */
+export interface ImportedInstance {
+  readonly typeclass: TypeclassRef;
+  readonly exportName: string;
+  readonly declaration: ts.VariableDeclaration;
+}
+
+/**
+ * The imported instance whose `methodName` 0.5 called for a receiver of `receiverType`: the first
+ * with a long tag that is for the type, or for a union that has all of it.
+ */
+export function importedInstanceBefore(
+  env: ExtensionImportEnv,
+  methodName: string,
+  receiverType: ts.Type,
+  argumentCount: number | undefined
+): ImportedInstance | undefined {
+  const { checker, sourceFile } = env;
+  if (receiverOwnMember(env, methodName, receiverType).hasNativeMember) return undefined;
+  const receiver = checker.getBaseTypeOfLiteralType(receiverType);
+  const isAmong = (type: ts.Type, types: readonly ts.Type[]): boolean =>
+    types.some((t) => isSameTypeByIdentity(checker, type, t, 0));
+  const serves = ({ origin, forType }: ScannedInstance): boolean =>
+    !!origin &&
+    hasLongTag(origin) &&
+    !!forType &&
+    (isAmong(receiver, [forType]) ||
+      (forType.isUnion() &&
+        (receiver.isUnion() ? receiver.types : [receiver]).every((t) =>
+          isAmong(t, forType.types)
+        )));
+  for (const { ident } of providersOf(sourceFile, methodName, env)) {
+    const instance = importedInstances(env, ident)?.find(serves);
+    const declaration = instance?.origin;
+    if (!declaration || !ts.isVariableDeclaration(declaration)) continue;
+    const isFor = checkImportedSymbolForExtension(
+      checker,
+      ident,
+      methodName,
+      receiverType,
+      env.program,
+      argumentCount
+    );
+    if (!isFor) continue;
+    return { typeclass: instanceTypeclassRef(instance), exportName: ident.text, declaration };
+  }
+  return undefined;
 }
 
 /**

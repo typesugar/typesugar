@@ -19,7 +19,7 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
-import { mayHaveMethod } from "./extension-imports.js";
+import { importedInstanceBefore, mayHaveMethod } from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -38,7 +38,7 @@ import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js"
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
-import { reportOtherInstance } from "./previous-answers.js";
+import { reportOtherMethod, type MethodNow } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -257,6 +257,9 @@ export interface MethodUse {
   readonly offers?: OfferedMethod;
   /** `extend` asks every typeclass of the program, whatever the file imports. */
   readonly isExtend?: boolean;
+  // remove-in 0.7.0: this, with TS9054
+  /** How many arguments the instance's method gets. Undefined where that isn't known. */
+  readonly argumentCount?: number;
 }
 
 /**
@@ -397,26 +400,47 @@ export function constantForMethod(
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** TS9054 for a call of a method that is written with its {@link constantForMethod}. */
-export function reportMethodChange(ctx: MacroContext, use: MethodUse): void {
-  const [instance] = instancesForMethod(ctx, use);
-  if (!instance) return;
-  const { typeclass, type, result } = instance;
-  const before = { method: methodBefore(ctx, use) };
-  reportOtherInstance(ctx, use.at, { ...asUse(ctx, typeclass, type, use.at), before }, result);
+/**
+ * TS9054 for the call of a method that gets `now`, or no instance, if 0.5 called something else.
+ * {@link methodInstanceReference} reports it itself.
+ */
+export function reportMethodChange(
+  ctx: MacroContext,
+  use: MethodUse,
+  now: MethodNow | undefined,
+  types?: readonly ts.Type[]
+): void {
+  const isOwn = !now && mayHaveMethod(ctx.typeChecker, use.receiver.type, use.method);
+  const before = methodBefore(ctx, use, types);
+  reportOtherMethod(ctx, use.at, before, now ?? (isOwn ? "own" : "error"));
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** What 0.5 did for `x.m()`: it called an import with a long tag, or looked where the syntax is active. */
-export function methodBefore(
-  { program, sourceFile }: MacroContext,
-  { method, receiver: { type }, offers }: Pick<MethodUse, "method" | "receiver" | "offers">
+/** What 0.5 went by for the call. It didn't look for the type that a value is narrowed from. */
+function methodBefore(
+  ctx: MacroContext,
+  use: MethodUse,
+  types: readonly ts.Type[] = [use.receiver.type]
 ): MethodBefore {
+  const { method, receiver, isExtend = false, argumentCount } = use;
+  const { program, sourceFile, typeChecker: checker } = ctx;
   const active = activatedMethodTypeclasses(program, sourceFile);
-  const typeclasses = getTypeclassesDeclaringMethod(program, method)
-    .map((c) => c.typeclass)
-    .filter((tc) => active.has(tc));
-  return { text: `${method}()`, typeclasses, type, imported: offers?.imported };
+  const warn = (node: ts.Node, message: string): void => ctx.reportWarning(node, message);
+  const env = { checker, program, sourceFile, warn };
+  return {
+    method,
+    receiver,
+    isExtend,
+    argumentCount,
+    typeclasses: getTypeclassesDeclaringMethod(program, method)
+      .map((c) => c.typeclass)
+      .filter((tc) => isExtend || active.has(tc)),
+    types: types.filter(
+      (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
+    ),
+    imported: importedInstanceBefore(env, method, receiver.type, argumentCount),
+    again: () => instancesForMethod(ctx, use),
+  };
 }
 
 /**
@@ -426,12 +450,16 @@ export function methodBefore(
 export function methodInstanceReference(
   ctx: MacroContext,
   { typeclass, type, result }: MethodInstance,
-  at: ts.CallExpression,
-  // remove-in 0.7.0: this, with TS9054
-  method: MethodBefore
+  use: MethodUse
 ): ts.Expression | undefined {
-  const use = { ...asUse(ctx, typeclass, type, at), result, derive: derivationForFix(ctx) };
-  const used = useInstance(ctx, at, { ...use, before: { method } });
+  const { at } = use;
+  const used = useInstance(ctx, at, {
+    ...asUse(ctx, typeclass, type, at),
+    result,
+    derive: derivationForFix(ctx),
+    // remove-in 0.7.0: this, with TS9054
+    before: { method: methodBefore(ctx, use) },
+  });
   return used && "expression" in used ? used.expression : undefined;
 }
 
