@@ -12,6 +12,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import {
+  computeFileLabelScope,
   createRegistry,
   defineExpressionMacro,
   defineAttributeMacro,
@@ -233,6 +234,28 @@ describe("two installed versions of a package", () => {
     expect(registry.copyFor(second, ["/app/src/a.ts"])).toBe(second);
   });
 
+  it("a version that isn't loaded has no macros", () => {
+    const registry = createRegistry();
+    const macro = macroOf("1");
+    registry.loadFrom(
+      () => one,
+      () => registry.register(macro)
+    );
+    expect(registry.copyFor(macro, [`${one}/index.d.ts`])).toBe(macro);
+    expect(registry.copyFor(macro, [`${two}/index.d.ts`])).toBeUndefined();
+  });
+
+  it("a macro of a package to leave out isn't registered, nor a conflict", () => {
+    const registry = createRegistry();
+    const own = macroOf("1");
+    registry.register(own);
+    registry.loadFrom(
+      () => null,
+      () => registry.register(macroOf("2"))
+    );
+    expect(registry.getAll()).toEqual([own]);
+  });
+
   it("a macro or a label that only the other version has isn't there", () => {
     const registry = createRegistry();
     const [first, second] = [labelOf("1", ["a"]), labelOf("2", ["a", "b"])];
@@ -244,9 +267,15 @@ describe("two installed versions of a package", () => {
       () => two,
       () => registry.register(second)
     );
-    expect(registry.copyFor(first, [`${two}/syntax.d.ts`], "a")).toBe(second);
+    expect(registry.getLabelMacro("pkg", "a", `${two}/syntax.d.ts`)).toBe(second);
     expect(registry.getLabelMacro("pkg", "b")).toBe(second);
-    expect(registry.copyFor(second, [`${one}/syntax.d.ts`], "b")).toBeUndefined();
+    expect(registry.getLabelMacro("pkg", "b", `${one}/syntax.d.ts`)).toBeUndefined();
+    // Where imports don't resolve, both versions are one offer of a label.
+    const file = ts.createSourceFile("/app/a.ts", `import "pkg/syntax";`, ts.ScriptTarget.Latest);
+    const { bindings, problems } = computeFileLabelScope(file, undefined, registry);
+    expect(problems).toEqual([]);
+    expect(bindings.get("a")?.macro).toBe(first);
+    expect(bindings.get("b")?.macro).toBe(second);
   });
 
   it("a macro that no loader brought is the only one, and another definition is a conflict", () => {

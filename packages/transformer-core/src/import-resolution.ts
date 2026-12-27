@@ -11,7 +11,6 @@ import * as ts from "typescript";
 import {
   MacroContextImpl,
   globalRegistry,
-  macroCopyFor,
   type MacroDefinition,
   type MacroRegistry,
   isDeclaredHere,
@@ -758,13 +757,17 @@ export function noteMacroFiles(fileName: string, macroFiles: readonly string[]):
   macroFilesOf.set(fileName, macroFiles);
 }
 
+/** What {@link noteMacroFiles} was told of `sourceFile`. */
+export function macroFilesFor(sourceFile: ts.SourceFile | undefined): readonly string[] {
+  return (sourceFile && macroFilesOf.get(sourceFile.fileName)) ?? [];
+}
+
 /** The version of `macro` that `sourceFile` sees, by {@link noteMacroFiles}. */
 function copySeenBy(
   sourceFile: ts.SourceFile | undefined,
   macro: MacroDefinition | undefined
 ): MacroDefinition | undefined {
-  const files = sourceFile && macroFilesOf.get(sourceFile.fileName);
-  return macro && files ? macroCopyFor(macro, files) : macro;
+  return macro && globalRegistry.copyFor(macro, macroFilesFor(sourceFile));
 }
 
 const warnedAmbiguous = new Set<string>();
@@ -966,7 +969,7 @@ function macroOfExportedObject(
   for (const object of [named, objectWritingMember(typeChecker, member)]) {
     if (!object) continue;
     const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
-    if (found) return macroCopyFor(macroOf(found)!, filesLeadingTo(typeChecker, object));
+    if (found) return globalRegistry.copyFor(macroOf(found)!, filesLeadingTo(typeChecker, object));
   }
   return undefined;
 }
@@ -1122,7 +1125,7 @@ export function resolveSymbolToMacro(
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
   const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
-  return macro && macroCopyFor(macro, filesLeadingTo(typeChecker, symbol));
+  return macro && globalRegistry.copyFor(macro, filesLeadingTo(typeChecker, symbol));
 }
 
 /** {@link resolveSymbolToMacro}, whichever version of the macro. */

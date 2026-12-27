@@ -16,6 +16,10 @@ let root: string;
 /** Its macros stay registered for the whole process, so each test has a package of its own. */
 let pkg: string;
 let count = 0;
+/** The folder of a macro package that has a version of its own. */
+let lib: string;
+/** `paths` of the tsconfig. */
+let paths: Record<string, string[]> | undefined;
 
 function write(rel: string, content: string | object): void {
   const file = path.join(root, rel);
@@ -23,8 +27,36 @@ function write(rel: string, content: string | object): void {
   fs.writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
 }
 
-/** A version whose macros all write `version`. It has one macro that no other version has. */
-function installVersion(nodeModules: string, version: string, registersItself: boolean): void {
+/** The code of a version's macros: they all write `version`, and one of them is in no other version. */
+const macrosOf = (version: string) => `const version = ${JSON.stringify(version)};
+const about = { module: ${JSON.stringify(pkg)}, description: version };
+const text = (ctx) => ctx.factory.createStringLiteral(version);
+const constant = (ctx, name) =>
+  ctx.factory.createVariableStatement(
+    undefined,
+    [ctx.factory.createVariableDeclaration(name, undefined, undefined, text(ctx))]
+  );
+const macros = [
+  { kind: "expression", name: "which", ...about, expand: text },
+  { kind: "expression", name: "onlyIn_" + version, ...about, expand: text },
+  { kind: "tagged-template", name: "tag", ...about, expand: text },
+  {
+    kind: "attribute", name: "mark", validTargets: ["function", "class"], ...about,
+    expand: (ctx, _decorator, target) => [target, constant(ctx, "by" + target.name.text)],
+  },
+  { kind: "derive", name: "Named", ...about, expand: (ctx) => [constant(ctx, "derivedBy")] },
+  {
+    kind: "labeled-block", name: "sayBlock", label: "say", syntaxModule: about.module + "/syntax",
+    ...about, expand: (ctx) => constant(ctx, "saidBy"),
+  },
+];
+`;
+
+/** How a macros entry hands over its `macros`: it registers them, or exports the array. */
+const REGISTERS = `for (const macro of macros) globalThis.__typesugar_globalRegistry__.register(macro);\n`;
+const EXPORTS = "exports.__typesugar_macros__ = macros;\n";
+
+function installVersion(nodeModules: string, version: string, handsOver: string): void {
   const at = `${nodeModules}/${pkg}`;
   write(`${at}/package.json`, {
     name: pkg,
@@ -57,37 +89,7 @@ export declare const __typesugar_syntax_labels_say = true;
 export declare const say: { readonly __typesugarLabel: "say" };
 `
   );
-  write(
-    `${at}/macros.cjs`,
-    `const version = ${JSON.stringify(version)};
-const about = { module: ${JSON.stringify(pkg)}, description: version };
-const text = (ctx) => ctx.factory.createStringLiteral(version);
-const constant = (ctx, name) =>
-  ctx.factory.createVariableStatement(
-    undefined,
-    [ctx.factory.createVariableDeclaration(name, undefined, undefined, text(ctx))]
-  );
-const macros = [
-  { kind: "expression", name: "which", ...about, expand: text },
-  { kind: "expression", name: "onlyIn_" + version, ...about, expand: text },
-  { kind: "tagged-template", name: "tag", ...about, expand: text },
-  {
-    kind: "attribute", name: "mark", validTargets: ["function", "class"], ...about,
-    expand: (ctx, _decorator, target) => [target, constant(ctx, "by" + target.name.text)],
-  },
-  { kind: "derive", name: "Named", ...about, expand: (ctx) => [constant(ctx, "derivedBy")] },
-  {
-    kind: "labeled-block", name: "sayBlock", label: "say", syntaxModule: about.module + "/syntax",
-    ...about, expand: (ctx) => constant(ctx, "saidBy"),
-  },
-];
-${
-  registersItself
-    ? "for (const macro of macros) globalThis.__typesugar_globalRegistry__.register(macro);"
-    : "exports.__typesugar_macros__ = macros;"
-}
-`
-  );
+  write(`${at}/macros.cjs`, macrosOf(version) + handsOver);
 }
 
 const usesAll = (from: string) => `import { which, tag, mark, type Named } from "${from}";
@@ -119,13 +121,14 @@ const COMPILER_OPTIONS = {
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-copies-")));
   pkg = `@typesugar/fixture-copies-${++count}`;
+  paths = undefined;
   resetLoadedPackages();
   config.reset();
   write("package.json", { name: "app", version: "1.0.0", type: "module" });
-  installVersion("node_modules", "own", false);
+  installVersion("node_modules", "own", EXPORTS);
   // A macro package that brings a version of its own, and runs it for its own macros.
-  const lib = `node_modules/@typesugar/fixture-lib-${count}`;
-  installVersion(`${lib}/node_modules`, "nested", true);
+  lib = `node_modules/@typesugar/fixture-lib-${count}`;
+  installVersion(`${lib}/node_modules`, "nested", REGISTERS);
   write(`${lib}/package.json`, {
     name: `@typesugar/fixture-lib-${count}`,
     version: "1.0.0",
@@ -136,7 +139,7 @@ beforeEach(() => {
   write(`${lib}/syntax.d.ts`, `/** @syntax-labels say */\nexport { say } from "${pkg}/syntax";\n`);
   write(`${lib}/macros.cjs`, `require("${pkg}/macros.cjs");\n`);
   // One package of a workspace, with a version of its own.
-  installVersion("packages/other/node_modules", "workspace", true);
+  installVersion("packages/other/node_modules", "workspace", REGISTERS);
 });
 
 afterEach(() => {
@@ -149,7 +152,8 @@ afterEach(() => {
 /** The code of each of `files`, in a program that has them in this order. */
 function expand(files: Record<string, string>): Record<string, string> {
   for (const [file, text] of Object.entries(files)) write(file, text);
-  write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, files: Object.keys(files) });
+  const compilerOptions = { ...COMPILER_OPTIONS, paths };
+  write("tsconfig.json", { compilerOptions, files: Object.keys(files) });
   const projectChecker = process.env.TYPESUGAR_CHECKER === "project";
   const pipeline = createPipeline(path.join(root, "tsconfig.json"), { projectChecker });
   const out: Record<string, string> = {};
@@ -160,6 +164,10 @@ function expand(files: Record<string, string>): Record<string, string> {
   }
   return out;
 }
+
+const own = "src/own.ts";
+const called = (from: string) =>
+  `import { which } from "${from}";\nexport const called = which();\n`;
 
 const loadedFirst = () => globalRegistry.getByModuleExport(pkg, "which", "expression")?.description;
 
@@ -174,7 +182,6 @@ describe("two versions of a macro package", () => {
     `derivedBy = "${version}"`,
     `saidBy = "${version}"`,
   ];
-  const own = "src/own.ts";
   const nested = "src/nested.ts";
   const workspace = "packages/other/src/workspace.ts";
 
@@ -203,9 +210,9 @@ describe("two versions of a macro package", () => {
 
   it("a file of the project that passes on an import leads to the version it imports", () => {
     const code = expand({
-      [own]: `import { which } from "${pkg}";\nexport const called = which();\n`,
+      [own]: called(pkg),
       "packages/other/src/again.ts": `export { which } from "${pkg}";\n`,
-      "src/through.ts": `import { which } from "../packages/other/src/again.js";\nexport const called = which();\n`,
+      "src/through.ts": called("../packages/other/src/again.js"),
     });
     expect(loadedFirst()).toBe("own");
     expect(code["src/through.ts"]).toContain('called = "workspace"');
@@ -217,18 +224,177 @@ export const mine = onlyIn_own();
 export const theirs = onlyIn_nested();
 `;
     const code = expand({
-      [nested]: `import { which } from "@typesugar/fixture-lib-${count}";\nexport const called = which();\n`,
+      [nested]: called(`@typesugar/fixture-lib-${count}`),
       [own]: text,
     });
     expect(code[own]).toContain('mine = "own"');
     expect(code[own]).toContain("theirs = onlyIn_nested()");
   });
 
+  describe.each([
+    ["the project's version first", false],
+    ["the other version first", true],
+  ])("%s", (_, otherFirst) => {
+    /** The code of the project's own file and of `file`. */
+    const both = (file: string, text: string, ownText = called(pkg)): [string, string] => {
+      const files = [
+        [own, ownText],
+        [file, text],
+      ];
+      const code = expand(Object.fromEntries(otherFirst ? files.reverse() : files));
+      return [code[own], code[file]];
+    };
+    const libName = () => `@typesugar/fixture-lib-${count}`;
+
+    it("a macro package that is an ES module, and imports its version", () => {
+      const at = `${lib}/node_modules/${pkg}`;
+      write(`${at}/macros.mjs`, macrosOf("nested") + REGISTERS);
+      write(`${at}/package.json`, { name: pkg, version: "1.0.0-nested", types: "./index.d.ts" });
+      write(`${lib}/macros.mjs`, `import "${pkg}/macros.mjs";\n`);
+      write(`${lib}/package.json`, {
+        name: libName(),
+        version: "1.0.0",
+        typesugar: { macros: "./macros.mjs" },
+        types: "./index.d.ts",
+      });
+      const [mine, theirs] = both(nested, called(libName()));
+      expect(mine).toContain('called = "own"');
+      expect(theirs).toContain('called = "nested"');
+    });
+
+    it("a macro package that passes on the macros of its version", () => {
+      installVersion(`${lib}/node_modules`, "nested", EXPORTS);
+      write(`${lib}/macros.cjs`, `module.exports = require("${pkg}/macros.cjs");\n`);
+      const [mine, theirs] = both(nested, called(libName()));
+      expect(mine).toContain('called = "own"');
+      expect(theirs).toContain('called = "nested"');
+    });
+
+    it("a package whose macros are in another package", () => {
+      for (const [nodeModules, version] of [
+        ["node_modules", "own"],
+        ["packages/other/node_modules", "workspace"],
+      ]) {
+        write(`${nodeModules}/${pkg}-macros/package.json`, {
+          name: `${pkg}-macros`,
+          version: `1.0.0-${version}`,
+          main: "./macros.cjs",
+        });
+        write(`${nodeModules}/${pkg}-macros/macros.cjs`, macrosOf(version) + EXPORTS);
+        write(`${nodeModules}/${pkg}/package.json`, {
+          name: pkg,
+          version: `1.0.0-${version}`,
+          types: "./index.d.ts",
+          typesugar: { macros: `${pkg}-macros` },
+        });
+      }
+      const [mine, theirs] = both(workspace, called(pkg));
+      expect(mine).toContain('called = "own"');
+      expect(theirs).toContain('called = "workspace"');
+    });
+
+    it("a macro package that brings another @typesugar/macros", () => {
+      const macros = `${lib}/node_modules/@typesugar/macros`;
+      write(`${macros}/package.json`, { name: "@typesugar/macros", version: "0.0.1" });
+      write(
+        `${macros}/index.js`,
+        `globalThis.__typesugar_globalRegistry__.register({
+  kind: "expression", name: "comptime", module: "typesugar", description: "In other words",
+  expand: () => { throw new Error("the other comptime ran"); },
+});
+`
+      );
+      write(`${lib}/macros.cjs`, `require("@typesugar/macros");\nrequire("${pkg}/macros.cjs");\n`);
+      const [, theirs] = both(nested, called(libName()));
+      expect(theirs).toContain('called = "nested"');
+    });
+
+    it("a function of a version that isn't loaded is that function", () => {
+      write(`${lib}/package.json`, { name: libName(), version: "1.0.0", types: "./index.d.ts" });
+      const [mine, theirs] = both(nested, called(libName()));
+      expect(mine).toContain('called = "own"');
+      expect(theirs).toContain("called = which()");
+    });
+
+    it("a function of a version whose macros don't load is that function", () => {
+      write(`packages/other/node_modules/${pkg}/macros.cjs`, `throw new Error("broken");\n`);
+      const [mine, theirs] = both(workspace, called(pkg));
+      expect(mine).toContain('called = "own"');
+      expect(theirs).toContain("called = which()");
+    });
+
+    const derives = () =>
+      `import type { Named } from "${pkg}";\n/** @derive(Named) */\nexport interface P { x: number }\n`;
+
+    it("@derive of a type that the package passes on with `export *`", () => {
+      for (const nodeModules of ["node_modules", "packages/other/node_modules"]) {
+        write(`${nodeModules}/${pkg}/index.d.ts`, `export * from "${pkg}-types";\n`);
+        write(`${nodeModules}/${pkg}-types/package.json`, {
+          name: `${pkg}-types`,
+          version: `1.0.0-${nodeModules.length}`,
+          types: "./index.d.ts",
+        });
+        write(
+          `${nodeModules}/${pkg}-types/index.d.ts`,
+          "export interface Named<A> { readonly of: A }\n"
+        );
+      }
+      const [mine, theirs] = both(workspace, derives(), derives());
+      expect(mine).toContain('derivedBy = "own"');
+      expect(theirs).toContain('derivedBy = "workspace"');
+    });
+
+    it("declarations outside the package, by `paths`: the version that the file finds", () => {
+      write(
+        "types/fixture.d.ts",
+        "export declare function which(): string;\nexport interface Named<A> { readonly of: A }\n"
+      );
+      paths = { [pkg]: ["./types/fixture.d.ts"] };
+      const all = `${called(pkg)}${derives()}`;
+      const [mine, theirs] = both(workspace, all, all);
+      for (const line of ['called = "own"', 'derivedBy = "own"']) expect(mine).toContain(line);
+      for (const line of ['called = "workspace"', 'derivedBy = "workspace"']) {
+        expect(theirs).toContain(line);
+      }
+    });
+  });
+
+  it("doctor doesn't list a version whose macros don't load", () => {
+    write(`packages/other/node_modules/${pkg}/macros.cjs`, `throw new Error("broken");\n`);
+    write("src/own.ts", called(pkg));
+    write(workspace, called(pkg));
+    write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, files: [own, workspace] });
+    const { check, loaded } = checkMacroPackages(root);
+    expect(check.status).toBe("pass");
+    expect(loaded.filter(({ name }) => name === pkg)).toHaveLength(1);
+  });
+
+  it("doctor doesn't list a @typesugar/std whose macros don't load", () => {
+    const std = "packages/other/node_modules/@typesugar/std";
+    write(`${std}/package.json`, {
+      name: "@typesugar/std",
+      version: "0.0.1",
+      typesugar: { macros: "./macros" },
+      exports: {
+        ".": { types: "./index.d.ts", default: "./index.cjs" },
+        "./macros": "./macros.cjs",
+        "./package.json": "./package.json",
+      },
+    });
+    write(`${std}/index.d.ts`, "export declare function id<A>(a: A): A;\n");
+    write(`${std}/index.cjs`, "exports.id = (a) => a;\n");
+    write(`${std}/macros.cjs`, `throw new Error("broken");\n`);
+    write(workspace, `import { id } from "@typesugar/std";\nexport const one = id(1);\n`);
+    write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, files: [workspace] });
+    const { loaded } = checkMacroPackages(root);
+    expect(loaded.map(({ version }) => version)).not.toContain("0.0.1");
+  });
+
   it("doctor names the versions, and where they are", () => {
-    write("src/own.ts", `import { which } from "${pkg}";\nexport const called = which();\n`);
+    write("src/own.ts", called(pkg));
     write(
       "src/nested.ts",
-      `import { which } from "@typesugar/fixture-lib-${count}";\nexport const called = which();\n`
+      called(`@typesugar/fixture-lib-${count}`)
     );
     write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, include: ["src"] });
     const { check, loaded } = checkMacroPackages(root);

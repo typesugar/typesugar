@@ -34,7 +34,7 @@
 
 import * as ts from "typescript";
 import { declaringFiles, fileOfModule } from "./checker-internals.js";
-import { globalRegistry, macroCopyFor } from "./registry.js";
+import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
@@ -125,8 +125,7 @@ function labelAlongAliasChain(
       if (!isSyntaxModule(declFile)) continue;
       const pkg = packageNameOfSourceFile(declFile);
       if (!pkg) continue;
-      const any = registry.getLabelMacro(pkg, symbol.name);
-      const macro = any && macroCopyFor(any, [declFile.fileName], symbol.name, registry);
+      const macro = registry.getLabelMacro(pkg, symbol.name, declFile.fileName);
       if (macro) return { macro, exportName: symbol.name };
     }
     if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
@@ -218,11 +217,16 @@ export function moduleExportsLabel(
   return found?.macro === macro && found.exportName === label;
 }
 
-/** The labels whose syntax module is exactly `specifier` (the resolution-free path). */
+/**
+ * The labels whose syntax module is exactly `specifier` (the resolution-free path). Nothing says
+ * which version of the package is meant, so a label is the first one's.
+ */
 function labelsBySpecifier(specifier: string, registry: MacroRegistry): FoundLabel[] {
   const out: FoundLabel[] = [];
   for (const macro of registry.getLabelMacrosForSyntaxModule(specifier)) {
-    for (const exportName of labelsOfMacro(macro)) out.push({ macro, exportName });
+    for (const exportName of labelsOfMacro(macro)) {
+      if (!out.some((label) => label.exportName === exportName)) out.push({ macro, exportName });
+    }
   }
   return out;
 }

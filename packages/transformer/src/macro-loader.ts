@@ -23,8 +23,8 @@ import {
   TS9707,
   TS9708,
   type DiagnosticDescriptor,
+  type FolderOf,
   type MacroDefinition,
-  type MacroRegistry,
   type MissingMacroModuleError,
   answerNow,
   packageFolderOfFile,
@@ -888,6 +888,7 @@ function loadPackage(
     for (const target of [`${pkg}/macros`, pkg]) {
       const { entry, failure } = tryLoadModule(target, verbose, req);
       if (!failure) return entry;
+      if (entry !== undefined) break; // Its macros failed: its root is no stand-in for them.
     }
   }
   if (verbose) {
@@ -1053,8 +1054,8 @@ function loadModule(target: string, verbose: boolean | undefined, req: NodeRequi
   const fail = (failure: LoadFailure): Load => ({ entry, failure });
   try {
     useEngineTypeScript(entry);
-    const folderOf = (pkg: string) => runningFolder(pkg, entry, req);
-    const loaded = loadFrom(folderOf, () => req(target));
+    const folderOf: FolderOf = (pkg) => runningFolder(pkg, entry, req);
+    const loaded = globalRegistry.loadFrom(folderOf, () => req(target));
     entries.set(entry, req);
     noteLoadedFiles();
 
@@ -1072,7 +1073,7 @@ function loadModule(target: string, verbose: boolean | undefined, req: NodeRequi
       for (const macro of loaded.__typesugar_macros__) {
         if (isMacroDefinition(macro)) {
           try {
-            loadFrom(folderOf, () => globalRegistry.register(macro));
+            globalRegistry.loadFrom(folderOf, () => globalRegistry.register(macro));
           } catch (error) {
             if (isMissingModule(error)) withoutModule.push(error.macro);
             else conflicts.push(error instanceof Error ? error.message : String(error));
@@ -1104,23 +1105,26 @@ function loadModule(target: string, verbose: boolean | undefined, req: NodeRequi
   }
 }
 
-/** `MacroRegistry.loadFrom`, which the registry of an older `@typesugar/core` doesn't have. */
-function loadFrom<T>(folderOf: (pkg: string) => string | undefined, load: () => T): T {
-  const { loadFrom: from } = globalRegistry as Partial<MacroRegistry>;
-  return from ? (from.call(globalRegistry, folderOf, load) as T) : load();
-}
-
 /**
- * The folder of the package `pkg` that is running, to load `entry`: the entry's own, or of one that
- * it loads, which may have its own version of a package that the project has too.
+ * The folder of the version of `pkg` that is running, to load `entry`: the entry's own, or of one
+ * that it loads, which may have its own version of a package that the project has too. Where no file
+ * of it is known to run, it is the version that the entry finds. An ES module isn't in the cache of
+ * `req`, and a package can pass on the macros of another one.
+ *
+ * Null while {@link OWN_MACROS} run: the transformer has registered its own. Another version, which
+ * a macro package brings, would be a conflict wherever a macro was changed since.
  */
-function runningFolder(pkg: string, entry: string, req: NodeRequire): string | undefined {
+function runningFolder(pkg: string, entry: string, req: NodeRequire): string | null | undefined {
   const files = [entry];
   for (const module of Object.values(req.cache)) {
     if (module && !module.loaded && module.filename) files.push(module.filename);
   }
-  const file = files.reverse().find((f) => packageNameOfFile(f) === pkg);
-  return file && packageFolderOfFile(file);
+  files.reverse();
+  if (packageNameOfFile(files[0]) === OWN_MACROS) return null;
+  const file = files.find((f) => packageNameOfFile(f) === pkg);
+  if (file !== undefined) return packageFolderOfFile(file);
+  const found = resolvePackageJson(pkg, createRequire(entry));
+  return found && realPath(found.dir).replace(/\\/g, "/");
 }
 
 /** By name: the registry may be another copy's of `@typesugar/core` (an ES module, a CommonJS one). */

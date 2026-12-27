@@ -260,10 +260,14 @@ its name, so it never stands in for a dependency of the same name. A relative pa
 not) by that name.
 
 Which package a bare import names is decided as Node decides it, from the importing file, so
-a pnpm workspace package's own `node_modules` is used for its files. If that gives a project two
-versions of your package, each file runs the macros of the version that it imports. (The macros
-of `@typesugar/macros`, which come with `typesugar` itself, are always those of the transformer:
-[TS9708](../errors/TS9708.md).)
+a pnpm workspace package's own `node_modules` is used for its files.
+
+A project can have two versions of your package, for example where another macro package depends
+on an older one. Then each file runs the macros of the version that it imports, also through a
+package that re-exports them. A JSDoc tag runs the version that the loader finds for the file,
+whichever package its name is imported from. If a version's macros weren't loaded, its functions
+are ordinary calls in the files that import them. The macros of `@typesugar/macros`, which come
+with `typesugar` itself, are always those of the transformer: [TS9708](../errors/TS9708.md).
 
 The entry is the built one (`./macros` through your `exports` map), so build the package
 first; in a file inside the package itself a missing build is silent (it is the package's
