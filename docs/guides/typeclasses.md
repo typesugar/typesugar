@@ -112,8 +112,8 @@ one, whose instances never fill this one's.
 
 In a generic function, mark typeclass parameters with `= implicit()` to have
 them filled in at each call site. (`= summon<Show<A>>()` does not work here: `A`
-is a type parameter, so there is no instance to find, and you get TS9001 with a
-hint to use `= implicit()` instead.)
+can be any type, so there is no instance to find. That is TS9001, which says to write
+`= implicit()`.)
 
 ```typescript
 import { implicit } from "@typesugar/typeclass";
@@ -232,9 +232,13 @@ type Print = <A>(value: A, S?: Implicit<Show<A>>) => void;
 
 The `.d.ts` that `typesugar build` writes for a library has it too, so the calls in a project that uses the library are filled in. See [Authoring libraries](./authoring-libraries.md) if something else writes yours.
 
-You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+You can import `implicit` under another name or re-export it. By itself it only throws, so a place where no call can fill it in is an error:
 
-Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
+- A default that does more than call it (`cfg.show ?? implicit()`), one inside a destructured parameter (`{ S = implicit() }`), and one that an overload or the function's type doesn't show: [TS9016](/errors/TS9016), where the function is declared.
+- `undefined` as the argument for `S`: [TS9017](/errors/TS9017). It is a warning for a value that may be `undefined` (`S?: Show<A>` passed on).
+- The function as a value of a type without `S`, such as `const p: (n: number) => void = print`: [TS9018](/errors/TS9018). Write `(n) => print(n)`.
+
+Two kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)` and a tagged template.
 
 ### Lists of Mixed Types {#mixed-lists}
 

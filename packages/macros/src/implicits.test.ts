@@ -12,10 +12,10 @@ import * as ts from "typescript";
 import { describe, it, expect } from "vitest";
 import {
   isImplicitDefault,
-  hasImplicitParams,
   getImplicitParamIndices,
   buildImplicitScopeFromDecl,
 } from "./implicits.js";
+import { hasImplicitParams } from "./implicit-params.js";
 
 // ============================================================================
 // Helpers

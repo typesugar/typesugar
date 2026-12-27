@@ -187,14 +187,19 @@ export {
   calledFunctionName,
   type FillableCall,
   recordDecidingArguments,
+  hasImplicitParams,
   implicitLeft,
+  takesInstance,
   valueParameters,
 } from "./implicit-params.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export {
+  reportHiddenInstance,
+  reportUndefinedInstances,
+  reportUnfillableDefaults,
+} from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
-  hasImplicitParams,
   getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,

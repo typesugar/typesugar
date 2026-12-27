@@ -585,6 +585,7 @@ export function partition<A, E, B>(
  * Eq instance for Either.
  *
  * Enables operator rewriting: `eitherA === eitherB` → `getEq(eqE, eqA).equals(eitherA, eitherB)`
+ * @impl
  */
 export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<Either<E, A>> {
   const eq: Eq<Either<E, A>> = {
@@ -616,6 +617,7 @@ export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<Either<E, A>> {
  *
  * // With transformer: a < b → ordEitherStrNum.lessThan(a, b) → true
  * ```
+ * @impl
  */
 export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<Either<E, A>> {
   const compare = (x: Either<E, A>, y: Either<E, A>): Ordering => {
@@ -642,6 +644,7 @@ export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<Either<E, A>> {
 
 /**
  * Show instance for Either
+ * @impl
  */
 export function getShow<E, A>(SE: Show<E>, SA: Show<A>): Show<Either<E, A>> {
   return {
@@ -656,6 +659,7 @@ export function getShow<E, A>(SE: Show<E>, SA: Show<A>): Show<Either<E, A>> {
 
 /**
  * Semigroup instance for Either (combines Right values)
+ * @impl
  */
 export function getSemigroup<E, A>(S: Semigroup<A>): Semigroup<Either<E, A>> {
   return {

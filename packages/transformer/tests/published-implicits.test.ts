@@ -296,8 +296,8 @@ void [aliased, orUndefined]; ${call};`);
     }
   );
   it("that passes undefined is an error", () => {
-    expect(errorsOf("shown(1, undefined);")).toContain("undefined is passed for 'S'");
-    expect(errorsOf("first(undefined, 1);")).toContain("undefined is passed for 'S'");
+    expect(errorsOf("shown(1, undefined);")).toContain("`undefined` is passed for `S`");
+    expect(errorsOf("first(undefined, 1);")).toContain("`undefined` is passed for `S`");
   });
 });
 
@@ -364,6 +364,6 @@ new Over(1);`;
     const { "main.ts": errors = [] } = transformErrors(
       transformAll({ "main.ts": `${WALKER}\n${over}` })
     );
-    expect(errors.join()).toContain("Write 'S?: Implicit<Show<number>>' in the overload");
+    expect(errors.join()).toContain("[TS9016] No call can fill in `S`");
   });
 });

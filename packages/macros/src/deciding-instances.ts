@@ -14,7 +14,6 @@ import type { MacroContext } from "@typesugar/core";
 import {
   buildImplicitScopeFromDecl,
   findInImplicitScope,
-  hasImplicitParams,
   implicitParamSymbol,
   implicitRequests,
   type ImplicitRequest,
@@ -24,6 +23,7 @@ import { isImplicitParameter, typeclassNodeOf, typeNameOf } from "./implicit-nam
 import {
   type FillableCall,
   filledArguments,
+  hasImplicitParams,
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";

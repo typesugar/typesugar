@@ -25,6 +25,7 @@ import {
   getOrCreateWeak,
   deriveMacroAt,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
   deriveNamesOf,
   isSyntheticNode,
   recordUndo,
@@ -88,8 +89,8 @@ export interface ScannedInstance {
    */
   tagArguments?: readonly (ts.Type | undefined)[];
   // remove-in 0.7.0: this, with TS9054
-  /** What 0.5 read of a long tag, if that is another type, or none. */
-  before?: ScannedInstance;
+  /** What 0.5 read of a long tag, if that is another type, or none; "nothing" if it wasn't one. */
+  before?: ScannedInstance | "nothing";
   /** For a long tag that says more than a name, without an annotation: see {@link wholeInstance}. */
   readMembers?(): MemberTypes | undefined;
   /** Export name of the instance variable */
@@ -176,11 +177,16 @@ export function hasImplTag(target: ts.Node): boolean {
 
 /** The `@impl` tag of a declaration: on the statement, for a constant. */
 export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
-  const statement = taggedNode(target);
-  return (
-    statement &&
-    ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
-  );
+  return ts
+    .getJSDocTags(taggedNode(target))
+    .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
+}
+
+/** An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. */
+export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
+  return ts
+    .getJSDocTags(taggedNode(target))
+    .find((t) => t.tagName.text === "impl" && jsDocTagPosition(t) === "mid-line");
 }
 
 /** Does the `@impl` tag of a declaration say of which typeclass and type it is? */
@@ -862,7 +868,9 @@ export class InstanceScanner {
       typeResult.origin = varDecl;
       // 0.5 read an annotation with one type only, and a long tag with several only for `implicit()`.
       const isOne = !varDecl?.type || (appliedName(varDecl.type)?.typeArguments ?? []).length < 2;
-      const before = { ...typeResult, forType: undefined };
+      const before = hasImplTag(stmtNode)
+        ? { ...typeResult, forType: undefined }
+        : ("nothing" as const);
       results.push(isOne ? typeResult : { ...typeResult, before });
       return results;
     }
@@ -1274,10 +1282,10 @@ export class InstanceScanner {
     if (!applied) return null;
 
     if (!hasImplTag(decl)) {
-      // Without a tag, only what looks like a typeclass applied to a type.
+      // Without a tag, only what looks like a typeclass applied to types.
       const { typeName, typeArguments: typeArgs } = applied;
       if (!ts.isTypeReferenceNode(typeNode)) return null;
-      if (!ts.isIdentifier(typeName) || typeArgs.length !== 1) return null;
+      if (!ts.isIdentifier(typeName) || typeArgs.length === 0) return null;
       if (!/^[A-Z][a-zA-Z0-9]*$/.test(typeName.text)) return null;
     }
     const read = this.readApplied(typeChecker, typeNode, exportName, resolvedPath);

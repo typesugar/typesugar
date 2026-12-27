@@ -35,9 +35,11 @@ import {
   recordAnswer,
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
+import { type InstanceType, soughtText } from "./generic-instance.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
 import { nameOf, type PlacedInstance } from "./instance-lookup.js";
-import { findShippedInstance } from "./instance-resolver.js";
+import { misplacedImplOf } from "./instance-scanner.js";
+import { type AskedIn, type Elsewhere, instanceElsewhere } from "./instances-elsewhere.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
@@ -108,10 +110,10 @@ export type TryDerive = (
 ) => readonly (ts.Type | undefined)[] | undefined;
 
 /**
- * What to do about instances of `typeclass` missing for `types` (the types a
- * derivation found none for in its fields), as a help line and, where possible, a fix:
+ * What to do about the instances that `sought` lacks (those that a derivation found none for in its
+ * fields), as a help line and, where possible, a fix:
  *
- * - an instance an installed package exports for one of them: import it. The
+ * - an instance that the file can import for one of them: import it. The
  *   rest, if any, are reported again, with their own fix, once it is there.
  * - with none, `@derive(TC)` on every type the project declares, and on the
  *   types of their fields in turn; only when each can then be derived, so the
@@ -121,41 +123,46 @@ export function missingInstancesFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
-  /** Without one, there is nothing to say. */
-  tryDerive: TryDerive | undefined
+  tryDerive: TryDerive
 ): { help?: string; fix?: DiagnosticFix } {
-  if (!tryDerive) return {};
-  const byModule = new Map<string, Set<string>>();
+  const known = types.flatMap((type) => (type ? { typeclass, type } : []));
+  const imported = importInstancesFix(ctx, known);
+  return imported.help ? imported : { fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
+}
+
+/** How to import instances for `all`, as far as the file can. */
+export function importInstancesFix(
+  ctx: MacroContext,
+  all: readonly InstanceType[],
+  askedIn?: AskedIn
+): { help?: string; fix?: DiagnosticFix } {
+  const byModule = new Map<string, Map<string, Elsewhere>>();
   let captures = false;
   const lines = new Set<string>();
-  for (const type of types) {
-    const shipped = type && findShippedInstance(ctx, typeclass, type);
-    if (!shipped) continue;
+  for (const sought of all) {
+    const { typeclass, type } = sought;
+    const one = instanceElsewhere(ctx, sought, askedIn);
+    if (!one) continue;
+    const { module, name, isDefault } = one;
     captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
-    const names = byModule.get(shipped.module);
-    if (names) names.add(shipped.name);
-    else byModule.set(shipped.module, new Set([shipped.name]));
+    if (!byModule.has(module)) byModule.set(module, new Map());
+    byModule.get(module)!.set(name, one);
     lines.add(
-      `${shipped.module} has an instance for ${typeclass.name}<${ctx.typeChecker.typeToString(type)}>: ` +
-        `import { ${shipped.name} } from "${shipped.module}"`
+      `${module} has an instance for ${soughtText(ctx, sought)}: ` +
+        `import ${isDefault ? name : `{ ${name} }`} from "${module}"`
     );
   }
-  const help = [...lines].join("\n    ") || undefined;
-  if (byModule.size === 0) return { fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
-
+  if (byModule.size === 0) return {};
+  const help = [...lines].join("\n    ");
   const taken = topLevelNames(ctx.sourceFile);
   const edits: FixEdit[] = [];
-  for (const [module, names] of byModule) {
-    if ([...names].some((n) => taken.has(n))) return { help };
-    const edit = importEdit(
-      ctx.sourceFile,
-      module,
-      [...names].map((name) => ({ name }))
-    );
+  for (const [module, instances] of byModule) {
+    if ([...instances.keys()].some((name) => taken.has(name))) return { help };
+    const edit = importEdit(ctx.sourceFile, module, [...instances.values()]);
     if (!edit) return { help };
     edits.push(edit);
   }
-  const what = [...byModule].map(([m, names]) => `${[...names].join(", ")} from "${m}"`);
+  const what = [...byModule].map(([m, names]) => `${[...names.keys()].join(", ")} from "${m}"`);
   return {
     help,
     fix: {
@@ -168,7 +175,7 @@ export function missingInstancesFix(
   };
 }
 
-function addDeriveFix(
+export function addDeriveFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
@@ -219,6 +226,8 @@ function addDeriveFix(
 export function addTagFix(instance: PlacedInstance): DiagnosticFix | undefined {
   const { origin } = instance.resolved;
   if (!origin || isSyntheticNode(origin)) return undefined;
+  const misplaced = misplacedImplOf(origin);
+  if (misplaced) return ownLineFix(misplaced);
   const parent = ts.isVariableDeclaration(origin) ? origin.parent : undefined;
   const list = parent && ts.isVariableDeclarationList(parent) ? parent : undefined;
   if (list && list.declarations.length > 1) return undefined;
@@ -232,6 +241,22 @@ export function addTagFix(instance: PlacedInstance): DiagnosticFix | undefined {
       edits: [edit],
     }
   );
+}
+
+/** Moves a tag to a line of its own. */
+function ownLineFix(tag: ts.JSDocTag): DiagnosticFix {
+  const file = tag.getSourceFile();
+  const { text } = file;
+  const end = tag.getStart(file);
+  const start = text.slice(0, end).trimEnd().length;
+  const newText = `${newLineOf(file)}${indentAt(file, tag.parent.getStart(file))} * `;
+  return {
+    id: "add-impl-tag",
+    description: "Move @impl to a line of its own",
+    preferred: true,
+    safe: true,
+    edits: [{ file: file.fileName, start, end, newText }],
+  };
 }
 
 /** Is the import `specifier` used anywhere but at `except`? */

@@ -1486,7 +1486,7 @@ export const r = f(1);
     expect(r).toBe("di");
   });
 
-  it("one that calls typesugar's and does more is an error at the call", () => {
+  it("one that calls typesugar's and does more is an error where it is the default", () => {
     const t = transform({
       "main.ts": `${HEAD.replace("{ implicit }", "{ implicit as given }")}
 function implicit<T>(): T { console.log("asked"); return given<T>(); }
@@ -1495,7 +1495,7 @@ export const r = [f(1), f(2, showNumber)];
 `,
     });
     expect(t.errors).toHaveLength(1);
-    expect(t.errors[0]).toContain("'S' is not filled in here");
+    expect(t.errors[0]).toContain("[TS9016] No call can fill in `S`");
   });
 
   const GIVEN = `import { implicit } from "typesugar";
@@ -1524,64 +1524,46 @@ export const r = f(1);
   });
 
   it.each([
-    ["a default that may call it", "", "a: A, S: Show<A> = cfg.S ?? implicit()", "f(1)"],
+    ["that may call it", "", "a: A, S: Show<A> = cfg.S ?? implicit()"],
     [
-      "a method that a subclass can replace",
+      "that calls a method which a subclass can replace",
       "class Given { get<T>(): T { return implicit<T>(); } } const given = new Given();",
       "a: A, S: Show<A> = given.get()",
-      "f(1)",
     ],
-    ["part of a parameter", "", "a: A, { S = implicit() }: { S?: Show<A> } = {}", "f(1)"],
+    ["in a pattern", "", "a: A, { S = implicit() }: { S?: Show<A> } = {}"],
+    ["in a list", "", "a: A, [S = implicit()]: Show<A>[]"],
+    ["under another key", "", `a: A, { "the-show": S = implicit() }: { "the-show"?: Show<A> }`],
     [
-      "part of a parameter, not in the argument",
+      "in a nested pattern",
       "",
-      "a: A, { S = implicit() }: { S?: Show<A>; n: number }",
-      "f(1, { n: 1 })",
+      "a: A, { deps: { S = implicit() } = {} }: { deps?: { S?: Show<A> } }",
     ],
-  ])("%s is an error at a call that needs it", (_what, declaration, params, call) => {
+    ["in a pattern's default", "", "a: A, { S }: { S: Show<A> } = { S: implicit() }"],
+  ])("a default %s is an error where it is written, with or without calls", (_, before, params) => {
     const t = transform({
       "main.ts": `${GIVEN}const cfg: { S?: Show<any> } = {};
-${declaration}
-function f<A>(${params}): string { return S.show(a); }
-export const r = () => ${call};
+${before}
+export function f<A>(${params}): string { return S.show(a); }
 `,
     });
     expect(t.errors).toHaveLength(1);
-    expect(t.errors[0]).toContain("'S' is not filled in here");
-  });
-
-  it("part of a parameter that the argument has isn't an error", () => {
-    const r = results(`${GIVEN}
-function f<A>(a: A, { S = implicit() }: { S?: Show<A> } = {}): string { return S.show(a); }
-export const r = f(1, { S: showNumber });
-`);
-    expect(r).toBe("num:1");
+    expect(t.errors[0]).toMatch(/\[TS9016\] No call can fill in `(S|\{ S \})`/);
   });
 
   it.each([
-    ["in a nested pattern", "{ deps: { S = implicit() } = {} }: Deps = {}", "f(1)"],
-    [
-      "in a nested pattern of the argument",
-      "{ deps: { S = implicit() } = {} }: Deps",
-      "f(1, { deps: {} })",
-    ],
-    ["through .call", "{ S = implicit() }: { S?: Show<number> } = {}", "f.call(null, 1)"],
-    [
-      "a default that does more, through .call",
-      "S: Show<number> = cfg.S ?? implicit()",
-      "f.call(null, 1)",
-    ],
-  ])("a default that isn't filled in, %s, is an error at the call", (_what, param, call) => {
+    ["without it", "(a: number) => string", 1],
+    ["with one that calls don't fill in", "(a: number, S?: Show<number>) => string", 1],
+    ["with one that they do", "(a: number, S?: Implicit<Show<number>>) => string", 0],
+    ["with one that every call passes", "(a: number, S: Show<number>) => string", 0],
+  ])("a function expression in the place of a type %s", (_, type, count) => {
     const { errors } = transform({
-      "main.ts": `${HEAD}
-interface Deps { deps?: { S?: Show<number> } }
-const cfg: { S?: Show<number> } = {};
-function f(a: number, ${param}): string { return S.show(a); }
-export const r = ${call};
+      "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}
+type Given = Implicit<Show<number>>;
+export const f: ${type} = (a, S: Show<number> = implicit()) => S.show(a);
 `,
     });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("'S' is not filled in here");
+    expect(errors).toHaveLength(count);
+    if (count > 0) expect(errors[0]).toContain("Add it to that type: S?: Implicit<Show<number>>");
   });
 
   it("undefined passed for it is an error, and what may be undefined a warning", () => {
@@ -1593,77 +1575,32 @@ export const r = f(1, undefined);
 `,
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("undefined is passed for 'S'");
-    expect(messages.match(/what is passed for 'S' may be undefined/g)).toHaveLength(1);
+    expect(errors[0]).toContain("[TS9017] `undefined` is passed for `S`");
+    expect(messages.trim().split("\n")).toHaveLength(2);
+    expect(messages).toContain("[TS9017] What may be `undefined` is passed for `S`");
   });
 
-  it("only the implementation of an overloaded function has it", () => {
+  it.each([
+    ["none", "function f(a: number): string;", 1],
+    ["one that isn't filled in", "function f(a: number, S?: Show<number>): string;", 1],
+    ["one that is", "function f(a: number, S?: Implicit<Show<number>>): string;", 0],
+    ["one that every call passes", "function f(a: number, S: Show<number>): string;", 0],
+  ])("an overload with %s", (_, overload, count) => {
     const { errors } = transform({
-      "main.ts": `${HEAD}
-function f(a: number): string;
-function f(a: number, S: Show<number>): string;
-function f(a: number, S: Show<number> = implicit()): string { return S.show(a); }
-export const r = [f(1), f(1, showNumber)];
+      "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}
+export ${overload}
+export function f(a: string, S: Show<number>): string;
+export function f(a: number | string, S: Show<number> = implicit()): string { return S.show(+a); }
 `,
     });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("The overload that is called doesn't say that calls fill it in");
+    expect(errors).toHaveLength(count);
+    for (const error of errors) {
+      expect(error).toContain("Only the implementation has the parameter. Calls see this overload");
+      expect(error).toContain("Add it here: S?: Implicit<Show<number>>");
+    }
   });
 
-  it.each([
-    ["an optional property", "opts", ""],
-    ["a property that may be undefined", "{ S: opts.S }", ""],
-    ["a value of type any", "opts as any", ""],
-    [
-      "one member of a union",
-      "opts as { S: Show<A> } | { sep: string }",
-      "",
-      "{ S = implicit() }: { S?: Show<A> }",
-    ],
-    ["a list", "[]", "", "[S = implicit()]: Show<A>[]"],
-  ])("part of a parameter that the argument may not have: %s", (_what, arg, _none, param) => {
-    const { errors, messages, code } = transform({
-      "main.ts": `${HEAD}
-interface Opts<A> { S?: Show<A> }
-function join<A>(xs: A[], ${param ?? "{ S = implicit() }: Opts<A>"}): string {
-  return xs.map((x) => S.show(x)).join();
-}
-export function lines<A>(xs: A[], opts: Opts<A>, list: Show<A>[]): string {
-  return join(xs, ${arg === "[]" ? "list" : arg});
-}
-export const r = lines([1, 2], { S: showNumber }, [showNumber]);
-`,
-    });
-    expect(errors).toEqual([]);
-    expect(messages).toContain("'S' may be undefined here");
-    expect(run(code).r).toBe("num:1,num:2");
-  });
-
-  it.each([
-    [
-      "a string key",
-      `{ "the-show": S = implicit() }: { "the-show"?: Show<A> }`,
-      `{ "the-show": showNumber }`,
-    ],
-    ["a numeric key", "{ 0: S = implicit() }: { 0?: Show<A> }", "{ 0: showNumber }"],
-    [
-      "a nested pattern",
-      "{ deps: { S = implicit() } }: { deps: { S?: Show<A> } }",
-      "{ deps: { S: showNumber } }",
-    ],
-  ])("part of a parameter that the argument has under %s isn't reported", (_what, param, arg) => {
-    const { errors, messages, code } = transform({
-      "main.ts": `${HEAD}
-function f<A>(a: A, ${param}): string { return S.show(a); }
-export const r = f(1, ${arg});
-`,
-    });
-    expect(errors).toEqual([]);
-    expect(messages).not.toContain("implicit()");
-    expect(run(code).r).toBe("num:1");
-  });
-
-  it("one with no code to look at is a warning at the call", () => {
+  it("one with no code to look at is a warning", () => {
     const t = transform({
       "sugar.d.ts": "export declare function implicit<T>(): T;\n",
       "main.ts": `${HEAD.replace("typesugar", "./sugar")}
@@ -1672,7 +1609,7 @@ export const r = () => f(1);
 `,
     });
     expect(t.errors).toEqual([]);
-    expect(t.messages).toContain("'S' is not filled in here");
+    expect(t.messages).toContain("Its `implicit` isn't known to be typesugar's");
   });
 
   it("a global declared in the project's .d.ts is", () => {

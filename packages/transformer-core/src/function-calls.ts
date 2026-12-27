@@ -55,7 +55,7 @@ import {
   importClauseBindings,
   isMethodCall,
   localExtensionDeclarations,
-  mayRunImplicit,
+  takesInstance,
   type MethodCall,
   operatorActivation,
   type Receiver,
@@ -648,7 +648,7 @@ class CallSearch {
     if (!companion) return undefined;
     const { entry, name } = companion;
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
-    if (!signatures.some((signature) => mayRunImplicit(checker, signature))) return "none";
+    if (!signatures.some((s) => takesInstance(checker, s))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
     return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
   }

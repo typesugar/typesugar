@@ -17,6 +17,8 @@ import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
+  reportHiddenInstance,
+  reportUnfillableDefaults,
   transformImplicitsCall,
   type FillableCall,
   functionCallTarget,
@@ -790,14 +792,20 @@ class MacroTransformer {
     this.reportUnsupportedTriggerLabels(node);
 
     if (
-      (ts.isFunctionDeclaration(node) ||
-        ts.isArrowFunction(node) ||
-        ts.isFunctionExpression(node) ||
-        ts.isMethodDeclaration(node) ||
-        ts.isConstructorDeclaration(node)) &&
-      hasImplicitParams(node, this.ctx.typeChecker)
+      ts.isFunctionDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node)
     ) {
-      return this.visitImplicitParamsFunction(node);
+      reportUnfillableDefaults(this.ctx, node);
+      if (hasImplicitParams(node, this.ctx.typeChecker)) {
+        return this.visitImplicitParamsFunction(node);
+      }
+    }
+
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+      reportHiddenInstance(this.ctx, node);
     }
 
     const transformed = this.tryTransform(node);

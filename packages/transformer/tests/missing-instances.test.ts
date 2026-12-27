@@ -1,0 +1,227 @@
+/**
+ * What an error says where an instance is missing: which one would do and how to get it (TS9001),
+ * and that no call can fill in a parameter (TS9018).
+ */
+import * as path from "node:path";
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+import { TransformationPipeline } from "../src/pipeline.js";
+import { emitDeclarations, type Files, ROOT, transformAll } from "./external-types-harness.js";
+
+const GRAPH = `import { implicit, type Implicit } from "typesugar";
+/** @typeclass */ export interface GraphLike<G, N, E> { nodes(g: G): readonly N[]; ends(e: E): readonly [N, N] }
+export function size<G, N, E>(graph: G, GL: Implicit<GraphLike<G, N, E>> = implicit()): number { return GL.nodes(graph).length; }
+/** @typeclass */ export interface Named<A> { nameOf(a: A): string }
+export function named<A>(a: A, N: Implicit<Named<A>> = implicit()): string { return N.nameOf(a); }
+`;
+const LINKS = `export interface Link { readonly from: number; readonly to: number }
+export class Links { constructor(readonly all: readonly Link[]) {} }
+`;
+const LINKS_GRAPH = `import type { GraphLike } from "./graph.js";
+import type { Link, Links } from "./links.js";
+/** @impl */ export const linksGraph: GraphLike<Links, number, Link> = { nodes: (g) => g.all.map((l) => l.from), ends: (l) => [l.from, l.to] };
+`;
+
+const NAMED = `import { named, type Named } from "./graph.js";
+import { Links } from "./links.js";
+`;
+
+/** The errors and warnings of `main.ts`, each with the text that it is at. */
+function said(main: string, others: Files = {}): { text: string; message: string }[] {
+  const files = { "graph.ts": GRAPH, "links.ts": LINKS, ...others, "main.ts": main };
+  return transformAll(files, ["main.ts"]).located["main.ts"];
+}
+/** The one error of `main.ts`, by lines. */
+function linesOf(main: string, others: Files = {}): string[] {
+  const all = said(main, others);
+  expect(all).toHaveLength(1);
+  return all[0].message.split("\n").map((line) => line.trim());
+}
+
+describe("TS9001 says where an instance is", () => {
+  const SIZE = `import { size } from "./graph.js";
+import { Links } from "./links.js";
+size(new Links([]));`;
+  const DECLARE =
+    "= help: Declare one: /** @impl */ const graphLikeLinks: GraphLike<Links, …, …> = …";
+
+  it("nowhere: how to declare it", () => {
+    expect(linesOf(SIZE)).toEqual([
+      "[TS9001] No instance found for `GraphLike<Links, unknown, unknown>`",
+      "= note: implicit parameter: GL",
+      DECLARE,
+    ]);
+  });
+
+  it("in a file of the project that this one doesn't import", () => {
+    const others = { "links-graph.ts": LINKS_GRAPH };
+    const help = 'import { linksGraph } from "./links-graph.js"';
+    expect(linesOf(SIZE, others).at(-1)).toContain(help);
+    const summoned = `import { summon } from "typesugar";
+import type { GraphLike } from "./graph.js";
+import type { Link, Links } from "./links.js";
+summon<GraphLike<Links, number, Link>>();`;
+    expect(linesOf(summoned, others).at(-1)).toContain(help);
+  });
+
+  it("but not one for another type there", () => {
+    const others = { "links-graph.ts": LINKS_GRAPH.replace("<Links,", "<Link[],") };
+    expect(linesOf(SIZE, others).at(-1)).toBe(DECLARE);
+  });
+
+  it("two of them: none is the one", () => {
+    const others = {
+      "links-graph.ts": LINKS_GRAPH,
+      "other-graph.ts": LINKS_GRAPH.replace("linksGraph", "otherGraph"),
+    };
+    expect(linesOf(SIZE, others).join()).not.toContain("import {");
+  });
+
+  it.each([
+    ["0.5.0", "graph 0.5.0, and the GraphLike asked for is that of 0.6.0"],
+    ["0.6.0", "another copy of graph 0.6.0"],
+  ])("for the typeclass of a second copy of its package, %s", (version, which) => {
+    const packageOf = (name: string, version: string) =>
+      JSON.stringify({ name, version, types: "index.d.ts" });
+    const published = emitDeclarations({ "graph.ts": GRAPH, "links.ts": LINKS });
+    const all: Files = {
+      "node_modules/graph/package.json": packageOf("graph", "0.6.0"),
+      "node_modules/graph/index.d.ts": published["graph.d.ts"],
+      "node_modules/links/package.json": packageOf("links", "1.0.0"),
+      "node_modules/links/index.d.ts": `${published["links.d.ts"]}
+/** @impl */ export declare const linksGraph: import("graph").GraphLike<Links, number, Link>;`,
+      "node_modules/links/node_modules/graph/package.json": packageOf("graph", version),
+      "node_modules/links/node_modules/graph/index.d.ts": published["graph.d.ts"],
+      "main.ts": `import { size } from "graph";
+import { Links } from "links";
+size(new Links([]));`,
+    };
+    const disk = new Map(Object.entries(all).map(([name, text]) => [path.join(ROOT, name), text]));
+    const main = path.join(ROOT, "main.ts");
+    const { diagnostics } = new TransformationPipeline(
+      {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        skipLibCheck: true,
+        types: [],
+      },
+      [main],
+      {
+        readFile: (name: string) => disk.get(name) ?? ts.sys.readFile(name),
+        fileExists: (name: string) => disk.has(name) || ts.sys.fileExists(name),
+      }
+    ).transform(main);
+    const [error] = diagnostics.filter((d) => d.message.includes("TS9001"));
+    expect(error.message).toContain(
+      `= note: linksGraph ("links") is for the GraphLike of ${which}\n`
+    );
+    expect(error.message).toContain(
+      "= help: Install one copy of graph, so that both have the same GraphLike"
+    );
+  });
+
+  it("here, with an @impl that ends a sentence", () => {
+    const main = `import { size, type GraphLike } from "./graph.js";
+import { type Link, Links } from "./links.js";
+/** The nodes of a Links. @impl */
+const linksGraph: GraphLike<Links, number, Link> = { nodes: () => [], ends: (l) => [l.from, l.to] };
+size(new Links([]));`;
+    const lines = linesOf(main).join("\n");
+    expect(lines).toContain("its @impl comes after other text on the line, which makes it no tag");
+    expect(lines).toContain("= help: Put the @impl on a line of its own");
+  });
+
+  it("only for a base class", () => {
+    const main = `${NAMED}class More extends Links {}
+/** @impl */ const namedLinks: Named<Links> = { nameOf: () => "" };
+named(new More([]));`;
+    expect(linesOf(main)[2]).toMatch(/^= note: `namedLinks` is for Links, which is another type/);
+  });
+
+  it("no derive for a typeclass that has none", () => {
+    const main = `import { summon } from "typesugar";
+import type { Named } from "./graph.js";
+import type { Links } from "./links.js";
+summon<Named<Links>>();`;
+    expect(linesOf(main)).toEqual([
+      "[TS9001] No instance found for `Named<Links>`",
+      "= help: Declare one: /** @impl */ const namedLinks: Named<Links> = …",
+    ]);
+  });
+});
+
+describe("TS9001 for a type that the caller of the function chooses", () => {
+  const NOTE = "= note: `G` can be any type here, so only the caller can have the instance";
+  const give = (name: string, parameter: string): string =>
+    `= help: Give ${name} a parameter that its callers fill in: \`${parameter} = implicit()\``;
+  it.each<[string, string, string]>([
+    [
+      "with the type parameters that are missing",
+      `import { size } from "./graph.js";
+export function twice<G>(g: G): number { return 2 * size(g); }`,
+      `${give("`twice`", "GL: GraphLike<G, N, E>")}, and the type parameters N and E`,
+    ],
+    [
+      "under other names, where it has those",
+      `import { size } from "./graph.js";
+export function twice<G, N>(g: G, n: N): [number, N] { return [size(g), n]; }`,
+      `${give("`twice`", "GL: GraphLike<G, N2, E>")}, and the type parameters N2 and E`,
+    ],
+    [
+      "for a type with it inside",
+      `${NAMED}void Links; export const twice = <G,>(g: G): string => named([g]);`,
+      give("`twice`", "N: Named<G[]>"),
+    ],
+    [
+      "for summon",
+      `import { summon } from "typesugar";
+import type { Named } from "./graph.js";
+export class Twice<G> { of(g: G): string { return summon<Named<G>>().nameOf(g); } }`,
+      give("`of`", "N: Named<G>"),
+    ],
+    [
+      "in a callback, for the function around it",
+      `${NAMED}void Links; export function all<G>(gs: G[]): string[] { return gs.map((g) => named(g)); }`,
+      give("`all`", "N: Named<G>"),
+    ],
+  ])("%s", (_, main, help) => {
+    const lines = linesOf(main);
+    expect(lines).toContain(NOTE);
+    expect(lines.at(-1)).toBe(help);
+  });
+});
+
+describe("a function with an instance parameter, used as a value (TS9018)", () => {
+  const MAKE = `import { implicit } from "typesugar";
+import type { Named } from "./graph.js";
+class Maker { static of(a: string, N: Named<string> = implicit()): number { return N.nameOf(a).length; } }
+function make(a: string, N: Named<string> = implicit()): number { return N.nameOf(a).length; }
+declare function each(all: string[], f: (a: string) => number): number;
+`;
+  it.each([
+    ["a variable", "const f: (a: string) => number = make;", "make"],
+    ["an argument", 'each(["a"], make);', "make"],
+    ["a static method", "const f: (a: string) => number = Maker.of;", "Maker.of"],
+    ["a property", "const f: { g(a: string): number } = { g: make };", "make"],
+    ["what a function gives", "const f = (): ((a: string) => number) => make;", "make"],
+  ])("%s without it", (_, use, text) => {
+    const [error, ...more] = said(MAKE + use);
+    expect(more).toEqual([]);
+    expect(error.text).toBe(text);
+    expect(error.message).toContain(
+      `[TS9018] \`${text}\` needs \`N\`, and is used here as a function without it`
+    );
+    expect(error.message).toContain(`= help: Write a function that calls it: (a) => ${text}(a)`);
+  });
+  it.each([
+    ["a variable of its own type", "const f = make; void f;"],
+    ["a type that has it", "const f: (a: string, N?: Named<string>) => number = make;"],
+    ["a call", 'declare const n: Named<string>; make("a", n);'],
+    ["a name in a type", "type T = typeof make;"],
+    ["a comparison", "const same = make === undefined;"],
+  ])("%s: nothing to report", (_, use) => {
+    expect(said(MAKE + use)).toEqual([]);
+  });
+});

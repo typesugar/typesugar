@@ -413,12 +413,13 @@ interface MadeSourceFile extends ts.SourceFile {
 /**
  * A program of `A`'s files, options (but for `changed`) and resolutions, with text added to some
  * files. Those are parsed for it, one with nothing added too (`[]`), so that its
- * nodes and symbols are this program's own. The others are A's.
+ * nodes and symbols are this program's own. The others are A's. `more` are files to have besides.
  */
 export function programWithInsertions(
   A: ts.Program,
   added: Insertions,
-  changed: ts.CompilerOptions = {}
+  changed: ts.CompilerOptions = {},
+  more: readonly string[] = []
 ): ts.Program {
   const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
@@ -476,7 +477,7 @@ export function programWithInsertions(
   const before = shared.map((f) => [f.packageJsonLocations, f.packageJsonScope] as const);
   try {
     return ts.createProgram({
-      rootNames: A.getRootFileNames(),
+      rootNames: [...A.getRootFileNames(), ...more],
       options: { ...A.getCompilerOptions(), ...changed },
       projectReferences: A.getProjectReferences(),
       host,

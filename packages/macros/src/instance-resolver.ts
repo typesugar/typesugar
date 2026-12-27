@@ -27,7 +27,6 @@ import {
   isSyntheticNode,
   packageNameOfSourceFile,
   packageModule,
-  recordProjectRead,
   resolveModuleInProgram,
   splitTopLevelTypeArgs,
   TS9001,
@@ -448,12 +447,13 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
 
 /** `inst` as the lookup in progress reads it: 0.5 read less of a long tag. */
 function asRead(inst: ScannedInstance): ScannedInstance {
-  return isTagNeeded ? wholeInstance(inst) : (inst.before ?? inst);
+  const { before } = inst;
+  return isTagNeeded ? wholeInstance(inst) : before && before !== "nothing" ? before : inst;
 }
 
 /** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
 function isCandidate(inst: ScannedInstance): boolean {
-  return !inst.generic && (!isTagNeeded || isAutomatic(inst));
+  return !inst.generic && (isTagNeeded ? isAutomatic(inst) : inst.before !== "nothing");
 }
 
 // ============================================================================
@@ -1747,80 +1747,6 @@ export function resolveFromTypeclassHome(
     match
   );
   return { result: pickResult(matches, tcName, forType), homePackage };
-}
-
-/** An instance a typesugar package exports: what to import, and from where. */
-export interface ShippedInstance {
-  name: string;
-  module: string;
-  resolved: ResolvedInstance;
-}
-
-/**
- * The packages to search for an instance of `tc` to suggest: the typeclass's
- * own, and the `@typesugar` packages in the program, each only when it resolves
- * from this file.
- */
-function shippingPackages(
-  ctx: MacroContext,
-  tc: TypeclassRef
-): Array<{ module: string; entry: ts.SourceFile; symbol: ts.Symbol }> {
-  const packages = new Set<string>();
-  const declFile = tc.symbol?.declarations?.[0]?.getSourceFile();
-  const home = declFile && packageNameOfSourceFile(declFile);
-  if (home) packages.add(home);
-  recordProjectRead(); // An import in any file can bring a package in.
-  for (const sf of ctx.program.getSourceFiles()) {
-    const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
-    if (name?.startsWith("@typesugar/")) packages.add(name);
-  }
-  return [...packages].flatMap((module) => {
-    const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
-    const symbol = entry && entry !== ctx.sourceFile && ctx.typeChecker.getSymbolAtLocation(entry);
-    return entry && symbol ? [{ module, entry, symbol }] : [];
-  });
-}
-
-/**
- * The instance of `tc` for `forType` that an installed package exports and
- * this file does not import (`eqDate` of `@typesugar/std` for `Eq<Date>`), for
- * a diagnostic to name. Searched: the typeclass's own package, and the
- * `@typesugar` packages in the program, each only when it resolves from this
- * file. The instance's type is compared by identity (its symbol), so one that
- * merely accepts the type is not suggested. Undefined when none, or more than
- * one, fits.
- */
-export function findShippedInstance(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  forType: ts.Type,
-  scanner: InstanceScanner = defaultScanner
-): ShippedInstance | undefined {
-  const ref = typeclassRefOf(tc);
-  const checker = ctx.typeChecker;
-  const found = new Map<ts.Node | string, ShippedInstance>();
-  for (const { module, entry, symbol } of shippingPackages(ctx, ref)) {
-    const matches = filterMatches(
-      checker,
-      scanner.scanModule(checker, symbol, entry.fileName, ctx.program, scanWarnings(ctx)),
-      ref,
-      forType,
-      checker.typeToString(forType),
-      entry.fileName,
-      "module-scan",
-      scanWarnings(ctx),
-      module,
-      true
-    );
-    const picked = pickResult(matches, ref.name, forType);
-    if (picked?.kind === "ambiguous") return undefined;
-    // `Point.Eq` is a companion: the type is what the file imports, not this.
-    if (!picked || picked.exportName.includes(".")) continue;
-    // One instance a second package re-exports is still one.
-    const key = picked.origin ?? `${module} ${picked.exportName}`;
-    if (!found.has(key)) found.set(key, { name: picked.exportName, module, resolved: picked });
-  }
-  return found.size === 1 ? found.values().next().value : undefined;
 }
 
 // ============================================================================

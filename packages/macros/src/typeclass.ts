@@ -88,7 +88,7 @@ import { appliedName, derivedCallOf, implTagOf } from "./instance-scanner.js";
 import { readGenericInstance } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { buildFound, writtenType } from "./instance-emission.js";
-import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
+import { findForArguments, isOnlyMissing, othersOf } from "./instance-lookup.js";
 import {
   instancesForMethod,
   reportAmbiguousMethod,
@@ -104,8 +104,10 @@ import {
   reportFailure,
   forWholeNotes,
   untaggedText,
+  elsewhereText,
   type FailureText,
 } from "./instance-messages.js";
+import type { AskedIn } from "./instances-elsewhere.js";
 import {
   warnDerivedInPlace,
   notOwnedTypeHelp,
@@ -2653,6 +2655,12 @@ export function summonInstanceExpression(
   const attempts: ResolutionAttempt[] = [];
   /** What to say of the values that lack only a tag. */
   let untagged = (): FailureText => ({ notes: [] });
+  /** The same, and of where else the instance could come from. */
+  let elsewhere = untagged;
+  const typeParam = typeParameterName(ctx, innerType);
+  /** What to say of the instances that nearly are for `type`. */
+  const nearby = (type: ts.Type): string[] =>
+    typeParam ? [] : [...findNearInstances(ctx, typeclass, type, errorNode, true)];
 
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
   //    or imported-module `@impl` value for this typeclass +
@@ -2696,14 +2704,24 @@ export function summonInstanceExpression(
       }
       const asked = { typeclass, type: forType, rest };
       // What follows derives for the type that is written, which an alias can change.
-      if (isAliased || (failure && !isOnlyMissing(failure))) {
-        const { tryDeriveForFix } =
-          require("./auto-derive.js") as typeof import("./auto-derive.js");
+      const askedIn: AskedIn = (there) => {
+        const same = typeclassOf(there, typeArg.typeName);
+        const { type, rest } = appliedTo(there, typeArg, same);
+        const all = [type, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
+        return { typeclass: same, type, others: othersOf(there, same, all, undefined) };
+      };
+      const { tryDeriveForFix, canBeDerived } =
+        require("./auto-derive.js") as typeof import("./auto-derive.js");
+      const isMissing = !failure || isOnlyMissing(failure);
+      if (isAliased || !isMissing || !(failure && canBeDerived(typeclass))) {
         const why = failure ?? { why: "missing", sought: asked, steps: [] };
-        reportFailure(ctx, errorNode, asked, why, (tc) => tryDeriveForFix(ctx, tc));
+        const notes = isMissing ? nearby(forType) : [];
+        const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
+        reportFailure(ctx, errorNode, asked, why, derive, { notes, askedIn });
         return undefined;
       }
       untagged = () => untaggedText(ctx, failure?.sought ?? asked);
+      elsewhere = () => elsewhereText(ctx, failure?.sought ?? asked, errorNode, askedIn);
     } catch (e) {
       ctx.reportWarning(
         errorNode,
@@ -2815,19 +2833,18 @@ export function summonInstanceExpression(
     .at(errorNode)
     .withArgs({ typeclass: tcName, type: allTypes });
 
-  const lacksTag = untagged();
+  const other = elsewhere();
   const forWhole = isSyntheticNode(innerType)
     ? []
     : forWholeNotes(ctx, { typeclass, type: summonTargetType(ctx, innerType) });
-  for (const note of [...traceNotes, ...forWhole, ...lacksTag.notes, ...remedy.notes]) {
+  for (const note of [...traceNotes, ...forWhole, ...other.notes, ...remedy.notes]) {
     builder.note(note);
   }
 
   const tcSuggestions = getSuggestionsForTypeclass(tcName);
-  const typeParam = typeParameterName(ctx, innerType);
-  if (!typeParam && !isSyntheticNode(innerType)) {
+  if (!isSyntheticNode(innerType)) {
     const forType = summonTargetType(ctx, innerType);
-    for (const why of findNearInstances(ctx, typeclass, forType, errorNode, true)) {
+    for (const why of nearby(forType)) {
       builder.note(`${why}. ${nearInstanceAdvice(ctx, tcName, forType)}`);
     }
   }
@@ -2852,21 +2869,8 @@ export function summonInstanceExpression(
       : notOwned
         ? `${helpMessage}\n    ${notOwned}`
         : helpMessage;
-  if (lacksTag.help) {
-    builder.help(lacksTag.help);
-  } else if (typeParam) {
-    // `function f<A>(x: A, S: Show<A> = summon<Show<A>>())`: summon resolves
-    // at the definition site, where `A` is still abstract. The supported form
-    // for an instance-parameter default is `= implicit()`, which the CALLER
-    // fills in with the instance for its concrete `A`.
-    builder.note(
-      `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
-        `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`
-    );
-    builder.help(
-      `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
-        `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``
-    );
+  if (other.help) {
+    builder.help(other.help);
   } else if (tcSuggestions.length > 0 && !typeclass.symbol) {
     // Only when the typeclass itself isn't in scope: suggesting an import of
     // the `Eq` the file already imported (the instance is what's missing)
@@ -2876,7 +2880,7 @@ export function summonInstanceExpression(
     builder.help(helpText);
   }
 
-  builder.fix(lacksTag.fix ?? remedy.fix).emit();
+  builder.fix(other.fix ?? remedy.fix).emit();
   return undefined;
 }
 

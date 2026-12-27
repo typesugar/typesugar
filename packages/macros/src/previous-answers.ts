@@ -23,7 +23,7 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
-import type { InstanceType } from "./generic-instance.js";
+import { type InstanceType, soughtText } from "./generic-instance.js";
 import {
   fitsBetter,
   fittingFor,
@@ -44,7 +44,6 @@ import {
   listed,
   oldPackageOf,
   placeOf,
-  soughtText,
 } from "./instance-messages.js";
 import {
   doInstanceWithoutTags,

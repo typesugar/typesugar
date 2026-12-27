@@ -80,6 +80,11 @@ function importedMacro(
   return undefined;
 }
 
+/** Does the package `module` have a derive macro `name`? */
+export function hasDeriveMacro(module: string, name: string): boolean {
+  return macroOf(module, name, "derive") !== undefined;
+}
+
 /**
  * The derive macro that `name` means in a `@derive(name)` on `declaration`, as
  * a decorator or a tag: the one that the file's import of `name` leads to.

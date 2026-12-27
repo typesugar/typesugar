@@ -26,9 +26,11 @@ import {
   type Use,
 } from "./advice.js";
 import { freeInstanceName } from "./derived-in-place.js";
-import type { InstanceType } from "./generic-instance.js";
+import { type InstanceType, soughtText, typesText } from "./generic-instance.js";
 import {
+  addDeriveFix,
   addTagFix,
+  importInstancesFix,
   missingInstancesFix,
   ownedDeclaration,
   type TryDerive,
@@ -56,25 +58,13 @@ import {
   type Step,
 } from "./instance-lookup.js";
 import { doInstanceWithoutTags } from "./instance-resolver.js";
+import { misplacedImplOf } from "./instance-scanner.js";
+import { instanceOfOtherCopy, type AskedIn } from "./instances-elsewhere.js";
 import type { DerivationResult } from "./auto-derive.js";
 import type { FieldFailure } from "./field-instances.js";
 import { typeclassArguments } from "./type-arguments.js";
+import { hasParameter } from "./type-matching.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
-
-/** `Eq<Set<Money>>`. */
-export function soughtText(ctx: MacroContext, sought: InstanceType): string {
-  return `${sought.typeclass.name}<${typesText(ctx, sought)}>`;
-}
-
-/** All that the typeclass is applied to: `Metres, string`. */
-export function typesText(
-  { typeChecker }: MacroContext,
-  { type, others }: Pick<InstanceType, "type" | "others">
-): string {
-  return [type, ...(others?.types ?? [])]
-    .map((t) => (t ? typeChecker.typeToString(t) : "unknown"))
-    .join(", ");
-}
 
 // ============================================================================
 // Words for an instance
@@ -337,8 +327,17 @@ export interface FailureText {
 export function failureText(
   ctx: MacroContext,
   failure: Failure,
-  /** The instance is for a field: what lacks only a tag is said once, for all fields. */
-  isField = false
+  {
+    isField = false,
+    at,
+    askedIn,
+  }: {
+    /** The instance is for a field: which others would do is said once, for all fields. */
+    readonly isField?: boolean;
+    /** What needs it. */
+    readonly at?: ts.Node;
+    readonly askedIn?: AskedIn;
+  } = {}
 ): FailureText {
   const { sought, steps } = failure;
   const what = soughtText(ctx, sought);
@@ -392,9 +391,13 @@ export function failureText(
   notes.push(...forWholeNotes(ctx, sought));
   if (isField) return { notes };
   const untagged = untaggedOnTheWay(ctx, failure);
+  const unused =
+    failure.why === "missing"
+      ? withRemedy(ctx, untagged, sought, at, steps.length === 0 ? askedIn : undefined)
+      : untagged;
   const type = whole && ctx.typeChecker.typeToString(whole.resolved.forType);
   const orElse = type && steps.length === 0 ? `give the value the type ${type}` : undefined;
-  return { ...untagged, orElse, notes: [...notes, ...untagged.notes] };
+  return { ...unused, orElse, notes: [...notes, ...unused.notes] };
 }
 
 /**
@@ -427,6 +430,114 @@ function untaggedOnTheWay(ctx: MacroContext, { sought, steps }: Failure): Failur
     if (text.notes.length > 0) return text;
   }
   return untaggedText(ctx, sought);
+}
+
+/** Where `sought` could come from: a value without a tag, another module, or the caller of `at`. */
+export function elsewhereText(
+  ctx: MacroContext,
+  sought: InstanceType,
+  at: ts.Node,
+  askedIn?: AskedIn
+): FailureText {
+  return withRemedy(ctx, untaggedText(ctx, sought), sought, at, askedIn);
+}
+
+/** `text`, or if that has nothing to do about it, what else gives `sought`. */
+function withRemedy(
+  ctx: MacroContext,
+  text: FailureText,
+  sought: InstanceType,
+  at: ts.Node | undefined,
+  askedIn: AskedIn | undefined
+): FailureText {
+  if (text.help) return text;
+  const imported = importInstancesFix(ctx, [sought], askedIn);
+  if (imported.help) return { ...text, ...imported };
+  const copy = otherCopyText(ctx, sought);
+  if (copy) return copy;
+  const caller = at && fromCallerText(ctx, sought, at);
+  return caller ? { notes: [...text.notes, ...caller.notes], help: caller.help } : text;
+}
+
+/** The instance that is there, for a second installed copy of the typeclass. */
+function otherCopyText(ctx: MacroContext, sought: InstanceType): FailureText | undefined {
+  const other = instanceOfOtherCopy(ctx, sought);
+  if (!other) return undefined;
+  const { instance, packageName, has, needs } = other;
+  const ofWhich = has === needs ? `another copy of ${packageName} ${has}` : `${packageName} ${has}`;
+  const { name } = sought.typeclass;
+  return {
+    notes: [
+      `${nameOf(instance)} (${placeOf(instance)}) is for the ${name} of ${ofWhich}` +
+        (has === needs ? "" : `, and the ${name} asked for is that of ${needs}`),
+    ],
+    help: `Install one copy of ${packageName}, so that both have the same ${name}`,
+  };
+}
+
+/** `GraphLike<Links, …, …>`: what to write, with `open(i)` for the types that the call doesn't say. */
+function appliedText(
+  { typeChecker }: MacroContext,
+  { typeclass, type, others }: InstanceType,
+  open: (index: number) => string = () => "…"
+): string {
+  const isKnown = (t: ts.Type | undefined): t is ts.Type =>
+    !!t && !(t.flags & ts.TypeFlags.Unknown);
+  const later = (others?.types ?? []).map((t, i) =>
+    isKnown(t) ? typeChecker.typeToString(t) : open(i + 1)
+  );
+  return `${typeclass.name}<${[typeChecker.typeToString(type), ...later].join(", ")}>`;
+}
+
+/** For a type that the caller of the function around `at` chooses: that function needs a parameter. */
+function fromCallerText(
+  ctx: MacroContext,
+  sought: InstanceType,
+  at: ts.Node
+): FailureText | undefined {
+  const { typeChecker: checker } = ctx;
+  const { typeclass, type, others } = sought;
+  const types = [type, ...(others?.types ?? [])];
+  const isAny = (p: ts.TypeParameterDeclaration): boolean => {
+    const param = checker.getTypeAtLocation(p);
+    return types.some((t) => t && hasParameter(checker, t, param));
+  };
+  const written = ts.getOriginalNode(at);
+  let around: ts.SignatureDeclaration | undefined;
+  const taken = new Set<string>();
+  const free: string[] = [];
+  for (let node: ts.Node = written; node && !ts.isSourceFile(node); node = node.parent) {
+    if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) continue;
+    if (free.length === 0 && ts.isFunctionLike(node)) around = node;
+    for (const p of node.typeParameters ?? []) {
+      taken.add(p.name.text);
+      if (isAny(p)) free.push(p.name.text);
+    }
+  }
+  if (free.length === 0 || !around || ts.isAccessor(around)) return undefined;
+  const notes = [`\`${free[0]}\` can be any type here, so only the caller can have the instance`];
+  if (ts.isParameter(written.parent) && written.parent.initializer === written) {
+    return { notes, help: "Write `= implicit()` in place of this default" };
+  }
+  const added: string[] = [];
+  const [first] = typeclass.symbol?.declarations ?? [];
+  const wanted = appliedText(ctx, sought, (i) => {
+    const own = first && ts.isInterfaceDeclaration(first) ? first.typeParameters?.[i] : undefined;
+    const name = own?.name.text ?? "T";
+    added.push(taken.has(name) ? `${name}${i + 1}` : name);
+    return added[added.length - 1];
+  });
+  const { parent } = around;
+  const name = around.name ?? (ts.isVariableDeclaration(parent) ? parent.name : undefined);
+  const initials = typeclass.name.replace(/[^A-Z]/g, "") || typeclass.name[0];
+  const parameter = `${initials}: ${wanted} = implicit()`;
+  const also = added.length > 0 ? `, and the type parameter${added.length > 1 ? "s" : ""} ` : "";
+  return {
+    notes,
+    help:
+      `Give ${name ? `\`${name.getText()}\`` : "the function"} a parameter that its callers ` +
+      `fill in: \`${parameter}\`${also}${added.length > 0 ? listed(added) : ""}`,
+  };
 }
 
 /** The values that would be the instance if they had a tag. */
@@ -468,20 +579,27 @@ function lacksTagText(
     const from = old[at];
     const { origin } = i.resolved;
     const place = origin && isOfProject(ctx, origin) ? lineOf(origin) : placeOf(i);
+    const has =
+      origin && misplacedImplOf(origin)
+        ? "its @impl comes after other text on the line, which makes it no tag"
+        : "has no @impl tag, so nothing uses it by itself";
     return from
       ? `${nameOf(i)} in ${from.name} ${from.version} has no @impl tag. This version of typesugar needs one`
-      : `${nameOf(i)} (${place}) ${isFunction ? "makes" : "is"} ${article(what)} ${what}, but has no ` +
-          `@impl tag, so nothing uses it by itself`;
+      : `${nameOf(i)} (${place}) ${isFunction ? "makes" : "is"} ${article(what)} ${what}, but ${has}`;
   });
   const [only, ...more] = all;
   const { origin } = only.resolved;
   const isTagMissing = !outdated && more.length === 0 && !!origin && isOfProject(ctx, origin);
+  const tag =
+    origin && misplacedImplOf(origin)
+      ? "Put the @impl on a line of its own"
+      : "Add /** @impl */ above it";
   const help = outdated
     ? `Update ${outdated.name} to its latest version`
     : more.length > 0
       ? "Tag the one to use: write /** @impl */ above it"
       : isTagMissing
-        ? "Add /** @impl */ above it"
+        ? tag
         : only.resolved.generic
           ? undefined
           : declare(only);
@@ -516,12 +634,9 @@ export function fieldsRemedy(
   const helps = [...new Set(texts.flatMap((t) => t?.help ?? []))];
   const rest = types.filter((_, i) => !texts[i]?.help);
   const tryDerive = derive(typeclass);
-  const { help = declareHelp(ctx, typeclass, rest, tryDerive), fix } = missingInstancesFix(
-    ctx,
-    typeclass,
-    rest,
-    tryDerive
-  );
+  const { help = declareHelp(ctx, typeclass, rest, tryDerive), fix } = tryDerive
+    ? missingInstancesFix(ctx, typeclass, rest, tryDerive)
+    : {};
   if (helps.length === 0) return { notes, help, fix };
   return {
     notes,
@@ -547,7 +662,7 @@ export function fieldFailuresText(
   failures: readonly FieldFailure[]
 ): FailureText {
   const texts = failures.map(({ field, failure }) => {
-    const { notes, help } = failureText(ctx, failure, true);
+    const { notes, help } = failureText(ctx, failure, { isField: true });
     const [first, ...rest] = notes;
     return { notes: [`field \`${field}\`: ${first}`, ...rest.map((n) => `  ${n}`)], help };
   });
@@ -618,7 +733,7 @@ export function reportFailure(
   asked: InstanceType & { readonly rest?: readonly (ts.Type | undefined)[] },
   failure: Failure,
   derive: (typeclass: TypeclassRef) => TryDerive | undefined,
-  notes: readonly string[] = []
+  { notes = [], askedIn }: { readonly notes?: readonly string[]; readonly askedIn?: AskedIn } = {}
 ): void {
   const { sought, steps } = failure;
   if (failure.why === "ambiguous") {
@@ -629,12 +744,9 @@ export function reportFailure(
     });
     return;
   }
-  const text = failureText(ctx, failure);
+  const text = failureText(ctx, failure, { at, askedIn });
   const { typeclass } = sought;
-  const remedy =
-    failure.why === "missing" && !text.help
-      ? missingInstancesFix(ctx, typeclass, [sought.type], derive(typeclass))
-      : {};
+  const tryDerive = derive(typeclass);
   const builder = ctx
     .diagnostic(TS9001)
     .at(at)
@@ -645,10 +757,14 @@ export function reportFailure(
         .join(", "),
     });
   for (const note of [...text.notes, ...notes]) builder.note(note);
-  const help = text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass));
+  const help = text.help ?? deriveHelp(ctx, sought, tryDerive);
+  const fix =
+    failure.why === "missing" && !text.help && tryDerive
+      ? addDeriveFix(ctx, typeclass, [sought.type], tryDerive)
+      : text.fix;
   builder
     .help(text.orElse ? `${help}, or ${text.orElse}` : help)
-    .fix(text.fix ?? remedy.fix)
+    .fix(fix)
     .emit();
 }
 
@@ -665,7 +781,6 @@ function deriveHelp(
   if (declaration?.name && tryDerive && tryDerive(type, declaration)?.length !== 0) {
     return `Add \`/** @derive(${typeclass.name}) */\` to ${text} (${lineOf(declaration.name)})`;
   }
-  const what = soughtText(ctx, sought);
   const name = freeInstanceName(ctx, typeclass.name, text);
-  return `Declare one: /** @impl */ const ${name}: ${what} = …`;
+  return `Declare one: /** @impl */ const ${name}: ${appliedText(ctx, sought)} = …`;
 }
