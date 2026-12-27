@@ -33,6 +33,7 @@ import {
   TS9001,
   declaringFiles,
   fileOfModule,
+  typeclassRefOfSymbol,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -40,6 +41,7 @@ import {
   followTypeclassSymbol,
   instanceTypeclassRef,
   isSameTypeclass,
+  sameTypeclassRef,
   typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
@@ -1622,6 +1624,19 @@ export function importedModules(
   ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">
 ): ImportedModule[] {
   return getImportMap(ctx).filter((entry): entry is ImportedModule => !!entry.module);
+}
+
+/**
+ * Does a module that `ctx`'s file imports export the typeclass, under any name? `typesugar` does so
+ * with a type alias.
+ */
+export function isExportedToFile(ctx: AskingContext, tc: TypeclassRef): boolean {
+  const { typeChecker: checker } = ctx;
+  const isIt = (exported: ts.Symbol): boolean => {
+    const typeclass = typeclassRefOfSymbol(checker, exported);
+    return !!typeclass && sameTypeclassRef(typeclass, tc);
+  };
+  return importedModules(ctx).some(({ module }) => checker.getExportsOfModule(module).some(isIt));
 }
 
 /**

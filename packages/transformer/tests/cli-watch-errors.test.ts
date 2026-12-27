@@ -408,6 +408,44 @@ export const label = summon<Label<string>>();
     await step(["main.ts TS9001"]);
   }, 60_000);
 
+  it("where only another file imports a package that has the same method (PEP-073)", async () => {
+    begin({});
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const pretty = at("node_modules/pretty");
+    fs.mkdirSync(pretty, { recursive: true });
+    const manifest = { name: "pretty", version: "1.0.0", types: "index.d.ts" };
+    fs.writeFileSync(path.join(pretty, "package.json"), JSON.stringify(manifest));
+    fs.writeFileSync(
+      path.join(pretty, "index.d.ts"),
+      `/** @typeclass */ export interface Pretty<A> { show(a: A): string }
+/** @impl */ export declare const prettyNumber: Pretty<number>;
+export declare const other: number;
+`
+    );
+    const main = (imports: string): string =>
+      `${GUARD}import { extend } from "typesugar";\n${imports}export const text = extend(5).show();\n`;
+    const b = 'export { other } from "pretty";\n';
+    write("main.ts", main(""));
+    write("b.ts", b);
+    watch = new Watch();
+    const step = async (expected: string[]): Promise<void> => {
+      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
+      expect(codes(report)).toEqual(expected);
+      expect(report).toEqual(fresh);
+      checked.clear();
+      if (expected.length === 0) expect(outputs()["main.js"]).toContain("showNumber.show(5)");
+    };
+    await step([]);
+    write("main.ts", main('import "pretty";\n'));
+    await step(["main.ts TS9999"]);
+    write("main.ts", main(""));
+    await step([]);
+    fs.rmSync(at("b.ts"));
+    await step([]);
+    write("b.ts", b);
+    await step([]);
+  }, 60_000);
+
   it("where another file has the instance that a module exports by name (PEP-073)", async () => {
     begin({});
     for (const name of Object.keys(FILES)) fs.rmSync(at(name));

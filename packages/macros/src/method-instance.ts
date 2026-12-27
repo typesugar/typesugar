@@ -34,7 +34,7 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { listed, reportFailure } from "./instance-messages.js";
-import type { ResolvedInstance } from "./instance-resolver.js";
+import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js";
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
@@ -114,7 +114,7 @@ function bestMethods<T extends FromTypeclass>(
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
     const best = bestOf(ctx, fitting, matchAmongTypeclasses);
-    return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
+    return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
   const loose = all.filter(({ result }) => result && hasMethodInstance({ result }));
@@ -126,6 +126,21 @@ function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
   const { identity } = match!;
   const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
   return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
+}
+
+/**
+ * In place 4, the package of a typeclass that a module of the file's imports exports is nearer than
+ * one that is in the program for another file: what a method is doesn't depend on that file.
+ * `extend(x).m()` asks all the typeclasses of the program. `x.m()` asks those whose syntax or
+ * instance the file imports, so it seldom asks one that the file can't reach.
+ */
+function withoutOutOfReach<T extends FromTypeclass>(
+  ctx: AskingContext,
+  tied: readonly T[]
+): readonly T[] {
+  if (tied[0].match!.place !== 4) return tied;
+  const inReach = tied.filter(({ typeclass }) => isExportedToFile(ctx, typeclass));
+  return inReach.length > 0 ? inReach : tied;
 }
 
 /**
