@@ -29,5 +29,5 @@ export interface M { m: number }
 export const eqM: Eq<M> = { equals: (a, b) => a.m === b.m, notEquals: (a, b) => a.m !== b.m };
 /** @derive(Eq) */
 export type E2 = { x: number };
-export const byImpl = (m: M): boolean => m./*!TS2339@source*/equals({ m: 1 });
-export const byAlias = (e: E2): boolean => e./*!TS2339@source*/equals({ x: 1 });
+export const byImpl = (m: M): boolean => m.equals({ m: 1 });
+export const byAlias = (e: E2): boolean => e.equals({ x: 1 });

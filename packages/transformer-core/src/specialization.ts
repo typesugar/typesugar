@@ -33,6 +33,7 @@ import {
   forEachMethodFreeReference,
   getOpMapForTypeclass,
   isImplicitDefault,
+  implTagOf,
   implicitFillInTarget,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
@@ -1545,10 +1546,8 @@ function outOfReachInstance(
     if (isTypeclassType(ctx, type)) return where;
     // ... or marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts).
-    const isMarked = (d: ts.Declaration) =>
-      ts.getJSDocTags(d).some((t) => t.tagName.text === "impl");
     const mayBeMarked = files.some((f) => mentions(f, "@impl"));
-    return mayBeMarked && sym!.declarations!.some(isMarked) ? where : undefined;
+    return mayBeMarked && sym!.declarations!.some(implTagOf) ? where : undefined;
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (where an instance is declared)", error);
     return undefined;
