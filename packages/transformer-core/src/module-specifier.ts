@@ -23,6 +23,7 @@ import {
   isProjectSource,
   isSyntheticNode,
   recordCrossFileRead,
+  recordProjectRead,
   relativeImportStyleOf,
   sourceSpecifierExtension,
   type RelativeImportStyle,
@@ -266,14 +267,58 @@ export function packageSpecifierResolvingTo(
   return undefined;
 }
 
+/** The files of the program that entries of `target`'s package resolve to, from `from`. */
+export function packageEntriesFrom(
+  program: ts.Program,
+  from: ts.SourceFile,
+  target: ts.SourceFile
+): { readonly specifier: string; readonly file: ts.SourceFile }[] {
+  const pkg = packageOf(program, target.fileName);
+  if (!pkg) return [];
+  return packageCandidates(pkg, target.fileName).flatMap((specifier) => {
+    const resolved = resolveSpecifier(program, from, specifier);
+    const file = resolved === undefined ? undefined : program.getSourceFile(resolved);
+    return file ? [{ specifier, file }] : [];
+  });
+}
+
 /**
- * Is `target`, which no specifier was found for, in a package whose `exports` this program doesn't
- * read (`"moduleResolution": "node10"`)? Another setting may take other declaration files from the
- * package, so whether it would give one can't be asked about `target`.
+ * Why `from` can't import a declaration file that no specifier was found for:
+ *
+ * - `node10`: `"moduleResolution": "node10"` doesn't read the `exports` of its package. Another
+ *   setting may take other declaration files from it, so whether it would give a specifier can't
+ *   be asked about `target`;
+ * - `not-installed`: nothing of its package resolves from here;
+ * - `other-copy`: the package resolves to another folder than the one `target` is in;
+ * - `not-exported`: the package resolves, and gives no entry for `target`;
+ * - `no-package`: it is in no package, or in the package of `from`.
  */
-export function isHiddenByNode10(program: ts.Program, target: ts.SourceFile): boolean {
-  if (!isNode10Resolution(program.getCompilerOptions())) return false;
-  return packageOf(program, target.fileName)?.json.exports !== undefined;
+export type UnreachableBecause =
+  | "node10"
+  | "not-installed"
+  | "other-copy"
+  | "not-exported"
+  | "no-package";
+
+export function whyUnreachable(
+  program: ts.Program,
+  from: ts.SourceFile,
+  target: ts.SourceFile
+): { readonly because: UnreachableBecause; readonly library: string } {
+  const pkg = packageOf(program, target.fileName);
+  if (!pkg || pkg.root === packageOf(program, from.fileName)?.root) {
+    return { because: "no-package", library: "" };
+  }
+  const library = pkg.json.name as string;
+  if (pkg.json.exports !== undefined && isNode10Resolution(program.getCompilerOptions())) {
+    return { because: "node10", library };
+  }
+  const entries = packageCandidates(pkg, target.fileName).flatMap(
+    (specifier) => resolveSpecifier(program, from, specifier) ?? []
+  );
+  if (entries.length === 0) return { because: "not-installed", library };
+  const isOfPackage = (file: string) => normalizeSlashes(file).startsWith(`${pkg.root}/`);
+  return { because: entries.some(isOfPackage) ? "not-exported" : "other-copy", library };
 }
 
 /** The module that an import or export of `consumer` names, if the checker has its source. */
@@ -394,7 +439,8 @@ function relativeSpecifier(
  *    package's source): the subpath of that package that resolves to it;
  * 4. for a file of a package that is linked into `node_modules`: a module that
  *    exports `name` from it (`specifierExporting`);
- * 5. for any other source file of the program: a relative path in `consumer`'s style.
+ * 5. for any other source file of the program, and a `.d.ts` that `hint` names itself: a
+ *    relative path in `consumer`'s style.
  *
  * Undefined when nothing fits (a file that its package's `exports` leaves out).
  */
@@ -444,5 +490,9 @@ export function moduleSpecifierFor(
     }
   }
 
-  return projectSource ? relativeSpecifier(program, consumer, declaringFile, style) : undefined;
+  if (projectSource) return relativeSpecifier(program, consumer, declaringFile, style);
+  if (hint !== declaringFile.fileName) return undefined;
+  recordProjectRead(); // Any file can have the import that leads to it, and lose it.
+  // A `.d.ts` is imported by its JavaScript file, never as TypeScript.
+  return relativeSpecifier(program, consumer, declaringFile, style === ".ts" ? ".js" : style);
 }

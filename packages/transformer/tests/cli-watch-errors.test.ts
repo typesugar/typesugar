@@ -701,17 +701,22 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
 
   it("after another file's import says where an installed @opaque type's functions come from", async () => {
     begin({}, { files: {} });
-    fs.mkdirSync(at("node_modules"));
     const install = (name: string, types: string): void => {
       const folder = at(`node_modules/${name}`);
-      fs.mkdirSync(folder);
-      const manifest = { name, version: "1.0.0", type: "module", types: "index.d.ts" };
+      fs.mkdirSync(folder, { recursive: true });
+      const manifest = {
+        name: path.basename(name),
+        version: "1.0.0",
+        type: "module",
+        types: "index.d.ts",
+      };
       fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
       fs.writeFileSync(path.join(folder, "index.d.ts"), types);
       fs.writeFileSync(path.join(folder, "index.js"), "");
     };
+    // Only `till` can import it by its name.
     install(
-      "money",
+      "till/node_modules/money",
       `/** @opaque number */
 export interface Money { doubled(): number }
 export declare function doubled(self: Money): number;
@@ -722,15 +727,12 @@ export declare function doubled(self: Money): number;
     const beside = (first: string): void => write("beside.ts", `${first}export const one = 1;\n`);
     beside("");
     watch = new Watch();
-    const call = async (): Promise<string> => {
-      await watch!.asCheck();
-      return outputs()["use.js"];
-    };
-    expect(await call()).toContain("cash.doubled()");
-    beside(`import "money";\n`);
-    expect(await call()).toContain("doubled(cash)");
+    await watch.expect(["use.ts TS9228"]);
+    beside(`import "./node_modules/till/node_modules/money/index.js";\n`);
+    await watch.expect([]);
+    expect(outputs()["use.js"]).toContain("doubled(cash)");
     beside("");
-    expect(await call()).toContain("cash.doubled()");
+    await watch.expect(["use.ts TS9228"]);
   }, 60_000);
 
   it("after a module gives a label another name", async () => {

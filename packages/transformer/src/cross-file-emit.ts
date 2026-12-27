@@ -327,11 +327,13 @@ const emittedOf = (program: ts.Program): Emitted => ({
   libraryTypes: libraryTypesOf(program),
 });
 
-/** The `@opaque` types of libraries, each with the module that its functions are imported from. */
+/** The `@opaque` types of libraries, each with the module that its functions are imported from, if any. */
 const libraryTypesOf = (program: ts.Program): string =>
   getProgramTypeRewrites(program)
     .filter((entry) => program.getSourceFile(entry.declarationFile)?.isDeclarationFile)
-    .map((entry) => `${entry.declarationFile} ${entry.typeName} ${entry.sourceModule}`)
+    .map(({ declarationFile, typeName, unreachableMethods, sourceModule }) =>
+      [declarationFile, typeName, unreachableMethods ? "" : sourceModule].join(" ")
+    )
     .sort()
     .join("\n");
 

@@ -151,8 +151,8 @@ export interface TypeRewriteEntry {
   readonly methods?: ReadonlyMap<string, string>;
 
   /**
-   * Methods with a companion function that no file can import, as `"moduleResolution": "node10"`
-   * doesn't read the `exports` of the package that has it. A call of one is an error (TS9228).
+   * Methods with a companion function that no file can import: the project doesn't have the
+   * package, or the package doesn't export it. A call of one is an error (TS9228).
    */
   readonly unreachableMethods?: ReadonlySet<string>;
 

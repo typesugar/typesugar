@@ -110,7 +110,7 @@ import {
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
-import { moduleSpecifierFor, packageOf } from "./module-specifier.js";
+import { moduleSpecifierFor, whyUnreachable } from "./module-specifier.js";
 import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
@@ -2521,9 +2521,8 @@ export function tryRewriteOpaqueMethodCall(
 }
 
 /**
- * Report `x.method(...)` on an `@opaque` type of a package whose companion function no file can
- * import under `"moduleResolution": "node10"`: left in the code, it throws. Call it only after
- * every method-call rewrite has declined.
+ * Report `x.method(...)` on an `@opaque` type of a `.d.ts` whose companion function no file can
+ * import: left in the code, it throws. Call it only after every method-call rewrite has declined.
  */
 export function reportUnreachableOpaqueMethod(
   ctx: MacroContextImpl,
@@ -2550,21 +2549,58 @@ export function reportUnreachableOpaqueMethod(
     return;
   }
   if (!entry || acceptsError(ctx.sourceFile, node.expression.name.getStart(ctx.sourceFile))) return;
-  const library = packageOf(ctx.program, entry.declarationFile)?.json.name;
+  recordProjectRead(); // An import in another file can lead to the function later.
+  const { why, help } = unreachableFunction(ctx, entry, method);
   ctx
     .diagnostic(TS9228)
     .at(node.expression.name)
     .withArgs({ member: method, kind: "@opaque", type: entry.typeName })
-    .note(
-      `typesugar can't import the function that '.${method}()' becomes: "moduleResolution": "node10" ` +
-        `doesn't read the "exports" of '${library}'`
-    )
-    .help(
-      `In tsconfig.json, set "module" and "moduleResolution" to "nodenext" or "node16" (both fit a CommonJS project)`,
-      `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`,
-      `If '.${method}()' is still an error or fails at run time after that, no entry of '${library}' exports its function: tell its author`
-    )
+    .note(`typesugar can't import the function that '.${method}()' becomes: ${why}`)
+    .help(...help)
     .emit();
+}
+
+/** Why no import leads to the function that `method` of `entry` becomes, and what to do about it. */
+function unreachableFunction(
+  ctx: MacroContextImpl,
+  { declarationFile, typeName }: TypeRewriteEntry,
+  method: string
+): { why: string; help: string[] } {
+  const declaredIn = ctx.program.getSourceFile(declarationFile);
+  const { because, library } = declaredIn
+    ? whyUnreachable(ctx.program, ctx.sourceFile, declaredIn)
+    : { because: "no-package" as const, library: "" };
+  switch (because) {
+    case "node10":
+      return {
+        why: `"moduleResolution": "node10" doesn't read the "exports" of '${library}'`,
+        help: [
+          `In tsconfig.json, set "module" and "moduleResolution" to "nodenext" or "node16" (both fit a CommonJS project)`,
+          `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`,
+          `If '.${method}()' is still an error or fails at run time after that, no entry of '${library}' exports its function: tell its author`,
+        ],
+      };
+    case "not-installed":
+      return {
+        why: `it is in '${library}', which this project can't import`,
+        help: [`Add '${library}' to the dependencies in package.json, and install it`],
+      };
+    case "other-copy":
+      return {
+        why: `this project has another copy of '${library}' than the one that '${typeName}' comes from`,
+        help: [`Install one version of '${library}' for this project and the packages it uses`],
+      };
+    case "not-exported":
+      return {
+        why: `no entry of '${library}' exports it`,
+        help: [`Ask the author of '${library}' to export '${method}' next to '${typeName}'`],
+      };
+    case "no-package":
+      return {
+        why: `no import of this project leads to '${declarationFile}', which declares it`,
+        help: [`Import '${typeName}' from that file by a relative path`],
+      };
+  }
 }
 
 function isNullLiteral(node: ts.Expression): boolean {
