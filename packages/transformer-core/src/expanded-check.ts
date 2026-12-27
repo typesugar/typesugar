@@ -62,6 +62,7 @@ import {
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
+import { importedFile } from "./module-imports.js";
 import type { OriginSpan } from "./origin-tags.js";
 import type { ErrorsIfOptional } from "./structural-uses.js";
 import { leftGlobalCalls } from "./left-method-calls.js";
@@ -1572,16 +1573,8 @@ type DiscardedSpan = [number, number, boolean];
 function unresolvedIn(A: ts.Program, sf: ts.SourceFile, st: ts.ImportDeclaration): ts.Node[] {
   const { moduleSpecifier, importClause } = st;
   if (!ts.isStringLiteral(moduleSpecifier)) return [];
-  const { getResolvedModule } = A as unknown as {
-    getResolvedModule(
-      file: ts.SourceFile,
-      name: string,
-      mode: ts.ResolutionMode
-    ): { resolvedModule?: ts.ResolvedModule } | undefined;
-  };
   const checker = A.getTypeChecker();
-  const mode = A.getModeForUsageLocation(sf, moduleSpecifier);
-  if (!getResolvedModule(sf, moduleSpecifier.text, mode)?.resolvedModule) {
+  if (importedFile(A, sf, moduleSpecifier) === undefined) {
     // `declare module "name"` needs no file.
     return checker.getSymbolAtLocation(moduleSpecifier) ? [] : [moduleSpecifier];
   }

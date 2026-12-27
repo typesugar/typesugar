@@ -376,6 +376,48 @@ export const instances = [setRecord, listBox, mapHandler, listSink];
   });
 });
 
+// Only files that can have such a call are asked for one (deciding-files.ts).
+describe("the function comes from another file", () => {
+  it.each<[string, Record<string, string>, string]>([
+    [
+      "in an object that a third one exports under another name",
+      {
+        "ops.ts": `import { nodeList } from "./gl.js"; export const ops = { list: nodeList };`,
+        "tools.ts": `export { ops as tools } from "./ops.js";`,
+      },
+      `import { tools } from "./tools.js"; export const out: number[] = tools.list(links);`,
+    ],
+    [
+      "as what a call gives, and only its type is imported there",
+      {
+        "tools.ts": `export function toolsOf(): { list: typeof import("./gl.js").nodeList } { return null!; }`,
+      },
+      `import { toolsOf } from "./tools.js"; export const out: number[] = toolsOf().list(links);`,
+    ],
+    [
+      "as a global",
+      {
+        "global.ts": `import type { nodeList } from "./gl.js"; declare global { var listOf: typeof nodeList }`,
+      },
+      `export const out: number[] = listOf(links);`,
+    ],
+    [
+      "where implicit() has another name",
+      {
+        "sugar.ts": `export { implicit as auto } from "typesugar";`,
+        "own.ts": `import { auto } from "./sugar.js";
+/** @typeclass */ export interface Held<C, A> { held(c: C): A }
+export function heldIn<C, A>(c: C, H: Held<C, A> = auto()): A { return H.held(c); }`,
+      },
+      `import { type Held, heldIn } from "./own.js";
+/** @impl */ const heldSync: Held<Sync, string[]> = { held: (c) => c.rows };
+export const out: string[] = heldIn(new Sync()); void heldSync;`,
+    ],
+  ])("%s", (_, others, main) => {
+    expect(errorsOf(main, others)).toEqual([]);
+  });
+});
+
 it("the import that a call gets offers no method to the others", () => {
   const errors = errorsOf("export const out = [nodeList(links), links.nodes()];");
   expect(errors).toHaveLength(1);

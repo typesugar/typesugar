@@ -72,20 +72,19 @@ export interface GenericDeciding {
   readonly made: string | undefined;
 }
 
-/** Has a function with one of these signatures an implicit parameter whose typeclass has several types? */
+/** Has one of these functions an implicit parameter whose typeclass has several types? */
 export function takesDecidingInstance(
   checker: ts.TypeChecker,
-  signatures: readonly ts.Signature[]
+  functions: readonly (ts.SignatureDeclaration | undefined)[]
 ): boolean {
-  return signatures.some((signature) => {
-    const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
-    return !!decl?.parameters?.some((param) => {
+  return functions.some((decl) =>
+    decl?.parameters?.some((param) => {
       const node = isImplicitParameter(param, checker) && typeclassNodeOf(param, checker);
       if (!node) return false;
       const typeclass = typeclassRefFromTypeName(checker, typeNameOf(node));
       return typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass).length > 1;
-    });
-  });
+    })
+  );
 }
 
 /** One for each parameter after the arguments of `call`, up to the last that has one. */

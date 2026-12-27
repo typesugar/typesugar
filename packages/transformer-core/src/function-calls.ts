@@ -65,6 +65,7 @@ import {
   type Receiver,
 } from "@typesugar/macros";
 import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
+import { filesThatMayAsk } from "./deciding-files.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
 import {
   companionFor,
@@ -422,6 +423,7 @@ function methodCallsOf(file: ts.SourceFile): ReadonlyMap<string, readonly Method
 function asksOf(program: ts.Program, file: ts.SourceFile): readonly FillableCall[] {
   // The transformer skips such a file, and would leave them in.
   if (operatorActivation(program, file).tracker.getScope(file.fileName).optedOut) return [];
+  if (!filesThatMayAsk(program)(file)) return [];
   const mayAsk = asker(program);
   return [...callsByName(file).values()].filter(mayAsk);
 }
@@ -440,7 +442,8 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
       const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, name));
       const isNew = ts.isNewExpression(call);
       const signatures = isNew ? type.getConstructSignatures() : type.getCallSignatures();
-      known.set(symbol, (takes = takesDecidingInstance(checker, signatures)));
+      const functions = signatures.map((s) => s.getDeclaration() as ts.SignatureDeclaration);
+      known.set(symbol, (takes = takesDecidingInstance(checker, functions)));
     }
     return takes;
   };
