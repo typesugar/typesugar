@@ -27,7 +27,9 @@
  *    is computed on the text as written. A directive that accepted a macro's
  *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
- *    source as written references (resolved through A's checker).
+ *    source as written references (resolved through A's checker), and for an
+ *    import that a macro added: B can have the macro's call where the
+ *    JavaScript has its expansion (core's `checkAsWritten`).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics. Where
  *    the project's own TypeScript makes B, a file the macros left alone has its
  *    syntax errors from there: it can know syntax that TypeScript 6 doesn't.
@@ -84,7 +86,8 @@ export interface ExpandedCheckFile {
   /**
    * `"written"`: `map` goes straight to the text as written (the unplugin
    * pipeline's composed map), not to A's text; the policies that read A at
-   * a position (2's invocation spans, 3, 5, 8) are skipped for this file.
+   * a position (2's invocation spans, 3, 8, and 5 but for added imports) are
+   * skipped for this file.
    */
   readonly mapsTo?: "program" | "written";
 }
@@ -100,6 +103,7 @@ export type ExpandedDropReason =
   | "cascade"
   | "directive"
   | "unused-binding-used-as-written"
+  | "import-added-by-a-macro"
   | "syntax-error-in-file"
   | "duplicate"
   | "reported-in-discarded-code"
@@ -897,6 +901,12 @@ export function checkExpandedProgram(
       continue;
     }
 
+    // Policy 5, for an import that the source has no place for.
+    if (UNUSED_BINDING_CODES.has(d.code) && isAddedImport(d.file, d.start, aFile)) {
+      dropped.push({ diagnostic: d, reason: "import-added-by-a-macro" });
+      continue;
+    }
+
     const targetIsWritten = entry.mapsTo === "written";
     const targetText = targetIsWritten ? (writtenOf(k).text?.text ?? aFile.text) : aFile.text;
     const fm = fileMapOf(k, targetText);
@@ -1419,6 +1429,19 @@ function importDeclarationStartingAt(
 ): ts.ImportDeclaration | undefined {
   const st = sf.statements.find((s) => s.getStart(sf) === pos);
   return st && ts.isImportDeclaration(st) ? st : undefined;
+}
+
+/** Is `pos` of B's text in an import none of whose names an import of the source as written binds? */
+function isAddedImport(bFile: ts.SourceFile, pos: number, aFile: ts.SourceFile): boolean {
+  const added = bFile.statements.find((s) => s.getStart(bFile) <= pos && pos < s.end);
+  if (!added || !ts.isImportDeclaration(added)) return false;
+  const written = new Set(
+    aFile.statements
+      .filter(ts.isImportDeclaration)
+      .flatMap(importBindingNames)
+      .map((n) => n.text)
+  );
+  return !importBindingNames(added).some((n) => written.has(n.text));
 }
 
 /** The names an import declaration binds. */

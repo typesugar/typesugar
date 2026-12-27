@@ -28,6 +28,12 @@ if (isUser(data)) {
 }
 ```
 
+`validate<User>()` reports every problem with its path. It is also a [Standard Schema](https://standardschema.dev), so routers and form libraries take it as they take a Zod schema:
+
+```typescript
+app.post("/users", sValidator("json", validate<User>()), handler); // Hono
+```
+
 ## Documentation
 
 - [Validation guide](https://typesugar.org/guides/validate) — full reference

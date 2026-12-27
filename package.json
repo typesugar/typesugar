@@ -92,6 +92,11 @@
   "engines": {
     "node": ">=22.12"
   },
+  "pnpm": {
+    "neverBuiltDependencies": [
+      "better-sqlite3"
+    ]
+  },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,md,json,css,yaml,yml}": "prettier --write"
   },
