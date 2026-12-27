@@ -7,6 +7,7 @@
 
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
+import { hasRestParameter } from "./checker-internals.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
@@ -212,9 +213,7 @@ export function argumentType(
   const parameters = signature.getParameters();
   const last = parameters.at(-1);
   if (!last) return undefined;
-  // A parameter the checker made has no declaration.
-  const declaration = last.valueDeclaration;
-  const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
+  const isRest = hasRestParameter(signature);
   const rest = isRest ? parameters.length - 1 : parameters.length;
   if (index < rest) return typeOf(parameters[index]);
   if (!isRest) return undefined;

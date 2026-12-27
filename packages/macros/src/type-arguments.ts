@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { argumentType } from "@typesugar/core";
+import { argumentType, declaringFiles, hasRestParameter } from "@typesugar/core";
 import { isSameType, isTypeReference } from "./same-type.js";
 import { COVERS, EXACT, type Fit, NEAR, typesToTry } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -111,13 +111,13 @@ export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
   // A set also gives what is added while it is gone through.
   for (const one of seen) {
     if (seen.size > 100) break;
-    const declarations = one.symbol?.flags & named ? (one.symbol.declarations ?? []) : undefined;
+    const files = one.symbol?.flags & named ? declaringFiles(one.symbol) : undefined;
     if (one.isUnionOrIntersection() || isTypeReference(one)) add(partsOf(checker, one));
-    if (declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+    if (files?.some((file) => !file.isDeclarationFile)) {
       const members = typesOfMembers(checker, one);
       add(members);
       texts.push(...members.map(textOf));
-    } else if (!declarations && one.flags & ts.TypeFlags.Object) {
+    } else if (!files && one.flags & ts.TypeFlags.Object) {
       add(partsOf(checker, one));
     }
   }
@@ -238,13 +238,12 @@ function matchMembers(
     const a = actual ? signatureLike(d, actual.getCallSignatures(), n) : undefined;
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
-      const own = a?.getParameters()[i];
-      const isList = isRestParameter(p) && !!own && isRestParameter(own);
+      const list =
+        isRestParameter(d, i) && a && isRestParameter(a, i) ? a.getParameters()[i] : undefined;
       // A `(...xs: number[]) => void` takes a `number` there. A `...args: Args` has no such part.
-      const part = isList ? undefined : argumentType(checker, d, i);
+      const part = list ? undefined : argumentType(checker, d, i);
       if (part) walk(part, a && argumentType(checker, a, i), !taken);
-      else
-        walk(checker.getTypeOfSymbol(p), isList ? checker.getTypeOfSymbol(own) : undefined, !taken);
+      else walk(checker.getTypeOfSymbol(p), list && checker.getTypeOfSymbol(list), !taken);
     });
   });
   if (signatures.length > 0) return;
@@ -279,9 +278,9 @@ function signatureLike(
   return isOne ? given[0] : undefined;
 }
 
-/** Is it a `...xs`? */
-export function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
-  return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
+/** Is parameter `i` of `signature` a `...xs`? */
+export function isRestParameter(signature: ts.Signature, i: number): boolean {
+  return hasRestParameter(signature) && i === signature.getParameters().length - 1;
 }
 
 /** One place where a typeclass's members use one of its type parameters. */
