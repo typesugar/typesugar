@@ -257,6 +257,10 @@ export function createMacroTestContext(source: string): TestMacroContext {
       );
     },
 
+    declareOnce(container, key, label, declare): ts.Identifier {
+      return bindings.declareOnce(container, key, label, declare);
+    },
+
     labelBinding(label: string) {
       return globalResolutionScope.getLabelBinding(sourceFile.fileName, label);
     },

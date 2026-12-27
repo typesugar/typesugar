@@ -1335,8 +1335,15 @@ export class TransformationPipeline {
   private projectFiles: ProjectFiles | undefined;
   /** What {@link ProjectFiles} knows of each file, for the disk cache to keep. */
   private projectFacts = new Map<string, FileFacts>();
-  /** The key and the project as the Program holds them. */
-  private held: { readonly key: string; readonly project: ProjectState } | undefined;
+  /** The key, the project and the {@link manifestsNow} as the Program holds them. */
+  private held:
+    | { readonly key: string; readonly project: ProjectState; readonly manifests: string }
+    | undefined;
+  /**
+   * The package manifests and install lists that changed after a file that rests on them was
+   * expanded. Until it is expanded again its record names the old one, whatever the Program holds.
+   */
+  private readonly changedManifests = new Set<string>();
   /**
    * The hashes of macro packages' files, asked for once: a process loads a macro once, so
    * expanding again after an edit to it would give the same.
@@ -1710,10 +1717,15 @@ export class TransformationPipeline {
 
     imports.push(...askedImports);
 
+    const reads = crossFileReadsOf(this.program, sourceFile);
+    // A package's module that another file's import brought into the Program, or may bring.
+    const ledTo = this.leadsFrom([normalizedFileName, ...dependencies]);
+    const isBroughtIn = [...(reads?.packages ?? [])].some((file) => !ledTo(file));
+    if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
+
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
     // is needed now, and be cached as current.
-    const reads = crossFileReadsOf(this.program, sourceFile);
     if (reads && (reads.isExpanded || reads.used.size > 0)) {
       const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
@@ -1740,7 +1752,7 @@ export class TransformationPipeline {
       imports,
       forAll: this.held!.project.forAll,
       installed: this.held!.project.installed,
-      ...(ofWholeProject ? { projectTexts: this.held!.project.texts } : {}),
+      ...(ofWholeProject || isBroughtIn ? { projectTexts: this.held!.project.texts } : {}),
       // A macro package is loaded once, so its files are hashed as they were then.
       answers: [
         ...answers,
@@ -2442,6 +2454,9 @@ export class TransformationPipeline {
         );
       }
       const key = this.now().key;
+      const manifests = this.manifestsNow();
+      // TypeScript would take over where a package's import led.
+      if (this.held?.manifests !== manifests) this.oldProgram = null;
       // Before the Program reads the files, so that an edit in between makes the record
       // too old, not too new. Without a disk cache nothing was kept that this could match,
       // and then the Program's own files save parsing them here.
@@ -2449,7 +2464,7 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
-      this.held = { key, project: before ?? this.project() };
+      this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2802,21 +2817,25 @@ export class TransformationPipeline {
     return result;
   }
 
+  /** The {@link changedManifests} with their hashes now. */
+  private manifestsNow(): string {
+    return JSON.stringify([...this.changedManifests].map((file) => [file, this.currentHash(file)]));
+  }
+
   /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
   private dropOldProgram(fileName: string, now: CurrentState): void {
     if (!this.held) return;
-    const { key, project } = this.held;
+    const { key, project, manifests } = this.held;
     const record = this.cache.getTransformed(fileName)?.record;
     const dependencies = record?.dependencies ?? {};
     const ofWholeProject = record?.projectTexts !== undefined;
     const { forAll, installed, texts } = now.project(ofWholeProject);
+    for (const [dep, was] of Object.entries(dependencies)) {
+      if ((isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, was) !== was)
+        this.changedManifests.add(dep);
+    }
     const isOtherSetup =
-      key !== now.key ||
-      project.installed !== installed ||
-      Object.entries(dependencies).some(
-        ([dep, hash]) =>
-          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
-      );
+      key !== now.key || project.installed !== installed || manifests !== this.manifestsNow();
     // Nobody may have reported an edit of these with invalidate().
     const isOldText =
       (ofWholeProject && project.texts !== texts) ||
@@ -2826,15 +2845,22 @@ export class TransformationPipeline {
     if (isOtherSetup) this.oldProgram = null;
   }
 
-  /** How things are now, for a record to be compared with. Its key is taken once. */
+  /**
+   * How things are now, for a record to be compared with. Its key is taken once, and the project
+   * looked at again once.
+   */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
+    let hasLookedAgain = false;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
       project: (lookAgain) => {
-        if (lookAgain) this.projectFiles?.forget();
+        if (lookAgain && !hasLookedAgain) {
+          this.projectFiles?.forget();
+          hasLookedAgain = true;
+        }
         return this.project();
       },
       answer: (question, name) => {
@@ -2868,12 +2894,13 @@ export class TransformationPipeline {
   }
 
   /**
-   * A key for a host that keeps results between processes by its own means, such as
-   * webpack's cache: it changes with whatever every file's result rests on.
+   * A key for a host that keeps results by its own means, such as webpack's cache or the
+   * editor plugin: it changes with whatever every file's result rests on.
    */
   getCacheKey(): string {
-    const { forAll, installed } = this.project();
-    return `${this.now().key}-${forAll}-${installed}`;
+    const { key, project } = this.now();
+    const { forAll, installed } = this.withProjectConfig(() => project());
+    return `${key}-${forAll}-${installed}`;
   }
 
   /**
@@ -2908,7 +2935,10 @@ export class TransformationPipeline {
           specifiersIn: (file) => this.specifiersIn(file),
           leadsTo: (file, spec, mode) => {
             const given = this.host.resolutionGiven(file, spec, mode);
-            return given ? pathOf(given.module) : this.leadsTo(file, spec, mode);
+            if (given?.module || (given && this.ambientModules().has(spec)))
+              return pathOf(given.module);
+            // A file may have been added since the Program was made.
+            return this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),
         },
@@ -3186,6 +3216,39 @@ export class TransformationPipeline {
       this.importsOf(f).filter(([, , to]) => to !== null && behind.has(to) && !own.has(to))
     );
     return { files: behind, imports };
+  }
+
+  /**
+   * Does an import of a project file that led nowhere lead to a file now? A Program made from
+   * the last one doesn't ask again.
+   */
+  private lacksFoundFile(): boolean {
+    return !!this.program
+      ?.getSourceFiles()
+      .some(
+        ({ fileName }) =>
+          !isInstalled(fileName) &&
+          this.importsOf(path.normalize(fileName)).some(
+            ([file, spec, to, mode]) =>
+              to === null &&
+              !this.ambientModules().has(spec) &&
+              this.leadsTo(file, spec, mode) !== null
+          )
+      );
+  }
+
+  /** Do the imports of `files` lead to a file of the Program, directly or not? */
+  private leadsFrom(files: readonly string[]): (target: string) => boolean {
+    let reached: Set<string> | undefined;
+    const all = (): ReadonlySet<string> => {
+      if (reached) return reached;
+      reached = new Set(files);
+      for (const file of reached) {
+        for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
+      }
+      return reached;
+    };
+    return (target) => !!this.program?.getSourceFile(target) && all().has(path.normalize(target));
   }
 
   /**

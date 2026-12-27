@@ -658,3 +658,195 @@ export class Point { x = 1 }
     expect(t.errors.join("\n")).toMatch(/names no typeclass in scope here: import the typeclass/);
   });
 });
+
+describe("what the typeclass's package exports in a namespace (PEP-073, place 4)", () => {
+  it("is as near as its other exports, so the better match is taken", () => {
+    const lib = {
+      "package.json": JSON.stringify({ name: "ns-lib", version: "1.0.0", types: "index.d.ts" }),
+      "index.d.ts": `/** @typeclass */
+export interface Pretty<A> {
+  pretty(a: A): string;
+}
+/** @impl */
+export declare function prettyArray<A>(P: Pretty<A>): Pretty<A[]>;
+/** @impl */
+export declare const prettyNumber: Pretty<number>;
+export * as TC from "./instances.js";
+`,
+      "instances.d.ts": `import type { Pretty } from "./index.js";
+/** @impl */
+export declare const prettyNumbers: Pretty<number[]>;
+/** @impl */
+export declare const prettyText: Pretty<string>;
+`,
+    };
+    const { code, errors } = transformProject(
+      {
+        "main.ts": `import { summon } from "typesugar";
+import type { Pretty } from "ns-lib";
+export const exact = summon<Pretty<number[]>>().pretty([4]);
+export const made = summon<Pretty<string[]>>().pretty(["a"]);
+`,
+      },
+      { "ns-lib": lib }
+    );
+    expect(errors).toEqual([]);
+    expect(code["main.ts"]).toContain("exact = TC.prettyNumbers.pretty(");
+    expect(code["main.ts"]).toContain("prettyArray(TC.prettyText)");
+  });
+
+  it("is ambiguous with another export that fits as well", () => {
+    const lib = {
+      "package.json": JSON.stringify({ name: "ns-lib", version: "1.0.0", types: "index.d.ts" }),
+      "index.d.ts": `/** @typeclass */
+export interface Pretty<A> {
+  pretty(a: A): string;
+}
+/** @impl */
+export declare const prettyShort: Pretty<number>;
+export * as TC from "./instances.js";
+`,
+      "instances.d.ts": `import type { Pretty } from "./index.js";
+/** @impl */
+export declare const prettyLong: Pretty<number>;
+`,
+    };
+    const { errors } = transformProject(
+      {
+        "main.ts": `import { summon } from "typesugar";
+import type { Pretty } from "ns-lib";
+export const shown = summon<Pretty<number>>().pretty(4);
+`,
+      },
+      { "ns-lib": lib }
+    );
+    expect(errors.join("\n")).toMatch(/\[TS9052\] Two instances fit Pretty<number> equally well/);
+    expect(errors.join("\n")).toMatch(/prettyShort .*TC\.prettyLong /);
+  });
+});
+
+describe("TS9109 is about std's Eq and Hash, whatever a file calls them", () => {
+  /** The TS9109 warnings for a `Key` that derives `names`, imported by `imports`. */
+  function apart(
+    imports: string,
+    names: string,
+    files: Record<string, string> = {},
+    packages: Record<string, Record<string, string>> = {}
+  ): string[] {
+    const main = `${imports}
+import type { Eq as Same } from "@typesugar/std";
+/** @impl */
+export const caseless: Same<string> = { equals: () => true, notEquals: () => false };
+/** @derive(${names}) */
+export interface Key { name: string }
+`;
+    const { errors, warnings } = transformProject({ ...files, "main.ts": main }, packages);
+    expect(errors).toEqual([]);
+    return warnings.filter((w) => w.includes("TS9109")).map((w) => w.split("\n")[0]);
+  }
+  const APART = expect.stringContaining("`name` is compared by caseless, but hashed as if by ===");
+
+  it("renamed on import", () => {
+    expect(apart(`import type { Eq as E, Hash as H } from "@typesugar/std";`, "E, H")).toEqual([
+      APART,
+    ]);
+  });
+
+  it("through a re-export", () => {
+    const files = { "names.ts": `export type { Eq as E, Hash as H } from "@typesugar/std";\n` };
+    expect(apart(`import type { E, H } from "./names.js";`, "E, H", files)).toEqual([APART]);
+  });
+
+  it("not another package's own Hash", () => {
+    registerGenericDerivation(
+      { module: "hash-lib", name: "Hash" },
+      {
+        typeclassName: "Hash",
+        fieldTypeclass: null,
+        hasFieldInstance: () => true,
+        deriveProduct: () => "({ digest: () => 0 })",
+        deriveSum: () => null,
+      }
+    );
+    const packages = {
+      "hash-lib": {
+        "package.json": JSON.stringify({ name: "hash-lib", types: "./index.d.ts" }),
+        "index.d.ts": "export interface Hash<A> { digest(a: A): number }\n",
+      },
+    };
+    const imports = `import type { Eq } from "@typesugar/std";
+import type { Hash } from "hash-lib";`;
+    expect(apart(imports, "Eq, Hash", {}, packages)).toEqual([]);
+  });
+});
+
+describe("two typeclasses of packages with a method of one name (PEP-073, place 4)", () => {
+  const pkg = (name: string, typeclass: string, instance: string): Record<string, string> => ({
+    "package.json": JSON.stringify({ name, version: "1.0.0", types: "index.d.ts" }),
+    "index.d.ts": `/** @typeclass */
+export interface ${typeclass}<A> { shown(a: A): string }
+/** @impl */
+export declare const ${instance}: ${typeclass}<number>;
+export declare const other: number;
+`,
+  });
+  const PACKAGES = {
+    "one-lib": pkg("one-lib", "One", "oneNumber"),
+    "two-lib": pkg("two-lib", "Two", "twoNumber"),
+  };
+  /** `main.ts`, with these imports. Another file, before it, imports both packages. */
+  const extended = (imports: string, more: Record<string, string> = {}) => {
+    const { code, errors } = transformProject(
+      {
+        "a.ts": `import { other } from "one-lib";
+import { other as another } from "two-lib";
+export const all = [other, another];
+`,
+        "main.ts": `import { extend } from "typesugar";
+${imports}
+export const text = extend(5).shown();
+`,
+        ...more,
+      },
+      PACKAGES
+    );
+    return { main: code["main.ts"], errors: errors.join("\n") };
+  };
+
+  it.each<[string, string, string, Record<string, string>?]>([
+    ["a type of the package", `import type { One } from "one-lib"; export type O = One<1>;`, "one"],
+    ["nothing by name", `import "two-lib";`, "two"],
+    [
+      "the typeclass under another name, two files away",
+      `import type { Nice } from "./types.js"; export type N = Nice<1>;`,
+      "two",
+      {
+        "types.ts": `export * from "./more.js";\n`,
+        "more.ts": `export type { Two as Nice } from "two-lib";\n`,
+      },
+    ],
+    [
+      "an alias of the typeclass",
+      `import "./types.js";`,
+      "one",
+      { "types.ts": `import type { One } from "one-lib";\nexport type Mine<A> = One<A>;\n` },
+    ],
+  ])("the one that an import of the file exports is nearer: %s", (_, imports, name, more) => {
+    const { main, errors } = extended(imports, more);
+    expect(errors).toBe("");
+    expect(main).toContain(`text = ${name}Number.shown(5)`);
+  });
+
+  it.each<[string, string, Record<string, string>?]>([
+    ["both", `import "one-lib"; import "two-lib";`],
+    ["neither", ""],
+    [
+      "only another typeclass of the same name",
+      `import "./types.js";`,
+      { "types.ts": `/** @typeclass */\nexport interface One<A> { print(a: A): string }\n` },
+    ],
+  ])("they are ambiguous where the imports export %s", (_, imports, more) => {
+    const { errors } = extended(imports, more);
+    expect(errors).toMatch(/Ambiguous method 'shown' for type 'number': the instances of/);
+  });
+});

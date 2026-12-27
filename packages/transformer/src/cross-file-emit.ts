@@ -278,6 +278,9 @@ export class CrossFileEmitter {
       if ((hasErrors || isExpanded?.(file)) && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
+      // A package's module that has come into the program. One that has left it is `isReshaped`.
+      const isNew = (name: string): boolean => !before.has(name) && (!name || files.has(name));
+      if ([...reads.packages].some(isNew)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (

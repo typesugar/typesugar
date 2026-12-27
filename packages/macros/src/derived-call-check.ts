@@ -3,14 +3,14 @@
  * module (typeclass.ts) whether a `derived<TC<T>>()` const is an instance,
  * i.e. its derivation did not fail (see `derivedCallSucceeds` there).
  *
- * A module of its own, with no imports of its own, so it is initialized
+ * A module of its own, that imports only types, so it is initialized
  * before either side whatever order the module cycle between typeclass.ts
  * and instance-resolver.ts is entered in.
  */
 import type * as ts from "typescript";
-import type { MacroContext } from "@typesugar/core";
+import type { AskingContext } from "./instance-resolver.js";
 
-export type DerivedCallCheck = (ctx: MacroContext, decl: ts.VariableDeclaration) => boolean;
+export type DerivedCallCheck = (ctx: AskingContext, decl: ts.VariableDeclaration) => boolean;
 
 let check: DerivedCallCheck | undefined;
 

@@ -4,21 +4,16 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
 import { stableStringify } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder } from "./cli-project.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("record");
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();
@@ -480,6 +475,32 @@ describe("installed packages", () => {
     expectNoticed(p, () => put(p, "deep", "1.0.1", TWO));
   });
 
+  it("without a list: one goes, returns as another changes, and goes again while a process runs", () => {
+    const imports = `import type { Base } from "dep";\nimport type { Glob } from "other";\n`;
+    const both = `${imports}export interface Both extends Base, Glob {}\n`;
+    const p = project({ "src/main.ts": eqOf("Both", both) });
+    put(p, "dep", "1.0.0", `export * from "deep";\n`);
+    put(p, "deep", "1.0.0", ONE);
+    put(p, "other", "1.0.0", `export * from "deeper";\n`);
+    const deeper = (version: string, fields: string) =>
+      put(p, "deeper", version, `export interface Glob { ${fields} }\n`);
+    deeper("1.0.0", "c: number");
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+    const remove = () => fs.rmSync(path.join(p.dir, "node_modules/deep/package.json"));
+    expect(expand()).toBe(p.expand(false).code);
+    remove();
+    const without = expand();
+    expect(without).toBe(p.expand(false).code);
+    put(p, "deep", "1.0.0", ONE);
+    deeper("1.0.1", "c: number; d: number");
+    const other = expand();
+    expect(other).toBe(p.expand(false).code);
+    remove();
+    expect(expand()).toBe(p.expand(false).code);
+    expect(new Set([without, other, expand()]).size).toBe(3);
+  });
+
   it("without a list: a new package that every file gets", () => {
     const p = project(GLOBAL, { types: ["*"] });
     put(p, "first", "1.0.0", "interface Other { c: number }", "node_modules/@types");
@@ -530,6 +551,34 @@ describe("a linked package that only an installed one imports", () => {
     p.write("../mid/i.d.ts", `export * from "deep";\n`);
     install("1.0.0", ONE);
     expectNoticed(p, () => install("1.0.1", TWO));
+  });
+
+  it("is imported from other types while a process runs: one new Program, not one for each file", () => {
+    const p = linked();
+    p.write("../mid/i.d.ts", ONE);
+    p.write("node_modules/dep/two.d.ts", `export * from "mid";\n${TWO}`);
+    const files = ["main.ts", "second.ts", "third.ts"];
+    for (const file of files) p.write(`src/${file}`, eqOfDep()["src/main.ts"]);
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expandAll = () => {
+      const programs = new Set();
+      const codes = files.map((file) => {
+        const { code } = pipeline.transform(path.join(p.dir, "src", file));
+        programs.add(pipeline.getProgram());
+        return code;
+      });
+      return { codes: new Set(codes), programs: programs.size };
+    };
+    const nameTypes = (types: string) => {
+      p.write("node_modules/dep/package.json", { name: "dep", version: "1.0.0", types });
+      return expandAll();
+    };
+    const one = expandAll();
+    expect(one.programs).toBe(1);
+    const two = nameTypes("two.d.ts");
+    expect(two.programs).toBe(1);
+    expect(two.codes).not.toEqual(one.codes);
+    expect(nameTypes("i.d.ts")).toEqual(one);
   });
 });
 

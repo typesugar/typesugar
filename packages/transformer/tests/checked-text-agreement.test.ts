@@ -478,6 +478,20 @@ export const text = (showHidden: 1, showNumber: 1) => cfg("nope", () => shown(2)
 export const right = [made?.at.toFixed(), own, now, halves.toFixed(), sum.toFixed(), run];
 export const [TS2322]wrong: string = halves;
 export const found = [cfg("nope", [TS2304]missing, 1), cfg("nope", (1).[TS2339]nope(), 1), cfg("nope", () => amount([TS2345]"x"), null)];`,
+  "instances made of others, also in the code that cfg leaves out": `import { cfg, implicit, summon } from "typesugar"; import type { Clone, Eq } from "@typesugar/std";
+/** @derive(Eq, Clone) */ export interface Money { cents: number }
+/** @derive(Eq, Clone) */ export interface Cart { items: Map<string, Set<Money>>; note?: string | null }
+const same = <A,>(a: A, b: A, E: Eq<A> = implicit()) => E.equals(a, b);
+const eqFor = <A,>(a: A, E: Eq<A> = implicit()) => E;
+export const both = (a: Set<Cart>, b: Set<Cart>) => same(a, b) && summon<Eq<Map<number, Cart>>>().equals(new Map(), new Map());
+/** @impl */ const eqBig: Eq<bigint> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
+export const left = cfg("nope", () => summon<Eq<Set<Money | null>>>().equals(new Set([null]), new Set()) && same([1], [2]), () => true);
+export function inside<A>(a: A, E: Eq<A> = implicit()) {
+  return cfg("nope", () => same(a, a), () => E.equals(a, a));
+}
+export const copy: Set<Cart> = summon<Clone<Set<Cart>>>().clone(new Set());
+export const [TS2322]wrong: string = same([1], [2]);
+export const found = [cfg("nope", same([TS2345][1], 2), 1), summon<Eq<Set<Money>>>().[TS2339]nope, cfg("nope", eqFor(new Set([1n])).[TS2339]nope, 1)];`,
   "an erased value used structurally in a macro": `${USES}import { match } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };
