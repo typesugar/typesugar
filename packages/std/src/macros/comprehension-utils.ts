@@ -768,10 +768,18 @@ export function canChain(
   type: ts.Type | undefined
 ): boolean {
   if (!type || type.flags & ts.TypeFlags.Any) return true; // nothing to go by
-  const methods = binds.length > 1 ? ["map", "ap"] : ["map"];
-  if (methods.every((name) => type.getProperty(name))) return true;
+  const map = type.getProperty("map");
+  if (map && (binds.length === 1 || resultHasAp(ctx.typeChecker, map))) return true;
   reportNoInstance(ctx, "ParCombine", brand, binds[0].effect, type);
   return false;
+}
+
+/** Whether what the method `map` returns has a method `ap`: it can be another type than `map`'s own. */
+function resultHasAp(checker: ts.TypeChecker, map: ts.Symbol): boolean {
+  const signatures = checker.getTypeOfSymbol(map).getCallSignatures();
+  if (signatures.length !== 1) return true; // which one is called isn't known
+  const result = signatures[0].getReturnType();
+  return (result.flags & ts.TypeFlags.Any) !== 0 || result.getProperty("ap") !== undefined;
 }
 
 /**

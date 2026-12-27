@@ -702,7 +702,10 @@ function buildChain(
           joined = builder(ctx, step.steps, tuple);
         } else {
           // Two instances in scope were reported already.
-          if (!parFound) canChain(ctx, typeConstructor, bindSteps, bindType);
+          if (!parFound) {
+            const { source } = comprehensionBindSource(bindSteps[0].effect, ctx.program);
+            canChain(ctx, typeConstructor, bindSteps, bindTypeOf(source, ctx.typeChecker));
+          }
           joined = buildApplicativeChain(factory, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(
