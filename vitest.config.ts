@@ -38,6 +38,14 @@ export default defineConfig({
     },
   },
   test: {
+    server: {
+      deps: {
+        // Node loads the workspace's built packages. Vitest only leaves files under
+        // node_modules to Node, and the links to these lead to packages/*/dist, so it
+        // would transform each bundle and run it in every test file's worker.
+        external: [/\/packages\/[^/]+\/dist\//],
+      },
+    },
     projects: [
       // Root-level tests (legacy — will gradually move into packages)
       {
