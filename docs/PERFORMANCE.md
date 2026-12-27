@@ -73,14 +73,14 @@ We use **xxhash64** (via `xxhash-wasm`) for fast, collision-resistant hashing:
 ```typescript
 import { initHasher, hashContent } from "@typesugar/transformer/cache";
 
-// Initialize at startup (async, fallback available)
+// Before the first hash, whose function all later ones use
 await initHasher();
 
 // Fast 64-bit hash (16 hex chars)
 const hash = hashContent(fileContent);
 ```
 
-The fallback DJB2 hash is automatically used if xxhash isn't initialized.
+If xxhash hasn't loaded by the first call, the process uses the first 64 bits of SHA-256 instead.
 
 ## Disk Cache Configuration
 
