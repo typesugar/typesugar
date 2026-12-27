@@ -155,11 +155,17 @@ function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
   return result;
 }
 
-/** Labels a syntax module exports, cached per module file and registry version. */
-const syntaxModuleLabelCache = new WeakMap<
-  ts.SourceFile,
-  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] | undefined }
->();
+interface ModuleLabels {
+  readonly registry: MacroRegistry;
+  readonly version: number | undefined;
+  readonly labels: FoundLabel[] | undefined;
+}
+
+/**
+ * Labels a syntax module exports, cached per checker, module file and registry version. Per
+ * checker, since they can come from other modules, by `export * from`.
+ */
+const syntaxModuleLabelCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, ModuleLabels>>();
 
 /**
  * The labels a side-effect import of `moduleSpecifier` brings in through the
@@ -178,7 +184,9 @@ function syntaxModuleLabels(
   if (!moduleSymbol || !moduleFile) return undefined;
 
   const version = (registry as { version?: number }).version;
-  const cached = syntaxModuleLabelCache.get(moduleFile);
+  let ofChecker = syntaxModuleLabelCache.get(checker);
+  if (!ofChecker) syntaxModuleLabelCache.set(checker, (ofChecker = new WeakMap()));
+  const cached = ofChecker.get(moduleFile);
   if (cached && cached.registry === registry && cached.version === version) return cached.labels;
 
   let labels: FoundLabel[] | undefined = [];
@@ -189,7 +197,7 @@ function syntaxModuleLabels(
     }
     if (labels.length === 0) labels = undefined;
   }
-  syntaxModuleLabelCache.set(moduleFile, { registry, version, labels });
+  ofChecker.set(moduleFile, { registry, version, labels });
   return labels;
 }
 

@@ -15,6 +15,9 @@ import {
 } from "@typesugar/core";
 import {
   getDoInstanceModule,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
+  untaggedDoText,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
@@ -739,7 +742,10 @@ function doInstanceModuleFor(
   return getDoInstanceModule(ctx.program, brand, type);
 }
 
-/** Report that nothing in scope says how to combine binds of `type` (TS9225). */
+/**
+ * Report that nothing in scope says how to combine binds of `type` (TS9225), with the values that
+ * would if they had an `@impl` tag. `par:` can go by a `FlatMap` too.
+ */
 export function reportNoInstance(
   ctx: MacroContext,
   typeclass: "FlatMap" | "ParCombine",
@@ -748,14 +754,19 @@ export function reportNoInstance(
   type: ts.Type | undefined
 ): void {
   const module = doInstanceModuleFor(ctx, brand, type);
-  ctx
-    .diagnostic(TS9225)
-    .at(bind)
-    .withArgs({ typeclass, brand })
+  const typeclasses = typeclass === "FlatMap" ? [STD_FLATMAP] : [STD_PAR_COMBINE, STD_FLATMAP];
+  const untagged = typeclasses
+    .map((tc) => untaggedDoText(ctx, tc, brand, type))
+    .find((text) => text.notes.length > 0);
+  const builder = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
+  for (const note of untagged?.notes ?? []) builder.note(note);
+  builder
+    .fix(untagged?.fix)
     .help(
-      module
-        ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
-        : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`
+      untagged?.help ??
+        (module
+          ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
+          : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`)
     )
     .emit();
 }
@@ -804,7 +815,7 @@ export function buildApplicativeChain(
  */
 export function importSelfReceiver(
   ctx: MacroContext,
-  scoped: Omit<ResolvedDoNotationInstance, "doMeta" | "brand">,
+  scoped: Omit<ResolvedDoNotationInstance, "doMeta" | "brand" | "resolved">,
   doMeta: DoNotationMeta,
   brand: string,
   bind: ts.Node

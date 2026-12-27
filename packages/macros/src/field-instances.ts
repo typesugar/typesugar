@@ -1,188 +1,73 @@
 /**
- * The instances that a derive uses for the fields it can also handle in place:
- * primitives (brands, literals and enums too), arrays and tuples (PEP-073).
+ * The instances that a derive uses for its fields (PEP-073).
  *
- * `@derive(Eq)` compares a `name: string` with `===`, unless the file has an
- * `Eq<string>` of its own in scope. Only an instance with a tag counts here
- * (`@impl`, or made by a derive), because no derive looked for one before
- * 0.6.0. The lookup of any other type is `resolveInstance`'s, which needs no
- * tag; {@link settleTie} orders what it calls ambiguous.
- *
- * Of the instances that fit, the best match wins, then the nearest:
- * the file's own, those it imports by name, those that come with an import of
- * something else, and last those of the typeclass's own package.
+ * Each field uses what `summon` would find for its type: `instance-lookup.ts`'s
+ * rule. For a type that the derive handles in place, primitives (brands, literals
+ * and enums too), arrays and tuples, std's own changes nothing: `@derive(Eq)`
+ * compares a `name: string` with `===`, unless the file has an `Eq<string>` of
+ * its own in scope ({@link ownInstance}). {@link fieldInstance} is for any other
+ * type, in the derives that use generic instances ({@link TakesApart}). For the
+ * rest, that lookup is still `resolveInstance`'s, and {@link settleTie} orders what
+ * it calls ambiguous.
  *
  * Types are compared through the checker, never by name (CLAUDE.md "Deciding
  * what a type is"). Shape (CLAUDE.md "Resolving things a macro just
- * generated"): everything is read through `instancesInScope`, which reads the
+ * generated"): everything is read through `instance-lookup.ts`, which reads the
  * live same-pass table.
  */
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
+import { sharedAcrossBuilds } from "@typesugar/core";
+import { enumTypeOf, type AmbiguousInstances, type ResolvedInstance } from "./instance-resolver.js";
+import type { InstanceType } from "./generic-instance.js";
 import {
-  declaringFiles,
-  isJSDocTagAtLineStart,
-  packageNameOfSourceFile,
-  sharedAcrossBuilds,
-  typeclassModuleOf,
-} from "@typesugar/core";
+  broughtIn,
+  choose,
+  bestFor,
+  eitherOf,
+  fittingInstances,
+  insteadOf,
+  isFailure,
+  isFound,
+  nameOf,
+  newSearch,
+  nothingFits,
+  placedAs,
+  unendingFailure,
+  withNeeds,
+  type BroughtIn,
+  type Failure,
+  type Fitting,
+  type Found,
+  type PlacedInstance,
+  type Search,
+  type Step,
+  type TakenApart,
+  type Without,
+} from "./instance-lookup.js";
+import { isSameReference } from "./one-type.js";
+import { previousAnswer } from "./previous-answers.js";
 import {
-  enumTypeOf,
-  instancesInScope,
-  isTypeMatch,
-  isWorkingInstance,
-  scanWarnings,
-  type AmbiguousInstances,
-  type ResolvedInstance,
-  type ScopeInstance,
-} from "./instance-resolver.js";
-import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { isOneType, isSameReference } from "./one-type.js";
+  COVERS,
+  EXACT,
+  type Fit,
+  type Goal,
+  goalOf,
+  isSameType,
+  kindOf,
+  KINDS,
+  membersOf,
+  oneKind,
+  type PrimitiveKind,
+} from "./type-matching.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
-
-// ============================================================================
-// Instances, and how near they are
-// ============================================================================
-
-/** 1: the file. 2: a name it imports. 3: another export of a module it imports. 4: the typeclass's package. */
-type Place = 1 | 2 | 3 | 4;
-
-/** An instance that a derive found in scope. */
-export interface FieldInstance {
-  readonly resolved: ResolvedInstance;
-  readonly place: Place;
-  /** It has an `@impl` tag, or a derive makes it. */
-  readonly tagged: boolean;
-  /** The declaration it stands for: `eqString`'s, for `const eqText: Eq<string> = eqString`. */
-  readonly identity: ts.Node | string;
-  /** The typeclass's own package declares it. */
-  readonly isStd: boolean;
-}
-
-/** What the file calls `instance`: `eqText`, or `Money.Eq`. A default export's name is its constant's. */
-export function nameOf({ resolved }: FieldInstance): string {
-  const { localName, exportName, origin } = resolved;
-  if (localName) return localName;
-  const isNamed = origin && ts.isVariableDeclaration(origin) && ts.isIdentifier(origin.name);
-  return isDefaultExport(resolved) && isNamed ? (origin.name as ts.Identifier).text : exportName;
-}
-
-export function isDefaultExport({ exportName }: ResolvedInstance): boolean {
-  return exportName === "default";
-}
-
-function isTagged({ detectedVia, origin }: ScopeInstance): boolean {
-  if (detectedVia !== "type-annotation") return true;
-  // A bare tag leaves it to the annotation to say which instance it is.
-  const statement = origin && ts.isVariableDeclaration(origin) ? origin.parent.parent : origin;
-  return (
-    !!statement &&
-    ts.getJSDocTags(statement).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
-  );
-}
-
-/**
- * The declaration that a constant stands for: `const eqText = eqString` is
- * std's `eqString`, and `const eqMoney = Money.Eq` is what the derive on `Money`
- * makes. Followed through the checker, from what the sources declare.
- */
-function standsFor(ctx: MacroContext, tc: TypeclassRef, node: ts.Node, depth = 0): ts.Node {
-  const { typeChecker: checker, program } = ctx;
-  const value = ts.isVariableDeclaration(node) ? node.initializer : undefined;
-  if (!value || depth > 20) return node;
-  if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return node;
-  const target = (n: ts.Node): ts.Symbol | undefined => {
-    const symbol = checker.getSymbolAtLocation(n);
-    return symbol && symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol)
-      : symbol;
-  };
-  const next = target(value)?.declarations?.find(ts.isVariableDeclaration);
-  if (next) return next === node ? node : standsFor(ctx, tc, next, depth + 1);
-  if (!ts.isPropertyAccessExpression(value)) return node;
-  const owner = target(value.expression) ?? typeNamed(ctx, value.expression);
-  const derives = (d: ts.Declaration): boolean =>
-    derivedTypeclassesOf(checker, d, program, () => {}).some(
-      (x) => x.name === value.name.text && sameTypeclassRef(x.typeclass, tc)
-    );
-  return owner?.declarations?.find(derives) ?? node;
-}
-
-/** The type that `node` names, for an interface whose companion isn't made yet. */
-function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Symbol | undefined {
-  if (!ts.isIdentifier(node)) return undefined;
-  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
-  const symbol = checker.resolveName(node.text, node, meaning, false);
-  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-}
-
-/** `resolved` with what decides between it and others. */
-function fieldInstance(
-  ctx: MacroContext,
-  tc: TypeclassRef,
-  resolved: ResolvedInstance | ScopeInstance
-): FieldInstance {
-  const { origin, source, sourceModule, exportName } = resolved;
-  const identity = origin ? standsFor(ctx, tc, origin) : `${sourceModule}\0${exportName}`;
-  const home = tc.symbol ? typeclassModuleOf(tc.symbol) : tc.module;
-  const isOfHome = (node: ts.Node | string | undefined): boolean =>
-    !!node && typeof node === "object" && packageNameOfSourceFile(node.getSourceFile()) === home;
-  const place =
-    source === "local-scope" ? 1 : source === "explicit-import" ? 2 : isOfHome(origin) ? 4 : 3;
-  return {
-    resolved,
-    place,
-    tagged: "detectedVia" in resolved && isTagged(resolved),
-    identity,
-    isStd: isOfHome(identity),
-  };
-}
 
 // ============================================================================
 // Which instances fit
 // ============================================================================
 
-type PrimitiveKind = "string" | "number" | "boolean" | "bigint" | "symbol";
-
-const KINDS: readonly (readonly [PrimitiveKind, ts.TypeFlags])[] = [
-  ["string", ts.TypeFlags.StringLike],
-  ["number", ts.TypeFlags.NumberLike],
-  ["boolean", ts.TypeFlags.BooleanLike],
-  ["bigint", ts.TypeFlags.BigIntLike],
-  ["symbol", ts.TypeFlags.ESSymbolLike],
-];
-
-/** `string`, `number` and so on: not a literal, an enum or a brand. */
-const WHOLE_PRIMITIVE =
-  ts.TypeFlags.String |
-  ts.TypeFlags.Number |
-  ts.TypeFlags.Boolean |
-  ts.TypeFlags.BigInt |
-  ts.TypeFlags.ESSymbol;
-
 const NULLISH = ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
-
-function membersOf(t: ts.Type): readonly ts.Type[] {
-  return t.isUnion() ? t.types : [t];
-}
-
-/** What `typeof` says of every value of `t`, which is no union. */
-function kindOf(t: ts.Type): PrimitiveKind | undefined {
-  if (t.isIntersection()) return t.types.map(kindOf).find((kind) => kind !== undefined);
-  return KINDS.find(([, flags]) => t.flags & flags)?.[0];
-}
-
-/** What `typeof` says of every value of `t`, if it is the same for all. */
-export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
-  return oneKind(membersOf(t));
-}
-
-/** The one {@link kindOf} the members, if they have one. */
-function oneKind(members: readonly ts.Type[]): PrimitiveKind | undefined {
-  const kinds = new Set(members.map(kindOf));
-  return kinds.size === 1 ? [...kinds][0] : undefined;
-}
 
 function isListType(ctx: MacroContext, t: ts.Type): boolean {
   return ctx.typeChecker.isArrayType(t) || ctx.typeChecker.isTupleType(t);
@@ -193,119 +78,27 @@ function elementsOf(ctx: MacroContext, t: ts.Type): readonly ts.Type[] {
   return ctx.typeChecker.getTypeArguments(t as ts.TypeReference);
 }
 
-/**
- * Is `a` the type `b`, however each is written? Another name for the same
- * fields isn't: an instance for it only covers this one.
- */
-function isItself(ctx: MacroContext, a: readonly ts.Type[], b: readonly ts.Type[]): boolean {
-  const { typeChecker: checker } = ctx;
-  const hasNoName = (t: ts.Type): boolean =>
-    !t.aliasSymbol && !!t.symbol && (t.symbol.flags & ts.SymbolFlags.TypeLiteral) !== 0;
-  const same = (x: ts.Type, y: ts.Type): boolean => {
-    if (x === y) return true;
-    if (x.isUnion() || y.isUnion()) return isItself(ctx, membersOf(x), membersOf(y));
-    if (x.isIntersection() && y.isIntersection()) return isItself(ctx, x.types, y.types);
-    if (isListType(ctx, x) && isListType(ctx, y)) {
-      const [mine, theirs] = [elementsOf(ctx, x), elementsOf(ctx, y)];
-      return isOneType(checker, x, y) && mine.every((e, i) => same(e, theirs[i]));
-    }
-    return hasNoName(x) && hasNoName(y) && isOneType(checker, x, y);
-  };
-  return a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
+/** Some of a union's members as what to find an instance for, or the one type that is left. */
+function goalOfSome(members: readonly ts.Type[]): Goal {
+  return { members, type: members.length === 1 ? members[0] : undefined };
 }
 
-/**
- * Does the typeclass only take values of its type, and never give one back?
- * Then an instance for `string` also serves a literal, a brand or an enum of
- * strings: `Eq`, `Ord`, `Hash`, `Show`, `Debug`. Read from the declaration. A
- * type that no member mentions (`TypeGuard`'s) is not taken either.
- */
-export function onlyTakes({ typeChecker: checker }: MacroContext, tc: TypeclassRef): boolean {
-  let takes = false;
-  let gives = false;
-  const read = (symbol: ts.Symbol | undefined, depth: number): void => {
-    const [decl, ...others] = symbol?.declarations ?? [];
-    const [param, ...more] =
-      decl && ts.isInterfaceDeclaration(decl) ? (decl.typeParameters ?? []) : [];
-    if (!param || more.length > 0 || others.length > 0 || depth > 10) {
-      gives = true;
-      return;
-    }
-    const own = checker.getSymbolAtLocation(param.name);
-    const visit = (node: ts.Node, taken: boolean): void => {
-      if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === own) {
-        if (taken) takes = true;
-        else gives = true;
-      }
-      const flips = ts.isFunctionLike(node) ? new Set<ts.Node>(node.parameters) : undefined;
-      ts.forEachChild(node, (child) => visit(child, flips?.has(child) ? !taken : taken));
-    };
-    const { members, heritageClauses } = decl as ts.InterfaceDeclaration;
-    for (const member of members) visit(member, false);
-    // `Ord<A> extends Eq<A>`: the base's members as well.
-    for (const base of heritageClauses?.flatMap((h) => h.types) ?? []) {
-      let next = checker.getSymbolAtLocation(base.expression);
-      if (next && next.flags & ts.SymbolFlags.Alias) next = checker.getAliasedSymbol(next);
-      read(next, depth + 1);
-    }
-  };
-  read(tc.symbol, 0);
-  return takes && !gives;
+/** `goal` without its `null` and `undefined`, if it has any. */
+function withoutNull({ members }: Goal): Goal | undefined {
+  const present = members.filter((m) => !(m.flags & NULLISH));
+  return present.length < members.length ? goalOfSome(present) : undefined;
 }
 
-/** How well an instance fits: for the type itself, for its enum, or for a wider type that covers it. */
-type Fit = 3 | 2 | 1;
-
-/** A type to find an instance for, as the members of a union: the checker can't make a type of some of them. */
-type Goal = readonly ts.Type[];
-
-function fitOf(ctx: MacroContext, tc: TypeclassRef, goal: Goal, own: ts.Type): Fit | undefined {
-  const { typeChecker: checker } = ctx;
-  if (isItself(ctx, goal, membersOf(own))) return 3;
-  const kind = oneKind(goal);
-  if (!kind) {
-    // Arrays and tuples: not an `Eq<number[]>` for the `Color[]` of an enum.
-    return goal.length === 1 && isOneType(checker, goal[0], own) ? 1 : undefined;
-  }
-  const isEnum = goal.every((t) => enumTypeOf(checker, t) === own);
-  const isWhole = (own.flags & WHOLE_PRIMITIVE) !== 0 && oneKind(membersOf(own)) === kind;
-  if (!isEnum && !isWhole) return undefined;
-  return onlyTakes(ctx, tc) ? (isEnum ? 2 : 1) : undefined;
+/** What a field of the type `t` needs an instance for. The `undefined` of a `?` isn't part of that. */
+function goalOfField(t: ts.Type, optional: boolean): Goal {
+  const all = membersOf(t);
+  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
+  return written.length === all.length ? goalOf(t) : goalOfSome(written);
 }
 
-/**
- * The best match, then the nearest. With a `tie`, those are equally good and
- * equally near, and `best` is only the first.
- */
-function choose(found: readonly { readonly instance: FieldInstance; readonly fit: number }[]): {
-  best: FieldInstance;
-  tie?: readonly FieldInstance[];
-} {
-  const fit = Math.max(...found.map((f) => f.fit));
-  const fitting = found.filter((f) => f.fit === fit).map((f) => f.instance);
-  const place = Math.min(...fitting.map((i) => i.place));
-  // One declaration that comes through two imports is one instance.
-  const nearest = [
-    ...new Map(
-      fitting.filter((i) => i.place === place).map((i) => [i.identity, i] as const)
-    ).values(),
-  ];
-  // Whichever of std's it is, the derive does the same in place.
-  const isTie = nearest.length > 1 && !nearest.every((i) => i.isStd);
-  return { best: nearest[0], tie: isTie ? nearest : undefined };
-}
-
-/** The tagged instances of `tc` that fit `goal`. */
-function fitting(
-  ctx: MacroContext,
-  tc: TypeclassRef,
-  goal: Goal
-): { instance: FieldInstance; fit: Fit }[] {
-  return instancesInScope(ctx, tc).flatMap((found) => {
-    const fit = isTagged(found) && fitOf(ctx, tc, goal, found.forType);
-    if (!fit || !isWorkingInstance(ctx, found)) return [];
-    return { instance: fieldInstance(ctx, tc, found), fit };
-  });
+/** The type of a field that an instance is missing for, as a message writes it. */
+export function fieldTypeText(ctx: MacroContext, t: ts.Type, optional: boolean): string {
+  return goalText(ctx, goalOfField(t, optional), t);
 }
 
 // ============================================================================
@@ -317,44 +110,100 @@ export interface FieldUse {
   /** `address.name`, for a field of a type that `Clone` copies in place. */
   readonly field: string;
   readonly type: ts.Type;
-  readonly instance: FieldInstance;
-  /** The instance is for `type` itself, not for a type that covers it. */
-  readonly isExact: boolean;
+  /** What `found` is the winner for: a part of `type`, or all of it. */
+  readonly goal: Goal;
+  readonly found: Found;
   /** 0.5.0 derived the type, and handled this field in place, whatever was in scope. */
   readonly isNew: boolean;
   /** What would be used without the imports made for something else, if it isn't this one (TS9053). */
-  readonly instead?: InsteadOf | "in place";
+  readonly instead?: Found | "in place";
+  /** The instances that `found` needs, and that came the same way. */
+  readonly parts: readonly BroughtIn[];
 }
 
-export interface InsteadOf {
-  readonly instance: FieldInstance;
-  readonly isExact: boolean;
+// remove-in 0.7.0: this and `changes`, with TS9054
+/** A field that 0.5.0 handled by another instance than it is now. */
+export interface FieldChange {
+  readonly field: string;
+  readonly type: ts.Type;
+  /** What an instance was looked for. */
+  readonly goal: Goal;
+  readonly previous: PlacedInstance;
+  readonly now?: Found;
+  /** For one that isn't found by the lookup of instances: `Money.Eq`. */
+  readonly nowText?: string;
 }
+
+/** The typeclass of a derive that uses generic instances, and what it does for their requirements. */
+export interface TakesApart {
+  readonly typeclass: TypeclassRef;
+  /**
+   * How it writes an instance for a type that nothing fits, or what that lacks.
+   * Undefined if it doesn't take such a type apart.
+   */
+  readonly write: (ctx: MacroContext, type: ts.Type) => TakenApart["apart"] | Failure | undefined;
+}
+
+/** What a derivation starts with. */
+const freshProgress = () => ({
+  field: "",
+  uses: [] as FieldUse[],
+  changes: [] as FieldChange[],
+  /** 0.5.0 refused to derive the type ({@link noteFirstDerived}). */
+  isFirst: false,
+  /** Only what the derive does in place is asked for. */
+  isInPlaceOnly: false,
+  /** What no lookup is to find, while TS9053 asks what would be used without it. */
+  without: undefined as Without | undefined,
+  /** What the code is written in or next to: only the names that this can read are used. */
+  within: undefined as ts.Node | undefined,
+  /** Undefined for a derive that uses no generic instances. */
+  apart: undefined as TakesApart | undefined,
+  /** The way from the field's type to the part of it that is asked for. */
+  steps: [] as readonly Step[],
+  /** How many steps there were before those ({@link inMethod}). */
+  levels: 0,
+});
 
 /**
  * The derivation in progress. Shared by the two builds of this package, like
  * the strategies that report to it (F20).
  */
-const progress = sharedAcrossBuilds("fieldInstances@1", () => ({
-  field: "",
-  uses: [] as FieldUse[],
-  /** 0.5.0 refused to derive the type ({@link noteFirstDerived}). */
-  isFirst: false,
-  /** Above 0, only what the derive does in place is asked for. */
-  inPlaceOnly: 0,
-}));
+const progress = sharedAcrossBuilds("fieldInstances@4", freshProgress);
+
+/** Runs `run` with `changes` made to `state`, and puts back what they replace. */
+export function withState<S extends object, T>(state: S, changes: Partial<S>, run: () => T): T {
+  const outer = { ...state };
+  Object.assign(state, changes);
+  try {
+    return run();
+  } finally {
+    for (const key of Object.keys(changes) as (keyof S)[]) state[key] = outer[key];
+  }
+}
 
 /** Runs a derivation, and gives the instances that its fields used. */
-export function withFieldUses<T>(derivation: () => T): { result: T; uses: readonly FieldUse[] } {
-  const { field, uses, isFirst } = progress;
-  Object.assign(progress, { field: "", uses: [], isFirst: false });
-  try {
+export function withFieldUses<T>(
+  derivation: () => T,
+  how: { readonly apart?: TakesApart; readonly within?: ts.Node } = {}
+): { result: T; uses: readonly FieldUse[]; changes: readonly FieldChange[] } {
+  return withState(progress, { ...freshProgress(), ...how }, () => {
     const result = derivation();
     const isNew = !progress.isFirst;
-    return { result, uses: progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew })) };
-  } finally {
-    Object.assign(progress, { field, uses, isFirst });
-  }
+    const uses = progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew }));
+    return { result, uses, changes: progress.changes };
+  });
+}
+
+/** What the code of the derivation in progress is written in or next to. */
+export function derivedWithin(): ts.Node | undefined {
+  return progress.within;
+}
+
+/** The derive in progress, if it uses generic instances of `tc`. */
+export function takesApart(tc: TypeclassRef): TakesApart | undefined {
+  const { apart } = progress;
+  return apart && sameTypeclassRef(apart.typeclass, tc) ? apart : undefined;
 }
 
 // remove-in 0.7.0: this, its calls and `isNew`, which only TS9054 reads
@@ -365,40 +214,64 @@ export function noteFirstDerived(): void {
 
 /** Runs `generate`, which makes the code for the field `name`. */
 export function inField<T>(name: string, generate: () => T): T {
-  const outer = progress.field;
-  progress.field = outer ? `${outer}.${name}` : name;
-  try {
-    return generate();
-  } finally {
-    progress.field = outer;
-  }
+  const { field } = progress;
+  return withState(progress, { field: field ? `${field}.${name}` : name }, generate);
 }
 
-function record(use: Omit<FieldUse, "field">): void {
-  const { field, uses } = progress;
-  if (uses.some((u) => u.field === field && u.instance.identity === use.instance.identity)) return;
-  uses.push({ field, ...use });
+function withSteps<T>(steps: readonly Step[], run: () => T): T {
+  return withState(progress, { steps }, run);
 }
 
 /**
- * Two instances fit a field equally well, and are equally near: TS9052, where
- * the derivation is reported. By its name in the other build (F20).
+ * Runs `write`, which makes the code for `part` of `whole`, a type that the
+ * derive of `tc` handles in place: an element of an array.
  */
-export class AmbiguousField extends Error {
-  constructor(
-    readonly field: string,
-    readonly type: ts.Type,
-    readonly candidates: readonly FieldInstance[],
-    /** They are for a type that only covers the field's. */
-    readonly covers: boolean
-  ) {
-    super(`${candidates.map(nameOf).join(" and ")} fit equally well`);
-    this.name = "AmbiguousField";
+export function inPart<T>(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  whole: ts.Type,
+  part: ts.Type,
+  write: () => T
+): T {
+  const sought: InstanceType = { typeclass: tc, type: whole };
+  const { steps, levels } = progress;
+  const unending = unendingFailure(ctx, sought, steps, levels);
+  if (unending) throw fieldFailure(unending);
+  return withSteps([...steps, { sought, needs: { typeclass: tc, type: part } }], write);
+}
+
+/**
+ * Runs `write`, which makes code that only runs when a method is called. So it
+ * can use an instance that is being made, and a type can come up in it again.
+ */
+export function inMethod<T>(write: () => T): T {
+  const { steps, levels } = progress;
+  try {
+    return withState(progress, { steps: [], levels: levels + steps.length }, write);
+  } catch (e) {
+    if (isFieldFailure(e)) {
+      throw new FieldFailure(e.field, { ...e.failure, steps: [...steps, ...e.failure.steps] });
+    }
+    throw e;
   }
 }
 
-export function isAmbiguousField(e: unknown): e is AmbiguousField {
-  return e instanceof Error && e.name === "AmbiguousField" && "candidates" in e;
+/**
+ * Two instances fit a field equally well, or the one for it lacks another that it needs or can't
+ * be used: the derive has no way around it. By its name in the other build (F20).
+ */
+export class FieldFailure extends Error {
+  constructor(
+    readonly field: string,
+    readonly failure: Failure
+  ) {
+    super(`no instance for the field \`${field}\``);
+    this.name = "FieldFailure";
+  }
+}
+
+export function isFieldFailure(e: unknown): e is FieldFailure {
+  return e instanceof Error && e.name === "FieldFailure" && "failure" in e;
 }
 
 /** The instances of a field can't be told apart at run time: the derive is refused with this. */
@@ -418,13 +291,13 @@ export interface OwnLookup {
   readonly optional?: boolean;
   /** Only ask: nothing is recorded. */
   readonly probe?: boolean;
-  /** Whether the derive could do without an instance; asked only for a warning. */
+  /** Whether the derive could do without an instance for all of the type; asked only for a warning. */
   readonly inPlace?: () => boolean;
 }
 
 /** An instance to use for a value that a derive would otherwise handle in place. */
 export interface OwnInstance {
-  readonly resolved: ResolvedInstance;
+  readonly found: Found;
   /** What to handle before it is called: values that the instance isn't for. */
   readonly besides: "nothing" | "undefined" | "null and undefined";
 }
@@ -442,24 +315,78 @@ function presentMembers(t: ts.Type): readonly ts.Type[] {
   return membersOf(t).filter((m) => !(m.flags & NULLISH));
 }
 
-interface Found {
-  readonly instance: FieldInstance;
-  readonly fit: Fit;
-  /** All that fit, the winner included. */
-  readonly all: readonly { readonly instance: FieldInstance; readonly fit: Fit }[];
+/**
+ * How the derive in progress looks for instances of `tc`: which it uses, and what it does with a
+ * requirement that nothing fits.
+ */
+function searchOf(ctx: MacroContext, tc: TypeclassRef, without = progress.without): Search {
+  const apart = takesApart(tc);
+  const { within: at, levels } = progress;
+  if (!apart) {
+    return newSearch({ without: eitherOf(without, (i) => !!i.resolved.generic), at, levels });
+  }
+  return newSearch({
+    without,
+    at,
+    levels,
+    takeApart: ({ typeclass, type }, steps) => {
+      if (!sameTypeclassRef(typeclass, tc)) return undefined;
+      const write = lookingWithout(without, () => withSteps(steps, () => apart.write(ctx, type)));
+      if (typeof write !== "function") return write;
+      return (isTyped) => withSteps(steps, () => write(isTyped));
+    },
+  });
+}
+
+/** `goal`, which is what is sought of the type `t`, as a message writes it. */
+function goalText({ typeChecker: checker }: MacroContext, goal: Goal, t: ts.Type): string {
+  if (!goal.members.some((m) => m.flags & NULLISH)) {
+    return checker.typeToString(checker.getNonNullableType(t));
+  }
+  const text = checker.typeToString(t);
+  // That of an optional field, which isn't part of the goal.
+  return goal.members.length < membersOf(t).length ? text.replace(/ \| undefined$/, "") : text;
 }
 
 /**
- * The winner for `goal`, or undefined if none fits or it is one of std's: what
- * a derive does in place is the same as that. {@link AmbiguousField} for a tie.
+ * The winner for `goal`, with what it needs. Undefined if none fits, or, with
+ * `skipsStd`, if it is one of std's. {@link FieldFailure} for a tie, and for
+ * one that can't be used.
  */
+function winnerFor(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  goal: Goal,
+  t: ts.Type,
+  skipsStd: boolean
+): Found | undefined {
+  const search = searchOf(ctx, tc);
+  // Without anything nearer, std's is all that is left: no need to read its package.
+  if (skipsStd && fittingInstances(ctx, tc, goal, { ...search, nearOnly: true }).length === 0) {
+    return undefined;
+  }
+  const { type } = goal;
+  const sought: InstanceType = type
+    ? { typeclass: tc, type }
+    : { typeclass: tc, type: t, text: goalText(ctx, goal, t) };
+  const { field, steps } = progress;
+  const best = bestFor(ctx, sought, goal, search, steps);
+  if (isFailure(best) && (best.why === "missing" || best.why === "alias")) return undefined;
+  if (skipsStd && isStdOnly(best)) return undefined;
+  const found = isFailure(best) ? best : withNeeds(ctx, sought, best, search, steps);
+  if (isFound(found)) return found;
+  throw new FieldFailure(field, found);
+}
+
+/** Is it one of std's own, or a tie between those? Whichever it is, the derive does the same in place. */
+function isStdOnly(best: Fitting | Failure): boolean {
+  if (!isFailure(best)) return best.instance.isStd;
+  return best.why === "ambiguous" && best.candidates.every((i) => i.isStd);
+}
+
+/** {@link winnerFor} a type that the derive handles in place, as std's own instances do. */
 function ownFor(ctx: MacroContext, tc: TypeclassRef, goal: Goal, t: ts.Type): Found | undefined {
-  const all = fitting(ctx, tc, goal);
-  if (all.length === 0) return undefined;
-  const { best, tie } = choose(all);
-  if (tie) throw new AmbiguousField(progress.field, t, tie, !all.some((f) => f.fit === 3));
-  if (best.isStd) return undefined;
-  return { instance: best, fit: all.find((f) => f.instance === best)!.fit, all };
+  return winnerFor(ctx, tc, goal, t, true);
 }
 
 /** {@link ownFor} values that are all of one kind, which `typeof` can't tell apart further. */
@@ -470,17 +397,17 @@ function ownForKind(
   t: ts.Type
 ): Found | undefined {
   const own = ownFor(ctx, tc, goal, t);
-  if (own?.fit === 3) return own;
+  if (own?.fit === EXACT) return own;
   const { typeChecker: checker } = ctx;
   const parts = new Map<ts.Type | undefined, ts.Type[]>();
-  for (const member of goal) {
+  for (const member of goal.members) {
     const part = member.isIntersection() ? member : enumTypeOf(checker, member);
     parts.set(part, [...(parts.get(part) ?? []), member]);
   }
   if (parts.size < 2) return own;
   const owns = [...parts].map(([part, members]) => ({
     text: (part ? [part] : members).map((m) => checker.typeToString(m)).join(" | "),
-    instance: ownFor(ctx, tc, members, t)?.instance,
+    instance: ownFor(ctx, tc, goalOfSome(members), t)?.instance,
   }));
   const odd = owns.find((o) => o.instance?.identity !== owns[0].instance?.identity);
   if (!odd) return own;
@@ -508,32 +435,30 @@ export function ownInstance(
   t: ts.Type,
   { optional = false, probe = false, inPlace = () => true }: OwnLookup = {}
 ): OwnInstance | undefined {
-  if (progress.inPlaceOnly > 0 || !isHandledInPlace(ctx, t)) return undefined;
-  const all = membersOf(t);
-  const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
-  const present = presentMembers(t);
-  const whole = written.length > present.length ? ownFor(ctx, tc, written, t) : undefined;
-  const found = whole ?? (oneKind(present) ? ownForKind : ownFor)(ctx, tc, present, t);
+  if (progress.isInPlaceOnly || !isHandledInPlace(ctx, t)) return undefined;
+  const written = goalOfField(t, optional);
+  const present = withoutNull(written) ?? written;
+  const whole = present === written ? undefined : ownFor(ctx, tc, written, t);
+  const found = whole ?? (oneKind(present.members) ? ownForKind : ownFor)(ctx, tc, present, t);
   if (!found) return undefined;
-  const { instance } = found;
+  const goal = whole ? written : present;
   if (!probe) {
     if (!inPlace()) noteFirstDerived();
-    const [isNew, isExact] = [true, found.fit === 3];
-    record({ type: t, instance, isExact, isNew, instead: instead(found, present, inPlace) });
+    recordUse(ctx, tc, t, found, goal, { isNew: true, inPlace, skipsStd: true });
   }
   // With `exactOptionalPropertyTypes`, only `optional` says that the field can be absent.
-  const isForAll = !optional && (whole ? written : present).length === all.length;
+  const isForAll = !optional && goal.members.length === membersOf(t).length;
   return {
-    resolved: instance.resolved,
+    found,
     besides: isForAll ? "nothing" : whole ? "undefined" : "null and undefined",
   };
 }
 
 /** One kind of value in a union of primitives, with the instance for it. */
-export interface KindCase {
+interface KindCase {
   /** What `typeof` gives for it. */
   readonly kind: PrimitiveKind;
-  readonly resolved: ResolvedInstance;
+  readonly found: Found;
 }
 
 /**
@@ -547,18 +472,15 @@ export function ownKinds(
   { probe = false }: OwnLookup = {}
 ): readonly KindCase[] {
   const present = presentMembers(t);
-  if (progress.inPlaceOnly > 0 || oneKind(present) || !isHandledInPlace(ctx, t)) return [];
+  if (progress.isInPlaceOnly || oneKind(present) || !isHandledInPlace(ctx, t)) return [];
   if (present.some((m) => isListType(ctx, m))) return [];
   return KINDS.flatMap(([kind]) => {
-    const goal = present.filter((m) => kindOf(m) === kind);
-    const found = goal.length > 0 ? ownForKind(ctx, tc, goal, t) : undefined;
+    const goal = goalOfSome(present.filter((m) => kindOf(m) === kind));
+    const found = goal.members.length > 0 ? ownForKind(ctx, tc, goal, t) : undefined;
     if (!found) return [];
-    const { instance } = found;
-    if (!probe) {
-      const [isNew, isExact] = [true, found.fit === 3];
-      record({ type: t, instance, isExact, isNew, instead: instead(found, goal, () => true) });
-    }
-    return { kind, resolved: instance.resolved };
+    const how = { isNew: true, inPlace: () => true, skipsStd: true };
+    if (!probe) recordUse(ctx, tc, t, found, goal, how);
+    return { kind, found };
   });
 }
 
@@ -580,73 +502,191 @@ export function usesOwn(
 
 /** Runs `ask` as if there were no instances that {@link ownInstance} could use. */
 export function inPlaceOnly<T>(ask: () => T): T {
-  progress.inPlaceOnly++;
+  return withState(progress, { isInPlaceOnly: true }, ask);
+}
+
+/** Runs `ask` as if nothing that `without` leaves out were in scope. Undefined if it can't be derived so. */
+function lookingWithout<T>(without: Without | undefined, ask: () => T): T | undefined {
+  if (without === progress.without) return ask();
   try {
-    return ask();
-  } finally {
-    progress.inPlaceOnly--;
+    return withState(progress, { without }, ask);
+  } catch (e) {
+    if (isFieldFailure(e) || e instanceof UndecidableField) return undefined;
+    throw e;
   }
 }
 
-/**
- * What would be used in place of `found` without the imports made for something
- * else that bring it, if that is another (TS9053). An instance that comes with
- * its own type (`eqColor` with `Color`) is expected: only another for that
- * very type counts then.
- */
-function instead(
-  { instance, all }: Pick<Found, "instance" | "all">,
-  goal: Goal,
-  inPlace: () => boolean
-): FieldUse["instead"] {
-  if (instance.place !== 3) return undefined;
-  const isExpected = (i: FieldInstance): boolean => comesWithItsType(i, goal);
-  const expected = isExpected(instance);
-  const rest = all.filter(({ instance: i }) => i.place !== 3 || (!expected && isExpected(i)));
-  if (rest.length === 0) return !expected && inPlace() ? "in place" : undefined;
-  const { best, tie } = choose(rest);
-  if (tie || best.identity === instance.identity) return undefined;
-  const isExact = rest.some((f) => f.instance === best && f.fit === 3);
-  return expected && !isExact ? undefined : { instance: best, isExact };
-}
-
-/** Does the file that declares the instance declare the type it is for as well? */
-function comesWithItsType({ resolved }: FieldInstance, goal: Goal): boolean {
-  const { origin, declaredFor } = resolved;
-  if (!origin) return false;
-  const file = origin.getSourceFile();
-  // A union with `undefined` has lost the name it was written with; the instance's own type has it.
-  return [...goal, ...(goal.length > 1 && declaredFor ? [declaredFor] : [])]
-    .flatMap((t) => [t.aliasSymbol, t.symbol])
-    .some((s) => s && declaringFiles(s).includes(file));
-}
-
-// ============================================================================
-// Lookups of other types, which 0.5.0 made too
-// ============================================================================
-
-/** Is an instance for `own` one for `t` itself, not only for a type with the same fields? */
-function isFor(ctx: MacroContext, t: ts.Type, own: ts.Type): boolean {
-  return isItself(ctx, [t], [own]) || isSameReference(ctx.typeChecker, t, own);
-}
-
-/** The {@link FieldInstance} for what `resolveInstance` found. */
-function asFieldInstance(
+/** Records that a value of type `t` uses `found`, the winner for `goal`. */
+function recordUse(
   ctx: MacroContext,
   tc: TypeclassRef,
-  resolved: ResolvedInstance
-): FieldInstance {
-  const found = instancesInScope(ctx, tc).find(
-    (i) => i.origin === resolved.origin && i.exportName === resolved.exportName
+  t: ts.Type,
+  found: Found,
+  goal: Goal,
+  { isNew, inPlace, skipsStd }: { isNew: boolean; inPlace: () => boolean; skipsStd: boolean }
+): void {
+  const { field, uses } = progress;
+  const { identity } = found.instance;
+  if (uses.some((u) => u.field === field && u.found.instance.identity === identity)) return;
+  const search = (without: Without): Search => searchOf(ctx, tc, without);
+  const present = withoutNull(goal);
+  // Without one for `A | null`, the derive uses the one for `A`.
+  const without = (): Found | "in place" | undefined =>
+    (present && winnerFor(ctx, tc, present, t, skipsStd)) ?? (inPlace() ? "in place" : undefined);
+  const instead = insteadOf(found, goal, (leftOut) => {
+    const best = bestFor(ctx, found.sought, goal, search(leftOut));
+    if (!isFailure(best)) return withNeeds(ctx, found.sought, best, search(leftOut));
+    return best.why === "ambiguous" ? undefined : lookingWithout(leftOut, without);
+  });
+  const parts = found.needs.flatMap((need) => broughtIn(ctx, need, search, found));
+  uses.push({ field, type: t, goal, found, isNew, instead, parts });
+}
+
+// ============================================================================
+// Lookups of other types
+// ============================================================================
+
+export interface FieldLookup extends OwnLookup, OldField {
+  /** The derive makes the same as std's instances do, so those aren't used. */
+  readonly skipsStd?: boolean;
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** What 0.5.0 did with such a field. */
+interface OldField {
+  /** It handled it in place, whatever was in scope ({@link FieldUse.isNew}). */
+  readonly isNew?: boolean;
+  /** A copy: it made it with an instance for a similar type too, or in place if there was none. */
+  readonly isCopy?: boolean;
+}
+
+/**
+ * The instance that `summon` would find for a value of type `t`, for a derive
+ * that {@link takesApart}, or why none fits. {@link FieldFailure} for a tie, and for one that lacks another that it
+ * needs: the winner is final.
+ */
+export function fieldInstance(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  t: ts.Type,
+  lookup: FieldLookup = {}
+): Found | Failure {
+  const { optional = false, probe = false, inPlace = () => false, skipsStd = false } = lookup;
+  const goal = goalOfField(t, optional);
+  const found = winnerFor(ctx, tc, goal, t, skipsStd);
+  // remove-in 0.7.0: this call, with TS9054
+  const isNew = !probe && noteOldField(ctx, tc, t, goal, found, lookup);
+  if (!found) {
+    return nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.within);
+  }
+  if (!probe) recordUse(ctx, tc, t, found, goal, { isNew, inPlace, skipsStd });
+  return found;
+}
+
+// remove-in 0.7.0: this and its call, with TS9054
+/**
+ * Notes what 0.5.0 used for the field, if that is another instance than `found`. Gives whether it
+ * handled the field in place.
+ */
+function noteOldField(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  t: ts.Type,
+  goal: Goal,
+  found: Found | undefined,
+  { optional = false, skipsStd = false, isNew = false, isCopy = false }: FieldLookup
+): boolean {
+  const base = ctx.typeChecker.getNonNullableType(t);
+  const isNull = goal.members.some((m) => m.flags & ts.TypeFlags.Null);
+  // 0.5.0 looked for an optional field's type with the `undefined`, but not to copy it. Then,
+  // or if nothing here was for the type with its `null`, it looked for the type without them.
+  const first = !optional ? [goal.type ?? t] : isCopy ? [] : [t];
+  const asked = new Set(isNull && !found ? first : optional || isNull ? [...first, base] : first);
+  const hadNone = [...asked].every((type) => {
+    const isUnsettled = type !== goal.type;
+    const how = { now: found, goal, skipsStd, isUnsettled, isCopy };
+    return notePrevious(ctx, { typeclass: tc, type }, how);
+  });
+  // Only a program for this version has a generic one.
+  return isNew || (isCopy && hadNone && !found?.instance.resolved.generic);
+}
+
+/**
+ * The type that has the members of `goal`, a part of the type `t`. Undefined if the checker has
+ * none, as for the `X | null` of an optional field.
+ */
+export function typeOfGoal(
+  { typeChecker: checker }: MacroContext,
+  goal: Goal,
+  t: ts.Type
+): ts.Type | undefined {
+  const { members, type } = goal;
+  if (type) return type;
+  const isIt = (other: ts.Type): boolean => {
+    const all = membersOf(other);
+    return all.length === members.length && all.every((m) => members.includes(m));
+  };
+  return [t, checker.getNonNullableType(t), checker.getBaseTypeOfLiteralType(members[0])].find(
+    isIt
   );
-  return fieldInstance(ctx, tc, found ? { ...found, ...resolved } : resolved);
+}
+
+// remove-in 0.7.0: this and its calls, with TS9054
+/** Notes what 0.5.0 used for a field, if that is another instance than `now`. Returns whether it had none. */
+export function notePrevious(
+  ctx: MacroContext,
+  sought: InstanceType,
+  {
+    now,
+    nowText,
+    goal = goalOf(sought.type),
+    skipsStd = false,
+    isUnsettled = false,
+    isCopy = false,
+  }: Partial<Pick<FieldChange, "now" | "nowText" | "goal">> &
+    Pick<FieldLookup, "skipsStd" | "isCopy"> & {
+      /** 0.5.0 asked for another type than `now` is for. */
+      readonly isUnsettled?: boolean;
+    }
+): boolean {
+  const { field, changes } = progress;
+  if (progress.without) return false;
+  const previous = previousAnswer(ctx, sought, now, {
+    within: progress.within,
+    isUnsettled,
+    match: isCopy ? "assignable" : undefined,
+  });
+  if (previous === "none") return true;
+  // Of std's own, the derive does the same in place.
+  if (previous === "the same" || (!now && skipsStd && previous.isStd)) return false;
+  if (!changes.some((c) => c.field === field && c.previous.identity === previous.identity)) {
+    changes.push({ field, type: sought.type, goal, previous, now, nowText });
+  }
+  return false;
+}
+
+/** For a field that the derive can't handle in place, and that has no instance either. */
+export function fieldFailure(failure: Failure): FieldFailure {
+  return new FieldFailure(progress.field, failure);
+}
+
+// ============================================================================
+// Lookups of other types by the derives other than `Eq` and `Clone`
+// ============================================================================
+
+/** Is `resolved` for `t` itself, or only for a type with the same fields? */
+function fitOf(ctx: MacroContext, t: ts.Type, resolved: ResolvedInstance): Fit {
+  const { typeChecker: checker } = ctx;
+  const own = resolved.declaredFor ?? resolved.forType;
+  return isSameType(checker, t, own) || isSameReference(checker, t, own) ? EXACT : COVERS;
 }
 
 /**
  * The one to use of several that `resolveInstance` calls ambiguous for a value
- * of type `t`. The typeclass's own package comes last, and one with a tag
- * before one without. With a `fallback` the derive can do without any, as it
- * did, so only one with a tag counts. {@link AmbiguousField} for a tie.
+ * of type `t`. The typeclass's own package comes last. With a `fallback` the
+ * derive can do without any, as it did, so that package's don't count.
+ * {@link FieldFailure} for a tie, but not between std's own: whichever it is,
+ * the derive does the same in place.
  */
 export function settleTie(
   ctx: MacroContext,
@@ -655,39 +695,36 @@ export function settleTie(
   candidates: AmbiguousInstances["candidates"],
   fallback: boolean
 ): ResolvedInstance | undefined {
-  const all = candidates.map((c) => ({
-    instance: asFieldInstance(ctx, tc, c),
-    fit: isFor(ctx, t, c.declaredFor ?? c.forType) ? 3 : 1,
-  }));
+  const all = candidates.map(
+    (c): Fitting => ({ instance: placedAs(ctx, tc, c), fit: fitOf(ctx, t, c) })
+  );
   const near = all.filter((f) => f.instance.place !== 4);
-  const tagged = near.filter((f) => f.instance.tagged);
-  if (fallback && tagged.length === 0) return undefined;
-  const { best, tie } = choose(tagged.length > 0 ? tagged : near.length > 0 ? near : all);
-  if (tie) {
+  if (fallback && near.length === 0) return undefined;
+  const { best, tie } = choose(ctx, near.length > 0 ? near : all);
+  if (tie && !tie.every((i) => i.isStd)) {
     const covers = !candidates.some((c) => c.sameTypeIdentity);
-    throw new AmbiguousField(progress.field, t, tie, covers);
+    const sought = { typeclass: tc, type: t };
+    const failure: Failure = { why: "ambiguous", candidates: tie, covers, sought, steps: [] };
+    throw fieldFailure(failure);
   }
-  return best.resolved;
+  return best.instance.resolved;
 }
 
-/** Records that a field uses `resolved` for a value of type `t`, which 0.5.0 looked up too. */
+/** Records that a field uses `resolved` for a value of type `t`. */
 export function recordFound(
   ctx: MacroContext,
   tc: TypeclassRef,
   t: ts.Type,
   resolved: ResolvedInstance,
   inPlace: boolean
-): void {
-  const instance = asFieldInstance(ctx, tc, resolved);
-  const fitOfType = (own: ts.Type): Fit => (isFor(ctx, t, own) ? 3 : 1);
-  const isExact = fitOfType(resolved.declaredFor ?? resolved.forType) === 3;
-  let other: FieldUse["instead"];
-  if (instance.place === 3) {
-    const all = instancesInScope(ctx, tc)
-      .filter((i) => isTypeMatch(ctx.typeChecker, t, i.forType, scanWarnings(ctx)))
-      .filter((i) => isWorkingInstance(ctx, i))
-      .map((i) => ({ instance: fieldInstance(ctx, tc, i), fit: fitOfType(i.forType) }));
-    other = instead({ instance, all }, [t], () => inPlace);
-  }
-  record({ type: t, instance, isExact, isNew: false, instead: other });
+): Found {
+  const instance = placedAs(ctx, tc, resolved);
+  const fit = fitOf(ctx, t, resolved);
+  const found: Found = { sought: { typeclass: tc, type: t }, instance, fit, needs: [] };
+  recordUse(ctx, tc, t, found, goalOf(t), {
+    isNew: false,
+    inPlace: () => inPlace,
+    skipsStd: false,
+  });
+  return found;
 }

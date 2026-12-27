@@ -22,6 +22,7 @@ import {
   isNode10Resolution,
   isProjectSource,
   isSyntheticNode,
+  recordCrossFileRead,
   relativeImportStyleOf,
   sourceSpecifierExtension,
   type RelativeImportStyle,
@@ -311,6 +312,7 @@ function specifierExporting(
   const isExportedBy = (file: ts.SourceFile, seen: Set<ts.SourceFile>): boolean => {
     if (seen.has(file)) return false;
     seen.add(file);
+    recordCrossFileRead(program, file, "seen");
     const own = ownExport(file);
     if (own) return meantBy(own) === wanted && !isTypeOnlyBinding(checker, own);
     return file.statements.some((stmt) => {

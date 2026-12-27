@@ -92,6 +92,7 @@ import {
   STD_FLATMAP,
   STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
+  reportOtherInDo,
   type DoNotationMeta,
 } from "@typesugar/macros";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -232,10 +233,21 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     );
     // Two instances in scope: reported there; no fallback, no further error.
     if (isAmbiguousDoNotationInstance(found)) return undefined;
+    const inferred = typeConstructorName;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
-    if (!scoped) {
+    // remove-in 0.7.0: this and its calls, with TS9054
+    const reportOther = (typeclass: typeof STD_FLATMAP, now: typeof scoped): boolean =>
+      reportOtherInDo(ctx, firstBind.effect, {
+        text: `${label}:`,
+        typeclass,
+        brand: inferred,
+        valueType: bindType,
+        now,
+      });
+    if (scoped) reportOther(STD_PAR_COMBINE, scoped);
+    else {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
       // `fa.map(...).ap(fb)` would throw) combines its independent binds
@@ -251,21 +263,19 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
-      if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
-        const meta = importSelfReceiver(
-          ctx,
-          flatMap,
-          flatMap.doMeta,
-          typeConstructorName,
-          mainBlock
-        );
-        return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
-      }
+      const { doMeta } = flatMap ?? {};
+      const isStatic = doMeta?.style === "static" && !!doMeta.receiver;
       // Otherwise the generic applicative chain, for types with .map/.ap methods.
       // Only a missing `.map` is an error: `.ap` is called on what that returns.
-      if (bindType && !(bindType.flags & ts.TypeFlags.Any) && !bindType.getProperty("map")) {
+      const isAny = !bindType || !!(bindType.flags & ts.TypeFlags.Any);
+      if (!isStatic && !isAny && !bindType.getProperty("map")) {
         reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
         return undefined;
+      }
+      if (!reportOther(STD_PAR_COMBINE, undefined)) reportOther(STD_FLATMAP, flatMap);
+      if (flatMap && doMeta && isStatic) {
+        const meta = importSelfReceiver(ctx, flatMap, doMeta, typeConstructorName, mainBlock);
+        return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
     }

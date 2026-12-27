@@ -92,6 +92,21 @@ describe("pipeline: a file read by a macro is a dependency", () => {
     expect(p.transform(main).code).toMatch(/137,\s*129,\s*1/);
   });
 
+  it("re-expands what a macro says of the whole project when any file changes (no invalidate() call)", () => {
+    const main = write(
+      "main.ts",
+      `import { collectTypes } from "@typesugar/macros";\nexport const all = collectTypes("*");\n`
+    );
+    const other = write("other.ts", "export interface First { a: 1 }\n");
+    const p = new TransformationPipeline(compilerOptions, [main, other]);
+    const names = () => [...p.transform(main).code.matchAll(/name: "(\w+)"/g)].map((m) => m[1]);
+    expect(names()).toEqual(["First"]);
+    for (const name of ["Second", "Third"]) {
+      write("other.ts", `export interface ${name} { a: 1 }\n`);
+      expect(names()).toEqual([name]);
+    }
+  });
+
   it("an empty read file and a missing one are told apart", () => {
     const empty = write("empty.txt", "");
     const main = write("main.ts", `${INCLUDE}export const e = includeStr("./empty.txt");\n`);
