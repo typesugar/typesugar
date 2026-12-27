@@ -780,7 +780,7 @@ import type { Hash } from "hash-lib";`;
   });
 });
 
-describe("two typeclasses of packages with a method of one name (PEP-073, place 4)", () => {
+describe("extend(x).m() asks the typeclasses that the file has (PEP-073)", () => {
   const pkg = (name: string, typeclass: string, instance: string): Record<string, string> => ({
     "package.json": JSON.stringify({ name, version: "1.0.0", types: "index.d.ts" }),
     "index.d.ts": `/** @typeclass */
@@ -831,22 +831,39 @@ export const text = extend(5).shown();
       "one",
       { "types.ts": `import type { One } from "one-lib";\nexport type Mine<A> = One<A>;\n` },
     ],
-  ])("the one that an import of the file exports is nearer: %s", (_, imports, name, more) => {
-    const { main, errors } = extended(imports, more);
-    expect(errors).toBe("");
-    expect(main).toContain(`text = ${name}Number.shown(5)`);
+  ])(
+    "one that an import of the file exports, not one that only another file brings: %s",
+    (_, imports, name, more) => {
+      const { main, errors } = extended(imports, more);
+      expect(errors).toBe("");
+      expect(main).toContain(`text = ${name}Number.shown(5)`);
+    }
+  );
+
+  it("two are ambiguous where the imports export both", () => {
+    const { errors } = extended(`import "one-lib"; import "two-lib";`);
+    expect(errors).toMatch(/Ambiguous method 'shown' for type 'number': the instances of/);
   });
 
   it.each<[string, string, Record<string, string>?]>([
-    ["both", `import "one-lib"; import "two-lib";`],
-    ["neither", ""],
+    ["nothing", ""],
     [
       "only another typeclass of the same name",
       `import "./types.js";`,
       { "types.ts": `/** @typeclass */\nexport interface One<A> { print(a: A): string }\n` },
     ],
-  ])("they are ambiguous where the imports export %s", (_, imports, more) => {
+  ])("the error names the instances to import where the imports export %s", (_, imports, more) => {
     const { errors } = extended(imports, more);
-    expect(errors).toMatch(/Ambiguous method 'shown' for type 'number': the instances of/);
+    expect(errors).toContain(
+      `extend(5).shown(): '5' has no method 'shown', and no typeclass that this file has gives it ` +
+        `one, so the call would fail when it runs. Import the instance that you mean by name: ` +
+        `oneNumber from "one-lib", or twoNumber from "two-lib".`
+    );
+    // Following it helps.
+    const line = `import { twoNumber } from "two-lib"; void twoNumber;`;
+    expect(extended(`${imports}\n${line}`, more)).toEqual({
+      main: expect.stringContaining("text = twoNumber.shown(5)"),
+      errors: "",
+    });
   });
 });

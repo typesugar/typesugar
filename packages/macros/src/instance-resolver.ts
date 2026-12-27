@@ -1623,17 +1623,27 @@ export function importedModules(
   return getImportMap(ctx).filter((entry): entry is ImportedModule => !!entry.module);
 }
 
+const exportedTypes = new WeakMap<object, Map<string, readonly TypeclassRef[]>>();
+
 /**
  * Does a module that `ctx`'s file imports export the typeclass, under any name? `typesugar` does so
- * with a type alias.
+ * with a type alias. The types that those modules export are kept for each file.
  */
 export function isExportedToFile(ctx: AskingContext, tc: TypeclassRef): boolean {
-  const { typeChecker: checker } = ctx;
-  const isIt = (exported: ts.Symbol): boolean => {
-    const typeclass = typeclassRefOfSymbol(checker, exported);
-    return !!typeclass && sameTypeclassRef(typeclass, tc);
-  };
-  return importedModules(ctx).some(({ module }) => checker.getExportsOfModule(module).some(isIt));
+  const { typeChecker: checker, program, sourceFile } = ctx;
+  const byFile = getOrCreateWeak(
+    exportedTypes,
+    keptBy(program),
+    () => new Map<string, readonly TypeclassRef[]>()
+  );
+  let types = byFile.get(sourceFile.fileName);
+  if (!types) {
+    types = importedModules(ctx)
+      .flatMap(({ module }) => checker.getExportsOfModule(module))
+      .flatMap((exported) => typeclassRefOfSymbol(checker, exported) ?? []);
+    byFile.set(sourceFile.fileName, types);
+  }
+  return types.some((type) => sameTypeclassRef(type, tc));
 }
 
 /**

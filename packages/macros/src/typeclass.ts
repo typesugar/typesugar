@@ -101,6 +101,7 @@ import {
   reportAmbiguousMethod,
   writtenInstance,
   methodInstanceReference,
+  typeclassNameForMethod,
 } from "./method-instance.js";
 // remove-in 0.7.0: this, with TS9054
 import { changeOfInstance, reportMethodChange } from "./previous-methods.js";
@@ -168,7 +169,6 @@ import { setDerivedCallCheck } from "./derived-call-check.js";
 // Circular by design (typeclass-index seeds from this module's STANDARD_TYPECLASS_DEFS);
 // only referenced inside macro `expand` bodies, so the binding is resolved at call time.
 import {
-  getTypeclassesDeclaringMethod,
   getTypeclassDef,
   isHktTypeclass as isHktTypeclassDeclared,
   isTypeclassDeclared,
@@ -3212,18 +3212,16 @@ function extendWithoutMethodMessage(
   const m = methodName ?? "method";
 
   let typeText = "T";
+  let tc = "TC";
   if (real) {
     try {
-      typeText = ctx.typeChecker.typeToString(
-        ctx.typeChecker.getBaseTypeOfLiteralType(ctx.typeChecker.getTypeAtLocation(value))
-      );
+      const type = ctx.typeChecker.getTypeAtLocation(value);
+      typeText = ctx.typeChecker.typeToString(ctx.typeChecker.getBaseTypeOfLiteralType(type));
+      if (methodName) tc = typeclassNameForMethod(ctx, methodName, type) ?? tc;
     } catch {
-      // Display only: the placeholder `T` is shown instead.
+      // Display only: the placeholders `T` and `TC` are shown instead.
     }
   }
-  const tc = methodName
-    ? (getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC")
-    : "TC";
 
   return (
     `extend(${valueText}) must be called as a method in the same expression: ` +
@@ -3353,7 +3351,7 @@ export const extendMacro = defineExpressionMacro({
       (!constraint || constraint.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any))
     ) {
       const valueText = sourceTextOf(value);
-      const tc = getTypeclassesDeclaringMethod(ctx.program, methodName)[0]?.typeclass.name ?? "TC";
+      const tc = typeclassNameForMethod(ctx, methodName, valueType) ?? "TC";
       ctx.reportError(
         callExpr,
         `extend(${valueText}).${methodName}(): '${typeName}' is a type parameter, so no ` +

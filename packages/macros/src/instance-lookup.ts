@@ -268,6 +268,14 @@ function poolsOf(ctx: AskingContext, tc: TypeclassRef): Pools {
   return read;
 }
 
+/**
+ * Has the file an instance of `tc` for any type, its own or imported, or `type` one in its companion?
+ * Not one that only the typeclass's package has.
+ */
+export function hasInstanceOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): boolean {
+  return poolsOf(ctx, tc).near.all.length > 0 || companionsOf(ctx, tc, type).length > 0;
+}
+
 // remove-in 0.7.0: this, with TS9054
 /** The instance of the file that `declaration` is, by whatever name the file has it. */
 export function instanceDeclaredAt(

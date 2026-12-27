@@ -103,9 +103,9 @@ export function placeOf({ resolved }: PlacedInstance): string {
 }
 
 /** `a`, `a and b`, `a, b and c`. */
-export function listed(all: readonly string[]): string {
+export function listed(all: readonly string[], word: "and" | "or" = "and"): string {
   const last = all[all.length - 1];
-  return all.length < 2 ? last : `${all.slice(0, -1).join(", ")} and ${last}`;
+  return all.length < 2 ? last : `${all.slice(0, -1).join(", ")} ${word} ${last}`;
 }
 
 /** `eqSet, which needs Eq<Money>`: the way to what is missing. */

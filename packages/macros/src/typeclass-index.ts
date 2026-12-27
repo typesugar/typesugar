@@ -563,10 +563,9 @@ export function getMethodCandidates(
 
 /**
  * Find EVERY `@typeclass` in the program that declares a method with the given
- * name. Unscoped by design: used by the `extend()` macro, a NAMED trigger that
- * self-activates via its own explicit import (PEP-052's two-trigger-class
- * rule), so it needs no separate `@syntax-methods` gate. Instance-method sugar
- * (`p.equals(q)`) is a distinct, syntactic-trigger path and uses the scoped
+ * name, whatever a file imports. What `extend(x).m()` asks is those of them that
+ * the file has (`typeclassesInReach` in `method-instance.ts`); the others are for
+ * messages. Instance-method sugar (`p.equals(q)`) uses the scoped
  * `getMethodCandidates` instead (Phase E). Each typeclass by identity: two
  * modules' same-named typeclasses are two candidates.
  */

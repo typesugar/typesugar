@@ -49,7 +49,8 @@ export { reportFieldUses } from "./field-warnings.js";
 export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
 // remove-in 0.7.0: this, with TS9054
 export { changeOfInstance, reportExtensionCall, reportMethodChange } from "./previous-methods.js";
-export { untaggedDoText } from "./instance-messages.js";
+export { listed, untaggedDoText } from "./instance-messages.js";
+export type { ImportedName } from "./supposed.js";
 export {
   comptimeMacro,
   jsToComptimeValue,
@@ -327,6 +328,7 @@ export {
   constantForMethod,
   firstForMethod,
   hasMethodInstance,
+  importsForMethod,
   instanceForMethod,
   instancesForMethod,
   isBuiltinMethodReceiver,

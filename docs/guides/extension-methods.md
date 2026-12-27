@@ -453,13 +453,21 @@ function show(s: Shape, c: Circle) {
 
 The instance is chosen as [among those of one typeclass](./typeclasses.md#which-instance): the best match for the type,
 then the nearest. Two that are equal in both are an error, which names the calls to choose from, such as
-`semigroupNumber.combine(5, 3)`. `x.m()` looks at the typeclasses whose methods the file has, and `extend(x).m()` at all
-in the program. A typeclass that one of the file's imports exports comes before one that only another file brings into
-the program.
+`semigroupNumber.combine(5, 3)`.
+
+`x.m()` looks at the typeclasses whose methods the file has. `extend(x).m()` looks at more of them: each typeclass that
+
+- the file declares, or a module that it imports exports;
+- the file has an instance of, its own or imported;
+- the type of `x` has an instance of in its companion, such as one that it derives.
+
+What another file imports changes neither.
 
 So `extend(5).combine(3)` is that error in a file that imports from `@typesugar/std`, which has a `Semigroup`, a `Monoid`
 and a `Group` for numbers. In a file that imports only `typesugar`, which exports `Semigroup` and `Monoid` but not
-`Group`, it is 8: `Monoid` extends `Semigroup`, so the `Semigroup`'s runs.
+`Group`, it is 8: `Monoid` extends `Semigroup`, so the `Semigroup`'s runs. `extend(7).div(2)` is an error in both files:
+`@typesugar/std` has three typeclasses with a `div`, and `typesugar` alone exports none. The message says which instances
+you can import by name to choose one, such as `fractionalNumber`.
 
 A method that overrides an inherited one counts as the inherited one. `Monoid` extends `Semigroup`, so where a type has
 both, equally near, `p.combine(q)` runs the `Semigroup`'s, even if the `Monoid`'s `combine` does something else.

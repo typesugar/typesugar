@@ -683,6 +683,16 @@ export const l = extend("a").of();
     before: "there is no extension 'of'",
     after: "there is no Tag instance",
   },
+  "another file stops to import a typeclass with the method, for `extend(x).m()`": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar") },
+    edit: { "src/other.ts": "export const other = 1;\n" },
+    always: "showNumber.show(5)",
+  },
+  "another file starts to import one": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar"), "src/other.ts": "export {};\n" },
+    edit: { "src/other.ts": 'export { other } from "pretty";\n' },
+    always: "showNumber.show(5)",
+  },
   "the file starts to import the other package that has the method, for `extend(x).m()`": {
     files: { ...PRETTY, "src/main.ts": extendOf("typesugar") },
     edit: { "src/main.ts": extendOf("typesugar", 'import "pretty";\n') },
@@ -704,7 +714,7 @@ export const l = extend("a").of();
       "src/more.ts": "export {};\n",
     },
     edit: { "src/more.ts": 'export type { Pretty as Nice } from "pretty";\n' },
-    before: "Ambiguous method 'show'",
+    before: "no typeclass that this file has gives it one",
     after: "prettyNumber.show(5)",
   },
   // Declarations that no import leads to.

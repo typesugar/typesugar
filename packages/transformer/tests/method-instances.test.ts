@@ -722,7 +722,69 @@ void [fractionalNumber, semigroupNumber];`;
     // `typesugar` exports the Semigroup and the Monoid, not the Group, and none that has a div.
     const own = transformAll({ "main.ts": main("") });
     expect(own.code["main.ts"]).toContain("semigroupNumber.combine(5, 3)");
-    expect(own.diagnostics["main.ts"]).toEqual([expect.stringContaining("method 'div'")]);
+    expect(own.diagnostics["main.ts"]).toEqual([
+      "error: extend(7).div(): '7' has no method 'div', and no typeclass that this file has gives " +
+        "it one, so the call would fail when it runs. Import the instance that you mean by name: " +
+        'numericNumber, integralNumber or fractionalNumber from "@typesugar/std".',
+    ]);
+  });
+
+  describe("extend(x).m() asks the typeclasses that the file has", () => {
+    const TELL = `import "typesugar/required";
+/** @typeclass */ export interface Tell<A> { tell(a: A): string }\n`;
+    const instanceOf = (name: string, type: string): string =>
+      `/** @impl */ export const ${name}: Tell<${type}> = { tell: () => "${name}" };\n`;
+    const FROM = `import type { Tell } from "./tell.js";\n`;
+    const use = (imports: string, call = "extend(5).tell()"): string =>
+      `${HEAD}${imports}export const is = ${call};`;
+
+    it.each<[string, Files]>([
+      ["it declares it", { "main.ts": use(TELL + instanceOf("own", "number")) }],
+      [
+        "it has an instance, imported by name",
+        {
+          "tell.ts": TELL,
+          "own.ts": FROM + instanceOf("own", "number"),
+          "main.ts": use(`import { own } from "./own.js";\nvoid own;\n`),
+        },
+      ],
+      [
+        "it has an instance that comes with an import",
+        {
+          "tell.ts": TELL,
+          "own.ts": FROM + instanceOf("own", "number"),
+          "main.ts": use(`import "./own.js";\n`),
+        },
+      ],
+      [
+        "the type has an instance in its companion, and the file has only a value of it",
+        {
+          "tell.ts": TELL,
+          "item.ts": `${FROM}export class Item { static at = 1; }
+export namespace Item {
+  /** @impl */ export declare const Tell: Tell<Item>;
+}`,
+          "make.ts": `import { Item } from "./item.js";\nexport const item = (): Item => new Item();`,
+          "main.ts": use(`import { item } from "./make.js";\n`, "() => extend(item()).tell()"),
+        },
+      ],
+    ])("where %s", (name, files) => {
+      const { code, diagnostics } = transformAll(files);
+      expect(diagnostics["main.ts"]).toEqual([]);
+      if (name.startsWith("the type")) {
+        expect(code["main.ts"]).toMatch(/Item\.Tell\.tell\(item\(\)\)/);
+      } else expect(run(code, "main.ts", PACKAGES).is).toBe("own");
+    });
+
+    it("not one of a file that no import leads to", () => {
+      const files = {
+        "own.ts": TELL + instanceOf("own", "number"),
+        "main.ts": use(""),
+      };
+      expect(said(files)).toEqual([
+        expect.stringContaining("extend(5).tell(): '5' has no method 'tell', and there is no Tell"),
+      ]);
+    });
   });
 
   it("two that a type derives are two", () => {

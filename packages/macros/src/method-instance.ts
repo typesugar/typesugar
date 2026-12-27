@@ -10,12 +10,15 @@
  */
 
 import * as ts from "typescript";
+import { importedName } from "./advice.js";
 import { isTypeDeclaration } from "./instance-scanner.js";
+import { supposing, type ImportedName } from "./supposed.js";
 import { EXACT, typesToTry } from "./type-matching.js";
-import type { AskingContext } from "./instance-resolver.js";
 import {
   isSyntheticNode,
+  recordProjectRead,
   sameTypeclassRef,
+  topLevelNames,
   TypeclassRefSet,
   type MacroContext,
   type OfferedMethod,
@@ -26,6 +29,7 @@ import {
   findForArguments,
   fittingFor,
   foundText,
+  hasInstanceOf,
   instancesForWhole,
   isOnlyMissing,
   matchOf,
@@ -35,10 +39,15 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { listed, reportFailure } from "./instance-messages.js";
-import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js";
+import {
+  firstOfEach,
+  isExportedToFile,
+  type AskingContext,
+  type ResolvedInstance,
+} from "./instance-resolver.js";
 import { useInstance, type InstanceUse } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
-import { activatedCandidates } from "./syntax-activation.js";
+import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
@@ -110,7 +119,7 @@ function bestMethods(
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
     const best = bestOf(ctx, fitting, matchAmongTypeclasses);
-    return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
+    return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
   const loose = all.filter(hasMethodInstance);
@@ -122,21 +131,6 @@ function matchAmongTypeclasses({ typeclass, match }: MethodInstance): Match {
   const { identity } = match!;
   const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
   return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
-}
-
-/**
- * In place 4, the package of a typeclass that a module of the file's imports exports is nearer than
- * one that is in the program for another file: what a method is doesn't depend on that file.
- * `extend(x).m()` asks all the typeclasses of the program. `x.m()` asks those whose syntax or
- * instance the file imports, so it seldom asks one that the file can't reach.
- */
-function withoutOutOfReach(
-  ctx: AskingContext,
-  tied: readonly MethodInstance[]
-): readonly MethodInstance[] {
-  if (tied[0].match!.place !== 4) return tied;
-  const inReach = tied.filter(({ typeclass }) => isExportedToFile(ctx, typeclass));
-  return inReach.length > 0 ? inReach : tied;
 }
 
 /**
@@ -336,7 +330,7 @@ export interface MethodUse {
   readonly at: ts.Node;
   /** What the file's imports offer. */
   readonly offers?: OfferedMethod;
-  /** `extend` asks every typeclass of the program, whatever the file imports. */
+  /** `extend` asks each typeclass that the file has ({@link typeclassesInReach}). */
   readonly isExtend?: boolean;
 }
 
@@ -347,16 +341,72 @@ export interface MethodUse {
  * and the like.
  */
 function typeclassesOfMethod(
-  { program, sourceFile }: AskingContext,
+  ctx: AskingContext,
   { method, offers, isExtend }: Pick<MethodUse, "method" | "offers" | "isExtend">,
   type: ts.Type
 ): readonly (readonly TypeclassRef[])[] {
-  if (isExtend) return [getTypeclassesDeclaringMethod(program, method).map((c) => c.typeclass)];
-  const active = isBuiltinMethodReceiver(type)
-    ? []
-    : activatedCandidates({ program, sourceFile }, method);
+  if (isExtend) return [typeclassesInReach(ctx, method, type)];
+  const active = isBuiltinMethodReceiver(type) ? [] : activatedCandidates(ctx, method);
   const all = [...(offers?.typeclasses ?? []), ...active.map((c) => c.typeclass)];
   return [[...new TypeclassRefSet(all)], offers?.inheriting ?? []];
+}
+
+/**
+ * The typeclasses with a `method` that `extend(x)` asks, for an `x` of type `type`: those that the
+ * file declares, or has the syntax of, or that a module it imports exports; those that it has an
+ * instance of, its own or imported; and those that `type` has in its companion. So the file's own
+ * imports decide, and not what another file brings into the program.
+ */
+function typeclassesInReach(
+  ctx: AskingContext,
+  method: string,
+  type: ts.Type
+): readonly TypeclassRef[] {
+  const active = activatedMethodTypeclasses(ctx.program, ctx.sourceFile);
+  return getTypeclassesDeclaringMethod(ctx.program, method)
+    .map((c) => c.typeclass)
+    .filter((tc) => active.has(tc) || isExportedToFile(ctx, tc) || hasInstanceOf(ctx, tc, type));
+}
+
+/**
+ * The name that a message gives the typeclass with `method`: one that the file has, or else any of
+ * the program, which each file can change.
+ */
+export function typeclassNameForMethod(
+  ctx: AskingContext,
+  method: string,
+  type: ts.Type
+): string | undefined {
+  const [inReach] = typeclassesInReach(ctx, method, type);
+  if (inReach) return inReach.name;
+  recordProjectRead();
+  return getTypeclassesDeclaringMethod(ctx.program, method)[0]?.typeclass.name;
+}
+
+/**
+ * What the file can import by name for `extend(x).m()` to have one instance, where none of the
+ * typeclasses that it has gives any: `fractionalNumber`. Each is tried: the lookup is asked again as
+ * if the import were there. This reads every typeclass of the program, for a message.
+ */
+export function importsForMethod(ctx: AskingContext, use: MethodUse): readonly ImportedName[] {
+  const { method, receiver, at } = use;
+  const all = getTypeclassesDeclaringMethod(ctx.program, method).map((c) => c.typeclass);
+  const found = receiverTypes(ctx, receiver).flatMap((type) =>
+    all.flatMap((typeclass) => instanceForMethod(ctx, typeclass, type, at) ?? [])
+  );
+  const imports = found.flatMap(({ result }) => {
+    const { instance } = (result.kind === "found" && result.found) || {};
+    return (instance && importedName(instance)) || [];
+  });
+  // The file can have the name for something else.
+  const taken = topLevelNames(ctx.sourceFile);
+  const free = imports.filter(({ name }) => !taken.has(name));
+  return firstOfEach(free, ({ name, module }) => `${module}\0${name}`).filter((name) =>
+    supposing({ file: ctx.sourceFile, imports: [name] }, () => {
+      const [one, another] = instancesForMethod(ctx, use);
+      return !!one && !another && hasMethodInstance(one);
+    })
+  );
 }
 
 /** All of them, for the `types` that the receiver is looked at with. */

@@ -50,7 +50,10 @@ import {
   extendedValue,
   constantOf,
   hasMethodInstance,
+  importsForMethod,
   instancesForMethod,
+  listed,
+  type ImportedName,
   type MethodInstance,
   isMadeWithSugar,
   sugaredReceiverType,
@@ -715,6 +718,21 @@ export function reportNothingExtends(
   const typeText = checker.typeToString(type);
   // Any file can declare a typeclass with this method, also one that no import leads to.
   recordProjectRead();
+  const imports = importsForMethod(ctx, {
+    method,
+    receiver: { type, expression: value },
+    at,
+    isExtend: true,
+  });
+  if (imports.length > 0) {
+    ctx.reportError(
+      at,
+      `${call}: '${typeText}' has no method '${method}', and no typeclass that this file has gives ` +
+        `it one, so the call would fail when it runs. Import the instance that you mean by name: ` +
+        `${importedText(imports)}.`
+    );
+    return;
+  }
   // Two modules can each declare a `Show`: the message says the name once.
   const names = getTypeclassesDeclaringMethod(ctx.program, method).map((c) => c.typeclass.name);
   const typeclasses = [...new Set(names)];
@@ -733,6 +751,17 @@ export function reportNothingExtends(
         ? `, or declare the instance (@derive(${typeclasses[0]}) on the type, or @impl).`
         : `.`)
   );
+}
+
+/** `a, b or c from "m"`, and the same for each other module. */
+function importedText(imports: readonly ImportedName[]): string {
+  const modules = [...new Set(imports.map((i) => i.module))];
+  return modules
+    .map((module) => {
+      const names = imports.flatMap((i) => (i.module === module ? [i.name] : []));
+      return `${listed(names, "or")} from "${module}"`;
+    })
+    .join(", or ");
 }
 
 /**
