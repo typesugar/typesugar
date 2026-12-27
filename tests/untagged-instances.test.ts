@@ -386,11 +386,11 @@ describe("the instances that typesugar's packages declare", () => {
   });
 
   it("have their tag at the start of a line, where it counts", () => {
-    // Prose ("has no @impl tag") goes on with something else than a type.
+    // `@impl` or `@impl Eq<Point>`, and nothing after it: more words are prose ("has no @impl tag").
     const misplaced = (tag: ts.JSDocTag) => {
       if (tag.tagName.text !== "impl" || jsDocTagPosition(tag) !== "mid-line") return false;
       const text = ts.getTextOfJSDocComment(tag.comment)?.trim();
-      return !text || parseTypeInstantiation(text) !== undefined;
+      return !text || /^\w+<.*>$/.test(text);
     };
     const found = sources.files.flatMap((file) =>
       sources.program
