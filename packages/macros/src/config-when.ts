@@ -34,7 +34,6 @@ const evaluate = (condition: string): boolean => config.evaluate(condition);
 export const configWhenMacro = defineExpressionMacro({
   name: "config.when",
   module: "@typesugar/core",
-  exportName: "when", // config.when is the "when" property of config
   description: "Conditional compilation based on configuration",
 
   expand: (ctx, callExpr, args) =>

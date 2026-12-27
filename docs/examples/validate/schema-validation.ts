@@ -3,7 +3,7 @@
 
 import "typesugar/required";
 import { type List, isValid } from "@typesugar/fp";
-import { type ValidationError, is, validate } from "@typesugar/validate";
+import { type ValidationError, formatPath, is, validate } from "@typesugar/validate";
 
 type Event =
   | { type: "payment.succeeded"; amount: number; currency: "aud" | "usd" }
@@ -28,7 +28,7 @@ function receive(body: string): void {
   } else {
     // Every problem is reported, with the path to it
     for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) {
-      console.log(`rejected ${e.head.path}: ${e.head.message}`);
+      console.log(`rejected ${formatPath(e.head.path)}: ${e.head.message}`);
     }
   }
 }

@@ -867,6 +867,9 @@ export interface MacroRegistry {
    */
   getCandidates(name: string, kind: MacroDefinition["kind"]): readonly MacroDefinition[];
 
+  /** Is any macro of `kind` registered? */
+  hasKind(kind: MacroDefinition["kind"]): boolean;
+
   /** Get all registered macros */
   getAll(): MacroDefinition[];
 }
@@ -951,11 +954,6 @@ export interface OfferedMethod {
   readonly typeclasses: readonly TypeclassRef[];
   /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
   readonly inheriting: readonly TypeclassRef[];
-  /** The import that 0.5 called. */
-  readonly imported?: {
-    readonly exportName: string;
-    readonly declaration: ts.VariableDeclaration;
-  };
 }
 
 // ============================================================================

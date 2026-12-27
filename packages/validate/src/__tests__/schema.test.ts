@@ -112,7 +112,7 @@ describe("Schema typeclass", () => {
           if (validator(data)) {
             return Valid(data);
           }
-          return invalidNel<ValidationError>({ path: "$", message: "Custom error" });
+          return invalidNel<ValidationError>({ path: [], message: "Custom error" });
         }
       );
 

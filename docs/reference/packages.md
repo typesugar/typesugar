@@ -439,7 +439,8 @@ npm install @typesugar/validate
 ```typescript
 is<T>(); // type guard
 assert<T>(); // assertion (also exported as assertType<T>())
-validate<T>(); // validation with error accumulation
+validate<T>(); // validation with error accumulation; also a Standard Schema
+formatPath(error.path); // "$.tags[1]"
 nativeSchema; // Schema instance for the native validators
 ```
 
@@ -626,9 +627,7 @@ codecSchema<T>(); // schema of an interface or class, from its tags
 
 ### @typesugar/collections {#collections}
 
-> 🧊 **Frozen.** Not under active development.
-
-Collection typeclasses and hash-based data structures.
+Typeclasses for sets, maps and sequences of any library, and `HashSet` and `HashMap`, which compare by content.
 
 ```bash
 npm install @typesugar/collections
@@ -638,25 +637,19 @@ npm install @typesugar/collections
 
 ```typescript
 // Typeclasses
-(IterableOnce, Iterable, Seq, SetLike, MapLike);
-(PersistentSetLike, PersistentMapLike, MutableSetLike, MutableMapLike);
+(SetLike, PersistentSetLike, MutableSetLike);
+(MapLike, PersistentMapLike, MutableMapLike, Seq);
 
 // Data structures
 (HashSet, HashMap);
 
-// Instances
-(arrayIterableOnce, arrayIterable, arraySeq, arraySeqOf);
-(nativeSetLike, nativeMutableSetLike, nativeMapLike, nativeMutableMapLike);
-(stringIterable, stringSeq);
-(hashSetLike, hashMutableSetLike, hashMapLike, hashMutableMapLike);
-(mutableSetFor, mutableMapFor);
-
-// Derived operations
-(forEach, toArray, find, exists, forAll, count, sum);
-(head, last, take, drop, sorted, seqContains);
+// Functions for any collection with the instance
+(sorted, contains, head, last, take, drop);
 (union, intersection, difference, isSubsetOf);
-(getOrElse, mapValues, filterEntries, mapEntries);
+(getOrElse, mapValues, filterEntries);
 ```
+
+Instances for native collections, `HashSet` and `HashMap` are in the package. Those for [Immutable.js](https://immutable-js.com) are in `@typesugar/collections/immutable`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 

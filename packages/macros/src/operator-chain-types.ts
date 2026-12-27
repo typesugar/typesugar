@@ -17,6 +17,7 @@
  */
 
 import * as ts from "typescript";
+import type { AskingContext } from "./instance-resolver.js";
 import {
   isSyntheticNode,
   type MacroContext,
@@ -159,7 +160,7 @@ function cacheFor(checker: ts.TypeChecker): WeakMap<ts.Node, ts.Type | null> {
  * expression (whose type TypeScript doesn't cache).
  */
 export function rewrittenChainType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -195,7 +196,7 @@ export function rewrittenChainType(
  * for anything else -- the checker's type is the right one there.
  */
 export function rewrittenOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -212,7 +213,7 @@ export function rewrittenOperandType(
  * initializer (following const-to-const aliases a few steps). By symbol.
  */
 function rewrittenConstInitializer(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression
 ): ts.Expression | undefined {
   let e = expr;
@@ -243,7 +244,7 @@ function rewrittenConstInitializer(
 
 /** An operand's type in a chain: computed (and cached) for an operator, else {@link chainLeafType}. */
 function chainOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   e: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -260,7 +261,7 @@ function chainOperandType(
  * (`const p = a * b`), that operator's rewritten type.
  */
 function chainLeafType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   leaf: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -284,7 +285,7 @@ function chainLeafType(
 
 /** `node`'s type once rewritten, given its left operand's type `left`; null if it isn't rewritten to one. */
 function chainStepType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   left: ts.Type,
   activated: TypeclassRefSet,
@@ -301,7 +302,7 @@ function chainStepType(
  * contract, CLAUDE.md).
  */
 function rightOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -320,7 +321,7 @@ function rightOperandType(
  * synthetic node is outside the checker's contract (CLAUDE.md): undefined.
  */
 export function declaredOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   operand: ts.Expression,
   hooks: Pick<OperatorChainHooks, "warn">
 ): ts.Type | undefined {
@@ -330,7 +331,7 @@ export function declaredOperandType(
 
 /** {@link declaredOperandType}, with null and undefined where it has them. */
 function declaredTypeOf(
-  ctx: MacroContext,
+  ctx: AskingContext,
   operand: ts.Expression,
   hooks: Pick<OperatorChainHooks, "warn">
 ): ts.Type | undefined {
@@ -369,7 +370,7 @@ function declaredTypeOf(
  * rewrite and the diagnostic filter, so both try the same types.
  */
 export function declaredDispatchTypes(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   leftType: ts.Type,
   rightType: ts.Type,
@@ -393,7 +394,7 @@ export function declaredDispatchTypes(
 
 /** Can a value of each of the `types` be one of the type `declared`? */
 function allFit(
-  ctx: MacroContext,
+  ctx: AskingContext,
   types: readonly ts.Type[],
   declared: ts.Type,
   at: ts.Node,
@@ -419,7 +420,7 @@ function allFit(
  * undefined is tried without those first, and then as it is declared.
  */
 export function declaredReceiverTypes(
-  ctx: MacroContext,
+  ctx: AskingContext,
   receiver: ts.Expression,
   type: ts.Type,
   hooks: Pick<OperatorChainHooks, "warn">
@@ -442,7 +443,7 @@ export function declaredReceiverTypes(
  * decision, without its diagnostics.
  */
 function operatorRewriteStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   left: ts.Type,
   activated: TypeclassRefSet,
@@ -537,7 +538,7 @@ interface OperatorRewriteStep {
  * else `true`; `undefined` when the operator stays native.
  */
 export function operatorRewriteResult(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -597,7 +598,7 @@ export function dictionaryOperatorDispatch(
  * concrete one.
  */
 export function operatorRewriteKind(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -611,7 +612,7 @@ export function operatorRewriteKind(
 
 /** {@link binaryOperatorStep} for `-v`: as `tryRewriteTypeclassUnaryOperator` decides. */
 function unaryOperatorStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -662,7 +663,7 @@ function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
 
 /** {@link operatorRewriteResult}'s decision, with the method and instance. */
 function binaryOperatorStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
