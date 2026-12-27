@@ -107,6 +107,7 @@ interface Run {
   origins?: OriginSpan[];
   options?: ts.CompilerOptions;
   extra?: Partial<CheckExpandedProgramParams>;
+  mapsTo?: ExpandedCheckFile["mapsTo"];
   /** Other files of the program. */
   files?: Record<string, string>;
 }
@@ -119,6 +120,7 @@ function run(r: Run) {
     text: r.b,
     map: () => sourceMap(r.b, r.a, r.pairs),
     origins: () => r.origins ?? [],
+    mapsTo: r.mapsTo,
   };
   const result = checkExpandedProgram({
     program,
@@ -316,12 +318,13 @@ describe("checkExpandedProgram: policy 5, an import that a macro added", () => {
   const added = 'import { helper } from "./lib";';
   const call = "export const v = mac(0);";
 
-  it("is no error, though the checked text has the macro's call and so no use of it", () => {
+  it.each(["program", "written"] as const)("is no error, with a map to the %s", (mapsTo) => {
     const { reported, dropped } = run({
       a: lines(own, DECL, call, "export const w = used;"),
       b: lines(own, added, DECL, call, "export const w = used;"),
       // The printer maps an added line to the end of the one before it.
       pairs: [[own.length + 1 + "import { ".length, own.length - 1]],
+      mapsTo,
       options,
       files,
     });

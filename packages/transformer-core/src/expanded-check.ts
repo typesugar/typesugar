@@ -84,7 +84,8 @@ export interface ExpandedCheckFile {
   /**
    * `"written"`: `map` goes straight to the text as written (the unplugin
    * pipeline's composed map), not to A's text; the policies that read A at
-   * a position (2's invocation spans, 3, 5, 8) are skipped for this file.
+   * a position (2's invocation spans, 3, 8, and 5 but for added imports) are
+   * skipped for this file.
    */
   readonly mapsTo?: "program" | "written";
 }
@@ -898,6 +899,12 @@ export function checkExpandedProgram(
       continue;
     }
 
+    // Policy 5, for an import that the source has no place for.
+    if (UNUSED_BINDING_CODES.has(d.code) && isAddedImport(d.file, d.start, aFile)) {
+      dropped.push({ diagnostic: d, reason: "import-added-by-a-macro" });
+      continue;
+    }
+
     const targetIsWritten = entry.mapsTo === "written";
     const targetText = targetIsWritten ? (writtenOf(k).text?.text ?? aFile.text) : aFile.text;
     const fm = fileMapOf(k, targetText);
@@ -950,10 +957,6 @@ export function checkExpandedProgram(
       // names, so its names are looked up in the import as written.
       const bImport = importDeclarationStartingAt(d.file, d.start);
       const aImport = bImport && nodesAt(aFile, placed.start).find(ts.isImportDeclaration);
-      if (UNUSED_BINDING_CODES.has(d.code) && isAddedImport(d.file, d.start, aFile)) {
-        dropped.push({ diagnostic: aDiag, reason: "import-added-by-a-macro" });
-        continue;
-      }
       if (
         UNUSED_BINDING_CODES.has(d.code) &&
         (aImport
@@ -1430,14 +1433,13 @@ function importDeclarationStartingAt(
 function isAddedImport(bFile: ts.SourceFile, pos: number, aFile: ts.SourceFile): boolean {
   const added = bFile.statements.find((s) => s.getStart(bFile) <= pos && pos < s.end);
   if (!added || !ts.isImportDeclaration(added)) return false;
-  const names = importBindingNames(added).map((n) => n.text);
   const written = new Set(
     aFile.statements
       .filter(ts.isImportDeclaration)
       .flatMap(importBindingNames)
       .map((n) => n.text)
   );
-  return names.length > 0 && !names.some((n) => written.has(n));
+  return !importBindingNames(added).some((n) => written.has(n.text));
 }
 
 /** The names an import declaration binds. */
