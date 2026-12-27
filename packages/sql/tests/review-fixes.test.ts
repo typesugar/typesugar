@@ -5,6 +5,7 @@
  * the source imports from "@typesugar/sql", the pipeline expands it, and the
  * output is transpiled and executed.
  */
+import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
@@ -41,6 +42,7 @@ import {
   sql$,
   type DbConnection,
 } from "../src/index.js";
+import { pgPool } from "../src/drivers/pg.js";
 import { sql$Macro } from "../src/infer-macro.js";
 import { expand, expandAndRun, execute } from "./expand-helper.js";
 
@@ -352,14 +354,20 @@ describe("SQL-5: README quick start runs verbatim", () => {
     const readme = fs.readFileSync(path.join(here, "../README.md"), "utf8");
     const block = /```typescript\n([\s\S]*?)```/.exec(readme)![1];
     const logs: unknown[][] = [];
-    const conn = mockConn({ query: vi.fn().mockResolvedValue([{ id: 1, name: "Ann" }]) });
+    const query = vi.fn().mockResolvedValue({ rows: [{ id: 1, name: "Ann" }], rowCount: 1 });
+    const release = vi.fn();
+    class Pool {
+      connect = async () => Object.assign(new EventEmitter(), { query, release });
+    }
     const { exports } = await expandAndRun(block + "\nexport { userName };", {
-      globals: { dbConnection: conn, console: { log: (...a: unknown[]) => logs.push(a) } },
+      globals: { console: { log: (...a: unknown[]) => logs.push(a) } },
+      modules: { pg: { Pool }, "@typesugar/sql/pg": { pgPool } },
     });
     expect(logs[0][0]).toBe("SELECT * FROM users WHERE name = $1 AND age > $2");
     expect(logs[1][0]).toEqual(["Alice", 30]);
     expect(exports.userName).toBe("Ann");
-    expect(conn.query).toHaveBeenCalledWith("SELECT id, name FROM users WHERE id = $1", [1]);
+    expect(query.mock.calls).toEqual([["SELECT id, name FROM users WHERE id = $1", [1]]]);
+    expect(release).toHaveBeenCalledWith(false);
   });
 
   it("new Transactor(conn) fails loudly with a pointer to fromConnection", () => {

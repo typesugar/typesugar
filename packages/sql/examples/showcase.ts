@@ -55,7 +55,9 @@ import {
   when,
   whenA,
   type Either,
-  type DbConnection,
+  type Connection,
+  type SqlRow,
+  postgres,
 
   // Macros
   sql,
@@ -365,20 +367,19 @@ assert(emptyTf.toFragment().text === "");
 // 11. TRANSACTOR — Execute ConnectionIO Against a Database
 // ============================================================================
 
-// Transactor interprets ConnectionIO programs against a real connection.
-// Here we test with a mock connection.
+// Transactor runs ConnectionIO programs on a driver's own client. For a real one the
+// instance comes from the driver's entry: Transactor.fromPool(new pg.Pool(), pgPool), with
+// pgPool from "@typesugar/sql/pg". Here the "client" is the rows that it answers with.
 
-const mockConn: DbConnection = {
-  query: async (text: string, params: readonly unknown[]) => [
-    { id: 1, name: "Alice", email: "alice@example.com" },
-  ],
-  execute: async () => 1,
-  begin: async () => {},
-  commit: async () => {},
-  rollback: async () => {},
+const canned: Connection<SqlRow[]> = {
+  dialect: postgres,
+  run: (rows) => ({ rows, rowCount: rows.length }),
 };
 
-const transactor = Transactor.fromConnection(mockConn);
+const transactor = Transactor.fromConnection(
+  [{ id: 1, name: "Alice", email: "alice@example.com" }],
+  canned
+);
 
 // Run a pure program
 const pureResult = await transactor.run(ConnectionIO.pure("hello"));
