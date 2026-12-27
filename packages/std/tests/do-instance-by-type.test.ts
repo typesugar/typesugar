@@ -1075,14 +1075,18 @@ const p = par: { a << api.parse(); b << api.parse(); } yield: { a + b };`
     expect(warnings).toEqual(unused);
   });
 
-  // The binds have an alias's type, which can't be compared with the instance's.
-  it.each(["Validation", "Validation<any>", "ValidationF", "M.Validation<any>"])(
+  // The binds have an alias's type, which can't be compared with the instance's. `M.Validation`
+  // would be known as another type, but with type arguments it isn't resolved.
+  it.each(["Validation", "Validation<any>", "ValidationF", "M.ValidationF", "M.Validation<any>"])(
     "one that goes by the name that the binds call: ParCombine<%s>",
     (type) => {
       const { errors, warnings, code } = expandWith(
         {},
         `type Validation<A> = { readonly value?: A; readonly errors: readonly string[] };
-declare namespace M { type Validation<A> = { readonly value?: A; readonly errors: readonly string[] } }
+declare namespace M {
+  type Validation<A> = { readonly value?: A; readonly errors: readonly string[] };
+  interface ValidationF { readonly _tag: "Validation" }
+}
 interface ValidationF { readonly _tag: "Validation" }
 type Checked = Validation<number> & { readonly checked?: true };
 declare const Validation: { parse(): Checked };${staticInstance("FlatMap<Checked>", "first")}${staticInstance(`ParCombine<${type}>`, "every")}
