@@ -1,8 +1,8 @@
 /**
  * The instance that would fit if the file imported it, for the message that there is none. It is in
  * a module of the project, or in another entry of the typeclass's package than its main one:
- * `connPool` of `@typesugar/sql/pg`. No file may import that, and then the program doesn't have it.
- * So it is looked for in a second program that does.
+ * `graph/links` for a `GraphLike` of `graph`. No file may import that, and then the program doesn't
+ * have it. So it is looked for in a second program that does.
  *
  * Only errors ask this. A lookup never uses what is found here.
  */
@@ -54,7 +54,7 @@ export interface Elsewhere {
   readonly isDefault: boolean;
 }
 
-/** An entry of a package: `@typesugar/sql/pg`. */
+/** An entry of a package: `graph/links`. */
 interface Entry {
   readonly specifier: string;
   readonly fileName: string;
@@ -99,7 +99,10 @@ export interface OfOtherCopy {
   readonly needs: string;
 }
 
-/** The first that the file has or imports, for the type that `sought` starts with. */
+/**
+ * The first that the file has or imports, for the type that `sought` starts with. Two copies have no
+ * declaration in common, so their typeclasses are compared by package and name. Only a message uses it.
+ */
 export function instanceOfOtherCopy(
   ctx: MacroContext,
   { typeclass, type }: InstanceType
