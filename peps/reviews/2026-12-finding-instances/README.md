@@ -30,7 +30,7 @@ Each is run with `typesugar run`. **main** is a292f5226. **#332** is 8921e2d1e, 
 | `18-schema-two`               | An instance for `ZodType<A>`, called with a `ZodObject`           | The tag is ignored, then TS9001 | TS9012, TS9001                                           | TS9001: a bound says it instead |
 | `19-schema-bound`             | `<S extends ZodType>(): Parses<S, output<S>>`                     | The tag is ignored, then TS9001 | TS9012, TS9001                                           | Works                           |
 | `20-sync-async`               | One database answers with a value, the other with a promise       | TS9012                          | Runs; the results are `unknown`                          | Works, with both types          |
-| `21-derive-field`             | `@derive(Eq, Ord, Hash)` with a field that has instances in scope | TS9106 for `Ord` and `Hash`     | TS9106 for `Ord` and `Hash`                              | As #332: Wave 4                 |
+| `21-derive-field`             | `@derive(Eq, Ord, Hash)` with a field that has instances in scope | TS9106 for `Ord` and `Hash`     | TS9106 for `Ord` and `Hash`                              | As #332: PEP-073 Wave 2         |
 | `22-method-and-new`           | `= implicit()` in a constructor                                   | Throws when it runs             | Throws when it runs                                      | Works                           |
 | `23-as-value`                 | `graphs.map(nodeList)`                                            | TS9001                          | TypeError when it runs; `check` reports it               | The same                        |
 

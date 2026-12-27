@@ -234,10 +234,6 @@ The search for these notes runs only when there is an error.
 
 A tag that isn't read gets a warning of its own. `/** The nodes of a Links. @impl */` on one line has its `@impl` in the middle of a sentence, where it isn't a tag, and nothing says so today. The warning is only for a value or function whose type is a typeclass applied to a type.
 
-## Derives and fields
-
-`@derive(Ord)` and `@derive(Hash)` use an instance in scope for a field, as `@derive(Eq)` does.
-
 ## Plan
 
 A prototype on #332 has waves 1 to 3 without their messages. It gives the right types for every row of "found, but too late" that isn't about a message ([results](reviews/2026-12-finding-instances/README.md)).
@@ -249,7 +245,7 @@ Each wave is a pull request with its tests, docs, examples, playground and chang
 | 1    | `@implicit`: read from a `.d.ts`, written by our builds, in our own packages. `new` fills in | M    | A function published by `typesugar build` and one built by tsup get their instance in another project                                |
 | 2    | Generic instances with several types and with a bound                                        | M    | `mapLike` and `zodSchema` above are found, from source and from a `.d.ts`                                                            |
 | 3    | The instance goes into the call, with its error                                              | L    | Every row of "found, but too late" gives the right type or the right error, in `check`, `build`, `watch`, the plugins and the editor |
-| 4    | Our own tags and both tests. The notes. Fields of `Ord` and `Hash`                           | M    | No untagged instance in any package; each row of [Messages](#messages) has a test                                                    |
+| 4    | Our own tags and both tests. The notes                                                       | M    | No untagged instance in any package; each row of [Messages](#messages) has a test                                                    |
 
 PEP-077 Wave 3 needs 1. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them for graphs, and 1 and 2 for collections.
 
@@ -261,6 +257,7 @@ PEP-077 Wave 3 needs 1. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them 
 
 ## Left out
 
+- **Fields of `@derive(Ord)` and `@derive(Hash)`**: PEP-073 Wave 2 has all derives look for their fields' instances, as `Eq` and `Clone` do.
 - **An instance that also counts for the typeclass that its own extends** (`WeightedGraphLike` for `GraphLike`): PEP-073 Wave 5.
 - **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript reports it.
 - **Instances of requirements with several types** (`<K>(m: MapLike<…>) => …` as a requirement of a generic instance): refused with TS9012 until something needs it.
