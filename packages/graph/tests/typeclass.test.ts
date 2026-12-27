@@ -178,6 +178,11 @@ describe("Generic algorithms with CUSTOM graph type", () => {
       [2],
     ]);
     expect(shortestPath(g, 2, NaN, adjGraphLike, eqNumber, hashNumber)).toEqual([2, NaN]);
+    const from2: AdjGraph = { adj: new Map([...g.adj].reverse()) };
+    expect(topoSort(from2, adjGraphLike, eqNumber, hashNumber)).toEqual({
+      ok: false,
+      cycle: [NaN, 1, NaN],
+    });
     expect(shortestPath(g, NaN, NaN, adjGraphLike, eqNumber, hashNumber)).toEqual([NaN]);
 
     const undirected = { ...adjGraphLike, isDirected: () => false };
