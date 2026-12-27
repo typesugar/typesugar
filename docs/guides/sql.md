@@ -1087,6 +1087,8 @@ const transactor = Transactor.fromConnection([{ id: 1, name: "Alice" }], canned)
 
 `DbConnection`, the adapter that you used to write yourself, is deprecated and goes in typesugar 0.7.0,
 with `DbConnectionPool`, `TransactorOptions` and `new Transactor(...)`. Until then they work as before.
+If a call reports one as TS9001, declare the value as `DbConnection` or `DbConnectionPool`; that also
+shows what a wrong adapter is missing.
 
 | Before                                               | Now                                                                  |
 | ---------------------------------------------------- | -------------------------------------------------------------------- |

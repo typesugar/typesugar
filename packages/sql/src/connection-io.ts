@@ -584,12 +584,12 @@ export class Transactor {
 
   // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value, and
   // generic because TypeScript prefers the next one for a value that isn't exactly a parameter's
-  // type, such as an adapter without `savepoint`.
+  // type, such as an adapter without `savepoint`, or methods that return `any`.
   /** @deprecated Pass the driver's own pool, and import its entry. */
-  static fromPool<Lent extends DbConnection, Returned extends DbConnection>(
-    pool: { connect(): Promise<Lent>; release(connection: Returned): Promise<void> },
-    options?: TransactorOptions
-  ): Transactor;
+  static fromPool<
+    Connect extends DbConnectionPool["connect"],
+    Release extends DbConnectionPool["release"],
+  >(pool: { connect: Connect; release: Release }, options?: TransactorOptions): Transactor;
   /**
    * Run programs on the connections of a driver's pool. Each program has one to itself
    * from its first statement to its last.

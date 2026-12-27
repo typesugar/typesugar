@@ -203,4 +203,21 @@ describe("what is passed by hand", () => {
     expect(code).toContain("Transactor.fromPool(pool),");
     expect(code).toContain("Transactor.fromPool(new Pool()),");
   });
+
+  // remove-in 0.7.0: with DbConnection
+  it.each([
+    ["a driver without types", "() => pool.getConnection()"],
+    [
+      "a driver with callbacks",
+      "() => new Promise((ok, no) => pool.getConnection((e: unknown, c: any) => (e ? no(e) : ok(c))))",
+    ],
+  ])("stays: a pool written for %s", (_, connect) => {
+    const code = unchanged(`
+      declare const pool: any;
+      export const xa = Transactor.fromPool({
+        connect: ${connect},
+        release: async (lent) => pool.releaseConnection(lent),
+      });`);
+    expect(code).toContain("pool.releaseConnection(lent)");
+  });
 });
