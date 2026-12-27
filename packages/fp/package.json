@@ -129,6 +129,7 @@
     "@typesugar/type-system": "workspace:*"
   },
   "devDependencies": {
+    "esbuild": "^0.20.0",
     "unplugin-typesugar": "workspace:*"
   },
   "files": [

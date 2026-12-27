@@ -558,6 +558,9 @@ importers:
         specifier: workspace:*
         version: link:../type-system
     devDependencies:
+      esbuild:
+        specifier: ^0.20.0
+        version: 0.20.2
       unplugin-typesugar:
         specifier: workspace:*
         version: link:../unplugin-typesugar
