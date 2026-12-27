@@ -540,6 +540,49 @@ export const is = radius({ kind: "circle", r: 2 });`,
   });
 });
 
+describe("where an error about a method is reported", () => {
+  it("at the call, and not at the comment or the line before it", () => {
+    const files: Files = {
+      "lib.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export interface Dog { bark: string }
+export interface Cat { lives: number }
+export interface Cow { moo: string }
+/** @impl */ export const dog: Name<Dog> = { who: () => "1" };
+/** @impl Name<Cow> */ export const cow: Name<Cow> = { who: () => "far" };`,
+      "two.ts": `import type { Name, Dog } from "./lib.js";
+/** @impl */ export const other: Name<Dog> = { who: () => "2" };`,
+      "main.ts": `${HEAD}import { cow, dog, type Cat, type Cow, type Dog, type Name } from "./lib.js";
+import { other } from "./two.js";
+void [cow, dog, other];
+/** @impl */ const near: Name<Cow> = { who: () => "near" };
+const d: Dog = { bark: "" }, c: Cat = { lives: 1 }, w: Cow = { moo: "" };
+export const all = [
+  // ambiguous
+  d.who(),
+  // ambiguous
+  extend(d)
+    .who(),
+  // there is none
+  extend(c).who(),
+  // TS9054
+  w
+    .who(),
+];`,
+    };
+    const lines = files["main.ts"].split("\n");
+    const after = (comment: string): number[] =>
+      lines.flatMap((l, i) => (l.trim() === `// ${comment}` ? [i + 2] : []));
+    const { located } = transformAll(files);
+    const places = located["main.ts"].map(({ line, message }) => ({ line, message }));
+    const about = (part: string): number[] =>
+      places.filter((p) => p.message.includes(part)).map((p) => p.line);
+    expect(about("TS9052")).toEqual(after("ambiguous"));
+    expect(about("there is no Name instance")).toEqual(after("there is none"));
+    expect(about("TS9054")).toEqual(after("TS9054"));
+    expect(places).toHaveLength(4);
+  });
+});
+
 describe("what decides whether an import offers a method, and what it calls", () => {
   it("a Functor's import is called itself", () => {
     const box = `type Kind<F, A> = (F & { readonly __kind__: A })["_" & keyof F];

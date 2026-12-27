@@ -681,6 +681,8 @@ export function reportNothingExtends(
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const { typeChecker: checker } = ctx;
   const method = name.text;
+  // The call as written: `node` can be a new one, which starts before its comments and line breaks.
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
   let value: ts.Expression = receiver;
   // `extend(a ?? b).m()` is `(a ?? b).m()` by now.
   while (ts.isParenthesizedExpression(value)) value = value.expression;
@@ -692,7 +694,7 @@ export function reportNothingExtends(
     : undefined;
   if (!type || !ctx.isTypeReliable(type)) {
     ctx.reportError(
-      node,
+      at,
       `${call}: typesugar can't tell the type of the value, so it can't choose the instance or the ` +
         `extension that '${method}' is of. Give the value a variable of its own, with a type ` +
         `annotation, or call the function that you mean. If the value has a method '${method}' ` +
@@ -716,7 +718,7 @@ export function reportNothingExtends(
       : `there is no extension '${method}' in scope that takes it`;
   const isMaybe = checker.getNonNullableType(type) !== type;
   ctx.reportError(
-    node,
+    at,
     `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +
       `it runs. ` +
       (isMaybe ? `If it is the null or undefined in the type, check the value first. ` : "") +
