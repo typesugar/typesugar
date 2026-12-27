@@ -43,7 +43,7 @@ import {
   immutablePersistentMapLike,
   immutablePersistentSetLike,
   immutableSetLike,
-  listSeq,
+  listSeqOf,
   orderedMapLike,
   orderedPersistentMapLike,
   orderedPersistentSetLike,
@@ -78,9 +78,16 @@ const chunkSeq: Seq<Chunk.Chunk<string>, string> = {
 };
 
 const newHashSet = (): HashSet<string> => new HashSet(eqString, hashString);
+const newCaseInsensitiveSet = (): HashSet<string> =>
+  new HashSet(
+    makeEq((a, b) => a.toLowerCase() === b.toLowerCase()),
+    hashBy((s: string) => s.toLowerCase(), hashString)
+  );
 const newHashMap = (): HashMap<string, number> => new HashMap(eqString, hashString);
 
 const ITEMS = [[], ["a"], ["a", "b"], ["b", "c", "b"], ["c", "a", "d", "a"]];
+// Immutable.js's `Set` and `Map` keep the order of up to eight.
+const MANY = [..."qwertyuiop"];
 const same = (a: Iterable<unknown>, b: Iterable<unknown>): void =>
   expect([...a].map((x) => JSON.stringify(x)).sort()).toEqual(
     [...b].map((x) => JSON.stringify(x)).sort()
@@ -237,20 +244,14 @@ describe("SetLike", () => {
   });
 
   it("keeps the Eq and Hash of a HashSet", () => {
-    const eqCi = makeEq<string>((a, b) => a.toLowerCase() === b.toLowerCase());
-    const hashCi = hashBy((s: string) => s.toLowerCase(), hashString);
-    const tags = new HashSet<string>(eqCi, hashCi).add("TypeScript");
+    const tags = newCaseInsensitiveSet().add("TypeScript");
     const all = union(tags, newHashSet().add("typescript").add("Rust"), hashSetLike<string>());
     same(all, ["TypeScript", "Rust"]);
     expect(all.has("RUST")).toBe(true);
   });
 
   it("asks each HashSet by its own Eq what is in it", () => {
-    const eqCi = makeEq<string>((a, b) => a.toLowerCase() === b.toLowerCase());
-    const ci = new HashSet(
-      eqCi,
-      hashBy((s: string) => s.toLowerCase(), hashString)
-    ).add("A");
+    const ci = newCaseInsensitiveSet().add("A");
     const cs = newHashSet().add("a");
     same(intersection(cs, ci, hashSetLike<string>()), ["a"]);
     same(intersection(ci, cs, hashSetLike<string>()), []);
@@ -265,12 +266,17 @@ describe("SetLike", () => {
     const copy = immutableSetLike<string>().withItems(Immutable.Set(), mutable);
     mutable.add("b");
     same(copy, ["a"]);
+
+    const mutableMap = Immutable.Map([["a", 1]] as [string, number][]).asMutable();
+    const entries = immutableMapLike<string, number>().withEntries(Immutable.Map(), mutableMap);
+    mutableMap.set("b", 2);
+    same(entries, [["a", 1]]);
   });
 
   it("keeps the order of an OrderedSet", () => {
-    const a = Immutable.OrderedSet(["z", "a", "m"]);
-    const kept = difference(a, Immutable.OrderedSet(["a"]), orderedSetLike<string>());
-    expect([...kept.add("b")]).toEqual(["z", "m", "b"]);
+    const a = Immutable.OrderedSet(MANY);
+    const kept = difference(a, Immutable.OrderedSet([MANY[0]]), orderedSetLike<string>());
+    expect([...kept.add("b")]).toEqual([...MANY.slice(1), "b"]);
   });
 });
 
@@ -286,6 +292,11 @@ describe("MapLike", () => {
     mapLaws(Immutable.Map<string, number>(), immutableMapLike<string, number>()));
   it("Immutable.js's OrderedMap", () =>
     mapLaws(Immutable.OrderedMap<string, number>(), orderedMapLike<string, number>()));
+  it("keeps the order of an OrderedMap", () => {
+    const m = Immutable.OrderedMap(MANY.map((k, i): [string, number] => [k, i]));
+    const kept = filterEntries(m, (k) => k !== MANY[0], orderedMapLike<string, number>());
+    expect([...kept.keys()]).toEqual(MANY.slice(1));
+  });
   it("Effect's HashMap", () => mapLaws(EffectMap.empty<string, number>(), effectMap));
 
   it("PersistentMapLike", () => {
@@ -335,7 +346,7 @@ describe("Seq", () => {
   it("array", () => seqLaws((xs) => xs, arraySeqOf<string>()));
   it("readonly array", () => seqLaws<readonly string[]>((xs) => xs, readonlyArraySeqOf<string>()));
   it("string", () => seqLaws((xs) => xs.join(""), stringSeq));
-  it("Immutable.js's List", () => seqLaws((xs) => Immutable.List(xs), listSeq<string>()));
+  it("Immutable.js's List", () => seqLaws((xs) => Immutable.List(xs), listSeqOf<string>()));
   it("Effect's Chunk", () => seqLaws((xs) => Chunk.fromIterable(xs), chunkSeq));
 });
 

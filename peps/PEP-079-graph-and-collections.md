@@ -196,6 +196,8 @@ Effect has a package of its own, `@typesugar/effect`, so instances for its `Hash
 | `@typesugar/collections/immutable` | `List`, `Set`, `OrderedSet`, `Map`, `OrderedMap`, and `MapOf`, the type of `Map({ ann: 3 })` |
 | `@typesugar/collections`           | Arrays, strings, `Set`, `Map`, their read-only forms, `HashSet`, `HashMap`                   |
 
+`MapOf` has a `MapLike` and no `PersistentMapLike`. Its type lists the keys the map has, so a `remove` that returned the same type would let `get` of the removed key compile as a value that is never `undefined`.
+
 An instance for a class isn't used for its subclasses, so graphology's six classes have a pair each: `GraphLike` and `WeightedGraphLike`. One of the pair goes when PEP-073's rule for `extends` is built (its Wave 5).
 
 ## What it costs at run time
@@ -223,10 +225,10 @@ The graph has 1,000 nodes and 5,000 edges, the collections 2,000 elements. Media
 
 ## What this needs from PEP-076
 
-Four things, all agreed with that thread and none of them built yet:
+Four things. Its plan ([#348](https://github.com/typesugar/typesugar/pull/348)) has all of them; none is on `main` yet:
 
 1. **`= implicit()` in a published function.** Today a caller of a package gets `undefined` for it.
-2. **Types that only the instance knows.** Nothing in graphology's `Graph` type says that its nodes are strings, so `topoSort(g).order` needs the instance to be known when TypeScript types the call. The plan is that typesugar writes the instance into the call first. An editor without typesugar's plugin doesn't, and shows `unknown[]`.
+2. **Types that only the instance knows.** Nothing in graphology's `Graph` type says that its nodes are strings, so `topoSort(g).order` needs the instance to be known when TypeScript types the call. typesugar writes the instance into the call before TypeScript checks it: `topoSort(g)` is checked as `topoSort(g, graphologyLike())`. An editor without typesugar's plugin doesn't, and shows `unknown[]`.
 3. **Generic instances with several type parameters**, `SetLike<Set<K>, K>`. PEP-073 leaves them out.
 4. **`new HashSet<Slot>()`** with its `Eq` and `Hash` filled in.
 
@@ -236,7 +238,7 @@ Until then the instances are passed by hand, and everything else here works.
 
 **May `topoSort(g)` on our own `Graph` need typesugar's transformer?** Today that call is a plain function and works in any TypeScript project.
 
-- **A. Yes (recommended).** `topoSort(g)` is like every other function with an `= implicit()` parameter. Without the transformer it throws "implicit() requires the typesugar transformer"; `topoSort(g, graphLike, eqString, hashString)` still works. What breaks: projects that use the package without the transformer. In an editor without typesugar's plugin, `topoSort(g).order` becomes `unknown[]`, where it is `string[]` today.
+- **A. Yes (recommended).** `topoSort(g)` is like every other function with an `= implicit()` parameter. Without the transformer it throws "implicit() requires the typesugar transformer"; `topoSort(g, graphLike, eqString, hashString)` still works. What breaks: projects that use the package without the transformer. Editors without typesugar's plugin show `unknown[]` for `topoSort(g).order`, where it is `string[]` today, so they underline correct code that uses it. That includes every editor on TypeScript 7 until `typesugar lsp` exists ([PEP-071](PEP-071-typescript-7.md)). For graphs of other libraries, this is PEP-076's question D1.
 - **B. No.** Each of the twelve functions gets a second signature for `Graph` that fills in our own instances. Nothing breaks, and the types are right in every editor. The cost is a special rule for one type: twelve overloads to keep, and an error for a wrong call that lists both.
 
 I recommend A, because the other half of the package, the state machines, is there for its checks at build time, which need the transformer already.
@@ -252,7 +254,7 @@ I recommend A, because the other half of the package, the state machines, is the
 
 Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
 
-**Risk:** Wave 2 rests on the second point of [what this needs from PEP-076](#what-this-needs-from-pep-076), which is a prototype. If it doesn't hold, `topoSort(g)` finds its instance but gives `unknown[]`, and graph would need another way to name the node type.
+**Risk:** Wave 2 rests on PEP-076's Waves 1 to 3, which exist as a prototype. If typesugar can't write the instance into the call, `topoSort(g)` finds its instance but gives `unknown[]`, and graph would need another way to name the node type.
 
 ## Checks
 

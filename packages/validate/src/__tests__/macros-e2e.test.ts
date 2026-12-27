@@ -5,95 +5,24 @@
  * makes such a file slow); a test transforms its module and executes the
  * output against real values.
  */
-import { describe, it, expect } from "vitest";
-import * as path from "path";
+import { describe, it, expect, vi } from "vitest";
 import { inspect } from "util";
-import * as ts from "typescript";
 import { isInvalid, isValid } from "@typesugar/fp";
-import "../macros.js";
 import * as runtime from "../index.js";
-// @ts-ignore -- load the transformer's built pipeline directly
-import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
+import * as helpers from "./helpers.js";
+import { run, typeErrors, type Expanded } from "./helpers.js";
 
-const DIR = path.resolve(__dirname, "../..");
-const OPTIONS: ts.CompilerOptions = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.ESNext,
-  moduleResolution: ts.ModuleResolutionKind.Bundler,
-  strict: true,
-  skipLibCheck: true,
-  types: [],
-};
-
-interface Expanded {
-  code: string;
-  errors: string[];
-  warnings: string[];
-}
-
-/** One program over `sources` (module name -> body); returns the expansion of one module. */
-function program<K extends string>(
-  sources: Record<K, string>,
-  options: ts.CompilerOptions = {}
-): (name: K) => Expanded {
-  const files = new Map<string, string>();
-  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
-  for (const [name, body] of Object.entries<string>(sources)) {
-    files.set(
-      fileOf(name),
-      `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`
-    );
-  }
-  let pipeline: InstanceType<typeof TransformationPipeline> | undefined;
-  return (name) => {
-    pipeline ??= new TransformationPipeline({ ...OPTIONS, ...options }, [...files.keys()], {
-      readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
-      fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
-    });
-    const r = pipeline.transform(fileOf(name));
-    const messages = (severity: string) =>
-      (r.diagnostics ?? [])
-        .filter((d: any) => d.severity === severity)
-        .map((d: any) => String(d.message ?? d.messageText));
-    return { code: r.code, errors: messages("error"), warnings: messages("warning") };
-  };
-}
-
-function run(code: string): Record<string, any> {
-  const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  const req = (id: string) => {
-    if (id === "@typesugar/validate") return runtime;
-    throw new Error("unexpected require: " + id);
-  };
-  new Function("require", "module", "exports", js)(req, mod, mod.exports);
-  return mod.exports;
-}
-
-/** Type errors of generated modules, checked together in one program. */
-function typecheckOutput(codes: Record<string, string>): string[] {
-  const files = new Map(
-    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
+/** {@link helpers.program} of modules that import the macros. */
+const program: typeof helpers.program = (sources, options) =>
+  helpers.program(
+    Object.fromEntries(
+      Object.entries<string>(sources).map(([name, body]) => [
+        name,
+        `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`,
+      ])
+    ) as typeof sources,
+    options
   );
-  const options = { ...OPTIONS, noEmit: true };
-  const host = ts.createCompilerHost(options);
-  const { getSourceFile, fileExists } = host;
-  host.getSourceFile = (f, lang, ...rest) =>
-    files.has(f)
-      ? ts.createSourceFile(f, files.get(f)!, lang, true)
-      : getSourceFile.call(host, f, lang, ...rest);
-  host.fileExists = (f) => files.has(f) || fileExists.call(host, f);
-  const p = ts.createProgram([...files.keys()], options, host);
-  return [...files.keys()].flatMap((f) => {
-    const sf = p.getSourceFile(f)!;
-    return [...p.getSyntacticDiagnostics(sf), ...p.getSemanticDiagnostics(sf)].map(
-      (d) =>
-        `${path.basename(f)} TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
-    );
-  });
-}
 
 // ---------------------------------------------------------------------------
 // What each type accepts. `is`, `validate` and `assert` must agree on every value.
@@ -396,6 +325,11 @@ const cases = {
     export const g = is<T0>();
     export const v = validate<T0>();
   `,
+  deepList: `
+    interface List { n: number; next: List | null }
+    export const isList = is<List>();
+    export const checkList = validate<List>();
+  `,
 };
 const expand = program(cases);
 
@@ -515,7 +449,7 @@ describe("exactOptionalPropertyTypes", () => {
     expect(isValid(m.checkCopied({ a: undefined, b: "x" }))).toBe(true);
     expect(m.copied({ b: "x" })).toBe(false);
     expect([m.both({ a: 1 }), m.both({ a: undefined }), m.both({})]).toEqual([true, false, false]);
-    expect(m.v({ c: { d: "x" } }).error.head.path).toBe("$.c.d");
+    expect(m.v({ c: { d: "x" } }).error.head.path).toEqual(["c", "d"]);
   });
 });
 
@@ -592,8 +526,8 @@ describe("validate<T>() errors", () => {
     expect(isInvalid(bad)).toBe(true);
     expect(bad).toEqual({
       error: {
-        head: { path: "$.name", message: "expected string" },
-        tail: { head: { path: "$.age", message: "expected number" }, tail: null },
+        head: { path: ["name"], message: "expected string" },
+        tail: { head: { path: ["age"], message: "expected number" }, tail: null },
       },
     });
   });
@@ -611,9 +545,12 @@ describe("validate<T>() errors", () => {
     };
     const firstPath = (v: unknown) => m.checkUser(v).error.head.path;
     expect(m.checkUser(good)).toEqual({ value: good });
-    expect(firstPath({ ...good, tags: [1] })).toBe("$.tags[0]");
-    expect(firstPath({ ...good, addr: { city: "c", "zip-code": 1 } })).toBe(`$.addr["zip-code"]`);
-    expect(firstPath({ ...good, extra: { "a b": "x" } })).toBe(`$.extra["a b"]`);
+    expect(firstPath({ ...good, tags: [1] })).toEqual(["tags", 0]);
+    expect(firstPath({ ...good, addr: { city: "c", "zip-code": 1 } })).toEqual([
+      "addr",
+      "zip-code",
+    ]);
+    expect(firstPath({ ...good, extra: { "a b": "x" } })).toEqual(["extra", "a b"]);
     expect(() => m.assertUser({ ...good, rest: ["no"] })).toThrow(/Validation failed/);
   });
 
@@ -623,9 +560,9 @@ describe("validate<T>() errors", () => {
     const bad = m.v({ value: 1, children: [{ value: 2, children: [leaf, leaf] }] });
     expect(bad).toEqual({
       error: {
-        head: { path: "$.children[0].children[0].value", message: "expected number" },
+        head: { path: ["children", 0, "children", 0, "value"], message: "expected number" },
         tail: {
-          head: { path: "$.children[0].children[1].value", message: "expected number" },
+          head: { path: ["children", 0, "children", 1, "value"], message: "expected number" },
           tail: null,
         },
       },
@@ -649,9 +586,9 @@ describe("assert<T>() errors", () => {
         "Validation failed: $.name: expected string; $.age: expected number; " +
         "$.addr.city: expected string",
       errors: [
-        { path: "$.name", message: "expected string" },
-        { path: "$.age", message: "expected number" },
-        { path: "$.addr.city", message: "expected string" },
+        { path: ["name"], message: "expected string" },
+        { path: ["age"], message: "expected number" },
+        { path: ["addr", "city"], message: "expected string" },
       ],
     });
   });
@@ -659,7 +596,7 @@ describe("assert<T>() errors", () => {
   it("a missing key that may hold undefined is named as missing", () => {
     const v = build("types").missingKey;
     expect(v({}).error).toEqual({
-      head: { path: "$.a", message: "missing required key" },
+      head: { path: ["a"], message: "missing required key" },
       tail: null,
     });
   });
@@ -671,27 +608,27 @@ describe("errors in a union", () => {
 
   it("come from the member the tag selects", () => {
     expect(first(m.event({ event: { kind: "paid", amount: { cents: "1" } } }))).toEqual([
-      "$.event.amount.cents",
+      ["event", "amount", "cents"],
       "expected number",
       null,
     ]);
-    expect(first(m.event({ event: { kind: "read" } }))?.[0]).toBe("$.event.to");
+    expect(first(m.event({ event: { kind: "read" } }))?.[0]).toEqual(["event", "to"]);
     expect(isInvalid(m.event({ event: { kind: "sent", to: "a" } }))).toBe(false);
-    expect(first(m.flag({ ok: false, error: 1 }))?.[0]).toBe("$.error");
+    expect(first(m.flag({ ok: false, error: 1 }))?.[0]).toEqual(["error"]);
   });
 
   it("also when the union allows null or the key is optional", () => {
     expect(isInvalid(m.nullable({ event: null }))).toBe(false);
-    expect(first(m.nullable({ event: { kind: "sent" } }))?.[0]).toBe("$.event.to");
-    expect(first(m.nullable({ event: null, last: { kind: "sent" } }))?.[0]).toBe("$.last.to");
+    expect(first(m.nullable({ event: { kind: "sent" } }))?.[0]).toEqual(["event", "to"]);
+    expect(first(m.nullable({ event: null, last: { kind: "sent" } }))?.[0]).toEqual(["last", "to"]);
   });
 
   it("name the whole union when no tag selects one member", () => {
     for (const event of [{ kind: "other" }, {}, null, 5, []]) {
-      expect(first(m.event({ event }))).toEqual(["$.event", "expected Event", null]);
+      expect(first(m.event({ event }))).toEqual([["event"], "expected Event", null]);
     }
-    expect(first(m.optionalTag({ n: "a" }))?.[0]).toBe("$");
-    expect(first(m.mixed({ k: "a" }))?.[0]).toBe("$");
+    expect(first(m.optionalTag({ n: "a" }))?.[0]).toEqual([]);
+    expect(first(m.mixed({ k: "a" }))?.[0]).toEqual([]);
     expect(isInvalid(m.mixed("a"))).toBe(false);
     // Both members can have the tag, so either may match.
     for (const v of [
@@ -713,7 +650,7 @@ it("a recursive tagged union is checked by one function", () => {
   expect(isInvalid(v({ k: "t1", l: leaf, r: leaf, a1: [leaf] }))).toBe(false);
   expect(
     v({ k: "t1", l: leaf, r: { k: "t2", l: leaf, r: 1, a2: [] }, a1: [] }).error.head.path
-  ).toBe("$.r.r");
+  ).toEqual(["r", "r"]);
 });
 
 describe("immediate form: a value argument checks it on the spot", () => {
@@ -723,7 +660,7 @@ describe("immediate form: a value argument checks it on the spot", () => {
     expect(m.no).toBe(false);
     expect(m.asserted).toEqual({ a: 2 });
     expect(m.valid).toEqual({ value: { a: 4 } });
-    expect(m.invalid.error.head).toEqual({ path: "$.a", message: "expected number" });
+    expect(m.invalid.error.head).toEqual({ path: ["a"], message: "expected number" });
     expect(m.narrow({ a: 5 })).toBe(5);
     expect(m.narrow({})).toBe(-1);
     expect(() => m.bad()).toThrow(/Validation failed/);
@@ -755,7 +692,7 @@ describe("generated code", () => {
       "taggedUnion",
       "syntaxTree",
     ] as const;
-    expect(typecheckOutput(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
+    expect(typeErrors(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
   });
 
   it("uses the real globals in a file that has its own Date, Array, Error, ...", () => {
@@ -763,7 +700,7 @@ describe("generated code", () => {
     const good = { at: new Date(), tags: ["a"], extra: { a: 1 }, m: new Map([["a", 1]]) };
     expect(m.isT(good)).toBe(true);
     expect(m.isT({ ...good, at: { own: 1 } })).toBe(false);
-    expect(m.checkT({ ...good, extra: { a: "x" } }).error.head.path).toBe(`$.extra["a"]`);
+    expect(m.checkT({ ...good, extra: { a: "x" } }).error.head.path).toEqual(["extra", "a"]);
     expect(() => m.assertT({ ...good, tags: [1] })).toThrow(/Validation failed/);
   });
 
@@ -779,6 +716,35 @@ describe("generated code", () => {
     expect(m.g(value)).toBe(true);
     expect(m.g(wrong)).toBe(false);
     expect(m.v(value)).toEqual({ value });
-    expect(m.v(wrong).error.head.path).toBe("$" + ".b".repeat(10) + ".x");
+    expect(m.v(wrong).error.head.path).toEqual([...Array(10).fill("b"), "x"]);
+  });
+
+  it("copies a path only for an error, however deep the value is", () => {
+    const { checkList, isList } = build("deepList");
+    const DEPTH = 1000;
+    const list = (n: unknown) => {
+      let l: unknown = null;
+      for (let i = 0; i < DEPTH; i++) l = { n, next: l };
+      return l;
+    };
+    const copies = (value: unknown) => {
+      const spread = vi.spyOn(Array.prototype, Symbol.iterator);
+      const result = checkList(value);
+      const { length } = spread.mock.calls;
+      spread.mockRestore();
+      return { length, result };
+    };
+    const good = list(1);
+    expect(copies(good)).toEqual({ length: 0, result: { value: good } });
+
+    const bad = list("1");
+    expect(isList(bad)).toBe(false);
+    const { length, result } = copies(bad);
+    expect(length).toBe(DEPTH);
+    let depth = 0;
+    for (let e = result.error; e !== null; e = e.tail) {
+      expect(e.head.path).toEqual([...Array(depth++).fill("next"), "n"]);
+    }
+    expect(depth).toBe(DEPTH);
   });
 });

@@ -142,24 +142,26 @@ const eqPointNaN = makeEq<Point>(
 
 ## Instances
 
-| Type                                               | Instances                                                | From                               |
-| -------------------------------------------------- | -------------------------------------------------------- | ---------------------------------- |
-| `A[]`, `readonly A[]`                              | `arraySeqOf()`, `readonlyArraySeqOf()`                   | `@typesugar/collections`           |
-| `string`                                           | `stringSeq`, by UTF-16 code unit                         | `@typesugar/collections`           |
-| `Set<K>`                                           | `nativeSetLike()`, `nativeMutableSetLike()`              | `@typesugar/collections`           |
-| `ReadonlySet<K>`                                   | `readonlySetLike()`                                      | `@typesugar/collections`           |
-| `Map<K, V>`                                        | `nativeMapLike()`, `nativeMutableMapLike()`              | `@typesugar/collections`           |
-| `ReadonlyMap<K, V>`                                | `readonlyMapLike()`                                      | `@typesugar/collections`           |
-| `HashSet<K>`                                       | `hashSetLike()`, `hashMutableSetLike()`                  | `@typesugar/collections`           |
-| `HashMap<K, V>`                                    | `hashMapLike()`, `hashMutableMapLike()`                  | `@typesugar/collections`           |
-| [Immutable.js](https://immutable-js.com) `List<A>` | `listSeq()`                                              | `@typesugar/collections/immutable` |
-| `Set<K>`                                           | `immutableSetLike()`, `immutablePersistentSetLike()`     | `@typesugar/collections/immutable` |
-| `OrderedSet<K>`                                    | `orderedSetLike()`, `orderedPersistentSetLike()`         | `@typesugar/collections/immutable` |
-| `Map<K, V>`                                        | `immutableMapLike()`, `immutablePersistentMapLike()`     | `@typesugar/collections/immutable` |
-| `MapOf<R>`, the type of `Map({ ann: 3 })`          | `immutableMapOfLike()`, `immutablePersistentMapOfLike()` | `@typesugar/collections/immutable` |
-| `OrderedMap<K, V>`                                 | `orderedMapLike()`, `orderedPersistentMapLike()`         | `@typesugar/collections/immutable` |
+| Type                                               | Instances                                            | From                               |
+| -------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- |
+| `A[]`, `readonly A[]`                              | `arraySeqOf()`, `readonlyArraySeqOf()`               | `@typesugar/collections`           |
+| `string`                                           | `stringSeq`, by UTF-16 code unit                     | `@typesugar/collections`           |
+| `Set<K>`                                           | `nativeSetLike()`, `nativeMutableSetLike()`          | `@typesugar/collections`           |
+| `ReadonlySet<K>`                                   | `readonlySetLike()`                                  | `@typesugar/collections`           |
+| `Map<K, V>`                                        | `nativeMapLike()`, `nativeMutableMapLike()`          | `@typesugar/collections`           |
+| `ReadonlyMap<K, V>`                                | `readonlyMapLike()`                                  | `@typesugar/collections`           |
+| `HashSet<K>`                                       | `hashSetLike()`, `hashMutableSetLike()`              | `@typesugar/collections`           |
+| `HashMap<K, V>`                                    | `hashMapLike()`, `hashMutableMapLike()`              | `@typesugar/collections`           |
+| [Immutable.js](https://immutable-js.com) `List<A>` | `listSeqOf()`                                        | `@typesugar/collections/immutable` |
+| `Set<K>`                                           | `immutableSetLike()`, `immutablePersistentSetLike()` | `@typesugar/collections/immutable` |
+| `OrderedSet<K>`                                    | `orderedSetLike()`, `orderedPersistentSetLike()`     | `@typesugar/collections/immutable` |
+| `Map<K, V>`                                        | `immutableMapLike()`, `immutablePersistentMapLike()` | `@typesugar/collections/immutable` |
+| `MapOf<R>`, the type of `Map({ ann: 3 })`          | `immutableMapOfLike()`                               | `@typesugar/collections/immutable` |
+| `OrderedMap<K, V>`                                 | `orderedMapLike()`, `orderedPersistentMapLike()`     | `@typesugar/collections/immutable` |
 
 `immutable` is an optional peer dependency: install version 5 to use that entry.
+
+The type `MapOf<R>` says which keys the map has and the type of each one's value. `filterEntries` and `mapValues` return that same type, even when a key is gone or its value has another type. Before calling them, give the map the type `Map<K, V>`: `const scores: Map<string, number> = Map({ ann: 3 })`.
 
 An instance for another library is an object with the methods above. This one is for Effect's `HashSet`:
 

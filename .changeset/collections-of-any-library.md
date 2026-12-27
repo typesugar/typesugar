@@ -32,4 +32,4 @@ Deprecated, and gone in 0.7.0: `forEach`, `toArray`, `find`, `exists`, `forAll`,
 - `arrayIterableOnce`, `arrayIterable` and `stringIterable` can only be passed to them. They have no `fold` or `iterator` any more.
 - A string is walked by character, not by UTF-16 code unit: `count("💩")` is 1 and was 2. `sorted` does so too.
 
-`drop(xs, -1)` gives all elements. It gave an extra `undefined` first.
+`drop(xs, -1)` gives all elements. It gave an extra `undefined` first. A fraction is cut off: `take(xs, 1.5)` gives one element and gave two.
