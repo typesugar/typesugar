@@ -222,7 +222,8 @@ const isGiven = ({ goal, to = "", isDeclared }: Case): boolean =>
 
 /**
  * Where else the second type of a `Make` can come from. Nobody gives an empty value here, so
- * a `null` is wanted as if it were written in a `summon`. `declare` is the text of a function
+ * a `null` is wanted as if it were written in a `summon`. It only chooses between several: the one
+ * instance for the first type is in the call when TypeScript checks it (PEP-076). `declare` is the text of a function
  * for the second type `to`, and `call` that of a constant for it.
  */
 const ORIGINS = {
@@ -285,6 +286,8 @@ const applied = (tc: Typeclass, type: string, to = "number"): string =>
   OF_TWO.has(tc) ? `${tc}<${type}, ${to}>` : `${tc}<${type}>`;
 /** What the programs ask a `Make` to give. A call can infer the last two from an empty value. */
 const GIVEN = ["number", "void", "null", "undefined"] as const;
+/** The second type of a `Make` that nothing says. */
+const ANY = "?";
 const EMPTY: ReadonlySet<string> = new Set(["null", "undefined"]);
 /** Whose methods take an `A` and never give one back, so that `Eq<string>` serves an enum of strings too. */
 const ONLY_TAKES: ReadonlySet<Typeclass> = new Set(["Eq", "Near", "Make"]);
@@ -635,7 +638,7 @@ export class Judge {
   findMaker(goal: string, to: string, all: readonly Placed[], isInferred: boolean): Verdict {
     // A method that gives a number can stand for one that gives nothing. What gives a number
     // doesn't give a null, but serves a call that was only given one, as `parseOr("a b", [])` is.
-    const serves = to === "void" || (isInferred && EMPTY.has(to));
+    const serves = to === "void" || to === ANY || (isInferred && EMPTY.has(to));
     const fitting = all.filter((i) => this.fits(goal, i.shape, "Make") && (i.to === to || serves));
     const isBetterFor = (a: Placed, b: Placed): boolean => {
       const [x, y] = [a, b].map((i) => this.fits(goal, i.shape, "Make") === "own");
@@ -1022,7 +1025,9 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
             ...(isInferred(c) ? { inferred } : {}),
             ...(isGiven(c) ? { given: verdictOf(judge, c, placed, true) } : {}),
             ...(hasOrigins(c)
-              ? Object.fromEntries(ORIGIN_NAMES.map((origin) => [origin, summoned]))
+              ? Object.fromEntries(
+                  ORIGIN_NAMES.map((o) => [o, originVerdictOf(judge, c, placed, o, summoned)])
+                )
               : {}),
             ...derived,
           }),
@@ -1048,7 +1053,10 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
         : (output.get(use) ?? "nothing");
       // Deriving a copy, with TS9009, is what a use does when it finds no instance. What it says is of the copy.
       const isCopy = made.startsWith("({");
-      const found = failed ?? (isCopy ? `no ${applied(typeclass, goal, to)}` : made);
+      const isRefused = raw.some((message) => message.includes("[TS9014]"));
+      const found = isRefused
+        ? REFUSED
+        : (failed ?? (isCopy ? `no ${applied(typeclass, goal, to)}` : made));
       const said = plain([found, ...(isCopy ? [] : more.sort())].join(" | "));
       // Without `strictNullChecks` TypeScript prints `string` for `string | null`.
       const text = (t: string): string =>
@@ -1070,6 +1078,9 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
     });
   });
 }
+
+/** TS9014, in the judge's words. */
+const REFUSED = "an argument of another type";
 
 /** The engine's words, in the judge's. */
 function plain(answer: string): string {
@@ -1115,6 +1126,21 @@ function verdictOf(
     ? judge.makerSurprises(found, to, placed, isInferred)
     : judge.surprises(found, tc, placed);
   return [textOf(found, isGeneric), ...[...new Set(surprises)].sort()].join(" | ");
+}
+
+/** What a call for `origin` gets, where a `summon` of the same type gets `summoned`. */
+function originVerdictOf(
+  judge: Judge,
+  c: Case,
+  placed: readonly Placed[],
+  origin: Origin,
+  summoned: string
+): string {
+  if (!summoned.startsWith("no ")) return summoned;
+  const open = verdictOf(judge, { ...c, to: ANY }, placed);
+  if (open.startsWith("no ")) return summoned;
+  // The callback is an argument, which can be of another type than the instance.
+  return origin === "byCallback" && !open.includes(" both fit ") ? REFUSED : open;
 }
 
 function derivedVerdictOf(
