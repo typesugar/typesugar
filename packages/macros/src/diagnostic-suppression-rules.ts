@@ -166,8 +166,8 @@ function isRewrittenMethodCall(
 ): boolean {
   const propertyName = propAccess.name.text;
   const receiver = propAccess.expression;
-  // No value that a function can be given: the call is left as it is.
-  if (receiver.kind === ts.SyntaxKind.SuperKeyword) return false;
+  // `super` is no value that a function can be given. An instance's method gets `this`.
+  const isSuper = receiver.kind === ts.SyntaxKind.SuperKeyword;
   let receiverType: ts.Type;
   try {
     receiverType = linkedType(checker, propAccess, checker.getTypeAtLocation(receiver));
@@ -210,6 +210,7 @@ function isRewrittenMethodCall(
     warn: (_node, message) => reportCheckerFailure("ExtensionMethodCall", message),
   };
   if (
+    !isSuper &&
     findLocalExtensionMatches(env, propAccess, propertyName, receiverType, argumentCount).length
   ) {
     return true;
@@ -217,6 +218,7 @@ function isRewrittenMethodCall(
 
   // 2. Import-scoped resolution: scan imports for a matching function.
   if (
+    !isSuper &&
     resolveExtensionFromImports(
       sourceFile,
       propertyName,

@@ -49,4 +49,36 @@ void labelNote;`;
       expect(await errorsIn("optional", { "main.ts": main })).toEqual(["main.ts(9) TS2722"]);
     }
   );
+
+  it(
+    "gives none for `super`, but where only a function has the method",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const lib = `import "typesugar/required";
+export class Base { constructor(readonly n: number) {} }
+/** @derive(Eq) */ export class Derived { constructor(readonly n: number) {} }
+export class Own { equals(o: Own): boolean { return o === this; } }
+export function twice(b: Base): number { return b.n * 2; }
+import type { Eq } from "typesugar";
+export type _ = Eq<string>;`;
+      const main = `import "typesugar/required";
+import "@typesugar/std/syntax/eq";
+import type { Eq } from "typesugar";
+import { Base, Derived, Own, twice } from "./lib.js";
+/** @impl */ const eqBase: Eq<Base> = { equals: () => true, notEquals: () => false };
+/** @extension */ function thrice(b: Base): number { return b.n * 3; }
+void [eqBase, twice, thrice];
+export class A extends Base { same(o: Base): boolean { return super.equals(o); } }
+export class B extends Derived { same(o: Derived): boolean { return super.equals(o); } }
+export class C extends Own { same(o: Own): boolean { return super.equals(o); } }
+export class D extends Own { same(): boolean { return super.equals(1); } }
+export class E extends Base { more(): number { return super.twice(); } }
+export class F extends Base { more(): number { return super.thrice(); } }`;
+      expect(await errorsIn("super", { "lib.ts": lib, "main.ts": main })).toEqual([
+        "main.ts(11) TS2345",
+        "main.ts(12) TS2339",
+        "main.ts(13) TS2339",
+      ]);
+    }
+  );
 });
