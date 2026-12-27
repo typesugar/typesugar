@@ -177,6 +177,13 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       7,
     ],
     [
+      "a macro that is a member of an imported object, under another name",
+      `import { config as settings } from "typesugar";
+       ${CODEC}const codec: Codec<number> = { enc: (n: number): number => n + settings.when("no.such.setting", 1, 2) };
+       function run() { return codec.enc(4); }`,
+      6,
+    ],
+    [
       "a call through .call() that leaves out an = implicit() argument",
       `${SIZE}${CODEC}function sizeOf<A>(a: A, S: Size<A> = implicit()): number { return S.size(a); }
        const codec: Codec<string> = { enc: (s: string): number => sizeOf.call(null, s) };
