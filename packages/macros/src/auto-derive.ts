@@ -134,6 +134,8 @@ import { keptBy } from "./supposed.js";
 import { primitiveKindOf } from "./type-matching.js";
 import {
   sameTypeclassRef,
+  STD_EQ,
+  STD_HASH,
   typeclassCacheKey,
   typeclassRefOf,
   type TypeclassArg,
@@ -1763,9 +1765,7 @@ function extractMetaFromSymbol(
 // ============================================================================
 
 /** std's typeclasses the built-in strategies look up field instances of. */
-const STD_EQ = stdTypeclass("Eq");
 const STD_ORD = stdTypeclass("Ord");
-const STD_HASH = stdTypeclass("Hash");
 const STD_CLONE = stdTypeclass("Clone");
 const STD_SHOW = stdTypeclass("Show");
 const STD_SEMIGROUP = stdTypeclass("Semigroup");

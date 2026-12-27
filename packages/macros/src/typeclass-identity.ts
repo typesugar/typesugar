@@ -75,6 +75,10 @@ export function instanceTypeclassRef(instance: {
   };
 }
 
+/** std's typeclasses that have to agree on which values are equal, by `(module, name)`. */
+export const STD_EQ = { module: "@typesugar/std", name: "Eq" } satisfies TypeclassRef;
+export const STD_HASH = { module: "@typesugar/std", name: "Hash" } satisfies TypeclassRef;
+
 /**
  * std's do-notation typeclasses, by `(module, name)`: `seq:`/`yield:` and
  * `par:` look up instances of these declarations (an fp or user typeclass that

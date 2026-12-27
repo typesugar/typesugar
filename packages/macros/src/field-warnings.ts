@@ -33,7 +33,7 @@ import {
   stepNotes,
 } from "./instance-messages.js";
 import { findShippedInstance, instancesInScope } from "./instance-resolver.js";
-import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import { sameTypeclassRef, STD_EQ, STD_HASH, type TypeclassRef } from "./typeclass-identity.js";
 
 /** How the messages say that a typeclass's instance handles a field. Only words: by its name. */
 const HANDLED: Partial<Record<string, string>> = {
@@ -342,26 +342,27 @@ function reportBroughtIn(
  */
 const derivedPairs = new WeakMap<
   object,
-  Map<ts.Type, Partial<Record<string, readonly FieldUse[]>>>
+  Map<ts.Type, { readonly eq?: readonly FieldUse[]; readonly hash?: readonly FieldUse[] }>
 >();
 
-/** TS9109: a type's `Eq` uses an instance for a field, and its `Hash` doesn't. */
+/** TS9109: a type's `Eq` uses an instance for a field, and its `Hash` doesn't. Both are std's, by declaration. */
 function reportHashApart(
   ctx: MacroContext,
   at: ts.Node,
-  { name }: TypeclassRef,
+  typeclass: TypeclassRef,
   type: ts.Type,
   uses: readonly FieldUse[]
 ): void {
-  if (name !== "Eq" && name !== "Hash") return;
+  const isEq = sameTypeclassRef(typeclass, STD_EQ);
+  if (!isEq && !sameTypeclassRef(typeclass, STD_HASH)) return;
   const pairs = derivedPairs.get(ctx) ?? new Map();
   derivedPairs.set(ctx, pairs);
-  const pair = { ...pairs.get(type), [name]: uses };
+  const pair = { ...pairs.get(type), ...(isEq ? { eq: uses } : { hash: uses }) };
   pairs.set(type, pair);
-  if (!pair.Eq || !pair.Hash) return;
+  if (!pair.eq || !pair.hash) return;
   const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.found.instance.isStd);
-  const hashed = new Set(own(pair.Hash).map((u) => u.field));
-  for (const group of byInstance(own(pair.Eq).filter((u) => !hashed.has(u.field)))) {
+  const hashed = new Set(own(pair.hash).map((u) => u.field));
+  for (const group of byInstance(own(pair.eq).filter((u) => !hashed.has(u.field)))) {
     const types = new Set(group.map((u) => `a Hash<${fieldTypeText(ctx, u)}>`));
     const each = types.size > 1 ? ", each" : "";
     ctx
