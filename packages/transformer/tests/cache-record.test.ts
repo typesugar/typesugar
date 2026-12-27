@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
+import { VirtualCompilerHost } from "../src/virtual-host.js";
 import { stableStringify } from "../src/result-record.js";
 import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 
@@ -584,6 +585,24 @@ describe("installed packages", () => {
       const later = pipeline.getCacheKey();
       expect(later).not.toBe(key);
       expect(pipeline.getCacheKey()).toBe(later);
+    });
+
+    it("an import that a pattern gives the types of isn't looked up for the key, unless it gives any", () => {
+      const p = project(
+        {
+          "src/main.ts": `import icon from "icons/a.svg";\nimport { b } from "@acme/b";\n`,
+          "src/env.d.ts": `declare module "*.svg" {\n  const url: string;\n  export default url;\n}\ndeclare module "@acme/*";\n`,
+        },
+        {},
+        unlisted
+      );
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      pipeline.getProgram();
+      pipeline.getCacheKey();
+      const lookedUp = vi.spyOn(VirtualCompilerHost.prototype, "resolveNow");
+      onTestFinished(() => lookedUp.mockRestore());
+      pipeline.getCacheKey();
+      expect(new Set(lookedUp.mock.calls.map(([, spec]) => spec))).toEqual(new Set(["@acme/b"]));
     });
 
     it.each([

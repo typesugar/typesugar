@@ -1366,8 +1366,8 @@ export class TransformationPipeline {
   private isOutOfProjectPipeline = false;
   /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
   private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
-  /** The {@link ambientModules} of the Program they were read from */
-  private ambient: { program: ts.Program | null; names: ReadonlySet<string> } | undefined;
+  /** The {@link ambientModules} of the Program they were read from. */
+  private ambient: (AmbientModules & { program: ts.Program | null }) | undefined;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -3176,7 +3176,7 @@ export class TransformationPipeline {
           if (!givesNoTypes(pathOf(given.module))) continue;
         }
         // Node's own modules, mostly. TypeScript takes these before a file of that name.
-        if (given && !given.module && this.ambientModules().has(spec)) continue;
+        if (given && !given.module && this.ambientModules().names.has(spec)) continue;
         const asked = placeOf(file, spec, mode);
         let now = resolved.get(asked);
         if (now === undefined) {
@@ -3275,7 +3275,7 @@ export class TransformationPipeline {
       const untypedOf = (files: readonly string[]): ResolvedImport[] =>
         files
           .flatMap((f) => this.importsOf(f))
-          .filter(([, spec, to]) => givesNoTypes(to) && !this.ambientModules().has(spec));
+          .filter(([, spec, to]) => givesNoTypes(to) && !this.isDeclared(spec));
       const ofPackages = this.thatCanMove(
         untypedOf(others.filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? "")))
       );
@@ -3302,21 +3302,38 @@ export class TransformationPipeline {
     return { own, others };
   }
 
-  /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
-  private ambientModules(): ReadonlySet<string> {
+  /** Does a file of the Program declare what `spec` gives, such as `declare module "*.svg" {…}`? */
+  private isDeclared(spec: string): boolean {
+    const { names, patterns } = this.ambientModules();
+    return (
+      names.has(spec) ||
+      patterns.some(
+        ([start, end]) =>
+          spec.length >= start.length + end.length && spec.startsWith(start) && spec.endsWith(end)
+      )
+    );
+  }
+
+  /** The modules that a file of the Program declares (`declare module "fs"`). Found once per Program. */
+  private ambientModules(): AmbientModules {
     if (this.ambient?.program !== this.program) {
       const names = new Set<string>();
+      const patterns: [string, string][] = [];
       for (const file of this.program?.getSourceFiles() ?? []) {
         if (ts.isExternalModule(file)) continue; // There it only adds to a module.
         for (const statement of file.statements) {
           if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
-            names.add(statement.name.text);
+            const { text } = statement.name;
+            names.add(text);
+            const [start, end] = text.split("*");
+            // Without a body it gives `any`, which a package that arrives later doesn't.
+            if (end !== undefined && statement.body) patterns.push([start, end]);
           }
         }
       }
-      this.ambient = { program: this.program, names };
+      this.ambient = { program: this.program, names, patterns };
     }
-    return this.ambient!.names;
+    return this.ambient!;
   }
 
   /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
@@ -3445,6 +3462,12 @@ interface Behind {
 }
 
 const behindAllOf = new WeakMap<ts.Program, Behind>();
+
+interface AmbientModules {
+  readonly names: ReadonlySet<string>;
+  /** What is before and after the `*` of each name with one, if its declaration has a body. */
+  readonly patterns: readonly (readonly [string, string])[];
+}
 
 /** {@link TransformationPipeline.untypedImports} */
 type UntypedImports = Record<"ofPackages" | "all", readonly ResolvedImport[]>;
