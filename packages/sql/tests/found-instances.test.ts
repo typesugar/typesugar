@@ -5,8 +5,6 @@ import * as drizzle from "drizzle-orm/better-sqlite3";
 import * as columns from "drizzle-orm/sqlite-core";
 import * as kysely from "kysely";
 import { PGlite } from "@electric-sql/pglite";
-import * as pgEntry from "../src/drivers/pg.js";
-import * as mysqlEntry from "../src/drivers/mysql2.js";
 import * as betterEntry from "../src/drivers/better-sqlite3.js";
 import * as nodeEntry from "../src/drivers/node-sqlite.js";
 import * as pgliteEntry from "../src/drivers/pglite.js";
@@ -21,8 +19,6 @@ const modules = {
   "drizzle-orm/better-sqlite3": drizzle,
   "drizzle-orm/sqlite-core": columns,
   kysely,
-  "@typesugar/sql/pg": pgEntry,
-  "@typesugar/sql/mysql2": mysqlEntry,
   "@typesugar/sql/better-sqlite3": betterEntry,
   "@typesugar/sql/node-sqlite": nodeEntry,
   "@typesugar/sql/pglite": pgliteEntry,
@@ -70,7 +66,7 @@ describe("the instance for a driver's own client", () => {
       { strict: true }
     );
     expect(errors).toEqual([]);
-    expect(code).toMatch(new RegExp(`Transactor\\.${method}\\(client, ${instance}\\)`));
+    expect(code).toContain(`Transactor.${method}(client, ${instance})`);
   });
 });
 
@@ -110,33 +106,28 @@ describe("the instance for another library's query", () => {
 });
 
 describe("where there is no instance", () => {
-  const errorsOf = (body: string, imports = `import "@typesugar/sql/pg";`) =>
-    expand(
+  it.each([
+    ["a pool as a connection", "fromConnection", "Pool", "pg", "Connection<Pool>"],
+    ["a connection as a pool", "fromPool", "Client", "pg", "ConnectionPool<Client>"],
+    // Its types allow it: a mysql2 pool has all that a connection has.
+    ["a mysql2 pool as one", "fromConnection", "MysqlPool", "mysql2", "Connection<Pool>"],
+    ["a class of one's own", "fromConnection", "Own", "pg", "Connection<Own>"],
+    ["a client of type any", "fromConnection", "any", "pg", "Connection<any>"],
+    ["a pool of type any", "fromPool", "any", "pg", "ConnectionPool<any>"],
+    ["an entry that isn't imported", "fromPool", "Pool", "mysql2", "ConnectionPool<Pool>"],
+    ["a query that nobody knows", "fromQueryable", "Own", "kysely", "Queryable<Own>"],
+  ])("reports %s", (_, method, type, entry, missing) => {
+    const from = method === "fromQueryable" ? "ConnectionIO" : "Transactor";
+    const { errors } = expand(
       `import type { Client, Pool } from "pg";
        import type { Pool as MysqlPool } from "mysql2/promise";
        import { ConnectionIO, Transactor } from "@typesugar/sql";
-       ${imports}
-       ${body}`,
+       import "@typesugar/sql/${entry}";
+       interface Own { mine: true }
+       export const f = (it: ${type}) => ${from}.${method}(it);`,
       { strict: true }
-    ).errors;
-
-  it.each([
-    ["a pool as a connection", `(it: Pool) => Transactor.fromConnection(it)`],
-    ["a connection as a pool", `(it: Client) => Transactor.fromPool(it)`],
-    ["a class of one's own", `(it: { mine: true }) => Transactor.fromConnection(it)`],
-    ["a query that nobody knows", `(it: { mine: true }) => ConnectionIO.fromQueryable(it)`],
-  ])("reports %s", (_, value) => {
-    expect(errorsOf(`export const f = ${value};`).join()).toMatch(/instance/);
-  });
-
-  it("reports a mysql2 pool as a connection, though its types allow it", () => {
-    const f = `export const f = (it: MysqlPool) => Transactor.fromConnection(it);`;
-    expect(errorsOf(f, `import "@typesugar/sql/mysql2";`).join()).toMatch(/instance/);
-  });
-
-  it("reports an entry that isn't imported", () => {
-    const f = `export const f = (it: Pool) => Transactor.fromPool(it);`;
-    expect(errorsOf(f, "").join()).toMatch(/instance/);
+    );
+    expect(errors).toEqual([expect.stringContaining(`No instance found for \`${missing}\``)]);
   });
 });
 
@@ -171,5 +162,44 @@ describe("what is passed by hand", () => {
     expect(code).toContain("Transactor.fromConnection(it);");
     expect(code).toContain("Transactor.fromPool(it);");
     expect(code).toContain('ConnectionIO.fromQueryable("q", own)');
+  });
+
+  // remove-in 0.7.0: with DbConnection
+  it.each([
+    ["an object", "adapter"],
+    ["a class without a savepoint", "new Adapter()"],
+    ["a class whose rows are any[], as pg's are", "new AnyRows()"],
+    ["a class that says it is one", "new Declared()"],
+  ])("stays: an adapter that is %s", (_, adapter) => {
+    const code = unchanged(`
+      class Adapter {
+        async query(sql: string, params: readonly unknown[]): Promise<Record<string, unknown>[]> { return []; }
+        async execute(sql: string, params: readonly unknown[]) { return 0; }
+        async begin() {}
+        async commit() {}
+        async rollback() {}
+      }
+      class AnyRows extends Adapter {
+        async query(sql: string, params: readonly unknown[]): Promise<any[]> { return []; }
+      }
+      class Declared extends Adapter implements DbConnection {}
+      const { query, execute, begin, commit, rollback } = new AnyRows();
+      const adapter = { query, execute, begin, commit, rollback };
+      const it = ${adapter};
+      const pool = { connect: async () => it, release: async () => {} };
+      class Pool {
+        async connect() { return it; }
+        async release(connection: DbConnection) {}
+      }
+      export const all = [
+        Transactor.fromConnection(it),
+        Transactor.fromConnection(it, { dialect: "mysql" }),
+        Transactor.fromPool(pool),
+        Transactor.fromPool(new Pool()),
+        Transactor.fromPool({ connect: async () => it, release: async (lent) => lent.commit() }),
+      ];`);
+    expect(code).toContain("Transactor.fromConnection(it),");
+    expect(code).toContain("Transactor.fromPool(pool),");
+    expect(code).toContain("Transactor.fromPool(new Pool()),");
   });
 });
