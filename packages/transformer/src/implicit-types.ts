@@ -62,7 +62,6 @@ function implicitType(checker: ts.TypeChecker, param: ts.ParameterDeclaration): 
 function hasNull(checker: ts.TypeChecker, node: ts.TypeNode): boolean {
   if (ts.isParenthesizedTypeNode(node)) return hasNull(checker, node.type);
   if (ts.isUnionTypeNode(node)) return node.types.some((part) => hasNull(checker, part));
-  if (ts.isLiteralTypeNode(node)) return node.literal.kind === ts.SyntaxKind.NullKeyword;
   const type = checker.getTypeFromTypeNode(node);
   return (type.isUnion() ? type.types : [type]).some((t) => t.flags & ts.TypeFlags.Null);
 }
