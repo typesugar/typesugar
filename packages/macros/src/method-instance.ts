@@ -563,8 +563,11 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
     : (use.types ?? [type]);
-  // For `this`, it found what the class derives, and no constant.
-  const derived = type === receiver.type ? undefined : typeclassesDerivedBy(ctx, type);
+  const extension = calledExtension(before, use.at, method, asked, argumentCount);
+  // For `this`, it found no constant, and what the class derives only after an extension.
+  const isThis = type !== receiver.type;
+  const isExtensionFirst = isThis && !!extension && !hasOwnMethod(checker, receiver.type, method);
+  const derived = isThis ? typeclassesDerivedBy(ctx, type) : undefined;
   return {
     method,
     receiver,
@@ -572,7 +575,9 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     argumentCount,
     typeclasses: getTypeclassesDeclaringMethod(program, method)
       .map((c) => c.typeclass)
-      .filter((tc) => (isExtend || active.has(tc)) && (!derived || derived.has(tc))),
+      .filter(
+        (tc) => (isExtend || active.has(tc)) && !isExtensionFirst && (!derived || derived.has(tc))
+      ),
     types: written
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
@@ -581,7 +586,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     isOwn:
       (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
-    extension: calledExtension(before, use.at, method, asked, argumentCount),
+    extension,
     again: () => instancesForMethod(ctx, use),
   };
 }

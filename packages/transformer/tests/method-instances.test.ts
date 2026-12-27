@@ -1161,6 +1161,16 @@ export const is = new Money(5).uses(new Money(5));`,
     ]);
   });
 
+  // remove-in 0.7.0: this, with TS9054
+  it("says that `extend` called an extension before what the class derives", () => {
+    const show = `/** @extension */ function show(x: { cents: number }) { return "ext " + x.cents; }`;
+    const derived = transformAll(main("/** @derive(Show) */", "", show, "extend(this).show()"));
+    expect(run(derived.code, "main.ts", PACKAGES).is).toEqual(["Money(cents = 5)"]);
+    expect(derived.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Show. typesugar 0.5 called the function show"),
+    ]);
+  });
+
   it("runs a generic instance, which can lack its part", () => {
     const box = (instance: string): Files => ({
       "main.ts": `import type { Show } from "@typesugar/std";
