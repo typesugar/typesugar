@@ -60,9 +60,10 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
 type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
 
 /**
- * An error for each operator of `written.file` that a typeclass has only by the types of `derived`:
- * the same file with what the derives make in it, which the macros don't have. They left `V(1) + V(2)`
- * and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
+ * An error for each operator of `written.file` that the macros would have rewritten in another way
+ * with the types of `derived`: the same file with what the derives make in it, which they don't have.
+ * They left `V(1) + V(2)` and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
+ * And `V(1)` is `any` to them: it fits as an operand of any type, and as an argument of any overload.
  */
 export function leftOperators(
   written: { readonly program: ts.Program; readonly file: ts.SourceFile },
@@ -74,9 +75,9 @@ export function leftOperators(
   }
 ): ts.Diagnostic[] {
   const { file } = written;
-  const operandsOf = operatorTypeclassesIn(derived.program, derived.file);
-  if (!operandsOf || isUnchecked(file, written.program.getCompilerOptions())) return [];
-  const operandsAsWritten = operatorTypeclassesIn(written.program, file);
+  const typeclassOf = operatorTypeclassesIn(derived.program, derived.file);
+  if (!typeclassOf || isUnchecked(file, written.program.getCompilerOptions())) return [];
+  const typeclassAsWritten = operatorTypeclassesIn(written.program, file);
   const operationsIn = (from: ts.SourceFile): Operation[] => {
     const found: Operation[] = [];
     forEachDescendant(from, (n) => {
@@ -86,16 +87,21 @@ export function leftOperators(
   };
   const typed = operationsIn(derived.file).filter(derived.isWritten);
   const left = operationsIn(file).flatMap((operation, i) => {
-    const operands = operandsOf(typed[i]);
-    return operands && !operandsAsWritten?.(operation) ? [{ operation, operands }] : [];
+    const typeclass = typeclassOf(typed[i]);
+    const asWritten = typeclassAsWritten?.(operation);
+    // Rewritten as it should be, or reported by the rewrite.
+    if (!typeclass || (asWritten && (!asWritten.calls || asWritten.calls === typeclass.calls))) {
+      return [];
+    }
+    return [{ operation, ...typeclass }];
   });
   const checker = derived.program.getTypeChecker();
   // As TypeScript does: `number`, not `5`.
   const nameOf = (type: ts.Type) => checker.typeToString(checker.getBaseTypeOfLiteralType(type));
   const advice =
-    `typesugar didn't call the instance's method for this operator: ${TYPE_COMES_LATER}. Give the ` +
-    `value a type annotation, or put it in a variable that has one.`;
-  return left.flatMap(({ operation, operands }) => {
+    `typesugar couldn't call the right instance's method for this operator: ${TYPE_COMES_LATER}. Give ` +
+    `the value a type annotation, or put it in a variable that has one.`;
+  return left.flatMap(({ operation, operands, calls }) => {
     const isBinary = ts.isBinaryExpression(operation);
     // Of `a + b + c`, the inner one says it.
     const parts: ts.Node[] = isBinary
@@ -115,7 +121,8 @@ export function leftOperators(
         `Operator '${ts.tokenToString(operator)}' cannot be applied to ` +
         `type${isBinary ? "s" : ""} ${types}.`,
     };
-    return [withAdvice(error, advice)];
+    // With an annotation too, `a + W(2)` would be an error.
+    return [calls ? withAdvice(error, advice) : error];
   });
 }
 

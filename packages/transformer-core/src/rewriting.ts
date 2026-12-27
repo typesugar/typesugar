@@ -93,7 +93,7 @@ import {
   type ConstructorRewrite,
   type MethodInlinePattern,
   extractTypeArgumentsContent,
-  cloneWithoutComments,
+  cloneMoved,
   rewrittenArgumentCount,
   eraseTo,
   skipErasures,
@@ -1557,8 +1557,8 @@ export function tryRewriteTypeclassOperator(
         ctx,
         node.operatorToken.kind as ts.BinaryOperator,
         methodAccess,
-        cloneWithoutComments(left),
-        cloneWithoutComments(right),
+        cloneMoved(left),
+        cloneMoved(right),
         nullableLeft,
         nullableRight
       ),
@@ -1566,8 +1566,8 @@ export function tryRewriteTypeclassOperator(
     );
   }
   const rewritten = factory.createCallExpression(methodAccess, undefined, [
-    cloneWithoutComments(left),
-    cloneWithoutComments(right),
+    cloneMoved(left),
+    cloneMoved(right),
   ]);
   return preserveSourceMap(rewritten, node);
 }
@@ -1766,8 +1766,8 @@ function buildNullSafeComparison(
   const param = (base: string) => (base === taken ? `${base}_` : base);
   const lName = inline ? undefined : param("l");
   const rName = inline ? undefined : param("r");
-  const l = (): ts.Expression => (lName ? f.createIdentifier(lName) : cloneWithoutComments(left));
-  const r = (): ts.Expression => (rName ? f.createIdentifier(rName) : cloneWithoutComments(right));
+  const l = (): ts.Expression => (lName ? f.createIdentifier(lName) : cloneMoved(left));
+  const r = (): ts.Expression => (rName ? f.createIdentifier(rName) : cloneMoved(right));
   const and = (a: ts.Expression, b: ts.Expression) =>
     f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b);
   const or = (a: ts.Expression, b: ts.Expression) =>
@@ -1984,7 +1984,7 @@ export function tryRewriteTypeclassUnaryOperator(
   const rewritten = factory.createCallExpression(
     factory.createPropertyAccessExpression(instanceRef, matched.method),
     undefined,
-    [cloneWithoutComments(operand)]
+    [cloneMoved(operand)]
   );
   return preserveSourceMap(rewritten, node);
 }

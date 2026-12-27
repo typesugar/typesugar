@@ -264,6 +264,7 @@ export {
   stripPositions,
   stripCommentsDeep,
   cloneWithoutPositions,
+  cloneMoved,
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,

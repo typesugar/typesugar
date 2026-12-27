@@ -126,6 +126,7 @@ export {
   checkWithDerivedCode,
   type CheckWithDerivedCodeResult,
   type HiddenDiagnostic,
+  type PlaceWithDerivedCode,
 } from "./derived-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { leftAsMethod, NO_SURE_VALUE, type LeftAsMethod } from "./left-method-calls.js";

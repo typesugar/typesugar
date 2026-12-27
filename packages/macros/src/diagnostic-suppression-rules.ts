@@ -78,6 +78,7 @@ import {
   PRIMITIVE_RESULT_OPERATORS,
   isDerivedFor,
   operandsOfTypeclass,
+  type TypeclassOperator,
   operatorRewriteResult,
   rewrittenOperandType,
   type OperatorChainHooks,
@@ -3977,7 +3978,7 @@ export function operatorTypeclassesIn(
   program: ts.Program,
   sourceFile: ts.SourceFile
 ):
-  | ((operation: ts.BinaryExpression | ts.PrefixUnaryExpression) => readonly ts.Type[] | undefined)
+  | ((operation: ts.BinaryExpression | ts.PrefixUnaryExpression) => TypeclassOperator | undefined)
   | undefined {
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;

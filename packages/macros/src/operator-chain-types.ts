@@ -569,17 +569,25 @@ export function operatorRewriteKind(
   return step && (step.resolved.binding ? "dictionary" : "instance");
 }
 
+/** An operator that an activated typeclass has. */
+export interface TypeclassOperator {
+  /** The types of its operands, as rewritten. */
+  readonly operands: readonly ts.Type[];
+  /** The method and instance that it is rewritten to call. Undefined if the rewrite reports it instead. */
+  readonly calls: string | undefined;
+}
+
 /**
- * The types of the operands by which an activated typeclass has the operator `node`: one that has an
- * instance for the (left) operand, or that its type derives. The rewrite calls the instance's method
- * there, or reports why it can't. It says nothing of an operator that no typeclass has.
+ * The operator `node`, if an activated typeclass has it: one that has an instance for the (left)
+ * operand, or that its type derives. The rewrite calls the instance's method there, or reports why it
+ * can't. It says nothing of an operator that no typeclass has.
  */
 export function operandsOfTypeclass(
   ctx: MacroContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
-): readonly ts.Type[] | undefined {
+): TypeclassOperator | undefined {
   if (activated.size === 0 || isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
   const isBinary = ts.isBinaryExpression(node);
   const op = isBinary
@@ -596,9 +604,7 @@ export function operandsOfTypeclass(
       ? leftOperandType(ctx, node, activated, hooks)
       : checker.getTypeAtLocation(node.operand);
     if (!first || isPrimitiveByFlags(first)) return undefined;
-    const second = isBinary
-      ? (rightOperandType(ctx, node, activated, hooks) ?? checker.getTypeAtLocation(node.right))
-      : undefined;
+    const second = isBinary ? rightOperandType(ctx, node, activated, hooks) : undefined;
     const types = [
       first,
       ...(isBinary && second ? declaredDispatchTypes(ctx, node, first, second, hooks) : []),
@@ -608,11 +614,19 @@ export function operandsOfTypeclass(
     );
     const isDerived = (type: ts.Type) => isDerivedFor(ctx, type, candidates, failed);
     if (!hasInstance && !types.some(isDerived)) return undefined;
-    return second ? [first, second] : [first];
+    const step = isBinary
+      ? binaryOperatorStep(ctx, node, activated, hooks)
+      : unaryOperatorStep(ctx, node, activated, hooks);
+    return { operands: second ? [first, second] : [first], calls: step && calledBy(step) };
   } catch (error) {
     failed(error);
     return undefined;
   }
+}
+
+/** What `step` calls, by the name that the instance has at the use: that is one thing there, in any program. */
+function calledBy({ method, resolved }: Pick<OperatorRewriteStep, "method" | "resolved">): string {
+  return `${resolved.localName ?? resolved.exportName}.${method} of ${resolved.sourceModule}`;
 }
 
 /** Does `type`, by its declaration, derive a typeclass of `candidates`? By identity (PEP-060 item 13). */

@@ -47,6 +47,7 @@ import {
   checkSource,
   expandedCheckRegions,
   filterByRules,
+  mapDeclarationErrors,
   needsExpansion,
   notReportedAsWritten,
   onlyBlindSpots,
@@ -1024,11 +1025,9 @@ function build(options: CliOptions): void {
       host,
       expanded: expandedSources,
     });
-    for (const d of result.diagnostics) {
-      // In a file that the macros changed, it is in the text of the expansion.
-      const isExpanded = d.file && expandedSources.has(path.resolve(d.file.fileName));
-      declarationDiagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
-    }
+    const places = { program, expanded: expandedSources };
+    const asWritten = (ds: readonly ts.Diagnostic[]) => texts.diagnostics(ds);
+    declarationDiagnostics.push(...mapDeclarationErrors(result.diagnostics, places, asWritten));
     profiler.end("cli.build.declarations");
   };
 

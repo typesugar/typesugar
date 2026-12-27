@@ -41,6 +41,7 @@ import {
   type HiddenDiagnostic,
   leftAsMethod,
   NO_SURE_VALUE,
+  type PlaceWithDerivedCode,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
 import {
@@ -346,6 +347,19 @@ export function mapExpandedDiagnostics(
     mapped.push({ ...d, file: original, start, length: len });
   }
   return { mapped, unmapped, generated };
+}
+
+/**
+ * The errors of the declarations written from the expanded program (`emitExpandedDeclarations`), at
+ * their places as written. One in a statement that a macro made has none, and stays in the expansion.
+ */
+export function mapDeclarationErrors(
+  diagnostics: readonly ts.Diagnostic[],
+  params: Parameters<typeof mapExpandedDiagnostics>[1],
+  written: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[]
+): readonly ts.Diagnostic[] {
+  const { mapped, unmapped } = mapExpandedDiagnostics(diagnostics, params);
+  return [...written(mapped), ...unmapped];
 }
 
 /**
@@ -694,7 +708,7 @@ export function checkSource(params: {
   return {
     diagnostics: [...reported.filter(isElsewhere), ...params.tidy(checked.diagnostics)],
     suppressed: hidden,
-    blindSpots: expandedCheckRegions(hidden, program, { files, placeOf: checked.placeOf }),
+    blindSpots: expandedCheckRegions(hidden, program, { ...checked, files }),
   };
 }
 
@@ -719,13 +733,14 @@ export interface BlindSpots {
  * ({@link failsWhenRun}). The expansion can lose a part of its type (`Either<unknown, number>` for
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
- * And in a file of `derived`, where the macros had no type for some values, what they left as it was:
- * an extension called as a method, and a member of an `@opaque` type.
+ * And in a file of `derived`, where the macros had no type for some values, what they left as it was
+ * (an extension called as a method, a member of an `@opaque` type), and an argument of what only the
+ * macros know ({@link isGivenToAnother}), in a statement that has no error yet.
  */
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
   program: ts.Program,
-  derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
+  derived?: Pick<CheckWithDerivedCodeResult, "placeOf" | "diagnostics"> & {
     readonly files: ReadonlySet<string>;
   }
 ): BlindSpots {
@@ -742,6 +757,17 @@ export function expandedCheckRegions(
     if (rule === "ComprehensionBlock") withUntyped.add(file);
   }
   const checker = program.getTypeChecker();
+  /** Has the statement that `d` is in an error already? The rewrite moves one to another place in it. */
+  const isSaidBeside = ({ file: sf, start }: ts.Diagnostic): boolean => {
+    const statement = statementAround(deepestNodeAt(sf!, start!), sf!);
+    return derived!.diagnostics.some(
+      (said) =>
+        said.category === ts.DiagnosticCategory.Error &&
+        said.file === sf &&
+        statement.getStart(sf) <= said.start! &&
+        said.start! < statement.end
+    );
+  };
   return {
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
     covers(d) {
@@ -751,8 +777,9 @@ export function expandedCheckRegions(
       if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
       if ("leftAsMethod" in d && derived?.files.has(file)) return true;
       if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
-      if (!withMatch.has(file)) return false;
       const place = derived?.placeOf(d.file, start);
+      if (place && isGivenToAnother(d, place) && !isSaidBeside(d)) return true;
+      if (!withMatch.has(file)) return false;
       return place
         ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
         : isUntypedAsWritten(d, checker);
@@ -823,7 +850,10 @@ export function filterExpandedDiagnostics(
     }
   }
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
-  return reported.map((d) => (names.has(d) ? leftAsMethod(d, names.get(d)!) : d));
+  const checker = program.getTypeChecker();
+  return reported.map((d) =>
+    names.has(d) ? leftAsMethod(d, names.get(d)!) : withArgumentTypes(d, checker)
+  );
 }
 
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */
@@ -868,6 +898,70 @@ function isLeftCall(
 /** Is `d` about a method the value lacks when run: an extension, or one of an `@opaque` type? */
 function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
+}
+
+/** TypeScript's "Argument of type '{0}' is not assignable to parameter of type '{1}'." */
+const NOT_ASSIGNABLE_TO_PARAMETER = 2345;
+
+/** An error about an argument in the expansion. */
+interface AboutArgument extends ts.Diagnostic {
+  /** The types there of the call's arguments, up to that one. */
+  readonly argumentTypes: readonly string[];
+}
+
+/** As TypeScript writes it: a type of one program is never one of another. */
+function typeText(checker: ts.TypeChecker, node: ts.Node): string {
+  const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType;
+  return checker.typeToString(checker.getTypeAtLocation(node), undefined, flags);
+}
+
+function withArgumentTypes(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnostic {
+  const { file, start, length = 0, code } = d;
+  if (code !== NOT_ASSIGNABLE_TO_PARAMETER || !file || start === undefined) return d;
+  // TypeScript places it in the parentheses.
+  let node = widestNodeAt(file, start, start + length);
+  while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const { parent: call } = node;
+  if (!call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return d;
+  const given = call.arguments?.slice(0, call.arguments.indexOf(node as ts.Expression) + 1) ?? [];
+  return { ...d, argumentTypes: given.map((a) => typeText(checker, a)) } as AboutArgument;
+}
+
+/**
+ * Is `d` about an argument of a call that TypeScript didn't check at its `place` in the source with
+ * the derived code: of a method that it doesn't know, or with an instance that isn't there?
+ * `pick(V(1))` was that of the first overload to the macros, as `V(1)` was `any`, and so they called
+ * `W`'s instance with it, or gave that to an `= implicit()` parameter after it.
+ *
+ * The argument has to have the type there that it has in the expansion, which can lose one: what a
+ * comprehension gives is an `Either<unknown, number>` in it, for an `Either<string, number>`.
+ */
+function isGivenToAnother(
+  d: ts.Diagnostic,
+  { file, start, checker }: PlaceWithDerivedCode
+): boolean {
+  if (!("argumentTypes" in d)) return false;
+  const types = (d as AboutArgument).argumentTypes;
+  const isLast = (node: ts.Node) => typeText(checker, node) === types.at(-1);
+  for (let node = deepestNodeAt(file, start); !ts.isStatement(node); node = node.parent) {
+    const { parent } = node;
+    if (!parent) return false;
+    const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
+    const call = isReceiver && isCallee(parent) ? parent.parent : parent;
+    if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) continue;
+    const { expression, arguments: given = [] } = call;
+    if (expression !== node) {
+      const isKnown = checker.getResolvedSignature(call)?.declaration !== undefined;
+      if (!isKnown && isLast(node)) return true;
+      // The `ops` of `ops.same(p, q)` isn't given.
+      if (isReceiver) continue;
+      return false;
+    }
+    // The instance is after them.
+    const hasInstance = given.length > 0 && given.length < types.length;
+    if (hasInstance && given.every((a, i) => typeText(checker, a) === types[i])) return true;
+  }
+  return false;
 }
 
 /**

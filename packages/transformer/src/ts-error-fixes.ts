@@ -69,6 +69,9 @@ export function tsErrorFixes(
     : [];
 }
 
+const isBlock = (n: ts.Node): boolean =>
+  ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isSourceFile(n);
+
 /**
  * What typesugar can add to a TypeScript error that has no fix: `Point.Clone`
  * on a type of the file, whose `@derive(Clone)` makes that value, or another
@@ -86,7 +89,7 @@ export function tsErrorHelp(
   const file = program.getSourceFile(sourceFile.fileName);
   if (!file || !node || !ts.isIdentifier(node)) return undefined;
   const checker = program.getTypeChecker();
-  const isNamed = (s: ts.Node): boolean =>
+  const isNamed = (s: ts.Node): s is ts.DeclarationStatement =>
     (ts.isInterfaceDeclaration(s) ||
       ts.isTypeAliasDeclaration(s) ||
       (isClash && ts.isClassDeclaration(s))) &&
@@ -95,10 +98,16 @@ export function tsErrorHelp(
     // Not of one that is there without the derive.
     const asWritten = program.getSemanticDiagnostics(file);
     if (asWritten.some((d) => d.code === code && d.start === start)) return undefined;
-    // In a namespace or a function too.
+    // In a namespace or a function too: the type declared beside it, or in another block of the same
+    // namespace.
+    const name = nodeStartingAt(file, start);
+    const blockOf = (n: ts.Node | undefined) => ts.findAncestor(n?.parent, isBlock);
+    const symbol = name && checker.getSymbolAtLocation(name);
     const derived: string[] = [];
     forEachDescendant(file, (n) => {
-      if (isNamed(n)) derived.push(...deriveNamesOf(checker, n));
+      if (!isNamed(n)) return;
+      const isSame = symbol !== undefined && checker.getSymbolAtLocation(n.name!) === symbol;
+      if (isSame || blockOf(n) === blockOf(name)) derived.push(...deriveNamesOf(checker, n));
     });
     if (derived.length === 0) return undefined;
     return (

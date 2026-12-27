@@ -408,6 +408,23 @@ export function cloneWithoutComments<T extends ts.Node>(node: T): T {
 }
 
 /**
+ * {@link cloneWithoutComments} for the user's own code that a rewrite moves, `a` in `V.Eq.equals(a, b)`:
+ * each copy has the place in the source map of the node it copies. An error about it is reported there.
+ */
+export function cloneMoved<T extends ts.Node>(node: T): T {
+  const clone = cloneWithoutComments(node);
+  const keepPlaces = (copy: ts.Node, from: ts.Node): void => {
+    ts.setSourceMapRange(copy, ts.getSourceMapRange(from));
+    const parts: ts.Node[] = [];
+    ts.forEachChild(from, (part) => void parts.push(part));
+    let at = 0;
+    ts.forEachChild(copy, (part) => keepPlaces(part, parts[at++]));
+  };
+  keepPlaces(clone, node);
+  return clone;
+}
+
+/**
  * Recursively strip all comment and position information from an AST subtree.
  *
  * Goes further than stripPositions: also clears comment ranges and synthetic

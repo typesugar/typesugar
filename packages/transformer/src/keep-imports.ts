@@ -395,17 +395,20 @@ function withoutRebuiltTypeOnlySyntax(
 
 /** The names a file's non-type-only import declarations bind. */
 function valueImportNames(sourceFile: ts.SourceFile): Set<string> {
-  const importNames = new Set<string>();
+  return new Set([...valueImports(sourceFile)].map(([name]) => name));
+}
+
+/** Each of them with the node that TypeScript's emit resolver knows it by. */
+function* valueImports(sourceFile: ts.SourceFile): Generator<[string, ts.Node]> {
   for (const stmt of sourceFile.statements) {
-    if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly) importNames.add(stmt.name.text);
+    if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly) yield [stmt.name.text, stmt];
     const clause = ts.isImportDeclaration(stmt) ? stmt.importClause : undefined;
     if (!clause || clause.isTypeOnly) continue;
-    if (clause.name) importNames.add(clause.name.text);
+    if (clause.name) yield [clause.name.text, clause];
     const bindings = clause.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) importNames.add(bindings.name.text);
-    else if (bindings) for (const el of bindings.elements) importNames.add(el.name.text);
+    if (bindings && ts.isNamespaceImport(bindings)) yield [bindings.name.text, bindings];
+    else if (bindings) for (const el of bindings.elements) yield [el.name.text, el];
   }
-  return importNames;
 }
 
 /**
@@ -598,12 +601,18 @@ export function keepMacroReferencedImports(
     if (reExports) sourceFile = context.factory.updateSourceFile(sourceFile, reExports);
     const importNames = valueImportNames(sourceFile);
     if (importNames.size === 0) return sourceFile;
-    const generated = expandedValueReferences(
-      sourceFile.statements,
-      importNames,
-      checker,
-      exportedAliases(sourceFile.statements, checker)
-    );
+    const kept = (node: ts.Node): boolean => resolver.isReferencedAliasDeclaration(node);
+    // Only a name that TypeScript leaves out is looked for: each use asks the checker.
+    const imports = [...valueImports(sourceFile)];
+    const leftOut = new Set(imports.filter(([, node]) => !kept(node)).map(([name]) => name));
+    const keptAliases = sourceFile.statements.filter(ts.isImportEqualsDeclaration).filter(kept);
+    const generated =
+      leftOut.size === 0
+        ? leftOut
+        : expandedValueReferences(sourceFile.statements, leftOut, checker, [
+            ...exportedAliases(sourceFile.statements, checker),
+            ...keptAliases.map(({ name }) => name.text),
+          ]);
     // The bindings the expansion no longer references. A binding TypeScript
     // keeps that the source references by name and the expansion doesn't, at
     // all, is dropped, as TypeScript drops one the source uses only as a
@@ -628,7 +637,6 @@ export function keepMacroReferencedImports(
     }
     if (generated.size === 0 && !gone) return sourceFile;
 
-    const kept = (node: ts.Node): boolean => resolver.isReferencedAliasDeclaration(node);
     const factory = context.factory;
     let changed = false;
     const statements: ts.Statement[] = [];

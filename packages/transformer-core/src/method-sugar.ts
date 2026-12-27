@@ -40,7 +40,7 @@ import {
   isInOptedOutScope,
   isSyntheticNode,
   preserveSourceMap,
-  cloneWithoutComments,
+  cloneMoved,
   TypeclassRefSet,
   sameTypeclassRef,
   type MacroDefinition,
@@ -270,7 +270,7 @@ export function tryResolveTypeclassMethod(
   const receiverArg = (): ts.Expression =>
     receiver.kind === ts.SyntaxKind.SuperKeyword
       ? factory.createThis()
-      : cloneWithoutComments(ts.visitNode(receiver, visit) as ts.Expression);
+      : cloneMoved(ts.visitNode(receiver, visit) as ts.Expression);
   const rewritten = factory.createCallExpression(
     methodAccess,
     undefined,

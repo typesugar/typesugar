@@ -44,6 +44,7 @@ import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./projec
 import {
   checkSource,
   filterByRules,
+  mapDeclarationErrors,
   notReportedAsWritten,
   onlyBlindSpots,
 } from "./strict-check.js";
@@ -539,11 +540,8 @@ function emitProjectDeclarations(
     writeFile: (fileName, text, bom, _onError, sources) =>
       write(fileName, text, bom, sources?.length === 1 ? sources[0].fileName : undefined),
   });
-  for (const d of emitted.diagnostics) {
-    // In a file that the macros changed, it is in the text of the expansion.
-    const isExpanded = d.file && expanded.has(key(d.file.fileName));
-    diagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
-  }
+  const toWritten = (ds: readonly ts.Diagnostic[]) => texts.diagnostics(ds);
+  diagnostics.push(...mapDeclarationErrors(emitted.diagnostics, { program, expanded }, toWritten));
   return resultOf(diagnostics);
 }
 

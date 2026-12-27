@@ -45,6 +45,15 @@ const DECLARATIONS = {
   return a;
 }
 `),
+  // The expansion has these on other lines.
+  "moved.ts": deriving(`export function /*!TS4060*/g() {
+  /** @derive(Eq) */
+  interface It { x: number }
+  const a: It = { x: 1 };
+  return It.Eq.equals(a, a) ? a : a;
+}
+export const /*!TS4094*/K = class { private x = 1; m() { return this.x; } };
+`),
 };
 
 /** What a macro doesn't check in the code that it writes. */
@@ -237,9 +246,22 @@ export interface P { x: number }
     "namespace /*!TS2395*/P { export const z = 1; }",
     "export interface P"
   ),
-  "own-nested.ts": deriving(`export namespace Shop {
+  // Only what the `P` beside it derives, or that of another block of its namespace, is in the way.
+  "own-nested.ts": deriving(`import type { Ord } from "typesugar";
+export namespace Shop {
   /** @derive(Eq) */
   export interface /*!TS2300*/P { x: number }
+  export const /*!TS2300*/P = 1;
+}
+export namespace Other {
+  /** @derive(Ord) */
+  export interface P { x: number }
+}
+export namespace InBlocks {
+  /** @derive(Eq) */
+  export interface /*!TS2300*/P { x: number }
+}
+export namespace InBlocks {
   export const /*!TS2300*/P = 1;
 }
 `),
@@ -496,6 +518,7 @@ export const s: V = /*!TS2365*/V(1) + V(2);
 export const m: V = /*!TS2365*/V(1) * V(2);
 export const three: V = /*!TS2365*/V(1) + V(2) + V(3);
 export const wrapped: V = (/*!TS2365*/V(1) + V(2)) + V(3);
+export const five = /*!TS2362*/V(1) * 5;
 `,
   // TypeScript itself lets any two objects be compared.
   "compared.ts": `import type { Destructure, Eq, Ord } from "@typesugar/std";
@@ -562,6 +585,47 @@ export const up: Ord<Two> = { ...({} as Ord<Two>), compare: (a, b) => (a.n < b.n
 /** @impl Ord<Two> */
 export const down: Ord<Two> = { ...({} as Ord<Two>), compare: (a, b) => up.compare(b, a) };
 export const less = /*!TS2365*/Two(1) < Two(2);
+`,
+  // As written, `B(2)` fits as an operand of any type, and as an argument of the first overload.
+  "of-another.ts": `import type { Destructure, Eq, Ord, Semigroup } from "@typesugar/std";
+import { implicit } from "typesugar";
+${OPERATORS}/** @derive(Eq, Ord, Semigroup, Destructure) */
+export interface A { a: number }
+/** @derive(Eq, Ord, Semigroup, Destructure) */
+export interface B { b: number }
+const a: A = { a: 1 };
+const sum = a + A(2);
+export const right = [sum + A(3), a < A(2), a === A(1), a.equals(A(1))];
+export const plus = /*!TS2365*/a + B(2);
+export const less = /*!TS2365*/a < B(2);
+export const more = /*!TS2365*/sum + B(3);
+export const either = (b: boolean) => /*!TS2365*/a + (b ? A(1) : B(2));
+export const method = a.equals(/*!TS2345*/B(1));
+function pick(x: A): A;
+function pick(x: B): B;
+function pick(x: A | B) { return x; }
+export const same = /*!TS2365*/pick(B(1)) === pick(B(2));
+const made = { a: A(1), b: B(1), picked: pick(B(1)) }, b: B = { b: 1 };
+export const picked = [
+  /*!TS2345*/pick(B(1)).equals(b),
+  /*!TS2345*/made.picked.equals(made.b),
+  a.equals(/*!TS2345*/b),
+  a.equals((/*!TS2345*/made.b)),
+];
+const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
+export const given = /*!TS2345*/isSame(pick(B(1)), pick(B(2)));
+const ops = { isSame };
+export const givenToMember = /*!TS2345*/ops.isSame(pick(B(1)), pick(B(2)));
+export const count: number = /*!TS2322*/a + A(2);
+`,
+  // Two errors at one place of two files.
+  "place-one.ts": `import { W } from "./unfit.js";
+import "@typesugar/std/syntax/eq/ops";
+export const same = /*!TS2367*/W(1) === 5;
+`,
+  "place-two.ts": `import { W } from "./unfit.js";
+import "@typesugar/std/syntax/eq/ops";
+export const same = /*!TS2365*/W(1) === W(5);
 `,
   "unary.ts": `import type { Destructure } from "@typesugar/std";
 /** @typeclass */
@@ -707,6 +771,36 @@ const id: Id = process.argv.length > 9 ? V(wrap<Id>(2)).id : wrap<Id>(1);
 console.log(JSON.stringify([r, id]));
 `,
     prints: [2, 1],
+  },
+  // The expansion has an `Either<unknown, number>` for `sum`.
+  "lost.ts": {
+    text: `import type { Destructure } from "@typesugar/std";
+import "@typesugar/std/syntax/do";
+import "@typesugar/std/syntax/eq";
+import { type Either, Right } from "@typesugar/fp";
+import type { Eq } from "typesugar";
+/** @impl */
+export const eqEither: Eq<Either<string, number>> = {
+  equals: (a: Either<string, number>, b: Either<string, number>) => sizeOf(a) === sizeOf(b),
+  notEquals: (a: Either<string, number>, b: Either<string, number>) => sizeOf(a) !== sizeOf(b),
+};
+/** @derive(Eq, Destructure) */
+export interface V { n: number }
+/** @derive(Eq) */
+export interface Pair { e: Either<string, number>; v: V }
+function sizeOf(e: Either<string, number>, v?: V) {
+  return (e as { right: number }).right + (v?.n ?? 0);
+}
+const parse = (n: number): Either<string, number> => Right(n);
+const sum = seq: { a << parse(V(1).n) } yield: (a + 1);
+const both = (p: Pair) => sizeOf(p.e, p.v);
+const p = { e: sum, v: V(2) };
+class Held { e = sum; constructor(readonly v: V) {} }
+const pair: Pair = { e: parse(2), v: { n: 2 } };
+const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5)))];
+console.log(JSON.stringify([sizes, pair.equals(p), pair.equals({ e: sum, v: V(3) })]));
+`,
+    prints: [[2, 3, 4, 7], true, false],
   },
   // The expansion has the same assignment, which is right for an `@opaque` type.
   "instance.ts": {
@@ -920,13 +1014,15 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
     const output = await expectMarked("left", { "makes.ts": MADE["makes.ts"], ...LEFT });
     const about = (what: string) =>
       expect.stringMatching(
-        new RegExp(`^typesugar didn't call the ${what} .* a type annotation(, or .*)?\\.$`)
+        new RegExp(
+          `^typesugar (?:didn't|couldn't) call the ${what} .* a type annotation(, or .*)?\\.$`
+        )
       );
-    expect(output.match(/typesugar didn't call the .*$/gm)?.sort()).toEqual([
+    expect(output.match(/typesugar (?:didn't|couldn't) call the .*$/gm)?.sort()).toEqual([
+      ...Array(15).fill(about("right instance's method for this operator:")),
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
-      ...Array(18).fill(about("instance's method for this operator:")),
     ]);
     expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
     expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
