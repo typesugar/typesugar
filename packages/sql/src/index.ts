@@ -15,6 +15,7 @@
  * ## Pure Database Operations
  * - `ConnectionIO` free monad for composable, pure database code
  * - Transaction support with automatic rollback
+ * - `Transactor` runs on the driver's own client or pool, through a `Connection` instance
  * - Error handling combinators
  *
  * ## Meta/Get/Put Typeclasses
@@ -38,6 +39,7 @@
  *     : ConnectionIO.execute(insertDefaultUser).map(() => null));
  *
  * // Execute with transaction
+ * const transactor = Transactor.fromPool(new pg.Pool(), pgPool); // pgPool: "@typesugar/sql/pg"
  * const result = await transactor.transact(program);
  * ```
  *
@@ -164,16 +166,7 @@ export {
 // ConnectionIO — Enhanced Pure Database Operations (Free Monad)
 // ============================================================================
 
-export type {
-  ConnectionOp,
-  Either,
-  DbConnection,
-  Savepoint,
-  TransactorOptions,
-  AnyQuery,
-  AnyUpdate,
-  RowReader,
-} from "./connection-io.js";
+export type { ConnectionOp, Either, AnyQuery, AnyUpdate, RowReader } from "./connection-io.js";
 
 export {
   ConnectionIO,
@@ -186,6 +179,13 @@ export {
   whenA,
   unfold,
 } from "./connection-io.js";
+
+// The typeclasses that a driver's client or pool is an instance of. The instances are in
+// one entry per driver: ./pg, ./mysql2, ./better-sqlite3, ./node-sqlite, ./pglite.
+export type { Connection, ConnectionPool, LentConnection, StatementResult } from "./connection.js";
+export type { Savepoint } from "./session.js";
+// remove-in 0.7.0: DbConnection, DbConnectionPool and TransactorOptions
+export type { DbConnection, DbConnectionPool, TransactorOptions } from "./db-connection.js";
 
 export { flatMapConnectionIO } from "./do-instances.js";
 

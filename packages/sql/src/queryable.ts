@@ -1,4 +1,5 @@
-import { DbConnection } from "./connection-io.js";
+// remove-in 0.7.0: `DbConnection` here
+import type { DbConnection } from "./db-connection.js";
 
 /**
  * Queryable<Q> — Typeclass for executing native ORM queries (e.g. Kysely, Drizzle)

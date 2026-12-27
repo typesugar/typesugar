@@ -57,6 +57,14 @@ import {
   withReturning,
 } from "./types.js";
 import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
+import type { Connection, ConnectionPool } from "./connection.js";
+import { sessionsFrom, sessionsOn, type Session } from "./session.js";
+import {
+  dbConnectionSessions,
+  type DbConnection,
+  type DbConnectionPool,
+  type TransactorOptions,
+} from "./db-connection.js";
 
 /**
  * A query accepted by `ConnectionIO.query`/`queryMany`: a typed query
@@ -278,7 +286,7 @@ export class ConnectionIO<A> {
    * Run this operation in a transaction: if any part of it fails, all of it is
    * rolled back. Inside another transaction it is a nested one: it commits only
    * when the outer one does, and it fails on its own only if the connection has
-   * savepoints (see {@link DbConnection.savepoint}).
+   * savepoints, which every `Connection` has.
    */
   transact(): ConnectionIO<A> {
     return new ConnectionIO({ _tag: "Transact", cio: this });
@@ -406,33 +414,6 @@ export const Right = <E, A>(right: A): Either<E, A> => ({
 // Transactor — Interprets ConnectionIO
 // ============================================================================
 
-/**
- * Database connection interface.
- * Implemented by various database drivers (pg, mysql2, better-sqlite3, etc.)
- */
-export interface DbConnection {
-  query(sql: string, params: readonly unknown[]): Promise<SqlRow[]>;
-  execute(sql: string, params: readonly unknown[]): Promise<number>;
-  begin(): Promise<void>;
-  commit(): Promise<void>;
-  rollback(): Promise<void>;
-  /**
-   * Set a savepoint in the open transaction (`SAVEPOINT name`). Optional: a
-   * nested `transact()` uses it to undo only its own work when it fails.
-   * Without it a nested `transact()` joins the outer transaction, which can then
-   * no longer commit once the nested one has failed. `name` is a plain identifier.
-   */
-  savepoint?(name: string): Promise<Savepoint>;
-}
-
-/** A savepoint set by {@link DbConnection.savepoint}. */
-export interface Savepoint {
-  /** Keep the work done since the savepoint (`RELEASE SAVEPOINT name`). */
-  release(): Promise<void>;
-  /** Undo the work done since the savepoint (`ROLLBACK TO SAVEPOINT name`). */
-  rollback(): Promise<void>;
-}
-
 /** The transaction a program is running in, shared by every `transact()` nested in it. */
 interface OpenTransaction {
   savepoints: number;
@@ -469,56 +450,44 @@ async function keepOrUndo<A>(
 }
 
 /**
- * BEGIN on a connection that no other call is using. `begin` may fail after the
- * transaction has opened, so it is rolled back before the connection is given back.
- */
-async function beginOrReset(conn: DbConnection): Promise<void> {
-  try {
-    await conn.begin();
-  } catch (error) {
-    try {
-      await conn.rollback();
-    } catch {
-      // Expected when no transaction was open; the BEGIN's error is the one to report.
-    }
-    throw error;
-  }
-}
-
-/**
  * Run `body` in a transaction: BEGIN and COMMIT when none is open, else a
  * savepoint in the open one, else (no savepoints) as part of the open one.
  */
 async function inTransaction<A>(
-  conn: DbConnection,
+  session: Session,
   outer: OpenTransaction | undefined,
-  body: (tx: OpenTransaction) => Promise<A>,
-  begin = () => conn.begin()
+  body: (tx: OpenTransaction) => Promise<A>
 ): Promise<A> {
   if (!outer) {
     const tx: OpenTransaction = { savepoints: 0 };
-    await begin();
+    try {
+      await session.begin();
+    } catch (error) {
+      session.broken = true;
+      throw error;
+    }
     return keepOrUndo(
       () => body(tx),
       async () => {
         if (tx.failed) {
           throw new Error(
             "A nested transact() failed and could not be undone on its own, so the whole " +
-              "transaction was rolled back; give the DbConnection a savepoint() method to " +
-              "undo only the nested part",
+              "transaction was rolled back; pass the driver's own client and its Connection " +
+              "instance, which has savepoints, to undo only the nested part",
             { cause: tx.failed.error }
           );
         }
-        await conn.commit();
+        await session.commit();
       },
-      () => conn.rollback()
+      () => session.rollback(),
+      () => (session.broken = true)
     );
   }
 
   const fail = (error: unknown): void => {
     outer.failed ??= { error };
   };
-  if (!conn.savepoint) {
+  if (!session.savepoint) {
     try {
       return await body(outer);
     } catch (error) {
@@ -526,7 +495,7 @@ async function inTransaction<A>(
       throw error;
     }
   }
-  const savepoint = await conn.savepoint(`typesugar_${++outer.savepoints}`);
+  const savepoint = await session.savepoint(`typesugar_${++outer.savepoints}`);
   return keepOrUndo(
     () => body(outer),
     () => savepoint.release(),
@@ -535,61 +504,132 @@ async function inTransaction<A>(
   );
 }
 
-/** Options for a {@link Transactor}. */
-export interface TransactorOptions {
-  /** Placeholder dialect for rendering queries (default Postgres `$n`). */
-  readonly dialect?: DialectLike;
+/** Where a Transactor gets its connections. */
+class Sessions {
+  constructor(readonly acquire: () => Promise<Session>) {}
+}
+
+function missingInstance(method: string, typeclass: string): TypeError {
+  return new TypeError(
+    `Transactor.${method}: no ${typeclass} instance for this value. Pass the driver's as the ` +
+      `second argument, such as pgPool or pgClient from "@typesugar/sql/pg"`
+  );
 }
 
 /**
- * Transactor — Interprets ConnectionIO programs against a database.
+ * Transactor — runs ConnectionIO programs on a database.
  *
- * The Transactor is responsible for:
- * - Managing connection lifecycle
- * - Interpreting the ConnectionIO algebra
- * - Handling transactions
- *
- * ## Zero-Cost Specialization
- *
- * Specialization is always on (PEP-053 removed the explicit `specialize(...)`
- * API). When the transformer can see the instance's method bodies, calls such
- * as `xa.run(cio)` are inlined automatically; there is nothing to call or
- * import. Opt out of a call site with a `@no-specialize` comment.
+ * It takes one connection for each program, and gives it back when the program is done.
  */
 export class Transactor {
-  private readonly dialect: DialectLike | undefined;
-  /** False when every call gets the same connection, so an open transaction may be another call's. */
-  private ownsConnection = true;
+  private readonly acquire: () => Promise<Session>;
 
+  /** @internal */
+  constructor(sessions: Sessions);
+  // remove-in 0.7.0: with DbConnection
   /**
-   * @param getConnection - acquire a connection
-   * @param releaseConnection - release it after the program finishes
-   * @param options.dialect - placeholder style used to render queries
-   *   (default Postgres `$n`; `"mysql"` / `"sqlite"` render `?`). See dialect.ts.
+   * @deprecated Use `Transactor.fromPool(pool, instance)` or
+   * `Transactor.fromConnection(client, instance)`.
    */
   constructor(
-    private readonly getConnection: () => Promise<DbConnection>,
-    private readonly releaseConnection: (conn: DbConnection) => Promise<void>,
-    options: TransactorOptions = {}
+    getConnection: () => Promise<DbConnection>,
+    releaseConnection: (conn: DbConnection) => Promise<void>,
+    options?: TransactorOptions
+  );
+  constructor(
+    source: Sessions | (() => Promise<DbConnection>),
+    releaseConnection?: (conn: DbConnection) => Promise<void>,
+    options?: TransactorOptions
   ) {
-    if (typeof getConnection !== "function" || typeof releaseConnection !== "function") {
+    if (source instanceof Sessions) {
+      this.acquire = source.acquire;
+      return;
+    }
+    if (typeof source !== "function" || typeof releaseConnection !== "function") {
       throw new TypeError(
         "new Transactor(getConnection, releaseConnection) takes two functions; " +
-          "use Transactor.fromConnection(conn) or Transactor.fromPool(pool)"
+          "use Transactor.fromConnection(client, instance) or Transactor.fromPool(pool, instance)"
       );
     }
-    this.dialect = options.dialect;
+    this.acquire = dbConnectionSessions(source, releaseConnection, options);
+  }
+
+  /**
+   * Run programs on the connections of a driver's pool. Each program has one to itself
+   * from its first statement to its last.
+   *
+   * ```typescript
+   * const xa = Transactor.fromPool(new pg.Pool(), pgPool);
+   * ```
+   */
+  static fromPool<P>(pool: P, instance: ConnectionPool<P>): Transactor;
+  // remove-in 0.7.0: with DbConnection
+  /** @deprecated Pass the driver's own pool and its `ConnectionPool` instance. */
+  static fromPool(pool: DbConnectionPool, options?: TransactorOptions): Transactor;
+  static fromPool(
+    pool: unknown,
+    instance?: ConnectionPool<unknown> | TransactorOptions
+  ): Transactor {
+    if (instance && "acquire" in instance) {
+      return new Transactor(new Sessions(sessionsFrom(pool, instance)));
+    }
+    const old = pool as DbConnectionPool;
+    if (typeof old?.connect !== "function" || typeof old.release !== "function") {
+      throw missingInstance("fromPool", "ConnectionPool");
+    }
+    return new Transactor(
+      () => old.connect(),
+      (conn) => old.release(conn),
+      instance
+    );
+  }
+
+  /**
+   * Run programs on one connection of a driver. They run one after the other, however
+   * many are started at once, because statements on one connection share its transaction.
+   * So a program must not wait for another one on the same connection: use `flatMap`, not
+   * `ConnectionIO.async(() => xa.run(other))`.
+   *
+   * ```typescript
+   * const xa = Transactor.fromConnection(new Database("app.db"), betterSqlite3);
+   * ```
+   */
+  static fromConnection<C>(connection: C, instance: Connection<C>): Transactor;
+  // remove-in 0.7.0: with DbConnection
+  /** @deprecated Pass the driver's own client and its `Connection` instance. */
+  static fromConnection(connection: DbConnection, options?: TransactorOptions): Transactor;
+  static fromConnection(
+    connection: unknown,
+    instance?: Connection<unknown> | TransactorOptions
+  ): Transactor {
+    if (instance && "run" in instance) {
+      return new Transactor(new Sessions(sessionsOn(connection, instance)));
+    }
+    const old = connection as DbConnection;
+    if (typeof old?.query !== "function" || typeof old.begin !== "function") {
+      throw missingInstance("fromConnection", "Connection");
+    }
+    return new Transactor(
+      new Sessions(
+        dbConnectionSessions(
+          async () => old,
+          async () => {},
+          instance,
+          false
+        )
+      )
+    );
   }
 
   /**
    * Run a ConnectionIO program.
    */
   async run<A>(cio: ConnectionIO<A>): Promise<A> {
-    const conn = await this.getConnection();
+    const session = await this.acquire();
     try {
-      return await this.interpret(cio, conn);
+      return await this.interpret(cio, session);
     } finally {
-      await this.releaseConnection(conn);
+      await session.release();
     }
   }
 
@@ -599,17 +639,7 @@ export class Transactor {
    * as well, that second error is attached to it as `rollbackError`.
    */
   async transact<A>(cio: ConnectionIO<A>): Promise<A> {
-    const conn = await this.getConnection();
-    try {
-      return await inTransaction(
-        conn,
-        undefined,
-        (tx) => this.interpret(cio, conn, tx),
-        () => (this.ownsConnection ? beginOrReset(conn) : conn.begin())
-      );
-    } finally {
-      await this.releaseConnection(conn);
-    }
+    return this.run(cio.transact());
   }
 
   /**
@@ -623,7 +653,7 @@ export class Transactor {
    */
   private async interpret<A>(
     program: ConnectionIO<A>,
-    conn: DbConnection,
+    session: Session,
     tx?: OpenTransaction
   ): Promise<A> {
     const conts: Array<(a: unknown) => ConnectionIO<unknown>> = [];
@@ -636,7 +666,7 @@ export class Transactor {
         current = op.source;
         continue;
       }
-      const value = await this.step(op, conn, tx);
+      const value = await this.step(op, session, tx);
       const k = conts.pop();
       if (!k) return value as A;
       current = k(value);
@@ -646,7 +676,7 @@ export class Transactor {
   /** Execute one non-FlatMap operation. */
   private async step(
     op: ConnectionOp<unknown>,
-    conn: DbConnection,
+    session: Session,
     tx: OpenTransaction | undefined
   ): Promise<unknown> {
     switch (op._tag) {
@@ -657,39 +687,39 @@ export class Transactor {
         return op.thunk();
 
       case "Query": {
-        const { sql, params } = renderStatement(op.query, this.dialect);
-        const rows = await conn.query(sql, params);
+        const { sql, params } = renderStatement(op.query, session.dialect);
+        const rows = await session.query(sql, params);
         checkCardinality(op.query, rows.length);
         if (rows.length === 0) return null;
         return op.read.read(rows[0]);
       }
 
       case "QueryMany": {
-        const { sql, params } = renderStatement(op.query, this.dialect);
-        const rows = await conn.query(sql, params);
+        const { sql, params } = renderStatement(op.query, session.dialect);
+        const rows = await session.query(sql, params);
         checkCardinality(op.query, rows.length);
         return rows.map((row) => op.read.read(row)).filter((r) => r !== null);
       }
 
       case "Execute": {
-        const { sql, params } = renderStatement(op.update, this.dialect);
-        return await conn.execute(sql, params);
+        const { sql, params } = renderStatement(op.update, session.dialect);
+        return await session.execute(sql, params);
       }
 
       case "ExecuteWithKeys": {
         const { text, params } = renderFragment(
           withReturning(op.update.fragment, op.columns),
-          this.dialect
+          session.dialect
         );
-        return await conn.query(text, params);
+        return await session.query(text, params);
       }
 
       case "Raw":
-        return await conn.query(op.sql, op.params);
+        return await session.query(op.sql, op.params);
 
       case "Attempt": {
         try {
-          const result = await this.interpret(op.cio, conn, tx);
+          const result = await this.interpret(op.cio, session, tx);
           return Right(result);
         } catch (error) {
           return Left(error instanceof Error ? error : new Error(String(error)));
@@ -698,55 +728,23 @@ export class Transactor {
 
       case "HandleError": {
         try {
-          return await this.interpret(op.cio, conn, tx);
+          return await this.interpret(op.cio, session, tx);
         } catch (error) {
           const e = error instanceof Error ? error : new Error(String(error));
-          return await this.interpret(op.handler(e), conn, tx);
+          return await this.interpret(op.handler(e), session, tx);
         }
       }
 
       case "ExecuteQueryable":
-        return await op.queryable.execute(op.query, conn);
+        return await op.queryable.execute(op.query, session.own ?? session);
 
       case "Transact":
-        return await inTransaction(conn, tx, (inner) => this.interpret(op.cio, conn, inner));
+        return await inTransaction(session, tx, (inner) => this.interpret(op.cio, session, inner));
 
       case "FlatMap":
         // Handled by interpret()'s loop; unreachable here.
-        return this.interpret(op as unknown as ConnectionIO<unknown>, conn, tx);
+        return this.interpret(op as unknown as ConnectionIO<unknown>, session, tx);
     }
-  }
-
-  /**
-   * Create a Transactor from a connection pool.
-   */
-  static fromPool(
-    pool: {
-      connect(): Promise<DbConnection>;
-      release(conn: DbConnection): Promise<void>;
-    },
-    options: TransactorOptions = {}
-  ): Transactor {
-    return new Transactor(
-      () => pool.connect(),
-      (conn) => pool.release(conn),
-      options
-    );
-  }
-
-  /**
-   * Create a Transactor from a single connection (for testing). Its `begin()` must
-   * clean up after itself if it fails part-way: an open transaction may be another
-   * call's, so it is not rolled back here.
-   */
-  static fromConnection(conn: DbConnection, options: TransactorOptions = {}): Transactor {
-    const xa = new Transactor(
-      async () => conn,
-      async () => {},
-      options
-    );
-    xa.ownsConnection = false;
-    return xa;
   }
 }
 

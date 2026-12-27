@@ -1,6 +1,16 @@
 /** Transaction control in the Transactor: what BEGIN, COMMIT and ROLLBACK failures report. */
 import { describe, it, expect } from "vitest";
-import { ConnectionIO, Transactor, type DbConnection } from "../src/index.js";
+import {
+  ConnectionIO,
+  Transactor,
+  QueryableCompanion,
+  postgres,
+  sqlite,
+  type Connection,
+  type ConnectionPool,
+  type DbConnection,
+  type SqlRow,
+} from "../src/index.js";
 
 /** A connection that logs its calls; `fail` maps a call name to the error it throws. */
 function loggingConn(fail: Record<string, unknown> = {}) {
@@ -78,5 +88,172 @@ describe("a nested transact() whose savepoint can't be rolled back", () => {
     const program = boom.transact().handleError(() => ConnectionIO.pure(0));
     await expect(xa.transact(program)).rejects.toThrow(/whole transaction was rolled back/);
     expect(log).toEqual(["BEGIN", "ROLLBACK"]);
+  });
+});
+
+/** A driver's client that logs its statements, and its instances. */
+class Client {
+  readonly log: string[] = [];
+  constructor(readonly fail: Record<string, unknown> = {}) {}
+}
+const onClient: Connection<Client> = {
+  dialect: postgres,
+  run: async (client, text) => {
+    client.log.push(text);
+    if (text in client.fail) throw client.fail[text];
+    return { rows: [], rowCount: 1 };
+  },
+};
+class ClientPool {
+  readonly log: string[] = [];
+  constructor(readonly client: Client) {}
+}
+const onPool: ConnectionPool<ClientPool> = {
+  acquire: async (pool) => ({
+    connection: pool.client,
+    instance: onClient,
+    release: (broken) => void pool.log.push(broken ? "closed" : "given back"),
+  }),
+};
+
+describe("a Transactor on a driver's own client", () => {
+  it("runs the statements of transactions and savepoints through the instance", async () => {
+    const client = new Client();
+    const step = ConnectionIO.raw("step");
+    const xa = Transactor.fromConnection(client, onClient);
+    await xa.transact(step.transact().andThen(boom.transact().attempt()));
+    expect(client.log).toEqual([
+      "BEGIN",
+      "SAVEPOINT typesugar_1",
+      "step",
+      "RELEASE SAVEPOINT typesugar_1",
+      "SAVEPOINT typesugar_2",
+      "ROLLBACK TO SAVEPOINT typesugar_2",
+      "RELEASE SAVEPOINT typesugar_2",
+      "COMMIT",
+    ]);
+  });
+
+  it("runs programs one after the other, also those of another Transactor", async () => {
+    const client = new Client();
+    const slow = (name: string) =>
+      ConnectionIO.async(() => new Promise((r) => setTimeout(r, 5))).andThen(
+        ConnectionIO.raw(name)
+      );
+    const a = Transactor.fromConnection(client, onClient);
+    const b = Transactor.fromConnection(client, onClient);
+    await Promise.all([a.transact(slow("a")), b.run(ConnectionIO.raw("b")), a.transact(slow("c"))]);
+    expect(client.log).toEqual(["BEGIN", "a", "COMMIT", "b", "BEGIN", "c", "COMMIT"]);
+  });
+
+  it("lets the next program in after one that failed", async () => {
+    const client = new Client({ BEGIN: new Error("no begin") });
+    const xa = Transactor.fromConnection(client, onClient);
+    await expect(xa.transact(ConnectionIO.unit)).rejects.toThrow("no begin");
+    await xa.run(ConnectionIO.raw("next"));
+    expect(client.log).toEqual(["BEGIN", "ROLLBACK", "next"]);
+  });
+
+  it.each([
+    [{}, boom, "given back"],
+    [{ BEGIN: new Error("timeout") }, ConnectionIO.pure(1), "closed"],
+    [{ ROLLBACK: new Error("lost") }, boom, "closed"],
+  ])("tells the pool whether to keep the connection (%o)", async (fail, program, expected) => {
+    const pool = new ClientPool(new Client(fail));
+    await expect(Transactor.fromPool(pool, onPool).transact(program)).rejects.toThrow();
+    expect(pool.log).toEqual([expected]);
+  });
+
+  it("rolls back what a failed ROLLBACK left, before the next program", async () => {
+    const client = new Client({ ROLLBACK: new Error("timeout") });
+    const xa = Transactor.fromConnection(client, onClient);
+    await expect(xa.transact(boom)).rejects.toThrow();
+    await expect(xa.run(ConnectionIO.raw("next"))).rejects.toThrow(/may still be open/);
+    delete client.fail.ROLLBACK;
+    client.log.length = 0;
+    // Another Transactor on the same client knows too.
+    await Transactor.fromConnection(client, onClient).run(ConnectionIO.raw("later"));
+    await xa.run(ConnectionIO.raw("last"));
+    expect(client.log).toEqual(["ROLLBACK", "later", "last"]);
+  });
+
+  it("goes on after a BEGIN that SQLite refused, where ROLLBACK is refused too", async () => {
+    const none = new Error("cannot rollback - no transaction is active");
+    const client = new Client({ "BEGIN IMMEDIATE": new Error("busy"), ROLLBACK: none });
+    let open = false;
+    const lite: Connection<Client> = {
+      dialect: sqlite,
+      begin: "BEGIN IMMEDIATE",
+      run: (c, text) => {
+        c.log.push(text);
+        if (text === "BEGIN IMMEDIATE") throw c.fail[text];
+        if (text === "ROLLBACK" && !open) throw none;
+        if (text === "BEGIN" || text === "ROLLBACK") open = text === "BEGIN";
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const xa = Transactor.fromConnection(client, lite);
+    await expect(xa.transact(ConnectionIO.unit)).rejects.toThrow("busy");
+    await xa.run(ConnectionIO.raw("next"));
+    expect(client.log).toEqual(["BEGIN IMMEDIATE", "ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+    expect(open).toBe(false);
+  });
+
+  it("fails when a handled error has ended the transaction, with that error as its cause", async () => {
+    const wrong = new Error("no such column");
+    const client = new Client({ wrong, "SELECT 1": new Error("transaction is aborted") });
+    const program = ConnectionIO.raw("wrong").attempt().andThen(ConnectionIO.pure(1));
+    const failed = Transactor.fromConnection(client, onClient).transact(program);
+    await expect(failed).rejects.toMatchObject({ cause: wrong });
+    expect(client.log).toEqual(["BEGIN", "wrong", "SELECT 1", "ROLLBACK"]);
+  });
+
+  it("gives the connection back when the instance itself is wrong", async () => {
+    const client = new Client();
+    const wrong = { ...onClient, dialect: "oracle" as never };
+    await expect(Transactor.fromConnection(client, wrong).run(ConnectionIO.unit)).rejects.toThrow(
+      /oracle/
+    );
+    await Transactor.fromConnection(client, onClient).run(ConnectionIO.raw("next"));
+    const pool = new ClientPool(client);
+    const wrongPool: ConnectionPool<ClientPool> = {
+      acquire: async (p) => ({ ...(await onPool.acquire(p)), instance: wrong }),
+    };
+    await expect(Transactor.fromPool(pool, wrongPool).run(ConnectionIO.unit)).rejects.toThrow();
+    expect(pool.log).toEqual(["given back"]);
+  });
+
+  it("opens a transaction with the instance's own statement", async () => {
+    const client = new Client();
+    const immediate = { ...onClient, begin: "BEGIN IMMEDIATE" };
+    await Transactor.fromConnection(client, immediate).transact(ConnectionIO.unit);
+    expect(client.log).toEqual(["BEGIN IMMEDIATE", "COMMIT"]);
+  });
+
+  it("takes a client that isn't an object of its own, and a synchronous instance", async () => {
+    const rows: Connection<SqlRow[]> = {
+      dialect: postgres,
+      run: (client) => ({ rows: client, rowCount: client.length }),
+    };
+    const xa = Transactor.fromConnection([{ id: 1 }], rows);
+    expect(await xa.run(ConnectionIO.raw("SELECT"))).toEqual([{ id: 1 }]);
+  });
+
+  it("says what is missing when there is no instance", () => {
+    expect(() => Transactor.fromPool(new ClientPool(new Client()) as never)).toThrow(
+      /no ConnectionPool instance.*@typesugar\/sql\/pg/
+    );
+    expect(() => Transactor.fromConnection(new Client() as never)).toThrow(
+      /no Connection instance/
+    );
+  });
+});
+
+describe("a hand-written DbConnection", () => {
+  it("reaches a Queryable as itself", async () => {
+    const { conn, xa } = loggingConn();
+    const own = Object.assign(conn, { client: "mine" });
+    const queryable = QueryableCompanion.make<string>(async (_, c) => (c as typeof own).client);
+    expect(await xa.run(ConnectionIO.fromQueryable("q", queryable))).toBe("mine");
   });
 });

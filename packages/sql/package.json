@@ -40,6 +40,56 @@
         "types": "./dist/macros.d.cts",
         "default": "./dist/macros.cjs"
       }
+    },
+    "./pg": {
+      "import": {
+        "types": "./dist/pg.d.ts",
+        "default": "./dist/pg.js"
+      },
+      "require": {
+        "types": "./dist/pg.d.cts",
+        "default": "./dist/pg.cjs"
+      }
+    },
+    "./mysql2": {
+      "import": {
+        "types": "./dist/mysql2.d.ts",
+        "default": "./dist/mysql2.js"
+      },
+      "require": {
+        "types": "./dist/mysql2.d.cts",
+        "default": "./dist/mysql2.cjs"
+      }
+    },
+    "./better-sqlite3": {
+      "import": {
+        "types": "./dist/better-sqlite3.d.ts",
+        "default": "./dist/better-sqlite3.js"
+      },
+      "require": {
+        "types": "./dist/better-sqlite3.d.cts",
+        "default": "./dist/better-sqlite3.cjs"
+      }
+    },
+    "./node-sqlite": {
+      "import": {
+        "types": "./dist/node-sqlite.d.ts",
+        "default": "./dist/node-sqlite.js"
+      },
+      "require": {
+        "types": "./dist/node-sqlite.d.cts",
+        "default": "./dist/node-sqlite.cjs"
+      }
+    },
+    "./pglite": {
+      "import": {
+        "types": "./dist/pglite.d.ts",
+        "default": "./dist/pglite.js"
+      },
+      "require": {
+        "types": "./dist/pglite.d.cts",
+        "default": "./dist/pglite.cjs"
+      }
     }
   },
   "typesugar": {
@@ -69,5 +119,34 @@
     "dist",
     "src"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@electric-sql/pglite": ">=0.2.0",
+    "better-sqlite3": ">=9.0.0",
+    "mysql2": ">=3.0.0",
+    "pg": ">=8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "mysql2": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-socket": "^0.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/pg": "^8.23.1",
+    "better-sqlite3": "^13.2.0",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1"
+  }
 }
