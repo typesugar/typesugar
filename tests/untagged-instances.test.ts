@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, parseTypeInstantiation } from "@typesugar/core";
+import { isJSDocTagAtLineStart, jsDocTagPosition, parseTypeInstantiation } from "@typesugar/core";
 import {
   InstanceScanner,
   resolveTypeclassNameAt,
@@ -37,8 +37,6 @@ const PASSED_ONLY: Reasons = {
     "the Monoid<string[]> that LogWriter passes to Writer; std's monoidArray is the one for arrays",
   "packages/fp/src/laws/traverse.ts#idApplicative":
     "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
-  "packages/graph/src/algorithms.ts#numberMonoid":
-    "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
   // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
   ...["get", "put", "meta"]
     .map((kind) =>
@@ -126,10 +124,12 @@ interface Found {
   /** The typeclass and its argument, as the scanner reads them. */
   typeclass: string;
   argument: string;
+  /** Its other arguments, if the typeclass is for several types. */
+  others: string[];
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
-  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
+  /** The typeclass, and each argument that its package exports, as `import type { … }` lines. */
   imports: string[];
   /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
   importedAs: string;
@@ -225,25 +225,28 @@ function instanceConstants({ program, files }: Sources): Found[] {
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
         const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const [argument] = forTypeString.split("<");
-        // fp has instances for type-system's `ArrayF`.
-        const owner = [from, "type-system"].find((dir) =>
-          exportedName(dir, ({ name }) => name === argument)
-        );
+        const others = ts.isTypeReferenceNode(annotated)
+          ? (annotated.typeArguments ?? []).slice(1).map((type) => type.getText())
+          : [];
+        const named = [forTypeString.split("<")[0], ...others].flatMap((argument) => {
+          // fp has instances for type-system's `ArrayF`.
+          const owner = [from, "type-system"].find((dir) =>
+            exportedName(dir, ({ name }) => name === argument)
+          );
+          return owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : [];
+        });
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
           argument: forTypeString,
+          others,
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
           importedAs,
-          imports: [
-            `import type { ${importedAs} } from "@typesugar/${home}";`,
-            ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
-          ],
+          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...named],
         };
       })
   );
@@ -252,10 +255,10 @@ function instanceConstants({ program, files }: Sources): Found[] {
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
   // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, argument }: Found) =>
+  const type = ({ name, importedAs, argument, others }: Found) =>
     argument.startsWith("_")
       ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${argument}>`;
+      : `${importedAs}<${[argument, ...others].join(", ")}>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -382,6 +385,20 @@ describe("the instances that typesugar's packages declare", () => {
     expect(missing, HOW).toEqual([]);
   });
 
+  it("have their tag at the start of a line, where it counts", () => {
+    // In prose ("has no @impl tag") the text goes on after it.
+    const misplaced = (tag: ts.JSDocTag) =>
+      tag.tagName.text === "impl" && !tag.comment && jsDocTagPosition(tag) === "mid-line";
+    const found = sources.files.flatMap((file) =>
+      sources.program
+        .getSourceFile(file)!
+        .statements.flatMap((statement) => ts.getJSDocTags(statement))
+        .filter(misplaced)
+        .map((tag) => `${relative(file)}: ${tag.parent.getText()}`)
+    );
+    expect(found).toEqual([]);
+  });
+
   it("are untagged where PASSED_ONLY says so", () => {
     const untagged = new Set(ours.filter(({ tagged }) => !tagged).map(({ id }) => id));
     const stale = Object.keys(PASSED_ONLY).filter((id) => !untagged.has(id));
@@ -433,10 +450,12 @@ describe("the instances that typesugar's packages declare", () => {
 
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
+    ["collections", 1],
     ["std", 71],
     ["sql", 10],
     ["effect", 6],
     ["fp", 5],
+    ["graph", 2],
     ["math", 6],
     ["validate", 1],
   ];

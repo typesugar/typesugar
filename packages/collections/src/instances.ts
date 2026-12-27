@@ -29,7 +29,10 @@ export function readonlyArraySeqOf<A>(): Seq<readonly A[], A> {
   return indexed;
 }
 
-/** By UTF-16 code unit, as `s[index]` does. @impl */
+/**
+ * By UTF-16 code unit, as `s[index]` does.
+ * @impl
+ */
 export const stringSeq: Seq<string, string> = indexed;
 
 // ============================================================================
