@@ -74,7 +74,6 @@ describe("validate<T>() as a Standard Schema", () => {
         ${rest}`);
     const used = made("export { check };");
     expect(used).toContain("~standard");
-    expect(used).not.toMatch(/node:|traverse/); // none of Node.js, nor all of fp's lists
     expect(made("export const other = 1;")).not.toMatch(/standard|expected/i);
   });
 

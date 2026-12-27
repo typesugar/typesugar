@@ -4,9 +4,17 @@
  * installed one: through its `.d.ts`.
  */
 import { createRequire } from "node:module";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { isInvalid, NEL } from "@typesugar/fp";
-import { type Checked, parse, parseAsync, safeParse, type Schema } from "../index.js";
+import {
+  type Checked,
+  guardSchema,
+  parse,
+  safeParseAsync,
+  type Schema,
+  standardSchema,
+} from "../index.js";
 import { bundled, program, run, typeErrors } from "./helpers.js";
 
 const SCHEMAS = `
@@ -49,20 +57,19 @@ import { isUser, schemas, slow, written, type User } from "./__e2e_schemas.js";
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const same = <A, B>(_: Same<A, B>) => {};
 
-export const each = (data: unknown): Record<string, Checked<User>> => ({
-  zod: safeParse(schemas.zod, data),
-  zod3: safeParse(schemas.zod3, data),
-  valibot: safeParse(schemas.valibot, data),
-  arktype: safeParse(schemas.arktype, data),
-  decoders: safeParse(schemas.decoders, data),
-  joi: safeParse(schemas.joi, data),
-  validate: safeParse(schemas.validate, data),
-});
-export const guards = (data: unknown): Checked<User>[] => [safeParse(isUser, data), safeParse(written, data)];
-
-export function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
-  return parse(schema, JSON.parse(body), how);
+export function check<S>(schema: S, data: unknown, how: Schema<S> = implicit()): Checked<Output<S>> {
+  return safeParse(schema, data, how);
 }
+export const each = (data: unknown): Record<string, Checked<User>> => ({
+  zod: check(schemas.zod, data),
+  zod3: check(schemas.zod3, data),
+  valibot: check(schemas.valibot, data),
+  arktype: check(schemas.arktype, data),
+  decoders: check(schemas.decoders, data),
+  joi: check(schemas.joi, data),
+  validate: check(schemas.validate, data),
+});
+export const guards = (data: unknown): Checked<User>[] => [check(isUser, data), check(written, data)];
 
 export function types(data: unknown) {
   const user = parse(schemas.zod, data);
@@ -71,8 +78,8 @@ export function types(data: unknown) {
   same<typeof fromArk, { name: string; tags: { n: number }[] }>(true);
   const fromGuard = parse(isUser, data);
   same<typeof fromGuard, User>(true);
-  const generic = readBody(z.string(), "1");
-  same<typeof generic, string>(true);
+  const generic = check(z.string(), data);
+  same<typeof generic, Checked<string>>(true);
   const changed = parse(z.string().transform((s) => s.length), data);
   same<typeof changed, number>(true);
   // @ts-expect-error -- the result has the schema's type, not the type of the place it goes to
@@ -89,7 +96,7 @@ const good = { name: "Ada", tags: [{ n: 1 }] };
 const bad = { name: 1, tags: [{ n: 1 }, { n: "x" }] };
 const errorsOf = (result: Checked<unknown>) => (isInvalid(result) ? NEL.toArray(result.error) : []);
 
-describe("one function for every library", () => {
+describe("one generic function for every library", () => {
   let codes: { schemas: string; main: string };
   let m: any;
 
@@ -104,8 +111,7 @@ describe("one function for every library", () => {
   });
 
   it("gives each schema's own type", () => {
-    const names = (code: string) => code.replaceAll("__e2e_schemas", "__e2e_out_schemas");
-    expect(typeErrors({ schemas: codes.schemas, main: names(codes.main) })).toEqual([]);
+    expect(typeErrors(codes)).toEqual([]);
   });
 
   it("gives the value", () => {
@@ -134,13 +140,28 @@ describe("one function for every library", () => {
     expect(errorsOf(await m.slowlySafe({})).map((e) => e.path)).toEqual([["name"]]);
   });
 
-  it("doesn't take a promise for a value", async () => {
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
+  it("doesn't take a promise for a value", () => {
     expect(() => m.tooSoon({ name: "Ada" })).toThrow(/Use parseAsync or safeParseAsync/);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    process.off("unhandledRejection", unhandled);
-    expect(unhandled).not.toHaveBeenCalled();
+  });
+});
+
+/** Node.js would end the process for a rejected promise that nobody waits for. */
+async function nothingUnhandled(act: () => unknown): Promise<void> {
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  await act();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  process.off("unhandledRejection", unhandled);
+  expect(unhandled).not.toHaveBeenCalled();
+}
+
+it("a type guard that answers with a promise is refused, as Ajv's asynchronous ones are", async () => {
+  const slow = (() => Promise.reject(new Error("invalid"))) as unknown as (
+    x: unknown
+  ) => x is string;
+  await nothingUnhandled(async () => {
+    expect(() => parse(slow, 1, guardSchema())).toThrow(/type guard returned a promise/);
+    await expect(safeParseAsync(slow, 1, guardSchema())).rejects.toThrow(TypeError);
   });
 });
 
@@ -148,10 +169,10 @@ it("is bundled for a browser", () => {
   const code = bundled(`import "typesugar/required";
 import { is, parse } from "@typesugar/validate";
 export const read = (data: unknown) => parse(is<string>(), data);`);
-  expect(code).not.toMatch(/node:|traverse/); // none of Node.js, nor all of fp's lists
+  expect(code).toContain("Validation failed");
 });
 
-it("finds an instance of your own, and nothing for what isn't a schema", () => {
+it("finds an instance of your own, takes one by hand, and finds nothing for what isn't a schema", () => {
   const expand = program({
     own: `import "typesugar/required";
 import { NEL } from "@typesugar/fp";
@@ -168,45 +189,34 @@ export function oneOf<A>(): Schema<OneOf<A>, A> {
 }
 type Size = "s" | "m";
 const size: OneOf<Size> = { values: ["s", "m"] };
-export const read = (data: unknown): Size => parse<OneOf<Size>, Size>(size, data);`,
+export const read = (data: unknown): Size => parse<OneOf<Size>, Size>(size, data);
+export const byHand = (data: unknown): Size => parse(size, data, oneOf<Size>());`,
     none: `import "typesugar/required";
 import { parse } from "@typesugar/validate";
 export const read = (data: unknown) => parse({ name: "string" }, data);`,
   });
   const own = expand("own");
   expect([...own.errors, ...typeErrors({ own: own.code })]).toEqual([]);
-  const { read } = run(own.code, createRequire(import.meta.url));
-  expect(read("s")).toBe("s");
-  expect(() => read("l")).toThrow("$: expected one of s, m");
+  const { read, byHand } = run(own.code, createRequire(import.meta.url));
+  for (const parsed of [read, byHand]) {
+    expect(parsed("s")).toBe("s");
+    expect(() => parsed("l")).toThrow("$: expected one of s, m");
+  }
   expect(expand("none").errors).toEqual([
     expect.stringContaining("No instance found for `Schema<{ name: string; }, unknown>`"),
   ]);
 });
 
-describe("an instance passed by hand", () => {
-  /** Another library's schema: a list of words. */
-  interface Words {
-    readonly words: readonly string[];
-  }
-  const oneOf: Schema<Words, string> = {
-    validate: ({ words }, data) =>
-      words.includes(data as string)
-        ? { value: data as string }
-        : { error: NEL.of({ path: [], message: "not one of the words" }) },
-  };
+it("an instance that fails for its own reasons doesn't give an invalid value", async () => {
+  const offline: Schema<null, string> = { validate: () => Promise.reject(new Error("offline")) };
+  await expect(safeParseAsync(null, 1, offline)).rejects.toThrow("offline");
+  await nothingUnhandled(() => expect(() => parse(null, 1, offline)).toThrow(TypeError));
+});
 
-  it("decides the type and the errors", () => {
-    const word: string = parse({ words: ["a", "b"] }, "a", oneOf);
-    expect(word).toBe("a");
-    expect(errorsOf(safeParse({ words: ["a"] }, "z", oneOf))).toEqual([
-      { path: [], message: "not one of the words" },
-    ]);
-    expect(() => parse({ words: ["a"] }, "z", oneOf)).toThrow("$: not one of the words");
-  });
-
-  it("that fails for its own reasons is not an invalid value", async () => {
-    const broken: Schema<Words, string> = { validate: () => Promise.reject(new Error("offline")) };
-    await expect(parseAsync({ words: [] }, 1, broken)).rejects.toThrow("offline");
-    expect(() => safeParse({ words: [] }, 1, broken)).toThrow(TypeError);
-  });
+it("waits for a promise that isn't one of JavaScript's own", async () => {
+  const issues = [{ message: "no" }];
+  const thenable = { then: (done: (result: unknown) => void) => void done({ issues }) };
+  const schema = { "~standard": { version: 1, vendor: "x", validate: () => thenable } } as const;
+  const result = await safeParseAsync(schema as never, 1, standardSchema<StandardSchemaV1>());
+  expect(errorsOf(result)).toEqual([{ path: [], message: "no" }]);
 });

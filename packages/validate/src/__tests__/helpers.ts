@@ -2,6 +2,7 @@
 import * as path from "path";
 import { buildSync } from "esbuild";
 import * as ts from "typescript";
+import { expect } from "vitest";
 import "../macros.js";
 import * as runtime from "../index.js";
 // @ts-ignore -- load the transformer's built pipeline directly
@@ -19,6 +20,8 @@ const OPTIONS: ts.CompilerOptions = {
   types: [],
 };
 
+const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
+
 export interface Expanded {
   code: string;
   errors: string[];
@@ -30,7 +33,6 @@ export function program<K extends string>(
   sources: Record<K, string>,
   options: ts.CompilerOptions = {}
 ): (name: K) => Expanded {
-  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
   const files = new Map(
     Object.entries<string>(sources).map(([name, text]) => [fileOf(name), text])
   );
@@ -75,14 +77,14 @@ export function bundled(source: string): string {
     write: false,
     logLevel: "silent",
   });
-  return outputFiles[0].text;
+  const code = outputFiles[0].text;
+  expect(code).not.toMatch(/node:|traverse/); // none of Node.js, nor all of fp's list functions
+  return code;
 }
 
 /** Type errors of modules (name -> text), checked together in one program. */
 export function typeErrors(codes: Record<string, string>): string[] {
-  const files = new Map(
-    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
-  );
+  const files = new Map(Object.entries(codes).map(([name, code]) => [fileOf(name), code]));
   const options = { ...OPTIONS, noEmit: true };
   const host = ts.createCompilerHost(options);
   const { getSourceFile, fileExists } = host;

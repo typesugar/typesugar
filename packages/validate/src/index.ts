@@ -51,15 +51,13 @@ export function assertType(..._args: unknown[]): unknown {
  * which is also a Standard Schema; `validate<T>(value)` validates `value` immediately.
  */
 export function validate<T>(): import("./standard").StandardValidator<T>;
-export function validate<T>(
-  value: unknown
-): import("@typesugar/fp").ValidatedNel<import("./types").ValidationError, T>;
+export function validate<T>(value: unknown): import("./types").Checked<T>;
 export function validate(..._args: unknown[]): unknown {
   throw new Error(`validate<T>() ${NEEDS_TRANSFORMER}`);
 }
 
 export * from "./types";
-export { ValidationFailedError } from "./errors";
+export * from "./errors";
 export { formatPath } from "./path";
 export * from "./standard";
 export * from "./schema";

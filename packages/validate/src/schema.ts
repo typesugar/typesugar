@@ -5,20 +5,11 @@
  */
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import {
-  Invalid,
-  invalidNel,
-  isInvalid,
-  listFromArray,
-  Valid,
-  type ValidatedNel,
-} from "@typesugar/fp";
+import { Invalid, invalidNel, isInvalid, Valid } from "@typesugar/fp";
+import { toArray, unsafeFromArray } from "@typesugar/fp/data/nonempty-list";
 import { implicit, type Implicit } from "@typesugar/typeclass";
-import { errorsOf, ValidationFailedError } from "./errors.js";
-import type { ValidationError } from "./types.js";
-
-/** The value, or every problem found. */
-export type Checked<A> = ValidatedNel<ValidationError, A>;
+import { ValidationFailedError } from "./errors.js";
+import type { Checked, ValidationError } from "./types.js";
 
 /** What a schema of type `S` gives, where its type says it: by Standard Schema, or as a type guard. */
 export type Output<S> = S extends StandardSchemaV1
@@ -48,7 +39,7 @@ export function standardSchema<S extends StandardSchemaV1>(): Schema<S> {
       const result = schema["~standard"].validate(data) as
         | StandardSchemaV1.Result<Output<S>>
         | Promise<StandardSchemaV1.Result<Output<S>>>;
-      return isPromise(result) ? result.then(checked) : checked(result);
+      return isPromise(result) ? Promise.resolve(result).then(checked) : checked(result);
     },
   };
 }
@@ -59,7 +50,15 @@ export function standardSchema<S extends StandardSchemaV1>(): Schema<S> {
  * @impl
  */
 export function guardSchema<S extends (value: unknown) => value is any>(): Schema<S> {
-  return { validate: (guard, data) => (guard(data) ? Valid(data) : invalidNel(UNEXPLAINED)) };
+  return {
+    validate: (guard, data) => {
+      const answer: unknown = guard(data);
+      // Ajv types its asynchronous checks as guards too. A promise is truthy, so every value would pass.
+      if (isPromise(answer))
+        refuse(answer, "This type guard returned a promise, not true or false.");
+      return answer ? Valid(data as Output<S>) : invalidNel(UNEXPLAINED);
+    },
+  };
 }
 
 /** The error where the schema says only that the value is wrong. */
@@ -67,17 +66,26 @@ const UNEXPLAINED: ValidationError = { path: [], message: "Validation failed" };
 
 function checked<A>(result: StandardSchemaV1.Result<A>): Checked<A> {
   if (!result.issues) return Valid(result.value);
-  const [head = UNEXPLAINED, ...rest] = result.issues.map(({ path = [], message }) => ({
+  const errors = result.issues.map(({ path = [], message }) => ({
     path: path.map((step) => (typeof step === "object" ? step.key : step)),
     message,
   }));
-  return Invalid({ head, tail: listFromArray(rest) });
+  return Invalid(unsafeFromArray(errors.length > 0 ? errors : [UNEXPLAINED]));
 }
 
 /** Any promise, also one of another realm or a library's own: taken for a result, it would be a valid value. */
 function isPromise<A>(value: A | Promise<A>): value is Promise<A> {
-  return typeof (value as Partial<Promise<A>>).then === "function";
+  return typeof (value as Partial<Promise<A>> | undefined)?.then === "function";
 }
+
+/** Throws because of a promise that nobody will wait for: if it failed later, Node.js would end the process. */
+function refuse(promise: Promise<unknown>, why: string): never {
+  promise.then(undefined, () => {});
+  throw new TypeError(why);
+}
+
+// The last parameter says twice that calls fill it in: the default for this source, and `Implicit` for
+// the `.d.ts`, which has no defaults.
 
 /** Checks `data` and gives the value. Throws a {@link ValidationFailedError} with every problem. */
 export function parse<S, A = Output<S>>(
@@ -85,7 +93,7 @@ export function parse<S, A = Output<S>>(
   data: unknown,
   how: Implicit<Schema<S, A>> = implicit()
 ): NoInfer<A> {
-  return valueOf(safeParse(schema, data, how));
+  return valueOrThrow(safeParse(schema, data, how));
 }
 
 /** Checks `data` and gives the value, or every problem. */
@@ -96,10 +104,11 @@ export function safeParse<S, A = Output<S>>(
 ): Checked<NoInfer<A>> {
   const result = how.validate(schema, data);
   if (!isPromise(result)) return result;
-  // Nobody waits for it, so a failure of its own would end the process.
-  result.then(undefined, () => {});
-  throw new TypeError(
-    "This schema checks asynchronously. Use parseAsync or safeParseAsync, which return a promise."
+  // Zod also answers with a promise after a check has thrown.
+  return refuse(
+    result,
+    "This schema checks asynchronously, or one of its checks threw an error. " +
+      "Use parseAsync or safeParseAsync: they wait for the answer, and show the error."
   );
 }
 
@@ -109,7 +118,7 @@ export async function parseAsync<S, A = Output<S>>(
   data: unknown,
   how: Implicit<Schema<S, A>> = implicit()
 ): Promise<NoInfer<A>> {
-  return valueOf(await how.validate(schema, data));
+  return valueOrThrow(await how.validate(schema, data));
 }
 
 /** As {@link safeParse}, for a schema that checks asynchronously, or one that may. */
@@ -121,7 +130,7 @@ export async function safeParseAsync<S, A = Output<S>>(
   return how.validate(schema, data);
 }
 
-function valueOf<A>(result: Checked<A>): A {
-  if (isInvalid(result)) throw new ValidationFailedError(errorsOf(result));
+function valueOrThrow<A>(result: Checked<A>): A {
+  if (isInvalid(result)) throw new ValidationFailedError(toArray(result.error));
   return result.value;
 }
