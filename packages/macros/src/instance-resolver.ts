@@ -65,7 +65,11 @@ import {
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
-import { isGenericDeclaration, typeFunctionResult } from "./type-declarations.js";
+import {
+  isGenericDeclaration,
+  isSameDeclaration,
+  typeFunctionResult,
+} from "./type-declarations.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import {
   instanceArgumentFits,
@@ -2015,7 +2019,7 @@ export function findInstanceInScopeByName(
 }
 
 /** First identifier of a type string: `"Ord<number>"`-style args → `Ord`. */
-function baseTypeName(s: string): string {
+export function baseTypeName(s: string): string {
   const m = /^[A-Za-z_$][\w$]*/.exec(s.trim());
   return m ? m[0] : s.trim();
 }
@@ -2191,6 +2195,8 @@ export interface ResolvedDoNotationInstance {
   specifier?: string;
   /** `@do-methods` metadata, when the instance declares any. */
   doMeta?: DoNotationMeta;
+  /** The module its `@do-instance-module` tag names. */
+  homeModule?: string;
   /**
    * The brand the instance is declared for, when it was found by the bind's
    * type rather than by the inferred brand (a bind typed `Ok<…>` served by
@@ -2338,6 +2344,7 @@ function resolveDoNotationInstanceUncached(
     modulePath: hit.modulePath,
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,
+    homeModule: hit.instance.homeModule,
     brand: brandMatchesForType(forTypeName, brand) ? undefined : forTypeName,
   };
 }
@@ -2349,33 +2356,18 @@ function resolveDoNotationInstanceUncached(
  * no class or interface symbol (a primitive, `null`, an anonymous object, a
  * phantom tag): such a type is not compared this way.
  */
-function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> | undefined {
+function declarationsOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] | undefined {
   const parts = type.isUnion() ? type.types : [type];
   if (parts.length === 0) return undefined;
-  const out = new Set<ts.Symbol>();
+  const out: ts.Symbol[] = [];
   for (const part of parts) {
     let sym = part.getSymbol();
     if (!sym) return undefined;
     if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
     if (!(sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) return undefined;
-    out.add(sym);
+    out.push(sym);
   }
   return out;
-}
-
-/**
- * The type whose values an instance is for: the one a type function makes
- * (`Option` for `OptionF { _: Option<this["__kind__"]> }`), else the declared
- * type. Undefined for a tag (`_ArrayTag`, `interface TaskF { _tag: "Task" }`):
- * a type without type parameters says nothing about the one it stands for.
- */
-function typeServedBy(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type | undefined {
-  if (!inst.forType) return undefined;
-  const made = typeFunctionResult(inst.forType);
-  if (made) return checker.getTypeOfSymbol(made);
-  const parts = declarationsOf(checker, inst.forType);
-  const isTag = parts && ![...parts].some((s) => s.declarations?.some(isGenericDeclaration));
-  return isTag ? undefined : inst.forType;
 }
 
 /**
@@ -2383,31 +2375,35 @@ function typeServedBy(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type |
  * resolved in the instance's own scope) is made of every declaration the
  * bind's type is made of: `Ok<…>`, `Err<…>`, `Result<…>` and an alias of it
  * are all served by an instance for `Result = Ok | Err`; an unrelated class
- * that happens to share a member's name is not. Undefined when the two can't
- * be compared.
+ * that happens to share a member's name is not. An instance for a type function
+ * is for the type that it makes: `Option` for `OptionF { _: Option<this["__kind__"]> }`.
+ * Undefined when the two can't be compared.
  */
-function instanceCoversType(
+export function instanceCoversType(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
   valueType: ts.Type,
   brand: string
 ): boolean | undefined {
-  const type = typeServedBy(checker, inst);
-  if (!type) return undefined;
+  if (!inst.forType) return undefined;
+  const made = typeFunctionResult(inst.forType);
+  const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
   const alias = valueType.aliasSymbol;
-  if (alias && alias === type.aliasSymbol) return true;
+  if (alias && type.aliasSymbol && isSameDeclaration(alias, type.aliasSymbol)) return true;
   const instParts = declarationsOf(checker, type);
   const valueParts = declarationsOf(checker, valueType);
-  if (!valueParts) {
-    // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias
-    // tells it from another `Stream`.
-    if (alias?.name !== brand) return undefined;
-    return instParts || type.aliasSymbol?.name === brand ? false : undefined;
-  }
+  const served = (part: ts.Symbol) => instParts?.some((own) => isSameDeclaration(own, part));
+  if (valueParts?.every(served)) return true;
+  // A tag (`_ArrayTag`, `interface TaskF { _tag: "Task" }`): a type without type parameters
+  // says nothing about another one that it may stand for.
+  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
+  if (!made && instParts && !instParts.some(isGeneric)) return undefined;
   // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
-  if (!instParts) return type.isUnion() ? false : undefined;
-  for (const part of valueParts) if (!instParts.has(part)) return false;
-  return true;
+  if (valueParts) return instParts || type.isUnion() ? false : undefined;
+  // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias
+  // tells it from another `Stream`.
+  const sameName = alias?.name === brand && (instParts || type.aliasSymbol?.name === brand);
+  return sameName ? false : undefined;
 }
 
 function pickResult(

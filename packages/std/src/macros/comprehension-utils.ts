@@ -6,7 +6,13 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, recordUndo, typeclassModuleOf, type MacroContext } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  recordUndo,
+  TS9225,
+  typeclassModuleOf,
+  type MacroContext,
+} from "@typesugar/core";
 import {
   getDoInstanceModule,
   type DoNotationMeta,
@@ -588,11 +594,12 @@ export function createMethodCall(
  * path).
  */
 type DoFallbackEntry = { exportName: string; doMeta?: DoNotationMeta };
+type DoFallback = DoFallbackEntry & Pick<ResolvedDoNotationInstance, "specifier">;
 type DoFallbackTable = Record<string, Partial<Record<"FlatMap" | "ParCombine", DoFallbackEntry>>>;
 
 // The doMeta literals restate the `@do-methods` JSDoc tags on the instance
 // declarations (flatmap-instances.ts / par-combine-instances.ts /
-// effect's index.ts) — a consistency test in pep052-do-scope.test.ts binds
+// effect's instances.ts) — a consistency test in pep052-do-scope.test.ts binds
 // each entry to the parsed tag of its source declaration so they cannot
 // drift silently.
 const STD_BRANDS: DoFallbackTable = {
@@ -674,7 +681,7 @@ export function resolveStdDoFallback(
   ctx: MacroContext,
   tcName: "FlatMap" | "ParCombine",
   brand: string
-): DoFallbackEntry | undefined {
+): DoFallback | undefined {
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     if (moduleResolves(ctx, stmt.moduleSpecifier)) continue;
@@ -682,7 +689,7 @@ export function resolveStdDoFallback(
     if (!tables) continue;
     for (const table of tables) {
       const entry = table[brand]?.[tcName];
-      if (entry) return entry;
+      if (entry) return { ...entry, specifier: stmt.moduleSpecifier.text };
     }
   }
   return undefined;
@@ -705,38 +712,57 @@ function moduleResolves(ctx: MacroContext, specifier: ts.StringLiteral): boolean
  * without those of `@typesugar/effect`.
  *
  * Keyed by the package that declares the type: `effect` and `@typesugar/fp`
- * both have an `Option`. Every module here must export a tagged instance for
- * the package's types, or the help recommends an import that fixes nothing.
+ * both have an `Option`. `types` are the ones that the module has an instance
+ * for: for another, such as Effect's `Chunk`, the import would fix nothing.
  */
-const DO_INSTANCE_MODULES: Record<string, string> = {
-  effect: "@typesugar/effect/syntax/do",
-  "@typesugar/fp": "@typesugar/fp",
+const DO_INSTANCE_MODULES: Record<string, { module: string; types: readonly string[] }> = {
+  effect: {
+    module: "@typesugar/effect/syntax/do",
+    types: ["Effect", "Option", "Some", "None", "Either", "Left", "Right", "Stream", "STM"],
+  },
+  "@typesugar/fp": {
+    module: "@typesugar/fp",
+    types: ["Option", "Either", "Left", "Right", "List", "Cons", "Nil", "IO"],
+  },
 };
 
 /** The module to import for a do-notation instance for a bind of `type`. */
-export function doInstanceModuleFor(
+function doInstanceModuleFor(
   ctx: MacroContext,
   brand: string,
   type: ts.Type | undefined
 ): string | undefined {
   const symbol = type && (type.aliasSymbol ?? type.getSymbol());
   const home = symbol && typeclassModuleOf(symbol);
-  return (home && DO_INSTANCE_MODULES[home]) ?? getDoInstanceModule(ctx.program, brand);
+  const known = home ? DO_INSTANCE_MODULES[home] : undefined;
+  if (symbol && known) return known.types.includes(symbol.name) ? known.module : undefined;
+  return getDoInstanceModule(ctx.program, brand, type);
+}
+
+/** Report that nothing in scope says how to combine binds of `type` (TS9225). */
+export function reportNoInstance(
+  ctx: MacroContext,
+  typeclass: "FlatMap" | "ParCombine",
+  brand: string,
+  bind: ts.Node,
+  type: ts.Type | undefined
+): void {
+  const module = doInstanceModuleFor(ctx, brand, type);
+  ctx
+    .diagnostic(TS9225)
+    .at(bind)
+    .withArgs({ typeclass, brand })
+    .help(
+      module
+        ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
+        : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`
+    )
+    .emit();
 }
 
 /**
- * std instances whose `@do-methods` name THEMSELVES as the static receiver
- * (`style=static receiver=flatMapIterable`): plain Iterables/AsyncIterables
- * have no `.flatMap`/`.map` methods, so the comprehension calls the instance
- * (deep review #10). They are exported by the do marker the file already
- * imports for the labels.
- */
-const STD_SELF_RECEIVER_INSTANCES = new Set(["flatMapIterable", "flatMapAsyncIterable"]);
-const STD_DO_MODULE = "@typesugar/std/syntax/do";
-
-/**
  * An instance whose `@do-methods` names ITSELF as the static receiver
- * (`style=static receiver=flatMapOption` — std's Iterable instances, fp's
+ * (`style=static receiver=flatMapOption`: std's Iterable instances, fp's
  * Option/Either/IO/List instances) is called by name in the emitted chain,
  * but the user's file usually only imports the type/constructors (or a side-
  * effect marker), not the instance. Import it (aliased if the name is taken)
@@ -744,23 +770,20 @@ const STD_DO_MODULE = "@typesugar/std/syntax/do";
  * file's own import of it (`scoped.specifier`, set only for an exported hit),
  * so a user instance in `./instances` comes from `./instances` whatever its
  * brand. Otherwise (a non-exported local of the imported module, which the
- * resolver also accepts), from its activation module:
- * std's do marker for std's own, otherwise the provider's
- * `@do-instance-module`, and without one it is an error. An instance declared
- * in this file (no `modulePath`) is already in scope and is left alone.
+ * resolver also accepts) from the module its `@do-instance-module` tag names,
+ * and without one it is an error. An instance declared in this file (no
+ * `modulePath` and no `specifier`) is already in scope and is left alone.
  */
 export function importSelfReceiver(
   ctx: MacroContext,
-  scoped: Pick<ResolvedDoNotationInstance, "exportName" | "modulePath" | "specifier">,
+  scoped: Omit<ResolvedDoNotationInstance, "doMeta" | "brand">,
   doMeta: DoNotationMeta,
   brand: string,
   bind: ts.Node
 ): DoNotationMeta {
   if (doMeta.style !== "static" || doMeta.receiver !== scoped.exportName) return doMeta;
-  const isStd = STD_SELF_RECEIVER_INSTANCES.has(scoped.exportName);
-  if (!scoped.modulePath && !isStd) return doMeta;
-  const from =
-    scoped.specifier ?? (isStd ? STD_DO_MODULE : getDoInstanceModule(ctx.program, brand));
+  if (!scoped.modulePath && !scoped.specifier) return doMeta;
+  const from = scoped.specifier ?? scoped.homeModule;
   if (!from) {
     ctx.reportError(
       bind,

@@ -163,6 +163,8 @@ export interface ScannedInstance {
   detectedVia: "impl-tag" | "type-annotation" | "derived" | "derived-call";
   /** Do-notation emission metadata from a `@do-methods` JSDoc tag, if present */
   doMeta?: DoNotationMeta;
+  /** The module that a `@do-instance-module` tag says to import the instance from. */
+  homeModule?: string;
   /**
    * The declaration this instance comes from, after following re-exports:
    * the variable declaration of a value, or the type's declaration for a
@@ -283,6 +285,17 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
     return meta;
   }
   return undefined;
+}
+
+/**
+ * The specifier in a `@do-instance-module @typesugar/fp` tag, read from the file's text:
+ * TypeScript takes the `@` of a scoped package for the start of another tag.
+ */
+export function parseDoInstanceModuleTag(node: ts.Node): string | undefined {
+  const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "do-instance-module");
+  if (!tag) return undefined;
+  const { text } = tag.getSourceFile();
+  return /^[ \t]+([^\s*]+)/.exec(text.slice(tag.tagName.end))?.[1];
 }
 
 /**
@@ -747,8 +760,10 @@ export class InstanceScanner {
     // skipped rather than read from its annotation, which the tag overrides.
     if (implResult === "skipped") return results;
     const doMeta = parseDoMethodsTag(stmtNode);
+    const homeModule = parseDoInstanceModuleTag(stmtNode);
     if (implResult) {
       if (doMeta) implResult.doMeta = doMeta;
+      if (homeModule) implResult.homeModule = homeModule;
       // Only borrow forType from the annotation when it describes the SAME
       // typeclass — otherwise `@impl Foo<X>` on `const v: Bar<Y>` would fabricate
       // a `Foo<Y>` instance that was never declared. `forTypeString` is NOT
@@ -774,6 +789,7 @@ export class InstanceScanner {
     // Strategy 2: Type annotation on variable declaration
     if (typeResult) {
       if (doMeta) typeResult.doMeta = doMeta;
+      if (homeModule) typeResult.homeModule = homeModule;
       // `const x: TC<T> = derived()`: the annotation says what the instance
       // is, and the initializer that it is derived (so a resolver can drop it
       // when its derivation fails, as for `derived<TC<T>>()`).

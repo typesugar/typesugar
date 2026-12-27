@@ -108,6 +108,7 @@ import {
   createMetadataJoin,
   createSequentialBinds,
   resolveStdDoFallback,
+  reportNoInstance,
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
@@ -259,7 +260,11 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         );
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
-      // Otherwise the generic applicative chain (types with .map/.ap methods).
+      // Otherwise the generic applicative chain, for types with .map/.ap methods.
+      if (bindType && !(bindType.flags & ts.TypeFlags.Any) && !bindType.getProperty("map")) {
+        reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
+        return undefined;
+      }
       return checked(buildApplicativeChain(ctx, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {

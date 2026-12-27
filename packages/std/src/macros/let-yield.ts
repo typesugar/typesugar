@@ -79,7 +79,6 @@ import {
   type MacroContext,
   defineLabeledBlockMacro,
   globalRegistry,
-  TS9225,
 } from "@typesugar/core";
 import {
   comprehensionBindSource,
@@ -102,7 +101,7 @@ import {
   createMethodCall,
   createIIFE,
   resolveStdDoFallback,
-  doInstanceModuleFor,
+  reportNoInstance,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -241,17 +240,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
     if (!scoped) {
-      const knownModule = doInstanceModuleFor(ctx, typeConstructorName, bindType);
-      ctx
-        .diagnostic(TS9225)
-        .at(firstBind.effect)
-        .withArgs({ typeclass: "FlatMap", brand: typeConstructorName })
-        .help(
-          knownModule
-            ? `Add \`import "${knownModule}";\` to bring the ${typeConstructorName} instance into scope.`
-            : `Import a module exporting an @impl FlatMap<${typeConstructorName}> instance, or declare one in this file.`
-        )
-        .emit();
+      reportNoInstance(ctx, "FlatMap", typeConstructorName, firstBind.effect, bindType);
       return undefined;
     }
 

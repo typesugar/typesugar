@@ -45,11 +45,16 @@ declare const flatMapResult: unknown;
 function expandSource(source: string, files: Record<string, string> = {}) {
   const result = transformShared(source, {
     files: Object.fromEntries(
-      Object.entries(files).map(([name, text]) => [path.resolve(`${name}.ts`), text])
+      Object.entries(files).map(([name, text]) => [
+        path.resolve(path.extname(name) ? name : `${name}.ts`),
+        text,
+      ])
     ),
   });
+  const errors = result.diagnostics.filter((d) => d.severity === "error");
   return {
-    errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
+    errors: errors.map((d) => d.message),
+    help: errors.map((d) => d.help).join("\n"),
     code: result.code,
   };
 }
@@ -264,5 +269,103 @@ const s = seq: { x << new b.Task(1); all: { y << new b.Task(2); z << new b.Task(
     expect(errors).toEqual([]);
     expect(code).toContain("parA.all(");
     expect(code).toContain("parB.all(");
+  });
+});
+
+describe("two copies of one type", () => {
+  /** `lib` as installed in `folder`. */
+  const copy = (folder: string) => ({
+    [`${folder}/node_modules/lib/package.json`]: `{ "name": "lib", "version": "1.0.0" }`,
+    [`${folder}/node_modules/lib/index.d.ts`]: `
+export interface Task<A> { readonly run: A }
+export declare function task<A>(a: A): Task<A>;`,
+  });
+  const files = {
+    ...copy("__app"),
+    ...copy("__dep"),
+    "__dep/instances.ts": `
+import type { Task } from "./node_modules/lib/index";
+/**
+ * @impl import("@typesugar/std").FlatMap<Task>
+ * @do-methods bind=flatMap map=map style=static receiver=flatMapTask
+ */
+export const flatMapTask = {
+  flatMap: <A, B>(fa: Task<A>, f: (a: A) => Task<B>): Task<B> => f(fa.run),
+  map: <A, B>(fa: Task<A>, f: (a: A) => B): Task<B> => ({ run: f(fa.run) }),
+};`,
+  };
+
+  it("have one instance, when they are two installed versions of a package", () => {
+    const { errors, code } = expandWith(
+      files,
+      `import { task } from "./__app/node_modules/lib/index";
+import "./__dep/instances";
+const a = seq: { x << task(1); y << task(x); } yield: x + y;
+const b = par: { x << task(1); y << task(2); } yield: x + y;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapTask.flatMap(task(1)");
+    expect(code).not.toContain(".ap(");
+  });
+});
+
+describe("an instance for a union of types without parameters", () => {
+  it("serves each of them", () => {
+    const { errors, code } = expandWith(
+      {
+        __res: `
+export interface OkRes { readonly v: number }
+export interface ErrRes { readonly err: string }
+export type Res = OkRes | ErrRes;
+export declare function ok(v: number): OkRes;
+/**
+ * @impl import("@typesugar/std").FlatMap<Res>
+ * @do-methods bind=flatMap map=map style=static receiver=flatMapRes
+ */
+export declare const flatMapRes: { flatMap: Function; map: Function };`,
+      },
+      `import { ok } from "./__res";
+const a = seq: { x << ok(1); y << ok(2); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapRes.flatMap(ok(1)");
+  });
+});
+
+describe("a bind that nothing in scope can combine", () => {
+  it("is an error in par:, when its type has no map method", () => {
+    const { errors, code } = expandWith(
+      {},
+      `class Box<A> { constructor(readonly v: A) {} }
+const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
+    );
+    expect(errors.join("\n")).toContain("No ParCombine instance for 'Box'");
+    expect(code).not.toContain(".ap(");
+  });
+
+  it("is told of a module only when that has an instance for its type", () => {
+    const provider = `
+export interface Task<A> { readonly run: A }
+export declare function task<A>(a: A): Task<A>;`;
+    const instances = `
+import type { Task } from "./__task";
+/**
+ * @impl import("@typesugar/std").FlatMap<Task>
+ * @do-instance-module @my/lib
+ */
+export declare const flatMapTask: { flatMap: Function; map: Function };`;
+    const helpFor = (body: string) =>
+      expandWith(
+        { __task: provider, __instances: instances, __other: `import "./__instances";` },
+        `import { task } from "./__task";
+import * as other from "./__other";
+class Mine { }
+${body}`
+      ).help;
+    expect(helpFor(`const a = seq: { x << task(1); } yield: x;`)).toContain(`import "@my/lib";`);
+    expect(
+      helpFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
+const a = seq: { x << new own.Task(1); } yield: x;`)
+    ).not.toContain("@my/lib");
   });
 });

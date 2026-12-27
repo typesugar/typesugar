@@ -27,95 +27,45 @@
  */
 
 import * as ts from "typescript";
-import { parseTypeInstantiation } from "@typesugar/core";
-import { brandMatchesForType } from "./instance-resolver.js";
-import {
-  STD_FLATMAP,
-  STD_PAR_COMBINE,
-  sameTypeclassRef,
-  resolveTypeclassNameAt,
-  type TypeclassRef,
-} from "./typeclass-identity.js";
+import { baseTypeName, brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
+import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
+import { STD_FLATMAP, STD_PAR_COMBINE, isSameTypeclass } from "./typeclass-identity.js";
 
-const indexCache = new WeakMap<ts.Program, Map<string, string>>();
+const indexCache = new WeakMap<ts.Program, readonly ScannedInstance[]>();
 
-/**
- * Whether an `@impl` tag's typeclass name, resolved at the tagged statement,
- * is std's `FlatMap` or `ParCombine` (by identity, PEP-060 item 13). A name
- * that is no type there is neither (the instance scanner reports it).
- */
-function isDoTypeclass(
-  checker: ts.TypeChecker,
-  program: ts.Program,
-  name: string,
-  at: ts.Statement
-): boolean {
-  let ref: TypeclassRef | undefined;
-  try {
-    ref = resolveTypeclassNameAt(checker, name, at, program);
-  } catch {
-    ref = undefined; // a hint index: a checker failure reads as "not resolved"
-  }
-  return !!ref && (sameTypeclassRef(ref, STD_FLATMAP) || sameTypeclassRef(ref, STD_PAR_COMBINE));
-}
-
-/**
- * Map from declared type-constructor name (as written in the `@impl` tag,
- * e.g. "Effect", "OptionF") to the declared activation-module specifier.
- */
-function buildIndex(program: ts.Program): Map<string, string> {
+/** The do-notation instances of the program that name a module to import them from. */
+function instancesWithModule(program: ts.Program): readonly ScannedInstance[] {
   const cached = indexCache.get(program);
   if (cached) return cached;
-
-  const index = new Map<string, string>();
   const checker = program.getTypeChecker();
-  for (const sourceFile of program.getSourceFiles()) {
-    if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
-    // Cheap text pre-filter — most files carry no tag.
-    if (!sourceFile.text.includes("@do-instance-module")) continue;
-
-    for (const stmt of sourceFile.statements) {
-      let moduleSpecifier: string | undefined;
-      let forTypeName: string | undefined;
-      for (const tag of ts.getJSDocTags(stmt)) {
-        const tagName = tag.tagName.text;
-        if (tagName !== "do-instance-module" && tagName !== "impl") {
-          continue;
-        }
-        const comment =
-          typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-        if (!comment) continue;
-        if (tagName === "do-instance-module") {
-          moduleSpecifier = comment.trim();
-        } else {
-          const text = comment.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
-          const parsed = parseTypeInstantiation(text);
-          if (parsed && isDoTypeclass(checker, program, parsed.base, stmt)) {
-            forTypeName = parsed.args.trim();
-          }
-        }
-      }
-      if (moduleSpecifier && forTypeName && !index.has(forTypeName)) {
-        index.set(forTypeName, moduleSpecifier);
-      }
-    }
-  }
-
-  indexCache.set(program, index);
-  return index;
+  const found = program
+    .getSourceFiles()
+    // By text first: most files carry no tag.
+    .filter((file) => file.text.includes("@do-instance-module"))
+    .flatMap((file) => instanceScanner.scanLocalFile(checker, file, program))
+    .filter(
+      (inst) =>
+        inst.homeModule &&
+        (isSameTypeclass(inst, STD_FLATMAP) || isSameTypeclass(inst, STD_PAR_COMBINE))
+    );
+  indexCache.set(program, found);
+  return found;
 }
 
 /**
- * The activation-module specifier a provider declared for `brand`'s
- * do-notation instances, if its declaration is reachable in the program.
- * Brand matching follows the resolver's conventions (`B`, `BF`, `_BTag`).
+ * The module that a provider names for `brand`'s do-notation instances, if its declaration is
+ * reachable in the program. Names match as in the resolver (`B`, `BF`, `_BTag`), and an instance
+ * for another type than the bind's `type` is passed over.
  */
-export function getDoInstanceModule(program: ts.Program, brand: string): string | undefined {
-  const index = buildIndex(program);
-  const exact = index.get(brand);
-  if (exact) return exact;
-  for (const [forTypeName, specifier] of index) {
-    if (brandMatchesForType(forTypeName, brand)) return specifier;
-  }
-  return undefined;
+export function getDoInstanceModule(
+  program: ts.Program,
+  brand: string,
+  type?: ts.Type
+): string | undefined {
+  const checker = program.getTypeChecker();
+  return instancesWithModule(program).find(
+    (inst) =>
+      brandMatchesForType(baseTypeName(inst.forTypeString), brand) &&
+      (!type || instanceCoversType(checker, inst, type, brand) !== false)
+  )?.homeModule;
 }
