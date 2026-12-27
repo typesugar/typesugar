@@ -4,15 +4,13 @@
  * written into the text that the program is made from (transformer-core's function-calls.ts), and
  * taken out again when the call is transformed.
  *
- * A call is asked about again after each change. The answer then only rests on its arguments and
- * its place, not on the instance that is written there already: the order of the changes doesn't
- * matter.
+ * A call is asked about again after each change. The answer rests on its arguments and its place, not
+ * on what is written there already: the order of the changes doesn't matter.
  *
  * A generic instance is written without its types, `setSink()`, and TypeScript infers them, also from
  * the other arguments: `put(numbers, "a", setSink())` makes one for a set of numbers and strings. It is
- * the one for `numbers` though. So `types` says which one it is, `made` which one is in the call, and
- * where the two differ the types are written too: `setSink<number>()`. From there on it is as good as a
- * constant.
+ * the one for `numbers` though. So `types` says which one the call asks for, `made` which one is in it,
+ * and where the two differ the types are written too: `setSink<number>()`.
  */
 
 import * as ts from "typescript";
