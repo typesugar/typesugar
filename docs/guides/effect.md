@@ -30,6 +30,8 @@ npm install @typesugar/effect effect
 pnpm add @typesugar/effect effect
 ```
 
+It works with Effect 3.11 and later releases of Effect 3.
+
 **Build tooling required**: `@typesugar/effect` runs as a TypeScript compiler plugin. You'll need to configure the transformer in your build tool (Vite, esbuild, webpack) and the language service plugin for IDE support. For teams with existing build systems this is straightforward, but it's not zero-configuration.
 
 ## Quick Start

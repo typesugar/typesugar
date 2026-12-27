@@ -7,6 +7,8 @@ import { describe, it, expect } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import { createRequire } from "module";
+import { spawnSync } from "child_process";
+import { pathToFileURL } from "url";
 import {
   BigDecimal,
   Chunk,
@@ -20,6 +22,7 @@ import {
   TRef,
 } from "effect";
 import "../src/macros.js";
+import { numericEffectBigDecimal } from "../src/index.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 
@@ -94,6 +97,24 @@ export const order = [ship < price, ship >= price];
     expect(BigDecimal.format(m.less)).toBe("59.7");
     expect(BigDecimal.format(m.each)).toBe("19.9");
     expect([m.same, m.other, m.order]).toEqual([true, true, [true, false]]);
+  });
+
+  it("pow takes whole exponents, and refuses one that only rounds to a whole number", () => {
+    const pow = (base: string, exponent: string) =>
+      BigDecimal.format(
+        numericEffectBigDecimal.pow(
+          BigDecimal.unsafeFromString(base),
+          BigDecimal.unsafeFromString(exponent)
+        )
+      );
+    expect([pow("1.5", "3"), pow("2", "-2"), pow("7", "0"), pow("2", "3.00")]).toEqual([
+      "3.375",
+      "0.25",
+      "1",
+      "8",
+    ]);
+    expect(() => pow("2", "0.5")).toThrow(RangeError);
+    expect(() => pow("2", "2.00000000000000000001")).toThrow(RangeError);
   });
 });
 
@@ -238,5 +259,61 @@ export const same = effectOptionMonad;
     expect(m.foldable.foldRight(Chunk.make("a", "b"), "", (a: string, b: string) => b + a)).toBe(
       "ba"
     );
+  });
+});
+
+describe("effect 3.11, the oldest supported", () => {
+  it("loads both entries, and has every function the instances of data types call", () => {
+    const packageRoot = path.resolve(__dirname, "..");
+    // The built package, with its own `effect` resolved to the old one.
+    const hook = `export const resolve = (specifier, context, next) =>
+  specifier === "effect" && context.parentURL?.includes("/packages/")
+    ? next("effect-3.11", { ...context, parentURL: ${JSON.stringify(pathToFileURL(path.join(packageRoot, "package.json")).href)} })
+    : next(specifier, context);`;
+    const entry = (file: string) =>
+      JSON.stringify(pathToFileURL(path.join(packageRoot, "dist", file)).href);
+    const program = `
+import { register } from "node:module";
+register("data:text/javascript," + encodeURIComponent(${JSON.stringify(hook)}));
+const fx = await import(${entry("index.js")});
+await import(${entry("syntax/do.js")});
+const { BigDecimal, DateTime, Duration } = await import(${JSON.stringify(
+      pathToFileURL(createRequire(path.join(packageRoot, "package.json")).resolve("effect-3.11"))
+        .href
+    )});
+const num = fx.numericEffectBigDecimal;
+const [two, half] = [num.fromNumber(2), num.fromNumber(0.5)];
+const show = BigDecimal.format;
+const at = DateTime.unsafeMake(0);
+console.log(JSON.stringify([
+  [num.add, num.sub, num.mul, num.div].map((op) => show(op(two, half))),
+  [num.negate, num.abs, num.signum].map((op) => show(op(half))),
+  show(num.pow(two, num.fromNumber(-2))),
+  num.toNumber(half),
+  show(fx.fractionalEffectBigDecimal.recip(two)),
+  show(fx.fractionalEffectBigDecimal.fromRational(1, 2)),
+  Duration.toMillis(fx.monoidEffectDuration.combine(Duration.millis(1), Duration.zero)),
+  [
+    [fx.eqEffectBigDecimal, fx.ordEffectBigDecimal, fx.hashEffectBigDecimal, half],
+    [fx.eqEffectDuration, fx.ordEffectDuration, fx.hashEffectDuration, Duration.millis(1)],
+    [fx.eqEffectDateTime, fx.ordEffectDateTime, fx.hashEffectDateTime, at],
+  ].map(([eq, ord, hash, a]) => [eq.equals(a, a), ord.compare(a, a), typeof hash.hash(a)]),
+]));`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", program], {
+      cwd: packageRoot,
+      encoding: "utf8",
+    });
+    expect(r.stderr).not.toMatch(/Error/);
+    const same = [true, 0, "number"];
+    expect(JSON.parse(r.stdout)).toEqual([
+      ["2.5", "1.5", "1", "4"],
+      ["-0.5", "0.5", "1"],
+      "0.25",
+      0.5,
+      "0.5",
+      "0.5",
+      1,
+      [same, same, same],
+    ]);
   });
 });

@@ -51,7 +51,8 @@ const zero = BigDecimal.fromBigInt(0n);
 /** Effect has no power function. The exponent has to be a whole number; a negative one divides. */
 function power(base: BigDecimal.BigDecimal, exponent: BigDecimal.BigDecimal) {
   const n = BigDecimal.unsafeToNumber(exponent);
-  if (!Number.isSafeInteger(n)) {
+  // `n` is rounded, so ask the exponent itself for digits after the point.
+  if (!Number.isSafeInteger(n) || BigDecimal.normalize(exponent).scale > 0) {
     throw new RangeError(
       `BigDecimal pow: the exponent must be a whole number, got ${BigDecimal.format(exponent)}`
     );
