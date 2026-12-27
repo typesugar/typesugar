@@ -81,7 +81,6 @@ describe("iteration", () => {
     const s = new HashSet(eqNumber, oddOrEven);
     s.add(1).add(2).add(3).add(4);
     expect([...s]).toEqual([1, 2, 3, 4]);
-    expect(s.toArray()).toEqual([1, 2, 3, 4]);
 
     const m = new HashMap<number, string>(eqNumber, oddOrEven);
     m.set(1, "a").set(2, "b").set(3, "c").set(1, "z");
@@ -127,11 +126,6 @@ describe("equal keys and stored values", () => {
       .set("A", 1)
       .forEach((value, key) => seen.push([value, key]));
     expect(seen).toEqual([[1, "A"]]);
-  });
-
-  it("getOrElse returns a stored undefined, not the fallback", () => {
-    const m = new HashMap<string, number | undefined>(sameLetter, letterHash);
-    expect(m.set("A", undefined).getOrElse("A", 7)).toBeUndefined();
   });
 });
 

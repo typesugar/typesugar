@@ -50,7 +50,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@typesugar/std": "workspace:*"
+    "@typesugar/std": "workspace:*",
+    "@typesugar/typeclass": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^3.0.0",

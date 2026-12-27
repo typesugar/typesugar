@@ -1,4 +1,4 @@
-// remove-in 0.7.0: this file, deprecated.test.ts and the exports from index.ts
+// remove-in 0.7.0: this file, deprecated.test.ts, the exports from index.ts, HashSet.toArray and HashMap.getOrElse
 
 /**
  * Names from before PEP-079. The functions take any JavaScript iterable now, and

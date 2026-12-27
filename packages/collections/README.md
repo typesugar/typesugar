@@ -12,47 +12,36 @@ pnpm add @typesugar/collections @typesugar/std
 
 ## Quick Start
 
-`HashSet` and `HashMap` use `Eq<K>` + `Hash<K>` for key identity. You pass both instances
-to the constructor; for primitives, `@typesugar/std` exports them (`eqNumber`/`hashNumber`,
-`eqString`/`hashString`, ...), and `makeEq`/`makeHash` build them for your own types:
-
 ```typescript
-import { HashSet, union, intersection, hashSetLike } from "@typesugar/collections";
-import { makeEq, makeHash } from "@typesugar/std";
+import { HashSet, union, intersection } from "@typesugar/collections";
+import type { Eq, Hash } from "@typesugar/std";
 
+/** @derive(Eq, Hash) */
 interface Point {
   x: number;
   y: number;
 }
 
-const eqPoint = makeEq<Point>((a, b) => a.x === b.x && a.y === b.y);
-const hashPoint = makeHash<Point>((p) => p.x * 31 + p.y);
+const a = new HashSet<Point>().add({ x: 1, y: 2 }).add({ x: 2, y: 3 });
+const b = new HashSet<Point>().add({ x: 2, y: 3 }).add({ x: 3, y: 4 });
 
-const a = new HashSet<Point>(eqPoint, hashPoint);
-a.add({ x: 1, y: 2 }).add({ x: 2, y: 3 });
-
-const b = new HashSet<Point>(eqPoint, hashPoint);
-b.add({ x: 2, y: 3 }).add({ x: 3, y: 4 });
-
-// The last argument is the SetLike instance. The result compares as `a` does
-const u = union(a, b, hashSetLike()); // {1,2}, {2,3}, {3,4}  (size 3)
-const i = intersection(a, b, hashSetLike()); // {2,3}
+union(a, b).size; // 3: {1,2}, {2,3}, {3,4}
+intersection(a, b).size; // 1: {2,3}
 ```
 
-With another library's sets, only the instance changes:
+The same functions take another library's collections once the file imports their instances:
 
 ```typescript
 import * as Immutable from "immutable";
 import { union } from "@typesugar/collections";
-import { immutableSetLike } from "@typesugar/collections/immutable";
+import "@typesugar/collections/immutable";
 
-union(Immutable.Set([1, 2]), Immutable.Set([2, 3]), immutableSetLike()); // Set { 1, 2, 3 }
+union(Immutable.Set([1, 2]), Immutable.Set([2, 3])); // Set { 1, 2, 3 }
 ```
 
 Each set decides what is in it: `intersection(a, b)` asks `b` about `a`'s elements, by `b`'s `Eq`.
 
-Instances are not derived or filled in for you: the constructors and the functions
-take them as ordinary required parameters.
+typesugar's transformer finds the instances. Without it, or to use others in one call, [pass them by hand](#instances-by-hand).
 
 ---
 
@@ -75,47 +64,38 @@ Seq<S, A>                   length, nth
 
 ## HashSet and HashMap
 
-Native `Set`/`Map` use reference equality for objects — `HashSet`/`HashMap` use structural equality via the `Eq` and `Hash` typeclasses you pass in:
+Native `Set` and `Map` compare objects by reference. `HashSet` and `HashMap` compare them by content, with the `Eq` and `Hash` of the key's type. Numbers, strings and the other primitives have both; `/** @derive(Eq, Hash) */` writes them for a type of yours:
 
 ```typescript
-import { HashSet, HashMap } from "@typesugar/collections";
-import { eqNumber, hashNumber, eqString, hashString, makeEq, makeHash } from "@typesugar/std";
+import { HashSet, HashMap, getOrElse } from "@typesugar/collections";
+import type { Eq, Hash } from "@typesugar/std";
 
-// Primitives
-const nums = new HashSet<number>(eqNumber, hashNumber);
-nums.add(1).add(2).add(1);
-nums.size; // 2
+const ages = new HashMap<string, number>();
+ages.set("ann", 31).set("bob", 27);
+ages.get("ann"); // 31
+getOrElse(ages, "cy", 0); // 0: no such key
 
-const map = new HashMap<string, number>(eqString, hashString);
-map.set("a", 1).set("b", 2);
-map.get("a"); // 1
-map.getOrElse("c", 0); // 0 (key missing → fallback)
-
-// Custom types
+/** @derive(Eq, Hash) */
 interface UserId {
   org: string;
   id: number;
 }
-const eqUserId = makeEq<UserId>((a, b) => a.org === b.org && a.id === b.id);
-const hashUserId = makeHash<UserId>((u) => hashString.hash(u.org) * 31 + u.id);
 
-const users = new HashSet<UserId>(eqUserId, hashUserId);
+const users = new HashSet<UserId>();
 users.add({ org: "acme", id: 1 });
-users.add({ org: "acme", id: 1 }); // duplicate, not added
+users.add({ org: "acme", id: 1 }); // the same user, not added
 users.size; // 1
 ```
 
-**Custom behaviour** — non-default equality (e.g., case-insensitive keys) is just a different pair of instances:
+**To compare in another way**, such as without regard to case, pass the two instances:
 
 ```typescript
-import { makeEq, hashBy, hashString } from "@typesugar/std";
+import { eqBy, eqString, hashBy, hashString } from "@typesugar/std";
 
-const ciEq = makeEq<string>((a, b) => a.toLowerCase() === b.toLowerCase());
-const ciHash = hashBy((s: string) => s.toLowerCase(), hashString);
-
-const tags = new HashSet<string>(ciEq, ciHash);
+const lower = (s: string) => s.toLowerCase();
+const tags = new HashSet<string>(eqBy(lower, eqString), hashBy(lower, hashString));
 tags.add("TypeScript");
-tags.add("typescript"); // duplicate under ciEq, not added
+tags.add("typescript"); // the same tag, not added
 tags.size; // 1
 ```
 
@@ -127,8 +107,8 @@ Two rules for keys:
 **Iteration** follows insertion order, and you may add or delete while iterating, as with native `Set` and `Map`.
 
 **`NaN`** is one key, as in native `Set` and `Map`. A key object that _holds_ `NaN`, such as `{ x: NaN, y: 0 }`, is found by
-that same object, but a copy of it is a different key: `eqPoint` compares with `===`, and `NaN !== NaN`. To make copies
-equal, compare the fields with `ordNumber.equals` from `@typesugar/std`, which treats `NaN` as equal to itself:
+that same object, but a copy of it is a different key: the derived `Eq` compares with `===`, and `NaN !== NaN`. To make copies
+equal, pass an `Eq` that compares the fields with `ordNumber.equals` from `@typesugar/std`, which treats `NaN` as equal to itself:
 
 ```typescript
 import { makeEq, ordNumber } from "@typesugar/std";
@@ -136,6 +116,7 @@ import { makeEq, ordNumber } from "@typesugar/std";
 const eqPointNaN = makeEq<Point>(
   (a, b) => ordNumber.equals(a.x, b.x) && ordNumber.equals(a.y, b.y)
 );
+const points = new HashSet<Point>(eqPointNaN); // with the derived Hash
 ```
 
 ---
@@ -163,37 +144,57 @@ const eqPointNaN = makeEq<Point>(
 
 The type `MapOf<R>` says which keys the map has and the type of each one's value. `filterEntries` and `mapValues` return that same type, even when a key is gone or its value has another type. Before calling them, give the map the type `Map<K, V>`: `const scores: Map<string, number> = Map({ ann: 3 })`.
 
-An instance for another library is an object with the methods above. This one is for Effect's `HashSet`:
+An instance for another library has the methods above, and an `@impl` tag on a line of its own. This one is for Effect's `HashSet`, whatever its elements are:
 
 ```typescript
 import { HashSet } from "effect";
-import type { PersistentSetLike } from "@typesugar/collections";
+import { union, type SetLike } from "@typesugar/collections";
 
-const effectSetLike: PersistentSetLike<HashSet.HashSet<string>, string> = {
-  has: HashSet.has,
-  size: HashSet.size,
-  withItems: (_s, items) => HashSet.fromIterable(items),
-  add: HashSet.add,
-  remove: HashSet.remove,
-};
+/** @impl */
+function effectSetLike<K>(): SetLike<HashSet.HashSet<K>, K> {
+  return {
+    has: HashSet.has,
+    size: HashSet.size,
+    withItems: (_s, items) => HashSet.fromIterable(items),
+  };
+}
+
+union(HashSet.make(1, 2), HashSet.make(2, 3)); // holds 1, 2 and 3
 ```
+
+Code that adds and removes elements needs a second instance, for `PersistentSetLike`: one isn't found for the typeclass that its own extends.
 
 ---
 
 ## Functions
 
-| Function                                                            | For          | Gives                                            |
-| ------------------------------------------------------------------- | ------------ | ------------------------------------------------ |
-| `sorted(xs, ord)`                                                   | Any iterable | An array                                         |
-| `contains(xs, a, eq)`                                               | Any iterable | `boolean`                                        |
-| `head(s, SQ)`, `last(s, SQ)`                                        | `Seq`        | An element, or `undefined`                       |
-| `take(s, n, SQ)`, `drop(s, n, SQ)`                                  | `Seq`        | An array                                         |
-| `union(a, b, SL)`, `intersection(a, b, SL)`, `difference(a, b, SL)` | `SetLike`    | A set of `a`'s kind                              |
-| `isSubsetOf(a, b, SL)`                                              | `SetLike`    | `boolean`                                        |
-| `getOrElse(m, k, fallback, ML)`                                     | `MapLike`    | The value, or `fallback` if there is no such key |
-| `mapValues(m, f, ML)`, `filterEntries(m, p, ML)`                    | `MapLike`    | A map of `m`'s kind                              |
+| Function                                                | Needs              | Gives                                            |
+| ------------------------------------------------------- | ------------------ | ------------------------------------------------ |
+| `sorted(xs)`                                            | `Ord<A>`           | An array                                         |
+| `contains(xs, a)`                                       | `Eq<A>`            | `boolean`                                        |
+| `head(s)`, `last(s)`                                    | `Seq<S, A>`        | An element, or `undefined`                       |
+| `take(s, n)`, `drop(s, n)`                              | `Seq<S, A>`        | An array                                         |
+| `union(a, b)`, `intersection(a, b)`, `difference(a, b)` | `SetLike<S, K>`    | A set of `a`'s kind                              |
+| `isSubsetOf(a, b)`                                      | `SetLike<S, K>`    | `boolean`                                        |
+| `getOrElse(m, k, fallback)`                             | `MapLike<M, K, V>` | The value, or `fallback` if there is no such key |
+| `mapValues(m, f)`, `filterEntries(m, p)`                | `MapLike<M, K, V>` | A map of `m`'s kind                              |
+
+`xs` is anything iterable.
 
 For the rest, use JavaScript: `for (const x of xs)`, `[...xs]`, `[...xs].find(p)`.
+
+### Instances by Hand
+
+The instance is the last parameter, and the constructors take `Eq` and `Hash`. Passing them works without the transformer:
+
+```typescript
+import { eqNumber, hashNumber } from "@typesugar/std";
+import { HashSet, hashSetLike, union } from "@typesugar/collections";
+
+const evens = new HashSet<number>(eqNumber, hashNumber).add(2);
+const odds = new HashSet<number>(eqNumber, hashNumber).add(1);
+union(evens, odds, hashSetLike()); // compares as `evens` does
+```
 
 ---
 
@@ -202,12 +203,13 @@ For the rest, use JavaScript: `for (const x of xs)`, `[...xs]`, `[...xs].find(p)
 A function of your own takes the instance as a parameter. Write the iterable into the collection's type, `M & Iterable<readonly [K, V]>` or `S & Iterable<K>`, and TypeScript knows `K` and `V` from the argument:
 
 ```typescript
-import { HashMap, hashMutableMapLike, type MutableMapLike } from "@typesugar/collections";
+import { implicit } from "typesugar";
+import { HashMap, type MutableMapLike } from "@typesugar/collections";
 
 function memoize<M, K, V>(
   f: (k: K) => V,
   cache: M & Iterable<readonly [K, V]>,
-  ML: MutableMapLike<M, K, V>
+  ML: MutableMapLike<M, K, V> = implicit()
 ): (k: K) => V {
   return (k) => {
     if (!ML.has(cache, k)) ML.set(cache, k, f(k));
@@ -216,15 +218,14 @@ function memoize<M, K, V>(
 }
 
 // By content: two equal points are calculated once. With a native Map they aren't.
-const cache = new HashMap<Point, number>(eqPoint, hashPoint);
-const norm = memoize((p: Point) => Math.hypot(p.x, p.y), cache, hashMutableMapLike());
+const norm = memoize((p: Point) => Math.hypot(p.x, p.y), new HashMap<Point, number>());
 ```
 
 ---
 
 ## Integration
 
-- **@typesugar/std** — provides `Eq`, `Hash` and `Ord`, the primitive instances (`eqNumber`, `hashString`, ...) and the builders `makeEq`, `makeHash`, `hashBy`.
+- **@typesugar/std** — provides `Eq`, `Hash` and `Ord`, the primitive instances (`eqNumber`, `hashString`, ...) and the builders `makeEq`, `makeHash`, `eqBy`, `hashBy`.
 - **@typesugar/graph** — Its algorithms use `HashSet` and `HashMap` internally for visited sets and distance maps.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections

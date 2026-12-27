@@ -648,7 +648,7 @@ npm install @typesugar/collections
 (getOrElse, mapValues, filterEntries);
 ```
 
-Instances for native collections, `HashSet` and `HashMap` are in the package. Those for [Immutable.js](https://immutable-js.com) are in `@typesugar/collections/immutable`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
+The functions and the constructors find their instances: `union(a, b)`, `new HashSet<Point>()`. Those for native collections, `HashSet` and `HashMap` are in the package. Those for [Immutable.js](https://immutable-js.com) are in `@typesugar/collections/immutable`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 

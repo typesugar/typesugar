@@ -58,14 +58,14 @@ export function topoSort<G, N, E>(
   // `successors` may give a node once and `edges` gives each edge.
   const inDeg = new HashMap<N, number>(eq, hash);
   for (const n of nodes) {
-    for (const target of successors(n)) inDeg.set(target, inDeg.getOrElse(target, 0) + 1);
+    for (const target of successors(n)) inDeg.set(target, (inDeg.get(target) ?? 0) + 1);
   }
 
   // `order` is also the work queue: iteration reaches the nodes pushed below.
   const order = [...nodes].filter((n) => !inDeg.has(n));
   for (const node of order) {
     for (const neighbor of successors(node)) {
-      const nd = inDeg.getOrElse(neighbor, 1) - 1;
+      const nd = (inDeg.get(neighbor) ?? 1) - 1;
       inDeg.set(neighbor, nd);
       if (nd === 0) order.push(neighbor);
     }
@@ -90,7 +90,7 @@ function findOneCycle<N>(
   const color = new HashMap<N, number>(eq, hash);
 
   for (const startNode of nodes) {
-    if (color.getOrElse(startNode, WHITE) !== WHITE) continue;
+    if ((color.get(startNode) ?? WHITE) !== WHITE) continue;
     const stack: Array<{ node: N; neighbors: N[]; idx: number }> = [];
     const succs = [...successors(startNode)];
     stack.push({ node: startNode, neighbors: succs, idx: 0 });
@@ -105,7 +105,7 @@ function findOneCycle<N>(
       }
       const next = top.neighbors[top.idx];
       top.idx++;
-      const nextColor = color.getOrElse(next, WHITE);
+      const nextColor = color.get(next) ?? WHITE;
       if (nextColor === GRAY) {
         const cycle: N[] = [next];
         for (let i = stack.length - 1; i >= 0; i--) {

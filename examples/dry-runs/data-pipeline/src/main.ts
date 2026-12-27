@@ -7,7 +7,7 @@
  * Uses as many TypeSugar libraries as possible:
  *   - typesugar: comptime, pipe, staticAssert, derive, Eq, Clone, Debug
  *   - @typesugar/fp: Option, Either, Some, None, Left, Right
- *   - @typesugar/std: match, pattern matching, makeEq, makeHash
+ *   - @typesugar/std: match, pattern matching
  *   - @typesugar/codec: SchemaBuilder for schema evolution
  *   - @typesugar/collections: HashSet, HashMap
  *   - @typesugar/fusion: lazy, range for iterator fusion
@@ -24,7 +24,6 @@ import "@typesugar/std/syntax/eq/ops";
 import { Some, None, Right, Left, isRight, isLeft, isSome } from "@typesugar/fp";
 import type { Option, Either } from "@typesugar/fp";
 import { match } from "@typesugar/std";
-import { makeEq, makeHash } from "@typesugar/std";
 import { SchemaBuilder } from "@typesugar/codec";
 import { HashSet, HashMap } from "@typesugar/collections";
 import { lazy, range } from "@typesugar/fusion";
@@ -201,14 +200,7 @@ console.log();
 
 console.log("--- Step 3: Unique Regions ---");
 
-const regionEq = makeEq((a: string, b: string) => a === b);
-const regionHash = makeHash((s: string) => {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return h;
-});
-
-const regionSet = new HashSet<string>(regionEq, regionHash);
+const regionSet = new HashSet<string>();
 for (const r of enriched) {
   regionSet.add(r.region);
 }
@@ -221,7 +213,7 @@ console.log();
 
 console.log("--- Step 4: Aggregate by Region ---");
 
-const regionAgg = new HashMap<string, { total: number; count: number }>(regionEq, regionHash);
+const regionAgg = new HashMap<string, { total: number; count: number }>();
 
 for (const r of enriched) {
   const existing = regionAgg.get(r.region);
