@@ -83,7 +83,8 @@ export function immutablePersistentMapLike<K, V>(): PersistentMapLike<ImmutableM
 /**
  * For the type of `Map({ ann: 3 })`, a map made from an object. That type says which keys the
  * map has, so there is no `PersistentMapLike` for it: `remove` would give a map whose type still
- * has the key. `filterEntries` does too; give the map the type `Map<K, V>` before using it.
+ * has the key. `filterEntries` can do that too, and `mapValues` can give a key a value of another
+ * key's type: give the map the type `Map<K, V>` before using them.
  *
  * @impl
  */

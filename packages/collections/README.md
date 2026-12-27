@@ -161,6 +161,8 @@ const eqPointNaN = makeEq<Point>(
 
 `immutable` is an optional peer dependency: install version 5 to use that entry.
 
+The type `MapOf<R>` says which keys the map has and the type of each one's value. `filterEntries` and `mapValues` return that same type, even when a key is gone or its value has another type. Before calling them, give the map the type `Map<K, V>`: `const scores: Map<string, number> = Map({ ann: 3 })`.
+
 An instance for another library is an object with the methods above. This one is for Effect's `HashSet`:
 
 ```typescript

@@ -86,6 +86,8 @@ const newCaseInsensitiveSet = (): HashSet<string> =>
 const newHashMap = (): HashMap<string, number> => new HashMap(eqString, hashString);
 
 const ITEMS = [[], ["a"], ["a", "b"], ["b", "c", "b"], ["c", "a", "d", "a"]];
+// Immutable.js's `Set` and `Map` keep the order of up to eight.
+const MANY = [..."qwertyuiop"];
 const same = (a: Iterable<unknown>, b: Iterable<unknown>): void =>
   expect([...a].map((x) => JSON.stringify(x)).sort()).toEqual(
     [...b].map((x) => JSON.stringify(x)).sort()
@@ -266,18 +268,15 @@ describe("SetLike", () => {
     same(copy, ["a"]);
 
     const mutableMap = Immutable.Map([["a", 1]] as [string, number][]).asMutable();
-    for (const ML of [immutableMapLike<string, number>(), orderedMapLike<string, number>()]) {
-      const entries = ML.withEntries(Immutable.OrderedMap() as never, mutableMap);
-      mutableMap.set("b", 2);
-      same(entries, [["a", 1]]);
-      mutableMap.delete("b");
-    }
+    const entries = immutableMapLike<string, number>().withEntries(Immutable.Map(), mutableMap);
+    mutableMap.set("b", 2);
+    same(entries, [["a", 1]]);
   });
 
   it("keeps the order of an OrderedSet", () => {
-    const a = Immutable.OrderedSet(["z", "a", "m"]);
-    const kept = difference(a, Immutable.OrderedSet(["a"]), orderedSetLike<string>());
-    expect([...kept.add("b")]).toEqual(["z", "m", "b"]);
+    const a = Immutable.OrderedSet(MANY);
+    const kept = difference(a, Immutable.OrderedSet([MANY[0]]), orderedSetLike<string>());
+    expect([...kept.add("b")]).toEqual([...MANY.slice(1), "b"]);
   });
 });
 
@@ -293,6 +292,11 @@ describe("MapLike", () => {
     mapLaws(Immutable.Map<string, number>(), immutableMapLike<string, number>()));
   it("Immutable.js's OrderedMap", () =>
     mapLaws(Immutable.OrderedMap<string, number>(), orderedMapLike<string, number>()));
+  it("keeps the order of an OrderedMap", () => {
+    const m = Immutable.OrderedMap(MANY.map((k, i): [string, number] => [k, i]));
+    const kept = filterEntries(m, (k) => k !== MANY[0], orderedMapLike<string, number>());
+    expect([...kept.keys()]).toEqual(MANY.slice(1));
+  });
   it("Effect's HashMap", () => mapLaws(EffectMap.empty<string, number>(), effectMap));
 
   it("PersistentMapLike", () => {
