@@ -61,8 +61,14 @@ export function genericOtherFits(
     const own = rest[i];
     if (!own) return 1;
     const known = knownType(checker, own, params, bound);
-    if (known) return otherFit(checker, [known], usesOf(i), asked);
     const { type, unchecked, fromEmpty } = asked;
+    if (known) {
+      const fit = otherFit(checker, [known], usesOf(i), asked);
+      const uses = usesOf(i)();
+      // Of a `Partial<B>`, `seen` doesn't say whether the instance goes with the call.
+      const isUnclear = !!uses?.isPart && uses.seen.length === 0;
+      if (fit || unchecked || !isUnclear) return fit;
+    }
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
     // Of what is worked out from the first type, such as `keyof R`, the writer has to know what it is.

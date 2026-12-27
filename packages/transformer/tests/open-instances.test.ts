@@ -287,6 +287,19 @@ export const from = Box;`;
       const errors = errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"));
       expect(errors).toMatch(/TS9052.*one.*two/s);
     });
+    it("also where the typeclass only has a Partial of the type", () => {
+      const main = `
+/** @typeclass */ interface Lens<A, B> { pick(a: A): Partial<B> }
+class Table<A> { constructor(readonly row: A) {} }
+interface User { name: string }
+interface Keyed { id: string }
+/** @impl */ function own<A>(): Lens<Table<A>, A> { return { pick: (t) => t.row }; }
+/** @impl */ function keyed<A>(): Lens<Table<A>, Keyed> { return { pick: () => ({ id: "k" }) }; }
+function lens<A, B>(a: A, b: B, L: Lens<A, B> = implicit()): Partial<B> { return L.pick(a); }
+const user = { name: "ann", age: 3 }, key = { id: "x" };
+export const out = [lens(new Table<User>({ name: "bob" }), user), lens(new Table<User>(user), key)];`;
+      expect(resultOf(main).out).toEqual([{ name: "bob" }, { id: "k" }]);
+    });
     it("and a null argument chooses none", () => {
       const main = `${SEVERAL}
 function convertOr<A, B>(a: A, other: B, C: Convert<A, B> = implicit()): B { return C.convert(a) ?? other; }

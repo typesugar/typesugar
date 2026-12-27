@@ -209,6 +209,8 @@ export interface TypeParameterUse {
 /** How the members of a typeclass use one of its type parameters. */
 export interface TypeParameterUses {
   readonly seen: readonly TypeParameterUse[];
+  /** A member uses it in a way that isn't followed (`Partial<A>`, `keyof A`), and isn't in `seen`. */
+  readonly isPart: boolean;
   /**
    * When a member may use the type parameter in a way that isn't followed
    * (`Partial<A>`, `keyof A`): whether TypeScript itself takes the instance
@@ -259,9 +261,10 @@ export function typeParameterUses(
           (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
-    if (!instance || !target) return { seen };
+    const isPart = !all;
+    if (!instance || !target) return { seen, isPart };
     const isTaken = () => checker.isTypeAssignableTo(instance, target);
-    return all ? { seen, isTaken } : { seen, isTaken, assignable: isTaken() };
+    return { seen, isPart, isTaken, assignable: isPart ? isTaken() : undefined };
   });
 }
 
