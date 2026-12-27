@@ -60,14 +60,14 @@ export function mayContainLabelExpression(code: string): boolean {
 }
 
 /**
- * Can `file` have a block that the rewrite changes or reports? Cheaper than its labels, each a
- * question about a module. Such a block doesn't parse, but for one on the line after a `return`.
+ * Can `file` have a block that the rewrite changes or reports? Such a block doesn't parse, but for
+ * one on the line after a `return`. Cheap where a file parses: `watch` asks this of every file
+ * after an edit.
  */
 export function mayHaveLabelExpression(program: ts.Program, file: ts.SourceFile): boolean {
-  return (
-    mayContainLabelExpression(file.text) &&
-    (program.getSyntacticDiagnostics(file).length > 0 || RETURNED_BLOCK.test(file.text))
-  );
+  return program.getSyntacticDiagnostics(file).length > 0
+    ? mayContainLabelExpression(file.text)
+    : RETURNED_BLOCK.test(file.text);
 }
 
 const NO_LABELS: LabelExpressionSyntax = new Map();
