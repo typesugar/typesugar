@@ -2236,9 +2236,9 @@ export function resolveDoNotationInstance(
    */
   at?: ts.Node,
   /**
-   * The bind's type: an instance whose declared type is made of the same
-   * declarations serves it (see {@link instanceCoversType}), before one of the
-   * inferred brand's name that is for another type.
+   * The bind's type: an instance of the brand's name that is for another type
+   * is passed over, and an instance of another name serves it when its declared
+   * type is made of the same declarations (see {@link instanceCoversType}).
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
@@ -2305,33 +2305,30 @@ function resolveDoNotationInstanceUncached(
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
 ): ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | undefined {
-  const valueParts = valueType && declarationsOf(ctx.typeChecker, valueType);
+  // The brand is only the bind's printed name (CLAUDE.md "Deciding what a type
+  // is"), and two libraries' `Option` print the same: an instance of that name
+  // for another type is passed over. One that can't be compared stays, for
+  // only its name says what it is for (`FlatMap<Effect>`, where `Effect` is a
+  // namespace).
   const covers = (inst: ScannedInstance): boolean | undefined =>
-    valueParts && instanceCoversType(ctx.typeChecker, inst, valueParts);
+    valueType && instanceCoversType(ctx.typeChecker, inst, valueType, brand);
+  const find = (match: (inst: ScannedInstance) => boolean) =>
+    findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && match(inst), scanner);
   // Exact brand spelling wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
-  const exactMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) && baseTypeName(inst.forTypeString) === brand;
-  const conventionMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) && brandMatchesForType(baseTypeName(inst.forTypeString), brand);
-  const byName =
-    findScannedInScope(ctx, exactMatch, scanner) ??
-    findScannedInScope(ctx, conventionMatch, scanner);
-  // The brand is only the bind's printed name (CLAUDE.md "Deciding what a type
-  // is"): a bind typed `Ok<…>` is served by the instance for `Result = Ok |
-  // Err`, and two libraries' `Option` print the same. So an instance found by
-  // the declarations of the bind's type goes first, unless one with the
-  // brand's name can't be compared (`FlatMap<Effect>`, where `Effect` is a
-  // namespace): what that one is for, only its name says.
-  const byType =
-    valueParts &&
-    findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && covers(inst) === true, scanner);
-  const named = !byName ? [] : isAmbiguous(byName) ? byName.ambiguous : [byName];
-  const typeDecides =
-    byType && !isAmbiguous(byType) && named.every((h) => covers(h.instance) !== undefined);
-  const hit = typeDecides ? byType : (byName ?? byType);
+  const findNamed = (ok: (inst: ScannedInstance) => boolean) =>
+    find((inst) => baseTypeName(inst.forTypeString) === brand && ok(inst)) ??
+    find((inst) => brandMatchesForType(baseTypeName(inst.forTypeString), brand) && ok(inst));
+  // Then by type: a bind typed `Ok<…>` is served by the instance for
+  // `Result = Ok | Err` (PEP-062 "match by type, not by name"). Last, a brand
+  // that isn't the bind type's own name was chosen for it, so it decides.
+  const ownName = (valueType?.aliasSymbol ?? valueType?.getSymbol())?.name;
+  const hit =
+    findNamed((inst) => covers(inst) !== false) ??
+    find((inst) => covers(inst) === true) ??
+    (ownName === brand ? undefined : findNamed(() => true));
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
   const forTypeName = baseTypeName(hit.instance.forTypeString);
@@ -2372,22 +2369,42 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> 
  * are all served by an instance for `Result = Ok | Err`; an unrelated class
  * that happens to share a member's name is not. A type function stands for the
  * type it makes: `OptionF { _: Option<this["__kind__"]> }` for `Option`.
- * Undefined when the two can't be compared: the tag names no type, or a phantom
- * tag (`_ArrayTag`).
+ * Undefined when the two can't be compared, as when the instance is for a tag
+ * (`_ArrayTag`, `interface EffectF { _tag: "Effect" }`): a type without type
+ * parameters says nothing about the one it stands for.
  */
 function instanceCoversType(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
-  valueParts: Set<ts.Symbol>
+  valueType: ts.Type,
+  brand: string
 ): boolean | undefined {
-  if (!inst.forType || /^_\w+Tag$/.test(baseTypeName(inst.forTypeString))) return undefined;
+  if (!inst.forType) return undefined;
   const made = inst.forType.getProperty("__kind__") && inst.forType.getProperty("_");
   const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
+  const alias = valueType.aliasSymbol;
+  if (alias && alias === type.aliasSymbol) return true;
   const instParts = declarationsOf(checker, type);
+  if (instParts && !made && ![...instParts].some(isGeneric)) return undefined;
+  const valueParts = declarationsOf(checker, valueType);
+  if (!valueParts) {
+    // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias
+    // tells it from another `Stream`.
+    if (alias?.name !== brand) return undefined;
+    return instParts || type.aliasSymbol?.name === brand ? false : undefined;
+  }
   // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
-  if (!instParts) return made && type.isUnion() ? false : undefined;
+  if (!instParts) return type.isUnion() ? false : undefined;
   for (const part of valueParts) if (!instParts.has(part)) return false;
   return true;
+}
+
+/** Whether a class or interface is declared with type parameters. */
+function isGeneric(symbol: ts.Symbol): boolean {
+  return (symbol.declarations ?? []).some(
+    (d) =>
+      (ts.isClassLike(d) || ts.isInterfaceDeclaration(d)) && (d.typeParameters?.length ?? 0) > 0
+  );
 }
 
 function pickResult(

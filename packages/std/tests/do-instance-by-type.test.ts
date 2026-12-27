@@ -160,3 +160,109 @@ const a = seq: { x << some(1); } yield: x;`
     expect(code).toContain("mine.map(some(1)");
   });
 });
+
+describe("an instance of the brand's name", () => {
+  /** Expand `body` beside `files`, by the path they are imported from. */
+  function expandWith(files: Record<string, string>, body: string) {
+    const result = transformShared(`import "@typesugar/std/syntax/do";\n${body}`, {
+      files: Object.fromEntries(
+        Object.entries(files).map(([name, text]) => [path.resolve(`${name}.ts`), text])
+      ),
+    });
+    return {
+      errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
+      code: result.code,
+    };
+  }
+  const instance = (name: string, forType: string, tc = "FlatMap") => `
+/**
+ * @impl import("@typesugar/std").${tc}<${forType}>
+ * @do-methods ${tc === "FlatMap" ? "bind=flatMap map=map" : "all=all map=map"} style=static receiver=${name}
+ */
+export const ${name}: any = {};
+`;
+  /** A library with a class `Task`, or another name, and its instances for a type function. */
+  const lib = (type: string, own: string) => `
+export class ${type}<A> { constructor(readonly ${own}: A) {} }
+export interface ${type}F { readonly __kind__: unknown; readonly _: ${type}<this["__kind__"]> }
+${instance(`flatMap${own}`, `${type}F`)}
+${instance(`par${own}`, `${type}F`, "ParCombine")}`;
+
+  it("for a tag of any spelling is chosen by the name, before an imported instance", () => {
+    const { errors, code } = expandWith(
+      { __task: lib("Task", "libTask") },
+      `import { Task } from "./__task";
+interface TaskF { readonly _tag: "Task" }
+${instance("traced", "TaskF")}
+const a = seq: { x << new Task(1); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("traced.map(new Task(1)");
+  });
+
+  it("goes before one for a wider union", () => {
+    const { errors, code } = expandWith(
+      {
+        __result: `
+export interface Ok<A> { readonly ok: A }
+export interface Err<A> { readonly err: string; readonly of?: A }
+export type Result<A> = Ok<A> | Err<A>;
+${instance("flatMapResult", "Result")}`,
+      },
+      `import type { Ok, Err, Result } from "./__result";
+interface Pending<A> { readonly pending: true; readonly of?: A }
+type Remote<A> = Ok<A> | Err<A> | Pending<A>;
+${instance("flatMapRemote", "Remote")}
+declare const r: Result<number>;
+declare const p: Remote<number>;
+const a = seq: { x << r; } yield: x;
+const b = seq: { x << p; } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapResult.map(r");
+    expect(code).toContain("flatMapRemote.map(p");
+  });
+
+  it("isn't used for this file's own type of that name", () => {
+    const { errors } = expandWith(
+      { __stream: lib("Stream", "libStream") },
+      `import "./__stream";
+class Stream<A> { constructor(readonly mine: A) {} }
+const a = seq: { x << new Stream(1); } yield: x;`
+    );
+    expect(errors.join("\n")).toContain("No FlatMap instance for 'Stream'");
+  });
+
+  it("tells a type made of object types from another library's", () => {
+    const { errors, code } = expandWith(
+      {
+        __stream: lib("Stream", "libStream"),
+        __list: `
+export type Stream<A> = { tag: "cons"; head: A } | { tag: "nil" };
+export declare function one<A>(a: A): Stream<A>;
+export interface StreamF { readonly __kind__: unknown; readonly _: Stream<this["__kind__"]> }
+${instance("flatMapList", "StreamF")}`,
+      },
+      `import { Stream as Other } from "./__stream";
+import { one } from "./__list";
+const a = seq: { x << one(1); } yield: x;
+const b = seq: { x << new Other(1); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapList.map(one(1)");
+    expect(code).toContain("flatMaplibStream.map(new Other(1)");
+  });
+
+  it("is chosen by the type in a parallel group of seq: too", () => {
+    const { errors, code } = expandWith(
+      { __task_a: lib("Task", "A"), __task_b: lib("Task", "B") },
+      `import * as a from "./__task_a";
+import * as b from "./__task_b";
+const r = seq: { x << new a.Task(1); all: { y << new a.Task(2); z << new a.Task(3); } } yield: x;
+const s = seq: { x << new b.Task(1); all: { y << new b.Task(2); z << new b.Task(3); } } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("parA.all(");
+    expect(code).toContain("parB.all(");
+  });
+});

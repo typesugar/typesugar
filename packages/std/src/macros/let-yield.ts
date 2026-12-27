@@ -646,7 +646,8 @@ function buildChain(
           STD_PAR_COMBINE,
           typeConstructor,
           undefined,
-          bindSteps[0]?.effect
+          bindSteps[0]?.effect,
+          bindSteps[0] && bindTypeOf(bindSteps[0].effect, ctx.typeChecker)
         );
         // Ambiguous (reported): the generic chain below, not the std fallback.
         const parScoped = isAmbiguousDoNotationInstance(parFound)

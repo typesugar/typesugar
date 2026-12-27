@@ -160,10 +160,15 @@ export const flatMapLookup = {
 export interface Plain { readonly value: number }
 /** @impl Functor<Plain> */
 export const functorPlain = { map: (fa: any, f: any): any => f(fa) };
+// \`result\` where a type-level function has \`_\`
+export interface HalfF { readonly __kind__: unknown; readonly result: number }
+/** @impl Functor<HalfF> */
+export const functorHalf = { map: (fa: any, f: any): any => f(fa) };
 `,
       });
       const check = cli(dir, "check");
       expect(check.out).toContain("Cannot resolve type constructor `Plain`");
+      expect(check.out).toContain("Cannot resolve type constructor `HalfF`");
       expect(check.status).not.toBe(0);
     }
   );
