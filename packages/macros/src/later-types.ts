@@ -4,13 +4,24 @@
  *
  * TypeScript would say so, but only of a type that exists, and none can be made: the checker layer
  * for TypeScript 7 has no call for that. So the two are compared here, part by part, by TypeScript's
- * own rules, down to the parts that are known. Those it compares itself. Where a part can't be told,
+ * own rules, down to the parts that are known. TypeScript compares those. Where a part can't be told,
  * the instance fits.
  */
 
 import * as ts from "typescript";
+import { hasUnknownKeys, type MacroContext } from "@typesugar/core";
+import { isArray } from "./call-result.js";
 import type { GenericInstance } from "./generic-instance.js";
+import { isFunctionType, isOptional } from "./one-type.js";
+import { ParameterUses } from "./parameter-uses.js";
 import { isTypeReference, membersOf } from "./same-type.js";
+import {
+  atEachPlace,
+  elementsOf,
+  onlySignatureOf,
+  parametersOf,
+  takesEither,
+} from "./signature-parts.js";
 import {
   fitsUse,
   otherFit,
@@ -49,7 +60,7 @@ export function knownType(
  * `SetLike<Set<K>, K>`, which is `bound` by the first. Undefined if one doesn't fit.
  */
 export function genericOtherFits(
-  checker: ts.TypeChecker,
+  { program, typeChecker: checker }: MacroContext,
   tc: TypeclassRef,
   { head: { rest }, params }: GenericInstance,
   bound: Bindings,
@@ -68,14 +79,14 @@ export function genericOtherFits(
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
     if (by === "written" && isComparable(checker, own, params)) return undefined;
     const members = by === "nothing" ? [] : (usesOf(i)()?.seen ?? []);
-    const uses = members.length > 0 ? new Set(members.map(({ taken }) => taken)) : [false];
-    const comparison = new Comparison(checker, params, bound, fromEmpty);
+    const isTaken = members.some(({ taken }) => taken);
+    const isGiven = !isTaken || members.some(({ taken }) => !taken);
+    const comparison = new Comparison(program, checker, params, bound, fromEmpty);
     // What gives something can stand for what gives nothing, but not a promise of something.
     const isDropped = (t: ts.Type): boolean => (t.flags & ts.TypeFlags.Void) !== 0;
     const isServed = (t: ts.Type): boolean =>
-      [...uses].every((taken) =>
-        taken ? comparison.serves(t, own, true) : isDropped(t) || comparison.serves(own, t, false)
-      );
+      (!isTaken || comparison.serves(t, own, true)) &&
+      (!isGiven || isDropped(t) || comparison.serves(own, t, false));
     return isServed(type) || isServed(widened(checker, asked).type!) ? 1 : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
@@ -84,24 +95,27 @@ export function genericOtherFits(
 /** How often a pair of declarations is compared inside itself: `Box<Box<A>>` with a `Cell<Cell<string>>`. */
 const MOST_NESTED = 3;
 
-/** The parameter of a method that is a function has rules of its own, and so has any other function's. */
-type CallbackOf = "method" | "function";
+/** The same for one declaration, where only the type arguments are compared. */
+const MOST_ARGUMENTS = 20;
 
-const { Optional } = ts.SymbolFlags;
+/** The most pairs to compare for one question. After that the rest fits. */
+const MOST_PAIRS = 10_000;
 
 /**
- * Is a value of one type one of another, where one of the two is the instance's `own`? `isOwnNeeded`
- * says which: the typeclass's members take a value, rather than give one.
+ * Is a value of the type `given` one of `needed`? One of the two is the instance's own: `needed`
+ * where `isOwnNeeded`, and `given` where not.
  */
 class Comparison {
-  /** The type parameters of the functions that are being compared. What they stand for isn't known. */
-  private readonly free = new Set<ts.Type>();
+  /** Each `given` that is a `needed`, or is taken for one while the two are being compared. */
+  private readonly served: (readonly [ts.Type, ts.Type])[] = [];
+  /** Each `given` with what it isn't. */
+  private readonly refused = new Map<ts.Type, Set<ts.Type>>();
   /** The declarations that are being compared, from the outside in. */
   private readonly within: (readonly [ts.Symbol, ts.Symbol])[] = [];
-  /** What was found, or is being looked for, which holds until something says otherwise. */
-  private readonly found = [true, false].map(() => new Map<ts.Type, Map<ts.Type, boolean>>());
+  private pairs = 0;
 
   constructor(
+    private readonly program: ts.Program,
     private readonly checker: ts.TypeChecker,
     private readonly params: readonly ts.Type[],
     private readonly bound: Bindings,
@@ -110,20 +124,28 @@ class Comparison {
 
   serves(given: ts.Type, needed: ts.Type, isOwnNeeded: boolean): boolean {
     const { checker, params, bound, fromEmpty } = this;
+    if (++this.pairs > MOST_PAIRS) return true;
     const [own, type] = isOwnNeeded ? [needed, given] : [given, needed];
     const { Any, Unknown, Never, NonPrimitive, TypeParameter, Instantiable } = ts.TypeFlags;
     const known = knownType(checker, own, params, bound);
-    if ([known ?? own, type].some((t) => this.isFree(t, !!known))) return true;
     if (known) return fitsUse(checker, known, { type, fromEmpty }, isOwnNeeded, () => false);
 
     if (needed.flags & (Any | Unknown) || given.flags & (Any | Never)) return true;
     const isServed = (g: ts.Type, n: ts.Type): boolean => this.serves(g, n, isOwnNeeded);
     if (given.isUnion()) return given.types.every((t) => isServed(t, needed));
-    if (needed.isIntersection()) return needed.types.every((t) => isServed(given, t));
-    if (needed.isUnion()) return needed.types.some((t) => isServed(given, t));
-    // `A["id"]` or `A extends string ? 1 : 2`: only TypeScript can tell.
-    if (own.flags & Instantiable) return true;
+    if (needed.isIntersection()) {
+      if (needed.types.every((t) => isServed(given, t))) return true;
+      // None of the parts of `{ a?: Dog } & { b?: Dog }` need have a member in common with `given`.
+      if (!needed.types.every(isObject)) return false;
+    }
+    if (needed.isUnion())
+      return (
+        needed.types.some((t) => isServed(given, t)) || this.isSplit(given, needed, isOwnNeeded)
+      );
+    // `A["id"]`, `A extends string ? 1 : 2` or `{ [K in keyof A]: A[K] }`: only TypeScript can tell.
+    if (own.flags & Instantiable || hasUnknownKeys(checker, own)) return true;
     if (type.flags & Instantiable) {
+      // Nothing but itself is surely a function's `T`. What is a `T["id"]` can't be told either.
       if (!isOwnNeeded) return !(type.flags & TypeParameter);
       const limit = checker.getBaseConstraintOfType(type);
       return !!limit && limit !== type && isServed(limit, needed);
@@ -132,72 +154,123 @@ class Comparison {
     const isByPart = given.isIntersection() && !needed.getStringIndexType();
     if (isByPart && given.types.some((t) => isServed(t, needed))) return true;
     if (needed.flags & NonPrimitive) return true;
-    // `A & { tag: 1 }` would be only the `{ tag: 1 }`.
+    // The apparent type of `A & { tag: 1 }` is only the `{ tag: 1 }`.
     const value = given.isIntersection() ? given : checker.getApparentType(given);
-    const isObject = (t: ts.Type): boolean =>
-      (t.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0;
     return isObject(value) && isObject(needed) && this.objectServes(value, needed, isOwnNeeded);
   }
 
-  private isFree(type: ts.Type, isInside: boolean): boolean {
-    if (this.free.has(type)) return true;
-    return isInside && [...this.free].some((p) => hasParameter(this.checker, type, p));
+  /**
+   * A `{ ok: boolean; value: A }` is a `{ ok: true; value: Dog } | { ok: false; value: Dog }`: each
+   * value of `ok` is in one of them.
+   */
+  private isSplit(given: ts.Type, needed: ts.UnionType, isOwnNeeded: boolean): boolean {
+    const { checker } = this;
+    if (!isObject(given)) return false;
+    return given.getProperties().some((p) => {
+      const values = membersOf(checker.getTypeOfSymbol(p));
+      if (values.length < 2 || !values.every((t) => t.flags & ts.TypeFlags.Unit)) return false;
+      return values.every((value) =>
+        needed.types.some((t) => {
+          const own = isObject(t) && t.getProperty(p.name);
+          return (
+            own &&
+            checker.isTypeAssignableTo(value, checker.getTypeOfSymbol(own)) &&
+            this.structureServes(given, t, isOwnNeeded, p.name)
+          );
+        })
+      );
+    });
   }
 
   private objectServes(given: ts.Type, needed: ts.Type, isOwnNeeded: boolean): boolean {
-    const answers = this.found[isOwnNeeded ? 1 : 0];
-    const ofGiven = answers.get(given) ?? new Map<ts.Type, boolean>();
-    answers.set(given, ofGiven);
-    const answer = ofGiven.get(needed);
-    if (answer !== undefined) return answer;
+    if (this.served.some(([g, n]) => g === given && n === needed)) return true;
+    if (this.refused.get(given)?.has(needed)) return false;
     const pair = [given.symbol, needed.symbol] as const;
     const isSamePair = (other: typeof pair): boolean => pair.every((s, i) => s === other[i]);
-    if (this.within.filter(isSamePair).length >= MOST_NESTED) return true;
-    ofGiven.set(needed, true);
+    const isSameTarget =
+      isTypeReference(given) && isTypeReference(needed) && given.target === needed.target;
+    const most = isSameTarget ? MOST_ARGUMENTS : MOST_NESTED;
+    if (this.within.filter(isSamePair).length >= most) return true;
+    const before = this.served.length;
+    this.served.push([given, needed]);
     this.within.push(pair);
-    const isServed =
-      this.isSameInstantiation(given, needed, isOwnNeeded) ||
-      this.membersServe(given, needed, isOwnNeeded);
+    const isServed = isSameTarget
+      ? this.argumentsServe(given, needed, isOwnNeeded)
+      : this.structureServes(given, needed, isOwnNeeded);
     this.within.pop();
-    ofGiven.set(needed, isServed);
+    // What was a yes only because this was taken for one goes too.
+    if (!isServed) {
+      this.served.length = before;
+      this.refused.set(given, (this.refused.get(given) ?? new Set()).add(needed));
+    }
     return isServed;
   }
 
-  /** `Promise<A>` for a `Promise<number>`, if `A` is a number. Otherwise its members say what fits. */
-  private isSameInstantiation(given: ts.Type, needed: ts.Type, isOwnNeeded: boolean): boolean {
-    if (!isTypeReference(given) || !isTypeReference(needed)) return false;
-    if (given.target !== needed.target) return false;
-    const theirs = argumentsOf(this.checker, needed);
-    return argumentsOf(this.checker, given).every(
-      (g, i) => this.serves(g, theirs[i], isOwnNeeded) && this.serves(theirs[i], g, !isOwnNeeded)
-    );
+  /** Is a `Promise<A>` a `Promise<number>`? */
+  private argumentsServe(
+    given: ts.TypeReference,
+    needed: ts.TypeReference,
+    isOwnNeeded: boolean
+  ): boolean {
+    const { program, checker } = this;
+    const uses = ParameterUses.in(program, checker).of(given.target);
+    const theirs = argumentsOf(checker, needed);
+    return argumentsOf(checker, given).every((g, i) => {
+      const isGiven = () => this.serves(g, theirs[i], isOwnNeeded);
+      const isTaken = () => this.serves(theirs[i], g, !isOwnNeeded);
+      const does = { given: isGiven, taken: isTaken, either: () => isGiven() || isTaken() };
+      return [...uses[i]].every((use) => does[use]());
+    });
   }
 
-  private membersServe(given: ts.Type, needed: ts.Type, isOwnNeeded: boolean): boolean {
+  private structureServes(
+    given: ts.Type,
+    needed: ts.Type,
+    isOwnNeeded: boolean,
+    /** A member that is left out. */
+    except?: string
+  ): boolean {
     const { checker } = this;
-    const pairs = needed.getProperties().map((n) => [sameProperty(given, n), n] as const);
-    const isThere = ([g, n]: (typeof pairs)[number]): boolean =>
-      g ? (isOptional(n) || !isOptional(g)) && isSameSecret(g, n) : isOptional(n);
+    const all = needed.getProperties().filter(({ name }) => name !== except);
+    // Of an `A & { tag: 1 }`, what is known of `A` too.
+    const parts = given.isIntersection() ? given.types.map((t) => this.bound.get(t) ?? t) : [given];
+    const pairs = all.map((n) => [parts.flatMap((t) => sameProperty(t, n) ?? []), n] as const);
+    const isThere = ([gs, n]: (typeof pairs)[number]): boolean =>
+      gs.length > 0
+        ? gs.some((g) => (isOptional(n) || !isOptional(g)) && isSameSecret(g, n))
+        : isOptional(n) || (isFunctionType(given) && n.name.startsWith("__@hasInstance@"));
     if (!pairs.every(isThere)) return false;
-    const isEmpty = given.getProperties().length === 0 && !hasSignatures(given);
-    if (isWeak(needed) && !isEmpty && !pairs.some(([g]) => g)) return false;
+    const isEmpty = !parts.some((t) => t.getProperties().length > 0 || isFunctionType(t));
+    if (isWeak(needed) && !isEmpty && !pairs.some(([gs]) => gs.length > 0)) return false;
 
-    const isList = (t: ts.Type): boolean => checker.isArrayType(t) || checker.isTupleType(t);
-    // The methods of two lists agree when their elements do.
-    const areLists = isList(given) && isList(needed);
-    const compared = areLists ? pairs.filter(([, n]) => /^(\d+|length)$/.test(n.name)) : pairs;
+    const isServed = ([gs, n]: (typeof pairs)[number]): boolean =>
+      gs.length === 0 ||
+      gs.some((g) =>
+        this.serves(checker.getTypeOfSymbol(g), checker.getTypeOfSymbol(n), isOwnNeeded)
+      );
+    // The methods of two lists agree when what is in them does.
+    if (isArray(checker, given) && isArray(checker, needed)) {
+      const [inGiven, inNeeded] = [given, needed].map((list) => elementsOf(checker, list));
+      return (
+        pairs.filter(([, { name }]) => name === "length").every(isServed) &&
+        atEachPlace(inGiven, inNeeded, (all, those) =>
+          all.every((g) => those.some((n) => this.serves(g, n, isOwnNeeded)))
+        )
+      );
+    }
+    // What is quick to compare comes first.
+    const isMethod = ([, n]: (typeof pairs)[number]): boolean =>
+      (n.flags & ts.SymbolFlags.Method) !== 0;
     return (
-      compared.every(([g, n]) => {
-        if (!g) return true;
-        return this.serves(checker.getTypeOfSymbol(g), checker.getTypeOfSymbol(n), isOwnNeeded);
-      }) &&
+      pairs.filter((pair) => !isMethod(pair)).every(isServed) &&
       this.signaturesServe(given.getCallSignatures(), needed.getCallSignatures(), isOwnNeeded) &&
       this.signaturesServe(
         given.getConstructSignatures(),
         needed.getConstructSignatures(),
         isOwnNeeded
       ) &&
-      this.indexServes(given, needed, isOwnNeeded)
+      this.indexServes(given, needed, isOwnNeeded) &&
+      pairs.filter(isMethod).every(isServed)
     );
   }
 
@@ -205,15 +278,18 @@ class Comparison {
     const { checker } = this;
     const [byName, byNumber] = [needed.getStringIndexType(), needed.getNumberIndexType()];
     const entry = byName ?? byNumber;
+    // Any object is a `Record<string, any>`, an interface's too.
     if (!entry || (byName && byName.flags & ts.TypeFlags.Any)) return true;
-    const own = byName ? given.getStringIndexType() : elementOf(given);
-    if (own) return this.serves(own, entry, isOwnNeeded);
+    const givenEntry = byName ? given.getStringIndexType() : elementOf(given);
+    if (givenEntry) return this.serves(givenEntry, entry, isOwnNeeded);
     if (!isWrittenOut(given)) return false;
-    return given
-      .getProperties()
-      .filter(({ name }) => byName || /^\d+$/.test(name))
-      .flatMap((p) => membersOf(checker.getTypeOfSymbol(p)))
-      .every((t) => t.flags & ts.TypeFlags.Undefined || this.serves(t, entry, isOwnNeeded));
+    // `{ a?: A }` is a `Record<string, Dog>`, but `{ a: A | undefined }` isn't.
+    const isServed = (p: ts.Symbol): boolean =>
+      membersOf(checker.getTypeOfSymbol(p)).every(
+        (t) =>
+          (isOptional(p) && t.flags & ts.TypeFlags.Undefined) || this.serves(t, entry, isOwnNeeded)
+      );
+    return given.getProperties().every((p) => (!byName && !/^\d+$/.test(p.name)) || isServed(p));
   }
 
   private signaturesServe(
@@ -224,74 +300,66 @@ class Comparison {
     return needed.every((n) => given.some((g) => this.signatureServes(g, n, isOwnNeeded)));
   }
 
+  /**
+   * `isCallback`: a function that a method takes. What it gives may be wider or narrower, what it
+   * takes may not.
+   */
   private signatureServes(
     given: ts.Signature,
     needed: ts.Signature,
     isOwnNeeded: boolean,
-    callbackOf?: CallbackOf
+    isCallback = false
   ): boolean {
     const { checker } = this;
-    const rest = restOf(needed);
-    if (!rest && requiredOf(given) > needed.parameters.length) return false;
-    const added = [given, needed]
-      .flatMap((signature) => signature.typeParameters ?? [])
-      .filter((p) => !this.free.has(p));
-    added.forEach((p) => this.free.add(p));
-
-    const kind = needed.declaration?.kind;
-    const isMethod =
-      !callbackOf &&
-      (kind === ts.SyntaxKind.MethodDeclaration ||
-        kind === ts.SyntaxKind.MethodSignature ||
-        kind === ts.SyntaxKind.Constructor);
-    const count = restOf(given) ? needed.parameters.length : given.parameters.length;
-    const takes = Array.from({ length: count }).every((_, i) => {
-      const [g, n] = [given, needed].map((signature) => parameterAt(checker, signature, i));
-      if (!g || !n || this.serves(n, g, !isOwnNeeded)) return true;
-      if (callbackOf) return false;
+    const [taken, passed] = [given, needed].map((s) => parametersOf(checker, s));
+    if (!passed.isOpen && taken.required > passed.first.length) return false;
+    const isEither = !isCallback && takesEither(this.program, needed);
+    const takes = (g: ts.Type, n: ts.Type): boolean => {
+      if (this.serves(n, g, !isOwnNeeded)) return true;
+      if (!isEither) return false;
       const [ofG, ofN] = [g, n].map((t) => onlySignatureOf(checker, t));
       return ofG && ofN
-        ? this.signatureServes(ofN, ofG, !isOwnNeeded, isMethod ? "method" : "function")
-        : isMethod && this.serves(g, n, isOwnNeeded);
-    });
+        ? this.signatureServes(ofN, ofG, !isOwnNeeded, true)
+        : this.serves(g, n, isOwnNeeded);
+    };
+    const takesAll = atEachPlace(taken, passed, (all, those) =>
+      those.every((n) => all.some((g) => takes(g, n)))
+    );
     const tells = (): boolean => {
       const [g, n] = [given, needed].map((s) => checker.getTypePredicateOfSignature(s));
       return !n || (!!g && (!g.type || !n.type || this.serves(g.type, n.type, isOwnNeeded)));
     };
     const gives = (): boolean => {
       const [g, n] = [given, needed].map((s) => checker.getReturnTypeOfSignature(s));
+      // A `() => A` is a `() => void`: nobody looks at what it gives.
       return (
         (n.flags & ts.TypeFlags.Void) !== 0 ||
         this.serves(g, n, isOwnNeeded) ||
-        (callbackOf === "method" && this.serves(n, g, !isOwnNeeded))
+        (isCallback && this.serves(n, g, !isOwnNeeded))
       );
     };
-    const isServed = takes && tells() && gives();
-    added.forEach((p) => this.free.delete(p));
-    return isServed;
+    return takesAll && tells() && gives();
   }
 }
 
-/** The property of `type` that has the name of `property`. `getProperty` doesn't know `[Symbol.iterator]`. */
+const isObject = (t: ts.Type): boolean =>
+  (t.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0;
+
+/** The property of `type` that has the name of `property`, which can be `[Symbol.iterator]` or `#secret`. */
 function sameProperty(type: ts.Type, property: ts.Symbol): ts.Symbol | undefined {
   const { name, escapedName } = property;
-  return name.startsWith("__@")
+  return /^__[@#]/.test(escapedName as string)
     ? type.getProperties().find((p) => p.escapedName === escapedName)
     : type.getProperty(name);
 }
 
-const isOptional = (property: ts.Symbol): boolean => (property.flags & Optional) !== 0;
-
-/** A private or protected member is only itself, whatever its type. */
+/** A private or protected member is only itself, whatever its type. (A `#secret` has a name of its own.) */
 function isSameSecret(a: ts.Symbol, b: ts.Symbol): boolean {
   const { Private, Protected } = ts.ModifierFlags;
   const isSecret = ({ valueDeclaration: d }: ts.Symbol): boolean =>
     !!d && (ts.getCombinedModifierFlags(d) & (Private | Protected)) !== 0;
   return a.valueDeclaration === b.valueDeclaration || (!isSecret(a) && !isSecret(b));
 }
-
-const hasSignatures = (type: ts.Type): boolean =>
-  type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0;
 
 /**
  * An object type that is written out has the index signature that its properties make. A class or an
@@ -300,7 +368,7 @@ const hasSignatures = (type: ts.Type): boolean =>
 function isWrittenOut(type: ts.Type): boolean {
   if (type.isIntersection()) return type.types.every(isWrittenOut);
   const { ObjectLiteral, TypeLiteral } = ts.SymbolFlags;
-  return ((type.symbol?.flags ?? 0) & (ObjectLiteral | TypeLiteral)) !== 0 && !hasSignatures(type);
+  return ((type.symbol?.flags ?? 0) & (ObjectLiteral | TypeLiteral)) !== 0 && !isFunctionType(type);
 }
 
 /** Are all its members optional? Only a type with one of them serves then. */
@@ -309,54 +377,13 @@ function isWeak(type: ts.Type): boolean {
   return (
     properties.length > 0 &&
     properties.every(isOptional) &&
-    !hasSignatures(type) &&
+    !isFunctionType(type) &&
     !type.getStringIndexType() &&
     !type.getNumberIndexType()
   );
 }
 
-const declarationOf = ({ valueDeclaration: d }: ts.Symbol): ts.ParameterDeclaration | undefined =>
-  d && ts.isParameter(d) ? d : undefined;
-
-/** The parameter `...rest` of a function. */
-function restOf({ parameters }: ts.Signature): ts.Symbol | undefined {
-  const last = parameters[parameters.length - 1];
-  return last && declarationOf(last)?.dotDotDotToken ? last : undefined;
-}
-
-/** How many arguments a function has to have. */
-function requiredOf(signature: ts.Signature): number {
-  const isRequired = (parameter: ts.Symbol): boolean => {
-    const declaration = declarationOf(parameter);
-    return !(
-      isOptional(parameter) ||
-      declaration?.questionToken ||
-      declaration?.initializer ||
-      declaration?.dotDotDotToken
-    );
-  };
-  return signature.parameters.filter(isRequired).length;
-}
-
 /** What `type[0]` gives. */
 function elementOf(type: ts.Type): ts.Type | undefined {
   return type.getNumberIndexType() ?? type.getStringIndexType();
-}
-
-function parameterAt(
-  checker: ts.TypeChecker,
-  signature: ts.Signature,
-  index: number
-): ts.Type | undefined {
-  const { parameters } = signature;
-  const rest = restOf(signature);
-  if (rest && index >= parameters.length - 1) return elementOf(checker.getTypeOfSymbol(rest));
-  return parameters[index] && checker.getTypeOfSymbol(parameters[index]);
-}
-
-/** The signature of a function type that has nothing else. */
-function onlySignatureOf(checker: ts.TypeChecker, type: ts.Type): ts.Signature | undefined {
-  const value = checker.getNonNullableType(type);
-  const [signature, ...more] = value.isUnion() ? [] : value.getCallSignatures();
-  return more.length === 0 && value.getProperties().length === 0 ? signature : undefined;
 }
