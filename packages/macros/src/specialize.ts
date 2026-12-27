@@ -804,7 +804,6 @@ function loadPrimitiveIntrinsicsFromReflection(): void {
       for (const [dictName, dict] of Object.entries(instances)) {
         const methods = new Map<string, DictMethod>();
         for (const [methodName, fn] of Object.entries(dict)) {
-          if (typeof fn !== "function") continue;
           const node = parseAsStandaloneExpression(fn.toString());
           if (!node || !ts.isArrowFunction(node)) continue;
           // Reject destructuring params outright rather than fabricating a
