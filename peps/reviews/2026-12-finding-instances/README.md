@@ -6,7 +6,7 @@ Evidence for [PEP-076](../../PEP-076-finding-instances.md), from 27 December 202
 
 ## The programs
 
-Each is run with `typesugar run`. **main** is a292f5226. **#332** is 8921e2d1e, which has PEP-073's generic instances. **Prototype** is #332 with this PEP's option 1, `@implicit`, bounds and several types.
+Each is run with `typesugar run`. **main** is a292f5226. **#332** is 8921e2d1e, which has PEP-073's generic instances. **Prototype** is #332 with this PEP's option 1, filled in published functions, bounds and several types.
 
 | Program (`programs/`)         | What it does                                                      | main                            | #332                                                     | Prototype                       |
 | ----------------------------- | ----------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------- | ------------------------------- |
@@ -49,4 +49,8 @@ Each is run with `typesugar run`. **main** is a292f5226. **#332** is 8921e2d1e, 
 
 Option 4, writing the type arguments, was not built: `topoSort<Links, number, Link>(links)` needs a name for `Link` in the caller's file, which a library doesn't have to export.
 
-`/** @implicit */` on a parameter was kept in the `.d.ts` by `tsc` 5.9.3, 6.0.3 and 7.1.2 and by tsup's `dts`, for functions, arrow functions, constructors, static and other methods.
+## Published functions
+
+`published/brand.ts` has a parameter `S: Implicit<Show<A>> = implicit()` in fourteen places, and `sugar.d.ts` the type. `tsc` 6.0.3 and 7.1.2 with `--declaration --emitDeclarationOnly` keep `Implicit` in all of them: functions, methods of an object literal, a class expression, a class field, a namespace and a returned object, a computed name, `satisfies`, a conditional, a list, and a function that another one returned.
+
+Two other forms lose it. A plain alias, `type Implicit<T> = T`, is gone from the class expression and from the function that another one returned. A comment, `/** @implicit */`, is gone from every type that TypeScript infers.

@@ -221,7 +221,7 @@
     <header>
       <h1>PEP-076: from a call to its instance, and back to its types</h1>
       <p>
-        How <code>topoSort(links)</code> gets the type <code>number[]</code>, which only the
+        How <code>nodeList(links)</code> gets the type <code>number[]</code>, which only the
         instance knows. Click a box to compare today with the proposal.
       </p>
       <div class="legend">
@@ -265,16 +265,16 @@
           w: 320,
           h: 54,
           fill: "--today",
-          title: "A call: topoSort(links)",
+          title: "A call: nodeList(links)",
           tag: "its = implicit() parameter is left out",
           wave: "Input",
           today:
             "Found when the source has <code>= implicit()</code>. A published function loses it, and <code>new</code> isn't looked at. Both fail when they run.",
-          prop: "A <code>.d.ts</code> has <code>/** @implicit */</code> on the parameter, and <code>new</code> counts (Wave 1).",
+          prop: "A <code>.d.ts</code> has <code>Implicit&lt;…&gt;</code> as the parameter's type, and <code>new</code> counts (Wave 1).",
           inputs: "Your source, as you wrote it.",
           outputs: "Each call that leaves such a parameter out.",
           decisions:
-            "Our builds write the tag. A package built without the transformer writes it by hand.",
+            "Our builds write the type. A package built without the transformer has it in its source.",
           checks:
             "A package built by <code>typesugar build</code>, and one by tsup, used from another project.",
         },
@@ -285,14 +285,15 @@
           w: 320,
           h: 54,
           fill: "--w3",
-          title: "Does it leave a type open?",
-          tag: "N and E: no argument says them",
+          title: "Has its typeclass several types?",
+          tag: "GraphLike<G, N, E>: N and E may be open",
           wave: "New in Wave 3 (L)",
           today: "Nobody asks. TypeScript has <code>unknown</code> for them.",
-          prop: "Asked before the program is made, for typeclasses with several types.",
+          prop: "Asked before the program is made. Every such call takes part, whatever its arguments say.",
           inputs: "The types that TypeScript has for the call so far.",
           outputs: "The typeclass and its types: <code>GraphLike&lt;Links, ?, ?&gt;</code>.",
-          decisions: "A call whose arguments say everything is left as it is.",
+          decisions:
+            "A typeclass with one type stays out: its type is the one the instance is found by.",
           checks: "A project without such calls is as fast as before.",
         },
         {
@@ -307,12 +308,13 @@
           wave: "Changed in Wave 2 (M)",
           today:
             "Generic instances have one type, and a head with a name. Our own packages leave out some tags.",
-          prop: "Also <code>MapLike&lt;Map&lt;K, V&gt;, K, V&gt;</code>, and <code>S extends ZodType</code>. An open type matches anything. Our own instances have tags (Wave 4).",
+          prop: "Also <code>MapLike&lt;Map&lt;K, V&gt;, K, V&gt;</code>, and <code>S extends ZodType</code>. The first type finds the instances, and the others choose between them. Our own instances have tags (Wave 4).",
           inputs: "The file, its imports, and the typeclass's package.",
           outputs:
             "<code>linksGraph</code>, <code>mapLike</code> or the enclosing function's own parameter.",
-          decisions: "The rule is PEP-073's. An instance for a bound is the least specific.",
-          checks: "A named or generic instance wins over one for a bound, wherever it is.",
+          decisions:
+            "The rule is PEP-073's. An instance for a bound covers its types, as one for a wider type does.",
+          checks: "One for the type itself wins over one for a bound, wherever it is.",
         },
         {
           id: "write",
@@ -322,7 +324,7 @@
           h: 54,
           fill: "--w3",
           title: "Write it into the call",
-          tag: "topoSort(links, linksGraph)",
+          tag: "nodeList(links, linksGraph)",
           wave: "New in Wave 3 (L)",
           today:
             "Only extension calls are written so: <code>p.same(q)</code> as <code>same(p, q)</code>.",
@@ -340,7 +342,7 @@
           h: 54,
           fill: "--w3",
           title: "TypeScript checks the program",
-          tag: "topoSort(links) is number[]",
+          tag: "nodeList(links) is number[]",
           wave: "Changed in Wave 3 (L)",
           today: "<code>unknown[]</code>, in this file and in every file that imports the result.",
           prop: "<code>number[]</code>. Callbacks have their types, and a wrong argument is an error that names the instance.",
@@ -361,7 +363,7 @@
           tag: "with the types there are now",
           wave: "Unchanged, but for the types",
           today: "Finds each instance, and builds a generic one with those that it needs.",
-          prop: "The same. The written argument is dropped first. An <code>Eq&lt;N&gt;</code> after the graph is an <code>Eq&lt;number&gt;</code> now, and is found.",
+          prop: "Builds the instance that was picked, and fills in the others. An <code>Eq&lt;N&gt;</code> after the graph is an <code>Eq&lt;number&gt;</code> now, and is found.",
           inputs: "The call, checked.",
           outputs: "The same JavaScript as today.",
           decisions: "None.",
