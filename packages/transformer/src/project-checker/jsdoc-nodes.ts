@@ -95,7 +95,8 @@ export class JSDocNodes {
     return (
       (isAtSamePlace || STARTS_AT_TAG.has(node.kind)) &&
       this.isReparsed(node7) &&
-      (this.sources.get(node7.kind)?.includes(node.kind) ?? false)
+      (this.sources.get(node7.kind)?.includes(node.kind) ?? false) &&
+      !hasLostName(node, node7)
     );
   }
 }
@@ -111,6 +112,15 @@ export interface CommentNodes {
 function placeIn7(node: ts.Node): ts.TextRange {
   if (ts.isJSDocThisTag(node)) return node.tagName;
   return isJSDocOverload(node) ? (node.parent as ts.JSDocOverloadTag).tagName : node;
+}
+
+/**
+ * Does 7 have no name for what `node` names? In `@property {function(): void} done` it stops reading
+ * at the bracket, and goes on with a property without a name.
+ */
+function hasLostName(node: ts.Node, node7: Node7): boolean {
+  const textOf = (of: unknown) => (of as { name?: { text?: string } }).name?.text;
+  return textOf(node7) === "" && textOf(node) !== "";
 }
 
 export function isJSDocOverload(node: ts.Node): boolean {

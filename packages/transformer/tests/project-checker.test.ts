@@ -1157,6 +1157,23 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(declared).toBe(program.getTypeChecker().getSymbolAtLocation(method)?.valueDeclaration);
   });
 
+  it("refuses to name a property in a comment whose name 7 lost", () => {
+    const propertiesOf = (type: string) => {
+      const { checker, file } = open(
+        {
+          "types.js": `/**\n * @typedef {object} Task\n * @property {${type}} done\n */\nexport {};\n`,
+          "main.ts": `import type { Task } from "./types.js";\nexport declare const task: Task;\n`,
+        },
+        { allowJs: true } // Without `checkJs`, 7 doesn't report the type that it can't read.
+      );
+      const [task] = (file.statements[1] as ts.VariableStatement).declarationList.declarations;
+      const properties = checker.getTypeAtLocation(task).getProperties();
+      return properties.map((p) => [p.name, p.declarations?.length]);
+    };
+    expect(propertiesOf("() => void")).toEqual([["done", 1]]);
+    expect(() => propertiesOf("function(): void")).toThrow("that TypeScript 6 doesn't have");
+  });
+
   it("knows what JavaScript declares in its comments, where TypeScript 6 has it", () => {
     const { program, checker, failures } = open(javaScript(), JAVASCRIPT);
     const place = (node: ts.Node) =>

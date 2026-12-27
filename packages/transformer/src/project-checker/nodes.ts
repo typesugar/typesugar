@@ -291,8 +291,9 @@ function isJavaScript(file: ts.SourceFile): boolean {
 
 /**
  * Is it in a comment, and not a type that 7 has to know? A few tags have no kind of their own there,
- * such as `@author`, and have no type in either. A type written as `function(string): number` is a
- * syntax error in 7, with which it can lose others of the comment.
+ * such as `@author`, and have no type in either. 7 doesn't read a type written as
+ * `function(string): number`, and can lose others of the comment with it. It reports that as a
+ * syntax error only with `checkJs`.
  */
 function isUnreadComment(node: ts.Node): boolean {
   const comment = ts.findAncestor(node, ts.isJSDoc);

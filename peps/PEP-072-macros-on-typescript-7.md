@@ -138,7 +138,7 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 - **An extension of `User | null` isn't found further on in a `?.` chain,** as in `o?.user.label()`, where `o.user` can be `null`. 7.1 has no type to give for `User | null` without the `undefined` of the `?.`, so the call is an error, TS2339. It works when the extension takes `undefined` too, or as `o ? o.user.label() : undefined`.
 - **After a syntax error the two versions can make different nodes.** A macro then gets no answer about such a node, as for one that a macro made, and the command reports the syntax error. In a file that only TypeScript 6 can't read, it is TS9706.
 - **A project where 7.1 can't be given the same files and imports** falls back to TypeScript 6 with a warning. One with `moduleResolution: "node10"`, which 7.1 has removed, did too. Since Wave 3 its macros ask 7.1, which reads it as `bundler`, and the check reports 7.1's error about the option.
-- **Not tested:** JavaScript projects, project references, Windows, and third-party macro packages.
+- **Not tested:** project references, Windows, and third-party macro packages.
 
 ### Waves 3 and 4 as built
 
@@ -177,7 +177,7 @@ The questions that macros no longer ask are saved with TypeScript 6's checker to
 ## Risks
 
 - **A new check in a macro can undo the speed.** One question for each value of a file costs little with TypeScript 6's checker and much here. Changes on `main` did that twice while Wave 4 was built. Nothing in CI measures it.
-- **Two parsers.** The layer matches nodes by position and kind. If the two versions parse some text differently, a node has no counterpart. Over 1,370 files they differ in three places, which the layer knows: the type in `extends Eq<A>`, where a JSDoc comment starts, and an omitted array element. A node of the program without a counterpart is TS9706, never `any`. From a JavaScript file's comments 7.1 makes the nodes that TypeScript source would have, such as a property signature for a `@property`. The layer matches each to its tag. A test does this for every tag that declares something, except `@enum`, which 7.1 doesn't read, and ESLint's own source gave the same output with both checkers.
+- **Two parsers.** The layer matches nodes by position and kind. If the two versions parse some text differently, a node has no counterpart. Over 1,370 files they differ in three places, which the layer knows: the type in `extends Eq<A>`, where a JSDoc comment starts, and an omitted array element. A node of the code without a counterpart is TS9706, never `any`. From a JavaScript file's comments 7.1 makes the nodes that TypeScript source would have, such as a property signature for a `@property`. The layer matches each to its tag. A property whose name 7.1 can't read, as in `@property {function(): void} done`, is TS9706 when a macro asks for it. A test does this for every tag that declares something, except `@enum`, which 7.1 doesn't read, and ESLint's own source gave the same output with both checkers.
 - **Modules only typesugar resolves.** Under node16 and nodenext, typesugar also finds an import written without an extension, as a bundler would. 7.1 doesn't by itself. The layer tells 7.1 where each such import leads. If the two programs still differ in a file or an import, the command says so once and macros ask TypeScript 6's checker.
 - **No array types on demand.** 7.1's API has no `createArrayType`. One place needs it: a contract's condition that spreads its subject (`[...xs]`). For an array, a tuple or a string, the array type is found on the subject itself. For a `Set`, a `Map` or another iterable there is no such type to find, so the layer reports TS9706 and the command fails.
 - **7.1's API is new.** Flag numbers already differ from 6.0 (18 object flags, for example), so the layer translates them by member name. A later 7.x can change more. The comparison test in Wave 2 is what notices.
@@ -189,6 +189,6 @@ The questions that macros no longer ask are saved with TypeScript 6's checker to
 - The speed of `build`. The figures are for `check` and `watch`.
 - The editor, bundler plugins, Turf, and a project of more than 64 files where macros change many of them.
 - Speed on Windows and Linux. The tests run on both in CI.
-- JavaScript projects (beyond one small probe) and project references.
+- Project references.
 - Third-party macro packages.
 - A second run with the disk cache of expansions on. It was off in every run.
