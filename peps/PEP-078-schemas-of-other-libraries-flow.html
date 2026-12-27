@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-078 one Schema typeclass: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-078: from a schema of any library to a checked value</h1>
+      <p>
+        Where the result's type comes from, which instance does the check, and what becomes of the
+        errors. Click a box to compare today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Unchanged</span
+        ><span style="background: var(--w3)">Wave 1</span
+        ><span style="background: var(--w2)">Wave 2, needs PEP-076</span
+        ><span style="background: var(--w4)">Wave 3</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 640"
+        role="img"
+        aria-label="Flow from a schema, a type or a type guard, through the type of the result and the choice of an instance, to the check, its errors and the result"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "lib",
+          x: 20,
+          y: 20,
+          w: 270,
+          h: 54,
+          fill: "--today",
+          title: "A schema of another library",
+          tag: "Zod, Valibot, ArkType, yup, joi, …",
+          wave: "Input",
+          today: "There is no instance for any of them. The guide tells users to write one.",
+          prop: "The same schema, with nothing to write.",
+          inputs: "A schema value.",
+          outputs: "Its type <code>S<\/code> and the <code>~standard<\/code> property.",
+          decisions: "None.",
+          checks: "Six libraries implement Standard Schema: checked at run time and in the types.",
+        },
+        {
+          id: "type",
+          x: 310,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "validate<T>()",
+          tag: "a validator made from a type",
+          wave: "Wave 1 (M)",
+          today:
+            "A function from a value to a <code>ValidatedNel<\/code>. No router or form library takes it.",
+          prop: "The same function, which also carries <code>~standard<\/code>, as an ArkType schema does.",
+          inputs: "A TypeScript type.",
+          outputs: "A Standard Schema whose input and output are <code>T<\/code>.",
+          decisions: "No new macro: a second one would be a second way to make a validator.",
+          checks: "The standard's own type accepts it. Hono and TanStack Form take one.",
+        },
+        {
+          id: "guard",
+          x: 580,
+          y: 20,
+          w: 270,
+          h: 54,
+          fill: "--today",
+          title: "A type guard",
+          tag: "is<T>(), your own, or Ajv's",
+          wave: "Input",
+          today:
+            "Needs <code>nativeSchema<\/code>, which has a type of its own and four functions of its own.",
+          prop: "A guard is a schema like the others.",
+          inputs: "A function <code>(x: unknown) =&gt; x is A<\/code>.",
+          outputs: "Yes or no.",
+          decisions: "None.",
+          checks: "Ajv's <code>ValidateFunction<\/code> meets the guard's bound.",
+        },
+        {
+          id: "router",
+          x: 20,
+          y: 150,
+          w: 220,
+          h: 54,
+          fill: "--today",
+          title: "Routers and form libraries",
+          tag: "anything that takes a Standard Schema",
+          wave: "Consumer",
+          today: "They take a Zod schema, not a validator of ours.",
+          prop: "They take <code>validate&lt;T&gt;()<\/code> too.",
+          inputs: "A Standard Schema.",
+          outputs: "A checked request or form.",
+          decisions: "None.",
+          checks: "Tests with the real libraries.",
+        },
+        {
+          id: "result",
+          x: 310,
+          y: 150,
+          w: 250,
+          h: 54,
+          fill: "--w2",
+          title: "The type of the result",
+          tag: "Output<S>, read from the schema's type",
+          wave: "Wave 2 (M)",
+          today:
+            "<code>Schema&lt;F&gt;<\/code> gives <code>unknown<\/code>: TypeScript doesn't infer through a type function.",
+          prop: "A conditional type reads it from the schema: the standard's <code>types.output<\/code>, or the <code>A<\/code> of a guard.",
+          inputs: "The schema's type <code>S<\/code>.",
+          outputs: "The type of what <code>parse<\/code> returns.",
+          decisions: "No library is named in it.",
+          checks: "<code>const n: number = parse(z.string(), x)<\/code> is an error.",
+        },
+        {
+          id: "typebox",
+          x: 620,
+          y: 270,
+          w: 230,
+          h: 54,
+          fill: "--w4",
+          title: "A library's own instance",
+          tag: "@typesugar/validate/typebox",
+          wave: "Wave 3 (S)",
+          today: "None.",
+          prop: "A subpath of the package for each library that needs one, with the library as an optional peer dependency.",
+          inputs: "The user's import of the subpath.",
+          outputs: "An instance for that library's types.",
+          decisions: "The same rule as PEP-077.",
+          checks: "The main entry never imports a library.",
+        },
+        {
+          id: "find",
+          x: 310,
+          y: 270,
+          w: 250,
+          h: 54,
+          fill: "--w2",
+          title: "Which instance fits?",
+          tag: "standardSchema or guardSchema",
+          wave: "Wave 2 (M), needs PEP-076",
+          today: "The caller passes <code>nativeSchema<\/code> by hand.",
+          prop: "<code>= implicit()<\/code> finds it. Two instances, each for every type that meets a bound, cover all the libraries above.",
+          inputs: "The schema's type <code>S<\/code>.",
+          outputs: "An instance, or an error that names the type.",
+          decisions: "An instance for a named type beats these two.",
+          checks: "Of 19 types of schema, none meets both bounds.",
+        },
+        {
+          id: "run",
+          x: 310,
+          y: 390,
+          w: 250,
+          h: 54,
+          fill: "--w2",
+          title: "Check the value",
+          tag: "parse, safeParse, and their Async forms",
+          wave: "Wave 2 (M)",
+          today: "<code>nativeSchema.parse<\/code> and nine functions around it.",
+          prop: "Four functions. The synchronous two throw a <code>TypeError<\/code> that names <code>parseAsync<\/code> if the library returns a promise.",
+          inputs: "The schema, the value, the instance.",
+          outputs: "A value or issues.",
+          decisions: "yup always returns a promise, so it needs <code>parseAsync<\/code>.",
+          checks: "Synchronous and asynchronous schemas of each library.",
+        },
+        {
+          id: "errors",
+          x: 20,
+          y: 510,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "Errors",
+          tag: "path as an array, and a message",
+          wave: "Wave 1 (M)",
+          today:
+            '<code>{ path: "$.tags[1].n", message }<\/code>. A type guard gives one error, at <code>$<\/code>.',
+          prop: '<code>{ path: ["tags", 1, "n"], message }<\/code>, all of them. <code>formatPath<\/code> gives the string.',
+          inputs: "The library's issues.",
+          outputs: "A <code>ValidatedNel<\/code>, or a <code>ValidationFailedError<\/code>.",
+          decisions: "D1: the path becomes an array.",
+          checks: "Each library's errors for one wrong value.",
+        },
+        {
+          id: "value",
+          x: 600,
+          y: 510,
+          w: 250,
+          h: 54,
+          fill: "--today",
+          title: "The value",
+          tag: "typed as the schema says",
+          wave: "Output",
+          today: "Typed <code>unknown<\/code> for another library's schema.",
+          prop: "The library's own output, after its transforms.",
+          inputs: "A value that passed.",
+          outputs: "Your code.",
+          decisions: "None.",
+          checks: "A schema that transforms gives the type after it.",
+        },
+      ];
+      const E = [
+        ["lib", "result"],
+        ["type", "result"],
+        ["guard", "result"],
+        ["result", "find"],
+        ["find", "run"],
+        ["run", "errors", "it fails"],
+        ["run", "value", "it passes"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M330,74 V112 H130 V146", true);
+      label(138, 134, "as a Standard Schema");
+      side("M620,297 H564");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("find");
+    </script>
+  </body>
+</html>
