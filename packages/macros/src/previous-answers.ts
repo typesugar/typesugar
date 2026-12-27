@@ -381,7 +381,7 @@ export function reportOtherMethod(
     const [subject, before] = called
       ? ["the function", `called the function ${called}`]
       : ["the value's own", "called the value's own"];
-    const helps = [`To call ${subject}, write ${callText(asked, called)}`];
+    const helps = [`To call ${subject}, write ${callText(ctx.typeChecker, asked, called)}`];
     report(ctx, at, { notes: [], helps }, { ...words, before });
     return;
   }
@@ -437,8 +437,14 @@ function nowNamed(
   return { text: `uses ${instance.exportName}`, identity };
 }
 
-/** For the value of `it?.label()` or `it?.last.label()`: `it`, which may be `null` or `undefined`. */
-export function chainStart(value: ts.Expression): ts.Expression | undefined {
+/**
+ * For the value of `it?.label()` or `it?.last.label()`: `it`, which may be `null` or `undefined`, and
+ * whether that is the value itself.
+ */
+export function chainStart(
+  checker: ts.TypeChecker,
+  value: ts.Expression
+): { readonly start: ts.Expression; readonly isValue: boolean } | undefined {
   if (isSyntheticNode(value)) return undefined;
   const { parent } = value;
   const isWritten = ts.isCallExpression(parent) && isWrittenChain(parent);
@@ -447,11 +453,38 @@ export function chainStart(value: ts.Expression): ts.Expression | undefined {
   while (ts.isOptionalChain(link) && (ts.isNonNullChain(link) || !link.questionDotToken)) {
     link = link.expression;
   }
-  return ts.isOptionalChain(link) ? link.expression : undefined;
+  const start = ts.isOptionalChain(link) ? link.expression : undefined;
+  if (!isWritten) return start && { start, isValue: link === parent };
+  // `label(it!)` is written for the first, and `label(it!.last)` for the second. What comes before the
+  // arguments has a name again, `it?.constructor…`, where it isn't narrowed yet, but not a call.
+  let written: ts.Expression | undefined;
+  for (let part: ts.Node = value; isLink(part); part = part.expression) {
+    if (ts.isNonNullExpression(part)) written = part.expression;
+  }
+  if (!written) return undefined;
+  const typeOf = (e: ts.Expression): ts.Type =>
+    checker.getNonNullableType(checker.getTypeAtLocation(e));
+  const isNamed = !!start && typeOf(start) === typeOf(written);
+  return {
+    start: isNamed ? start : written,
+    isValue: ts.isNonNullExpression(value) && value.expression === written,
+  };
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** `it!`, `it.last` or `it()`, which starts with another expression. */
+function isLink(node: ts.Node): node is ts.LeftHandSideExpression & { expression: ts.Expression } {
+  return (
+    ts.isNonNullExpression(node) ||
+    ts.isPropertyAccessExpression(node) ||
+    ts.isElementAccessExpression(node) ||
+    ts.isCallExpression(node)
+  );
 }
 
 /** `row["label"]()`, which is no call of an instance's method, or of the function `called`: `label(row)`. */
 function callText(
+  checker: ts.TypeChecker,
   { method, receiver: { expression }, argumentCount }: MethodBefore,
   called: string | undefined
 ): string {
@@ -463,9 +496,14 @@ function callText(
   // `it?.label()` is `label(it!)` by now if an import offers the method.
   const isChain = ts.isPropertyAccessExpression(parent)
     ? parent.questionDotToken !== undefined
-    : ts.isNonNullExpression(expression) && chainStart(expression) !== undefined;
+    : chainStart(checker, expression)?.isValue;
   const value = ts.isLeftHandSideExpression(expression) ? text : `(${text})`;
   return `${value}${isChain ? "?." : ""}["${method}"]${args}`;
+}
+
+/** The types of a union, or `type`. */
+export function partsOf(type: ts.Type): readonly ts.Type[] {
+  return type.isUnion() ? type.types : [type];
 }
 
 /** What 0.5 called where `now` is called. */

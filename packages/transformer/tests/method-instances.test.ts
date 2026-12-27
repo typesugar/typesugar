@@ -1727,6 +1727,63 @@ export const is = [() => list[0]?.equals(x), () => byName.x?.equals(x), () => x.
       expect(both({ "main.ts": main })).toEqual({ is: ["own", "own", "own"], says: [] });
     });
 
+    it("the instance of the type as it is written, where a chain starts with `null`", () => {
+      const main = (missing: string): string => `import "@typesugar/std/syntax/eq";
+import type { Eq } from "@typesugar/std";
+class Money { equals(other: Money): string { return "own"; } }
+/** @impl */ const eqMaybe: Eq<Money | ${missing}> = { equals: () => false, notEquals: () => false };
+void eqMaybe;
+const x = new Money();
+const find = (): Money | null => x;
+export const is = [() => find()?.equals(x)];`;
+      const { is, says } = both({ "main.ts": main("null") });
+      expect(is).toEqual(["own"]);
+      expect(says).toEqual([
+        expect.stringContaining("now calls the value's own. typesugar 0.5 used eqMaybe"),
+      ]);
+      expect(both({ "main.ts": main("undefined") })).toEqual({ is: ["own"], says: [] });
+    });
+
+    it("the entry, where the function that the file declares runs after a `?.`", () => {
+      const main = `type Entries = Record<string, () => string>;
+/** @extension */ function label(self: Entries): string { void self; return "label"; }
+const x: Entries = (() => ({ label: () => "own" }))();
+export const is = [
+  () => ((y?: Entries) => y?.label())(x),
+  () => ((o?: { of: Entries }) => o?.of.label())({ of: x }),
+];`;
+      const { is, says } = both({ "main.ts": main });
+      expect(is).toEqual(["label", "label"]);
+      const now = "now calls the function label. typesugar 0.5 called the value's own";
+      expect(says).toEqual([expect.stringContaining(now), expect.stringContaining(now)]);
+    });
+
+    it("nothing where 0.5 called the same function, on a chain that starts with a call or an entry", () => {
+      const main = `import { label, find, type Entries } from "./entries.js";
+void label;
+const all: Record<string, Entries> = { x: find() };
+export const is = [() => find()?.label(), () => all['x']?.label()];`;
+      const entries = `export type Entries = Record<string, () => string> | null;
+export const find = (): Entries => ({ label: () => "own" });
+export const label = (self: Entries): string => (void self, "label");`;
+      const { is, says } = both({ "entries.ts": entries, "main.ts": main });
+      expect(is).toEqual(["label", "label"]);
+      expect(says).toEqual([]);
+    });
+
+    it("nothing for an import, where the `?.` comes before another part of the chain", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export class P { who(): string { return "own"; } }
+/** @impl Name<P | undefined> */
+export const maybeP: Name<P | undefined> = { who: () => "maybeP" };`;
+      const main = `import { maybeP, P } from "./names.js";
+void maybeP;
+const box = { of: new P() } as { of: P } | undefined;
+export const is = [() => box?.of.who()];`;
+      const files = { "names.ts": names, "main.ts": main };
+      expect(both(files)).toEqual({ is: ["own"], says: [] });
+    });
+
     it("nothing where it is the same", () => {
       const named = 'import { label } from "./labels.js";';
       const tagged = '/** @extension */ import { either } from "./labels.js";';

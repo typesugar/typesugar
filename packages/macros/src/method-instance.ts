@@ -14,7 +14,6 @@ import { isTypeDeclaration } from "./instance-scanner.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
-  orUndefined,
   sameTypeclassRef,
   TypeclassRefSet,
   type MacroContext,
@@ -44,7 +43,7 @@ import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js"
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
-import { chainStart, reportOtherMethod, type MethodNow } from "./previous-answers.js";
+import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -449,7 +448,8 @@ function importsOf(ctx: MacroContext): ExtensionImportEnv {
 // remove-in 0.7.0: this, with TS9054
 /**
  * What 0.5 went by for the call. It didn't look for the type that a value is narrowed from, and
- * the type of `it` in `it?.label()` had its `undefined`. For `extend("a")` it was `string` first.
+ * the type of `it` in `it?.label()` had its `null` and `undefined`. For `extend("a")` it was `string`
+ * first.
  */
 function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
   const { method, receiver, argumentCount } = use;
@@ -457,11 +457,15 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
   const isExtend = !!use.isExtend && !use.types;
   const { program, sourceFile, typeChecker: checker } = ctx;
   const active = activatedMethodTypeclasses(program, sourceFile);
-  const start = receiver.expression && chainStart(receiver.expression);
-  const startType = start && checker.getTypeAtLocation(start);
+  const chain = receiver.expression && chainStart(checker, receiver.expression);
+  const startType = chain && checker.getTypeAtLocation(chain.start);
   const isMaybe = !!startType && checker.getNonNullableType(startType) !== startType;
-  const asked = isMaybe ? orUndefined(checker, receiver.type) : receiver.type;
-  const before = { ...importsOf(ctx), isBefore: true };
+  const isLaterInChain = isMaybe && !chain.isValue;
+  const missing = isLaterInChain ? ts.TypeFlags.Undefined : nullishFlags(startType);
+  const asBefore = (type: ts.Type): ts.Type =>
+    isMaybe ? checker.getNullableType(type, missing) : type;
+  const asked = asBefore(receiver.type);
+  const before = { ...importsOf(ctx), isBefore: true, isLaterInChain };
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(receiver.type), receiver.type])]
     : (use.types ?? [receiver.type]);
@@ -477,11 +481,18 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
-      .flatMap((t) => (isMaybe ? (orUndefined(checker, t) ?? []) : t)),
+      .map(asBefore),
     isOwn: !isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method),
-    extension: asked && calledExtension(before, use.at, method, asked, argumentCount),
+    extension: calledExtension(before, use.at, method, asked, argumentCount),
     again: () => instancesForMethod(ctx, use),
   };
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** Which of `null` and `undefined` are in `type`. */
+function nullishFlags(type: ts.Type | undefined): ts.TypeFlags {
+  const flags = (type ? partsOf(type) : []).reduce((all, part) => all | part.flags, 0);
+  return flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
 }
 
 /**
