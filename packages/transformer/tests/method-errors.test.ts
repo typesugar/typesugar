@@ -23,4 +23,30 @@ void eqBag;`;
       expect(found(output).map((e) => e.replace(/,\d+\)/, ")"))).toEqual(["main.ts(9) TS2339"]);
     }
   );
+
+  const errorsIn = async (name: string, files: Record<string, string>): Promise<string[]> => {
+    const { output } = await project(name, files).cli("check");
+    return found(output).map((e) => e.replace(/,\d+\)/, ")"));
+  };
+
+  it(
+    "gives TypeScript's for a method that the value may lack",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const main = `import "typesugar/required";
+import { extend } from "typesugar";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+interface Note { text: string }
+interface Memo extends Note { by?: string; label?(): string }
+interface Entry extends Note { by?: string; label(): string }
+/** @impl */ const labelNote: Label<Note> = { label: (n) => n.text };
+export const is = (memo: Memo, entry: Entry) => [
+  extend(memo).label(),
+  extend(memo).label?.(),
+  extend(entry).label(),
+];
+void labelNote;`;
+      expect(await errorsIn("optional", { "main.ts": main })).toEqual(["main.ts(9) TS2722"]);
+    }
+  );
 });
