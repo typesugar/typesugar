@@ -59,7 +59,7 @@ export function useInstance(
   const { failure } = result;
   if (canDerive && isOnlyMissing(failure)) return result;
   const [{ type = failure.sought.type }, ...rest] = wanted;
-  const asked = { typeclass, type, rest: rest.map((w) => w.type) };
+  const asked = { typeclass, type, others: { types: rest.map((w) => w.type) } };
   reportFailure(ctx, at, asked, failure, derive, notes);
   return undefined;
 }

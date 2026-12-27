@@ -80,7 +80,7 @@ function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | 
 
 interface PreviousOptions {
   readonly exclude?: string;
-  readonly useSite?: ts.Node;
+  readonly at?: ts.Node;
   /** What a derive writes its code in or next to. */
   readonly within?: ts.Node;
   /** 0.5 looked for a `string` too, if nothing was for the literal type: `implicit()` did. */
@@ -109,8 +109,8 @@ export function previousAnswer(
   now: Found | undefined,
   {
     exclude,
-    useSite,
-    within = useSite,
+    at,
+    within = at,
     isWidened = false,
     isUnsettled = false,
     match,
@@ -120,7 +120,7 @@ export function previousAnswer(
   if (!isUnsettled && isSettled(ctx, sought, now)) return "the same";
   const { typeclass: tc, type } = sought;
   const look = (t: ts.Type): ResolutionResult =>
-    resolveInstance(ctx, tc, t, undefined, exclude, useSite, match) ??
+    resolveInstance(ctx, tc, t, undefined, exclude, at, match) ??
     // 0.5 didn't look in the `/instances` of other packages.
     (isNearOnly ? undefined : resolveInModules(ctx, declaringModule(ctx, tc), tc, t));
   const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
@@ -306,7 +306,7 @@ function previousFor(
   const isSeveral = wanted.length > 1;
   const byFirst = (): PlacedInstance | undefined => {
     const isUnsettled = isSeveral || !!whole;
-    const options = { exclude, useSite: at, isWidened, isUnsettled };
+    const options = { exclude, at, isWidened, isUnsettled };
     const answer = previousInstance(ctx, sought, found, options);
     return whole && answer?.identity === now.instance.identity ? undefined : answer;
   };
@@ -341,7 +341,7 @@ function previousOfMethod(
   for (const tc of typeclasses) {
     const isSame = sameTypeclassRef(tc, typeclass);
     const answer = previousAnswer(ctx, { typeclass: tc, type }, isSame ? now : undefined, {
-      useSite: at,
+      at,
       isWidened: true,
       isUnsettled: type !== now.sought.type,
       isNearOnly: true,
@@ -366,7 +366,7 @@ function report(
 }
 
 /** A use that looks an instance up as 0.5 did, tags aside: an operator, or a method. */
-export interface OtherUse {
+interface OtherUse {
   /** What is written: `===`, or `show()`. */
   readonly text: string;
   readonly candidates: readonly { readonly typeclass: TypeclassRef }[];
@@ -513,7 +513,7 @@ export function reportOtherInDo(
 }
 
 /** A `Destructure` for a constructor: `match` finds these by the constructor's name. */
-export interface NamedInstance {
+interface NamedInstance {
   readonly exportName: string;
   readonly declaration: ts.VariableDeclaration;
 }

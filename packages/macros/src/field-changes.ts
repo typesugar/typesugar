@@ -137,7 +137,7 @@ function isStillChanged(
 /**
  * What to do when the instance stands below the derive in its file: 0.5.0 did
  * without it, and now the derived code reads it, which throws until the file has
- * come to it. PEP-073's Wave 1 finds the uses that run too early.
+ * come to it.
  */
 function declareAbove(
   ctx: MacroContext,

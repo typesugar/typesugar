@@ -55,11 +55,6 @@ export function handledBy({ name }: TypeclassRef): string {
   return `${HANDLED[name] ?? "handled"} by`;
 }
 
-/** `type` as the messages write it, without the `null` and `undefined` that a derive takes apart. */
-export function fieldTypeText({ typeChecker }: MacroContext, { type }: { type: ts.Type }): string {
-  return typeChecker.typeToString(typeChecker.getNonNullableType(type));
-}
-
 /** Whether a derive compares a value of type `type` with one `===`, if it does so in place. */
 export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): boolean {
   const present = typeChecker.getNonNullableType(type);
@@ -362,7 +357,9 @@ function reportHashApart(
   const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.found.instance.isStd);
   const hashed = new Set(own(pair.hash).map((u) => u.field));
   for (const group of byInstance(own(pair.eq).filter((u) => !hashed.has(u.field)))) {
-    const types = new Set(group.map((u) => `a Hash<${fieldTypeText(ctx, u)}>`));
+    // The derive itself takes the `null` and `undefined` of a field apart.
+    const present = group.map((u) => ctx.typeChecker.getNonNullableType(u.type));
+    const types = new Set(present.map((t) => `a Hash<${ctx.typeChecker.typeToString(t)}>`));
     const each = types.size > 1 ? ", each" : "";
     ctx
       .diagnostic(TS9109)

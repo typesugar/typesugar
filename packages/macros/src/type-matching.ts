@@ -347,7 +347,7 @@ export function isSameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type, dept
 }
 
 /** {@link isSameType} for two unions, or two intersections, by their members. */
-export function isSameUnion(
+function isSameUnion(
   checker: ts.TypeChecker,
   a: readonly ts.Type[],
   b: readonly ts.Type[],

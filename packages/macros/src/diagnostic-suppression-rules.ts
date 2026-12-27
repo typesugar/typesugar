@@ -334,8 +334,7 @@ function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
  * typeclass with active method syntax? Decided by the lookup that the rewrite
  * uses (`isInstanceCall`). Activation alone isn't enough: with
  * `import "@typesugar/std/syntax/eq"` and no instance in scope the call is
- * left as written, a TypeError at run time, and `typesugar build` used to
- * hide its TS2339 while `typesugar check` reported it.
+ * left as written, a TypeError at run time, so its TS2339 is real.
  */
 function resolveInstanceMethod(
   methodName: string,

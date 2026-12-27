@@ -89,6 +89,7 @@ import {
   calledName,
   filledArguments,
   implicitCallTarget,
+  firstImplicitFrom,
   isImplicitDefault,
   spreadWrittenOut,
   valueParameters,
@@ -161,21 +162,6 @@ export function hasImplicitParams(
       ? isImplicitDefault(initializer, checker)
       : initializer !== undefined && calledName(initializer) !== undefined
   );
-}
-
-/**
- * Return the argument positions of parameters with `= implicit()` defaults
- * (a `this` parameter takes no position).
- */
-export function getImplicitParamIndices(decl: ts.SignatureDeclaration): number[] {
-  const indices: number[] = [];
-  const params = valueParameters(decl);
-  for (let i = 0; i < params.length; i++) {
-    if (isImplicitDefault(params[i].initializer)) {
-      indices.push(i);
-    }
-  }
-  return indices;
 }
 
 // ============================================================================
@@ -719,7 +705,7 @@ function instanceNameInScope(
 ): string | undefined {
   const [{ type }] = wanted;
   const own =
-    type && wanted.length === 1 ? findInstance(ctx, typeclass, type, { useSite: at }) : undefined;
+    type && wanted.length === 1 ? findInstance(ctx, { typeclass, type }, { at }) : undefined;
   if (own && isFound(own)) return foundText(own);
   if (own?.why === "ambiguous") return nameOf(own.candidates[0]);
   const found = findInstanceForArguments(ctx, typeclass, wanted);
@@ -797,9 +783,7 @@ export function transformImplicitsCall(
   let providedArgs = filled.count;
 
   // Quick check: any unprovided params with = implicit()?
-  const missing = params
-    .slice(providedArgs)
-    .find((p) => isImplicitDefault(p.initializer, ctx.typeChecker));
+  const missing = firstImplicitFrom(ctx.typeChecker, decl, providedArgs);
   if (!missing) return undefined;
   // `f(...args, S)`: when `args` turns out longer, it passes the last
   // parameter itself and the added argument is one too many, which is ignored.
@@ -911,7 +895,7 @@ export function transformImplicitsCall(
     // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`
     //    value for this typeclass + concrete type. Recursive and
     //    registry-free — the file brings the instance into scope by importing it.
-    //    Registry shape (CLAUDE.md): resolveInstance reads the live same-pass
+    //    Registry shape (CLAUDE.md): findForArguments reads the live same-pass
     //    `getSynthesized` table alongside the pass-start scan.
     const forParameter = `implicit parameter: ${parameterName(param)}`;
     const derive = (tc: TypeclassRef): TryDerive | undefined => tryDeriveForFix(ctx, tc);

@@ -29,7 +29,7 @@ import {
   type Use,
 } from "./advice.js";
 import { freeInstanceName, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
-import type { InstanceType } from "./generic-instance.js";
+import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import {
   addTagFix,
   missingInstancesFix,
@@ -75,13 +75,13 @@ export function soughtText(ctx: MacroContext, sought: InstanceType): string {
 }
 
 /** All that the typeclass is applied to: `Metres, string`. */
-export function typesText(
-  { typeChecker }: MacroContext,
-  { type, text, others }: Pick<InstanceType, "type" | "text" | "others">
-): string {
+function typesText({ typeChecker }: MacroContext, { type, text, others }: Asked): string {
   const rest = others?.types.map((t) => (t ? typeChecker.typeToString(t) : "unknown")) ?? [];
   return [text ?? typeChecker.typeToString(type), ...rest].join(", ");
 }
+
+/** What a typeclass is applied to. */
+type Asked = Pick<InstanceType, "type" | "text"> & { readonly others?: Pick<OtherTypes, "types"> };
 
 // ============================================================================
 // Words for an instance
@@ -139,26 +139,20 @@ export function reportAmbiguous(
   const { place } = candidates[0];
   const value = nameOf(candidates[0]);
   const isGeneric = candidates.some((c) => c.resolved.generic);
-  const declare =
-    "Declare the one to use in this file, such as " +
-    declarationOf(ctx, typeclass, type, isGeneric ? `${value}(…)` : value);
-  const [came, help] =
-    place === 1
-      ? [
-          "are in this file",
-          isGeneric
-            ? declare
-            : "Remove the @impl tag from all but the one to use" +
-              (covers
-                ? `, or declare one for ${typeclass.name}<${type}>, such as ` +
-                  declarationOf(ctx, typeclass, type, value)
-                : ""),
-        ]
-      : place === 2
-        ? ["are imported by name", declare]
-        : place === 3
-          ? ["came with an import of something else", "Import the one to use by name"]
-          : [`come from ${placeOf(candidates[0])}`, "Import the one to use by name"];
+  const declared = (as: string): string => declarationOf(ctx, typeclass, type, as);
+  const declare = `Declare the one to use in this file, such as ${declared(isGeneric ? `${value}(…)` : value)}`;
+  const forWhole = covers
+    ? `, or declare one for ${typeclass.name}<${type}>, such as ${declared(value)}`
+    : "";
+  const untag = `Remove the @impl tag from all but the one to use${forWhole}`;
+  const importIt = "Import the one to use by name";
+  const cameAndHelp = {
+    1: ["are in this file", isGeneric ? declare : untag],
+    2: ["are imported by name", declare],
+    3: ["came with an import of something else", importIt],
+    4: [`come from ${placeOf(candidates[0])}`, importIt],
+  } as const;
+  const [came, help] = cameAndHelp[place];
   const builder = ctx
     .diagnostic(TS9052)
     .at(at)
@@ -334,7 +328,7 @@ export interface FailureText {
 }
 
 /** Why there is no instance, for TS9001: the way to what failed, and that. */
-export function failureText(
+function failureText(
   ctx: MacroContext,
   failure: Failure,
   /** The instance is for a field: what lacks only a tag is said once, for all fields. */
@@ -474,17 +468,11 @@ function lacksTagText(
   });
   const [only, ...more] = all;
   const { origin } = only.resolved;
-  const isTagMissing = !outdated && more.length === 0 && !!origin && isOfProject(ctx, origin);
-  const help = outdated
-    ? `Update ${outdated.name} to its latest version`
-    : more.length > 0
-      ? "Tag the one to use: write /** @impl */ above it"
-      : isTagMissing
-        ? "Add /** @impl */ above it"
-        : only.resolved.generic
-          ? undefined
-          : declare(only);
-  return { notes, help, fix: isTagMissing ? addTagFix(only) : undefined };
+  const isTagMissing = !!origin && isOfProject(ctx, origin);
+  if (outdated) return { notes, help: `Update ${outdated.name} to its latest version` };
+  if (more.length > 0) return { notes, help: "Tag the one to use: write /** @impl */ above it" };
+  if (isTagMissing) return { notes, help: "Add /** @impl */ above it", fix: addTagFix(only) };
+  return { notes, help: only.resolved.generic ? undefined : declare(only) };
 }
 
 /** What to say of a derivation that lacks instances for `fields`: first those that lack only a tag. */
@@ -615,7 +603,7 @@ export function oldPackageOf(
 export function reportFailure(
   ctx: MacroContext,
   at: ts.Node,
-  asked: InstanceType & { readonly rest?: readonly (ts.Type | undefined)[] },
+  asked: Pick<InstanceType, "typeclass"> & Asked,
   failure: Failure,
   derive: (typeclass: TypeclassRef) => TryDerive | undefined,
   notes: readonly string[] = []
@@ -634,12 +622,7 @@ export function reportFailure(
   const builder = ctx
     .diagnostic(TS9001)
     .at(at)
-    .withArgs({
-      typeclass: asked.typeclass.name,
-      type: [asked.type, ...(asked.rest ?? [])]
-        .map((t) => (t ? ctx.typeChecker.typeToString(t) : "unknown"))
-        .join(", "),
-    });
+    .withArgs({ typeclass: asked.typeclass.name, type: typesText(ctx, asked) });
   for (const note of [...text.notes, ...notes]) builder.note(note);
   const help = text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass));
   builder

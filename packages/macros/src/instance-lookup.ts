@@ -219,7 +219,7 @@ export function fitsBetter(a: Fits, b: Fits): boolean {
 }
 
 /** Is it for the types themselves? */
-export function isExactFit(fits: Fits): boolean {
+function isExactFit(fits: Fits): boolean {
   return fitsOf(fits).every((fit) => fit === EXACT);
 }
 
@@ -615,19 +615,11 @@ export function isFailure(result: Fitting | Part | Failure): result is Failure {
   return "why" in result;
 }
 
-export interface LookupOptions {
-  /** What isn't to be used. */
-  readonly without?: Without;
-  /** Where the instance is read, if that is where it is written. */
-  readonly useSite?: ts.Node;
-  /** The other types that the typeclass is applied to. */
-  readonly others?: OtherTypes;
-}
-
 /** How a lookup is made. */
 export interface Search {
+  /** What isn't to be used. */
   readonly without?: Without;
-  /** What the instance is used in: see {@link isReadable}. */
+  /** What the instance is used in: see {@link isReadable} and {@link tooEarly}. */
   readonly at?: ts.Node;
   /** How many steps led to this lookup, besides those that it is told of. */
   readonly levels?: number;
@@ -654,15 +646,14 @@ export function eitherOf(a: Without | undefined, b: Without | undefined): Withou
   return a && b ? (i, goal) => a(i, goal) || b(i, goal) : (a ?? b);
 }
 
-/** The instance of `tc` for a value of type `type` in `ctx`'s file, or why there is none. */
+/** The instance for `sought` in `ctx`'s file, or why there is none. */
 export function findInstance(
   ctx: AskingContext,
-  tc: TypeclassRef,
-  type: ts.Type,
-  { without, useSite, others }: LookupOptions = {}
+  sought: InstanceType,
+  how: Pick<Search, "without" | "at"> = {}
 ): Found | Failure {
-  const found = lookUp(ctx, { typeclass: tc, type, others }, newSearch({ without, at: useSite }));
-  return (isFound(found) && useSite && tooEarly(ctx, found, useSite)) || found;
+  const found = lookUp(ctx, sought, newSearch(how));
+  return (isFound(found) && how.at && tooEarly(ctx, found, how.at)) || found;
 }
 
 /** What {@link findForArguments} found, or why it found nothing. */
@@ -711,7 +702,7 @@ export function findForArguments(
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
   let failure: Failure | undefined;
   for (const type of types) {
-    const found = findInstance(ctx, tc, type, { without, useSite: at, others });
+    const found = findInstance(ctx, { typeclass: tc, type, others }, { without, at });
     if (isFound(found)) return { kind: "found", found, without };
     if (!isOnlyMissing(found)) return { kind: "none", failure: found, unread: [] };
     failure = found;
@@ -850,14 +841,14 @@ function unfollowedAlias(
 
 /**
  * The first part of `found` that gets its value further down in the file, from
- * a `@derive` or as a constant, if `useSite` can run before that. Something
+ * a `@derive` or as a constant, if `at` can run before that. Something
  * derived that was asked for itself is then only missing: `summon` and
  * `implicit()` derive a copy of it, as they did.
  */
 function tooEarly(
   ctx: AskingContext,
   { sought, instance, needs }: Found,
-  useSite: ts.Node,
+  at: ts.Node,
   steps: readonly Step[] = [],
   seen = new Set<Found>()
 ): Failure | undefined {
@@ -866,7 +857,7 @@ function tooEarly(
   if (
     origin &&
     (isHandWritten || isComing(ctx, instance)) &&
-    !companionAssignedBefore(useSite, origin, ctx.typeChecker, scanWarnings(ctx))
+    !companionAssignedBefore(at, origin, ctx.typeChecker, scanWarnings(ctx))
   ) {
     return isHandWritten || steps.length > 0
       ? { why: "early", by: instance, sought, steps }
@@ -876,7 +867,7 @@ function tooEarly(
     if (isTakenApart(need) || seen.has(need)) continue;
     seen.add(need);
     const way = [...steps, { sought, by: instance, needs: need.sought }];
-    const early = tooEarly(ctx, need, useSite, way, seen);
+    const early = tooEarly(ctx, need, at, way, seen);
     if (early) return early;
   }
   return undefined;

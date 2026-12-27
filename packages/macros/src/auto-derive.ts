@@ -1024,7 +1024,7 @@ function deriveViaGeneric(
       result: hasInstance ? "found" : "rejected",
       reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
-    // Of an object, an instance would change nothing: these derives look for none yet (PEP-073, Wave 2).
+    // Of an object, an instance would change nothing: these derives look for none.
     const looksForOne =
       !!strategy.probeField || (!!fieldTsType && isHandledInPlace(ctx, fieldTsType));
     if (hasInstance) deriveState.passedOver.length = passedOver;
@@ -3140,7 +3140,7 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
       return fn === undefined ? `new Set(${x})` : `new Set(Array.from(${x}, ${fn}))`;
     }
     // Promise, Error, WeakMap, ...
-    warnByReference(g, t, "a type of TypeScript's own lib");
+    warnByReference(g, t, "a type of TypeScript's own lib", checker.typeToString(t));
     return undefined;
   }
 
@@ -3150,7 +3150,7 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
 
   const sym = t.aliasSymbol ?? t.symbol;
   if (sym && sym.flags & ts.SymbolFlags.Class) {
-    warnByReference(g, t, "a class");
+    warnByReference(g, t, "a class", sym.name, "@derive(Clone), or ");
     return undefined;
   }
   return cloneProduct(g, t, x, path);
@@ -3162,14 +3162,11 @@ function refuseFunctions(g: CloneGen, types: readonly ts.Type[], x: string, path
 }
 
 /** Warns that a `t`, which is `what`, is shared by the copy and the original. */
-function warnByReference(g: CloneGen, t: ts.Type, what: string): void {
-  const type = g.ctx.typeChecker.typeToString(t);
-  const derive = what === "a class" ? "@derive(Clone), or " : "";
-  const name = what === "a class" ? t.symbol.name : type;
+function warnByReference(g: CloneGen, t: ts.Type, what: string, name: string, or = ""): void {
   cloneWarn(
     g,
-    `'${type}' is ${what} with no Clone instance in scope, so it is ` +
-      `copied by reference. Give it one (${derive}an @impl Clone<${name}>) to clone it.`
+    `'${g.ctx.typeChecker.typeToString(t)}' is ${what} with no Clone instance in scope, so it is ` +
+      `copied by reference. Give it one (${or}an @impl Clone<${name}>) to clone it.`
   );
 }
 

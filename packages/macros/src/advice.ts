@@ -60,7 +60,7 @@ export interface Advice {
 }
 
 /** The words of a line. */
-export interface AdviceWords {
+interface AdviceWords {
   /** `To use it`. */
   readonly to: string;
   /** Said of a line that is only for this file: `here`. */

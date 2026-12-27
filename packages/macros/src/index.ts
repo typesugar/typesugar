@@ -181,7 +181,6 @@ export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js"
 export {
   summonAllMacro,
   hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,

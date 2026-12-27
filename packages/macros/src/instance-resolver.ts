@@ -1,17 +1,16 @@
 /**
- * Instance Resolver — Scala 3-style typeclass instance resolution.
+ * What instances a file has in scope: its own, those it imports, by name or
+ * otherwise, and those of the typeclass's package. `summon`, `implicit()`,
+ * derives and method calls choose among them in `instance-lookup.ts`.
  *
- * Given a typeclass name and a target type, finds the best instance in scope
- * by searching local declarations, explicit imports, and imported module exports.
- * An instance matches a type with the same fields (`one-type.ts`), whatever the names.
- *
- * Resolution precedence (highest first):
+ * Here is also 0.5's choice of one ({@link resolveInstance}), which operators
+ * and do-notation keep until PEP-073's Wave 5. An instance matches a type with
+ * the same fields (`one-type.ts`), whatever the names. The nearest wins:
  * 1. Local scope — @impl-annotated values in the current file (incl. non-exported)
  * 2. Explicit imports — values imported by name
  * 3. Module-level search — scanning all exports of imported modules
- * 4. The typeclass's own package ({@link homeModules}), for
- *    summon/implicit: a typeclass reached through a re-export finds its
- *    instances where it is declared
+ * 4. The typeclass's own package ({@link homeModules}): a typeclass reached
+ *    through a re-export finds its instances where it is declared
  *
  * Resolution is purely scope-based — there is no process-global registry
  * fallback (PEP-052): a file's behavior depends only on its own imports and the
@@ -435,7 +434,7 @@ function asRead(inst: ScannedInstance): ScannedInstance {
   return isTagNeeded() ? wholeInstance(inst) : (inst.before ?? inst);
 }
 
-/** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
+/** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`. */
 function isCandidate(inst: ScannedInstance): boolean {
   return !inst.generic && (!isTagNeeded() || isAutomatic(inst));
 }
@@ -1535,9 +1534,33 @@ export function originKey({
   return origin ?? `${sourceModule}\0${exportName}`;
 }
 
+/** `scanned` as the lookups give one. */
+function resolvedFrom(
+  { typeChecker }: Pick<MacroContext, "typeChecker">,
+  { name: typeclassName }: TypeclassRef,
+  scanned: ScannedInstance,
+  source: ResolutionSource,
+  importSpecifier?: string
+): ResolvedInstance {
+  const { forType, forTypeString, exportName, sourceModule, origin, detectedVia } = scanned;
+  return {
+    kind: "resolved",
+    typeclassName,
+    forType: forType ?? typeChecker.getAnyType(),
+    forTypeString,
+    exportName,
+    sourceModule,
+    source,
+    importSpecifier,
+    declaredFor: forType,
+    origin,
+    detectedVia,
+  };
+}
+
 /** `scanned` as what a file has of `ref`: `entry` is the import that brings it. */
 export function asScopeInstances(
-  { typeChecker }: Pick<MacroContext, "typeChecker">,
+  ctx: Pick<MacroContext, "typeChecker">,
   scanned: readonly ScannedInstance[],
   ref: TypeclassRef,
   source: ResolutionSource,
@@ -1551,21 +1574,12 @@ export function asScopeInstances(
     const [imported, ...members] = inst.exportName.split(".");
     const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
     const binding = bindings.find((b) => b?.exportName === imported);
+    const from = binding ? "explicit-import" : source;
     return {
-      kind: "resolved",
-      typeclassName: ref.name,
-      forType: inst.forType ?? typeChecker.getAnyType(),
+      ...resolvedFrom(ctx, ref, inst, from, entry?.specifier),
       namesOnly,
-      forTypeString: inst.forTypeString,
-      exportName: inst.exportName,
-      sourceModule: inst.sourceModule,
-      source: binding ? "explicit-import" : source,
-      importSpecifier: entry?.specifier,
       localName: binding && [binding.localName, ...members].join("."),
       typeOnlyImport: binding?.typeOnly,
-      declaredFor: inst.forType,
-      origin: inst.origin,
-      detectedVia: inst.detectedVia,
       writtenType: inst.writtenType,
       generic: inst.generic,
       tagArguments: inst.tagArguments,
@@ -1850,18 +1864,11 @@ function filterMatches(
     if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure, match)) continue;
 
     results.push({
-      kind: "resolved",
-      typeclassName: ref.name,
+      ...resolvedFrom({ typeChecker }, ref, inst, source, importSpecifier),
       forType,
       forTypeString,
-      exportName: inst.exportName,
       sourceModule,
-      source,
-      importSpecifier,
       sameTypeIdentity,
-      declaredFor: inst.forType,
-      origin: inst.origin,
-      detectedVia: inst.detectedVia,
     });
   }
 
@@ -1963,23 +1970,11 @@ export function findInstanceForArguments(
 
 /** A hit of {@link findScannedInScope}, as the other lookups give one. */
 function resolvedHit(
-  { typeChecker }: AskingContext,
-  { name: typeclassName }: TypeclassRef,
+  ctx: AskingContext,
+  tc: TypeclassRef,
   { instance, specifier }: ScopeHit
 ): ResolvedInstance {
-  const { exportName, forTypeString, sourceModule, origin, detectedVia } = instance;
-  return {
-    kind: "resolved",
-    typeclassName,
-    forType: instance.forType ?? typeChecker.getAnyType(),
-    forTypeString,
-    exportName,
-    sourceModule,
-    source: specifier ? "module-scan" : "local-scope",
-    importSpecifier: specifier,
-    origin,
-    detectedVia,
-  };
+  return resolvedFrom(ctx, tc, instance, specifier ? "module-scan" : "local-scope", specifier);
 }
 
 /** What is known of the types an instance's typeclass is applied to. */
