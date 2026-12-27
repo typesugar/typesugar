@@ -6,11 +6,14 @@
  * its typeclass is declared or how that is documented. The scanner takes any
  * `Name<T>` for a typeclass; the types of ours that aren't one are listed too,
  * by declaration, and those of libraries (`ReadonlySet<string>`) are left out.
+ *
+ * It doesn't see an instance that is a function, nor an untagged constant of a
+ * typeclass for several types (`GraphLike<G, N, E>`).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, parseTypeInstantiation } from "@typesugar/core";
+import { isJSDocTagAtLineStart, jsDocTagPosition, parseTypeInstantiation } from "@typesugar/core";
 import {
   InstanceScanner,
   resolveTypeclassNameAt,
@@ -123,13 +126,13 @@ interface Found {
   /** `<file>#<name>`. */
   id: string;
   name: string;
-  /** The typeclass and its argument, as the scanner reads them. */
   typeclass: string;
-  argument: string;
+  /** The typeclass's arguments, the first as the scanner reads it. */
+  args: string[];
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
-  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
+  /** The typeclass, and each argument that its package exports, as `import type { … }` lines. */
   imports: string[];
   /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
   importedAs: string;
@@ -225,25 +228,27 @@ function instanceConstants({ program, files }: Sources): Found[] {
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
         const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const [argument] = forTypeString.split("<");
-        // fp has instances for type-system's `ArrayF`.
-        const owner = [from, "type-system"].find((dir) =>
-          exportedName(dir, ({ name }) => name === argument)
-        );
+        const others = ts.isTypeReferenceNode(annotated)
+          ? (annotated.typeArguments ?? []).slice(1).map((type) => type.getText())
+          : [];
+        const named = [forTypeString.split("<")[0], ...others].flatMap((arg) => {
+          // fp has instances for type-system's `ArrayF`.
+          const owner = [from, "type-system"].find((dir) =>
+            exportedName(dir, ({ name }) => name === arg)
+          );
+          return owner ? [`import type { ${arg} } from "@typesugar/${owner}";`] : [];
+        });
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
-          argument: forTypeString,
+          args: [forTypeString, ...others],
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
           importedAs,
-          imports: [
-            `import type { ${importedAs} } from "@typesugar/${home}";`,
-            ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
-          ],
+          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...named],
         };
       })
   );
@@ -252,10 +257,10 @@ function instanceConstants({ program, files }: Sources): Found[] {
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
   // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, argument }: Found) =>
-    argument.startsWith("_")
+  const type = ({ name, importedAs, args }: Found) =>
+    args[0].startsWith("_")
       ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${argument}>`;
+      : `${importedAs}<${args.join(", ")}>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -378,8 +383,25 @@ describe("the instances that typesugar's packages declare", () => {
   it("have an @impl tag, or a reason to have none", () => {
     const missing = ours
       .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
-      .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
+      .map(({ id, typeclass, args }) => `${id}: ${typeclass}<${args.join(", ")}>`);
     expect(missing, HOW).toEqual([]);
+  });
+
+  it("have their tag at the start of a line, where it counts", () => {
+    // `@impl` or `@impl Eq<Point>`, and nothing after it: more words are prose ("has no @impl tag").
+    const misplaced = (tag: ts.JSDocTag) => {
+      if (tag.tagName.text !== "impl" || jsDocTagPosition(tag) !== "mid-line") return false;
+      const text = ts.getTextOfJSDocComment(tag.comment)?.trim();
+      return !text || /^\w+<.*>$/.test(text);
+    };
+    const found = sources.files.flatMap((file) =>
+      sources.program
+        .getSourceFile(file)!
+        .statements.flatMap((statement) => ts.getJSDocTags(statement))
+        .filter(misplaced)
+        .map((tag) => `${relative(file)}: ${tag.parent.getText()}`)
+    );
+    expect(found).toEqual([]);
   });
 
   it("are untagged where PASSED_ONLY says so", () => {
@@ -433,6 +455,7 @@ describe("the instances that typesugar's packages declare", () => {
 
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
+    ["collections", 1],
     ["std", 71],
     ["sql", 10],
     ["effect", 6],
