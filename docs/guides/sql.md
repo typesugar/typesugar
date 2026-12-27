@@ -1118,8 +1118,8 @@ With Drizzle the first of these matters more, because Drizzle converts between t
 - **Values.** They are written as Drizzle does and read as the driver does. So a `timestamp()` in Postgres,
   and a `timestamp()` or `datetime()` in MySQL, comes back as **the wrong time** unless the process runs in
   UTC. In Postgres use `timestamp({ withTimezone: true })`; for MySQL, give the mysql2 pool `timezone: "Z"`.
-  A column with a `mode` comes back as stored: in SQLite, `mode: "timestamp"` is a number of seconds, which
-  `Get.date` takes for milliseconds.
+  A column's `mode` isn't applied: in SQLite, `mode: "timestamp"` gives a number of seconds, which `Get.date`
+  takes for milliseconds.
 - **`sql.placeholder(…)`** isn't filled in, so the program fails. Put the value itself in the query.
 - **`db.query.….findMany()`** gives nested rows as JSON arrays, by position. Run those with Drizzle.
 
