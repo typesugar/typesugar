@@ -56,7 +56,6 @@ import {
   survivingMemberDiagnostics,
 } from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
-import { withExtensionImport } from "./extension-import-hint.js";
 import {
   installSourceMethods,
   isToolingProject,
@@ -1283,8 +1282,7 @@ function init(modules: { typescript: typeof ts }) {
       const kept = suppressionFiltered.filter(
         (d) => !answered.has(d) && !(unerasable && d.code === NOT_ERASABLE)
       );
-      const told = program ? kept.map((d) => withExtensionImport(d, program)) : kept;
-      const mapped = [...mapDiagnostics([...told, ...missed], fileName), ...(unerasable ?? [])];
+      const mapped = [...mapDiagnostics([...kept, ...missed], fileName), ...(unerasable ?? [])];
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];

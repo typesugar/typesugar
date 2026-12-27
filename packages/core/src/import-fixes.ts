@@ -212,11 +212,14 @@ function namesSomethingElse(program: ts.Program, name: string): boolean {
  * imported under it, several packages export it, or the index doesn't have it. Safe when, besides, the
  * file already uses typesugar. The other modules' fixes follow, for a person
  * to choose.
+ *
+ * `fits`: the caller knows by its type that the export is for the code that lacks it.
  */
 export function addImportFixes(
   program: ts.Program,
   sourceFile: ts.SourceFile,
-  names: readonly ImportName[]
+  names: readonly ImportName[],
+  { fits = false }: { fits?: boolean } = {}
 ): DiagnosticFix[] {
   // The program's own file: a file parsed for its text alone has no module
   // format, and resolves a package's CommonJS types under NodeNext.
@@ -229,7 +232,7 @@ export function addImportFixes(
     const [module, ...rest] = modulesExporting(program, from, n.name);
     if (!module) return [];
     // A name the index doesn't know may be any word.
-    if (indexedModules(n.name).length === 0) ambiguous = true;
+    if (!fits && indexedModules(n.name).length === 0) ambiguous = true;
     // Two packages with a name of their own, neither in use here yet.
     if (rest.length > 0 && module !== UMBRELLA && !imports(sourceFile, module)) ambiguous = true;
     const list = byModule.get(module);

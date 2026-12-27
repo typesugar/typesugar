@@ -10,7 +10,7 @@
  */
 
 import * as ts from "typescript";
-import { NO_SURE_VALUE, resolveSymbolToMacro } from "@typesugar/transformer-core";
+import { resolveSymbolToMacro } from "@typesugar/transformer-core";
 
 /** The innermost node of `sf` at `pos`. */
 export function deepestNodeAt(sf: ts.SourceFile, pos: number): ts.Node {
@@ -29,23 +29,6 @@ export function widestNodeAt(sf: ts.SourceFile, start: number, end: number): ts.
     node = node.parent;
   }
   return node;
-}
-
-/** TypeScript's errors about a member that isn't there, and about a value that may have none. */
-const LEFT_CALL_CODES = {
-  name: new Set([2339, 2551]),
-  expression: NO_SURE_VALUE,
-};
-
-/** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */
-export function methodCallAt(
-  { file, start, length = 0, code }: ts.Diagnostic,
-  part: "name" | "expression"
-): ts.PropertyAccessExpression | undefined {
-  if (!file || start === undefined || !LEFT_CALL_CODES[part].has(code)) return undefined;
-  const { parent: callee } = widestNodeAt(file, start, start + length);
-  if (!callee || !ts.isPropertyAccessExpression(callee) || !isCallee(callee)) return undefined;
-  return callee[part].getStart(file) === start ? callee : undefined;
 }
 
 /** The innermost statement, class member or parameter around `node`. */

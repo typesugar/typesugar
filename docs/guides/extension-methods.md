@@ -740,8 +740,10 @@ is TypeScript's error, with the import to add:
 
 ```
 src/main.ts(1,6): error TS2339: Property 'clamp' does not exist on type '42'.
-  Add `import { clamp } from "@typesugar/std"` to call its 'clamp' as a method.
+  = help: Add `import { clamp } from "@typesugar/std"` to call its 'clamp' as a method.
 ```
+
+`typesugar fix` and the editor's quick fix add that import.
 
 One host can't know: a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc) checks the
 source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of `Number`, `String`,

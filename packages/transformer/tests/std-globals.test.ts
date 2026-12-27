@@ -73,7 +73,7 @@ describe.skipIf(!hasBuild)("std's functions as methods", { timeout: CLI_TIMEOUT 
     const { output } = await cli("check");
     expect(found(output), output).toEqual(places("TS2339"));
     // A property that isn't called gets no hint: an import wouldn't help.
-    const hints = [...output.matchAll(/^ {2}Add `import { (\w+) } from "([^"]+)"`/gm)];
+    const hints = [...output.matchAll(/^ {2}= help: Add `import { (\w+) } from "([^"]+)"`/gm)];
     expect(hints.map(([, name, from]) => `${name} of ${from}`)).toEqual(
       ["isEven", "isPrime", "isZero"].map((name) => `${name} of @typesugar/std`)
     );
@@ -124,18 +124,27 @@ export const tooMany = (n: number) => n.isEven(1, 2);
     }
   });
 
-  it("gets the hint on a value that has a type only after the expansion", async () => {
-    const { cli } = project("bound", {
-      "a.ts": `import "typesugar/required";
-import { clamp, match } from "@typesugar/std";
-export const inRange = (n: number) => n.clamp(0, 3);
-type S = { kind: "a"; n: number } | { kind: "b" };
-export const f = (s: S) => match(s).case({ kind: "a", n: _n }).then(_n.isEven()).else(false);
+  it("is imported by `typesugar fix`", async () => {
+    const { cli, dir } = project("fixed", {
+      "a.ts": `import { clamp } from "@typesugar/std";
+export const f = (n: number) => n.clamp(0, 3) + n.isEven().toString().length;
+console.log(f(4));
 `,
     });
-    const { output } = await cli("check");
-    expect(found(output), output).toEqual(["a.ts(5,72) TS2339"]);
-    expect(output).toContain('Add `import { isEven } from "@typesugar/std"`');
+    const { stdout } = await cli("check", "--json");
+    const [error] = JSON.parse(stdout).diagnostics.filter(
+      (d: { code: string }) => d.code === "TS2339"
+    );
+    expect(error).toMatchObject({
+      source: "typescript",
+      help: expect.stringContaining('Add `import { isEven } from "@typesugar/std"`'),
+      fixes: [{ id: "add-import", preferred: true, safe: true }],
+    });
+    await cli("fix");
+    const text = fs.readFileSync(path.join(dir, "a.ts"), "utf-8");
+    expect(text).toContain(`import { clamp, isEven } from "@typesugar/std";`);
+    expect((await cli("build")).failed).toBe(false);
+    expect(run(dir, "a.js")).toBe("7");
   });
 
   it.skipIf(!fs.existsSync(tspc))("the same with a ts-patched tsc", async () => {

@@ -1,7 +1,7 @@
 /**
  * Fixes for errors TypeScript itself reports where the answer is typesugar's:
- * a typesugar name used without its import, an option that typesugar no longer
- * has. Shared by `check --json`, `typesugar fix` and the editor.
+ * a typesugar name or an extension used without its import, an option that
+ * typesugar no longer has. Shared by `check --json`, `typesugar fix` and the editor.
  *
  * Works on the text as written (`sourceFile`, parsed with parent pointers):
  * which name the error is about is read from the node at its position, never
@@ -13,11 +13,13 @@ import {
   addImportFixes,
   deriveNamesOf,
   forEachDescendant,
+  modulesExporting,
   packageNameOfFile,
   topLevelNames,
   type DiagnosticFix,
 } from "@typesugar/core";
 import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
+import { importHint, moduleForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -47,6 +49,7 @@ export const FIXABLE_TS_CODES: ReadonlySet<number> = new Set([
   CANNOT_FIND_NAME,
   CANNOT_FIND_NAME_DID_YOU_MEAN,
   UNKNOWN_PROPERTY,
+  ...NO_SUCH_PROPERTY,
 ]);
 
 /** Parse a file as written for {@link tsErrorFixes}, which needs parent pointers. */
@@ -64,6 +67,7 @@ export function tsErrorFixes(
   const node = nodeStartingAt(sourceFile, start);
   if (!node) return [];
   if (code === UNKNOWN_PROPERTY) return removedOptionFix(sourceFile, node, program);
+  if (NO_SUCH_PROPERTY.has(code)) return extensionImportFixes(sourceFile, node, program);
   return code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
     ? missingImportFixes(sourceFile, node, program)
     : [];
@@ -73,9 +77,10 @@ const isBlock = (n: ts.Node): boolean =>
   ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isSourceFile(n);
 
 /**
- * What typesugar can add to a TypeScript error that has no fix: `Point.Clone`
- * on a type of the file, whose `@derive(Clone)` makes that value, or another
- * value `Point` beside the one that a derive makes.
+ * What typesugar can add to a TypeScript error: the import of the extension that
+ * `n.isEven()` calls, `Point.Clone` on a type of the file, whose
+ * `@derive(Clone)` makes that value, or another value `Point` beside the one
+ * that a derive makes.
  */
 export function tsErrorHelp(
   code: number,
@@ -83,6 +88,11 @@ export function tsErrorHelp(
   sourceFile: ts.SourceFile,
   program: ts.Program
 ): string | undefined {
+  if (NO_SUCH_PROPERTY.has(code)) {
+    const name = nodeStartingAt(sourceFile, start);
+    const module = name && moduleForMethod(name, program);
+    return module && importHint(name.getText(sourceFile), module);
+  }
   const isClash = CANT_BE_MERGED.has(code);
   if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
   const node = nodeStartingAt(sourceFile, start);
@@ -240,6 +250,23 @@ function missingImportFixes(
   const name = node.text;
   if (topLevelNames(sourceFile).has(name)) return [];
   return addImportFixes(program, sourceFile, [{ name, typeOnly: !usedAsValue(sourceFile, name) }]);
+}
+
+function extensionImportFixes(
+  sourceFile: ts.SourceFile,
+  node: ts.Node,
+  program: ts.Program
+): DiagnosticFix[] {
+  const module = moduleForMethod(node, program);
+  if (!module) return [];
+  const name = node.getText(sourceFile);
+  const file = program.getSourceFile(sourceFile.fileName) ?? sourceFile;
+  // The first fix imports from the first module. That one's function may not take the value.
+  if (modulesExporting(program, file, name)[0] !== module) return [];
+  return addImportFixes(program, sourceFile, [{ name, typeOnly: false }], { fits: true }).slice(
+    0,
+    1
+  );
 }
 
 /** Is `name` read as a value anywhere in the file? */
