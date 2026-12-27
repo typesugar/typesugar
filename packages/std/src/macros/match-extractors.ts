@@ -47,6 +47,7 @@ import {
   isSyntheticNode,
   type MacroContext,
   type TypeclassRef,
+  writtenImportsOf,
 } from "@typesugar/core";
 import {
   implTagOf,
@@ -385,10 +386,9 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): Resolved {
   // An import of a name its module doesn't declare (yet): a derived extractor?
   if (!target.declarations?.length) return { def: resolveDerived(ctx, name) };
 
-  // Scope: this file, the modules it imports, the module that declares Name.
+  // Scope: this file, the modules it was written to import, the module that declares Name.
   const files: ts.SourceFile[] = [ctx.sourceFile];
-  for (const stmt of ctx.sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt)) continue;
+  for (const stmt of writtenImportsOf(ctx.sourceFile)) {
     const mod = checker.getSymbolAtLocation(stmt.moduleSpecifier);
     for (const d of mod?.declarations ?? []) {
       if (ts.isSourceFile(d) && !files.includes(d)) files.push(d);

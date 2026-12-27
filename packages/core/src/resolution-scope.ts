@@ -15,6 +15,7 @@ import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
 import { isSyntheticNode, mentions } from "./ast-utils.js";
+import { writtenImportsOf } from "./source-text.js";
 import {
   TypeclassRefSet,
   isDeclaredOnlyInDefaultLib,
@@ -419,44 +420,39 @@ export function scanImportsForScope(
   const importScanFile = programFile ?? sourceFile;
   const checker = programFile ? program!.getTypeChecker() : undefined;
 
-  // Scan imports
-  ts.forEachChild(importScanFile, (node) => {
-    if (ts.isImportDeclaration(node)) {
-      const moduleSpecifier = node.moduleSpecifier;
-      if (!ts.isStringLiteral(moduleSpecifier)) return;
+  // The imports that were written: one that typesugar added for a call activates nothing.
+  for (const node of writtenImportsOf(importScanFile)) {
+    const moduleSpecifier = node.moduleSpecifier;
+    if (!ts.isStringLiteral(moduleSpecifier)) continue;
 
-      const moduleName = moduleSpecifier.text;
+    const moduleName = moduleSpecifier.text;
 
-      // PEP-052: discover syntax-activation markers on the imported module.
-      // This runs for every import — including side-effect imports
-      // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
-      let resolved = false;
-      if (checker) {
-        const markers = readSyntaxActivationMarkers(checker, moduleSpecifier);
-        resolved = markers.moduleFile !== undefined;
-        for (const tc of markers.operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
-        for (const tc of markers.methodTCs) tracker.activateMethodSyntax(fileName, tc);
-        for (const u of markers.unresolved) {
-          tracker
-            .getScope(fileName)
-            .unresolvedSyntaxMarkers.push({ importDeclaration: node, ...u });
-        }
-      }
-      // PEP-052 Wave 6: resolution-free fallback for operator/method
-      // syntax markers, keyed by exact import specifier — see
-      // syntax-marker-fallback.ts. Only for an import the checker could not
-      // resolve (a host without module resolution, such as the playground):
-      // where the module resolves, its own tags decide, by declaration. Its
-      // typeclasses are named `(module, name)`, so they match only the
-      // built-in seeds and instances by name there (PEP-060 item 13).
-      const markerFallback = resolved ? undefined : getSyntaxMarkerFallback(moduleName);
-      if (markerFallback) {
-        for (const tc of markerFallback.operators ?? [])
-          tracker.activateOperatorSyntax(fileName, tc);
-        for (const tc of markerFallback.methods ?? []) tracker.activateMethodSyntax(fileName, tc);
+    // PEP-052: discover syntax-activation markers on the imported module.
+    // This runs for every import — including side-effect imports
+    // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
+    let resolved = false;
+    if (checker) {
+      const markers = readSyntaxActivationMarkers(checker, moduleSpecifier);
+      resolved = markers.moduleFile !== undefined;
+      for (const tc of markers.operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
+      for (const tc of markers.methodTCs) tracker.activateMethodSyntax(fileName, tc);
+      for (const u of markers.unresolved) {
+        tracker.getScope(fileName).unresolvedSyntaxMarkers.push({ importDeclaration: node, ...u });
       }
     }
-  });
+    // PEP-052 Wave 6: resolution-free fallback for operator/method
+    // syntax markers, keyed by exact import specifier — see
+    // syntax-marker-fallback.ts. Only for an import the checker could not
+    // resolve (a host without module resolution, such as the playground):
+    // where the module resolves, its own tags decide, by declaration. Its
+    // typeclasses are named `(module, name)`, so they match only the
+    // built-in seeds and instances by name there (PEP-060 item 13).
+    const markerFallback = resolved ? undefined : getSyntaxMarkerFallback(moduleName);
+    if (markerFallback) {
+      for (const tc of markerFallback.operators ?? []) tracker.activateOperatorSyntax(fileName, tc);
+      for (const tc of markerFallback.methods ?? []) tracker.activateMethodSyntax(fileName, tc);
+    }
+  }
 
   // PEP-066 §6: the labels this file imports, and what each one means.
   tracker.setLabelScope(fileName, computeFileLabelScope(importScanFile, checker));

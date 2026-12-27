@@ -237,6 +237,7 @@ export {
   isInstantiable,
   isMissingMarker,
   isShortCircuitUndefined,
+  orUndefined,
   mappedTypeConstraint,
   setSymbolOfPrintedName,
   symbolOfPrintedName,
@@ -315,6 +316,7 @@ export {
   isWrittenChain,
   recordSourceOfText,
   sourceRangeOf,
+  writtenImportsOf,
   sourceTextOf,
   type SourceOfText,
 } from "./source-text.js";

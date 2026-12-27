@@ -19,8 +19,8 @@
  * unnoticed, because vitest passes without it. So would a suite that skips itself
  * because a build is missing, so only the files in SKIPS_IN_CI may skip tests.
  *
- * Warns when much of the time went to files that test-times.json doesn't have: the
- * shards are then split by guesswork. update-test-times.mjs refreshes it.
+ * Warns when test-times.json is far from the times measured, in files it doesn't have
+ * or in others: the shards are then uneven. update-test-times.mjs refreshes it.
  *
  * With a baseline, prints each file whose counts differ and fails if a file has
  * fewer passed or more skipped tests. After a deliberate deletion, read the list.
@@ -65,22 +65,23 @@ function checkEachFileRan(suites) {
   }
 }
 
-/** The share of the shards' test time that may be in files test-times.json doesn't have. */
-const MAX_UNRECORDED = 0.15;
+/** How far the recorded times may be off, as a share of the shards' test time. */
+const MAX_OFF = 0.3;
 
 function checkRecordedTimes(shards) {
   const recorded = JSON.parse(readFileSync(new URL("./test-times.json", import.meta.url), "utf8"));
-  let total = 0;
-  let unrecorded = 0;
-  for (const [file, { seconds }] of shards) {
-    total += seconds;
-    if (!(file in recorded)) unrecorded += seconds;
-  }
-  const percent = Math.round((100 * unrecorded) / total);
-  console.log(`shards: ${percent}% of the test time is in files without a recorded time`);
-  if (unrecorded > MAX_UNRECORDED * total) {
+  const files = [...shards].map(([file, { seconds }]) => ({ seconds, was: recorded[file] ?? 0 }));
+  const sum = (of) => files.reduce((total, file) => total + of(file), 0);
+  const total = sum((f) => f.seconds);
+  if (total === 0) return;
+  // A slower runner takes longer over every file, which leaves the split as even as it was.
+  const speed = total / (sum((f) => f.was) || total);
+  const off = sum((f) => Math.max(0, f.seconds - f.was * speed)) / total;
+  const percent = Math.round(100 * off);
+  console.log(`shards: ${percent}% of the test time is not where test-times.json has it`);
+  if (off > MAX_OFF) {
     console.log(
-      `::warning::scripts/test-times.json is out of date (${percent}% of the test time is not in it), ` +
+      `::warning::scripts/test-times.json is out of date (${percent}% of the test time is not where it has it), ` +
         "so the shards are uneven. Refresh it with scripts/update-test-times.mjs."
     );
   }

@@ -43,6 +43,7 @@ import {
   isImportExtensionInScopeAt,
   hasOwnMethod,
   mayHoldMethod,
+  reportExtensionCall,
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
@@ -420,6 +421,15 @@ export function tryRewriteExtensionMethod(
     console.log(
       `[typesugar] Rewriting standalone extension: ${typeName}.${methodName}() → ${qual}(...)`
     );
+  }
+
+  // remove-in 0.7.0: this, with TS9054
+  if (!isExtendFallbackCall(node)) {
+    const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+    const value = { type: receiverType, expression: receiver };
+    const argumentCount = rewrittenArgumentCount(node);
+    const use = { method: methodName, receiver: value, at, argumentCount };
+    reportExtensionCall(ctx, use);
   }
 
   const { qualifier } = standaloneExt;
@@ -903,7 +913,12 @@ function sugaredTypeHost(
 export function receiverTypeAt(ctx: MacroContextImpl, call: MethodCall): ts.Type {
   const { typeChecker: checker } = ctx;
   const { expression: access } = call;
-  return linkedType(checker, access, checker.getTypeAtLocation(access.expression));
+  let receiver: ts.Expression = access.expression;
+  // `extend(v as T).m()` is `(v as T).m()` by now, with parentheses that the program doesn't have.
+  while (ts.isParenthesizedExpression(receiver) && !isProgramNode(receiver)) {
+    receiver = receiver.expression;
+  }
+  return linkedType(checker, access, checker.getTypeAtLocation(receiver));
 }
 
 /** The type of an expression of the source, one that is made with sugar too. */

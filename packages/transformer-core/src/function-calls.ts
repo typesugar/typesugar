@@ -71,7 +71,7 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
-  // remove-in 0.7.0: this, with `WrittenCalls.offered`
+  // remove-in 0.7.0: this, with `WrittenCalls.methods`
   /** For an instance, whose method an import offers. */
   readonly offers?: OfferedMethod;
 }
@@ -233,28 +233,36 @@ class CallsOfFile {
   }
 
   next(search: CallSearch): WrittenFile | undefined {
+    // First: the lookup asks which of the imports were written.
+    this.record(search.file);
     const isChanged = [this.findCallees(search), this.findStarts(search)].includes(true);
     if (isChanged) {
       const imports = this.bindings().getPendingImports();
       this.text = new CallText(this.base, this.callees, this.starts, imports);
       return { original: this.base.text, ...this.text.written() };
     }
-    if (this.callees.size > 0) {
-      const qualifiers = [...this.callees.values()].flatMap((c) => (c.member ? [c.root] : []));
-      recordWrittenCalls(search.file, {
-        qualifiers: new Set(qualifiers),
-        chains: this.text.chains,
-        // remove-in 0.7.0: this, with TS9054
-        offered: new Map(
-          [...this.callees].flatMap(([call, { offers }]) =>
-            offers ? [[this.text.nameOf(call), offers]] : []
-          )
-        ),
-        source: this.base.text,
-        rangeOf: (start, end) => this.text.rangeOf(start, end),
-      });
-    }
+    this.record(search.file);
     return undefined;
+  }
+
+  /** What `file`, which has {@link text}, was made of. */
+  private record(file: ts.SourceFile): void {
+    const { callees, text } = this;
+    if (callees.size === 0) return;
+    const qualifiers = [...callees.values()].flatMap((c) => (c.member ? [c.root] : []));
+    recordWrittenCalls(file, {
+      qualifiers: new Set(qualifiers),
+      chains: text.chains,
+      // remove-in 0.7.0: this, with TS9054
+      methods: new Map(
+        [...callees].map(([call, { offers }]) => [
+          text.nameOf(call),
+          { method: call.expression.name.text, offers },
+        ])
+      ),
+      source: this.base.text,
+      rangeOf: (start, end) => text.rangeOf(start, end),
+    });
   }
 
   /** Finds what each call is, by the types there are with the others written. Is one another now? */

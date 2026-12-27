@@ -1335,8 +1335,15 @@ export class TransformationPipeline {
   private projectFiles: ProjectFiles | undefined;
   /** What {@link ProjectFiles} knows of each file, for the disk cache to keep. */
   private projectFacts = new Map<string, FileFacts>();
-  /** The key and the project as the Program holds them. */
-  private held: { readonly key: string; readonly project: ProjectState } | undefined;
+  /** The key, the project and the {@link manifestsNow} as the Program holds them. */
+  private held:
+    | { readonly key: string; readonly project: ProjectState; readonly manifests: string }
+    | undefined;
+  /**
+   * The package manifests and install lists that changed after a file that rests on them was
+   * expanded. Until it is expanded again its record names the old one, whatever the Program holds.
+   */
+  private readonly changedManifests = new Set<string>();
   /**
    * The hashes of macro packages' files, asked for once: a process loads a macro once, so
    * expanding again after an edit to it would give the same.
@@ -2444,6 +2451,9 @@ export class TransformationPipeline {
         );
       }
       const key = this.now().key;
+      const manifests = this.manifestsNow();
+      // TypeScript would take over where a package's import led.
+      if (this.held?.manifests !== manifests) this.oldProgram = null;
       // Before the Program reads the files, so that an edit in between makes the record
       // too old, not too new. Without a disk cache nothing was kept that this could match,
       // and then the Program's own files save parsing them here.
@@ -2451,7 +2461,7 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
-      this.held = { key, project: before ?? this.project() };
+      this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2804,21 +2814,25 @@ export class TransformationPipeline {
     return result;
   }
 
+  /** The {@link changedManifests} with their hashes now. */
+  private manifestsNow(): string {
+    return JSON.stringify([...this.changedManifests].map((file) => [file, this.currentHash(file)]));
+  }
+
   /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
   private dropOldProgram(fileName: string, now: CurrentState): void {
     if (!this.held) return;
-    const { key, project } = this.held;
+    const { key, project, manifests } = this.held;
     const record = this.cache.getTransformed(fileName)?.record;
     const dependencies = record?.dependencies ?? {};
     const ofWholeProject = record?.projectTexts !== undefined;
     const { forAll, installed, texts } = now.project(ofWholeProject);
+    for (const [dep, was] of Object.entries(dependencies)) {
+      if ((isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, was) !== was)
+        this.changedManifests.add(dep);
+    }
     const isOtherSetup =
-      key !== now.key ||
-      project.installed !== installed ||
-      Object.entries(dependencies).some(
-        ([dep, hash]) =>
-          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
-      );
+      key !== now.key || project.installed !== installed || manifests !== this.manifestsNow();
     // Nobody may have reported an edit of these with invalidate().
     const isOldText =
       (ofWholeProject && project.texts !== texts) ||
@@ -2828,15 +2842,22 @@ export class TransformationPipeline {
     if (isOtherSetup) this.oldProgram = null;
   }
 
-  /** How things are now, for a record to be compared with. Its key is taken once. */
+  /**
+   * How things are now, for a record to be compared with. Its key is taken once, and the project
+   * looked at again once.
+   */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
+    let hasLookedAgain = false;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
       project: (lookAgain) => {
-        if (lookAgain) this.projectFiles?.forget();
+        if (lookAgain && !hasLookedAgain) {
+          this.projectFiles?.forget();
+          hasLookedAgain = true;
+        }
         return this.project();
       },
       answer: (question, name) => {
@@ -2870,12 +2891,13 @@ export class TransformationPipeline {
   }
 
   /**
-   * A key for a host that keeps results between processes by its own means, such as
-   * webpack's cache: it changes with whatever every file's result rests on.
+   * A key for a host that keeps results by its own means, such as webpack's cache or the
+   * editor plugin: it changes with whatever every file's result rests on.
    */
   getCacheKey(): string {
-    const { forAll, installed } = this.project();
-    return `${this.now().key}-${forAll}-${installed}`;
+    const { key, project } = this.now();
+    const { forAll, installed } = this.withProjectConfig(() => project());
+    return `${key}-${forAll}-${installed}`;
   }
 
   /**

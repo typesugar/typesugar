@@ -1,0 +1,15 @@
+{
+  // The project of the typesugar plugin in vitest.config.ts: the sources that it expands.
+  // For a source that isn't listed or imported by a listed one, the plugin builds its
+  // TypeScript program again.
+  "extends": "./tsconfig.base.json",
+  "include": ["packages/*/src/**/*.ts", "api/**/*.ts"],
+  // What the plugin's `exclude` skips.
+  "exclude": [
+    "packages/core",
+    "packages/transformer*",
+    "packages/unplugin-typesugar",
+    "packages/vscode",
+    "**/__tests__"
+  ]
+}

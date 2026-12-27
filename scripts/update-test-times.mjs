@@ -6,7 +6,7 @@
  *   gh run download <run id> --pattern 'test-results-shards--*' --dir results
  *   node scripts/update-test-times.mjs results
  *
- * Worth doing when the shards' times drift apart. Files under a second are left out.
+ * Worth doing when compare-test-runs.mjs warns, or the shards' times drift apart. Files under a second are left out.
  * vitest reports a file's time without its imports and `beforeAll`, so a file that does its
  * work there counts as quick.
  */

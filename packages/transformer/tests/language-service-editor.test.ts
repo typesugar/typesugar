@@ -132,10 +132,11 @@ describe("the files of a project that is being opened", () => {
   });
 });
 
-describe("a file created, renamed or deleted while the project is open", () => {
-  it("changes what a file that doesn't import it expands to", () => {
-    const at = (name: string) => path.join(VDIR, name);
-    const main = at("ed-uses-global.ts");
+describe("a file changed while the project is open", () => {
+  const at = (name: string) => path.join(VDIR, name);
+  const main = at("ed-uses-global.ts");
+  /** A project whose `main` uses a global `Later`, and its expanded text now. */
+  const setup = () => {
     const files = new Map([
       [
         main,
@@ -143,12 +144,17 @@ describe("a file created, renamed or deleted while the project is open", () => {
       ],
     ]);
     const session = fakeSession();
-    const { proxy } = createProject(files, { session });
+    const { proxy, edit } = createProject(files, { session });
     const transformed = () => {
       proxy.getSemanticDiagnostics(main);
       const { response } = request(session.handlers.get(SHOW_TRANSFORMED_REQUEST)!, { file: main });
       return (response as { transformed: string }).transformed;
     };
+    return { files, edit, transformed };
+  };
+
+  it("changes, when created, renamed or deleted, what a file that doesn't import it expands to", () => {
+    const { files, transformed } = setup();
     const without = transformed();
     expect(without).not.toContain(`["id"]`);
     files.set(at("later.d.ts"), "interface Later { id: number }\n");
@@ -157,6 +163,20 @@ describe("a file created, renamed or deleted while the project is open", () => {
     files.set(at("renamed.d.ts"), "interface Later { key: number }\n");
     expect(transformed()).toContain(`["key"]`);
     files.delete(at("renamed.d.ts"));
+    expect(transformed()).toBe(without);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a module", "export {};\n"],
+  ])("makes a global count from when %s declares it until it stops", (_, text) => {
+    const later = at("becomes-global.ts");
+    const { edit, transformed } = setup();
+    edit(later, text);
+    const without = transformed();
+    edit(later, "interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
+    edit(later, text);
     expect(transformed()).toBe(without);
   });
 });
