@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeStamp, sourceStamp, writeStamp } from "./source-stamp.mjs";
 
 const root = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const packageDir = fs.realpathSync(process.cwd());
@@ -165,23 +166,30 @@ function build() {
   return status ?? 1;
 }
 
+/** Leaves the hash of the sources in `dist`, so that the tests can tell an old build. */
+function buildWithStamp() {
+  const stamp = sourceStamp(packageDir);
+  removeStamp(packageDir);
+  const status = build();
+  if (status === 0) writeStamp(packageDir, stamp);
+  return status;
+}
+
 if (!command) {
   console.error('Usage: build-cached.mjs "<build command>"');
   process.exit(2);
 }
-if (
-  process.env.CI ||
-  process.env.TYPESUGAR_BUILD_CACHE === "0" ||
-  /(^|\s)--watch\b/.test(command)
-) {
+if (process.env.CI || /(^|\s)--watch\b/.test(command)) {
+  removeStamp(packageDir);
   process.exit(build());
 }
+if (process.env.TYPESUGAR_BUILD_CACHE === "0") process.exit(buildWithStamp());
 
 if (!fs.existsSync(installedLockfile)) {
   console.warn(
     "Built without the build cache: node_modules/.pnpm/lock.yaml is missing, so what is installed isn't known"
   );
-  process.exit(build());
+  process.exit(buildWithStamp());
 }
 
 const key = cacheKey();
@@ -193,7 +201,7 @@ if (fs.existsSync(entry)) {
   );
   process.exit(0);
 }
-const status = build();
+const status = buildWithStamp();
 if (status === 0) {
   try {
     // A file that changed during the build may or may not be in the output, so that build isn't kept.

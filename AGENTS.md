@@ -298,3 +298,6 @@ For detailed documentation beyond this overview:
 
 `pnpm build` in a package takes its `dist` from a cache in your home folder when any checkout on the machine has built the
 same inputs (`scripts/build-cached.mjs`). `TYPESUGAR_BUILD_CACHE=0` builds it afresh. CI never uses the cache.
+
+Tests in other packages use a package's `dist`. Run locally from the root, a test that loads a package whose sources
+changed since its build stops and says so (`scripts/source-stamp.mjs`).

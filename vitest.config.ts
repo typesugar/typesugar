@@ -1,10 +1,22 @@
 import { defineConfig } from "vitest/config";
 import typesugar from "unplugin-typesugar/vite";
 import path from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import TimedSequencer from "./scripts/timed-sequencer";
+import { oldBuilds } from "./scripts/source-stamp.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// CI tests the build of the same run.
+const old = process.env.CI ? [] : oldBuilds();
+const stopOnOldBuild = path.resolve(__dirname, "scripts/stop-on-old-build.mjs");
+if (old.length > 0) {
+  // The test processes and the ones they start inherit this.
+  process.env.OLD_BUILDS = old.join(",");
+  console.warn(
+    `Older than their source, run \`pnpm build\`: ${old.map((name) => `packages/${name}`).join(", ")}`
+  );
+}
 
 export default defineConfig({
   plugins: [
@@ -84,6 +96,12 @@ export default defineConfig({
     ],
 
     pool: "forks",
+    env:
+      old.length > 0
+        ? {
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(stopOnOldBuild).href}`,
+          }
+        : {},
 
     // Locally: serialize everything to avoid OOM (each fork gets 2GB heap).
     // CI: parallelize across files for speed.
@@ -93,7 +111,10 @@ export default defineConfig({
       forks: {
         maxForks: 2,
         minForks: 1,
-        execArgv: ["--max-old-space-size=2048"],
+        execArgv: [
+          "--max-old-space-size=2048",
+          ...(old.length > 0 ? ["--import", pathToFileURL(stopOnOldBuild).href] : []),
+        ],
       },
     },
 
