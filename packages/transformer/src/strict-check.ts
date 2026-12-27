@@ -41,7 +41,6 @@ import {
   type HiddenDiagnostic,
   leftAsMethod,
   NO_SURE_VALUE,
-  OF_OPERANDS,
   type PlaceWithDerivedCode,
   reusableSourceFile,
   withInstanceAdvice,
@@ -782,7 +781,7 @@ export function expandedCheckRegions(
     reported(d, isGenerated) {
       if (!d.file || d.start === undefined) return undefined;
       const place = derived?.placeOf(d.file, d.start);
-      if (place && isOperandOfAnother(d, isGenerated, place, derived!.diagnostics)) {
+      if (place && isOperandOfAnother(d, place, derived!.diagnostics)) {
         return withOperatorAdvice(d);
       }
       const wrong = place && wrongInCall(d, isGenerated, place);
@@ -979,11 +978,10 @@ function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnos
  * Is `d` about an operand, at its `place` in the source with the derived code? The macros made the
  * operator a call of an instance that isn't for its type: `pick(V(1)) === pick(V(2))` was that of the
  * first overload to them, as `V(1)` was `any`, and so they called `W`'s instance with it. Not where
- * one of the `reported` errors is about the operator: it has that with an annotation too.
+ * one of the `reported` errors is at the operator: it has that with an annotation too.
  */
 function isOperandOfAnother(
   d: ts.Diagnostic,
-  isGenerated: boolean,
   { file, start, checker }: PlaceWithDerivedCode,
   reported: readonly ts.Diagnostic[]
 ): boolean {
@@ -996,14 +994,11 @@ function isOperandOfAnother(
     const { parent } = node;
     if (!parent || ts.isStatement(parent)) return false;
     if (!ts.isBinaryExpression(parent) && !ts.isPrefixUnaryExpression(parent)) continue;
-    // It is about either one, if the macros put them in variables first.
-    const isAbout = isGenerated && ts.isBinaryExpression(parent) ? [node, parent.right] : [node];
-    if (!isAbout.some((operand) => typeText(checker, operand) === argumentType)) continue;
+    // It can be about the other one, at the operator's place: the macros put them in variables first.
+    const operands = ts.isBinaryExpression(parent) ? [node, parent.right] : [node];
+    if (!operands.some((operand) => typeText(checker, operand) === argumentType)) continue;
     const operator = d.start! - (start - parent.getStart(file));
-    return !reported.some(
-      (r) =>
-        OF_OPERANDS.has(r.code) && r.start === operator && r.file?.fileName === d.file!.fileName
-    );
+    return !reported.some((r) => r.start === operator && r.file?.fileName === d.file!.fileName);
   }
   return false;
 }

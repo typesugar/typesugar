@@ -589,7 +589,7 @@ export const less = /*!TS2365*/Two(1) < Two(2);
 `,
   // As written, `B(2)` fits as an operand of any type, and as an argument of the first overload.
   "of-another.ts": `import type { Destructure, Eq, Ord, Semigroup } from "@typesugar/std";
-import { implicit } from "typesugar";
+import { implicit, summon } from "typesugar";
 ${OPERATORS}/** @derive(Eq, Ord, Semigroup, Destructure) */
 export interface A { a: number }
 /** @derive(Eq, Ord, Semigroup, Destructure) */
@@ -630,6 +630,9 @@ function take(x: C): C;
 function take(x: A): A;
 function take(x: A | C) { return x; }
 export const none = /*!TS2365*//*!TS9999*/a < take(A(2));
+// An argument in an operand is the inner call's.
+const x = pick(B(1));
+export const inner = summon<Semigroup<typeof x>>().combine(/*!TS2345*/x, x) === /*!TS2345*/x;
 `,
   // Two types of one name.
   "of-another-file.ts": `import type { Destructure, Eq } from "@typesugar/std";
@@ -687,7 +690,8 @@ export interface B { b: number }
 function pick(x: A): A;
 function pick(x: B): B;
 function pick(x: A | B) { return x; }
-const x = pick(B(1)), y = pick(B(2)), b: B = { b: 1 };
+export const x = pick(B(1));
+const y = pick(B(2)), b: B = { b: 1 };
 const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
 const eqOfX = summon<Eq<typeof x>>();
 const maybe = [x].find(() => true);
@@ -735,7 +739,7 @@ export function get(): Sized<B> { /*!TS2322*/return ofX; }
 export const none = [ofX.none./*!TS2339*/b, summon<Sized<typeof x>>().none./*!TS2339*/b];
 export const right = [summon<Sized<B>>().fits(b, b), fits(b, b), fits(b, b, sizedB), extend(b).fits(b), sizedB.none.b];
 `,
-  // Two errors at one place of two files.
+  // Errors at one place of three files.
   "place-one.ts": `import { W } from "./unfit.js";
 import "@typesugar/std/syntax/eq/ops";
 export const same = /*!TS2367*/W(1) === 5;
@@ -743,6 +747,10 @@ export const same = /*!TS2367*/W(1) === 5;
   "place-two.ts": `import { W } from "./unfit.js";
 import "@typesugar/std/syntax/eq/ops";
 export const same = /*!TS2365*/W(1) === W(5);
+`,
+  "place-three.ts": `import { x } from "./given.js";
+import "@typesugar/std/syntax/eq/ops";
+export const same = /*!TS2345*/x === x;
 `,
   "unary.ts": `import type { Destructure } from "@typesugar/std";
 /** @typeclass */
@@ -890,6 +898,7 @@ console.log(JSON.stringify([r, id]));
     text: `import type { Destructure } from "@typesugar/std";
 import "@typesugar/std/syntax/do";
 import "@typesugar/std/syntax/eq";
+import "@typesugar/std/syntax/eq/ops";
 import { type Either, Right } from "@typesugar/fp";
 import { type Eq, summon } from "typesugar";
 /** @impl */
@@ -910,15 +919,18 @@ const both = (p: Pair) => sizeOf(p.e, p.v);
 const p = { e: sum, v: V(2) };
 class Held { e = sum; constructor(readonly v: V) {} }
 const pair: Pair = { e: parse(2), v: { n: 2 } };
-const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5)))];
+/** @typeclass */
+interface Keep<T> { keep<U>(it: U, by: T): U }
+const keepV: Keep<V> = { keep: (it) => it };
+const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5))), sizeOf(keepV.keep(sum, V(1)))];
 const typed = { e: pair.e, v: V(2) };
 const ofTyped = summon<Eq<typeof typed>>();
-const same = [pair.equals(p), pair.equals({ e: sum, v: V(3) }), ofTyped.equals({ e: sum, v: V(2) }, typed)];
+const same = [pair.e === sum, pair.e !== sum, pair.equals(p), pair.equals({ e: sum, v: V(3) }), ofTyped.equals({ e: sum, v: V(2) }, typed)];
 console.log(JSON.stringify([sizes, same]));
 `,
     prints: [
-      [2, 3, 4, 7],
-      [true, false, true],
+      [2, 3, 4, 7, 2],
+      [true, false, true, false, true],
     ],
   },
   // The same, in a call that is an argument, beside another.
@@ -1187,14 +1199,14 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
         )
       );
     expect(output.match(/typesugar (?:didn't|couldn't) call the .*$/gm)?.sort()).toEqual([
-      ...Array(28).fill(about("right instance's method for this operator:")),
+      ...Array(30).fill(about("right instance's method for this operator:")),
       about("extension 'keys' here:"),
       about("extension 'loud' here:"),
       about("extension 'twice' here:"),
     ]);
     const another =
       /typesugar took the instance of another type here: .* a type annotation, or .*\.$/gm;
-    expect(output.match(another)).toHaveLength(30);
+    expect(output.match(another)).toHaveLength(31);
     expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
     expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
     expect(output).toContain(`Operator '===' cannot be applied to types 'W' and 'W'.`);

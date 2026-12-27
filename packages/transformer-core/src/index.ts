@@ -126,7 +126,6 @@ export {
   checkWithDerivedCode,
   type CheckWithDerivedCodeResult,
   type HiddenDiagnostic,
-  OF_OPERANDS,
   type PlaceWithDerivedCode,
 } from "./derived-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
