@@ -559,6 +559,17 @@ describe("installed packages", () => {
       expectNoticed(p, () => put(p, "@types/deep", "1.0.0", ONE));
     });
 
+    it("what a global file of the project imports", () => {
+      const glob = `import type { Base } from "deep";\ndeclare global {\n  interface Glob extends Base { c: number }\n}\n`;
+      const p = project({ ...GLOBAL, "src/glob.d.ts": glob });
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
+
     it.each([
       ["a package", "dep"],
       ["the project", "deep"],
@@ -587,11 +598,11 @@ describe("installed packages", () => {
       expect(pipeline.getCacheKey()).toBe(later);
     });
 
-    it("an import that a pattern gives the types of isn't looked up for the key, unless it gives any", () => {
+    it("an import that a pattern declares isn't looked up for the key, unless it stands in for packages", () => {
       const p = project(
         {
           "src/main.ts": `import icon from "icons/a.svg";\nimport { b } from "@acme/b";\n`,
-          "src/env.d.ts": `declare module "*.svg" {\n  const url: string;\n  export default url;\n}\ndeclare module "@acme/*";\n`,
+          "src/env.d.ts": `declare module "*.svg" {\n  const url: string;\n  export default url;\n}\ndeclare module "@acme/*" {\n  export const b: any;\n}\n`,
         },
         {},
         unlisted
