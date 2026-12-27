@@ -17,6 +17,13 @@ import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 const DO = `import "@typesugar/std/syntax/do";\n`;
 const WITH_BOX = `${DO}import { Box } from "./box.js";\n`;
 
+const TASK = `class Task<A> { constructor(readonly run: () => A) {} }
+/**
+ * @impl import("@typesugar/std").FlatMap<Task>
+ * @do-methods style=static receiver=taskFlatMap
+ */
+const taskFlatMap: any = {};
+`;
 const VEC = `${WITH_BOX}import type { Numeric } from "@typesugar/std";
 import "@typesugar/std/syntax/numeric/ops";
 class Vec { constructor(readonly x: number) {} }
@@ -92,13 +99,7 @@ console.log(r.value);`,
   ],
   // Two outer variables of another type have the names that the block binds.
   "hides-outer": [
-    `${WITH_BOX}class Task<A> { constructor(readonly run: () => A) {} }
-/**
- * @impl import("@typesugar/std").FlatMap<Task>
- * @do-methods style=static receiver=taskFlatMap
- */
-const taskFlatMap: any = {};
-const t = { inner: new Task(() => "outer") };
+    `${WITH_BOX}${TASK}const t = { inner: new Task(() => "outer") };
 const n = new Task(() => "outer");
 const r = seq: {
   t << Box.of({ inner: Box.of(5) });
@@ -110,6 +111,20 @@ const r = seq: {
 yield: { u + (w + b.length + c) };
 console.log(r.value, [t, n, taskFlatMap].length);`,
     "5.08 3",
+  ],
+  // What a bind gives is what the type's own `map` passes, not its type argument.
+  "map-passes-a-part": [
+    `${WITH_BOX}${TASK}class Rows<T extends { row: unknown }> {
+  constructor(readonly first: T["row"]) {}
+  map<B>(f: (row: T["row"]) => B): Box<B> { return Box.of(f(this.first)); }
+  flatMap<B>(f: (row: T["row"]) => Box<B>): Box<B> { return f(this.first); }
+}
+/** @impl import("@typesugar/std").FlatMap<Rows> */
+const rowsFlatMap: any = {};
+const rows = new Rows<{ row: { inner: Box<number> }; inner: Task<string> }>({ inner: Box.of(5) });
+const r = seq: { t << rows; u << (seq: { v << t.inner; } yield: { v + 1 }); } yield: { u };
+console.log(r.value, [rowsFlatMap, taskFlatMap].length);`,
+    "6 2",
   ],
   // The type of what `inner` holds isn't known before the expansion, but that it is a Box is.
   "partly-known": [

@@ -467,4 +467,20 @@ const r = seq: { box << some ?? [[1]]; b << (seq: { c << ${bind}; } yield: c); }
     ]);
     expect(code).toContain("same(box).map(");
   });
+
+  // `ok(t)` is an `Ok`, whatever `t` is. What `pick` gives could be made of `t`.
+  it.each([
+    ["ok(t)", []],
+    ["pick(t, ok(1))", ["warning"]],
+  ])("%s: the instance is still found by the type", (bind, severities) => {
+    const { diagnostics, code } = transformShared(
+      `${RESULT}declare const t: string;
+declare function pick<A>(a: unknown, b: A): A;
+declare const r: Result<number, string>;
+const a = seq: { t << r; u << (seq: { v << ${bind}; } yield: v); } yield: u;`,
+      { fileName: "a.ts" }
+    );
+    expect(diagnostics.map((d) => d.severity)).toEqual(severities);
+    expect(code).toContain(`${bind}.map(`);
+  });
 });

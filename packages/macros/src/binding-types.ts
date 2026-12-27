@@ -98,8 +98,8 @@ export class BindingTypes {
   /**
    * The first name in `node` that a comprehension binds, or with `isHiding`
    * only one that hides an outer variable, if the checker's type of `node`
-   * rests on it. That of `load(t)` doesn't, when all that `load` returns is a
-   * `Box<User>`.
+   * rests on it. That of `new Box<number>(t)` doesn't, nor that of `load(t)`
+   * when all that `load` returns is a `Box<User>`.
    */
   private boundNameIn(node: ts.Node, isHiding = false): ts.Identifier | undefined {
     const search = (n: ts.Node) => this.boundNameIn(n, isHiding);
@@ -110,11 +110,16 @@ export class BindingTypes {
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
-    if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const inCallee = search(node.expression);
-      if (inCallee) return inCallee;
+      if (inCallee || node.typeArguments) return inCallee;
       const callee = this.checker.getTypeAtLocation(node.expression);
       if (this.fromSignatures(callee, returned)) return undefined;
+      for (const argument of node.arguments ?? []) {
+        const name = search(argument);
+        if (name) return name;
+      }
+      return undefined;
     }
     return ts.forEachChild(node, search);
   }
@@ -156,10 +161,11 @@ export class BindingTypes {
   }
 
   private isKnown(type: ts.Type): boolean {
-    const { Any, TypeParameter } = ts.TypeFlags;
-    return this.constructorOnly
-      ? !(type.flags & (Any | TypeParameter))
-      : !mentions(this.checker, type, Any);
+    if (!this.constructorOnly) return !mentions(this.checker, type, ts.TypeFlags.Any);
+    // `A`, or `Fields[K]`, of a method's own type parameter.
+    const { Any, InstantiableNonPrimitive } = ts.TypeFlags;
+    const parts = type.isUnion() ? type.types : [type];
+    return !parts.some((part) => part.flags & (Any | InstantiableNonPrimitive));
   }
 
   /** The type of `e` by what it is made from, each name by its own declaration or step. */
@@ -171,8 +177,8 @@ export class BindingTypes {
     }
     if (ts.isPropertyAccessExpression(e))
       return e.questionDotToken ? undefined : this.typeOfMember(e);
-    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
-      const method = this.typeOfMember(e.expression);
+    if (ts.isCallExpression(e)) {
+      const method = this.typeOf(e.expression);
       return this.fromSignatures(method, returned, { allowOwn: this.constructorOnly });
     }
     return undefined;
@@ -232,14 +238,15 @@ export class BindingTypes {
     const type = this.typeOf(binding.right);
     if (!type || binding.operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;
     if (hasFallback(binding)) return undefined;
-    // Which of two type arguments a value holds (`Result<A, E>`, `Either<E, A>`), only its `map` says.
+    const passed = this.passedByMap(type) ?? type.getNumberIndexType();
+    if (passed) return passed;
+    // Without a `map`, which of two type arguments a value holds (`Either<E, A>`) isn't known here.
     const args = isTypeReference(type)
       ? this.checker.getTypeArguments(type)
       : isOwnAlias(type.aliasSymbol)
         ? type.aliasTypeArguments
         : undefined;
-    const only = args?.length === 1 ? args[0] : undefined;
-    return type.getNumberIndexType() ?? only ?? this.passedByMap(type);
+    return args?.length === 1 ? args[0] : undefined;
   }
 
   /** `x` in `b.map((x) => f(x))`. */

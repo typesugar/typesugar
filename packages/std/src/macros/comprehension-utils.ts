@@ -324,13 +324,17 @@ export function kindOfBind(
   let brand: string | undefined;
   try {
     type = bindings.typeOfBind(source);
+    if (!type) {
+      hiding = bindings.hidingNameIn(source);
+      const asOuter = hiding && ctx.typeChecker.getTypeAtLocation(source);
+      if (asOuter && !(asOuter.flags & ts.TypeFlags.Any)) type = asOuter;
+    }
     if (type) brand = brandOfType(type, ctx.typeChecker);
-    else hiding = bindings.hidingNameIn(source);
   } catch (error) {
     // `""`: none, and the checker isn't asked again.
     brand = brandWithoutChecker(source, error, ctx) ?? "";
   }
-  if (!type && problem) {
+  if (problem && (!type || hiding)) {
     ctx.reportError(bind.effect, problem);
     return undefined;
   }
