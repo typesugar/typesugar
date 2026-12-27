@@ -288,7 +288,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
-      : buildApplicativeChain(ctx, steps, returnExpr);
+      : buildApplicativeChain(ctx.factory, steps, returnExpr);
 
     return checked(result, scoped.doMeta);
   },
