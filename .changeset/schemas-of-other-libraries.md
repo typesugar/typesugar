@@ -2,10 +2,14 @@
 "@typesugar/validate": minor
 ---
 
-**`parse(schema, data)` takes a schema of Zod, Valibot, ArkType, yup, joi, decoders or another library that implements [Standard Schema](https://standardschema.dev)**, or a type guard such as `is<User>()`. The result has the schema's type. `safeParse` gives a `ValidatedNel`, and `parseAsync` and `safeParseAsync` are for schemas that check asynchronously, as all of yup's do. A function of your own that takes any schema asks for a `Schema<S>`:
+**`parse(schema, data)` takes a schema of Zod, Valibot, ArkType, yup, joi, decoders or another library that implements [Standard Schema](https://standardschema.dev)**, or a type guard such as `is<User>()`. The result has the schema's type. `safeParse` gives a `ValidatedNel`, and `parseAsync` and `safeParseAsync` are for schemas that check asynchronously, as all of yup's do. A function of your own that takes any schema asks for a `Schema<S, A>`:
 
 ```typescript
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 ```
@@ -24,4 +28,4 @@ function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Outp
 | `makeSchema<F>(p, sp)`, `makeNativeSchema`                    | An instance: `/** @impl */ const mine: Schema<MySchema, A> = { validate: … }` |
 | `NativeSchema`, `ValidatorF`, `AssertF`, the `Validator` type | Nothing. A type guard is written `(x: unknown) => x is A`                     |
 
-`Validated` is in `@typesugar/fp`. For an invalid value, `parse` throws a `ValidationFailedError`, where `nativeSchema.parse` threw an `Error`. For an instance of your own, `parse` may need the types: `parse<MySchema, A>(s, x)`.
+`Validated` is in `@typesugar/fp`. For an invalid value, `parse` throws a `ValidationFailedError`, where `nativeSchema.parse` threw an `Error`.
