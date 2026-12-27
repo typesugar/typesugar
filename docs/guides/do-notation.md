@@ -39,7 +39,7 @@ Without an import the labels are left as ordinary JavaScript and the compiler wa
 Instance resolution is scope-based too (no global registry): the `FlatMap`/`ParCombine` instance for a type must be declared in the file or exported by a module the file imports.
 
 - **Std builtins** (`Array`, `Promise`, `Iterable`, `AsyncIterable`) ride the same marker — `import "@typesugar/std/syntax/do"` activates the labels AND brings their instances into scope, so the common case needs nothing extra.
-- **Effect** — use `import "@typesugar/effect/syntax/do"` instead; one import activates the labels and provides the Effect instances (it re-exports the std builtins too).
+- **Effect** — use `import "@typesugar/effect/syntax/do"` instead; one import activates the labels and provides the instances for `Effect` and for Effect's `Option`, `Either`, `Stream` and `STM` (it re-exports the std builtins too).
 - **fp types** (`Option`, `Either`, `List`, `IO`) — any import from `@typesugar/fp` brings their instances into scope. Their values are erased (`Some(10)` is just `10` at runtime), so `seq:` over them compiles to static calls on the instance (`flatMapOption.flatMap(10, …)`), and the instance import is added for you. `par:` works too: with no `ParCombine` instance in scope, the independent binds are chained through the same instance (`flatMapEitherInstance.flatMap(Right(1), a => flatMapEitherInstance.map(Right(2), b => a + b))`). `||`/`??` fallbacks work for `Option` and `Either`, whose instances declare `orElse=`; `List` and `IO` reject them with a compile error.
 - **Custom monads** — see [Custom Types](#custom-types) below.
 
@@ -421,7 +421,7 @@ Built-in `FlatMap` instances:
 | `Iterable`      | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
 | `AsyncIterable` | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
 
-From other packages: `Effect` (`Effect.flatMap(fa, f)`, via `@typesugar/effect/syntax/do`) and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
+From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
 Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable.
 

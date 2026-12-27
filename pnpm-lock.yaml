@@ -492,9 +492,6 @@ importers:
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
-      '@typesugar/testing':
-        specifier: workspace:*
-        version: link:../testing
       '@typesugar/type-system':
         specifier: workspace:*
         version: link:../type-system
@@ -502,6 +499,12 @@ importers:
         specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
+      '@typesugar/fp':
+        specifier: workspace:*
+        version: link:../fp
+      '@typesugar/testing':
+        specifier: workspace:*
+        version: link:../testing
       effect:
         specifier: ^3.14.0
         version: 3.19.19

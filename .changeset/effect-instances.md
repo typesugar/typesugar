@@ -1,0 +1,12 @@
+---
+"@typesugar/effect": minor
+---
+
+**Effect's data types have instances of std's and fp's typeclasses.** Import `@typesugar/effect`, and std's operators work on them:
+
+- `BigDecimal` has `Eq`, `Ord`, `Hash`, `Numeric` and `Fractional`: `price * quantity + shipping`, `total < limit`.
+- `Duration` has `Eq`, `Ord`, `Hash`, `Semigroup` and `Monoid`, and `DateTime`, `DateTime.Utc` and `DateTime.Zoned` have `Eq`, `Ord` and `Hash`. `===` and `<` compare as Effect's `Equivalence` and `Order` do, so `Duration.millis(1) === Duration.nanos(1000000n)` is true.
+- `seq:` works over Effect's `Option`, `Either`, `Stream` and `STM`, with the import it needs for `Effect`: `import "@typesugar/effect/syntax/do"`.
+- `summon<Monad<EffectOptionF>>()`, `summon<Functor<ChunkF>>()` and `summon<Foldable<ChunkF>>()` find the instances for fp's typeclasses, which were declared for copies of them inside the package.
+
+The methods of `effectFunctor()`, `effectMonad()`, `chunkFunctor`, `effectOptionMonad` and the other instances have the types they compute, such as `Option<B>`, where they had `Kind<EffectOptionF, B>`.

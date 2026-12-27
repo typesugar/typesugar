@@ -1,358 +1,219 @@
 /**
- * Typeclass Instances for Effect-TS Types
+ * `@typesugar/fp`'s typeclasses for Effect's type constructors.
  *
- * This module bridges Effect-TS types into typesugar's typeclass hierarchy,
- * enabling generic FP code to work seamlessly with Effect.
+ * Each instance is written on the real types, as TypeScript doesn't compute
+ * `Kind<F, A>`. Its `@impl` tag says which typeclass of fp's it is an instance
+ * of, and that is what `summon<Monad<EffectOptionF>>()` reads. The tag names fp
+ * by module: a file that uses one of its typeclasses imports it anyway.
  *
- * ## Available Instances
- *
- * - `effectFunctor<E, R>` — Functor for Effect.Effect
- * - `effectApply<E, R>` — Apply for Effect.Effect
- * - `effectApplicative<E, R>` — Applicative for Effect.Effect
- * - `effectMonad<E, R>` — Monad for Effect.Effect
- * - `effectMonadError<E, R>` — MonadError for Effect.Effect
- * - `chunkFunctor` — Functor for Chunk
- * - `chunkFoldable` — Foldable for Chunk
- * - `effectOptionFunctor` — Functor for Effect's Option
- * - `effectOptionMonad` — Monad for Effect's Option
- * - `effectEitherFunctor<E>` — Functor for Effect's Either
- * - `effectEitherMonad<E>` — Monad for Effect's Either
- *
- * ## Type Safety Note
- *
- * Due to TypeScript's HKT limitations, these instances use `any` casts internally.
- * The runtime behavior is correct — Effect.map, Effect.flatMap, etc. are called
- * with the appropriate arguments. The types work correctly at the call site.
- *
- * ## Zero-Cost Usage
- *
- * All instances follow the dictionary-passing style for zero-cost specialization:
- *
- * ```typescript
- * import { effectMonad, EffectF } from "@typesugar/effect";
- * import { flatten } from "@typesugar/fp/typeclasses/monad";
- *
- * // Generic code works with Effect
- * const flattenEffect = flatten(effectMonad<never, never>());
- *
- * // Passing a known instance auto-specializes the call — the dictionary
- * // is eliminated at compile time (PEP-053); no annotation needed.
- * ```
+ * The functions fix `Effect`'s and `Either`'s error type, so they are called by
+ * hand: `effectMonad<HttpError>()`.
  *
  * @module
  */
 
-import { Effect, Chunk, Option, Either } from "effect";
-import type { EffectF, ChunkF, EffectOptionF, EffectEitherF } from "./hkt.js";
+import { Chunk, Effect, Either, Option } from "effect";
+// Read by the `@impl` tags.
+import type { ChunkF, EffectOptionF } from "./hkt.js";
 
 // ============================================================================
-// Typeclass Interfaces
+// Effect
 // ============================================================================
 
-/**
- * Functor typeclass interface.
- */
-export interface Functor<F> {
-  readonly map: <A, B>(fa: any, f: (a: A) => B) => any;
+const mapEffect = <A, E, R, B>(fa: Effect.Effect<A, E, R>, f: (a: A) => B) => Effect.map(fa, f);
+
+const flatMapEffect = <A, B, E, R>(
+  fa: Effect.Effect<A, E, R>,
+  f: (a: A) => Effect.Effect<B, E, R>
+) => Effect.flatMap(fa, f);
+
+/** Runs `fab` first, then `fa`. */
+const apEffect = <A, B, E, R>(
+  fab: Effect.Effect<(a: A) => B, E, R>,
+  fa: Effect.Effect<A, E, R>
+): Effect.Effect<B, E, R> => Effect.zipWith(fab, fa, (f, a) => f(a));
+
+/** Functor for `Effect<A, E, R>`, with `E` and `R` fixed. */
+export function effectFunctor<E = never, R = never>() {
+  return {
+    map: <A, B>(fa: Effect.Effect<A, E, R>, f: (a: A) => B): Effect.Effect<B, E, R> =>
+      mapEffect(fa, f),
+  };
+}
+
+/** Apply for `Effect<A, E, R>`, with `E` and `R` fixed. */
+export function effectApply<E = never, R = never>() {
+  return {
+    ...effectFunctor<E, R>(),
+    ap: <A, B>(
+      fab: Effect.Effect<(a: A) => B, E, R>,
+      fa: Effect.Effect<A, E, R>
+    ): Effect.Effect<B, E, R> => apEffect(fab, fa),
+  };
+}
+
+/** Applicative for `Effect<A, E, R>`, with `E` and `R` fixed. */
+export function effectApplicative<E = never, R = never>() {
+  return {
+    ...effectApply<E, R>(),
+    pure: <A>(a: A): Effect.Effect<A, E, R> => Effect.succeed(a),
+  };
 }
 
 /**
- * Apply typeclass interface (Functor + ap).
- */
-export interface Apply<F> extends Functor<F> {
-  readonly ap: <A, B>(fab: any, fa: any) => any;
-}
-
-/**
- * Applicative typeclass interface (Apply + pure).
- */
-export interface Applicative<F> extends Apply<F> {
-  readonly pure: <A>(a: A) => any;
-}
-
-/**
- * FlatMap typeclass interface (Apply + flatMap), for this package's HKT
- * instances. Named `MonadFlatMap`, not `FlatMap`: std's do-notation
- * `FlatMap` shares the bundled `index.d.ts` with it, and the
- * `@impl FlatMap<EffectF>` tag there must name std's (PEP-060 item 13).
- */
-export interface MonadFlatMap<F> extends Apply<F> {
-  readonly flatMap: <A, B>(fa: any, f: (a: A) => any) => any;
-}
-
-/**
- * Monad typeclass interface (FlatMap + Applicative).
- */
-export interface Monad<F> extends MonadFlatMap<F>, Applicative<F> {}
-
-/**
- * MonadError typeclass interface (Monad + error handling).
- */
-export interface MonadError<F, E> extends Monad<F> {
-  readonly raiseError: <A>(e: E) => any;
-  readonly handleErrorWith: <A>(fa: any, f: (e: E) => any) => any;
-}
-
-/**
- * Foldable typeclass interface.
- */
-export interface Foldable<F> {
-  readonly foldLeft: <A, B>(fa: any, b: B, f: (b: B, a: A) => B) => B;
-  readonly foldRight: <A, B>(fa: any, b: B, f: (a: A, b: B) => B) => B;
-}
-
-/**
- * Traverse typeclass interface (Functor + Foldable + sequence).
- */
-export interface Traverse<F> extends Functor<F>, Foldable<F> {
-  readonly traverse: <G>(G: Applicative<G>) => <A, B>(fa: any, f: (a: A) => any) => any;
-}
-
-// ============================================================================
-// Effect.Effect Instances
-// ============================================================================
-
-/**
- * Functor instance for Effect.Effect.
+ * Monad for `Effect<A, E, R>`, with `E` and `R` fixed.
  *
  * @example
  * ```typescript
- * const F = effectFunctor<never, never>();
- * const mapped = F.map(Effect.succeed(1), n => n * 2);
+ * effectMonad().flatMap(Effect.succeed(1), (n) => Effect.succeed(n * 2));
  * ```
  */
-export function effectFunctor<E = never, R = never>(): Functor<EffectF<E, R>> {
+export function effectMonad<E = never, R = never>() {
   return {
-    map: (fa, f) => Effect.map(fa, f),
+    ...effectApplicative<E, R>(),
+    flatMap: <A, B>(
+      fa: Effect.Effect<A, E, R>,
+      f: (a: A) => Effect.Effect<B, E, R>
+    ): Effect.Effect<B, E, R> => flatMapEffect(fa, f),
   };
 }
 
-/**
- * Apply instance for Effect.Effect.
- */
-export function effectApply<E = never, R = never>(): Apply<EffectF<E, R>> {
+/** MonadError for `Effect<A, E, R>`, with `E` and `R` fixed. */
+export function effectMonadError<E, R = never>() {
   return {
-    map: (fa, f) => Effect.map(fa, f),
-    ap: (fab, fa) => Effect.flatMap(fab, (f: any) => Effect.map(fa, f)),
-  };
-}
-
-/**
- * Applicative instance for Effect.Effect.
- */
-export function effectApplicative<E = never, R = never>(): Applicative<EffectF<E, R>> {
-  return {
-    map: (fa, f) => Effect.map(fa, f),
-    ap: (fab, fa) => Effect.flatMap(fab, (f: any) => Effect.map(fa, f)),
-    pure: (a) => Effect.succeed(a),
-  };
-}
-
-/**
- * Monad instance for Effect.Effect.
- *
- * @example
- * ```typescript
- * const M = effectMonad<never, never>();
- * const chained = M.flatMap(
- *   Effect.succeed(1),
- *   n => Effect.succeed(n * 2)
- * );
- * ```
- */
-export function effectMonad<E = never, R = never>(): Monad<EffectF<E, R>> {
-  return {
-    map: (fa, f) => Effect.map(fa, f),
-    ap: (fab, fa) => Effect.flatMap(fab, (f: any) => Effect.map(fa, f)),
-    pure: (a) => Effect.succeed(a),
-    flatMap: (fa, f) => Effect.flatMap(fa, f),
-  };
-}
-
-/**
- * MonadError instance for Effect.Effect.
- *
- * @example
- * ```typescript
- * const ME = effectMonadError<Error, never>();
- * const handled = ME.handleErrorWith(
- *   Effect.fail(new Error("oops")),
- *   e => Effect.succeed("fallback")
- * );
- * ```
- */
-export function effectMonadError<E, R = never>(): MonadError<EffectF<E, R>, E> {
-  return {
-    map: (fa, f) => Effect.map(fa, f),
-    ap: (fab, fa) => Effect.flatMap(fab, (f: any) => Effect.map(fa, f)),
-    pure: (a) => Effect.succeed(a),
-    flatMap: (fa, f) => Effect.flatMap(fa, f),
-    raiseError: (e) => Effect.fail(e),
-    handleErrorWith: (fa, f) => Effect.catchAll(fa, f),
+    ...effectMonad<E, R>(),
+    raiseError: <A>(e: E): Effect.Effect<A, E, R> => Effect.fail(e),
+    handleErrorWith: <A>(
+      fa: Effect.Effect<A, E, R>,
+      f: (e: E) => Effect.Effect<A, E, R>
+    ): Effect.Effect<A, E, R> => Effect.catchAll(fa, f),
   };
 }
 
 // ============================================================================
-// Chunk Instances
+// Chunk
 // ============================================================================
 
-/**
- * Functor instance for Chunk.
- *
- * @impl
- */
-export const chunkFunctor: Functor<ChunkF> = {
-  map: (fa, f) => Chunk.map(fa, f),
+/** @impl import("@typesugar/fp").Functor<ChunkF> */
+export const chunkFunctor = {
+  map: <A, B>(fa: Chunk.Chunk<A>, f: (a: A) => B): Chunk.Chunk<B> => Chunk.map(fa, (a) => f(a)),
 };
 
-/**
- * Foldable instance for Chunk.
- *
- * @impl
- */
-export const chunkFoldable: Foldable<ChunkF> = {
-  foldLeft: (fa, b, f) => Chunk.reduce(fa, b, f),
-  foldRight: (fa, b, f) => Chunk.reduceRight(fa, b, (acc: any, a: any) => f(a, acc)),
+/** @impl import("@typesugar/fp").Foldable<ChunkF> */
+export const chunkFoldable = {
+  foldLeft: <A, B>(fa: Chunk.Chunk<A>, b: B, f: (b: B, a: A) => B): B =>
+    Chunk.reduce(fa, b, (acc, a) => f(acc, a)),
+  foldRight: <A, B>(fa: Chunk.Chunk<A>, b: B, f: (a: A, b: B) => B): B =>
+    Chunk.reduceRight(fa, b, (acc, a) => f(a, acc)),
 };
 
-/**
- * Traverse instance for Chunk.
- */
-export function chunkTraverse(): Traverse<ChunkF> {
+/** What `chunkTraverse` needs of the applicative it collects in. TypeScript can't relate its types to `G`. */
+interface AnyApplicative {
+  readonly map: (fa: any, f: (a: any) => any) => any;
+  readonly ap: (fab: any, fa: any) => any;
+  readonly pure: (a: any) => any;
+}
+
+/** Traverse for `Chunk`: `chunkTraverse().traverse(effectOptionMonad)(chunk, f)`. */
+export function chunkTraverse() {
   return {
-    map: (fa, f) => Chunk.map(fa, f),
-    foldLeft: (fa, b, f) => Chunk.reduce(fa, b, f),
-    foldRight: (fa, b, f) => Chunk.reduceRight(fa, b, (acc: any, a: any) => f(a, acc)),
+    ...chunkFunctor,
+    ...chunkFoldable,
     traverse:
-      <G>(G: Applicative<G>) =>
-      <A, B>(fa: Chunk.Chunk<A>, f: (a: A) => any): any => {
-        return Chunk.reduce(fa, G.pure(Chunk.empty<B>()), (gb: any, a: A) =>
+      (G: AnyApplicative) =>
+      <A>(fa: Chunk.Chunk<A>, f: (a: A) => any): any =>
+        Chunk.reduce(fa, G.pure(Chunk.empty()), (collected, a) =>
           G.ap(
-            G.map(gb, (chunk: Chunk.Chunk<B>) => (b: B) => Chunk.append(chunk, b)),
+            G.map(
+              collected,
+              (chunk: Chunk.Chunk<unknown>) => (b: unknown) => Chunk.append(chunk, b)
+            ),
             f(a)
           )
-        );
-      },
+        ),
   };
 }
 
 // ============================================================================
-// Effect's Option Instances
+// Option
 // ============================================================================
 
-/**
- * Functor instance for Effect's Option.
- *
- * @impl
- */
-export const effectOptionFunctor: Functor<EffectOptionF> = {
-  map: (fa, f) => Option.map(fa, f),
+/** @impl import("@typesugar/fp").Functor<EffectOptionF> */
+export const effectOptionFunctor = {
+  map: <A, B>(fa: Option.Option<A>, f: (a: A) => B): Option.Option<B> => Option.map(fa, f),
 };
 
-/**
- * Monad instance for Effect's Option.
- *
- * @impl
- */
-export const effectOptionMonad: Monad<EffectOptionF> = {
-  map: (fa, f) => Option.map(fa, f),
-  ap: (fab, fa) => Option.flatMap(fab, (f: any) => Option.map(fa, f)),
-  pure: (a) => Option.some(a),
-  flatMap: (fa, f) => Option.flatMap(fa, f),
+/** @impl import("@typesugar/fp").Monad<EffectOptionF> */
+export const effectOptionMonad = {
+  map: <A, B>(fa: Option.Option<A>, f: (a: A) => B): Option.Option<B> => Option.map(fa, f),
+  ap: <A, B>(fab: Option.Option<(a: A) => B>, fa: Option.Option<A>): Option.Option<B> =>
+    Option.ap(fab, fa),
+  pure: <A>(a: A): Option.Option<A> => Option.some(a),
+  flatMap: <A, B>(fa: Option.Option<A>, f: (a: A) => Option.Option<B>): Option.Option<B> =>
+    Option.flatMap(fa, f),
 };
 
-/**
- * MonadError instance for Effect's Option (using undefined as the error type).
- */
-export const effectOptionMonadError: MonadError<EffectOptionF, undefined> = {
-  map: (fa, f) => Option.map(fa, f),
-  ap: (fab, fa) => Option.flatMap(fab, (f: any) => Option.map(fa, f)),
-  pure: (a) => Option.some(a),
-  flatMap: (fa, f) => Option.flatMap(fa, f),
-  raiseError: () => Option.none(),
-  handleErrorWith: (fa, f) => Option.orElse(fa, () => f(undefined)),
+/** MonadError for `Option`. `None` holds no error, so the error is always `undefined`. */
+export const effectOptionMonadError = {
+  ...effectOptionMonad,
+  raiseError: <A>(_e: undefined): Option.Option<A> => Option.none(),
+  handleErrorWith: <A>(
+    fa: Option.Option<A>,
+    f: (e: undefined) => Option.Option<A>
+  ): Option.Option<A> => Option.orElse(fa, () => f(undefined)),
 };
 
 // ============================================================================
-// Effect's Either Instances
+// Either
 // ============================================================================
 
-/**
- * Functor instance for Effect's Either with fixed E.
- */
-export function effectEitherFunctor<E>(): Functor<EffectEitherF<E>> {
+/** Functor for `Either<A, E>`, with `E` fixed. */
+export function effectEitherFunctor<E>() {
   return {
-    map: (fa, f) => Either.map(fa, f),
+    map: <A, B>(fa: Either.Either<A, E>, f: (a: A) => B): Either.Either<B, E> => Either.map(fa, f),
   };
 }
 
-/**
- * Monad instance for Effect's Either with fixed E.
- */
-export function effectEitherMonad<E>(): Monad<EffectEitherF<E>> {
+/** Monad for `Either<A, E>`, with `E` fixed. */
+export function effectEitherMonad<E>() {
   return {
-    map: (fa, f) => Either.map(fa, f),
-    ap: (fab, fa) => Either.flatMap(fab, (f: any) => Either.map(fa, f)),
-    pure: (a) => Either.right(a),
-    flatMap: (fa, f) => Either.flatMap(fa, f),
+    ...effectEitherFunctor<E>(),
+    ap: <A, B>(fab: Either.Either<(a: A) => B, E>, fa: Either.Either<A, E>): Either.Either<B, E> =>
+      Either.ap(fab, fa),
+    pure: <A>(a: A): Either.Either<A, E> => Either.right(a),
+    flatMap: <A, B>(
+      fa: Either.Either<A, E>,
+      f: (a: A) => Either.Either<B, E>
+    ): Either.Either<B, E> => Either.flatMap(fa, f),
   };
 }
 
-/**
- * MonadError instance for Effect's Either.
- */
-export function effectEitherMonadError<E>(): MonadError<EffectEitherF<E>, E> {
+/** MonadError for `Either<A, E>`, with `E` fixed. */
+export function effectEitherMonadError<E>() {
   return {
-    map: (fa, f) => Either.map(fa, f),
-    ap: (fab, fa) => Either.flatMap(fab, (f: any) => Either.map(fa, f)),
-    pure: (a) => Either.right(a),
-    flatMap: (fa, f) => Either.flatMap(fa, f),
-    raiseError: (e) => Either.left(e),
-    handleErrorWith: (fa, f) => {
-      if (Either.isLeft(fa)) {
-        // `fa.left` is the error itself (Either.getLeft would wrap it in an Option).
-        return f(fa.left as E);
-      }
-      return fa;
-    },
+    ...effectEitherMonad<E>(),
+    raiseError: <A>(e: E): Either.Either<A, E> => Either.left(e),
+    handleErrorWith: <A>(
+      fa: Either.Either<A, E>,
+      f: (e: E) => Either.Either<A, E>
+    ): Either.Either<A, E> => Either.orElse(fa, f),
   };
 }
 
-// ============================================================================
-// Instance Bundle
-// ============================================================================
-
-/**
- * All Effect typeclass instances, bundled for convenience.
- * These are the concrete instance objects auto-specialization can inline.
- */
+/** Every instance of this module, by name. */
 export const effectInstances = {
-  /** Functor<EffectF<E, R>> */
   effectFunctor,
-  /** Apply<EffectF<E, R>> */
   effectApply,
-  /** Applicative<EffectF<E, R>> */
   effectApplicative,
-  /** Monad<EffectF<E, R>> */
   effectMonad,
-  /** MonadError<EffectF<E, R>, E> */
   effectMonadError,
-  /** Functor<ChunkF> */
   chunkFunctor,
-  /** Foldable<ChunkF> */
   chunkFoldable,
-  /** Traverse<ChunkF> */
   chunkTraverse,
-  /** Functor<EffectOptionF> */
   effectOptionFunctor,
-  /** Monad<EffectOptionF> */
   effectOptionMonad,
-  /** MonadError<EffectOptionF, undefined> */
   effectOptionMonadError,
-  /** Functor<EffectEitherF<E>> */
   effectEitherFunctor,
-  /** Monad<EffectEitherF<E>> */
   effectEitherMonad,
-  /** MonadError<EffectEitherF<E>, E> */
   effectEitherMonadError,
 };

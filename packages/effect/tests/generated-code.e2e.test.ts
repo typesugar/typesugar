@@ -11,19 +11,11 @@ import { describe, it, expect } from "vitest";
 import * as path from "path";
 import * as ts from "typescript";
 import { createRequire } from "module";
-import { Effect, Either, Exit, Layer, Context } from "effect";
+import { Effect, Either, Exit } from "effect";
 import "../src/macros.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
-import {
-  testLayer,
-  combineLayers,
-  succeedMock,
-  failMock,
-  dieMock,
-  mockService,
-} from "../src/testing.js";
 
 const FILE = path.resolve(__dirname, "../__effect_e2e_input.ts");
 const req = createRequire(import.meta.url);
@@ -313,66 +305,6 @@ export const prog = Effect.map(A, (a) => a.n);
 });
 
 // ============================================================================
-// #11 — fusePipeline must not rewrite property names / duplicate side effects
-// ============================================================================
-
-describe("fusePipeline() (#11)", () => {
-  it("keeps object shorthand / property names intact", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-const e = Effect.succeed({ name: "ann" });
-export const a = fusePipeline(Effect.map(Effect.map(e, (u) => u.name), (name) => ({ name })));
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(Effect.runSync(m.a)).toEqual({ name: "ann" });
-  });
-
-  it("evaluates the inner function once per element, not once per use", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-export let calls = 0;
-const expensive = (s: string) => { calls++; return s + "!"; };
-const e = Effect.succeed({ name: "ann" });
-export const b = fusePipeline(Effect.map(Effect.map(e, (u) => expensive(u.name)), (n) => [n, n]));
-export const getCalls = () => calls;
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(Effect.runSync(m.b)).toEqual(["ann!", "ann!"]);
-    expect(m.getCalls()).toBe(1);
-  });
-
-  it("does not capture a shadowed parameter", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-const e = Effect.succeed({ name: "ann" });
-export const c = fusePipeline(Effect.map(Effect.map(e, (u) => u.name), (n) => [1].map((n) => n + 1)));
-`);
-    expect(e.errors).toEqual([]);
-    expect(Effect.runSync(run(e.code).c)).toEqual([2]);
-  });
-
-  it("does not make flatMap(succeed(x), f) eager", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-export let ran = 0;
-export const d = fusePipeline(Effect.flatMap(Effect.succeed(1), (x) => { ran++; return Effect.succeed(x + 1); }));
-export const getRan = () => ran;
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(m.getRan()).toBe(0);
-    expect(Effect.runSync(m.d)).toBe(2);
-    expect(m.getRan()).toBe(1);
-  });
-});
-
-// ============================================================================
 // #12 — compileGen must not drop non-yield statements
 // ============================================================================
 
@@ -404,24 +336,19 @@ export const prog = (id: string) => compileGen(Effect.gen(function* () {
   it("compiles a method that carries the macro as a tag or as a decorator", () => {
     const e = expand(`
 import { Effect } from "effect";
-import { compiled, fused } from "@typesugar/effect";
+import { compiled } from "@typesugar/effect";
 export class Users {
   /** @compiled */
   tagged(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
   /** @compiled */
   decorated(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
-  /** @fused */
-  twice(id: number) { return Effect.map(Effect.map(Effect.succeed(id), (n) => n + 1), (n) => n * 2); }
 }
 `);
     expect(e.errors).toEqual([]);
     expect(e.code).not.toMatch(/Effect\.gen/);
-    // One for each method: `twice` had two.
-    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(3);
+    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(2);
     const users = new (run(e.code).Users)();
-    expect([users.tagged(1), users.decorated(1), users.twice(1)].map(Effect.runSync)).toEqual([
-      2, 2, 4,
-    ]);
+    expect([users.tagged(1), users.decorated(1)].map(Effect.runSync)).toEqual([2, 2]);
   });
 
   it("reports an error (and leaves Effect.gen) for unsupported control flow", () => {
@@ -704,48 +631,6 @@ export type Picked = Pick<C, "x">;
     expect(m.ShapeEqual({ kind: "circle", r: 1 }, { kind: "rect", w: 1, h: 1 })).toBe(false);
     expect(m.ShapeHash({ kind: "circle", r: 1 })).toBe(m.ShapeHash({ kind: "circle", r: 1 }));
     expect(m.ShapeHash({ kind: "circle", r: 1 })).not.toBe(m.ShapeHash({ kind: "circle", r: 2 }));
-  });
-});
-
-// ============================================================================
-// #22 — testing helpers must return real Layers / Effects
-// ============================================================================
-
-describe("testing helpers (#22)", () => {
-  class Repo extends Context.Tag("Repo")<
-    Repo,
-    { readonly get: (id: string) => Effect.Effect<string> }
-  >() {}
-  class Log extends Context.Tag("Log")<Log, { readonly n: number }>() {}
-
-  it("testLayer / combineLayers work with Effect.provide", () => {
-    const mock = mockService<{ get: (id: string) => Effect.Effect<string> }>({
-      get: (id) => Effect.succeed("user " + id),
-    });
-    const layer = combineLayers(testLayer(Repo, mock), testLayer(Log, { n: 3 }));
-    const prog = Effect.gen(function* () {
-      const r = yield* Repo;
-      const l = yield* Log;
-      return (yield* r.get("1")) + " " + l.n;
-    });
-    expect(Effect.runSync(Effect.provide(prog, layer as Layer.Layer<Repo | Log>))).toBe("user 1 3");
-  });
-
-  it("mockService is not thenable (await resolves)", async () => {
-    const mock = mockService<{ get: () => number }>();
-    expect((mock as any).then).toBeUndefined();
-    await expect(Promise.resolve(mock)).resolves.toBe(mock);
-  });
-
-  it("succeedMock / failMock / dieMock return real Effects", () => {
-    expect(Effect.runSync(succeedMock(5)() as Effect.Effect<number>)).toBe(5);
-    const f = Effect.runSyncExit(failMock("boom")() as Effect.Effect<never, string>);
-    expect(Exit.isFailure(f)).toBe(true);
-    expect(Effect.runSync(Effect.flip(failMock("boom")() as Effect.Effect<never, string>))).toBe(
-      "boom"
-    );
-    const d = Effect.runSyncExit(dieMock(new Error("x"))() as Effect.Effect<never>);
-    expect(Exit.isFailure(d)).toBe(true);
   });
 });
 

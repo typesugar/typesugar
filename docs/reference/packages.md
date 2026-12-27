@@ -729,7 +729,9 @@ resolveLayer<R>(); // implicit wiring from the layer consts in scope
 (EffectExt, OptionExt, EitherExt);
 
 // Typeclass instances
-(effectFunctor, effectMonad);
+(effectFunctor, effectMonad); // and more, for @typesugar/fp's typeclasses
+(numericEffectBigDecimal, ordEffectDuration, eqEffectDateTime); // and more, for std's operators
+// "@typesugar/effect/syntax/do": seq: and par: over Effect; seq: over Option, Either, Stream and STM
 ```
 
 **Inspired by:** Scala ZIO

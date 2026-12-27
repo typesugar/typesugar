@@ -5,11 +5,11 @@
  *
  * This `.` entry is **runtime-only** and does NOT import `typescript`. It exposes:
  * - the runtime placeholders that the `@service`, `layer<S>()`, `resolveLayer<R>()`,
- *   `@compiled`/`compileGen()`, `@fused`/`fusePipeline()` and
- *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
- *   transformer didn't run),
+ *   `@compiled`/`compileGen()` and `specializeSchema()` macros replace at compile time
+ *   (they throw / no-op if the transformer didn't run),
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
- * - the Effect typeclass instances, extension namespaces and testing utilities, and
+ * - the instances of std's and fp's typeclasses for Effect's types, and the extension
+ *   namespaces, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
  *   generic `seq:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
@@ -24,8 +24,8 @@ import { Effect } from "effect";
 import type { Context, Layer, Scope } from "effect";
 // std's do-notation typeclasses: the instances below are THEIR instances, by
 // declaration (PEP-060 item 13). Without this import the `@impl FlatMap<EffectF>`
-// tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
-// (instances.ts), and std's `seq:`/`par:` would not find these instances.
+// tag in the bundled `.d.ts` names nothing, and std's `seq:`/`par:` would not
+// find these instances.
 import type { FlatMap, ParCombine } from "@typesugar/std";
 import type { EffectF } from "./hkt.js";
 
@@ -141,28 +141,6 @@ export function compiled<T>(
 }
 
 /**
- * Runtime placeholder for `fusePipeline()`.
- */
-export function fusePipeline<A, E, R>(
-  _effect: import("effect").Effect.Effect<A, E, R>
-): import("effect").Effect.Effect<A, E, R> {
-  throw new Error(
-    "fusePipeline() requires the typesugar transformer. Configure it in your build tool."
-  );
-}
-
-/**
- * Decorator placeholder for `@fused`.
- */
-export function fused<T>(
-  target: T,
-  _context?: ClassDecoratorContext | ClassMethodDecoratorContext | ClassFieldDecoratorContext
-): T {
-  console.warn("@fused decorator requires the typesugar transformer.");
-  return target;
-}
-
-/**
  * Runtime placeholder for `specializeSchema()`.
  * Throws at runtime — this call should be compiled away by the transformer.
  */
@@ -216,6 +194,7 @@ export {
   type EffectOptionF,
   type EffectEitherF,
   type StreamF,
+  type STMF,
   type PureEffect,
   type FailableEffect,
   type EffectSuccess,
@@ -250,30 +229,14 @@ export {
   effectInstances,
 } from "./instances.js";
 
+export * from "./data-instances.js";
+export * from "./do-instances.js";
+
 // ============================================================================
 // Extension namespaces (import these to enable .method() syntax on Effect types)
 // ============================================================================
 
 export { EffectExt, OptionExt, EitherExt } from "./extensions.js";
-
-// ============================================================================
-// Testing utilities
-// ============================================================================
-
-export {
-  mockService,
-  testLayer,
-  combineLayers,
-  succeedMock,
-  failMock,
-  dieMock,
-  assertCalled,
-  assertNotCalled,
-  assertCalledTimes,
-  type MockService,
-  type MockMethodConfig,
-  type TestLayerOptions,
-} from "./testing.js";
 
 // ============================================================================
 // Effect FlatMap Instance (for @typesugar/std do-notation)

@@ -10,8 +10,8 @@ Effect-TS provides structured concurrency, typed errors, and dependency injectio
 - **`layer<Service, [Requires]>(…)`** — Declare dependencies; the compiler wires them
 - **`layerMake` / `resolveLayer`** — ZIO-style layer composition with clear errors when something's missing
 - **`@compiled`** _(experimental)_ — Eliminate generator overhead in `Effect.gen` at compile time
-- **`@fused`** _(experimental)_ — Fuse consecutive pipeline operations
 - **`specializeSchema`** _(experimental)_ — Compile Effect Schema to direct validation
+- **Typeclass instances** — `+`, `<` and `===` on `BigDecimal`, `Duration` and `DateTime`, and `seq:` over `Option`, `Either`, `Stream` and `STM`
 
 Effect's abstractions are powerful but have overhead:
 
@@ -19,7 +19,6 @@ Effect's abstractions are powerful but have overhead:
 | ------------------ | ----------------------------------------------------- |
 | `Effect.gen`       | Generator protocol: iterator objects, `.next()` calls |
 | Schema combinators | Tree walk for every validation                        |
-| Pipeline chains    | Intermediate Effect allocations                       |
 
 `@typesugar/effect` eliminates this overhead at compile time while preserving full fiber runtime semantics.
 
@@ -300,7 +299,7 @@ You can also format a resolved graph yourself with `formatDebugTree()` from `@ty
 
 ### `@compiled` — Eliminate Generator Overhead
 
-> **Experimental.** `@compiled`, `compileGen()`, `@fused`, `fusePipeline()` and `specializeSchema()`
+> **Experimental.** `@compiled`, `compileGen()` and `specializeSchema()`
 > rewrite your code's structure; read the limits below before relying on them.
 
 The `@compiled` tag, on a function, a method or a `const`, transforms `Effect.gen` calls into direct `flatMap` chains. Only
@@ -349,39 +348,6 @@ const program = compileGen(
   })
 );
 ```
-
-### `@fused` — Pipeline Fusion
-
-The `@fused` tag detects and fuses nested, data-first Effect operations (the data-last
-`pipe(x, Effect.map(f), ...)` form is not fused):
-
-```typescript
-import { fused } from "@typesugar/effect";
-
-class DataPipeline {
-  /** @fused */
-  process(data: Data) {
-    return Effect.map(Effect.map(Effect.map(getData(data), parse), validate), transform);
-  }
-}
-
-// Compiles to (map∘map fusion; parse/validate/transform are each evaluated once):
-// Effect.map(getData(data), compose(parse, compose(validate, transform)))
-// where compose(f, g) = ((f, g) => (x) => g(f(x)))(f, g), with its types in a TypeScript file
-```
-
-Fusion rules applied:
-
-- `map(map(fa, f), g)` → `map(fa, compose(f, g))`
-- `flatMap(map(fa, f), g)` → `flatMap(fa, compose(f, g))`
-
-A call with type arguments, such as `Effect.map<A, E, R, B>(fa, f)`, is left as written. So is a
-JavaScript file that is checked with `checkJs`.
-
-(`flatMap(succeed(a), f)` is deliberately NOT rewritten to `f(a)`: that would run `f` when the
-Effect is built instead of when it runs.)
-
-For expression-level fusion without the decorator, use `fusePipeline()`.
 
 ### `specializeSchema` — Compile-Time Validation
 
@@ -444,34 +410,20 @@ Error-handler completeness (EFFECT010, warning when `catchTag` handlers don't co
 
 ---
 
-## Testing Utilities
+## Testing
 
-Mock Effect services with full type safety:
+A service made by `@service` has an ordinary `Context.Tag`, so Effect's own layers replace it in a test:
 
 ```typescript
-import { mockService, testLayer, assertCalled } from "@typesugar/effect";
-
-// Create typed mock
-const mockUserRepo = mockService<UserRepo>({
+const TestUserRepo = Layer.succeed(UserRepoTag, {
   getUser: (id) => Effect.succeed({ id, name: "Test User" }),
 });
 
-// Override for specific test
-mockUserRepo.getUser.mockImplementation(() => Effect.fail(new NotFound()));
-
-// Create test layer (a real Layer.succeed for the service's Tag)
-const TestUserRepo = testLayer(UserRepoTag, mockUserRepo);
-
-// Run test
-const result = await Effect.runPromise(pipe(program, Effect.provide(TestUserRepo)));
-
-// Verify calls
-assertCalled(mockUserRepo, "getUser", ["123"]);
+const result = await Effect.runPromise(program.pipe(Effect.provide(TestUserRepo)));
 ```
 
-`succeedMock(v)`, `failMock(e)` and `dieMock(d)` return mocks whose result is a real
-`Effect.succeed`/`Effect.fail`/`Effect.die`. Combine multiple test layers with `combineLayers(...)`
-(`Layer.mergeAll`), and assert call behavior with `assertNotCalled(mock, method)` and `assertCalledTimes(mock, method, n)`.
+`Layer.mock(UserRepoTag, { … })` (Effect 3.17) takes only the methods that the test needs; a call of
+another one fails with an `UnimplementedError`. To check calls, pass your test runner's mock functions.
 
 ---
 
@@ -507,6 +459,74 @@ yield: ({ user, config });
 // Compiles to:
 // Effect.map(Effect.all([getUser(id), getConfig()]), ([user, config]) => ({ user, config }))
 ```
+
+---
+
+`seq:` works the same way over four more of Effect's types:
+
+| Type     | A step takes      | It stops at      |
+| -------- | ----------------- | ---------------- |
+| `Option` | the value         | the first `None` |
+| `Either` | the `Right` value | the first `Left` |
+| `Stream` | each element      | a failure        |
+| `STM`    | the step's result | a failure        |
+
+```typescript
+import "@typesugar/effect/syntax/do";
+import { STM, TRef } from "effect";
+
+const moveAll = (from: TRef.TRef<number>, to: TRef.TRef<number>) => seq: {
+  amount << TRef.get(from);
+  _ << TRef.set(from, 0);
+  _ << TRef.update(to, (n) => n + amount);
+}
+yield: ({ amount });
+
+// One transaction:
+const program = STM.commit(moveAll(a, b));
+```
+
+The steps of one block are all of one type. The instance is chosen by the type's declaration, so
+`import { Option as Maybe } from "effect"` works, and `Option` from `@typesugar/fp` keeps its own.
+
+---
+
+## Typeclass Instances
+
+`@typesugar/effect` has instances of the [std typeclasses](./std-typeclasses.md) for three of Effect's
+data types. Importing the package brings them into scope, and std's operator modules use them:
+
+```typescript
+import "@typesugar/effect";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/ord/ops";
+import "@typesugar/std/syntax/numeric/ops";
+import { BigDecimal, Duration } from "effect";
+
+const price = BigDecimal.unsafeFromString("19.90");
+const quantity = BigDecimal.unsafeFromString("3");
+
+const total = price * quantity; // BigDecimal.multiply(price, quantity)
+const isCheap = total < BigDecimal.fromBigInt(100n);
+
+Duration.millis(1) === Duration.nanos(1000000n); // true
+```
+
+| Type                                         | Instances                                    |
+| -------------------------------------------- | -------------------------------------------- |
+| `BigDecimal`                                 | `Eq`, `Ord`, `Hash`, `Numeric`, `Fractional` |
+| `Duration`                                   | `Eq`, `Ord`, `Hash`, `Semigroup`, `Monoid`   |
+| `DateTime`, `DateTime.Utc`, `DateTime.Zoned` | `Eq`, `Ord`, `Hash`                          |
+
+- `===` and `<` compare as Effect's `Equivalence` and `Order` do: by length for a `Duration`, by instant for
+  a `DateTime`. `Equal.equals` also looks at how the value is stored, so it tells the two durations above apart,
+  and an instant in UTC from the same instant in a time zone.
+- `/` on `BigDecimal` throws a `RangeError` when the divisor is zero. Call `BigDecimal.divide` to get an
+  `Option` instead.
+- `@derive(Eq)` on a type with such a field uses the instance.
+
+For code written against `@typesugar/fp`'s typeclasses, `summon<Monad<EffectOptionF>>()`,
+`summon<Functor<ChunkF>>()` and `summon<Foldable<ChunkF>>()` find Effect's `Option` and `Chunk`.
 
 ---
 
@@ -567,8 +587,6 @@ The last two are exported from `@typesugar/effect/macros`, not the package root.
 | -------------------------- | ------------------------------------------------- |
 | `@compiled`                | Transform `Effect.gen` to direct `flatMap` chains |
 | `compileGen()`             | Expression-level generator compilation            |
-| `@fused`                   | Fuse consecutive Effect operations                |
-| `fusePipeline()`           | Expression-level pipeline fusion                  |
 | `specializeSchema()`       | Compile Schema to direct validation               |
 | `specializeSchemaUnsafe()` | Compile Schema without error wrapping             |
 
@@ -585,17 +603,6 @@ The last two are exported from `@typesugar/effect/macros`, not the package root.
 | EFFECT021 | Layer Dependency    | info     | Unused layer in composition          | Planned |
 | EFFECT030 | Schema Drift        | error    | Schema/type drift detected           | Planned |
 | EFFECT040 | Type Simplification | info     | Type could be simplified             | Planned |
-
-### Testing
-
-| Export                               | Description                          |
-| ------------------------------------ | ------------------------------------ |
-| `mockService<T>()`                   | Create typed mock with call tracking |
-| `testLayer(tag, mock)`               | Create test layer from mock          |
-| `combineLayers(...layers)`           | Combine test layers                  |
-| `assertCalled(mock, method)`         | Verify method was called             |
-| `assertNotCalled(mock, method)`      | Verify method was not called         |
-| `assertCalledTimes(mock, method, n)` | Verify call count                    |
 
 ### Derive Macros
 

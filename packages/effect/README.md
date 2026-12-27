@@ -56,6 +56,10 @@ composes the layers in dependency order (here
 `userRepoLive.pipe(Layer.provideMerge(databaseLive))`). A missing layer is a compile error:
 ``[EFFECT001] No layer provides `Database` ``.
 
+The package also has typeclass instances for Effect's data types: `+`, `<` and `===` on `BigDecimal`,
+`Duration` and `DateTime` through [std's operators](https://typesugar.org/guides/effect#typeclass-instances),
+and `seq:` over `Option`, `Either`, `Stream` and `STM`.
+
 ## Documentation
 
 - [Effect-TS Integration guide](https://typesugar.org/guides/effect) — full reference

@@ -75,7 +75,6 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/graph": "workspace:*",
     "@typesugar/std": "workspace:*",
-    "@typesugar/testing": "workspace:*",
     "@typesugar/type-system": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
@@ -88,6 +87,8 @@
     }
   },
   "devDependencies": {
+    "@typesugar/fp": "workspace:*",
+    "@typesugar/testing": "workspace:*",
     "effect": "^3.14.0",
     "effect-3.0": "npm:effect@3.0.0",
     "tsup": "^8.0.0",

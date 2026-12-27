@@ -8,7 +8,7 @@
  *
  * Provides the macro definitions and compile-time utilities for `@service`,
  * `layer<S>()`, `resolveLayer<R>()`, `layerMake<R>()`, `@compiled`/`compileGen()`,
- * `@fused`/`fusePipeline()`, `specializeSchema()` and the `@derive` macros for
+ * `specializeSchema()` and the `@derive` macros for
  * Effect Schema/Equal/Hash, plus the FlatMap instance registration that powers
  * @typesugar/std's `seq:/yield:` do-notation for Effect.
  *
@@ -28,7 +28,6 @@ import { layerAttribute, layerExpression } from "./macros/layer.js";
 import { resolveLayerMacro } from "./macros/resolve-layer.js";
 import { layerMakeMacro } from "./macros/layer-make.js";
 import { compiledAttribute, compileGenExpression } from "./macros/compiled.js";
-import { fusedAttribute, fusePipelineExpression } from "./macros/fused.js";
 import {
   specializeSchemaExpression,
   specializeSchemaUnsafeExpression,
@@ -71,10 +70,6 @@ export function register(): void {
   // Register @compiled attribute and compileGen() expression macros
   globalRegistry.register(compiledAttribute);
   globalRegistry.register(compileGenExpression);
-
-  // Register @fused attribute and fusePipeline() expression macros
-  globalRegistry.register(fusedAttribute);
-  globalRegistry.register(fusePipelineExpression);
 
   // Register schema specialization expression macros
   globalRegistry.register(specializeSchemaExpression);
