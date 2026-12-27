@@ -262,7 +262,8 @@ function instanceConstants({ program, files }: Sources): Found[] {
 
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
-  // What the file can't name is read off the constant.
+  // What the file can't name is read off the constant. `summon` doesn't find the instances of
+  // sql, fp and validate by a type written that way, so the others are named.
   const type = ({ name, importedAs, argument, nameable }: Found) =>
     nameable
       ? `${importedAs}<${argument}>`

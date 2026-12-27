@@ -341,6 +341,36 @@ const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
     expect(code).not.toContain(".ap(");
   });
 
+  it("is an error in par: and in a parallel group, when several need an ap method", () => {
+    const box = `
+class Box<A> {
+  constructor(readonly v: A) {}
+  map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.v)); }
+  flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.v); }
+}
+/** @impl import("@typesugar/std").FlatMap<Box> */
+const flatMapBox: any = {};`;
+    const message = "No ParCombine instance for 'Box'";
+    const two = expandWith(
+      {},
+      `${box}
+const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
+    );
+    expect(two.errors.join("\n")).toContain(message);
+    const group = expandWith(
+      {},
+      `${box}
+const a = seq: { x << new Box(1); par: { y << new Box(2); z << new Box(3); } } yield: x + y + z;`
+    );
+    expect(group.errors.join("\n")).toContain(message);
+    const one = expandWith(
+      {},
+      `${box}
+const a = par: { x << new Box(1); } yield: x + 1;`
+    );
+    expect(one.errors).toEqual([]);
+  });
+
   it("is told of a module only when that has an instance for its type", () => {
     const provider = `
 export interface Task<A> { readonly run: A }
@@ -356,8 +386,7 @@ export declare const flatMapTask: { flatMap: Function; map: Function };`;
       expandWith(
         { __task: provider, __instances: instances, __other: `import "./__instances";` },
         `import { task } from "./__task";
-import * as other from "./__other";
-class Mine { }
+import "./__other";
 ${body}`
       ).errors.join("\n");
     expect(errorFor(`const a = seq: { x << task(1); } yield: x;`)).toContain(`import "@my/lib";`);

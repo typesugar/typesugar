@@ -437,7 +437,7 @@ Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |
 | Other                            | `.map().ap()` on the values' own methods                                         |
 
-The `.map().ap()` fallback only works for values that have those methods. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
+The `.map().ap()` fallback needs values that have those methods; without them, `par:` reports TS9225. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
 
 ### AsyncIterable with par:
 

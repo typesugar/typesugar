@@ -102,6 +102,8 @@ import {
   createIIFE,
   resolveStdDoFallback,
   reportNoInstance,
+  buildApplicativeChain,
+  canChain,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -699,23 +701,10 @@ function buildChain(
         if (builder) {
           joined = builder(ctx, step.steps, tuple);
         } else {
-          let tupleWithMaps: ts.Expression = tuple;
-          for (const mapStep of [...mapSteps].reverse()) {
-            tupleWithMaps = createIIFE(factory, mapStep.name, tupleWithMaps, mapStep.expression);
+          if (!isAmbiguousDoNotationInstance(parFound)) {
+            canChain(ctx, typeConstructor, bindSteps, bindType);
           }
-          let curried: ts.Expression = tupleWithMaps;
-          for (let j = bindSteps.length - 1; j > 0; j--) {
-            curried = createArrowFn(factory, bindSteps[j].name, curried);
-          }
-          joined = createMethodCall(
-            factory,
-            bindSteps[0].effect,
-            "map",
-            createArrowFn(factory, bindSteps[0].name, curried)
-          );
-          for (let j = 1; j < bindSteps.length; j++) {
-            joined = createMethodCall(factory, joined, "ap", bindSteps[j].effect);
-          }
+          joined = buildApplicativeChain(factory, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(
           undefined,

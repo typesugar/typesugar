@@ -108,7 +108,8 @@ import {
   createMetadataJoin,
   createSequentialBinds,
   resolveStdDoFallback,
-  reportNoInstance,
+  buildApplicativeChain,
+  canChain,
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
@@ -261,11 +262,9 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       // Otherwise the generic applicative chain, for types with .map/.ap methods.
-      if (bindType && !(bindType.flags & ts.TypeFlags.Any) && !bindType.getProperty("map")) {
-        reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
-        return undefined;
-      }
-      return checked(buildApplicativeChain(ctx, steps, returnExpr));
+      const binds = steps.filter((s): s is BindStep => s.kind === "bind");
+      if (!canChain(ctx, typeConstructorName, binds, bindType)) return undefined;
+      return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -503,71 +502,6 @@ function buildFlatMapParCombine(
     yieldExpr = createIIFE(factory, mapSteps[i].name, yieldExpr, mapSteps[i].expression);
   }
   return createSequentialBinds(factory, doMeta, bindSteps, yieldExpr);
-}
-
-/**
- * Build the applicative combination for standard (non-Promise) types.
- *
- * Given binds [a << fa, b << fb, c << fc] and yield expr:
- *   fa.map(a => b => c => expr).ap(fb).ap(fc)
- *
- * Map steps are inlined as IIFEs in the yield expression.
- */
-function buildApplicativeChain(
-  ctx: MacroContext,
-  steps: (BindStep | MapStep)[],
-  returnExpr: ts.Expression
-): ts.Expression {
-  const { factory } = ctx;
-
-  const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  // Wrap the return expression with IIFE bindings for map steps.
-  // Map steps in par: are pure computations that don't depend on bindings
-  // (independence is already validated), so we wrap them around the yield.
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
-
-  if (bindSteps.length === 0) {
-    // No bind steps — just pure computation
-    return yieldExpr;
-  }
-
-  if (bindSteps.length === 1) {
-    // Single bind — just .map()
-    return createMethodCall(
-      factory,
-      bindSteps[0].effect,
-      "map",
-      createArrowFn(factory, bindSteps[0].name, yieldExpr)
-    );
-  }
-
-  // Multiple binds: first.map(a => b => c => yield).ap(second).ap(third)
-  // Build the curried function: a => b => c => yieldExpr
-  let curriedBody: ts.Expression = yieldExpr;
-  for (let i = bindSteps.length - 1; i >= 1; i--) {
-    curriedBody = createArrowFn(factory, bindSteps[i].name, curriedBody);
-  }
-
-  // first.map(a => <curried>)
-  let chain: ts.Expression = createMethodCall(
-    factory,
-    bindSteps[0].effect,
-    "map",
-    createArrowFn(factory, bindSteps[0].name, curriedBody)
-  );
-
-  // .ap(second).ap(third)...
-  for (let i = 1; i < bindSteps.length; i++) {
-    chain = createMethodCall(factory, chain, "ap", bindSteps[i].effect);
-  }
-
-  return chain;
 }
 
 // ============================================================================

@@ -708,8 +708,8 @@ function moduleResolves(ctx: MacroContext, specifier: ts.StringLiteral): boolean
 /**
  * The module with the do-notation instances for a package's types, for the
  * TS9225 help text. `@do-instance-module` tags say it too, but only when the
- * instances' declaration files are in the program, and `effect`'s types come
- * without those of `@typesugar/effect`.
+ * instances' declaration files are in the program: `effect`'s types come
+ * without those of `@typesugar/effect`, and so do fp's from `@typesugar/fp/data`.
  *
  * Keyed by the package that declares the type: `effect` and `@typesugar/fp`
  * both have an `Option`. `types` are the ones that the module has an instance
@@ -758,6 +758,48 @@ export function reportNoInstance(
         : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`
     )
     .emit();
+}
+
+/** Whether the values have the methods that {@link buildApplicativeChain} calls; reports TS9225 if not. */
+export function canChain(
+  ctx: MacroContext,
+  brand: string,
+  binds: readonly BindStep[],
+  type: ts.Type | undefined
+): boolean {
+  if (!type || type.flags & ts.TypeFlags.Any) return true; // nothing to go by
+  const methods = binds.length > 1 ? ["map", "ap"] : ["map"];
+  if (methods.every((name) => type.getProperty(name))) return true;
+  reportNoInstance(ctx, "ParCombine", brand, binds[0].effect, type);
+  return false;
+}
+
+/**
+ * Build the applicative combination for types with `.map` and `.ap` methods.
+ *
+ * Given binds [a << fa, b << fb, c << fc] and yield expr:
+ *   fa.map(a => b => c => expr).ap(fb).ap(fc)
+ *
+ * Map steps are pure and don't depend on the binds (validated before), so
+ * they are IIFEs around the yield expression.
+ */
+export function buildApplicativeChain(
+  factory: ts.NodeFactory,
+  steps: readonly (BindStep | MapStep)[],
+  returnExpr: ts.Expression
+): ts.Expression {
+  const binds = steps.filter((s): s is BindStep => s.kind === "bind");
+  let body = returnExpr;
+  for (const step of [...steps].reverse()) {
+    if (step.kind === "map") body = createIIFE(factory, step.name, body, step.expression);
+  }
+  for (const bind of [...binds].reverse()) body = createArrowFn(factory, bind.name, body);
+
+  const [first, ...others] = binds;
+  return others.reduce<ts.Expression>(
+    (chain, bind) => createMethodCall(factory, chain, "ap", bind.effect),
+    createMethodCall(factory, first.effect, "map", body)
+  );
 }
 
 /**

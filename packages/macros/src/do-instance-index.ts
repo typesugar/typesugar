@@ -54,8 +54,8 @@ function instancesWithModule(program: ts.Program): readonly ScannedInstance[] {
 
 /**
  * The module that a provider names for `brand`'s do-notation instances, if its declaration is
- * reachable in the program. Names match as in the resolver (`B`, `BF`, `_BTag`), and an instance
- * for another type than the bind's `type` is passed over.
+ * reachable in the program. As in the resolver, it is an instance that covers the bind's `type`,
+ * or one of the brand's name (`B`, `BF`, `_BTag`) that can't be compared with it.
  */
 export function getDoInstanceModule(
   program: ts.Program,
@@ -65,7 +65,7 @@ export function getDoInstanceModule(
   const checker = program.getTypeChecker();
   return instancesWithModule(program).find(
     (inst) =>
-      brandMatchesForType(baseTypeName(inst.forTypeString), brand) &&
-      (!type || instanceCoversType(checker, inst, type, brand) !== false)
+      (type && instanceCoversType(checker, inst, type, brand)) ??
+      brandMatchesForType(baseTypeName(inst.forTypeString), brand)
   )?.homeModule;
 }
