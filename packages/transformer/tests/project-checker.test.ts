@@ -84,7 +84,7 @@ function makeProject(
 }
 
 /**
- * The TypeScript files of a folder of the repo, whose macros give the same result each time.
+ * The source files of a folder of the repo, whose macros give the same result each time.
  * It doesn't look inside `node_modules`: `readdirSync` follows the links there from package to
  * package, for a minute or more, and the test runner takes the silence for a failure.
  */
@@ -95,7 +95,7 @@ function filesOf(folder: string, under = ""): Record<string, string> {
     if (entry.isDirectory()) {
       if (entry.name === "node_modules" || entry.name === "dist") continue;
       Object.assign(found, filesOf(path.join(folder, entry.name), name));
-    } else if (/\.tsx?$/.test(entry.name)) {
+    } else if (/\.[jt]sx?$/.test(entry.name)) {
       found[name] = fs
         .readFileSync(path.join(repoRoot, folder, entry.name), "utf-8")
         .replaceAll("new Date()", "new Date(0)")
@@ -104,6 +104,10 @@ function filesOf(folder: string, under = ""): Record<string, string> {
   }
   return found;
 }
+
+/** A project in JavaScript, whose types are in its comments. */
+const javaScript = () => filesOf("packages/transformer/tests/fixtures/javascript");
+const JAVASCRIPT = { allowJs: true, checkJs: true };
 
 interface Run {
   code: number | null;
@@ -452,6 +456,7 @@ export const eqLater = derived<Eq<Later>>();
       1,
       { strict: false },
     ],
+    ["JavaScript, with its types in comments", javaScript, 3, JAVASCRIPT],
   ])("%s", async (_name, files, atLeast, options) => {
     const dir = makeProject(files(), options);
     const [six, seven] = await Promise.all([built(dir, "built-in"), built(dir, "project")]);
@@ -1127,6 +1132,58 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(() => checker.getTypeAtLocation(own.statements[0])).toThrow(
       /a tree that isn't the prog/
     );
+  });
+
+  it("knows what JavaScript declares in its comments, where TypeScript 6 has it", () => {
+    const { program, checker, failures } = open(javaScript(), JAVASCRIPT);
+    const place = (node: ts.Node) =>
+      `${ts.SyntaxKind[node.kind]} ${path.basename(node.getSourceFile().fileName)} ${node.pos}`;
+    const about = (checker: ts.TypeChecker, node: ts.Node) => {
+      const type = checker.getTypeAtLocation(node);
+      const symbols = [
+        checker.getSymbolAtLocation(node),
+        type.aliasSymbol,
+        ...type.getProperties(),
+      ];
+      const signatures = type.getCallSignatures().map((signature) => signature.declaration);
+      const declarations = [
+        ...symbols.flatMap((s) => [...(s?.declarations ?? []), s?.valueDeclaration]),
+        ...signatures,
+      ];
+      return [
+        checker.typeToString(type),
+        ...declarations.flatMap((d) =>
+          d && /\.js$/.test(d.getSourceFile().fileName) ? place(d) : []
+        ),
+      ];
+    };
+    const seen = new Set<string>();
+    const visit = (node: ts.Node, isInComment: boolean): void => {
+      const seven = about(checker, node);
+      seven.forEach((text) => seen.add(text.split(" ")[0]));
+      // Not the same: a tag's type, which only 7 has; `this`, which 7 has a declaration for; and
+      // `function(string): number`, a syntax error there.
+      const isTheSame = !isInComment && !/closure|old|^this$/.test(node.getText());
+      if (isTheSame) expect([place(node), ...seven]).toEqual([place(node), ...about(six, node)]);
+      if (ts.isTypeNode(node) && !ts.isJSDocFunctionType(node)) checker.getTypeFromTypeNode(node);
+      for (const doc of (node as { jsDoc?: ts.Node[] }).jsDoc ?? []) visit(doc, true);
+      ts.forEachChild(node, (child) => visit(child, isInComment));
+    };
+    const six = program.getTypeChecker();
+    for (const file of program.getSourceFiles()) {
+      if (/(options|tags)\.js$/.test(file.fileName)) {
+        file.statements.forEach((node) => visit(node, false));
+      }
+    }
+    expect(failures.first).toBeUndefined();
+    for (const kind of [
+      "JSDocTypedefTag",
+      "JSDocPropertyTag",
+      "JSDocSignature",
+      "JSDocCallbackTag",
+    ]) {
+      expect([...seen]).toContain(kind);
+    }
   });
 
   it("has no answer, and no failure, where the two parsers go on differently after a syntax error", () => {
