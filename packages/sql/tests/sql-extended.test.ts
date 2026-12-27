@@ -35,10 +35,6 @@ import {
   Read,
   Write,
   Codec,
-
-  // Legacy aliases
-  SimpleConnectionIO,
-  SimpleTransactor,
 } from "../src/index.js";
 // Macro utils live in the build-time `./macros` entry (PEP-050).
 import { validateSqlSyntax } from "../src/macros.js";
@@ -360,35 +356,5 @@ describe("Fragment prototype extensions", () => {
       expect(u).toBeInstanceOf(Update);
       expect(u.text).toBe("TRUNCATE users");
     });
-  });
-});
-
-// ============================================================================
-// 10. SimpleConnectionIO / SimpleTransactor (legacy aliases)
-// ============================================================================
-
-describe("Legacy aliases", () => {
-  it("SimpleConnectionIO is the types.ts ConnectionIO (a namespace, not a class)", () => {
-    expect(SimpleConnectionIO).toBeDefined();
-    expect(typeof SimpleConnectionIO.pure).toBe("function");
-  });
-
-  it("SimpleConnectionIO.pure creates a Pure op", () => {
-    const cio = SimpleConnectionIO.pure(42);
-    expect(cio._tag).toBe("Pure");
-    expect(cio.value).toBe(42);
-  });
-
-  it("SimpleTransactor is the types.ts Transactor class", () => {
-    expect(SimpleTransactor).toBeDefined();
-  });
-
-  it("SimpleTransactor can be instantiated and run a pure program", async () => {
-    const conn = {
-      query: vi.fn().mockResolvedValue({ rows: [] }),
-    };
-    const xa = new SimpleTransactor(conn as any);
-    const result = await xa.run(SimpleConnectionIO.pure("hello"));
-    expect(result).toBe("hello");
   });
 });

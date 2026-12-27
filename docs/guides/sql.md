@@ -523,6 +523,10 @@ Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
 
+With the transformer, `summon<Get<string>>()` and a parameter `get: Get<A> = implicit()` find the instance: one each for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`. `int`, `dateOnly`, `uuid` and `json` aren't found, because each is a second reading of a type. Pass those by hand.
+
+A `Meta` is a `Get` and a `Put`, so you can pass one for either.
+
 ### Get/Put Combinators
 
 ```typescript

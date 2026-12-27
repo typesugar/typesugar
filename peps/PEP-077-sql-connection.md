@@ -1,6 +1,6 @@
 # PEP-077: sql Runs on the Driver's Own Client
 
-**Status:** Draft. One [question](#a-question-for-dean) is open
+**Status:** Accepted. Waves 1 to 4 are built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-078 and PEP-079 (the same question for `validate`, `graph` and `collections`)
@@ -241,11 +241,13 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 **The tags go on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `Get.int`, `Get.uuid`, `Get.dateOnly` and `Get.json` stay without one, because each is a second instance for a type. This waits for #332: `main` also counts an untagged constant, and calls `number` ambiguous.
 
+**A `Meta` becomes a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. Until now the types only differed in `_tag`. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
+
 **`@derive(Read)` then takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope.
 
-### A question for Dean
+### The second API goes
 
-**Shall we delete the second typeclass API and the `Simple*` API?** That is 26 exports:
+**The second typeclass API and the `Simple*` API are deleted, in one release and without a deprecation** (Dean, 2026-12-27). That is 26 exports:
 
 | Exports                                                                                                                              | Write instead                                         |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
@@ -255,7 +257,7 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 | Types `LegacyGet`, `LegacyPut`, `LegacyMeta`, `LegacyRead`, `LegacyWrite`, `LegacySqlRow`, `LegacySqlTypeName`                       | The same names without `Legacy`                       |
 | `SimpleConnectionIO`, `SimpleTransactor`, type `SimpleDbConnection`                                                                  | `ConnectionIO`, `Transactor`, a `Connection` instance |
 
-**Recommendation: yes, in the same release, without a deprecation first.** No guide or README names any of them; two of sql's own examples do, and would move to the documented names with it. The two copies have already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` doesn't. `SimpleTransactor` has no transactions. The other answer is to deprecate them now and delete them in 0.7.0, which keeps the older instances findable for one more release.
+No guide or README named any of them. The two copies had already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` didn't. `SimpleTransactor` had no transactions. Deprecating them until 0.7.0 would have kept the older instances findable for one more release.
 
 ## Plan
 
@@ -264,7 +266,8 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 | 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool)` | M    | Nothing                                                        |
 | 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                                                         |
 | 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
-| 4    | Tags on `Get`, `Put` and `Meta`; `@derive` takes fields with an instance; the old API goes                                                                                          | M    | #332; the answer above                                         |
+| 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                               | S    | #332                                                           |
+| 5    | `@derive` takes a field of any type with an instance                                                                                                                                | M    | PEP-076, Waves 2 and 3                                         |
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 

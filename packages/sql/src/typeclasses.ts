@@ -106,14 +106,15 @@ export type SqlTypeName =
  *
  * ## Derivation
  *
- * Get instances for newtypes can be derived via `contramap`:
+ * Get instances for newtypes are made with `Get.map`:
  *
  * ```typescript
- * const getUserId: Get<UserId> = Get.string.map(UserId);
+ * const getUserId: Get<UserId> = Get.map(Get.string, UserId);
  * ```
  */
 export interface Get<A> {
-  readonly _tag: "Get";
+  /** `"Meta"` for a {@link Meta}, which is a `Get` too. */
+  readonly _tag: "Get" | "Meta";
   /** Read a value from a column, returning null if the value is null */
   readonly get: (value: unknown) => A | null;
   /** Read a value, throwing if null */
@@ -151,10 +152,8 @@ function makeGet<A>(
  * - pg returns BIGINT / NUMERIC as strings: an integer string beyond
  *   Number.MAX_SAFE_INTEGER would be silently rounded, so it throws instead —
  *   use `Get.bigint` for int8 columns that can exceed 2^53 (SQL-17).
- *
- * @internal exported for meta.ts
  */
-export function decodeNumber(v: unknown): number | null {
+function decodeNumber(v: unknown): number | null {
   if (v === null || v === undefined) return null;
   if (typeof v === "number") return Number.isNaN(v) ? null : v;
   if (typeof v === "bigint") {
@@ -183,10 +182,8 @@ export function decodeNumber(v: unknown): number | null {
  * `null` when the element Get accepts NULL (`Get.nullable(...)`), and is an
  * error otherwise; a non-NULL element the element Get can't decode is an error.
  * Elements are never silently dropped.
- *
- * @internal exported for meta.ts
  */
-export function decodeArray<A>(
+function decodeArray<A>(
   v: unknown,
   element: { get: (value: unknown) => A | null; sqlTypes: readonly string[] }
 ): A[] | null {
@@ -208,125 +205,6 @@ export function decodeArray<A>(
     return decoded;
   });
 }
-
-// Pre-create primitive instances to avoid circular reference in companion object
-const _getString: Get<string> = makeGet(
-  (v: unknown) => (typeof v === "string" ? v : v === null ? null : String(v)),
-  ["TEXT", "VARCHAR", "CHAR"]
-);
-
-const _getNumber: Get<number> = makeGet(decodeNumber, [
-  "INTEGER",
-  "INT",
-  "BIGINT",
-  "SMALLINT",
-  "REAL",
-  "DOUBLE PRECISION",
-  "NUMERIC",
-  "DECIMAL",
-]);
-
-const _getInt: Get<number> = makeGet(
-  (v: unknown) => {
-    const n = decodeNumber(v);
-    if (n === null) return null;
-    return Number.isInteger(n) ? n : Math.trunc(n);
-  },
-  ["INTEGER", "INT", "BIGINT", "SMALLINT"]
-);
-
-const _getBigint: Get<bigint> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (typeof v === "bigint") return v;
-    if (typeof v === "number") return BigInt(Math.trunc(v));
-    if (typeof v === "string") return BigInt(v);
-    return null;
-  },
-  ["BIGINT"]
-);
-
-const _getBoolean: Get<boolean> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (typeof v === "boolean") return v;
-    if (v === "t" || v === "true" || v === 1) return true;
-    if (v === "f" || v === "false" || v === "0" || v === 0) return false;
-    // MySQL BIT(1): mysql2 returns the raw byte.
-    if (v instanceof Uint8Array) return v.some((byte) => byte !== 0);
-    return Boolean(v);
-  },
-  ["BOOLEAN"]
-);
-
-const _getDate: Get<Date> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (v instanceof Date) return v;
-    if (typeof v === "string" || typeof v === "number") {
-      const d = new Date(v);
-      return isNaN(d.getTime()) ? null : d;
-    }
-    return null;
-  },
-  ["DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ"]
-);
-
-const _getDateOnly: Get<Date> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (v instanceof Date) return v;
-    if (typeof v === "string") {
-      const d = new Date(v + "T00:00:00Z");
-      return isNaN(d.getTime()) ? null : d;
-    }
-    return null;
-  },
-  ["DATE"]
-);
-
-const _getUuid: Get<string> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (typeof v === "string") {
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      return uuidRegex.test(v) ? v : null;
-    }
-    return null;
-  },
-  ["UUID"]
-);
-
-const _getJson: Get<unknown> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (typeof v === "string") {
-      try {
-        return JSON.parse(v);
-      } catch {
-        // Not JSON text, so the driver has parsed the column already (pg does) and
-        // the value is this string.
-        return v;
-      }
-    }
-    return v;
-  },
-  ["JSON", "JSONB"]
-);
-
-const _getBuffer: Get<Buffer> = makeGet(
-  (v: unknown) => {
-    if (v === null) return null;
-    if (Buffer.isBuffer(v)) return v;
-    // node:sqlite and PGlite give plain bytes.
-    if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
-    if (typeof v === "string") {
-      return Buffer.from(v.replace(/^\\x/, ""), "hex");
-    }
-    return null;
-  },
-  ["BYTEA"]
-);
 
 /** Get typeclass companion with constructors and combinators */
 export namespace Get {
@@ -360,21 +238,134 @@ export namespace Get {
     );
   }
 
-  // Primitive Instances
-  export const string = _getString;
-  export const number = _getNumber;
-  export const int = _getInt;
-  export const bigint = _getBigint;
-  export const boolean = _getBoolean;
-  export const date = _getDate;
-  export const dateOnly = _getDateOnly;
-  export const uuid = _getUuid;
-  export const json = _getJson;
-  export const buffer = _getBuffer;
+  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
+  /** @impl */
+  export const string: Get<string> = makeGet(
+    (v: unknown) => (typeof v === "string" ? v : v === null ? null : String(v)),
+    ["TEXT", "VARCHAR", "CHAR"]
+  );
+
+  /** @impl */
+  export const number: Get<number> = makeGet(decodeNumber, [
+    "INTEGER",
+    "INT",
+    "BIGINT",
+    "SMALLINT",
+    "REAL",
+    "DOUBLE PRECISION",
+    "NUMERIC",
+    "DECIMAL",
+  ]);
+
+  export const int: Get<number> = makeGet(
+    (v: unknown) => {
+      const n = decodeNumber(v);
+      if (n === null) return null;
+      return Number.isInteger(n) ? n : Math.trunc(n);
+    },
+    ["INTEGER", "INT", "BIGINT", "SMALLINT"]
+  );
+
+  /** @impl */
+  export const bigint: Get<bigint> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (typeof v === "bigint") return v;
+      if (typeof v === "number") return BigInt(Math.trunc(v));
+      if (typeof v === "string") return BigInt(v);
+      return null;
+    },
+    ["BIGINT"]
+  );
+
+  /** @impl */
+  export const boolean: Get<boolean> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (typeof v === "boolean") return v;
+      if (v === "t" || v === "true" || v === 1) return true;
+      if (v === "f" || v === "false" || v === "0" || v === 0) return false;
+      // MySQL BIT(1): mysql2 returns the raw byte.
+      if (v instanceof Uint8Array) return v.some((byte) => byte !== 0);
+      return Boolean(v);
+    },
+    ["BOOLEAN"]
+  );
+
+  /** @impl */
+  export const date: Get<Date> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (v instanceof Date) return v;
+      if (typeof v === "string" || typeof v === "number") {
+        const d = new Date(v);
+        return isNaN(d.getTime()) ? null : d;
+      }
+      return null;
+    },
+    ["DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ"]
+  );
+
+  export const dateOnly: Get<Date> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (v instanceof Date) return v;
+      if (typeof v === "string") {
+        const d = new Date(v + "T00:00:00Z");
+        return isNaN(d.getTime()) ? null : d;
+      }
+      return null;
+    },
+    ["DATE"]
+  );
+
+  export const uuid: Get<string> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (typeof v === "string") {
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        return uuidRegex.test(v) ? v : null;
+      }
+      return null;
+    },
+    ["UUID"]
+  );
+
+  export const json: Get<unknown> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (typeof v === "string") {
+        try {
+          return JSON.parse(v);
+        } catch {
+          // Not JSON text, so the driver has parsed the column already (pg does) and
+          // the value is this string.
+          return v;
+        }
+      }
+      return v;
+    },
+    ["JSON", "JSONB"]
+  );
+
+  /** @impl */
+  export const buffer: Get<Buffer> = makeGet(
+    (v: unknown) => {
+      if (v === null) return null;
+      if (Buffer.isBuffer(v)) return v;
+      // node:sqlite and PGlite give plain bytes.
+      if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+      if (typeof v === "string") {
+        return Buffer.from(v.replace(/^\\x/, ""), "hex");
+      }
+      return null;
+    },
+    ["BYTEA"]
+  );
 
   /** Get instance for typed JSON */
   export function jsonAs<A>(): Get<A> {
-    return _getJson as Get<A>;
+    return json as Get<A>;
   }
 
   /**
@@ -398,14 +389,15 @@ export namespace Get {
  *
  * ## Derivation
  *
- * Put instances for newtypes can be derived via `contramap`:
+ * Put instances for newtypes are made with `Put.contramap`:
  *
  * ```typescript
- * const putUserId: Put<UserId> = Put.string.contramap((id: UserId) => id.value);
+ * const putUserId: Put<UserId> = Put.contramap(Put.string, (id: UserId) => id.value);
  * ```
  */
 export interface Put<A> {
-  readonly _tag: "Put";
+  /** `"Meta"` for a {@link Meta}, which is a `Put` too. */
+  readonly _tag: "Put" | "Meta";
   /** Convert a value to its SQL representation */
   readonly put: (value: A) => unknown;
   /** The SQL type this Put writes to */
@@ -436,18 +428,6 @@ function encodeDateOnly(v: Date): string {
   return day.toISOString().split("T")[0];
 }
 
-// Pre-create primitive Put instances
-const _putString: Put<string> = makePut((v: string) => v, "TEXT");
-const _putNumber: Put<number> = makePut((v: number) => v, "NUMERIC");
-const _putInt: Put<number> = makePut((v: number) => Math.trunc(v), "INTEGER");
-const _putBigint: Put<bigint> = makePut((v: bigint) => v.toString(), "BIGINT");
-const _putBoolean: Put<boolean> = makePut((v: boolean) => v, "BOOLEAN");
-const _putDate: Put<Date> = makePut((v: Date) => v.toISOString(), "TIMESTAMPTZ");
-const _putDateOnly: Put<Date> = makePut(encodeDateOnly, "DATE");
-const _putUuid: Put<string> = makePut((v: string) => v, "UUID");
-const _putJson: Put<unknown> = makePut((v: unknown) => JSON.stringify(v), "JSONB");
-const _putBuffer: Put<Buffer> = makePut((v: Buffer) => v, "BYTEA");
-
 /** Put typeclass companion with constructors and combinators */
 export namespace Put {
   /** Create a Put instance from an encoder function. */
@@ -468,21 +448,27 @@ export namespace Put {
     return makePut((v: A | undefined) => (v === undefined ? null : pa.put(v)), pa.sqlType);
   }
 
-  // Primitive Instances
-  export const string = _putString;
-  export const number = _putNumber;
-  export const int = _putInt;
-  export const bigint = _putBigint;
-  export const boolean = _putBoolean;
-  export const date = _putDate;
-  export const dateOnly = _putDateOnly;
-  export const uuid = _putUuid;
-  export const json = _putJson;
-  export const buffer = _putBuffer;
+  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
+  /** @impl */
+  export const string: Put<string> = makePut((v: string) => v, "TEXT");
+  /** @impl */
+  export const number: Put<number> = makePut((v: number) => v, "NUMERIC");
+  export const int: Put<number> = makePut((v: number) => Math.trunc(v), "INTEGER");
+  /** @impl */
+  export const bigint: Put<bigint> = makePut((v: bigint) => v.toString(), "BIGINT");
+  /** @impl */
+  export const boolean: Put<boolean> = makePut((v: boolean) => v, "BOOLEAN");
+  /** @impl */
+  export const date: Put<Date> = makePut((v: Date) => v.toISOString(), "TIMESTAMPTZ");
+  export const dateOnly: Put<Date> = makePut(encodeDateOnly, "DATE");
+  export const uuid: Put<string> = makePut((v: string) => v, "UUID");
+  export const json: Put<unknown> = makePut((v: unknown) => JSON.stringify(v), "JSONB");
+  /** @impl */
+  export const buffer: Put<Buffer> = makePut((v: Buffer) => v, "BYTEA");
 
   /** Put instance for typed JSON */
   export function jsonAs<A>(): Put<A> {
-    return _putJson as Put<A>;
+    return json as Put<A>;
   }
 
   /** Put instance for arrays */
@@ -503,16 +489,17 @@ export namespace Put {
  *
  * ## Invariant Functor
  *
- * Meta is an invariant functor — it can be transformed with `imap`:
+ * Meta is an invariant functor — it can be transformed with `Meta.imap`:
  *
  * ```typescript
- * const userIdMeta: Meta<UserId> = Meta.string.imap(
+ * const userIdMeta: Meta<UserId> = Meta.imap(
+ *   Meta.string,
  *   UserId,           // string -> UserId
  *   (id) => id.value, // UserId -> string
  * );
  * ```
  */
-export interface Meta<A> extends Omit<Get<A>, "_tag">, Omit<Put<A>, "_tag"> {
+export interface Meta<A> extends Get<A>, Put<A> {
   readonly _tag: "Meta";
 }
 
@@ -527,18 +514,6 @@ function metaFromGetPut<A>(get: Get<A>, put: Put<A>): Meta<A> {
     sqlType: put.sqlType,
   };
 }
-
-// Pre-create primitive Meta instances
-const _metaString: Meta<string> = metaFromGetPut(_getString, _putString);
-const _metaNumber: Meta<number> = metaFromGetPut(_getNumber, _putNumber);
-const _metaInt: Meta<number> = metaFromGetPut(_getInt, _putInt);
-const _metaBigint: Meta<bigint> = metaFromGetPut(_getBigint, _putBigint);
-const _metaBoolean: Meta<boolean> = metaFromGetPut(_getBoolean, _putBoolean);
-const _metaDate: Meta<Date> = metaFromGetPut(_getDate, _putDate);
-const _metaDateOnly: Meta<Date> = metaFromGetPut(_getDateOnly, _putDateOnly);
-const _metaUuid: Meta<string> = metaFromGetPut(_getUuid, _putUuid);
-const _metaJson: Meta<unknown> = metaFromGetPut(_getJson, _putJson);
-const _metaBuffer: Meta<Buffer> = metaFromGetPut(_getBuffer, _putBuffer);
 
 /** Meta typeclass companion with constructors and combinators */
 export namespace Meta {
@@ -559,51 +534,45 @@ export namespace Meta {
 
   /** Invariant functor imap — transform both directions. */
   export function imap<A, B>(ma: Meta<A>, f: (a: A) => B, g: (b: B) => A): Meta<B> {
-    return metaFromGetPut(
-      Get.map(ma as unknown as Get<A>, f),
-      Put.contramap(ma as unknown as Put<A>, g)
-    );
+    return metaFromGetPut(Get.map(ma, f), Put.contramap(ma, g));
   }
 
   /** Make a Meta nullable. */
   export function nullable<A>(ma: Meta<A>): Meta<A | null> {
-    return metaFromGetPut(
-      Get.nullable(ma as unknown as Get<A>),
-      Put.nullable(ma as unknown as Put<A>)
-    );
+    return metaFromGetPut(Get.nullable(ma), Put.nullable(ma));
   }
 
   /** Make a Meta optional. */
   export function optional<A>(ma: Meta<A>): Meta<A | undefined> {
-    return metaFromGetPut(
-      Get.optional(ma as unknown as Get<A>),
-      Put.optional(ma as unknown as Put<A>)
-    );
+    return metaFromGetPut(Get.optional(ma), Put.optional(ma));
   }
 
   /** Meta for arrays. */
   export function array<A>(element: Meta<A>): Meta<A[]> {
-    return metaFromGetPut(
-      Get.array(element as unknown as Get<A>),
-      Put.array(element as unknown as Put<A>)
-    );
+    return metaFromGetPut(Get.array(element), Put.array(element));
   }
 
-  // Primitive Instances
-  export const string = _metaString;
-  export const number = _metaNumber;
-  export const int = _metaInt;
-  export const bigint = _metaBigint;
-  export const boolean = _metaBoolean;
-  export const date = _metaDate;
-  export const dateOnly = _metaDateOnly;
-  export const uuid = _metaUuid;
-  export const json = _metaJson;
-  export const buffer = _metaBuffer;
+  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
+  /** @impl */
+  export const string: Meta<string> = metaFromGetPut(Get.string, Put.string);
+  /** @impl */
+  export const number: Meta<number> = metaFromGetPut(Get.number, Put.number);
+  export const int: Meta<number> = metaFromGetPut(Get.int, Put.int);
+  /** @impl */
+  export const bigint: Meta<bigint> = metaFromGetPut(Get.bigint, Put.bigint);
+  /** @impl */
+  export const boolean: Meta<boolean> = metaFromGetPut(Get.boolean, Put.boolean);
+  /** @impl */
+  export const date: Meta<Date> = metaFromGetPut(Get.date, Put.date);
+  export const dateOnly: Meta<Date> = metaFromGetPut(Get.dateOnly, Put.dateOnly);
+  export const uuid: Meta<string> = metaFromGetPut(Get.uuid, Put.uuid);
+  export const json: Meta<unknown> = metaFromGetPut(Get.json, Put.json);
+  /** @impl */
+  export const buffer: Meta<Buffer> = metaFromGetPut(Get.buffer, Put.buffer);
 
   /** Meta for typed JSON */
   export function jsonAs<A>(): Meta<A> {
-    return _metaJson as Meta<A>;
+    return json as Meta<A>;
   }
 }
 
@@ -639,7 +608,8 @@ export namespace Meta {
  * ```
  */
 export interface Read<A> {
-  readonly _tag: "Read";
+  /** `"Codec"` for a {@link Codec}, which is a `Read` too. */
+  readonly _tag: "Read" | "Codec";
   /** Read a row, returning null if any required field is missing */
   readonly read: (row: SqlRow) => A | null;
   /** Read a row, throwing on missing fields */
@@ -827,7 +797,8 @@ export namespace Read {
  * ```
  */
 export interface Write<A> {
-  readonly _tag: "Write";
+  /** `"Codec"` for a {@link Codec}, which is a `Write` too. */
+  readonly _tag: "Write" | "Codec";
   /** Convert a value to an array of SQL parameters in column order */
   readonly write: (value: A) => readonly unknown[];
   /** The column names in parameter order */
@@ -935,7 +906,7 @@ export namespace Write {
  *
  * This is the row-level equivalent of Meta.
  */
-export interface Codec<A> extends Omit<Read<A>, "_tag">, Omit<Write<A>, "_tag"> {
+export interface Codec<A> extends Read<A>, Write<A> {
   readonly _tag: "Codec";
 }
 
@@ -960,10 +931,7 @@ export namespace Codec {
    * Invariant functor imap.
    */
   export function imap<A, B>(ca: Codec<A>, f: (a: A) => B, g: (b: B) => A): Codec<B> {
-    return Codec.fromReadWrite(
-      Read.map(ca as unknown as Read<A>, f),
-      Write.contramap(ca as unknown as Write<A>, g)
-    );
+    return Codec.fromReadWrite(Read.map(ca, f), Write.contramap(ca, g));
   }
 }
 
@@ -1049,8 +1017,7 @@ export function deriveRead<A extends object>(config: {
     return {
       field,
       column: c.column ?? toSnakeCase(field),
-      // Cast Meta to Get since they share the decode/sqlTypes structure
-      get: c.meta as unknown as Get<unknown>,
+      get: c.meta,
       nullable: c.nullable ?? false,
     };
   });

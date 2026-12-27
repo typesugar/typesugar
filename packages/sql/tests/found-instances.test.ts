@@ -10,6 +10,7 @@ import * as nodeEntry from "../src/drivers/node-sqlite.js";
 import * as pgliteEntry from "../src/drivers/pglite.js";
 import * as kyselyEntry from "../src/query-builders/kysely.js";
 import * as drizzleEntry from "../src/query-builders/drizzle.js";
+import { Meta, Put, Read, Write } from "../src/index.js";
 import { expand, expandAndRun } from "./expand-helper.js";
 
 const modules = {
@@ -128,6 +129,40 @@ describe("where there is no instance", () => {
       { strict: true }
     );
     expect(errors).toEqual([expect.stringContaining(`No instance found for \`${missing}\``)]);
+  });
+});
+
+describe("the instances for a column's type", () => {
+  it.each(["Get", "Put", "Meta"])("are found: %s", (typeclass) => {
+    const types = ["string", "number", "bigint", "boolean", "Date", "Buffer"];
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import type { ${typeclass} } from "@typesugar/sql";
+       export const all = [${types.map((type) => `summon<${typeclass}<${type}>>()`).join(", ")}];`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    const instances = types.map((type) => `${typeclass}.${type.toLowerCase()}`);
+    expect(code).toContain(`[${instances.join(", ")}]`);
+  });
+
+  it("are found for what `@derive` wrote", () => {
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import type { Codec, Read, Write } from "@typesugar/sql";
+       /** @derive(Codec) */
+       interface User { id: number }
+       export const all = [summon<Read<User>>(), summon<Write<User>>(), summon<Codec<User>>()];`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("[ReadUser, WriteUser, CodecUser]");
+  });
+
+  it("can be a Meta where a Get or a Put is asked for", () => {
+    const both = Meta.make((v) => (v === null ? null : BigInt(v as string)), String, "NUMERIC");
+    expect(Read.column("price", both).read({ price: "12" })).toBe(12n);
+    expect(Write.column("price", Put.nullable(both)).write(null)).toEqual([null]);
   });
 });
 

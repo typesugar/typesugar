@@ -39,20 +39,17 @@ const PASSED_ONLY: Reasons = {
     "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
   "packages/graph/src/algorithms.ts#numberMonoid":
     "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
-  // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
-  ...["get", "put", "meta"]
-    .map((kind) =>
-      each(
-        "packages/sql/src/typeclasses.ts",
-        "String Number Int Bigint Boolean Date DateOnly Uuid Json Buffer"
-          .split(" ")
-          .map((type) => `_${kind}${type}`)
-          .join(" "),
-        "private to the file, which passes them to its companion objects"
-      )
-    )
-    .reduce((all, some) => ({ ...all, ...some })),
 };
+
+/** The same, for the members of a namespace, which only the built packages show. */
+const PASSED_ONLY_IN_BUILDS: Reasons = Object.fromEntries(
+  ["Get", "Put", "Meta"].flatMap((typeclass) =>
+    ["int", "dateOnly", "uuid", "json"].map((name) => [
+      `sql#${typeclass}.${name}`,
+      "another reading of a type that has an instance, or one for `unknown`",
+    ])
+  )
+);
 
 /** Types of ours with one type argument that aren't typeclasses. */
 const NOT_TYPECLASSES: Reasons = {
@@ -131,7 +128,7 @@ interface Found {
   tagged: boolean;
   /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
   imports: string[];
-  /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
+  /** The name that the typeclass's package exports it under. */
   importedAs: string;
 }
 
@@ -399,7 +396,10 @@ describe("the instances that typesugar's packages declare", () => {
 
   it("have it in the packages as they are built, too", () => {
     const built = instancesInBuilds(builtEntries());
-    const passedOnly = new Set(Object.keys(PASSED_ONLY).map(inBuild));
+    const passedOnly = new Set([
+      ...Object.keys(PASSED_ONLY).map(inBuild),
+      ...Object.keys(PASSED_ONLY_IN_BUILDS),
+    ]);
     const notTypeclasses = new Set([
       ...Object.keys(NOT_TYPECLASSES).map(inBuild),
       ...Object.keys(NOT_TYPECLASSES_IN_BUILDS),
@@ -422,19 +422,9 @@ describe("the instances that typesugar's packages declare", () => {
     expect(names(true)).toEqual(["tagged", "longTagged"]);
   });
 
-  /** Two for one type, which `summon` refuses to choose from. The file imports the one it means by name. */
-  const TWO_FOR_ONE_TYPE: Record<string, string[]> = {
-    sql: [
-      "string: stringMeta, uuidMeta",
-      "number: intMeta, numberMeta",
-      "Date: dateMeta, dateOnlyMeta",
-    ],
-  };
-
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
     ["std", 71],
-    ["sql", 10],
     ["effect", 6],
     ["fp", 5],
     ["math", 6],
@@ -446,7 +436,9 @@ describe("the instances that typesugar's packages declare", () => {
     const packages = ours
       .filter(({ id, tagged }) => tagged && exported.has(inBuild(id)))
       .map(({ id }) => id.split("/")[1]);
-    expect([...new Set(packages)].sort()).toEqual(SUMMONED.map(([pkg]) => pkg).sort());
+    // sql's are members of `Get`, `Put` and `Meta`, or for a driver's own types: see its found-instances.test.ts.
+    const checked = [...SUMMONED.map(([pkg]) => pkg), "sql"];
+    expect([...new Set(packages)].sort()).toEqual(checked.sort());
   });
 
   it.each(SUMMONED)(
@@ -460,22 +452,8 @@ describe("the instances that typesugar's packages declare", () => {
       );
       expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
       const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
-      const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
-      expect(errors).toEqual(
-        twice.map((two) => {
-          const [type, names] = two.split(": ");
-          const both = names.split(", ").map((name) => `${name} \\("@typesugar/${pkg}"\\)`);
-          return expect.stringMatching(
-            `\\[TS9052\\] .*\n.*${both.join(" and ")} are both for ${type}`
-          );
-        })
-      );
-      const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
-      expect(found).toEqual(
-        Object.fromEntries(
-          tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
-        )
-      );
+      expect(errors).toEqual([]);
+      expect(found).toEqual(Object.fromEntries(tagged.map(({ name }) => [name, name])));
     }
   );
 });
