@@ -283,13 +283,29 @@ function orderOf<C, O>(c: C, O: Ordered<C, O> = implicit()): O { return O.order(
 class Animal { name = "a" }
 class Dog extends Animal { bark = 1 }
 const set = new Set<number>(), dogs = new Set<Dog>(), map = new Map([["a", 1]]);
+declare function log(a: string): void;
+declare function log(a: number): void;
+declare function same<T>(a: T): T;
+type Handler<Args extends unknown[]> = (...args: Args) => void;
+declare const onNumber: Handler<[number]>, onText: Handler<[string]>;
+/** @typeclass */ interface Holds<C, O> { holds(c: C, o: O): void }
+/** @impl */ function setRecord<A>(): Holds<Set<A>, Record<string, A>> { return { holds: () => {} }; }
+/** @impl */ function listBox<A>(): Holds<A[], { value: A }> { return { holds: () => {} }; }
+/** @impl */ function mapHandler<K, V>(): Holds<Map<K, V>, Handler<[K, V]>> { return { holds: () => {} }; }
+function hold<C, O>(c: C, o: O, H: Holds<C, O> = implicit()): void { H.holds(c, o); }
 declare const byText: Order<string>, byNumber: Order<number>;
-export const used = [put, putAll, each, getOr, sorted, orderOf, setSink, mapGet, setBy, setOrder, dogs];
+export const used = [put, putAll, each, getOr, sorted, orderOf, hold, setSink, mapGet, setBy, setOrder, dogs];
+export const instances = [setRecord, listBox, mapHandler];
 `;
   it.each([
     [`put(set, "text");`, "`string` where `setSink()` has `number`"],
     [`putAll(set, ["text"]);`, "`string` where `setSink()` has `number`"],
     ["each(set, (a: string) => {});", "`string` where `setSink()` has `number`"],
+    ["each(set, onText);", "`string` where `setSink()` has `number`"],
+    [
+      `hold(map, (k: number) => {});`,
+      "`(k: number) => void` where `mapHandler()` has `Handler<[K, V]>`",
+    ],
     [`getOr(map, "a", "x");`, "`string` where `mapGet()` has `number`"],
     ["getOr(map, 7, 1);", "`number` where `mapGet()` has `string`"],
     ["sorted(set, byText);", "`Order<string>` where `setBy()` has `Order<A>`"],
@@ -306,10 +322,22 @@ export const used = [put, putAll, each, getOr, sorted, orderOf, setSink, mapGet,
   it.each([
     "put(set, 1); putAll(set, []); each(set, (a: string | number) => {}); sorted(set, byNumber);",
     `getOr(map, "a", null); getOr(map, "a", undefined);`,
+    // Functions whose types only TypeScript can compare.
+    "each(set, log); each(set, (...xs: number[]) => {}); each(set, same);",
+    "each(set, (...xs: (string | number)[]) => {}); each(set, onNumber);",
+    "hold(map, (k: string, v: number) => {}); hold(map, (...all: (string | number)[]) => {});",
+    "hold(set, { toString: () => 'a' } as { toString(): string });",
+    "hold([1 as number | undefined], {} as { value: unknown });",
     "put(dogs, new Animal());",
     "const order: Order<number> = orderOf(set); order;",
   ])("isn't one: %s", (code) => {
     expect(errorsOf(SINKS + code)).toEqual([]);
+  });
+
+  it("is TypeScript's own error where it has one", () => {
+    const errors = errorsOf(`${SINKS}const order: number = orderOf(set); order;`);
+    expect(errors, errors.join("\n")).toHaveLength(1);
+    expect(errors[0]).toContain("is not assignable to type 'number'");
   });
 });
 

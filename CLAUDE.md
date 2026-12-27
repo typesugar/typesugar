@@ -132,17 +132,17 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   `= implicit()` parameter is for the type arguments TypeScript infers for the
   call, and a checker infers them only for calls in its own program: it knows no method `same`,
   and can't be asked about a call the transformer builds. It is every extension call, because the
-  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other files. An AST
-  rewrite would have to redo
-  TypeScript's inference (built once, in 2026-12, and dropped: it gave other instances than the
-  function call for some calls). It moves the user's own text and adds only the function's name,
-  the brackets and the comma, a test for a `?.` (`chain-start.ts`), and an import for a method of
-  an `@opaque` type or for an instance. For the same reason it adds the instance that says a type which nothing else in
-  a call does: `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). Each round chooses
-  that again from the call's arguments and place (`deciding-instances.ts`), never from the instance
-  that is written there, so the order of the rounds doesn't matter. It finds the calls in the AST and
-  types of the program before. A macro that
-  shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
+  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other
+  files. An AST rewrite would have to redo TypeScript's inference (built once, in 2026-12, and
+  dropped: it gave other instances than the function call for some calls). It moves the user's own
+  text and adds only the function's name, the brackets and the comma, a test for a `?.`
+  (`chain-start.ts`), and an import for a method of an `@opaque` type or for an instance. For the
+  same reason it adds the instance that says a type which nothing else in a call does:
+  `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). Each round chooses that again
+  from the call's arguments and place (`deciding-instances.ts`), never from the instance that is
+  written there, so the order of the rounds doesn't matter. It finds the calls in the AST and
+  types of the program before. A macro that shows its argument to the user asks for
+  `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
 

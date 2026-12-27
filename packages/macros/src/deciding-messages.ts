@@ -14,7 +14,9 @@ import {
 } from "./implicit-params.js";
 import { findDeciding, type Found, foundText } from "./instance-lookup.js";
 import { knownType } from "./later-types.js";
+import { isTypeReference } from "./same-type.js";
 import { matchTypeParameters, typeclassArguments } from "./type-arguments.js";
+import { matchHead } from "./type-matching.js";
 
 /** A call, and the instance found for a parameter of its function. */
 export interface DecidedCall {
@@ -85,7 +87,7 @@ export function reportRefusedCall(
   const decided = { call, param, request, found };
   const own = typesOf(ctx, decided);
   const other =
-    otherArgument(ctx, decided, own, isOther(checker)) ??
+    findOther(checker, decided, own, argumentsOf(checker, decided), isOther(checker)) ??
     (refused && otherOpenType(ctx, decided, own)) ??
     atCall;
   if (!other) return false;
@@ -102,25 +104,27 @@ export function reportRefusedCall(
 export function reportOtherType(ctx: MacroContext, decided: DecidedCall): boolean {
   const { typeChecker: checker } = ctx;
   const { call, found, request } = decided;
-  if (!found.instance.resolved.generic) return false;
+  const { generic } = found.instance.resolved;
+  if (!generic || isMadeForCall(ctx, decided)) return false;
   const own = typesOf(ctx, decided);
   const canGo = (a: ts.Type, b: ts.Type) => checker.isTypeAssignableTo(a, b);
   /** TypeScript adds a `null` to the type, and takes a wider one, as it does with a constant. */
   const isUnrelated = (type: ts.Type, given: ts.Type): boolean => {
+    if (isUnknown(given)) return false;
     const said = checker.getNonNullableType(checker.getBaseTypeOfLiteralType(given));
     return !canGo(said, type) && !canGo(type, said);
   };
   const isAnother: IsOther = ({ type, isOpen }, said) => {
     if (!isOpen) return isUnrelated(type, said);
-    let isAnother = false;
-    matchTypeParameters(checker, type, said, (parameter, part) => {
-      const bound = found.bound?.get(parameter);
-      isAnother ||= !!part && !!bound && isUnrelated(bound, part);
-    });
-    return isAnother;
+    return [...partsOf(checker, type, checker.getNonNullableType(said), generic.params)].some(
+      ([parameter, part]) => {
+        const bound = found.bound?.get(parameter);
+        return !!bound && isUnrelated(bound, part);
+      }
+    );
   };
-  let other =
-    otherArgument(ctx, decided, own, isAnother) ?? otherPlace(ctx, decided, own, isAnother);
+  const places = [...argumentsOf(checker, decided), ...placeOfResult(checker, decided)];
+  let other = findOther(checker, decided, own, places, isAnother);
   if (!other) {
     // So can a type argument.
     const said = request.wanted.map(({ type }) => type);
@@ -128,11 +132,66 @@ export function reportOtherType(ctx: MacroContext, decided: DecidedCall): boolea
     if (index > 0) other = { at: call, said: said[index]!, has: own[index].type };
   }
   if (!other) return false;
-  const args: readonly ts.Expression[] = call.arguments ?? [];
-  // An error of TypeScript's already.
-  if (refusedArgument(checker, call, args.indexOf(other.at))) return false;
+  if (isRefused(checker, call, other.at)) return false;
   emitOtherType(ctx, decided, own, other);
   return true;
+}
+
+/** Has TypeScript an error of its own for `at`: an argument of `call`, or the call in its place? */
+function isRefused(checker: ts.TypeChecker, call: FillableCall, at: ts.Expression): boolean {
+  if (at !== call) {
+    const args: readonly ts.Expression[] = call.arguments ?? [];
+    return refusedArgument(checker, call, args.indexOf(at)) !== undefined;
+  }
+  const place = checker.getContextualType(call);
+  return !!place && !checker.isTypeAssignableTo(checker.getTypeAtLocation(call), place);
+}
+
+/**
+ * What `said` has in the place of each type parameter of `own`, a type of the instance: `string` for the
+ * `A` of `Order<A>`, given an `Order<string>`. Nothing where `said` is neither that generic type nor one
+ * that extends it, and they aren't two plain functions: only TypeScript can compare any others.
+ */
+function partsOf(
+  checker: ts.TypeChecker,
+  own: ts.Type,
+  said: ts.Type,
+  params: readonly ts.Type[]
+): ReadonlyMap<ts.Type, ts.Type> {
+  const parts = new Map<ts.Type, ts.Type>();
+  if (matchHead(checker, own, said, params, parts)) return parts;
+  parts.clear();
+  const isPlainFunction = (type: ts.Type) => type.getCallSignatures().length === 1;
+  if (extendsTarget(checker, said, own) || (isPlainFunction(own) && isPlainFunction(said))) {
+    matchTypeParameters(checker, own, said, (parameter, part) => {
+      if (part) parts.set(parameter, part);
+    });
+  }
+  return parts;
+}
+
+/** Is `type` of a class or interface that extends the one of `base`, whatever their type arguments? */
+function extendsTarget(checker: ts.TypeChecker, type: ts.Type, base: ts.Type): boolean {
+  const targetOf = (t: ts.Type) => (isTypeReference(t) ? t.target : t);
+  const target = targetOf(type);
+  if (!target.isClassOrInterface()) return false;
+  return checker
+    .getBaseTypes(target)
+    .some((t) => targetOf(t) === targetOf(base) || extendsTarget(checker, t, base));
+}
+
+/**
+ * Did TypeScript make the generic instance in the call for the types that it is found for? Then it has
+ * checked what `setSink<number>()` would give there.
+ */
+function isMadeForCall({ typeChecker: checker }: MacroContext, decided: DecidedCall): boolean {
+  const { call, param, request, found } = decided;
+  const { generic } = found.instance.resolved;
+  const arg = call.arguments?.[valueParameters(param.parent).indexOf(param)];
+  if (!generic || !found.bound || !arg) return false;
+  const [made] = typeclassArguments(checker, checker.getTypeAtLocation(arg), request.typeclass);
+  const { head, params } = generic;
+  return !!made && matchHead(checker, head.type, made, params, new Map(found.bound));
 }
 
 function emitOtherType(
@@ -176,7 +235,9 @@ function otherOpenType(
   decided: DecidedCall,
   own: readonly OwnType[]
 ): OtherType | undefined {
-  const argument = otherArgument(ctx, decided, own, ({ isOpen }) => !!isOpen);
+  const { typeChecker: checker } = ctx;
+  const places = argumentsOf(checker, decided);
+  const argument = findOther(checker, decided, own, places, ({ isOpen }) => !!isOpen);
   if (argument) return argument;
   const { call, request } = decided;
   const said = request.wanted.map(({ type }) => type);
@@ -216,48 +277,49 @@ const isOther =
     !isOpen &&
     !(taken ? checker.isTypeAssignableTo(type, said) : checker.isTypeAssignableTo(said, type));
 
-/** The argument with another type than the instance has. */
-function otherArgument(
-  { typeChecker: checker }: MacroContext,
-  { call, param, request }: DecidedCall,
+/** A place in a call, with its type in the function's declaration and the one that the call has there. */
+interface Place {
+  readonly at: ts.Expression;
+  readonly declared: ts.Type;
+  readonly actual: ts.Type;
+}
+
+function argumentsOf(checker: ts.TypeChecker, { call, param }: DecidedCall): readonly Place[] {
+  const params = valueParameters(param.parent);
+  const places: Place[] = [];
+  for (const [i, at] of writtenArguments(call).entries()) {
+    const written = params[i]?.type;
+    if (!written || ts.isSpreadElement(at)) break;
+    const declared = checker.getTypeFromTypeNode(written);
+    places.push({ at, declared, actual: checker.getTypeAtLocation(at) });
+  }
+  return places;
+}
+
+/** The place that the result goes to, if that has a type: `const n: number = …`. */
+function placeOfResult(checker: ts.TypeChecker, { call, param }: DecidedCall): readonly Place[] {
+  const actual = checker.getContextualType(call);
+  const declared = checker.getSignatureFromDeclaration(param.parent)?.getReturnType();
+  return actual && declared ? [{ at: call, declared, actual }] : [];
+}
+
+/** The first of `places` with another type than the instance has. */
+function findOther(
+  checker: ts.TypeChecker,
+  { request }: DecidedCall,
   own: readonly OwnType[],
+  places: readonly Place[],
   isAnother: IsOther
 ): OtherType | undefined {
-  const params = valueParameters(param.parent);
-  for (const [i, at] of writtenArguments(call).entries()) {
-    const declared = params[i]?.type;
-    if (!declared || ts.isSpreadElement(at)) break;
+  for (const { at, declared, actual } of places) {
     let other: OtherType | undefined;
-    matchTypeParameters(
-      checker,
-      checker.getTypeFromTypeNode(declared),
-      checker.getTypeAtLocation(at),
-      (parameter, said, taken) => {
-        const has = own[request.declared.indexOf(parameter)];
-        if (said && has && isAnother(has, said, !!taken)) other ??= { at, said, has: has.type };
-      }
-    );
+    matchTypeParameters(checker, declared, actual, (parameter, said, taken) => {
+      const has = own[request.declared.indexOf(parameter)];
+      if (said && has && isAnother(has, said, !!taken)) other ??= { at, said, has: has.type };
+    });
     if (other) return other;
   }
   return undefined;
-}
-
-/** The place that the result goes to, if that has another type than the instance (`const n: number = …`). */
-function otherPlace(
-  { typeChecker: checker }: MacroContext,
-  { call, param, request }: DecidedCall,
-  own: readonly OwnType[],
-  isAnother: IsOther
-): OtherType | undefined {
-  const place = checker.getContextualType(call);
-  const result = checker.getSignatureFromDeclaration(param.parent)?.getReturnType();
-  if (!place || !result) return undefined;
-  let other: OtherType | undefined;
-  matchTypeParameters(checker, result, place, (parameter, said, taken) => {
-    const has = own[request.declared.indexOf(parameter)];
-    if (said && has && isAnother(has, said, !!taken)) other ??= { at: call, said, has: has.type };
-  });
-  return other;
 }
 
 function isUnknown(type: ts.Type | undefined): boolean {

@@ -625,15 +625,9 @@ export function implicitRequests(
       });
     }
     if (types.includes(actual)) return undefined;
-    const goes = (from: ts.Type, to: ts.Type) => checker.isTypeAssignableTo(from, to);
-    const same = types.find((type) => goes(type, actual) && goes(actual, type));
-    if (same || !isFirst) return same;
-    const { Any, Unknown, Never } = ts.TypeFlags;
-    // An empty `[]` gets its type from the rest of the call.
-    if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
-    const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
-    const widest = bases.find((type) => bases.every((other) => goes(other, type)));
-    return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
+    return (
+      sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
+    );
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
@@ -708,6 +702,32 @@ export function implicitRequests(
       type && { typeclass, wanted: [{ ...first, type }, ...rest], declared, target, passed, given }
     );
   };
+}
+
+/** The one of `types` that is as good as `actual`: each can be passed for the other. */
+function sameShape(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  return types.find(
+    (type) => checker.isTypeAssignableTo(type, actual) && checker.isTypeAssignableTo(actual, type)
+  );
+}
+
+/** What `types`, those of a call's arguments, are together, if `actual` is more than that. */
+function narrower(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  const { Any, Unknown, Never } = ts.TypeFlags;
+  // An empty `[]` gets its type from the rest of the call.
+  if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
+  const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
+  const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
+  const widest = bases.find((type) => bases.every((other) => goes(other, type)));
+  return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 
 /** Is `arg` a new collection (`new Set()`), whose `unknown` is for want of a value? */
