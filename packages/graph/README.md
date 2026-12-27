@@ -31,6 +31,14 @@ shortestPath(g, "task-a", "task-d");
 The algorithms also run on [graphology](https://graphology.github.io)'s graphs, with `import "@typesugar/graph/graphology"`, and
 on a graph type of your own, with one instance of `GraphLike`.
 
+## Setup: the Transformer
+
+`topoSort(g)` and the other algorithms need [typesugar's transformer](https://typesugar.org/getting-started/), which fills in how to read the graph and compare
+its nodes. Without it the call compiles, and throws when it runs: `implicit() requires the typesugar transformer`.
+
+- **To have the build fail instead**, make `import "typesugar/required";` the file's first import.
+- **To do without the transformer**, pass the instances: `topoSort(g, graphLike(), eqString, hashString)`. The guide [lists them](https://typesugar.org/guides/graph#instances-by-hand).
+
 ## Documentation
 
 - [Graph Algorithms guide](https://typesugar.org/guides/graph) — full reference
