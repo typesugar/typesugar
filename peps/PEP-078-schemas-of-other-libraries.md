@@ -195,7 +195,7 @@ Measured on the branch of PEP-073's Wave 1 (#332), for a goal `Schema<ZodObject<
 
 So even an instance per library wouldn't work: Zod has a class for each kind of schema.
 
-PEP-076 takes all three of these. The first and the last are built, the second is its Wave 3:
+PEP-076 takes all three of these. They are its Waves 1 to 3:
 
 1. **An instance for every type that meets a bound**, the third row. TS9012's reason holds only for a parameter without a constraint. Checking a constraint is one question to the checker, whether the type is assignable to it, and makes no new type. Such an instance is less specific than any that names a type, so the named one wins. Rust writes it `impl<T: Std> Schema for T`.
 2. **A second parameter that the instance decides**, the last row. typesugar chooses the instance and writes it into the call before the program is made. TypeScript then infers `A` from it, so superstruct, io-ts and TypeBox get their types too. The default `A = Output<S>` stays for an editor without our plugin.

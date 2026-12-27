@@ -189,7 +189,7 @@ export function oneOf<A>(): Schema<OneOf<A>, A> {
 }
 type Size = "s" | "m";
 const size: OneOf<Size> = { values: ["s", "m"] };
-export const read = (data: unknown): Size => parse<OneOf<Size>, Size>(size, data);
+export const read = (data: unknown): Size => parse(size, data);
 export const byHand = (data: unknown): Size => parse(size, data, oneOf<Size>());`,
     none: `import "typesugar/required";
 import { parse } from "@typesugar/validate";

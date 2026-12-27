@@ -249,10 +249,10 @@ export function oneOf<A>(): Schema<OneOf<A>, A> {
 
 type Size = "s" | "m";
 const size: OneOf<Size> = { values: ["s", "m"] };
-const chosen = parse<OneOf<Size>, Size>(size, data); // Size
+const chosen = parse(size, data); // Size
 ```
 
-`parse` can't work out the result's type for such a schema, so the call says it.
+The instance decides the type of the result. An editor without typesugar's plugin shows `unknown` for it.
 
 ## Zero-Cost
 
