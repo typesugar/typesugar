@@ -280,9 +280,13 @@ export interface WantedArgument {
    * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    * `"written"`: someone wrote it, as a type argument or in the type of the parameter to fill.
-   * `"summon"`: the same, in `summon<Conv<Date, "a">>()`. Nothing compares what that gives with it.
    */
-  readonly by: "call" | "any" | "nothing" | "written" | "summon";
+  readonly by: "call" | "any" | "nothing" | "written";
+  /**
+   * TypeScript won't compare the instance with the type, as it does for an argument, so it has to be
+   * this type: in `summon<Conv<Date, "a">>()`, and in a line that a message suggests.
+   */
+  readonly unchecked?: boolean;
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
   /**
@@ -434,7 +438,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || by === "written" || by === "summon";
+  const isOpen = by === "nothing" || by === "written";
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
