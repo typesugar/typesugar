@@ -462,8 +462,6 @@ yield: ({ user, config });
 // Effect.map(Effect.all([getUser(id), getConfig()]), ([user, config]) => ({ user, config }))
 ```
 
----
-
 `seq:` works the same way over four more of Effect's types:
 
 | Type     | A step takes      | It stops at      |

@@ -8,80 +8,30 @@
  * arity in Effect 3" bugs; these do.
  */
 import { describe, it, expect } from "vitest";
-import * as path from "path";
 import * as ts from "typescript";
 import { createRequire } from "module";
 import { Effect, Either, Exit } from "effect";
 import "../src/macros.js";
-// @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
-import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
+import { runEmitted, singleFilePipeline } from "./shared-pipeline.js";
 
-const FILE = path.resolve(__dirname, "../__effect_e2e_input.ts");
 const req = createRequire(import.meta.url);
+const { expand, typeErrors } = singleFilePipeline("__effect_e2e_input.ts", {
+  target: ts.ScriptTarget.Latest,
+  esModuleInterop: true,
+  strict: false,
+  noImplicitAny: false,
+  skipDefaultLibCheck: true,
+});
 
-let source = "";
-/**
- * One pipeline for the whole file. Each case replaces the text of the same
- * input and gets a new Program, which reuses the parsed lib and `effect`
- * declarations of the one before.
- */
-const pipeline = new TransformationPipeline(
-  {
-    target: ts.ScriptTarget.Latest,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    esModuleInterop: true,
-    strict: false,
-    noImplicitAny: false,
-    skipLibCheck: true,
-    skipDefaultLibCheck: true,
-  },
-  [FILE],
-  {
-    readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
-    fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-  }
-);
-
-interface Expanded {
-  code: string;
-  errors: string[];
-  warnings: string[];
-}
-
-function expand(src: string): Expanded {
-  source = src;
-  pipeline.invalidate(FILE);
-  const r = pipeline.transform(FILE);
-  const diags: any[] = r.diagnostics ?? [];
-  const msg = (d: any) => String(d.message ?? d.messageText);
-  return {
-    code: r.code,
-    errors: diags.filter((d) => d.severity === "error").map(msg),
-    warnings: diags.filter((d) => d.severity === "warning").map(msg),
-  };
-}
-
-/** Transpile the emitted TS to CJS and run it against the real `effect`; returns its exports. */
+/** Run the emitted code against the real `effect`, whose placeholders it must not need. */
 function run(code: string, globals: Record<string, unknown> = {}): Record<string, any> {
-  const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
   const require = (id: string) => {
     if (id === "effect") return req("effect");
     if (id === "@typesugar/effect" || id === "@typesugar/effect/syntax/do") return {};
     throw new Error("unexpected require: " + id);
   };
-  const names = Object.keys(globals);
-  new Function("require", "module", "exports", ...names, js)(
-    require,
-    mod,
-    mod.exports,
-    ...names.map((n) => globals[n])
-  );
-  return mod.exports;
+  return runEmitted(code, require, globals);
 }
 
 // ============================================================================
@@ -241,15 +191,6 @@ export const app = layerMake<A>(
 });
 
 describe("layerMake<R>() and resolveLayer<R>() are typed as a Layer before expansion", () => {
-  /** The type errors of `src` as written, which is what the default check reports. */
-  function typeErrors(src: string): string[] {
-    source = src;
-    pipeline.invalidate(FILE);
-    const program: ts.Program = pipeline.getProgram();
-    return program
-      .getSemanticDiagnostics(program.getSourceFile(FILE))
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-  }
   const program = (layer: string) => `
 import { Effect, Layer, Context } from "effect";
 import { layerMake, resolveLayer } from "./src/index.js";

@@ -23,49 +23,19 @@ import {
 } from "effect";
 import "../src/macros.js";
 import { numericEffectBigDecimal } from "../src/index.js";
-// @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
-import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
+import { runEmitted, singleFilePipeline } from "./shared-pipeline.js";
 
-const FILE = path.resolve(__dirname, "../__effect_instances_input.ts");
 const req = createRequire(import.meta.url);
-
-let source = "";
-/** One pipeline for the file: each case gets a new Program that reuses the parsed declarations. */
-const pipeline = new TransformationPipeline(
-  {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    skipLibCheck: true,
-  },
-  [FILE],
-  {
-    readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
-    fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-  }
-);
-
-function expand(src: string): { code: string; problems: string[] } {
-  source = src;
-  pipeline.invalidate(FILE);
-  const r = pipeline.transform(FILE);
-  const problems = (r.diagnostics ?? [])
-    .filter((d: any) => d.severity === "error" || d.severity === "warning")
-    .map((d: any) => String(d.message ?? d.messageText));
-  return { code: r.code, problems };
-}
+const { expand } = singleFilePipeline("__effect_instances_input.ts", {
+  target: ts.ScriptTarget.ES2022,
+  strict: true,
+});
 
 /** Run the program, which must expand without an error or a warning, and return its exports. */
 function run(src: string): Record<string, any> {
-  const { code, problems } = expand(src);
-  expect(problems).toEqual([]);
-  const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  new Function("require", "module", "exports", js)(req, mod, mod.exports);
-  return mod.exports;
+  const { code, errors, warnings } = expand(src);
+  expect([...errors, ...warnings]).toEqual([]);
+  return runEmitted(code, req);
 }
 
 const operators = `
@@ -232,11 +202,11 @@ export const ok = seq: { a << Maybe.some(1); b << Maybe.some(a + 1); } yield: { 
   });
 
   it("names the import that is missing, not the one for fp's Option", () => {
-    const { problems } = expand(`import "@typesugar/std/syntax/do";
+    const { errors } = expand(`import "@typesugar/std/syntax/do";
 import { Option } from "effect";
 export const a = seq: { x << Option.some(1); } yield: x;
 `);
-    expect(problems.join("\n")).toContain('import "@typesugar/effect/syntax/do";');
+    expect(errors.join("\n")).toContain('import "@typesugar/effect/syntax/do";');
   });
 });
 
