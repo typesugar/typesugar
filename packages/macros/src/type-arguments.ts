@@ -5,7 +5,8 @@
  */
 
 import * as ts from "typescript";
-import { isSameType, isTypeReference, membersOf } from "./same-type.js";
+import { isSameType, isTypeReference } from "./same-type.js";
+import type { Fit } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -44,13 +45,14 @@ export function mentions(
   return parts.some((part) => mentions(checker, part, flags, depth + 1));
 }
 
-/** Is `unknown` anywhere in `type`: in a type argument, a property or a signature? */
-export function holdsUnknown(
+/** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
+export function holds(
   checker: ts.TypeChecker,
   type: ts.Type,
+  flags: ts.TypeFlags,
   seen = new Set<ts.Type>()
 ): boolean {
-  if (type.flags & ts.TypeFlags.Unknown || seen.size > 100) return true;
+  if (type.flags & flags || seen.size > 100) return true;
   if (seen.has(type) || hasNoTypeParameters(type)) return false;
   seen.add(type);
   const signatures = type.getCallSignatures();
@@ -64,7 +66,7 @@ export function holdsUnknown(
           ...signatures.map((s) => s.getReturnType()),
           ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
         ];
-  return parts.some((part) => holdsUnknown(checker, part, seen));
+  return parts.some((part) => holds(checker, part, flags, seen));
 }
 
 /** Does `type` depend on a type parameter? No instance is declared for such a type. */
@@ -112,32 +114,19 @@ export function matchTypeParameters(
     reported = true;
     report(...said);
   };
-  const walk = (
-    d: ts.Type | undefined,
-    a: Actual,
-    inwards = taken,
-    whole = a,
-    at = depth + 1
-  ): void => {
+  const walk = (d: ts.Type | undefined, a: Actual, inwards = taken, whole = a): void => {
     if (!d) return;
     const own: typeof report = (parameter, type, into, itsWhole) =>
       say(parameter, type, into, parameter === d ? whole : itsWhole);
-    matchTypeParameters(checker, d, any ?? a, own, inwards, at, within, notFollowed);
+    matchTypeParameters(checker, d, any ?? a, own, inwards, depth + 1, within, notFollowed);
   };
   if (declared.isUnionOrIntersection()) {
     const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
     const members = declared.types.filter((t) => !(t.flags & nullish));
-    // Of `A | string` against `number | string`, which member is `A`'s isn't known. `Yield<A>`
-    // is opposite the one other `Yield`.
-    const opposite = (member: ts.Type): Actual => {
-      if (!actual) return actual;
-      if (members.length === 1) return checker.getNonNullableType(actual);
-      const same = membersOf(actual).filter(
-        (t) => isTypeReference(t) && isTypeReference(member) && t.target === member.target
-      );
-      return same.length === 1 ? same[0] : undefined;
-    };
-    for (const member of members) walk(member, opposite(member), taken, actual, depth);
+    // Of `A | string` against `number | string`, which member is `A`'s isn't known.
+    const own =
+      members.length === 1 && actual ? checker.getNonNullableType(actual) : actual && undefined;
+    for (const member of members) walk(member, own, taken, actual);
     return;
   }
   if (isTypeReference(declared)) {
@@ -178,14 +167,6 @@ function hasNoTypeParameters(type: ts.Type): boolean {
   return !!(type.flags & object && type.symbol?.flags & named) && !isTypeReference(type);
 }
 
-/** The property of `type` that has the name of `property`. `getProperty` doesn't know `[Symbol.iterator]`. */
-export function sameProperty(type: ts.Type, property: ts.Symbol): ts.Symbol | undefined {
-  const { name, escapedName } = property;
-  return name.startsWith("__@")
-    ? type.getProperties().find((p) => p.escapedName === escapedName)
-    : type.getProperty(name);
-}
-
 /** {@link matchTypeParameters} for what two types' call signatures and properties hold. */
 function matchMembers(
   checker: ts.TypeChecker,
@@ -206,15 +187,13 @@ function matchMembers(
   });
   if (signatures.length > 0) return;
   for (const property of declared.getProperties()) {
-    const own = actual && sameProperty(actual, property);
+    const own = actual?.getProperty(property.name);
     walk(checker.getTypeOfSymbol(property), own ? checker.getTypeOfSymbol(own) : missing);
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    // An object literal's type has no index signature, only its properties: for a number, `0` and `1`.
-    const isKey = ({ name }: ts.Symbol): boolean =>
-      !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
-    const first = own ? undefined : actual?.getProperties().find(isKey);
+    // An object literal's type has no index signature, only its properties.
+    const [first] = own || !actual ? [] : actual.getProperties();
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
 }
@@ -431,6 +410,32 @@ export function instanceArgumentFits(
     }
   }
   return own.every((use) => same(use.type));
+}
+
+/** How well an instance fits one of the second and later types: `read` is what it has for it. */
+export function otherFit(
+  checker: ts.TypeChecker,
+  read: readonly ts.Type[],
+  uses: () => TypeParameterUses | undefined,
+  wanted: WantedArgument
+): Fit | undefined {
+  const isFor = (asked: WantedArgument, exact: boolean): boolean =>
+    instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
+  const wide = widened(checker, wanted);
+  if (isFor(wanted, true)) return 3;
+  if (isFor(wide, true)) return 2;
+  return isFor(wide, false) || isFor(wanted, false) ? 1 : undefined;
+}
+
+/**
+ * A literal argument infers a literal type, which instances rarely name. An
+ * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
+ * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
+ */
+export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
+  const { type, by } = wanted;
+  const isOpen = by === "nothing" || by === "written";
+  return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
 /**

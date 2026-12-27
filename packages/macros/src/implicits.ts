@@ -91,7 +91,7 @@ import {
   mentionsTypeParameter,
   namesType,
   isEmptyValue,
-  holdsUnknown,
+  holds,
   servesFor,
   typeclassArguments,
   typeParameterUses,
@@ -583,7 +583,7 @@ function implicitRequests(
     if (!own.includes(parameter)) return false;
     const { by, from, complete } = evidence(parameter);
     if (by !== "call" || !complete) return false;
-    const holds = ({ declared, arg }: Evidence["from"][number]): boolean => {
+    const hasUnknown = ({ declared, arg }: Evidence["from"][number]): boolean => {
       if (isEmptyNew(arg)) return false;
       const type = checker.getTypeAtLocation(arg);
       const there = new Set<ts.Type | null | undefined>();
@@ -591,9 +591,9 @@ function implicitRequests(
         if (p === parameter && !taken) there.add(t);
       });
       if ([...there].some((t) => t && t.flags & Unknown)) return true;
-      return (there.size === 0 || there.has(undefined)) && holdsUnknown(checker, type);
+      return (there.size === 0 || there.has(undefined)) && holds(checker, type, Unknown);
     };
-    return !!(actual.flags & Never) || !from.some(holds);
+    return !!(actual.flags & Never) || !from.some(hasUnknown);
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
