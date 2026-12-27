@@ -329,7 +329,7 @@ describe("what a macro package exports, however it declares it", () => {
     }
     for (const other of [
       "declare const x: { when(c: string): void }",
-      "const x = main ? settings : { when(c: string) {} }",
+      "const x = Date.now() ? settings : { when(c: number) {} }",
       "const x = { ...settings, when(c: string) {} }",
     ]) {
       expect(settings(declarations, main(other), "x.when").found).toBeUndefined();
