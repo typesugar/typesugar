@@ -19,6 +19,7 @@ import {
   hasImplicitParams,
   implTagOf,
   transformImplicitsCall,
+  type FillableCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   SpecializationCache,
@@ -104,6 +105,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  forgetFoundFor,
   commentPlaceholderFor,
 } from "./import-resolution.js";
 
@@ -322,7 +324,9 @@ class MacroTransformer {
     private ctx: MacroContextImpl,
     private verbose: boolean,
     private expansionTracker?: ExpansionTracker
-  ) {}
+  ) {
+    forgetFoundFor(ctx.sourceFile);
+  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
@@ -527,7 +531,7 @@ class MacroTransformer {
     return (name) => isInIt(name) && !isReferenced(name);
   }
 
-  private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
+  private tryTransformImplicitsCall(node: FillableCall): ts.Expression | undefined {
     const currentScope = this.getCurrentImplicitScope();
     const result = transformImplicitsCall(this.ctx, node, currentScope);
     if (result) {
@@ -797,7 +801,7 @@ class MacroTransformer {
         ts.isFunctionExpression(node) ||
         ts.isMethodDeclaration(node) ||
         ts.isConstructorDeclaration(node)) &&
-      hasImplicitParams(node)
+      hasImplicitParams(node, this.ctx.typeChecker)
     ) {
       return this.visitImplicitParamsFunction(node);
     }
@@ -1597,6 +1601,11 @@ class MacroTransformer {
       if (chainResult !== undefined) {
         return chainResult;
       }
+    }
+
+    if (ts.isNewExpression(node)) {
+      const implicitsResult = this.tryTransformImplicitsCall(node);
+      if (implicitsResult !== undefined) return implicitsResult;
     }
 
     if (ts.isCallExpression(node)) {
@@ -2420,7 +2429,8 @@ class MacroTransformer {
           this.ctx.sourceFile,
           exported,
           name,
-          "expression"
+          "expression",
+          bindings.name
         );
         return macro ? { macro: macro as ExpressionMacro, namespaceSymbol } : undefined;
       } catch (error) {

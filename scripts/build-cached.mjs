@@ -8,12 +8,13 @@
  * the lockfile, what pnpm installed, every package's manifest, Node's version and the variables that change the output.
  * It is off in CI, so a release never uses it, and with TYPESUGAR_BUILD_CACHE=0. TYPESUGAR_BUILD_CACHE_DIR moves it.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeStamp, sourceFiles, sourceStamp, writeStamp } from "./source-stamp.mjs";
 
 const root = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const packageDir = fs.realpathSync(process.cwd());
@@ -36,16 +37,6 @@ const MAX_ENTRIES = 400;
 const isOutputVariable = (name) =>
   name === "NODE_ENV" ||
   (name.startsWith("TYPESUGAR_") && !name.startsWith("TYPESUGAR_BUILD_CACHE"));
-
-/** Files git tracks or would track, under some paths of the repository. */
-function sourceFiles(...paths) {
-  const listed = execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...paths],
-    { cwd: root, encoding: "utf-8", maxBuffer: 1 << 28 }
-  );
-  return [...new Set(listed.split("\0"))].filter(Boolean);
-}
 
 function builtFiles(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -95,6 +86,7 @@ function cacheKey() {
   const dependencies = dependencyDirs(packages, packageDir);
   const files = new Set([
     ...sourceFiles(
+      root,
       "scripts",
       "package.json",
       "pnpm-lock.yaml",
@@ -102,8 +94,8 @@ function cacheKey() {
       ".npmrc",
       ":(glob)tsconfig*.json"
     ),
-    ...sourceFiles(":(glob)packages/*/package.json"),
-    ...sourceFiles(...[packageDir, ...dependencies].map((dir) => path.relative(root, dir))),
+    ...sourceFiles(root, ":(glob)packages/*/package.json"),
+    ...sourceFiles(root, ...[packageDir, ...dependencies].map((dir) => path.relative(root, dir))),
     ...dependencies.flatMap((dir) => builtFiles(path.join(dir, "dist"))),
   ]);
   const hash = createHash("sha256");
@@ -161,27 +153,31 @@ function prune() {
 }
 
 function build() {
+  removeStamp(packageDir);
   const { status } = spawnSync(command, { cwd: packageDir, stdio: "inherit", shell: true });
   return status ?? 1;
+}
+
+/** Leaves the hash of the sources in `dist`, so that the tests can tell an old build. */
+function buildWithStamp() {
+  const stamp = sourceStamp(packageDir);
+  const status = build();
+  if (status === 0 && stamp) writeStamp(packageDir, stamp);
+  return status;
 }
 
 if (!command) {
   console.error('Usage: build-cached.mjs "<build command>"');
   process.exit(2);
 }
-if (
-  process.env.CI ||
-  process.env.TYPESUGAR_BUILD_CACHE === "0" ||
-  /(^|\s)--watch\b/.test(command)
-) {
-  process.exit(build());
-}
+if (process.env.CI || /(^|\s)--watch\b/.test(command)) process.exit(build());
+if (process.env.TYPESUGAR_BUILD_CACHE === "0") process.exit(buildWithStamp());
 
 if (!fs.existsSync(installedLockfile)) {
   console.warn(
     "Built without the build cache: node_modules/.pnpm/lock.yaml is missing, so what is installed isn't known"
   );
-  process.exit(build());
+  process.exit(buildWithStamp());
 }
 
 const key = cacheKey();
@@ -193,7 +189,7 @@ if (fs.existsSync(entry)) {
   );
   process.exit(0);
 }
-const status = build();
+const status = buildWithStamp();
 if (status === 0) {
   try {
     // A file that changed during the build may or may not be in the output, so that build isn't kept.

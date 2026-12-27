@@ -48,6 +48,7 @@ export {
   derived,
   extend,
   implicit,
+  type Implicit,
 } from "@typesugar/macros/runtime";
 
 export type { TypeclassInfo, TypeclassMethod, InstanceInfo } from "@typesugar/macros";

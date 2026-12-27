@@ -65,7 +65,7 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
-  hasImplicitDefaults,
+  programHasImplicits,
   untypedInitializer,
   builtOn,
   isMethodCall,
@@ -520,7 +520,7 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  if (!hasImplicitDefaults(ctx)) return;
+  if (!programHasImplicits(ctx)) return;
   const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
@@ -536,7 +536,7 @@ function reportUnfilledImplicit(
   const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
   ctx.reportError(
     at,
-    `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
+    `'.${name.text}()' leaves '${left.getText()}' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
       `with what. ` +
       (isUnknown
