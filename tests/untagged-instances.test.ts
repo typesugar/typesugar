@@ -76,11 +76,6 @@ const PASSED_ONLY_FUNCTIONS: Reasons = {
   ),
   ...each(
     "fp",
-    "getListEq getListOrd getListShow getListSemigroup getListMonoid",
-    "for List, an empty one of which is null: TypeScript merges it with an optional field's (TS9012)"
-  ),
-  ...each(
-    "fp",
     "stateMonad readerMonad writerMonad validatedApplicative",
     "gives Monad's methods written out for one type (MonadOf), which isn't the typeclass"
   ),
