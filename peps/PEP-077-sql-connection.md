@@ -82,7 +82,7 @@ export interface StatementResult {
 
 /** P is a pool that lends connections. */
 export interface ConnectionPool<P> {
-  acquire(pool: P): Promise<LentConnection>;
+  readonly acquire: (pool: P) => Promise<LentConnection>;
 }
 
 export interface LentConnection<C = unknown> {
@@ -93,15 +93,25 @@ export interface LentConnection<C = unknown> {
 }
 ```
 
-A driver that has no entry here needs one instance, once:
+For a driver that has no entry here, the instances are written once:
 
 ```typescript
+import type { ReservedSql, Sql } from "postgres";
+
 /** @impl */
-export const libsql: Connection<Client> = {
-  dialect: sqlite,
+const reserved: Connection<ReservedSql> = {
+  dialect: postgres,
   run: async (client, sql, params) => {
-    const result = await client.execute({ sql, args: params as InValue[] });
-    return { rows: result.rows as SqlRow[], rowCount: result.rows.length || result.rowsAffected };
+    const result = await client.unsafe(sql, [...params] as never[]);
+    return { rows: [...result], rowCount: result.count ?? 0 };
+  },
+};
+
+/** @impl */
+export const postgresJs: ConnectionPool<Sql> = {
+  acquire: async (pool) => {
+    const connection = await pool.reserve();
+    return { connection, instance: reserved, release: () => connection.release() };
   },
 };
 ```
@@ -112,6 +122,12 @@ The starting point was `query`, `execute`, `begin`, `commit`, `rollback` and `sa
 
 - **Transactions are SQL.** `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` are the same text in Postgres, MySQL and SQLite. `Transactor` runs them through `run`, so an instance can't leave out savepoints. If a dialect with other words is added (SQL Server's `SAVE TRANSACTION`), they go in `SqlDialect`.
 - **`query` and `execute` are one call in every driver** except `better-sqlite3` and `node:sqlite`, and there the prepared statement says whether it returns rows. With two methods, `ConnectionIO.raw("DELETE …")` throws on `better-sqlite3`, because `raw` always asks for rows.
+
+**`Transactor` handles three faults that a driver doesn't report**, once for every instance:
+
+- After a failed `ROLLBACK` the transaction may still be open. A pool closes the connection; on a single one, the next program starts with a `ROLLBACK`, and fails if that fails.
+- After an error, Postgres answers `COMMIT` with success and rolls back. So when a statement in the transaction has failed, a `SELECT 1` goes before the `COMMIT`: it is refused if the transaction is gone, and `transact` fails.
+- An instance that throws, at any point, gives the connection back.
 
 `begin` is there for `{ ...betterSqlite3, begin: "BEGIN IMMEDIATE" }`, which a hand-written adapter can do today.
 
@@ -124,6 +140,8 @@ A transaction needs one connection from its first statement to its last, and `po
 | `Transactor.fromPool(new pg.Pool())`         | Each program has a connection to itself, given back when it is done |
 | `Transactor.fromConnection(new pg.Client())` | Programs run one after the other on it                              |
 | `Transactor.fromConnection(new pg.Pool())`   | TS9001: no `Connection<Pool>`                                       |
+
+`mysql2` is the exception: its types make a `Pool` a kind of `Connection`, so passing the instance by hand compiles, and the instance refuses the pool when it runs.
 
 A waiting line per connection makes the second row true, also across several `Transactor`s on one client. **Its cost:** a program that waits for another program on the same connection waits forever, as with a pool of one: `ConnectionIO.async(() => xa.run(other))`. Today the inner program joins the outer one's transaction. The documentation says to use `flatMap`.
 
