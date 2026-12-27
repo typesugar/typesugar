@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import childProcess, { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
+import os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setFlagsFromString } from "node:v8";
@@ -1379,9 +1379,10 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
 
   describe.each([
     ["GOGC", "200"],
-    ["GOMAXPROCS", os.availableParallelism() > 4 ? "4" : undefined],
+    ["GOMAXPROCS", "4"],
   ])("%s", (name, usual) => {
     const { spawn: original } = childProcess;
+    const { availableParallelism } = os;
     const before = process.env[name];
     const set = (value: string | undefined) => {
       if (value === undefined) delete process.env[name];
@@ -1393,11 +1394,13 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
         started.push((args[2]?.env ?? process.env)[name]);
         return original(...args);
       }) as typeof spawn;
+      os.availableParallelism = () => 8; // CI's machines have four cores, which need no limit.
       syncBuiltinESMExports();
     });
     afterEach(() => config.reset());
     afterAll(() => {
       childProcess.spawn = original;
+      os.availableParallelism = availableParallelism;
       syncBuiltinESMExports();
       set(before);
     });
