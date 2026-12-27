@@ -121,6 +121,13 @@ export const out = done(new Both(), onDate((d) => d.getTime()));`,
       "function first<G, N, E>(g: G, GL: GraphLike<G, N, E> = implicit()): N { return nodeList(g)[0]; } export const out: number = first(links) + 1;",
       2,
     ],
+    "an argument that is left out because it is void": [
+      `class Reader<I> {
+  list<G, N, E>(g: G, input: I, GL: GraphLike<G, N, E> = implicit()): N[] { return nodeList(g, GL); }
+}
+export const out: number[] = new Reader<void>().list(links);`,
+      [1, 2],
+    ],
     "a function that isn't called by its name alone": [
       'import * as gl from "./gl.js"; export const out: number[] = (gl.nodeList)(links);',
       [1, 2],

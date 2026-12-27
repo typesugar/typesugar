@@ -82,7 +82,9 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
     return request && decidingInstance(ctx, call, decl, request);
   });
   while (found.length > 0 && !found[found.length - 1]) found.pop();
-  return rest.slice(0, found.length).some((p) => isRequiredArgument(p, checker)) ? [] : found;
+  const symbols = signature!.getParameters().slice(count);
+  const forgets = found.some((_, i) => isRequiredArgument(checker, call, rest[i], symbols[i]));
+  return forgets ? [] : found;
 }
 
 function decidingInstance(
