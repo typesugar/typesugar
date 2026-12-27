@@ -1,10 +1,11 @@
 /**
- * What `typesugar check`, `check --strict` and `build` say about `par:` and a
- * parallel group in `seq:`, whose binds may each hold another type. All three
- * check the expanded code, so it has to be code that TypeScript can type:
+ * What `typesugar check`, `check --strict` and `build` say about do-notation
+ * whose binds each hold another type. All three check the expanded code, so it
+ * has to be code that TypeScript can type:
  *
  * - `a => b => expr` for a type with `.map` and `.ap` gave `b` no type (TS7006
  *   on a program without a fault), or `any` without `strict`.
+ * - `seq:` over iterables calls an instance whose methods took and gave `unknown`.
  * - `[b, c]`, which a group hands on, was an array of one item type, and so
  *   was the list of arrays that a `par:` over arrays combines.
  *
@@ -72,6 +73,12 @@ const r = par: { a << Box.of(1); b << json; } yield: { a + b };
 console.log(r.value);`,
     "4",
   ],
+  "stored-comprehension": [
+    `${WITH_BOX}const sum = par: { a << Box.of(1); b << Box.of(2); } yield: { a + b };
+const r = par: { a << sum; b << (<Box<number>>sum); } yield: { a + b };
+console.log(r.value);`,
+    "6",
+  ],
   "group-in-seq": [
     `${WITH_BOX}const r = seq: {
   x << Box.of({ inner: Box.of("s"), n: 1 });
@@ -92,8 +99,17 @@ console.log(r.join(), nested.join(), inside.join());`,
     `${DO}const n: Iterable<number> = new Set([1, 2]);
 const s: Iterable<string> = new Set(["yy"]);
 const r = par: { a << n; b << s; } yield: { a + b.length };
-console.log([...r].join());`,
-    "3,4",
+const chained = seq: { a << n; b << s; } yield: { a + b.length };
+const grouped = seq: { a << n; par: { b << n; c << s; } } yield: { a + b + c.length };
+console.log([...r].join(), [...chained].join(), [...grouped].join());`,
+    "3,4 3,4 4,5,5,6",
+  ],
+  "async-iterables": [
+    `${DO}async function* n(): AsyncIterable<number> { yield 1; yield 2; }
+async function* s(): AsyncIterable<string> { yield "yy"; }
+const r = seq: { a << n(); b << s(); } yield: { a + b.length };
+for await (const x of r) console.log(x.toFixed(1));`,
+    "3.0\n4.0",
   ],
 };
 
@@ -193,7 +209,7 @@ const sources = (programs: Record<string, [string, string]>) =>
     Object.entries(programs).map(([name, [text]]) => [`src/${name}.ts`, `${text}\nexport {};\n`])
   );
 
-describe.skipIf(!fs.existsSync(cliPath))("par: in check and build", () => {
+describe.skipIf(!fs.existsSync(cliPath))("do-notation in check and build", () => {
   const commands = ["check", "check --strict", "build"];
   const outcomes = new Map<string, Outcome>();
   let validDir: string;
