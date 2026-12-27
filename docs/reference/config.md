@@ -134,7 +134,8 @@ export default defineConfig({ checker: "project" });
 - **`is<T>()` and its like refuse some generic types** they accept with TypeScript 6's: a mapped type
   whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
-  the project is on 6 or 7.0, for example.
+  the project is on 6 or 7.0, for example, or a comment in a JavaScript file has a type that 7 doesn't read,
+  `function(string): number` or `module:name`. Write `(a: string) => number` instead.
 
 typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. It does
 so for the check of the expanded code too, whatever `checker` is. With `"project"`, on a machine with more than

@@ -1157,21 +1157,43 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(declared).toBe(program.getTypeChecker().getSymbolAtLocation(method)?.valueDeclaration);
   });
 
-  it("refuses to name a property in a comment whose name 7 lost", () => {
-    const propertiesOf = (type: string) => {
-      const { checker, file } = open(
-        {
-          "types.js": `/**\n * @typedef {object} Task\n * @property {${type}} done\n */\nexport {};\n`,
-          "main.ts": `import type { Task } from "./types.js";\nexport declare const task: Task;\n`,
-        },
-        { allowJs: true } // Without `checkJs`, 7 doesn't report the type that it can't read.
-      );
-      const [task] = (file.statements[1] as ts.VariableStatement).declarationList.declarations;
-      const properties = checker.getTypeAtLocation(task).getProperties();
-      return properties.map((p) => [p.name, p.declarations?.length]);
-    };
-    expect(propertiesOf("() => void")).toEqual([["done", 1]]);
-    expect(() => propertiesOf("function(): void")).toThrow("that TypeScript 6 doesn't have");
+  it.each([
+    ["a property without its name", "function(): void"],
+    ["a property without its name", "module:foo"],
+    ["a function instead of an object", "{ n: number, cb: function(): void }"],
+  ])("asks TypeScript 6 where TypeScript 7 reads %s in a comment: %s", (_, unread) => {
+    const types = (type: string) =>
+      `/**\n * @typedef {object} Task\n * @property {${type}} done\n */\nexport {};\n`;
+    const text = `import "typesugar/required";
+import { fieldNames, typeInfo } from "typesugar";
+import type { Task } from "./types.js";
+export const task = [fieldNames<Task>(), typeInfo<Task>()];
+`;
+    const files = { "main.ts": text, "types.js": types("() => void") };
+    // Without `checkJs`, 7 doesn't report the type that it can't read.
+    const dir = makeProject(files, { allowJs: true });
+    const [main, js] = ["main.ts", "types.js"].map((name) => path.join(dir, "src", name));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pipeline = pipelineOf(dir);
+    pipeline.transform(main);
+    expect(warn).not.toHaveBeenCalled();
+
+    fs.writeFileSync(js, types(unread));
+    pipeline.invalidate(js);
+    const edited = pipeline.transform(main);
+    const place = `${js}:3:15. Macros ask TypeScript 6's checker`;
+    const said = `it can't read the type \`${unread.match(/function.*void|module.*/)![0]}\` at `;
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(said));
+    if (!unread.startsWith("{")) expect(warn).toHaveBeenCalledWith(expect.stringContaining(place));
+
+    const anew = pipelineOf(dir).transform(main);
+    process.env.TYPESUGAR_CHECKER = "built-in";
+    const six = createPipeline(path.join(dir, "tsconfig.json"), {}).transform(main);
+    expect(six.code).toContain('["done"]');
+    for (const { code, diagnostics } of [edited, anew]) {
+      expect(diagnostics).toEqual([]);
+      expect(code).toBe(six.code);
+    }
   });
 
   it("knows what JavaScript declares in its comments, where TypeScript 6 has it", () => {
@@ -1201,11 +1223,10 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     const visit = (node: ts.Node, isInComment: boolean): void => {
       const seven = about(checker, node);
       seven.forEach((text) => seen.add(text.split(" ")[0]));
-      // Not the same: a tag's type, which only 7 has; `this`, which 7 has a declaration for; and
-      // `function(string): number`, a syntax error there.
-      const isTheSame = !isInComment && !/closure|old|^this$/.test(node.getText());
+      // Not the same: a tag's type, which only 7 has, and `this`, which 7 has a declaration for.
+      const isTheSame = !isInComment && node.getText() !== "this";
       if (isTheSame) expect([place(node), ...seven]).toEqual([place(node), ...about(six, node)]);
-      if (ts.isTypeNode(node) && !ts.isJSDocFunctionType(node)) checker.getTypeFromTypeNode(node);
+      if (ts.isTypeNode(node)) checker.getTypeFromTypeNode(node);
       for (const doc of (node as { jsDoc?: ts.Node[] }).jsDoc ?? []) visit(doc, true);
       ts.forEachChild(node, (child) => visit(child, isInComment));
     };

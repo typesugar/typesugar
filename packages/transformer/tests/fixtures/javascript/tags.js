@@ -38,5 +38,3 @@ export class Text extends Cell {
 export function greet() {
   return this.name;
 }
-/** @param {function(string): number} old */
-export const closure = (old) => 1;

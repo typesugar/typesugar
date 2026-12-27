@@ -285,15 +285,15 @@ export class Nodes {
   }
 }
 
-function isJavaScript(file: ts.SourceFile): boolean {
+export function isJavaScript(file: ts.SourceFile): boolean {
   return (file.flags & ts.NodeFlags.JavaScriptFile) !== 0;
 }
 
 /**
  * Is it in a comment, and not a type that 7 has to know? A few tags have no kind of their own there,
  * such as `@author`, and have no type in either. 7 doesn't read a type written as
- * `function(string): number`, and can lose others of the comment with it. It reports that as a
- * syntax error only with `checkJs`.
+ * `function(string): number`, and can lose others of the comment with it: in a TypeScript file,
+ * where they mean nothing, that is all. For a JavaScript file, see `unreadType`.
  */
 function isUnreadComment(node: ts.Node): boolean {
   const comment = ts.findAncestor(node, ts.isJSDoc);

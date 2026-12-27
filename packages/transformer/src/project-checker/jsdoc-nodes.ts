@@ -95,8 +95,7 @@ export class JSDocNodes {
     return (
       (isAtSamePlace || STARTS_AT_TAG.has(node.kind)) &&
       this.isReparsed(node7) &&
-      (this.sources.get(node7.kind)?.includes(node.kind) ?? false) &&
-      !hasLostName(node, node7)
+      (this.sources.get(node7.kind)?.includes(node.kind) ?? false)
     );
   }
 }
@@ -114,13 +113,27 @@ function placeIn7(node: ts.Node): ts.TextRange {
   return isJSDocOverload(node) ? (node.parent as ts.JSDocOverloadTag).tagName : node;
 }
 
+/** Of each JavaScript file, the first type that {@link unreadType} is about. */
+const unreadTypes = new WeakMap<ts.SourceFile, { readonly type: ts.Node | undefined }>();
+
 /**
- * Does 7 have no name for what `node` names? In `@property {function(): void} done` it stops reading
- * at the bracket, and goes on with a property without a name.
+ * A type in a comment of a JavaScript file that 7 doesn't read: `function(string): number`, or
+ * `module:name`. It stops at the bracket or the colon and goes on with something else, so other
+ * types come out wrong: a property has no name, or an object with such a member is a function. It
+ * reports a syntax error only with `checkJs`.
  */
-function hasLostName(node: ts.Node, node7: Node7): boolean {
-  const textOf = (of: unknown) => (of as { name?: { text?: string } }).name?.text;
-  return textOf(node7) === "" && textOf(node) !== "";
+export function unreadType(file: ts.SourceFile): ts.Node | undefined {
+  const find = (node: ts.Node): ts.Node | undefined => {
+    if (ts.isJSDocFunctionType(node) || node.kind === ts.SyntaxKind.JSDocNamepathType) return node;
+    for (const doc of (node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? []) {
+      const found = find(doc);
+      if (found) return found;
+    }
+    return ts.forEachChild(node, find);
+  };
+  const known = unreadTypes.get(file) ?? { type: find(file) };
+  unreadTypes.set(file, known);
+  return known.type;
 }
 
 export function isJSDocOverload(node: ts.Node): boolean {
