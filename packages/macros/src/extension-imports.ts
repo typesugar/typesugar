@@ -86,7 +86,7 @@ import {
   type ScannedInstance,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-import { bindingsFor, isPartOfUnion, isSameTypeByIdentity } from "./type-matching.js";
+import { bindingsFor, isPartOfUnion, isSameTypeByIdentity, typesToTry } from "./type-matching.js";
 import {
   getTypeclassesDeclaringMethod,
   isHktTypeclass,
@@ -153,15 +153,13 @@ function providersOf(
         // Without an opt-in, its members only count if it is an instance.
         if (!symbol || (!optedIn && !isVariable(symbol) && !mayMakeInstances(symbol))) return false;
         const hasMember = (): boolean => {
-          const type = checker.getTypeOfSymbol(symbol);
           const isIn = (t: ts.Type): boolean => {
             const member = t.getProperty(methodName);
             return !!member && !isDefaultLibMember(member, program);
           };
-          if ((optedIn || isVariable(symbol)) && isIn(type)) return true;
+          if ((optedIn || isVariable(symbol)) && isIn(checker.getTypeOfSymbol(symbol))) return true;
           // A generic instance offers the methods of what it makes.
-          const makes = mayMakeInstances(symbol) ? type.getCallSignatures() : [];
-          return makes.some((made) => isIn(made.getReturnType())) && makesInstance(symbol);
+          return madeBy(checker, symbol).some(isIn) && makesInstance(symbol);
         };
         const declared = declaredOnceAt(symbol);
         if (!declared) return hasMember();
@@ -199,9 +197,35 @@ const isVariable = (symbol: ts.Symbol | undefined): boolean =>
 const makesInstance = (symbol: ts.Symbol): boolean =>
   !!symbol.declarations?.some((d) => ts.isFunctionDeclaration(d) && implTagOf(d));
 
+const importedSymbols = new WeakMap<
+  ts.TypeChecker,
+  WeakMap<ts.Identifier, ts.Symbol | undefined>
+>();
+
+/** What `ident`, a name that an import gives, stands for. Asked for each method name, so found once. */
 function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
-  return aliased(checker, checker.getSymbolAtLocation(ident));
+  const known = getOrCreateWeak(importedSymbols, checker, () => new WeakMap());
+  if (known.has(ident)) return known.get(ident);
+  const symbol = aliased(checker, checker.getSymbolAtLocation(ident));
+  known.set(ident, symbol);
+  return symbol;
 }
+
+const madeTypes = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, readonly ts.Type[]>>();
+
+/** What the function `symbol` returns, if it may be a generic instance. Found once, as above. */
+const madeBy = (checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts.Type[] =>
+  getOrCreateWeak(
+    getOrCreateWeak(madeTypes, checker, () => new WeakMap()),
+    symbol,
+    () =>
+      mayMakeInstances(symbol)
+        ? checker
+            .getTypeOfSymbol(symbol)
+            .getCallSignatures()
+            .map((made) => made.getReturnType())
+        : []
+  );
 
 /** An import that can provide extensions. */
 interface ExtensionProvider {
@@ -293,7 +317,7 @@ function importedMaker(
       ident,
       `typesugar skipped ${what} while checking the import '${ident.text}': ${error}.`
     );
-  const [made] = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
+  const made = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
   return made?.generic && { ...made, generic: made.generic };
 }
 
@@ -499,6 +523,38 @@ function isCallable(checker: ts.TypeChecker, member: ts.Symbol): boolean {
 export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const own = ownMember(checker, type, name);
   return own !== undefined && !isGlobalAugmentationStub(own) && isCallable(checker, own);
+}
+
+/**
+ * The types of the entries of a `type` whose key can be `name`: `V` for a `Record<string, V>`, and
+ * nothing for ``{ [key: `data-${string}`]: V }`` and `label`.
+ */
+export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Type[] {
+  const key = checker.getStringLiteralType(name);
+  return checker
+    .getIndexInfosOfType(checker.getApparentType(checker.getNonNullableType(type)))
+    .filter(({ keyType }) => checker.isTypeAssignableTo(key, keyType))
+    .map((entry) => entry.type);
+}
+
+/**
+ * May a value of `type` have a method `name` as an entry, `lib.equals(1)` for a
+ * `Record<string, any>`? TypeScript takes the call, so it is no error that no instance and no
+ * extension fits.
+ */
+export function mayHoldMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const entries = entriesNamed(checker, type, name);
+  if (entries.length === 0) return false;
+  // As TypeScript decides it: an `any`, a function, a union of functions or a `Function`.
+  const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  const callable = symbol && checker.getDeclaredTypeOfSymbol(symbol);
+  return entries
+    .map((entry) => checker.getNonNullableType(entry))
+    .some(
+      (entry) =>
+        (entry.flags & ts.TypeFlags.Never) === 0 &&
+        (!callable || checker.isTypeAssignableTo(entry, callable))
+    );
 }
 
 /** Has an array, a string or another of the common built-in values a method `name`? */
@@ -1445,8 +1501,7 @@ function partServed(
   // `any`: asked for every value ({@link hasExtensionNamed}).
   if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return "all";
   const checker = env.checker;
-  // As the lookup asks: for `"a"` itself, and then for a `string`.
-  const receivers = [...new Set([receiverType, widenLiteralType(checker, receiverType)])];
+  const receivers = typesToTry(checker, receiverType);
   const isForAll = instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
@@ -1458,11 +1513,4 @@ function partServed(
     .map((inst) => wholeInstance(inst).forType)
     .some((forType) => forType && receivers.some((r) => isPartOfUnion(checker, r, forType)));
   return isForPart ? "part" : undefined;
-}
-
-/** A literal type (or a union of literals) widened to its base type by the checker. */
-function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
-  const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
-  if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
-  return checker.getBaseTypeOfLiteralType(t);
 }

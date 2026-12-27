@@ -71,6 +71,7 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
+  // remove-in 0.7.0: this, with `WrittenCalls.offered`
   /** For an instance, whose method an import offers. */
   readonly offers?: OfferedMethod;
 }
@@ -243,6 +244,7 @@ class CallsOfFile {
       recordWrittenCalls(search.file, {
         qualifiers: new Set(qualifiers),
         chains: this.text.chains,
+        // remove-in 0.7.0: this, with TS9054
         offered: new Map(
           [...this.callees].flatMap(([call, { offers }]) =>
             offers ? [[this.text.nameOf(call), offers]] : []
@@ -512,6 +514,7 @@ class CallSearch {
     const { qualifier, offers } = ext;
     if (offers) {
       const root = this.nameOffered(offers, { type, expression: receiver }, call);
+      // remove-in 0.7.0: `offers`, with TS9054
       return root === undefined ? undefined : { root, member: call.method, offers };
     }
     return qualifier === undefined

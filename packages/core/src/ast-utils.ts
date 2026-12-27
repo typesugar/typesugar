@@ -927,7 +927,8 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
       .trimStart();
-    if (line.startsWith("```") || line.startsWith("~~~")) inFence = !inFence;
+    // Not a line such as "```x```", which is code of its own.
+    if (/^(?:`{3,}[^`]*$|~{3,})/.test(line)) inFence = !inFence;
   }
   // Not inside a fence: a real tag, even after an `@example` tag. In JSDoc an
   // `@example`'s content ends at the next line-start tag (TypeScript parses

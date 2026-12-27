@@ -17,8 +17,9 @@ import {
   firstForMethod,
   hasMethodInstance,
   isBuiltinMethodReceiver,
+  mayHoldMethod,
   methodInstanceReference,
-  previousMethod,
+  methodBefore,
   receiverTypes,
   reportNearInstance,
   reportAmbiguousMethod,
@@ -166,7 +167,7 @@ export function tryResolveTypeclassMethod(
   const candidates = typeclasses.map((typeclass) => ({ typeclass }));
 
   const typeName = ctx.typeChecker.typeToString(views[0].type);
-  const chosen = chosenInstances(ctx, node, use, views);
+  const chosen = chosenInstances(ctx, use, views);
   const [matched, ...tied] = chosen?.instances ?? [];
   if (chosen && tied.length > 0) {
     const named = [matched, ...tied].map((one) => ({
@@ -193,6 +194,7 @@ export function tryResolveTypeclassMethod(
         isLeft: true,
       });
     }
+    if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
       reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     }
@@ -200,7 +202,8 @@ export function tryResolveTypeclassMethod(
   }
 
   const factory = ctx.factory;
-  const instance = methodInstanceReference(ctx, matched, node, previousMethod(ctx, use));
+  // remove-in 0.7.0: `methodBefore`, with TS9054
+  const instance = methodInstanceReference(ctx, matched, node, methodBefore(ctx, use));
   if (!instance) return undefined;
   const methodAccess = factory.createPropertyAccessExpression(instance, methodName);
 
@@ -272,7 +275,8 @@ export function rewrittenSugarCall(
   if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
-  const chosen = chosenInstances(ctx, call, { method: methodName, at: call }, views);
+  const use = { method: methodName, receiver: { type: receiverType }, at: call };
+  const chosen = chosenInstances(ctx, use, views);
   if (!chosen) return undefined;
   const [instance, another] = chosen.instances;
   // An error, which the call's own rewrite reports.
@@ -374,17 +378,12 @@ function isPlainReference(e: ts.Expression): boolean {
 }
 
 /** The instances that the call is of: several if they tie. None, with a warning, if the lookup fails. */
-function chosenInstances(
-  ctx: MacroContextImpl,
-  call: ts.CallExpression,
-  use: Omit<MethodUse, "receiver">,
-  views: readonly ReceiverView[]
-) {
+function chosenInstances(ctx: MacroContextImpl, use: MethodUse, views: readonly ReceiverView[]) {
   try {
     return firstForMethod(ctx, use, views);
   } catch (error) {
     ctx.reportWarning(
-      call,
+      use.at,
       `typesugar could not resolve an instance for '.${use.method}()' (${error}); the call is left as it is.`
     );
     return undefined;

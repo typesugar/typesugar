@@ -102,7 +102,6 @@ import {
   resolveInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
-import { isTypeReference } from "./type-arguments.js";
 import {
   derivedWithin,
   fieldFailure,
@@ -3068,7 +3067,6 @@ function cloneValue(g: CloneGen, t: ts.Type, x: string, path: string): string | 
  */
 function cloneWithNull(g: CloneGen, t: ts.Type, x: string, optional = false): string | undefined {
   const { ctx } = g;
-  const { base } = splitNullable(ctx, t);
   if (isHandledInPlace(ctx, t)) {
     const isWhole = ownRef(ctx, STD_CLONE, t, { optional, probe: true })?.besides === "undefined";
     return isWhole ? `${ownRef(ctx, STD_CLONE, t, { optional })!.ref}.clone(${x})` : undefined;

@@ -55,7 +55,7 @@ export const KINDS: readonly (readonly [PrimitiveKind, ts.TypeFlags])[] = [
 ];
 
 /** `string`, `number` and so on: not a literal, an enum or a brand. */
-const WHOLE_PRIMITIVE =
+export const WHOLE_PRIMITIVE =
   ts.TypeFlags.String |
   ts.TypeFlags.Number |
   ts.TypeFlags.Boolean |

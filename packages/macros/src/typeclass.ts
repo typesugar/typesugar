@@ -159,7 +159,6 @@ import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
   type TypeclassRef,
-  type ResolutionResult,
   buildInstanceReference,
 } from "./instance-resolver.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -2671,8 +2670,15 @@ export function summonInstanceExpression(
       const options = { exclude, target };
       const again = () => findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
       // What follows derives for the type that is written, which an alias can change.
-      const use = { typeclass, wanted, ...options, again, canDerive: !isAliased, derive };
-      const used = useInstance(ctx, errorNode, use);
+      const used = useInstance(ctx, errorNode, {
+        typeclass,
+        wanted,
+        again,
+        canDerive: !isAliased,
+        derive,
+        // remove-in 0.7.0: this, with TS9054
+        before: options,
+      });
       if (!used) return undefined;
       if ("expression" in used) return used.expression;
       ({ sought } = used.failure);
@@ -2762,8 +2768,13 @@ export function summonInstanceExpression(
               typeName,
               derived
             );
-    const untagged = () => untaggedText(ctx, sought);
-    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, fix, untagged);
+    warnDerivedInPlace(ctx, errorNode, {
+      typeclass: tcName,
+      type: typeName,
+      isInitializer,
+      fix,
+      untagged: () => untaggedText(ctx, sought),
+    });
     return derived;
   }
 
@@ -3325,9 +3336,6 @@ export const extendMacro = defineExpressionMacro({
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
-      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
-      const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
-      const text = `${methodName}()`;
       const receiver = { type: valueType, expression: value };
       const use = { method: methodName, receiver, at: callExpr, isExtend: true };
       const [found, ...tied] = instancesForMethod(ctx, use);
@@ -3339,10 +3347,14 @@ export const extendMacro = defineExpressionMacro({
         reportAmbiguousMethod(ctx, callExpr, methodName, found.type, named, true);
         return callExpr;
       }
+      // remove-in 0.7.0: these three, `typeclasses` and `before`, with TS9054
+      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
+      const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
+      const text = `${methodName}()`;
       if (found) {
         const typeclasses = candidates.map((c) => c.typeclass);
-        const previous = { text, typeclasses, type };
-        const instance = methodInstanceReference(ctx, found, callExpr, previous);
+        const before = { text, typeclasses, type };
+        const instance = methodInstanceReference(ctx, found, callExpr, before);
         if (!instance) return callExpr;
         return f.createCallExpression(
           f.createPropertyAccessExpression(instance, methodName),
