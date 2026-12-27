@@ -57,7 +57,17 @@ declare function reveal<A>(self: Secret<A>): A;
 interface Options<A> { fallback?: A }
 declare function orElse<A>(self: Options<A>): A;
 
-declare function give<A extends string>(self: { value: A }): A;
+declare enum Color { red, blue }
+declare function byText<A>(self: Record<string, A>): A;
+declare function box<A>(self: { value: A }): A;
+declare function keyed<A extends number>(self: { [key: string]: A; a: A; b: A }): A;
+declare class Listener { on(f: (g: (b: Kept, z: number) => void) => void): void; v: 1 }
+declare class Kept { v: string; more: number }
+interface Keep<A> { v: A }
+declare function nestedCallback<A extends string, B>(self: {
+  x: { on(f: (g: (b: Keep<A>, z: string) => void) => void): void } | { v: B };
+  y: Keep<A>;
+}): A;
 declare function listen<A extends string>(self: { on(f: (a: A) => void): void }): A;
 declare function merged<A>(self: { value: A; id: number }): A;
 interface P<A> { b: Q<A>; v: A }
@@ -131,6 +141,13 @@ describe("a value and the first parameter of an extension function", () => {
     ["run", "(...xs: number[]) => string"],
     ["listen", "{ on(f: (a: string) => void): number }"],
     ["merged", "{ value: string } & Id"],
+    ["byName", "{ a: number; [Symbol.iterator]: string }"],
+    ["byText", "typeof Color"],
+    ["byName", "{ [key: string]: number } & { brand: 1 }"],
+    ["head", "readonly number[] & { readonly brand: 1 }"],
+    ["keyed", "{ a: number } & { b: 1 }"],
+    // The callback in `x` asks about a `Kept` for a `Keep<A>` too, turned around twice.
+    ["nestedCallback", "{ x: Listener; y: Kept }"],
   ])("fit: %s(%s)", (name, value) => {
     expect(fits(name, value)).toEqual({ fits: true, compiles: true });
   });
@@ -168,11 +185,14 @@ describe("a value and the first parameter of an extension function", () => {
     ["reveal", "OpenSecret"],
     ["orElse", "Id"],
     ["byName", "number[]"],
+    ["byName", "readonly number[] & { readonly brand: 1 }"],
     ["byName", "string"],
     ["byName", "() => number"],
     ["byNumber", "() => string"],
     ["run", "(x: number, y: number) => string"],
-    ["give", "{ value?: string }"],
+    ["box", "{ value?: string }"],
+    ["byName", "{ [key: number]: string }"],
+    ["byNumber", "{ 0: number }"],
     ["merged", "{ value: string } & { id: string }"],
     // The first of the two asks about an `S` inside an `R`, which isn't a `P<string>`.
     ["stale", "{ x: R; y: S }"],

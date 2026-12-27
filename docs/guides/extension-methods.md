@@ -324,7 +324,7 @@ date.format(pattern);
 // Error: Ambiguous extension method 'format' for type 'Date'. Multiple extensions match:
 //   - dateA.format (from "./date-utils-a")
 //   - dateB.format (from "./date-utils-b")
-// Use an explicit qualifier or rename one of the imports to disambiguate.
+// Call the one you mean by name (dateA.format(...)), or import only one of them.
 ```
 
 Fix by using qualified calls:

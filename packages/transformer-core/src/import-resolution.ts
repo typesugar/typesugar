@@ -1481,17 +1481,17 @@ export function scanImportsForExtension(
   if (!ambiguous) return match.ext;
 
   const typeName = ctx.typeChecker.typeToString(receiverType);
+  const names = matches.map(({ ext }) =>
+    ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName
+  );
   const sources = matches
-    .map((m) => {
-      const qual = m.ext.qualifier ? `${m.ext.qualifier}.${methodName}` : methodName;
-      return `  - ${qual} (from "${m.importSource}")`;
-    })
+    .map(({ importSource }, i) => `  - ${names[i]} (from "${importSource}")`)
     .join("\n");
 
   const errorMessage =
     `Ambiguous extension method '${methodName}' for type '${typeName}'. ` +
     `Multiple extensions match:\n${sources}\n` +
-    `Use an explicit qualifier or rename one of the imports to disambiguate.`;
+    `Call the one you mean by name (${names[0]}(...)), or import only one of them.`;
 
   if (node) {
     ctx.reportError(node, errorMessage);

@@ -137,14 +137,14 @@ export function inferredFrom(
   param: ts.Type,
   arg: ts.Type,
   depth = 0,
-  read = new Map<ts.Type, Set<ts.Type>>()
+  read = new Map<ts.Type, Map<ts.Type, number>>()
 ): Array<[parameter: ts.Type, type: ts.Type]> {
   if (depth > 8 || param === arg) return [];
   if (param.flags & ts.TypeFlags.TypeParameter) return [[param, arg]];
   // Each method of a `Query<T>` that returns one shows the same again.
-  const readFor = read.get(param) ?? new Set<ts.Type>();
-  if (readFor.has(arg)) return [];
-  read.set(param, readFor.add(arg));
+  const depths = read.get(param) ?? new Map<ts.Type, number>();
+  if ((depths.get(arg) ?? Infinity) <= depth) return [];
+  read.set(param, depths.set(arg, depth));
   const next = (p: ts.Type | undefined, a: ts.Type | undefined) =>
     p && a ? inferredFrom(checker, p, a, depth + 1, read) : [];
   if (param.isUnion() && arg.isUnion()) {
@@ -237,9 +237,11 @@ function typesByKey(
 /** An interface or a class can get more fields elsewhere, and a function isn't a list of them. */
 function isListOfFields(type: ts.Type): boolean {
   if (type.isIntersection()) return type.types.every(isListOfFields);
-  const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
-  const isLiteral = ((type.symbol?.flags ?? 0) & literal) !== 0;
-  return isLiteral && type.getCallSignatures().length + type.getConstructSignatures().length === 0;
+  const { TypeLiteral, ObjectLiteral, Enum, ValueModule } = ts.SymbolFlags;
+  const isClosed = (type.symbol?.flags ?? 0) & (TypeLiteral | ObjectLiteral | Enum | ValueModule);
+  return (
+    isClosed !== 0 && type.getCallSignatures().length + type.getConstructSignatures().length === 0
+  );
 }
 
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
@@ -257,6 +259,8 @@ interface Matching {
   checker: ts.TypeChecker;
   /** The wildcards: each stands for anything that its constraint allows. */
   typeParams: Pick<ReadonlySet<ts.Type>, "has">;
+  /** Those in the receiver, where {@link matchesSignature} compares the other way around. */
+  inReceiver?: Pick<ReadonlySet<ts.Type>, "has">;
   /** For the type parameters left in the receiver; without it, they are only what they extend. */
   standsFor: TypeArguments | undefined;
   compared: ComparedTypes;
@@ -296,7 +300,9 @@ function matchesByParts(matching: Matching, recv: ts.Type, param: ts.Type, depth
   }
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
   // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
-  if (recv.isIntersection() && recv.types.some((t) => next(t, param))) return true;
+  // What it has by a key can be in the other parts, as for the array that `readonly A[] & { brand: 1 }` is.
+  const isByKeys = !checker.isArrayType(param) && checker.getIndexInfosOfType(param).length > 0;
+  if (recv.isIntersection() && !isByKeys && recv.types.some((t) => next(t, param))) return true;
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);
@@ -441,7 +447,8 @@ function matchesSignature(matching: Matching, given: ts.Signature, sig: ts.Signa
   // The other way around, the wildcards are in what is passed.
   const turned: Matching = {
     ...matching,
-    typeParams: new Set(),
+    typeParams: matching.inReceiver ?? new Set(),
+    inReceiver: { has: isWildcard },
     standsFor: {
       get: (type) => {
         if (!isWildcard(type)) return forBoth.standsFor?.get(type);
