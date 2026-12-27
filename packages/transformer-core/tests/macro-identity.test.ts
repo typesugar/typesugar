@@ -314,6 +314,24 @@ describe("what a macro package exports, however it declares it", () => {
   });
 
   it.each([
+    ["in its type", `export declare const settings: { when(c: string): void };`],
+    ["in its value", `export const settings = { when(c: string): void {} } as const;`],
+  ])("the member of an object that has another name here, written %s", (_what, declarations) => {
+    const main = (binding: string) =>
+      `import { settings } from "@typesugar/settings"; import * as n from "@typesugar/settings"; ${binding}; x.when("a");`;
+    for (const binding of [
+      "const x = settings",
+      "const { settings: x } = n",
+      "const x = { ...settings }",
+      "declare const x: typeof settings",
+    ]) {
+      expect(settings(declarations, main(binding), "x.when").found).toBe(when);
+    }
+    const other = "declare const x: { when(c: string): void }";
+    expect(settings(declarations, main(other), "x.when").found).toBeUndefined();
+  });
+
+  it.each([
     [
       "a declare module",
       `declare module "@typesugar/settings" { export function shout(x: string): string }`,

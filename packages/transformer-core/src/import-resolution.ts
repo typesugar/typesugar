@@ -912,19 +912,37 @@ function isModuleExport(decl: ts.Declaration): boolean {
 
 /**
  * The macro that a module offers as a member of an object it exports, and
- * registers by both names: `config.when` of `@typesugar/core`. The object is
- * what decides, by its declaration; the member's own may be shared with other
- * values of its type.
+ * registers by both names: `config.when` of `@typesugar/core`. It is found by
+ * the object's name, or, for a value that has another (`const c = config`), by
+ * the object that `member` is written in. A member of a named type says nothing
+ * of the object: other values of that type have it too.
  */
 function macroOfExportedObject(
   typeChecker: ts.TypeChecker,
   access: ts.PropertyAccessExpression,
+  member: ts.Symbol,
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
-  const object = typeChecker.getSymbolAtLocation(access.expression);
-  for (const { module, name } of object ? exportsOf(typeChecker, object) : []) {
-    const macro = globalRegistry.getByModuleExport(module, `${name}.${access.name.text}`, kind);
-    if (macro) return macro;
+  const named = typeChecker.getSymbolAtLocation(access.expression);
+  for (const object of [named, objectWritingMember(typeChecker, member)]) {
+    for (const { module, name } of object ? exportsOf(typeChecker, object) : []) {
+      const macro = globalRegistry.getByModuleExport(module, `${name}.${access.name.text}`, kind);
+      if (macro) return macro;
+    }
+  }
+  return undefined;
+}
+
+/** The variable that `member` is written at: in its value, or in its type in a `.d.ts`. */
+function objectWritingMember(
+  typeChecker: ts.TypeChecker,
+  member: ts.Symbol
+): ts.Symbol | undefined {
+  for (const { parent: owner } of member.getDeclarations() ?? []) {
+    if (!ts.isObjectLiteralExpression(owner) && !ts.isTypeLiteralNode(owner)) continue;
+    let { parent } = owner;
+    while (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) parent = parent.parent;
+    if (ts.isVariableDeclaration(parent)) return typeChecker.getSymbolAtLocation(parent.name);
   }
   return undefined;
 }
@@ -1063,7 +1081,7 @@ export function resolveSymbolToMacro(
 
   const declarations = resolved.getDeclarations();
   if (!declarations || declarations.length === 0) {
-    // A property of a mapped type has no declaration, and no import brings it in.
+    // A property of `Record<"unwrap", …>` has no declaration, and no import brings it in.
     if (!wasImported) return undefined;
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
@@ -1290,7 +1308,7 @@ export function resolveMacroFromSymbol(
   }
 
   if (ts.isPropertyAccessExpression(node)) {
-    const macro = macroOfExportedObject(typeChecker, node, kind);
+    const macro = macroOfExportedObject(typeChecker, node, symbol, kind);
     if (macro) {
       if (onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
       return macro;

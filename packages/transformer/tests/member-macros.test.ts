@@ -33,7 +33,7 @@ const CALLS = {
 };
 const LEFT = /config\.when\(|T\.pipe\(|V\.is(<|\()|S\.match\(/;
 
-/** Where the call stands. The first four have the text of the file rewritten before the macros run. */
+/** Where the call stands. The first three have the text of the file rewritten before the macros run. */
 const PLACES: Record<string, (call: string) => string> = {
   "beside an F<A>": (call) => `
 /** @typeclass */
