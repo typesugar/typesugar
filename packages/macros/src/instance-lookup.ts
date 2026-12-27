@@ -269,6 +269,16 @@ function poolsOf(ctx: AskingContext, tc: TypeclassRef): Pools {
 }
 
 // remove-in 0.7.0: this, with TS9054
+/** The instance of the file that `declaration` is, by whatever name the file has it. */
+export function instanceDeclaredAt(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  declaration: ts.VariableDeclaration
+): PlacedInstance | undefined {
+  return poolsOf(ctx, tc).near.all.find((i) => i.resolved.origin === declaration);
+}
+
+// remove-in 0.7.0: this, with TS9054
 /** Has the file no instance of `tc` that is nearer than `instance`, for whatever type? */
 export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedInstance): boolean {
   const { all } = poolsOf(ctx, tc).near;

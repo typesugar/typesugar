@@ -57,12 +57,6 @@ export function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.
     : type;
 }
 
-/** `type | undefined`; undefined when the checker can't make one, as TypeScript 7's. */
-export function orUndefined(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
-  const { getNullableType } = checker as Partial<ts.TypeChecker>;
-  return getNullableType?.(type, ts.TypeFlags.Undefined);
-}
-
 /**
  * Is `type` the `undefined` that stands for "absent" in the type of an optional
  * property or tuple element under `exactOptionalPropertyTypes`? The checker
