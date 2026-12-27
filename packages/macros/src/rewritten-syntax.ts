@@ -68,6 +68,8 @@ export function rewrittenSyntax(
       const tag = n === body ? undefined : macroTag(n);
       const what = tag ? `the tag '@${tag.tagName.text}'` : rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
+      const undeclared = found ? undefined : undeclaredCallee(host, n);
+      if (undeclared) found = `it uses '${undeclared}', which nothing declares`;
       if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
         found =
@@ -85,6 +87,28 @@ export function rewrittenSyntax(
   return found;
 }
 
+/** What a call or a tagged template may name a macro with. */
+function calleesOf(node: ts.CallExpression | ts.TaggedTemplateExpression): Set<ts.Expression> {
+  if (ts.isCallExpression(node)) return new Set([node.expression]);
+  // gql.billing`...` is a use of the macro `gql` (`memberTags`).
+  const base = tagParts(node.tag)?.base;
+  return new Set(base ? [node.tag, base] : [node.tag]);
+}
+
+/**
+ * The name `node` calls, or tags a template with, when nothing declares it (an
+ * import left out). That is an error where the body is written: a copy would
+ * repeat it at each call, or not, by which macros other files had loaded.
+ */
+function undeclaredCallee(host: RewriteCheckHost, node: ts.Node): string | undefined {
+  if (!ts.isCallExpression(node) && !ts.isTaggedTemplateExpression(node)) return undefined;
+  for (const c of calleesOf(node)) {
+    if (!ts.isIdentifier(c) || isSyntheticNode(c)) continue;
+    if (!host.typeChecker.getSymbolAtLocation(c)) return c.text;
+  }
+  return undefined;
+}
+
 /** What the transformer rewrites at `node` itself (not inside it), as text for a message. */
 function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefined {
   // A loop's label is JavaScript's own: no label macro takes a loop.
@@ -94,11 +118,8 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
       : `the block '${node.label.text}:'`;
   }
   if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-    const callee = ts.isCallExpression(node) ? node.expression : node.tag;
-    // gql.billing`...` is a use of the macro `gql` (`memberTags`).
-    const base = ts.isTaggedTemplateExpression(node) ? tagParts(node.tag)?.base : undefined;
-    for (const c of new Set([callee, base])) {
-      if (c && (ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
+    for (const c of calleesOf(node)) {
+      if ((ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
         return `the macro '${ts.isIdentifier(c) ? c.text : c.getText()}'`;
     }
   }
@@ -176,40 +197,71 @@ function isMacro(
   const name = ts.isIdentifier(callee) ? callee : callee.name;
   // A synthetic callee is outside the checker's contract (CLAUDE.md): by name.
   if (isSyntheticNode(callee)) return ts.isIdentifier(callee) && isMacroName(name.text);
-  if (host.isMacro) return host.isMacro(callee, name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
+  if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
+  if (host.isMacro) return host.isMacro(callee, name.text);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-    return importedNames(checker, name.text, symbol).some(isMacroName);
+    return importedNames(checker, symbol).some(isMacroName);
   }
-  if (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) {
-    return (
-      isMacroName(name.text) &&
-      (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
-    );
+  if (
+    isMacroName(name.text) &&
+    (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
+    (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
+  ) {
+    return true;
   }
-  const { expression: object } = callee;
-  if (!ts.isIdentifier(object)) return false;
-  const imported = checker.getSymbolAtLocation(object);
+  return ts.isPropertyAccessExpression(callee) && isMacroOfObject(checker, callee, symbol);
+}
+
+/** Is `access` a macro that is a member of an exported object, `config.when`, by the names of both? */
+function isMacroOfObject(
+  checker: ts.TypeChecker,
+  { expression, name }: ts.PropertyAccessExpression,
+  member: ts.Symbol | undefined
+): boolean {
+  // Before anything is asked: this is for every method that a body calls.
+  if (!globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`))) return false;
+  const isMemberOf = (object: string) => isMacroName(`${object}.${name.text}`);
+  const writtenIn = member && objectWritingMember(checker, member);
+  if (writtenIn && isMemberOf(writtenIn.name)) return true;
+  const object = ts.isIdentifier(expression) ? checker.getSymbolAtLocation(expression) : undefined;
   return (
-    imported !== undefined &&
-    (imported.flags & ts.SymbolFlags.Alias) !== 0 &&
-    importedNames(checker, object.text, imported).some((exported) =>
-      isMacroName(`${exported}.${name.text}`)
-    )
+    object !== undefined &&
+    (object.flags & ts.SymbolFlags.Alias) !== 0 &&
+    importedNames(checker, object).some(isMemberOf)
   );
 }
 
-/** The names of what an import binds: `local` in this file, then its own at each step to its declaration. */
-function importedNames(checker: ts.TypeChecker, local: string, binding: ts.Symbol): string[] {
-  const names = new Set([local]);
-  const seen = new Set<ts.Symbol>();
-  for (let s: ts.Symbol | undefined = binding; s && !seen.has(s); ) {
-    seen.add(s);
-    names.add(s.name);
+/** The names of what `binding` imports: in this file, and at each step to its declaration. */
+function importedNames(checker: ts.TypeChecker, binding: ts.Symbol): string[] {
+  const steps = new Set<ts.Symbol>();
+  for (let s: ts.Symbol | undefined = binding; s && !steps.has(s); ) {
+    steps.add(s);
     s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
   }
-  return [...names];
+  return [...steps].map((s) => s.name);
+}
+
+/**
+ * The variable that `member` is written at: in its value, or in its type in a
+ * `.d.ts`. None when it is also written elsewhere, as for `flag ? config : own`.
+ */
+export function objectWritingMember(
+  typeChecker: ts.TypeChecker,
+  member: ts.Symbol
+): ts.Symbol | undefined {
+  const [variable, ...others] = new Set((member.getDeclarations() ?? []).map(variableWriting));
+  return variable && others.length === 0
+    ? typeChecker.getSymbolAtLocation(variable.name)
+    : undefined;
+}
+
+function variableWriting({ parent: owner }: ts.Declaration): ts.VariableDeclaration | undefined {
+  if (!ts.isObjectLiteralExpression(owner) && !ts.isTypeLiteralNode(owner)) return undefined;
+  let { parent } = owner;
+  while (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) parent = parent.parent;
+  return ts.isVariableDeclaration(parent) ? parent : undefined;
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */

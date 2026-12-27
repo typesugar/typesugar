@@ -5,7 +5,13 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import {
+  forEachDescendant,
+  getOrCreateWeak,
+  isSyntheticNode,
+  keepFor,
+  type MacroContext,
+} from "@typesugar/core";
 import {
   filledArguments,
   isImplicitDefault,
@@ -241,3 +247,47 @@ function elementOf(
 function runsImplicit(checker: ts.TypeChecker, init: ts.Expression | undefined): boolean {
   return isImplicitDefault(init, checker) || unfilledDefault(init, checker) === "throws";
 }
+
+const programsWithImplicits = new WeakMap<ts.Program, boolean>();
+
+/**
+ * Does any function of the program have a parameter whose default runs `implicit()`, or may?
+ * If none does, no call has anything to fill in or to report, and which function each one calls
+ * needn't be asked.
+ *
+ * Derived from the declarations, per program: a macro adds no such default. What is found about a
+ * file is kept for the next program while it can't see a change.
+ */
+export function hasImplicitDefaults({
+  program,
+  typeChecker,
+}: Pick<MacroContext, "program" | "typeChecker">): boolean {
+  return getOrCreateWeak(programsWithImplicits, program, () => {
+    const files = program.getSourceFiles().filter((file) => !file.isDeclarationFile);
+    return files.some((file) =>
+      keepFor(program)("implicit() defaults", file.fileName, () =>
+        defaultsWithCalls(file).some(
+          (init) =>
+            isImplicitDefault(init, typeChecker) || unfilledDefault(init, typeChecker) !== undefined
+        )
+      )
+    );
+  });
+}
+
+const callingDefaults = new WeakMap<ts.SourceFile, readonly ts.Expression[]>();
+
+/** The defaults in a file's parameters that call something. */
+const defaultsWithCalls = (file: ts.SourceFile): readonly ts.Expression[] =>
+  getOrCreateWeak(callingDefaults, file, () => {
+    const found: ts.Expression[] = [];
+    forEachDescendant(file, (node) => {
+      if (!ts.isParameter(node) && !ts.isBindingElement(node)) return;
+      const { initializer } = node;
+      if (initializer && containsCall(initializer)) found.push(initializer);
+    });
+    return found;
+  });
+
+const containsCall = (node: ts.Node): boolean =>
+  ts.isCallExpression(node) || ts.forEachChild(node, containsCall) === true;

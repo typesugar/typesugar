@@ -77,6 +77,20 @@ const BUILTIN_METHOD_RECEIVER_NAMES: ReadonlySet<string> = new Set([
   "AsyncGenerator",
 ]);
 
+/** The typeclasses that declare `methodName` and whose method syntax the file has activated. */
+export function activatedCandidates(
+  ctx: MacroContextImpl,
+  methodName: string
+): ReturnType<typeof getMethodCandidates> {
+  const { fileName } = ctx.sourceFile;
+  const activated = globalResolutionScope.getActivatedMethodSyntax(fileName);
+  const defined = globalResolutionScope.getDefinedTypeclasses(fileName);
+  if (activated.size === 0 && defined.size === 0) return [];
+  const typeclasses =
+    defined.size === 0 ? activated : new TypeclassRefSet([...activated, ...defined]);
+  return getMethodCandidates(ctx.program, typeclasses, methodName);
+}
+
 /**
  * Is `type` one of the built-in container types above? The name only counts
  * for a symbol of the global scope, so a user module's own `Generator` is not
@@ -162,6 +176,15 @@ export function tryResolveTypeclassMethod(
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
 
+  // `extend(x).m()` with no instance above it and no extension. It asks for an
+  // instance, whatever is activated and whatever members `x` has.
+  const isExtend = isExtendFallbackCall(node);
+
+  const candidates = isExtend
+    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
+    : activatedCandidates(ctx, methodName);
+  if (candidates.length === 0) return undefined;
+
   // The call of a macro that takes the whole chain (`match(x).case(p)`) is never
   // typeclass method sugar.
   const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
@@ -180,10 +203,6 @@ export function tryResolveTypeclassMethod(
   if (!ctx.isTypeReliable(receiverType)) {
     return undefined;
   }
-
-  // `extend(x).m()` with no instance above it and no extension. It asks for an
-  // instance, whatever is activated and whatever members `x` has.
-  const isExtend = isExtendFallbackCall(node);
 
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
@@ -206,20 +225,6 @@ export function tryResolveTypeclassMethod(
   if (existingProp && !forceRewrite && !isExtend) {
     return undefined;
   }
-
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForMethods =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activatedForMethods.size === 0 && !isExtend) return undefined;
-
-  const candidates = isExtend
-    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
-    : getMethodCandidates(ctx.program, activatedForMethods, methodName);
-  if (candidates.length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
   const typeName = ctx.typeChecker.typeToString(views[0].type);
@@ -365,21 +370,15 @@ export function rewrittenSugarCall(
   const receiver = call.expression.expression;
   if (hasMember(ctx, receiverType, methodName)) return undefined;
 
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activated =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activated.size === 0) return undefined;
+  const candidates = activatedCandidates(ctx, methodName);
+  if (candidates.length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType).filter(
     (view) => !isBuiltinMethodReceiver(view.type)
   );
   let found: TypeclassRef | undefined;
   let result: ts.Type | undefined;
-  for (const { typeclass } of getMethodCandidates(ctx.program, activated, methodName)) {
+  for (const { typeclass } of candidates) {
     const view = views.find((v) => hasInstance(ctx, v.type, typeclass));
     if (!view) continue;
     if (found) return undefined; // ambiguous: reported by the call's own rewrite
@@ -793,9 +792,7 @@ function fileBindsName(
   const checker = ctx.typeChecker;
   try {
     const at = isSyntheticNode(location) ? ctx.sourceFile : location;
-    const sym = checker
-      .getSymbolsInScope(at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === name);
+    const sym = checker.resolveName(name, at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!sym) return false;
     const boundHere = (sym.getDeclarations() ?? []).some(
       (d) => d.getSourceFile().fileName === ctx.sourceFile.fileName

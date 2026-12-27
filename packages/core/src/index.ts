@@ -215,11 +215,19 @@ export {
 } from "./source-map.js";
 
 export { getOrCreateWeak } from "./weak-cache.js";
+export { addToList } from "./lists.js";
 
 // What the checker knows and its public API doesn't tell (PEP-072)
 export {
   arrayTypeOf,
   booleanLiteralValue,
+  declarationsWithCode,
+  declaringFileOf,
+  fileOfModule,
+  hasRestParameter,
+  declaredOnceAt,
+  declaringFiles,
+  declaresGlobals,
   hasUnknownKeys,
   isComputedReadonly,
   mappedTypeSource,
@@ -230,8 +238,15 @@ export {
   mappedTypeConstraint,
   setSymbolOfPrintedName,
   symbolOfPrintedName,
+  symbolsAtLocations,
   usesParameter,
 } from "./checker-internals.js";
+export {
+  collectedFrom,
+  fileImported,
+  fileNameImported,
+  modulesDeclaredIn,
+} from "./program-internals.js";
 export { importModeOf, isNode10Resolution } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
@@ -276,7 +291,10 @@ export {
   createRemoveExpression,
   isRemoveExpression,
   getRemoveComment,
+  isInCommentLine,
   isJSDocTagAtLineStart,
+  mayHaveTag,
+  mentions,
   jsDocTagPosition,
   tagsOfEarlierComments,
   deriveTagNames,
@@ -492,7 +510,7 @@ export {
 export { isTypeNodeNameableAt, canonicalSymbol, leftmostIdentifier } from "./type-node-scope.js";
 
 // The type a JSDoc tag names, without its description
-export { typeInTag, type TagType } from "./tag-type.js";
+export { modulesNamedIn, typeInTag, type TagType } from "./tag-type.js";
 
 // What an @opaque type's declarations say about its representation: its
 // members, what `value` reads, which constructors return their argument
@@ -509,11 +527,15 @@ export {
   askMember,
   hasMember,
   isOwnSourceFile,
+  keepWithTags,
   programWithInsertions,
+  registerProgramWithTexts,
   type HasMember,
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
+export { bindingOf, isDeclaredHere, isLocalVariable, type Binding } from "./bindings.js";
+export { keepFor, notedFor, registerKeep, type Keep, type Noted } from "./kept.js";
 
 // Optional chains: their links, and the type each reads from
 export {

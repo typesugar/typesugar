@@ -44,6 +44,7 @@ import {
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
+  fileOfModule,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -64,6 +65,7 @@ import {
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
+  isGlobalAugmentationStub,
 } from "./extension-imports.js";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -296,7 +298,7 @@ function isCallbackOfRewrittenCall(
       checker.getApparentType(checker.getNonNullableType(receiverType)),
       callee.name.text
     );
-    if (own && !isGlobalAugmentationStubSymbol(own)) return false;
+    if (own && !isGlobalAugmentationStub(own)) return false;
   } catch (e) {
     reportCheckerFailure("ExtensionMethodCall callback", e);
     return false;
@@ -325,19 +327,6 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
       return node;
     }
   }
-}
-
-/** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
-function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
-    for (let n: ts.Node | undefined = d.parent; n; n = n.parent) {
-      if (ts.isModuleDeclaration(n) && (n.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-        return true;
-    }
-    return false;
-  });
 }
 
 /**
@@ -645,9 +634,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
           : spec.parent.parent;
         const moduleSpecifier = declaration.moduleSpecifier;
         if (!moduleSpecifier) return false;
-        const target = checker
-          .getSymbolAtLocation(moduleSpecifier)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        const target = fileOfModule(checker.getSymbolAtLocation(moduleSpecifier));
         // A .d.ts already declares what its derives generated.
         if (!target || target.isDeclarationFile) return false;
         return generatedValueNames(checker, target, true).has(exported.text);
@@ -772,9 +759,7 @@ export function generatedValueNames(
 function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
   let symbol =
     checker.getSymbolAtLocation(id) ??
-    checker
-      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-      .find((s) => s.name === id.text);
+    checker.resolveName(id.text, id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol;
 }

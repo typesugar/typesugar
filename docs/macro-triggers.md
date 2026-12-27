@@ -45,7 +45,7 @@ import { comptime } from "./prelude";
 comptime(() => 1 + 2);
 ```
 
-The namespace form is for expression macros called as `M.name(...)`, and for decorators (`@M.invariant(...)`). A tagged template (`` M.regex`a+` ``) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name. So is `M.config.when(...)`, which then decides at run time: import `config` by name.
+The namespace form is for expression macros called as `M.name(...)`, and for decorators (`@M.invariant(...)`). A tagged template (`` M.regex`a+` ``) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name. So is `C.config.when(...)` after `import * as C from "@typesugar/core"`: it then makes its choice at run time, so import `config` by name.
 
 A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 

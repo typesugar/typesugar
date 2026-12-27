@@ -21,6 +21,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import {
+  declaringFiles,
   isJSDocTagAtLineStart,
   packageNameOfSourceFile,
   sharedAcrossBuilds,
@@ -617,7 +618,7 @@ function comesWithItsType({ resolved }: FieldInstance, goal: Goal): boolean {
   // A union with `undefined` has lost the name it was written with; the instance's own type has it.
   return [...goal, ...(goal.length > 1 && declaredFor ? [declaredFor] : [])]
     .flatMap((t) => [t.aliasSymbol, t.symbol])
-    .some((s) => s?.declarations?.some((d) => d.getSourceFile() === file));
+    .some((s) => s && declaringFiles(s).includes(file));
 }
 
 // ============================================================================

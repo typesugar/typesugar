@@ -48,6 +48,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -126,7 +127,6 @@ import {
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,
-  modulesInComments,
 } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
@@ -2468,7 +2468,9 @@ export class TransformationPipeline {
     );
     // Typeclass identity reads package.json through this host (PEP-060 item 13).
     registerProgramHost(program, this.host);
-    if (this.options.projectChecker) this.withProjectConfig(() => useProjectChecker(program));
+    if (this.options.projectChecker) {
+      this.withProjectConfig(() => useProjectChecker(program, { last: old ?? undefined }));
+    }
     return program;
   }
 
@@ -3285,7 +3287,7 @@ export class TransformationPipeline {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const mode = sf.impliedNodeFormat;
-      for (const text of modulesInComments(sf)) {
+      for (const text of modulesNamedIn(sf)) {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const jsx = jsxRuntimeOf(sf, this.compilerOptions);

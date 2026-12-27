@@ -18,6 +18,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { importModeOf } from "./import-mode.js";
 
 /**
@@ -211,8 +212,8 @@ export function typeclassKeyName(
   const own = resolved.name;
   const renamed = /^(.+)\$\d+$/.exec(own);
   if (!renamed) return own;
-  if (!resolved.declarations?.length) return own;
-  if (!resolved.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return own;
+  const files = declaringFiles(resolved);
+  if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return own;
   let sym = start;
   for (let i = 0; i < 16 && sym && sym.flags & ts.SymbolFlags.Alias; i++) {
     for (const d of sym.declarations ?? []) {
@@ -240,8 +241,8 @@ export function typeclassKeyName(
  * `Range`) counts as unresolved.
  */
 export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
-  const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => isDefaultLibFile(d.getSourceFile()));
+  const files = declaringFiles(symbol);
+  return files.length > 0 && files.every(isDefaultLibFile);
 }
 
 /**
@@ -458,7 +459,7 @@ function packageNameAt(
  * or the declaration's file path outside any package.
  */
 export function typeclassModuleOf(symbol: ts.Symbol): string | undefined {
-  const sf = symbol.declarations?.[0]?.getSourceFile();
+  const sf = declaringFiles(symbol).at(0);
   if (!sf) return undefined;
   return packageNameOfSourceFile(sf) ?? sf.fileName;
 }

@@ -178,7 +178,7 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
     ],
     [
       "a macro that is a member of an imported object, under another name",
-      `import { config as settings } from "typesugar";
+      `import { config as settings } from "@typesugar/core";
        ${CODEC}const codec: Codec<number> = { enc: (n: number): number => n + settings.when("no.such.setting", 1, 2) };
        function run() { return codec.enc(4); }`,
       6,

@@ -105,19 +105,25 @@ describe("a macro that is a member of an exported object", () => {
     expect(t.code["main.ts"]).toContain(`export const g = "off";`);
   });
 
-  it("config.when, of a value that holds config", () => {
+  it("config.when, of a value that holds config, or may", () => {
     const t = transformAll({
-      "settings.ts": `import { config } from "typesugar";\nexport const conf = config;\n`,
-      "main.ts": `import { config } from "typesugar";
+      "settings.ts": `import { config } from "@typesugar/core";\nexport const conf = config;\n`,
+      "main.ts": `import { config } from "@typesugar/core";
 import { conf } from "./settings";
 const c = config;
 const f = (p: typeof config) => p.when("no.such.setting", "on", "off");
+const own = { when: (a: string, b: string, c: string) => a + b + c };
+const either = Date.now() > 0 ? own : config;
 export const g = [c.when("no.such.setting", "on", "off"), conf.when("no.such.setting", "on", "off"), f(c)];
+export const h = either.when("a", "b", "c");
 `,
     });
     expect(transformErrors(t)).toEqual({});
     expect(t.code["main.ts"]).toContain(`=> "off";`);
     expect(t.code["main.ts"]).toContain(`["off", "off", f(c)]`);
+    expect(t.code["main.ts"]).toContain(`either.when("a", "b", "c")`);
+    const { g, h } = run(t.code, "main.ts");
+    expect({ g, h }).toEqual({ g: ["off", "off", "off"], h: "abc" });
   });
 });
 

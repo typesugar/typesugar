@@ -36,7 +36,7 @@ const FORMS: [name: string, code: string, message: string][] = [
   ],
   [
     "@config.when",
-    `import { config } from "typesugar";\n@config.when("debug")\nexport class Debug {}\n`,
+    `import { config } from "@typesugar/core";\n@config.when("debug")\nexport class Debug {}\n`,
     '`@config.when` was removed: write `/** @cfgAttr("condition") */`',
   ],
   [
