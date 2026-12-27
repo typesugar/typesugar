@@ -34,9 +34,10 @@ import {
 } from "./instance-lookup.js";
 import { listed, reportFailure } from "./instance-messages.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
-import { useInstance } from "./instance-use.js";
+import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
-import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
+// remove-in 0.7.0: this, with TS9054
+import { reportOtherInstance } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -373,16 +374,16 @@ export function reportMethodChange(ctx: MacroContext, use: MethodUse): void {
   const [instance] = instancesForMethod(ctx, use);
   if (!instance) return;
   const { typeclass, type, result } = instance;
-  const asked = asUse(ctx, typeclass, type, use.at, previousMethod(ctx, use));
-  reportOtherInstance(ctx, use.at, { ...asked, result, known: [] });
+  const before = { method: methodBefore(ctx, use) };
+  reportOtherInstance(ctx, use.at, { ...asUse(ctx, typeclass, type, use.at), before }, result);
 }
 
 // remove-in 0.7.0: this, with TS9054
 /** What 0.5 did for `x.m()`: it called an import with a long tag, or looked where the syntax is active. */
-export function previousMethod(
+export function methodBefore(
   { program, sourceFile }: MacroContext,
   { method, receiver: { type }, offers }: Pick<MethodUse, "method" | "receiver" | "offers">
-): PreviousMethod {
+): MethodBefore {
   const active = activatedMethodTypeclasses(program, sourceFile);
   const typeclasses = getTypeclassesDeclaringMethod(program, method)
     .map((c) => c.typeclass)
@@ -398,11 +399,11 @@ export function methodInstanceReference(
   ctx: MacroContext,
   { typeclass, type, result }: MethodInstance,
   at: ts.CallExpression,
-  /** What it was in 0.5. */
-  previous: PreviousMethod
+  // remove-in 0.7.0: this, with TS9054
+  method: MethodBefore
 ): ts.Expression | undefined {
-  const use = asUse(ctx, typeclass, type, at, previous);
-  const used = useInstance(ctx, at, { ...use, result, derive: derivationForFix(ctx) });
+  const use = { ...asUse(ctx, typeclass, type, at), result, derive: derivationForFix(ctx) };
+  const used = useInstance(ctx, at, { ...use, before: { method } });
   return used && "expression" in used ? used.expression : undefined;
 }
 
@@ -411,11 +412,10 @@ function asUse(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   type: ts.Type,
-  at: ts.Node,
-  method: PreviousMethod
-) {
+  at: ts.Node
+): Pick<InstanceUse, "typeclass" | "wanted" | "again"> {
   const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at);
-  return { typeclass, wanted: askedFor(ctx, type).wanted, again, isWidened: true, method };
+  return { typeclass, wanted: askedFor(ctx, type).wanted, again };
 }
 
 // Built-in container/global types whose native methods (map/filter/then/...) must

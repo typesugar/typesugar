@@ -701,6 +701,7 @@ export function resolveDictionaryInScope(
       whole = whole.parent;
     }
     // A parameter was asked for as an instance; a constant is one only with a tag.
+    // remove-in 0.7.0: the test of `isTagNeeded`, with TS9054
     if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded() && !hasImplTag(whole))))
       continue;
     if (

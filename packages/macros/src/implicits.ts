@@ -914,8 +914,16 @@ export function transformImplicitsCall(
       const types =
         wanted[0].by === "written" ? [concreteTsType] : typesToTry(ctx.typeChecker, concreteTsType);
       const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
-      const use = { typeclass, wanted, target, isWidened: true, again, canDerive: true, derive };
-      const used = useInstance(ctx, callExpr, { ...use, notes: [forParameter] });
+      const used = useInstance(ctx, callExpr, {
+        typeclass,
+        wanted,
+        again,
+        canDerive: true,
+        derive,
+        notes: [forParameter],
+        // remove-in 0.7.0: this, with TS9054
+        before: { target, isWidened: true },
+      });
       if (!used) return undefined;
       if ("expression" in used) {
         newArgs.push(used.expression);

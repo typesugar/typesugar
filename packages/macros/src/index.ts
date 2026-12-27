@@ -330,7 +330,7 @@ export {
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  previousMethod,
+  methodBefore,
   receiverTypes,
   reportAmbiguousMethod,
   reportMethodChange,

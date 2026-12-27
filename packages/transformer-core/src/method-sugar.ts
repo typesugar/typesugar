@@ -21,7 +21,7 @@ import {
   isBuiltinMethodReceiver,
   isExportedAsType,
   methodInstanceReference,
-  previousMethod,
+  methodBefore,
   receiverTypes,
   reportNearInstance,
   reportAmbiguousMethod,
@@ -236,7 +236,8 @@ export function tryResolveTypeclassMethod(
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    instance = methodInstanceReference(ctx, matched, node, previousMethod(ctx, use));
+    // remove-in 0.7.0: `methodBefore`, with TS9054
+    instance = methodInstanceReference(ctx, matched, node, methodBefore(ctx, use));
   } else {
     reportChange();
     instance = companionExpression(ctx, node, methodName, matched);
