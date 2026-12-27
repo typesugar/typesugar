@@ -36,10 +36,7 @@ import { VirtualCompilerHost } from "./virtual-host.js";
 import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
-import {
-  captureMacroReferencedImports,
-  withoutMacroReferencedImports,
-} from "./unused-import-diagnostics.js";
+import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { filesWithDerivedValues } from "./derived-files.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
 import {
@@ -123,7 +120,6 @@ import {
   PROFILING_ENABLED,
   config as typesugarConfig,
   collectFileDependencies,
-  withoutUsedDirectives,
   TS9224,
   TS9706,
   TS9232,
@@ -921,7 +917,7 @@ function build(options: CliOptions): void {
   // diagnostics are dropped (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReferencedImports>();
   const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
-    withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced);
+    withoutUsedByMacros(ds, macroReferenced);
   if (noEmit || declarationOnly || makeProgram) {
     // `check`, or the project's TypeScript writes: program.emit() is a no-op under noEmit, so the macro
     // transformer would never run and macro errors would go unreported.
@@ -1275,7 +1271,7 @@ function watch(options: CliOptions): void {
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReferencedImports>();
   const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
-    withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced);
+    withoutUsedByMacros(ds, macroReferenced);
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Keeps what the macros reported in a file until it is expanded again.
   const crossFileEmitter = new CrossFileEmitter(() => transformerState.takeDiagnostics());

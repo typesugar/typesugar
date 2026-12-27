@@ -19,23 +19,19 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import {
-  createCodePrinter,
-  config,
-  withoutUsedDirectives,
-  withKeptForms,
-  isProjectSource,
-} from "@typesugar/core";
+import { createCodePrinter, config, withKeptForms, isProjectSource } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { filesWithDerivedValues } from "./derived-files.js";
+import type { ReferencedImports } from "./keep-imports.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
+import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
@@ -491,16 +487,20 @@ function emitProjectDeclarations(
   );
 
   const derivedFiles = filesWithDerivedValues(program);
-  const expanded = expandProgramSources(program, transformerFactory);
+  const macroReferenced = new Map<string, ReferencedImports>();
+  const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
+    withoutUsedByMacros(ds, macroReferenced);
+  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const expanded = expandProgramSources(program, transformerFactory, { after });
   const { written, fromExpansion } = checkAsWritten({
     program,
     host,
     rootNames: parsed.fileNames,
     expanded,
     derivedFiles,
-    reported: withoutUsedDirectives(sourceDiagnostics),
+    reported: tidy(sourceDiagnostics),
     suppressed,
-    tidy: withoutUsedDirectives,
+    tidy,
     macroDiagnostics,
     texts,
   });
