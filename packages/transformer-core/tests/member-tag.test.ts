@@ -87,7 +87,9 @@ describe("a tag with a member", () => {
 
   it("keeps a body with it from being copied, as the tag alone does", () => {
     const why = (body: string) => {
-      const program = programOf(`export const f = () => ${body};`);
+      const program = programOf(
+        `declare const String: { raw: any };\nexport const f = () => ${body};`
+      );
       return rewrittenSyntax(
         { typeChecker: program.getTypeChecker(), program },
         program.getSourceFile("/a.ts")!
@@ -96,5 +98,10 @@ describe("a tag with a member", () => {
     for (const tag of ["withMembers", "withMembers.one", 'withMembers["one"]', "withMembers.one!"])
       expect(why(`${tag}\`a\``)).toContain("the macro 'withMembers'");
     expect(why("String.raw`a`")).toBeUndefined();
+    // Named like a macro that is loaded, or not: an import that is missing.
+    for (const name of ["missing", "comptime"]) {
+      for (const use of [`${name}(1)`, `${name}\`a\``, `${name}.one\`a\``])
+        expect(why(use)).toBe(`it uses '${name}', which nothing declares`);
+    }
   });
 });

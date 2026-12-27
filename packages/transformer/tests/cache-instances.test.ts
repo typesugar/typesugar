@@ -4,17 +4,14 @@
  * cache, edit, expand again with the cache and without.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createPipeline } from "../src/pipeline.js";
+import { projectFolder } from "./cli-project.js";
+import { ALWAYS_EQUAL as SAME } from "./external-types-harness.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-instances-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("instances");
 
 type Texts = Record<string, string | object | undefined>;
 
@@ -102,13 +99,24 @@ function run({ files, links = {}, edit, before, after, always }: Case, onDisk: b
   expect(again).toBe(now);
 }
 
-const SAME = "{ equals: () => true, notEquals: () => false }";
 const EQ = `import type { Eq } from "@typesugar/std";\n`;
 const summonOf = (type: string, imports = ""): string =>
   `import { summon } from "typesugar";\n${EQ}${imports}export const eq = summon<Eq<${type}>>();\n`;
 const TAG = "/** @impl */ ";
 const caseless = (tag: string): string =>
   `${EQ}${tag}export const caseless: Eq<string> = ${SAME};\n`;
+
+/** A file that needs an `Eq` of an alias in another file, twice. */
+const LABELS = `import { summon } from "typesugar";
+${EQ}import type { Label } from "./label.js";
+import "./by.js";
+/** @derive(Eq) */ export interface Order { labels: Set<Label> }
+export const asked = summon<Eq<Set<Label>>>();
+`;
+const BOXED = 'import type { Box } from "./box.js";\nexport type Label = Box<number>;\n';
+const boxOf = (tag: string): string => `${EQ}export interface Box<T> { value: T }
+${tag}export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { return null!; }
+`;
 
 /** A linked package with a typeclass in `lib/tc`, whose own module is `lib`. */
 const LIB: Texts = {
@@ -118,6 +126,17 @@ const LIB: Texts = {
     exports: { ".": "./index.ts", "./tc": "./tc.ts", "./types": "./types.ts" },
   },
   "../lib/tc.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
+};
+/** The same installed, with an instance in its own module. */
+const TAGS: Texts = {
+  "node_modules/tags/package.json": {
+    name: "tags",
+    version: "1.0.0",
+    type: "module",
+    exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
+  },
+  "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
+  "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
 };
 const LINK = { "node_modules/lib": "../lib" };
 const label = (name: string, tag = TAG): string =>
@@ -133,6 +152,18 @@ const LABEL = `import { summon } from "typesugar";
 import type { Label } from "lib/tc";
 export const i = summon<Label<string>>();
 `;
+
+/** An installed package with a `show` of its own for numbers, which only another file imports. */
+const PRETTY: Texts = {
+  "src/other.ts": 'export { other } from "pretty";\n',
+  "node_modules/pretty/package.json": { name: "pretty", version: "1.0.0", types: "index.d.ts" },
+  "node_modules/pretty/index.d.ts": `/** @typeclass */ export interface Pretty<A> { show(a: A): string }
+${TAG}export declare const prettyNumber: Pretty<number>;
+export declare const other: number;
+`,
+};
+const extendOf = (from: string, imports = ""): string =>
+  `import { extend } from "${from}";\n${imports}export const l = extend(5).show();\n`;
 
 /** Functions for `METHOD` to call as methods. */
 const OPS: Texts = {
@@ -332,7 +363,44 @@ export interface Order { total: Set<Money> }
     before: "Money.Eq",
     after: "Cash.Eq",
   },
+  "the type of a field is an alias in another file, which starts to bring a generic instance": {
+    files: {
+      "src/main.ts": LABELS,
+      "src/label.ts": "export type Label = string;\n",
+      "src/by.ts": "export const other = 1;\n",
+    },
+    edit: {
+      "src/box.ts": boxOf(TAG),
+      "src/label.ts": BOXED,
+      "src/by.ts": 'export * from "./box.js";\n',
+    },
+    before: "eqSet(eqString)",
+    after: "eqSet(eqBox(eqNumber))",
+  },
+  "that generic instance loses its tag": {
+    files: {
+      "src/main.ts": LABELS,
+      "src/box.ts": boxOf(TAG),
+      "src/label.ts": BOXED,
+      "src/by.ts": 'export * from "./box.js";\n',
+    },
+    edit: { "src/box.ts": boxOf("") },
+    before: "eqSet(eqBox(eqNumber))",
+  },
   // The typeclass's package.
+  "what a generic instance needs is another one now, in the typeclass's package": {
+    files: {
+      ...LIB,
+      "../lib/index.ts": LISTS.replace(label("plain"), 'export * from "./text.js";\n'),
+      "../lib/text.ts": label("plain"),
+      "src/main.ts": LABEL.replace("Label<string>", "Label<string[]>"),
+      "src/other.ts": 'export * from "lib";\n',
+    },
+    links: LINK,
+    edit: { "../lib/text.ts": label("other") },
+    before: "list(plain)",
+    after: "list(other)",
+  },
   "an instance in the typeclass's package gets a tag": {
     files: {
       ...LIB,
@@ -451,14 +519,7 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
   },
   "another file starts to import an installed package that has the typeclass": {
     files: {
-      "node_modules/tags/package.json": {
-        name: "tags",
-        version: "1.0.0",
-        type: "module",
-        exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
-      },
-      "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
+      ...TAGS,
       "src/main.ts": LABEL.replace("lib/tc", "tags/tc"),
       "src/other.ts": "export const z = 1;\n",
     },
@@ -468,14 +529,7 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
   },
   "the only file that imports it stops": {
     files: {
-      "node_modules/tags/package.json": {
-        name: "tags",
-        version: "1.0.0",
-        type: "module",
-        exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
-      },
-      "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
+      ...TAGS,
       "src/main.ts": LABEL.replace("lib/tc", "tags/tc"),
       "src/other.ts": 'export * from "tags";\n',
     },
@@ -628,6 +682,30 @@ export const l = extend("a").of();
     edit: { "src/other.ts": "/** @typeclass */ export interface Tag<A> { of(a: A): string }\n" },
     before: "there is no extension 'of'",
     after: "there is no Tag instance",
+  },
+  "the file starts to import the other package that has the method, for `extend(x).m()`": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar") },
+    edit: { "src/main.ts": extendOf("typesugar", 'import "pretty";\n') },
+    before: "showNumber.show(5)",
+    after: "Ambiguous method 'show'",
+  },
+  "the file stops to import it": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar", 'import "pretty";\n') },
+    edit: { "src/main.ts": extendOf("typesugar") },
+    before: "Ambiguous method 'show'",
+    after: "showNumber.show(5)",
+  },
+  "a module two files away starts to export the typeclass, for `extend(x).m()`": {
+    files: {
+      ...PRETTY,
+      "src/main.ts": extendOf("./sugar.js", 'import "./types.js";\n'),
+      "src/sugar.ts": 'export { extend } from "typesugar";\n',
+      "src/types.ts": 'export * from "./more.js";\n',
+      "src/more.ts": "export {};\n",
+    },
+    edit: { "src/more.ts": 'export type { Pretty as Nice } from "pretty";\n' },
+    before: "Ambiguous method 'show'",
+    after: "prettyNumber.show(5)",
   },
   // Declarations that no import leads to.
   "a file adds an instance to a module": {

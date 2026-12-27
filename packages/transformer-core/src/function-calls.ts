@@ -34,13 +34,16 @@ import {
   linkedType,
   type ChainLink,
   type MacroDefinition,
-  type MacroContext,
   type OfferedMethod,
   type RawSourceMap,
   skipNonNull,
+  aliased,
+  notedFor,
+  type Noted,
 } from "@typesugar/core";
 import {
   argumentTexts,
+  type AskingContext,
   askingContext,
   assignedType,
   calledFunctionName,
@@ -48,21 +51,18 @@ import {
   decidingInstances,
   type FillableCall,
   madeTypes,
-  recordAddedText,
+  recordAddedInstances,
   type ResolvedInstance,
   takesDecidingInstance,
   unknownPlaces,
   chooseExtensionMatch,
-  activatedMethodTypeclasses,
   constantForMethod,
-  typeclassesOfMethod,
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
   extensionCallsOf,
-  importClauseBindings,
   isMethodCall,
-  localExtensionDeclarations,
+  mayHaveExtensionNamed,
   takesInstance,
   type MethodCall,
   operatorActivation,
@@ -87,6 +87,7 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
+  // remove-in 0.7.0: this, with `WrittenCalls.methods`
   /** For an instance, whose method an import offers. */
   readonly offers?: OfferedMethod;
 }
@@ -175,7 +176,11 @@ export class FunctionCalls {
     this.findInstances(searches);
     for (const { known, calls, search } of searches) {
       const written = calls.finish(search);
-      if (!written) continue;
+      if (!written) {
+        const hasNone = calls.hasNone && !search.lacksImport;
+        if (hasNone) noCallsIn(program, search.file).last = true;
+        continue;
+      }
       known.before = known.text;
       known.text = written.source;
       found.set(search.file, written);
@@ -237,6 +242,8 @@ export class FunctionCalls {
     // Before anything else is asked: a file can have the type of another one's function.
     for (const file of files) resolveInOrder(program.getTypeChecker(), file);
     for (const file of files) {
+      const kept = noCallsIn(program, file);
+      if (kept.last) continue;
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -250,6 +257,7 @@ export class FunctionCalls {
       }
       const { calls } = known;
       if (calls) found.push({ file, known, calls });
+      else kept.last = true;
     }
     const isIgnoring = found.some(({ calls }) => calls.isIgnoring);
     return found.map(({ file, known, calls }) => {
@@ -257,6 +265,14 @@ export class FunctionCalls {
     });
   }
 }
+
+/**
+ * Has `file` no call of an extension? What its calls are comes from the types that it can see, so
+ * that is so after an edit that it can't see too. Which module exports the function of an `@opaque`
+ * type does not: that isn't kept ({@link CallSearch.lacksImport}).
+ */
+const noCallsIn = (program: ts.Program, file: ts.SourceFile): Noted<true> =>
+  notedFor<true>(program)("no calls of extensions", file.fileName);
 
 /** The start of a chain, and what tells it from another. */
 interface Start {
@@ -370,6 +386,11 @@ class CallsOfFile {
     return new CallSearch(program, file, this.bindings, isIgnoring);
   }
 
+  /** Has it no call that is written in another way, whatever the types in this file are? */
+  get hasNone(): boolean {
+    return this.callees.size === 0 && this.asks.length === 0;
+  }
+
   /** Has the text a call whose result TypeScript ignores? */
   get isIgnoring(): boolean {
     return this.ignored.size > 0;
@@ -377,14 +398,8 @@ class CallsOfFile {
 
   /** Finds what the calls are, by the types that `search` has. Not by those of a program that ignores some. */
   start(search: CallSearch): void {
-    // Every round has to tell this from what the user wrote.
-    const { imports } = this.text;
-    if (this.instances.size > 0 || imports) {
-      const counts = [...this.instances].map(
-        ([call, { all }]) => [this.text.nameOf(call), all.length] as const
-      );
-      recordAddedText(search.file, { instances: new Map(counts), imports });
-    }
+    // First: every round has to tell what was written from what the user wrote.
+    this.record(search.file);
     const before = this.changed;
     this.changed = new Set();
     if (!search.isIgnoring) {
@@ -401,21 +416,32 @@ class CallsOfFile {
       this.text = this.textWith(imports);
       return { original: this.base.text, ...this.text.written() };
     }
-    if (this.callees.size > 0 || this.instances.size > 0) {
-      const qualifiers = [...this.callees.values()].flatMap((c) => (c.member ? [c.root] : []));
-      recordWrittenCalls(search.file, {
-        qualifiers: new Set(qualifiers),
-        chains: this.text.chains,
-        offered: new Map(
-          [...this.callees].flatMap(([call, { offers }]) =>
-            offers ? [[this.text.nameOf(call), offers]] : []
-          )
-        ),
-        source: this.base.text,
-        rangeOf: (start, end) => this.text.rangeOf(start, end),
-      });
-    }
+    this.record(search.file);
     return undefined;
+  }
+
+  /** What `file`, which has {@link text}, was made of. */
+  private record(file: ts.SourceFile): void {
+    const { callees, instances, text } = this;
+    if (callees.size === 0 && instances.size === 0) return;
+    const counts = [...instances].map(
+      ([call, { all }]) => [text.nameOf(call), all.length] as const
+    );
+    recordAddedInstances(file, new Map(counts));
+    const qualifiers = [...callees.values()].flatMap((c) => (c.member ? [c.root] : []));
+    recordWrittenCalls(file, {
+      qualifiers: new Set(qualifiers),
+      chains: text.chains,
+      // remove-in 0.7.0: this, with TS9054
+      methods: new Map(
+        [...callees].map(([call, { offers }]) => [
+          text.nameOf(call),
+          { method: call.expression.name.text, offers },
+        ])
+      ),
+      source: this.base.text,
+      rangeOf: (start, end) => text.rangeOf(start, end),
+    });
   }
 
   /** Is `name` in a call that is written? An earlier round can have added an import for another one. */
@@ -759,29 +785,15 @@ function extensionNames(
   file: ts.SourceFile,
   named: ReadonlyMap<string, unknown>
 ): ReadonlySet<string> {
-  const checker = program.getTypeChecker();
-  const names = new Set<string>();
-  const add = (name: string, type: ts.Type | undefined): void => {
-    if (type && type.getCallSignatures().length > 0) names.add(name);
-  };
-  const addValue = (name: ts.Identifier): void => {
-    const symbol = checker.getSymbolAtLocation(name);
-    if (!symbol) return;
-    const type = checker.getTypeOfSymbolAtLocation(symbol, name);
-    if (named.has(name.text)) add(name.text, type);
-    for (const method of named.keys()) {
-      const member = type.getProperty(method);
-      if (member) add(method, checker.getTypeOfSymbolAtLocation(member, name));
-    }
-  };
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    if (statement.importClause) importClauseBindings(statement.importClause).forEach(addValue);
-  }
-  for (const { name } of localExtensionDeclarations(file)) addValue(name);
+  const env = { checker: program.getTypeChecker(), program };
+  const names = new Set(
+    [...named.keys()].filter((method) => mayHaveExtensionNamed(file, method, env))
+  );
   for (const entry of programTypeRewrites({ program })) {
     for (const [method, companion] of entry.methods ?? []) {
-      if (named.has(method)) add(method, companionType(program, entry, companion));
+      if (!named.has(method) || names.has(method)) continue;
+      const type = companionType(program, entry, companion);
+      if (type && type.getCallSignatures().length > 0) names.add(method);
     }
   }
   return names;
@@ -792,9 +804,11 @@ class CallSearch {
   readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
-  private asking: MacroContext | undefined;
+  private asking: AskingContext | undefined;
   readonly mayAsk: (call: FillableCall) => boolean;
   private readonly canHaveTypes: boolean;
+  /** Was there a method of an `@opaque` type whose function no module was found to import from? */
+  lacksImport = false;
 
   constructor(
     readonly program: ts.Program,
@@ -887,6 +901,7 @@ class CallSearch {
     const { qualifier, offers } = ext;
     if (offers) {
       const root = this.nameOffered(offers, { type, expression: receiver }, call);
+      // remove-in 0.7.0: `offers`, with TS9054
       return root === undefined ? undefined : { root, member: call.method, offers };
     }
     return qualifier === undefined
@@ -904,15 +919,11 @@ class CallSearch {
     receiver: Receiver,
     { method, at }: ExtensionCallSite
   ): string | undefined {
-    const { program, file } = this;
-    const ctx = this.askingAs();
-    const active = activatedMethodTypeclasses(program, file);
-    const typeclasses = typeclassesOfMethod(ctx, method, receiver.type, offers, active);
-    const constant = constantForMethod(ctx, typeclasses, receiver, method, at);
+    const constant = constantForMethod(this.askingAs(), { method, receiver, at, offers });
     return constant && this.nameOfInstance(constant, at);
   }
 
-  private askingAs(): MacroContext {
+  private askingAs(): AskingContext {
     return (this.asking ??= askingContext(this.program, this.file));
   }
 
@@ -957,10 +968,9 @@ class CallSearch {
   private isValueAt(name: string, origin: ts.Node | undefined, at: ts.Node): boolean {
     const { checker } = this;
     const [base, ...rest] = name.split(".");
-    let symbol = checker.resolveName(base, at, ts.SymbolFlags.Value, false);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    let symbol = aliased(checker, checker.resolveName(base, at, ts.SymbolFlags.Value, false));
     for (const part of rest) {
-      symbol = symbol && checker.getTypeOfSymbolAtLocation(symbol, at).getProperty(part);
+      symbol = symbol && checker.getTypeOfSymbol(symbol).getProperty(part);
     }
     return !!symbol?.declarations?.some((d) => d === origin);
   }
@@ -976,7 +986,9 @@ class CallSearch {
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
     if (!signatures.some((s) => takesInstance(checker, s))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
-    return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
+    if (module) return { root: this.bindings().ensureImport(name, module).text };
+    this.lacksImport = true;
+    return "none";
   }
 }
 
@@ -990,8 +1002,6 @@ interface Change {
 /** The text of a file with some of its calls written as calls of functions. */
 class CallText {
   readonly chains: WrittenChain[] = [];
-  /** Where the imports are that the written calls need. */
-  imports?: ts.TextRange;
   /** The calls that have the start of a chain, by its `?.`. */
   readonly last: ReadonlyMap<ChainLink, MethodCall>;
   private readonly pieces: Piece[] = [];
@@ -1314,14 +1324,9 @@ class CallText {
     const text = imports
       .map((node) => printer.printNode(ts.EmitHint.Unspecified, node, base))
       .join(" ");
-    const make = (written: string, at: number): void => {
-      const pos = this.length;
-      this.make(written, at);
-      this.imports = { pos, end: this.length };
-    };
     if (last) {
       const at = last.end;
-      const write = () => make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
+      const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
       return { start: at, end: at, write };
     }
     // Before the comments that are about the first statement, and after those about the file, like
@@ -1334,7 +1339,7 @@ class CallText {
     const comment = comments.slice(ofFile + 1).find(has(/^\/\*\*|@ts-(ignore|expect-error)/));
     const at = comment?.pos ?? first.getStart(base);
     // A comment that starts on the import's line is the import's.
-    return { start: at, end: at, write: () => make(text + (comment ? "\n" : " "), at) };
+    return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };
   }
 }
 

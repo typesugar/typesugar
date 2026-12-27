@@ -31,6 +31,7 @@ import {
 import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
+import { askingContext } from "./instance-resolver.js";
 import { operatorRewriteKind } from "./operator-chain-types.js";
 import { isMadeWithSugar } from "./sugared-types.js";
 import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
@@ -68,6 +69,8 @@ export function rewrittenSyntax(
       const tag = n === body ? undefined : macroTag(n);
       const what = tag ? `the tag '@${tag.tagName.text}'` : rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
+      const undeclared = found ? undefined : undeclaredCallee(host, n);
+      if (undeclared) found = `it uses '${undeclared}', which nothing declares`;
       const isCall = ts.isCallExpression(n) || ts.isNewExpression(n);
       if (!found && isCall && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
@@ -86,6 +89,28 @@ export function rewrittenSyntax(
   return found;
 }
 
+/** What a call or a tagged template may name a macro with. */
+function calleesOf(node: ts.CallExpression | ts.TaggedTemplateExpression): Set<ts.Expression> {
+  if (ts.isCallExpression(node)) return new Set([node.expression]);
+  // gql.billing`...` is a use of the macro `gql` (`memberTags`).
+  const base = tagParts(node.tag)?.base;
+  return new Set(base ? [node.tag, base] : [node.tag]);
+}
+
+/**
+ * The name `node` calls, or tags a template with, when nothing declares it (an
+ * import left out). That is an error where the body is written: a copy would
+ * repeat it at each call, or not, by which macros other files had loaded.
+ */
+function undeclaredCallee(host: RewriteCheckHost, node: ts.Node): string | undefined {
+  if (!ts.isCallExpression(node) && !ts.isTaggedTemplateExpression(node)) return undefined;
+  for (const c of calleesOf(node)) {
+    if (!ts.isIdentifier(c) || isSyntheticNode(c)) continue;
+    if (!host.typeChecker.getSymbolAtLocation(c)) return c.text;
+  }
+  return undefined;
+}
+
 /** What the transformer rewrites at `node` itself (not inside it), as text for a message. */
 function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefined {
   // A loop's label is JavaScript's own: no label macro takes a loop.
@@ -95,11 +120,8 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
       : `the block '${node.label.text}:'`;
   }
   if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-    const callee = ts.isCallExpression(node) ? node.expression : node.tag;
-    // gql.billing`...` is a use of the macro `gql` (`memberTags`).
-    const base = ts.isTaggedTemplateExpression(node) ? tagParts(node.tag)?.base : undefined;
-    for (const c of new Set([callee, base])) {
-      if (c && (ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
+    for (const c of calleesOf(node)) {
+      if ((ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
         return `the macro '${ts.isIdentifier(c) ? c.text : c.getText()}'`;
     }
   }
@@ -113,7 +135,7 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
     return isSuppliedMember(host, node) ? `'.${node.name.text}'` : undefined;
   }
   if (host.program && (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node))) {
-    const instance = operatorInstance(host, host.program, node);
+    const instance = operatorInstance(host.program, node);
     if (!instance || (instance === "dictionary" && host.fillsDictionaries)) return undefined;
     const operator = ts.isBinaryExpression(node) ? node.operatorToken.kind : node.operator;
     return `the operator '${ts.tokenToString(operator)}'`;
@@ -142,14 +164,13 @@ function macroTag(node: ts.Node): ts.JSDocTag | undefined {
 
 /** What an operator is rewritten to call, in the file it is written in, if anything. */
 function operatorInstance(
-  { typeChecker }: RewriteCheckHost,
   program: ts.Program,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression
 ): "dictionary" | "instance" | undefined {
   const sourceFile = node.getSourceFile();
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
-  const ctx = { typeChecker, program, sourceFile } as unknown as MacroContext;
+  const ctx = askingContext(program, sourceFile);
   return operatorRewriteKind(ctx, node, activated, {
     optedOut: (at) =>
       isInOptedOutScope(sourceFile, at, tracker, "operators") ||
@@ -179,9 +200,10 @@ function isMacro(
   if (isSyntheticNode(callee)) return ts.isIdentifier(callee) && isMacroName(name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
+  if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
+  if (host.isMacro) return host.isMacro(callee, name.text);
   const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
   if (!isAlias && !isMacroName(name.text)) return false;
-  if (host.isMacro) return host.isMacro(callee, name.text);
   if (!isAlias) {
     return (
       (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&

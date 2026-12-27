@@ -17,20 +17,22 @@ const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtur
 
 const read = (name: string): string => fs.readFileSync(path.join(FIXTURES, name), "utf8");
 
-/** The names of the goal files, without `.ts`. */
-export const goalFiles = fs
-  .readdirSync(FIXTURES)
-  .filter((f) => f.endsWith(".ts"))
-  .map((f) => f.replace(/\.ts$/, ""));
+/** The names of the goal files that have such a text, without `.ts`. */
+const filesWith = (text: RegExp): string[] =>
+  fs
+    .readdirSync(FIXTURES)
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => f.replace(/\.ts$/, ""))
+    .filter((name) => text.test(read(name + ".ts")));
 
 /** What each module of `scope/` holds, once for all goal files. */
 const scope: Files = Object.fromEntries(
   fs.readdirSync(path.join(FIXTURES, "scope")).map((f) => [`scope/${f}`, read(`scope/${f}`)])
 );
 
-export type Use = "summon" | "implicit";
+type Use = "summon" | "implicit";
 
-export interface GoalAnswer {
+interface GoalAnswer {
   readonly goal: string;
   readonly expected: string;
   readonly actual: string;
@@ -184,20 +186,20 @@ export function saidOf(
 }
 
 /** The answers of one goal file, for `summon` or for `implicit()`. */
-export function answersOf(name: string, use: Use): (GoalAnswer & { raw: string[] })[] {
+function answersOf(name: string, use: Use): GoalAnswer[] {
   const { goals, code } = callsFor(read(`${name}.ts`), use);
-  const files = { "main.ts": code.replace(/goals-/g, ""), ...scope };
+  const files = { "main.ts": code, ...scope };
   const t = transformAll(files, ["main.ts"]);
   const said = { located: t.located["main.ts"], source: files["main.ts"].split("\n") };
   const output = outputOf(t.code["main.ts"]);
   return goals.map(({ name: goal, type, expected }) => {
-    const { failed, more, raw } = saidOf(said, goal);
+    const { failed, more } = saidOf(said, goal);
     const made = output.get(goal) ?? "nothing";
     const isCopy = made.includes("=>") || made.startsWith("{");
     const actual = [failed ?? (isCopy ? `no instance: ${type}` : made), ...new Set(more)].join(
       " | "
     );
-    return { goal: type, expected, actual, raw };
+    return { goal: type, expected, actual };
   });
 }
 
@@ -205,16 +207,18 @@ export function answersOf(name: string, use: Use): (GoalAnswer & { raw: string[]
 // Derived types
 // ============================================================================
 
-/** The typeclasses whose derives use generic instances so far: the others' answers come in Wave 2. */
-const DERIVES = ["Eq", "Clone"];
+/**
+ * The typeclasses whose derives use generic instances. The goal files say the answers for the
+ * others too, some with instances that std doesn't have: those aren't compared.
+ */
+export const DERIVES: readonly string[] = ["Eq", "Clone"];
 
 /** What each field of a derived type in a goal file uses, and what the comment after the type says. */
-export function derivedAnswersOf(file: string): readonly GoalAnswer[] {
+function derivedAnswersOf(file: string): GoalAnswer[] {
   const text = read(`${file}.ts`);
   const types = [
     ...text.matchAll(/@derive\(([^)]*)\) \*\/ interface (\w+) [^{]*\{(.*)\} \/\/ => (.*)$/gm),
   ];
-  if (types.length === 0) return [];
   const main = `import { derive } from "typesugar";\n${text.replace(/^interface Goals \{[^]*?^\}$/m, "")}`;
   const t = transformAll({ ...scope, "main.ts": main });
   const said: Said = { located: t.located["main.ts"], source: main.split("\n") };
@@ -232,6 +236,23 @@ export function derivedAnswersOf(file: string): readonly GoalAnswer[] {
     });
   });
 }
+
+/**
+ * Each way to ask for an instance, with the files that have goals for it. The pattern is looser
+ * than what reads the goals, so a goal that can no longer be read isn't one that nobody misses.
+ */
+export const GOALS_OF: readonly {
+  readonly use: string;
+  readonly files: readonly string[];
+  readonly answers: (file: string) => GoalAnswer[];
+}[] = [
+  ...(["summon", "implicit"] as const).map((use) => ({
+    use,
+    files: filesWith(/\binterface Goals\b/),
+    answers: (file: string) => answersOf(file, use),
+  })),
+  { use: "a derive", files: filesWith(/@derive\(.*=>/), answers: derivedAnswersOf },
+];
 
 /** `tags: eqSet(eqString), n: in place`: what the companion `name.typeclass` in `code` does with each field. */
 export function usesIn(

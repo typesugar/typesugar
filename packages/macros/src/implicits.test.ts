@@ -4,17 +4,12 @@
  * Covers:
  * - isImplicitDefault detection
  * - hasImplicitParams checking
- * - getImplicitParamIndices extraction
  * - buildImplicitScopeFromDecl scope building
  */
 
 import * as ts from "typescript";
 import { describe, it, expect } from "vitest";
-import {
-  isImplicitDefault,
-  getImplicitParamIndices,
-  buildImplicitScopeFromDecl,
-} from "./implicits.js";
+import { isImplicitDefault, buildImplicitScopeFromDecl } from "./implicits.js";
 import { hasImplicitParams } from "./implicit-params.js";
 
 // ============================================================================
@@ -108,46 +103,6 @@ describe("hasImplicitParams", () => {
     const sf = parseSource(`function f(a: number = 0, eq: Eq<number> = implicit()) {}`);
     const fn = findFunctionDecl(sf)!;
     expect(hasImplicitParams(fn)).toBe(true);
-  });
-});
-
-// ============================================================================
-// getImplicitParamIndices
-// ============================================================================
-
-describe("getImplicitParamIndices", () => {
-  it("returns indices of implicit params", () => {
-    const sf = parseSource(
-      `function f(a: number, eq: Eq<number> = implicit(), ord: Ord<number> = implicit()) {}`
-    );
-    const fn = findFunctionDecl(sf)!;
-    expect(getImplicitParamIndices(fn)).toEqual([1, 2]);
-  });
-
-  it("returns empty array when no implicit params", () => {
-    const sf = parseSource(`function f(a: number, b: string) {}`);
-    const fn = findFunctionDecl(sf)!;
-    expect(getImplicitParamIndices(fn)).toEqual([]);
-  });
-
-  it("handles non-contiguous implicit params", () => {
-    const sf = parseSource(
-      `function f(a: number, eq: Eq<number> = implicit(), n: number = 0, ord: Ord<number> = implicit()) {}`
-    );
-    const fn = findFunctionDecl(sf)!;
-    expect(getImplicitParamIndices(fn)).toEqual([1, 3]);
-  });
-
-  it("handles single implicit param", () => {
-    const sf = parseSource(`function f(eq: Eq<number> = implicit()) {}`);
-    const fn = findFunctionDecl(sf)!;
-    expect(getImplicitParamIndices(fn)).toEqual([0]);
-  });
-
-  it("gives argument positions, skipping a this parameter", () => {
-    const sf = parseSource(`function f(this: Box, a: number, eq: Eq<number> = implicit()) {}`);
-    const fn = findFunctionDecl(sf)!;
-    expect(getImplicitParamIndices(fn)).toEqual([1]);
   });
 });
 

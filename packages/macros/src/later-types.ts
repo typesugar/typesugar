@@ -19,6 +19,8 @@ import {
   type WantedArgument,
 } from "./type-arguments.js";
 import {
+  COVERS,
+  EXACT,
   hasParameter,
   hasWorkedOutPart,
   isComparable,
@@ -59,7 +61,7 @@ export function genericOtherFits(
     (allUses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
   const fits = others.map((asked, i): Fit | undefined => {
     const own = rest[i];
-    if (!own) return 1;
+    if (!own) return COVERS;
     const known = knownType(checker, own, params, bound);
     const { type, unchecked, fromEmpty } = asked;
     if (known) {
@@ -69,13 +71,13 @@ export function genericOtherFits(
       // Of a `Partial<B>`, `seen` doesn't say whether the instance goes with the call.
       if (!uses?.isUnfollowed || uses.seen.length > 0) return undefined;
     }
-    if (!type) return 1;
-    if (matchHead(checker, own, type, params, new Map(bound))) return 3;
+    if (!type) return COVERS;
+    if (matchHead(checker, own, type, params, new Map(bound))) return EXACT;
     // Of what is worked out from the first type, such as `keyof R`, the writer has to know what it is.
     if (unchecked && !hasWorkedOutPart(checker, own, params)) return undefined;
     // A `null` that is passed says nothing of the type that it may stand for.
     const said = fromEmpty ? checker.getNonNullableType(type) : type;
-    return mayGoWith(checker, own, said, bound, true) ? 1 : undefined;
+    return mayGoWith(checker, own, said, bound, true) ? COVERS : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }

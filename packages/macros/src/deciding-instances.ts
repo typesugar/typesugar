@@ -15,7 +15,7 @@
  */
 
 import * as ts from "typescript";
-import { argumentType, createCodePrinter, type MacroContext } from "@typesugar/core";
+import { argumentType, createCodePrinter } from "@typesugar/core";
 import {
   buildImplicitScopeFromDecl,
   findInImplicitScope,
@@ -41,13 +41,13 @@ import {
 } from "./implicit-params.js";
 import { writtenType } from "./instance-emission.js";
 import { findDeciding } from "./instance-lookup.js";
-import type { ResolvedInstance } from "./instance-resolver.js";
+import type { AskingContext, ResolvedInstance } from "./instance-resolver.js";
 import {
   fullTypeText,
   matchTypeParameters,
   placesOf,
   typeclassArguments,
-  typesToTry,
+  typesWanted,
   type WantedArgument,
 } from "./type-arguments.js";
 import { typeclassRefFromTypeName } from "./typeclass-identity.js";
@@ -233,7 +233,7 @@ const unknownIn = (checker: ts.TypeChecker, type: ts.Type): Generator<string, vo
  * instances in it, what TypeScript has for a type can be from those.
  */
 export function decidingInstances(
-  ctx: MacroContext,
+  ctx: AskingContext,
   call: FillableCall,
   /** Leaves out one for a type that isn't known, as a callback that still waits returns. */
   onlyKnown = false
@@ -261,7 +261,7 @@ export function decidingInstances(
 }
 
 function decidingInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   call: FillableCall,
   decl: ts.SignatureDeclaration,
   request: ImplicitRequest
@@ -280,13 +280,13 @@ function decidingInstance(
     const isMeant = !other && !assumed && implicitParamSymbol(ctx, entry, call) !== "shadowed";
     return isMeant ? { parameter: entry.name } : undefined;
   }
-  const types = typesToTry(checker, wanted[0]);
-  const how = { target, isQuiet: true };
-  const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, how);
-  if (!found) return whole && { instance: whole };
-  const { resolved } = found.instance;
+  const types = typesWanted(checker, wanted[0]);
+  const result = findDeciding(ctx, typeclass, wanted, types, call, { target });
+  if (result.kind === "whole") return { instance: result.resolved };
+  if (result.kind !== "found") return undefined;
+  const { instance, bound, needs } = result.found;
+  const { resolved } = instance;
   const { generic } = resolved;
-  const { bound, needs } = found;
   if (!generic) return { instance: resolved };
   return {
     instance: resolved,
@@ -299,7 +299,7 @@ function decidingInstance(
 
 /** The type arguments that TypeScript has inferred for `setSink()`, the instance at `index` in `call`. */
 export function madeTypes(
-  ctx: MacroContext,
+  ctx: AskingContext,
   call: FillableCall,
   index: number
 ): string | undefined {
@@ -320,7 +320,7 @@ export function madeTypes(
 }
 
 function typeArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   params: readonly ts.Type[],
   typeFor: (parameter: ts.Type) => ts.Type | undefined,
   at: ts.Node

@@ -9,6 +9,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
   getOrCreateWeak,
   importOf,
   isOwnSourceFile,
@@ -20,7 +21,6 @@ import {
   programWithInsertions,
   recordProjectRead,
   resolveModuleFileName,
-  type MacroContext,
   type TypeclassRef,
 } from "@typesugar/core";
 import type { InstanceType } from "./generic-instance.js";
@@ -33,6 +33,7 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import {
+  type AskingContext,
   asScopeInstances,
   askingContext,
   importedModules,
@@ -44,7 +45,7 @@ import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-s
 import { instanceTypeclassRef, sameTypeclassRef } from "./typeclass-identity.js";
 
 /** What is sought, in the types of another program that has the same files. */
-export type AskedIn = (ctx: MacroContext) => InstanceType | undefined;
+export type AskedIn = (ctx: AskingContext) => InstanceType | undefined;
 
 /** An instance, and how the file can import it. */
 export interface Elsewhere {
@@ -62,7 +63,7 @@ interface Entry {
 
 /** Undefined when none fits, or two fit equally well. */
 export function instanceElsewhere(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   askedIn?: AskedIn
 ): Elsewhere | undefined {
@@ -81,7 +82,7 @@ export function instanceElsewhere(
 
 /** The instance for exactly `type` that the typeclass's own package has, imported or not. */
 export function shippedInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   typeclass: TypeclassRef,
   type: ts.Type
 ): PlacedInstance | undefined {
@@ -104,12 +105,12 @@ export interface OfOtherCopy {
  * declaration in common, so their typeclasses are compared by package and name. Only a message uses it.
  */
 export function instanceOfOtherCopy(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { typeclass, type }: InstanceType
 ): OfOtherCopy | undefined {
   const { program, typeChecker: checker, sourceFile } = ctx;
   const homeOf = (tc: TypeclassRef): ts.SourceFile | undefined =>
-    tc.symbol?.declarations?.[0]?.getSourceFile();
+    tc.symbol && declaringFiles(tc.symbol)[0];
   const home = homeOf(typeclass);
   const packageName = home && packageNameOfSourceFile(home);
   if (!packageName) return undefined;
@@ -119,8 +120,8 @@ export function instanceOfOtherCopy(
   const warn = scanWarnings(ctx);
   const all: { readonly scanned: readonly ScannedInstance[]; readonly entry?: ImportMapEntry }[] = [
     { scanned: instanceScanner.scanLocalFile(checker, sourceFile, program, warn) },
-    ...importedModules(ctx).map(({ entry, module }) => ({
-      scanned: instanceScanner.scanModule(checker, module, entry.resolvedPath, program, warn),
+    ...importedModules(ctx).map((entry) => ({
+      scanned: instanceScanner.scanModule(checker, entry.module, entry.resolvedPath, program, warn),
       entry,
     })),
   ];
@@ -144,7 +145,7 @@ export function instanceOfOtherCopy(
 }
 
 function bestOfThose(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   all: readonly PlacedInstance[]
 ): Elsewhere | undefined {
@@ -167,12 +168,12 @@ function onlyOnce(all: readonly PlacedInstance[]): PlacedInstance[] {
 
 /** Those of `tc` that the file could import from the program's modules. */
 function importable(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   entries: readonly Entry[]
 ): PlacedInstance[] {
   const { program, typeChecker: checker, sourceFile } = ctx;
-  const imported = new Set(importedModules(ctx).map(({ entry }) => entry.resolvedPath));
+  const imported = new Set(importedModules(ctx).map((entry) => entry.resolvedPath));
   const files = program
     .getSourceFiles()
     .filter((f) => f !== sourceFile && !imported.has(f.fileName) && f.text.includes("@impl"));
@@ -190,7 +191,7 @@ function importable(
 
 /** Those of `tc` that `entries` of its package export. */
 function exportedBy(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   entries: readonly Entry[]
 ): PlacedInstance[] {
@@ -202,7 +203,7 @@ function exportedBy(
 }
 
 /** Those of `tc` that `file` exports: not the companions of its types, which come with the type. */
-function instancesOf(ctx: MacroContext, tc: TypeclassRef, file: ts.SourceFile): ScopeInstance[] {
+function instancesOf(ctx: AskingContext, tc: TypeclassRef, file: ts.SourceFile): ScopeInstance[] {
   const { program, typeChecker: checker } = ctx;
   const module = checker.getSymbolAtLocation(file);
   if (!module) return [];
@@ -213,8 +214,8 @@ function instancesOf(ctx: MacroContext, tc: TypeclassRef, file: ts.SourceFile): 
 }
 
 /** The entries of the package that declares `tc`, as far as the file can import them. */
-function entriesOf({ program, sourceFile }: MacroContext, tc: TypeclassRef): Entry[] {
-  const declaring = tc.symbol?.declarations?.[0]?.getSourceFile();
+function entriesOf({ program, sourceFile }: AskingContext, tc: TypeclassRef): Entry[] {
+  const [declaring] = tc.symbol ? declaringFiles(tc.symbol) : [];
   if (!declaring) return [];
   return packageEntriesOf(program, declaring).flatMap((specifier) => {
     const fileName =

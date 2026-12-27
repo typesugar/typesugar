@@ -18,6 +18,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { importModeOf } from "./import-mode.js";
 
 /**
@@ -211,8 +212,8 @@ export function typeclassKeyName(
   const own = resolved.name;
   const renamed = /^(.+)\$\d+$/.exec(own);
   if (!renamed) return own;
-  if (!resolved.declarations?.length) return own;
-  if (!resolved.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return own;
+  const files = declaringFiles(resolved);
+  if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return own;
   let sym = start;
   for (let i = 0; i < 16 && sym && sym.flags & ts.SymbolFlags.Alias; i++) {
     for (const d of sym.declarations ?? []) {
@@ -240,8 +241,8 @@ export function typeclassKeyName(
  * `Range`) counts as unresolved.
  */
 export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
-  const decls = symbol.declarations;
-  return !!decls?.length && decls.every((d) => isDefaultLibFile(d.getSourceFile()));
+  const files = declaringFiles(symbol);
+  return files.length > 0 && files.every(isDefaultLibFile);
 }
 
 /**
@@ -297,7 +298,7 @@ const readThroughProgramHost = new WeakSet<ts.SourceFile>();
  */
 export function registerProgramHost(program: ts.Program, host: PackageJsonHost): void {
   programHosts.set(program, host);
-  const dirs = new Map<string, string | null>();
+  const dirs = new Map<string, PackageJson | undefined>();
   for (const sf of program.getSourceFiles()) {
     if (readThroughProgramHost.has(sf)) continue;
     sourceFilePackageNames.set(sf, readPackageName(sf, host, dirs) ?? null);
@@ -399,11 +400,15 @@ export function packageNameOfSourceFile(sf: ts.SourceFile): string | undefined {
 function readPackageName(
   sf: ts.SourceFile,
   host: PackageJsonHost | undefined,
-  dirs?: Map<string, string | null>
+  dirs?: Map<string, PackageJson | undefined>
 ): string | undefined {
-  const fileName = sf.fileName.replace(/\\/g, "/");
-  const dir = fileName.slice(0, fileName.lastIndexOf("/"));
-  return (host && packageNameAt(dir, host, dirs)) ?? nodeModulesPackageOf(fileName);
+  const name = host && packageJsonAt(directoryOf(sf), host, dirs)?.name;
+  return name ?? nodeModulesPackageOf(sf.fileName.replace(/\\/g, "/"));
+}
+
+function directoryOf({ fileName }: ts.SourceFile): string {
+  const file = fileName.replace(/\\/g, "/");
+  return file.slice(0, file.lastIndexOf("/"));
 }
 
 /** `@scope/pkg` or `pkg` from the path segment after the last `node_modules`. */
@@ -412,43 +417,39 @@ function nodeModulesPackageOf(fileName: string): string | undefined {
   return m?.[1];
 }
 
+interface PackageJson {
+  readonly name?: string;
+  readonly version?: string;
+}
+
 /**
- * The `name` of the nearest package.json at or above `dir`, read through
- * `host`; `cache` remembers directories for one registration. Undefined when
- * there is none.
+ * The nearest package.json at or above `dir`, read through `host`; `cache` remembers directories
+ * for one registration. Undefined when there is none. One that can't be read has no name.
  */
-function packageNameAt(
+function packageJsonAt(
   dir: string,
   host: PackageJsonHost,
-  cache?: Map<string, string | null>
-): string | undefined {
-  const seen: string[] = [];
-  let d = dir;
-  for (;;) {
-    const cached = cache?.get(d);
-    if (cached !== undefined) {
-      for (const s of seen) cache?.set(s, cached);
-      return cached ?? undefined;
-    }
-    seen.push(d);
-    const pj = `${d}/package.json`;
-    if (host.fileExists(pj)) {
-      let name: string | null = null;
-      try {
-        const parsed = JSON.parse(host.readFile(pj) ?? "{}") as { name?: unknown };
-        if (typeof parsed.name === "string") name = parsed.name;
-      } catch {
-        name = null; // an unreadable package.json names no package
-      }
-      for (const s of seen) cache?.set(s, name);
-      return name ?? undefined;
-    }
-    const parent = d.replace(/\/[^/]*$/, "");
-    if (!parent || parent === d) {
-      for (const s of seen) cache?.set(s, null);
-      return undefined;
-    }
-    d = parent;
+  cache?: Map<string, PackageJson | undefined>
+): PackageJson | undefined {
+  if (cache?.has(dir)) return cache.get(dir);
+  const file = `${dir}/package.json`;
+  const parent = dir.replace(/\/[^/]*$/, "");
+  const found = host.fileExists(file)
+    ? readPackageJson(host.readFile(file) ?? "{}")
+    : parent && parent !== dir
+      ? packageJsonAt(parent, host, cache)
+      : undefined;
+  cache?.set(dir, found);
+  return found;
+}
+
+function readPackageJson(text: string): PackageJson {
+  const stringOf = (value: unknown) => (typeof value === "string" ? value : undefined);
+  try {
+    const { name, version } = JSON.parse(text) as Record<string, unknown>;
+    return { name: stringOf(name), version: stringOf(version) };
+  } catch {
+    return {};
   }
 }
 
@@ -518,7 +519,7 @@ export function packageEntriesOf(program: ts.Program, sf: ts.SourceFile): readon
  * or the declaration's file path outside any package.
  */
 export function typeclassModuleOf(symbol: ts.Symbol): string | undefined {
-  const sf = symbol.declarations?.[0]?.getSourceFile();
+  const sf = declaringFiles(symbol).at(0);
   if (!sf) return undefined;
   return packageNameOfSourceFile(sf) ?? sf.fileName;
 }
