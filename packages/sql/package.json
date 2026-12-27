@@ -90,6 +90,26 @@
         "types": "./dist/pglite.d.cts",
         "default": "./dist/pglite.cjs"
       }
+    },
+    "./kysely": {
+      "import": {
+        "types": "./dist/kysely.d.ts",
+        "default": "./dist/kysely.js"
+      },
+      "require": {
+        "types": "./dist/kysely.d.cts",
+        "default": "./dist/kysely.cjs"
+      }
+    },
+    "./drizzle": {
+      "import": {
+        "types": "./dist/drizzle.d.ts",
+        "default": "./dist/drizzle.js"
+      },
+      "require": {
+        "types": "./dist/drizzle.d.cts",
+        "default": "./dist/drizzle.cjs"
+      }
     }
   },
   "typesugar": {
@@ -123,6 +143,8 @@
   "peerDependencies": {
     "@electric-sql/pglite": ">=0.2.0",
     "better-sqlite3": ">=9.0.0",
+    "drizzle-orm": ">=0.30.0",
+    "kysely": ">=0.27.0",
     "mysql2": ">=3.0.0",
     "pg": ">=8.0.0"
   },
@@ -131,6 +153,12 @@
       "optional": true
     },
     "better-sqlite3": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    },
+    "kysely": {
       "optional": true
     },
     "mysql2": {
@@ -146,6 +174,8 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/pg": "^8.23.1",
     "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "kysely": "^0.29.10",
     "mysql2": "^3.27.0",
     "pg": "^8.23.1"
   }

@@ -297,10 +297,14 @@ export class ConnectionIO<A> {
   // --------------------------------------------------------------------------
 
   /**
-   * Lift an ORM-specific query (like Kysely or Drizzle query builder)
-   * into a ConnectionIO operation.
+   * Lift a query that another library has built into a program. The Transactor runs it like
+   * any other, in the same transaction.
+   *
+   * ```typescript
+   * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQuery());
+   * ```
    */
-  static fromQueryable<Q, A = unknown>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
+  static fromQueryable<Q, A = SqlRow[]>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
     return new ConnectionIO({
       _tag: "ExecuteQueryable",
       query,
@@ -730,8 +734,13 @@ export class Transactor {
         }
       }
 
-      case "ExecuteQueryable":
-        return await op.queryable.execute(op.query, session.own ?? session);
+      case "ExecuteQueryable": {
+        // remove-in 0.7.0: `execute`, and `own` in session.ts
+        const { execute } = op.queryable;
+        if (execute) return await execute(op.query, session.own ?? session);
+        const { sql, params } = op.queryable.toSql(op.query);
+        return await session.query(sql, params);
+      }
 
       case "Transact":
         return await inTransaction(session, tx, (inner) => this.interpret(op.cio, session, inner));

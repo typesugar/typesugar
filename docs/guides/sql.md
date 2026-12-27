@@ -10,7 +10,7 @@ Doobie-inspired type-safe SQL for TypeScript with compile-time validation.
 - **Compile-time type inference** — the `sql$` macro infers parameter and result types
 - **Pure database operations** — `ConnectionIO` separates description from execution
 - **Doobie-style typeclasses** — `Get`/`Put`/`Meta` for columns, `Read`/`Write`/`Codec` for rows
-- **ORM integration** — `Queryable` interface for Kysely/Drizzle adapters
+- **Query builders** — run Kysely's and Drizzle's queries in the same programs
 
 ## Installation
 
@@ -899,27 +899,23 @@ every error, and then `transactor.transact` fails, with the statement's error as
 does it for a deadlock and SQLite for `INSERT OR ROLLBACK`, and there the statements after the
 error are kept on their own.
 
-### ORM Integration with Queryable
+### Queries from Kysely and Drizzle
 
-Use `fromQueryable` to integrate with Kysely, Drizzle, or other ORMs:
+`fromQueryable` puts a query that another library has built into a program. It runs on the
+program's own connection, so it is part of the same transaction:
 
 ```typescript
-import { ConnectionIO, type Queryable, QueryableCompanion } from "@typesugar/sql";
+import { ConnectionIO } from "@typesugar/sql";
+import { kyselyQuery } from "@typesugar/sql/kysely";
 
-// Define a Queryable instance for your ORM. `Queryable` is exported as a type;
-// build values with QueryableCompanion.make (it adds the required `_tag`).
-const kyselyQueryable: Queryable<KyselyQuery> = QueryableCompanion.make(async (query, conn) => {
-  // Execute the Kysely query using the connection
-  return await query.execute(conn);
-});
+const adults = db.selectFrom("users").select(["id", "name"]).where("age", ">", 18);
 
-// Use ORM queries in ConnectionIO
-const program = ConnectionIO.fromQueryable(
-  db.selectFrom("users").selectAll().where("id", "=", userId),
-  kyselyQueryable
+const program = ConnectionIO.fromQueryable(adults.compile(), kyselyQuery()).flatMap((rows) =>
+  ConnectionIO.execute(audit(rows.length))
 );
-// ConnectionIO<User[]>
 ```
+
+See [Queryable](#queryable-queries-from-other-libraries) for Drizzle and for other libraries.
 
 ### Combinators
 
@@ -1077,50 +1073,60 @@ with `DbConnectionPool`, `TransactorOptions` and `new Transactor(...)`. Until th
 | `Transactor.fromPool(adapter, { dialect: "mysql" })` | `Transactor.fromPool(pool, mysqlPool)`                               |
 | `new Transactor(acquire, release)`                   | `Transactor.fromPool(pool, instance)` with your own `ConnectionPool` |
 
-## Queryable — ORM Integration Interface
+## Queryable: Queries from Other Libraries
 
-The `Queryable` interface enables integration with any ORM (Kysely, Drizzle, Prisma, etc.):
+`Queryable<Q>` gives the SQL of a query that another library has built. The `Transactor` runs it:
 
 ```typescript
 interface Queryable<Q> {
-  readonly _tag: "Queryable";
-  // `conn` has query(sql, params), which gives the rows, and execute(sql, params), which gives the count
-  readonly execute: (query: Q, conn: DbConnection) => Promise<unknown>;
+  toSql(query: Q): { readonly sql: string; readonly params: readonly unknown[] };
 }
-
-// Build one with QueryableCompanion.make(execute)
 ```
 
-### Kysely Example (Queryable)
+| Library | Import from              | Query to pass     | Instance        |
+| ------- | ------------------------ | ----------------- | --------------- |
+| Kysely  | `@typesugar/sql/kysely`  | `query.compile()` | `kyselyQuery()` |
+| Drizzle | `@typesugar/sql/drizzle` | `query.toSQL()`   | `drizzleQuery`  |
 
 ```typescript
-import { type Queryable, QueryableCompanion, ConnectionIO } from "@typesugar/sql";
-import type { CompiledQuery } from "kysely";
+import { ConnectionIO, type SqlRow } from "@typesugar/sql";
+import { drizzleQuery } from "@typesugar/sql/drizzle";
 
-const kyselyQueryable: Queryable<CompiledQuery> = QueryableCompanion.make(async (query, conn) =>
-  conn.query(query.sql, query.parameters)
-);
-
-// Now use Kysely query builders in ConnectionIO
-const findUsers = ConnectionIO.fromQueryable(
-  db.selectFrom("users").selectAll().compile(),
-  kyselyQueryable
-);
+const query = db.select({ id: users.id, name: users.name }).from(users);
+const findUsers = ConnectionIO.fromQueryable(query.toSQL(), drizzleQuery);
+// ConnectionIO<SqlRow[]>
 ```
 
-### Drizzle Example (Queryable)
+Three things differ from running the query with the library itself:
+
+- **The rows are as the driver gives them**, objects by column name. Drizzle's own mapping doesn't run,
+  so a column `full_name` is `full_name`, not `fullName`, and two joined columns with the same name
+  need an alias. Kysely's plugins change the query but not its result.
+- **Their type is `SqlRow[]`.** Decode them with a `Read`, as in
+  `.map((rows) => rows.map(ReadUser.unsafeRead))`.
+- **A statement without `RETURNING` gives `[]`**, not the number of rows it changed.
+
+Build the query for the database that the `Transactor` runs on: its placeholders are sent as they are.
+
+### Another Library
+
+Write the instance:
 
 ```typescript
-import { type Queryable, QueryableCompanion, ConnectionIO } from "@typesugar/sql";
+import type { Queryable } from "@typesugar/sql";
 
-const drizzleQueryable: Queryable<DrizzleQuery> = QueryableCompanion.make(async (query, conn) => {
-  const { sql, params } = query.toSQL();
-  return await conn.query(sql, params);
-});
-
-// Use Drizzle queries in ConnectionIO
-const findUsers = ConnectionIO.fromQueryable(db.select().from(users), drizzleQueryable);
+const knexQuery: Queryable<Knex.QueryBuilder> = {
+  toSql(query) {
+    const { sql, bindings } = query.toSQL().toNative();
+    return { sql, params: bindings };
+  },
+};
 ```
+
+<!-- remove-in 0.7.0: this paragraph -->
+
+An instance that runs the query itself, made with `QueryableCompanion.make(execute)`, is deprecated
+and goes in typesugar 0.7.0.
 
 ## Using Fragments with Query Builders
 
@@ -1130,8 +1136,7 @@ To run a typesugar fragment through another library, hand over its SQL text
 Drizzle's `sql.raw(...)` take a single string, so they would drop the
 parameters and leave the placeholders unbound; use an API that takes text plus
 parameters instead (for Kysely, `CompiledQuery.raw(text, parameters)`), or the
-[`Queryable`](#queryable-orm-integration-interface) route above. These
-integrations are not tested by typesugar.
+[`Queryable`](#queryable-queries-from-other-libraries) route above.
 
 ## Macro Features
 
@@ -1204,7 +1209,7 @@ cost per step, the same as any free-monad library.
 | `ConnectionIO.execute(update)`          | Execute update         |
 | `ConnectionIO.executeWithKeys(u, cols)` | Update with RETURNING  |
 | `ConnectionIO.raw(sql, params)`         | Raw SQL                |
-| `ConnectionIO.fromQueryable(q, qbl)`    | ORM query              |
+| `ConnectionIO.fromQueryable(q, qbl)`    | Kysely, Drizzle query  |
 
 ### ConnectionIO Methods
 
