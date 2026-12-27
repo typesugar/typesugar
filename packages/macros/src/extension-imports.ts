@@ -317,8 +317,7 @@ export function findImportedExtensionMatches(
     inheriting: [...new TypeclassRefSet(offers.flatMap((o) => o.inheriting))],
     imported: offers.find((o) => o.imported)?.imported,
   };
-  for (const { ext } of matches) if (ext.offers) ext.offers = all;
-  return matches;
+  return matches.map((m) => (m.ext.offers ? { ...m, ext: { ...m.ext, offers: all } } : m));
 }
 
 /**
