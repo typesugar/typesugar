@@ -259,6 +259,68 @@ describe("only what a macro package exports is its macro, not all that has the n
   });
 });
 
+describe("what a macro package exports, however it declares it", () => {
+  const macro = (name: string) =>
+    defineExpressionMacro({ name, module: "@typesugar/settings", description: name, expand });
+  const when = macro("settings.when");
+  const shout = macro("shout");
+  const settings = (declarations: string, main: string, calleeText: string) => {
+    const { program, checker } = buildProgram({
+      "/proj/node_modules/@typesugar/settings/index.d.ts": declarations,
+      "/proj/main.ts": main,
+    });
+    const node = callee(program.getSourceFile("/proj/main.ts")!, calleeText);
+    const name = ts.isPropertyAccessExpression(node) ? node.name.text : node.getText();
+    const file = node.getSourceFile();
+    const seen: string[] = [];
+    const found = resolveMacroFromSymbol(
+      checker,
+      file,
+      new Map(),
+      node,
+      name,
+      "expression",
+      (symbol) => seen.push(symbol.name),
+      program
+    );
+    return { found, seen };
+  };
+
+  beforeEach(() => {
+    globalRegistry.clear();
+    globalRegistry.register(when);
+    globalRegistry.register(shout);
+  });
+
+  const OBJECT = `export interface Settings { when(c: string): void }\nexport declare const settings: Settings;\n`;
+
+  it.each([
+    ["by name", `import { settings } from "@typesugar/settings"; settings.when("a");`],
+    ["renamed", `import { settings as s } from "@typesugar/settings"; s.when("a");`],
+    ["through a namespace import, no", `import * as n from "@typesugar/settings"; n.when("a");`],
+    [
+      "another object of its type, no",
+      `import type { Settings } from "@typesugar/settings"; declare const settings: Settings; settings.when("a");`,
+    ],
+  ])("a member of an exported object, registered by both names: %s", (title, main) => {
+    const calleeText = /(\w+\.when)\(/.exec(main)![1];
+    const { found, seen } = settings(OBJECT, main, calleeText);
+    expect(found).toBe(title.endsWith("no") ? undefined : when);
+    if (found) expect(seen).toEqual([calleeText.split(".")[0]]);
+  });
+
+  it.each([
+    [
+      "a declare module",
+      `declare module "@typesugar/settings" { export function shout(x: string): string }`,
+    ],
+    ["a destructured export", `export declare const { shout }: { shout(x: string): string };`],
+  ])("%s, through a namespace import", (_what, declarations) => {
+    const main = `import * as n from "@typesugar/settings"; n.shout("a");`;
+    expect(settings(declarations, main, "n.shout").found).toBe(shout);
+  });
+});
+
 describe("lookupMacroByName (non-import name sites: derive names, JSDoc tags)", () => {
   beforeEach(() => globalRegistry.clear());
 

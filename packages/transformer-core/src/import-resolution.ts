@@ -899,20 +899,48 @@ function packageExportsOf(
 }
 
 /**
- * `export { x }`, `export { x } from "…"`, or a declaration at a file's top
- * level: no member, parameter or function of a namespace.
+ * `export { x }`, `export { x } from "…"`, or a declaration at the top level of
+ * a file or of a `declare module "…"`: no member, parameter or function of a
+ * namespace.
  */
 function isModuleExport(decl: ts.Declaration): boolean {
   if (ts.isExportSpecifier(decl)) return true;
-  const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+  const variable = ts.isBindingElement(decl) ? ts.walkUpBindingElementsAndPatterns(decl) : decl;
+  const statement = ts.isVariableDeclaration(variable) ? variable.parent.parent : variable;
+  const isKindExported =
+    ts.isFunctionDeclaration(statement) ||
+    ts.isVariableStatement(statement) ||
+    ts.isClassDeclaration(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement);
+  if (!isKindExported) return false;
+  const { parent } = statement;
   return (
-    (ts.isFunctionDeclaration(statement) ||
-      ts.isVariableStatement(statement) ||
-      ts.isClassDeclaration(statement) ||
-      ts.isInterfaceDeclaration(statement) ||
-      ts.isTypeAliasDeclaration(statement)) &&
-    ts.isSourceFile(statement.parent)
+    ts.isSourceFile(parent) || (ts.isModuleBlock(parent) && ts.isStringLiteral(parent.parent.name))
   );
+}
+
+/**
+ * The macro that a module offers as a member of an object it exports, and
+ * registers by both names: `config.when` of `@typesugar/core`. The object is
+ * what decides, by its declaration; the member's own may be shared with other
+ * values of its type.
+ */
+function macroOfExportedObject(
+  typeChecker: ts.TypeChecker,
+  access: ts.PropertyAccessExpression,
+  kind: MacroDefinition["kind"]
+): MacroDefinition | undefined {
+  let object = typeChecker.getSymbolAtLocation(access.expression);
+  if (object && object.flags & ts.SymbolFlags.Alias) object = typeChecker.getAliasedSymbol(object);
+  for (const decl of object?.getDeclarations() ?? []) {
+    if (!isModuleExport(decl)) continue;
+    const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
+    const name = `${object!.name}.${access.name.text}`;
+    const macro = module && globalRegistry.getByModuleExport(module, name, kind);
+    if (macro) return macro;
+  }
+  return undefined;
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
@@ -1272,6 +1300,14 @@ export function resolveMacroFromSymbol(
   }
   if (!symbol) {
     return byImport();
+  }
+
+  if (ts.isPropertyAccessExpression(node)) {
+    const macro = macroOfExportedObject(typeChecker, node, kind);
+    if (macro) {
+      if (onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
+      return macro;
+    }
   }
 
   // Key by symbol AND kind: callers probe the same symbol under several kinds
