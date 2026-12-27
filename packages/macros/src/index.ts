@@ -270,6 +270,8 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
   isExportedAsType,

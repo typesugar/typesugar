@@ -905,27 +905,6 @@ function scanFailureWarnings(ctx: MacroContext): ScannerCheckerFailure {
   };
 }
 
-/**
- * The scan hits minus `derived<TC<T>>()` consts whose derivation failed: the
- * scanner registers such a const by its call, before (or without) its
- * expansion, and a failed one is the un-expanded stub, not an instance
- * (summon resolved to it and emitted `const s = m`).
- */
-function dropFailedDerivations(
-  ctx: MacroContext,
-  scanned: readonly ScannedInstance[]
-): ScannedInstance[] {
-  const check = getDerivedCallCheck();
-  if (!check || !scanned.some((i) => i.detectedVia === "derived-call")) return [...scanned];
-  return scanned.filter(
-    (inst) =>
-      inst.detectedVia !== "derived-call" ||
-      !inst.origin ||
-      !ts.isVariableDeclaration(inst.origin) ||
-      check(ctx, inst.origin)
-  );
-}
-
 function resolveFromLocalScope(
   ctx: MacroContext,
   ref: TypeclassRef,
@@ -944,10 +923,9 @@ function resolveFromLocalScope(
   // a `@impl` const that is in local scope but NOT exported is still
   // found — and found independent of declaration order. This is the registry-free
   // replacement for instances the global registry used to provide.
-  const allScanned = dropFailedDerivations(
-    ctx,
-    scanner.scanLocalFile(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
-  );
+  const allScanned = scanner
+    .scanLocalFile(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
+    .filter((inst) => isWorkingInstance(ctx, inst));
   const scanned =
     excludeLocal === undefined
       ? allScanned
@@ -1471,16 +1449,9 @@ function resolveFromImports(
     const moduleSymbol = typeChecker.getSymbolAtLocation(moduleSourceFile);
     if (!moduleSymbol) continue;
 
-    const scanned = dropFailedDerivations(
-      ctx,
-      scanner.scanModule(
-        typeChecker,
-        moduleSymbol,
-        entry.resolvedPath,
-        ctx.program,
-        scanWarnings(ctx)
-      )
-    );
+    const scanned = scanner
+      .scanModule(typeChecker, moduleSymbol, entry.resolvedPath, ctx.program, scanWarnings(ctx))
+      .filter((inst) => isWorkingInstance(ctx, inst));
     const allMatches = filterMatches(
       typeChecker,
       scanned,
@@ -1539,6 +1510,18 @@ export interface ScopeInstance extends ResolvedInstance {
   // remove-in 0.7.0: this, with TS9054
   /** 0.5 read another type of its tag, or none ({@link ScannedInstance.before}). */
   readonly isReread?: boolean;
+}
+
+/**
+ * What makes two finds one instance of a typeclass, reached through two imports, or a barrel and
+ * its source: the declaration, after re-exports, else the module and the name.
+ */
+export function originKey({
+  origin,
+  sourceModule,
+  exportName,
+}: Pick<ScannedInstance, "origin" | "sourceModule" | "exportName">): ts.Node | string {
+  return origin ?? `${sourceModule}\0${exportName}`;
 }
 
 /** `scanned` as what a file has of `ref`: `entry` is the import that brings it. */
@@ -1624,8 +1607,12 @@ export function instancesInScope(ctx: MacroContext, tc: TypeclassRef): readonly 
 }
 
 /** Not a `derived<...>()` constant whose derivation failed. */
-export function isWorkingInstance(ctx: MacroContext, instance: ScopeInstance): boolean {
+export function isWorkingInstance(
+  ctx: MacroContext,
+  instance: Partial<Pick<ScannedInstance, "detectedVia" | "origin">>
+): boolean {
   const { detectedVia, origin } = instance;
+  // The scan reads the constant by its call, before it is expanded, and a failed one stays as written.
   if (detectedVia !== "derived-call" || !origin || !ts.isVariableDeclaration(origin)) return true;
   return getDerivedCallCheck()?.(ctx, origin) ?? true;
 }
@@ -1813,7 +1800,7 @@ export function findShippedInstance(
     // `Point.Eq` is a companion: the type is what the file imports, not this.
     if (!picked || picked.exportName.includes(".")) continue;
     // One instance a second package re-exports is still one.
-    const key = picked.origin ?? `${module} ${picked.exportName}`;
+    const key = originKey(picked);
     if (!found.has(key)) found.set(key, { name: picked.exportName, module, resolved: picked });
   }
   return found.size === 1 ? found.values().next().value : undefined;
@@ -2267,19 +2254,14 @@ function findScannedInScope(
   scanner: InstanceScanner = defaultScanner
 ): ScopeHit | { ambiguous: ScopeHit[] } | undefined {
   // A `derived<TC<T>>()` const whose derivation failed is the un-expanded
-  // stub, not an instance: dropped here exactly as resolveInstance drops it
-  // (dropFailedDerivations, which reads the live per-program outcome
-  // registry the `derived` macro writes), so every consumer of this walk
-  // (companion-path extraction, do-notation) agrees with the type-based
-  // resolver.
+  // stub, not an instance: dropped here exactly as resolveInstance drops it,
+  // so every consumer of this walk (companion-path extraction, do-notation)
+  // agrees with the type-based resolver.
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
-    dropFailedDerivations(
-      ctx,
-      scanned
-        .filter((inst) => isSameTypeclass(inst, tc))
-        .map(asRead)
-        .filter((inst) => isCandidate(inst) && match(inst))
-    );
+    scanned
+      .filter((inst) => isSameTypeclass(inst, tc))
+      .map(asRead)
+      .filter((inst) => isCandidate(inst) && match(inst) && isWorkingInstance(ctx, inst));
   // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`
   // companion) — invisible to the scan above, since that reads the
@@ -2345,16 +2327,11 @@ interface ScopeHit {
   exported?: boolean;
 }
 
-/**
- * The same instance reached twice (through two imports, or a barrel and its
- * source) is one hit: by its declaration after re-exports, else by (module,
- * export name), as pickResult does for the type-based lookup. The first
- * occurrence, in import order, is kept.
- */
+/** The same instance reached twice ({@link originKey}) is one hit: the first, in import order. */
 function distinctHits(hits: readonly ScopeHit[]): ScopeHit[] {
   const seen = new Set<unknown>();
   return hits.filter(({ instance }) => {
-    const key = instance.origin ?? `${instance.sourceModule}\0${instance.exportName}`;
+    const key = originKey(instance);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -2627,29 +2604,10 @@ function pickResult(
   if (matches.length === 0) return undefined;
   if (matches.length === 1) return matches[0];
 
-  // Deduplicate: the same instance reached through different paths is one
-  // instance. By identity (CLAUDE.md "Deciding what a type is"): the
-  // declaration it comes from, after re-exports are followed (`import { Vec }`
-  // from one module and `import { Vec as V2 }` from another are both vec.ts's
-  // `Vec.Eq`). Without an origin, by (module, exportName): keyed by module
-  // too, since two DIFFERENT modules exporting a same-named instance are
-  // genuinely ambiguous, not one instance.
+  // The same instance reached through different paths is one instance (`import { Vec }` from one
+  // module and `import { Vec as V2 }` from another are both vec.ts's `Vec.Eq`).
   const seen = new Map<unknown, ResolvedInstance>();
-  const originKeys = new Map<ts.Node, Map<string, object>>();
-  const keyOf = (m: ResolvedInstance): unknown => {
-    if (!m.origin) return `${m.sourceModule}\0${m.exportName}`;
-    let byTc = originKeys.get(m.origin);
-    if (!byTc) originKeys.set(m.origin, (byTc = new Map()));
-    let key = byTc.get(m.typeclassName);
-    if (!key) byTc.set(m.typeclassName, (key = {}));
-    return key;
-  };
-  for (const m of matches) {
-    const key = keyOf(m);
-    if (!seen.has(key)) {
-      seen.set(key, m);
-    }
-  }
+  for (const m of matches) if (!seen.has(originKey(m))) seen.set(originKey(m), m);
   if (seen.size === 1) return seen.values().next().value;
 
   // Several instances match structurally, but exactly one is declared for the

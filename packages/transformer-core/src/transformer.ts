@@ -17,6 +17,7 @@ import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
+  implTagOf,
   transformImplicitsCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
@@ -2118,9 +2119,7 @@ class MacroTransformer {
         isExpanded(init, visited.declarationList.declarations[i]?.initializer)
       );
     });
-    const hasTag = () =>
-      ts.getJSDocTags(node).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
-    if (!isDerived || visited === node || hasTag()) return;
+    if (!isDerived || visited === node || implTagOf(node)) return;
     const { text } = this.ctx.sourceFile;
     const comments = ts.getLeadingCommentRanges(text, node.pos) ?? [];
     const last = comments.at(-1);

@@ -32,6 +32,7 @@ import {
   isNamedOnly,
   isTypeMatch,
   isWorkingInstance,
+  originKey,
   otherFits,
   scanHome,
   scanWarnings,
@@ -143,14 +144,14 @@ function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Sy
 
 /** `resolved` with what decides between it and others. */
 function placed(ctx: MacroContext, tc: TypeclassRef, resolved: ScopeInstance): PlacedInstance {
-  const { origin, source, sourceModule, exportName } = resolved;
+  const { origin, source } = resolved;
   const isOf = (home: string | undefined, node: ts.Node | string | undefined): boolean => {
     const file = typeof node === "object" ? node.getSourceFile() : undefined;
     return !!home && !!file && packageNameOfSourceFile(file) === home;
   };
   let identity: ts.Node | string | undefined;
   const standing = (): ts.Node | string =>
-    (identity ??= origin ? standsFor(ctx, tc, origin) : `${sourceModule}\0${exportName}`);
+    (identity ??= origin ? standsFor(ctx, tc, origin) : originKey(resolved));
   return {
     resolved,
     place:
@@ -943,13 +944,13 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   const goal = goalOf(type);
   const found = new Map<ts.Node | string, PlacedInstance>();
   for (const instance of all.map((i) => placed(ctx, tc, i))) {
-    const { origin, exportName } = instance.resolved;
     const { forType, generic } = instance.resolved;
     const serves =
       exactOf(ctx, tc, goal, [instance]).length > 0 ||
       (!generic && !!forType && isTypeMatch(checker, type, forType, warn));
     if (!serves || (others && !others.fitsOf(instance.resolved))) continue;
-    if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);
+    const key = originKey(instance.resolved);
+    if (!found.has(key)) found.set(key, instance);
   }
   return [...found.values()];
 }

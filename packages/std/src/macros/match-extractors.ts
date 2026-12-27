@@ -44,12 +44,13 @@
 import * as ts from "typescript";
 import {
   booleanLiteralValue,
-  isJSDocTagAtLineStart,
   isSyntheticNode,
   type MacroContext,
   type TypeclassRef,
 } from "@typesugar/core";
 import {
+  implTagOf,
+  implTextOf,
   reportOtherNamed,
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -225,7 +226,6 @@ const IMPL_DESTRUCTURE_TAG =
 function instanceTarget(
   checker: ts.TypeChecker,
   program: ts.Program,
-  stmt: ts.VariableStatement,
   decl: ts.VariableDeclaration
 ): ts.Symbol | undefined {
   const t = decl.type;
@@ -239,21 +239,17 @@ function instanceTarget(
     const sym = checker.getSymbolAtLocation(t.typeArguments[0].exprName);
     if (sym) return resolveAlias(checker, sym);
   }
-  for (const tag of ts.getJSDocTags(stmt)) {
-    if (tag.tagName.text !== "impl") continue;
-    const m = IMPL_DESTRUCTURE_TAG.exec(jsDocTagText(tag));
-    if (!m) continue;
-    // The tag's typeclass, resolved where the instance is declared (a name in
-    // scope, or `import("@typesugar/std").Destructure`); a name that means no
-    // type there is no typeclass (PEP-060 item 13).
-    const named = resolveTypeclassNameAt(checker, m[1], decl, program);
-    if (!named || !isStdDestructure(named)) continue;
-    const sym = checker
-      .getSymbolsInScope(decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.name === m[2]);
-    if (sym) return resolveAlias(checker, sym);
-  }
-  return undefined;
+  const m = IMPL_DESTRUCTURE_TAG.exec(implTextOf(decl));
+  if (!m) return undefined;
+  // The tag's typeclass, resolved where the instance is declared (a name in
+  // scope, or `import("@typesugar/std").Destructure`); a name that means no
+  // type there is no typeclass (PEP-060 item 13).
+  const named = resolveTypeclassNameAt(checker, m[1], decl, program);
+  if (!named || !isStdDestructure(named)) return undefined;
+  const sym = checker
+    .getSymbolsInScope(decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+    .find((s) => s.name === m[2]);
+  return sym && resolveAlias(checker, sym);
 }
 
 /**
@@ -282,7 +278,7 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
       if (!ts.isIdentifier(decl.name)) continue;
       let target: ts.Symbol | undefined;
       try {
-        target = instanceTarget(checker, ctx.program, stmt, decl);
+        target = instanceTarget(checker, ctx.program, decl);
       } catch (e) {
         // Degrade (the declaration is not used as an instance), visibly (CLAUDE.md).
         ctx.reportWarning(
@@ -293,10 +289,9 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
         target = undefined;
       }
       if (!target) continue;
-      const tags = ts.getJSDocTags(stmt);
-      const tag = tags.find((t) => t.tagName.text === "destructure");
+      const tag = ts.getJSDocTags(stmt).find((t) => t.tagName.text === "destructure");
       out.push({
-        isTagged: tags.some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t)),
+        isTagged: implTagOf(decl) !== undefined,
         target,
         exportName: decl.name.text,
         declaration: decl,

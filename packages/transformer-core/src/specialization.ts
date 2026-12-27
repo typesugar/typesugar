@@ -31,6 +31,7 @@ import {
   forEachMethodFreeReference,
   getOpMapForTypeclass,
   isImplicitDefault,
+  implTagOf,
   implicitFillInTarget,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
@@ -1523,9 +1524,7 @@ function outOfReachInstance(
     if (!where) return undefined;
     // Marked as an instance in its declaration (`/** @impl Schema<...> */`
     // survives into the emitted .d.ts) ...
-    if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
-      return where;
-    }
+    if (decls.some(implTagOf)) return where;
     // ... or typed as a known typeclass (`Functor<OptionF>`).
     const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
     return isTypeclassType(ctx, type) ? where : undefined;

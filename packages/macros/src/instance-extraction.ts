@@ -28,6 +28,7 @@ import {
   methodDependsOnReceiverExceptAsync,
 } from "./specialize.js";
 import { findInstanceInScopeByName } from "./instance-resolver.js";
+import { implTagOf } from "./instance-scanner.js";
 import { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 
 /**
@@ -125,27 +126,7 @@ export function getInstanceName(expr: ts.Expression): string | undefined {
  * Handles JSDoc on both the declaration and its parent statement.
  */
 export function hasImplAnnotation(decl: ts.Declaration): boolean {
-  const jsDocs = ts.getJSDocTags(decl);
-  for (const tag of jsDocs) {
-    if (tag.tagName.text === "impl") {
-      return true;
-    }
-  }
-
-  // JSDoc is often attached to the VariableStatement, not the declaration
-  if (ts.isVariableDeclaration(decl)) {
-    const parent = decl.parent?.parent;
-    if (parent && ts.isVariableStatement(parent)) {
-      const parentTags = ts.getJSDocTags(parent);
-      for (const tag of parentTags) {
-        if (tag.tagName.text === "impl") {
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
+  return implTagOf(decl) !== undefined;
 }
 
 /**
