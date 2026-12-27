@@ -19,7 +19,7 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
-import { mayHoldMethod } from "./extension-imports.js";
+import { mayHaveMethod } from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -304,7 +304,7 @@ export function firstForMethod<V extends { readonly type: ts.Type }, T extends F
     for (const typeclasses of typeclassesOfMethod(ctx, use, view.type)) {
       const all = typeclasses
         .flatMap((typeclass) => find(typeclass, view.type) ?? [])
-        .filter((one) => !isNone(one) || !mayHoldMethod(ctx.typeChecker, receiver.type, method));
+        .filter((one) => !isNone(one) || !mayHaveMethod(ctx.typeChecker, receiver.type, method));
       if (all.length > 0) return { view, instances: bestMethods(ctx, all, method) };
     }
   }
@@ -322,6 +322,7 @@ export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
 export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
   if (instancesForMethod(ctx, use).length > 0) return true;
+  if (mayHaveMethod(ctx.typeChecker, use.receiver.type, use.method)) return false;
   const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
   // The error of reportOnlyForWhole.
   return typeclasses.some((tc) => !!failureForPart(ctx, tc, use.receiver.type, use.at));

@@ -993,15 +993,15 @@ export const is = [f(lib), g(lib, lib), h(lib), i(lib), Object.assign(new C(), l
     expect(is).toEqual(["owntrue", "owntrue", "ownfalse", ...Array(5).fill("owntrue")]);
   });
 
-  describe("has the error of `summon` where an instance is only for a union that the type is a part of", () => {
+  describe("is left alone where an instance is only for a union that the type is a part of", () => {
     const INSTANCES = `/** @typeclass */ export interface Label<A> { label(a: A): string }
 export type Row = Record<string, ENTRY>;
 /** TAG */ export const either: Label<Row | OTHER> = { label: () => "either" };
 `;
-    const USES = `const f = (x: Row) => [x.label(), extend(x).label(), summon<Label<Row>>().label(x)];
-const g = (x: { row?: Row }) => x.row?.label();
-export { f, g, either };`;
-    const TOP = `import { extend, summon } from "typesugar";\n`;
+    const USES = `const f = (x: Row) => [x.label(), extend(x).label()];
+export const is = f({ label: () => "own" });
+export { either };`;
+    const TOP = `import { extend } from "typesugar";\n`;
     const cases = ["@impl", "@impl Label<Row | OTHER>"].flatMap((tag) =>
       ["undefined", "null", "string"].flatMap((other) =>
         ["any", "() => string"].map((entry) => ({ tag, other, entry }))
@@ -1011,18 +1011,15 @@ export { f, g, either };`;
       const instances = INSTANCES.replace("TAG", tag)
         .replaceAll("OTHER", other)
         .replace("ENTRY", entry);
-      const imported = `${TOP}import { either, type Label, type Row } from "./rows.js";\n${USES}`;
-      for (const files of [
-        { "main.ts": TOP + instances + USES },
-        { "main.ts": imported, "rows.ts": instances },
-      ]) {
-        const errors = transformAll(files as Files, ["main.ts"]).diagnostics["main.ts"];
-        const missing = expect.stringMatching(
-          /\[TS9001\] No instance found for `Label<Row>`[^]*either \(.*\) is for .*, not for Row alone/
-        );
-        // The declared type of `x.row` is `Row | undefined`, so an instance for that is one for it.
-        expect(errors).toEqual(Array(other === "undefined" ? 3 : 4).fill(missing));
+      const own: Files = { "main.ts": TOP + instances + USES };
+      const imported: Files = {
+        "main.ts": `${TOP}import { either, type Label, type Row } from "./rows.js";\n${USES}`,
+        "rows.ts": instances,
+      };
+      for (const files of [own, imported]) {
+        expect(run(transformAll(files).code, "main.ts").is).toEqual(["own", "own"]);
       }
+      expect(said(own)).toEqual([]);
     });
   });
 
@@ -1314,4 +1311,73 @@ export const text = price.show();
 `,
   });
   expect(code["main.ts"]).toContain("price.show()");
+});
+
+describe("a value that has the method, and no instance that fits", () => {
+  /** What the uses run, or "throws", and what is said of each. */
+  function both(files: Files): { is: string[]; says: string[] } {
+    const { is } = run(transformAll(files).code, "main.ts", PACKAGES) as { is: (() => unknown)[] };
+    const shown = is.map((use) => {
+      try {
+        return String(use());
+      } catch {
+        return "throws";
+      }
+    });
+    return { is: shown, says: said(files).map((d) => d.replace(/^warning: /, "")) };
+  }
+  const uses = (method: string, args = ""): string =>
+    `export const is = [() => x.${method}(${args}), () => extend(x).${method}(${args})];`;
+
+  describe("a value with a method of its own, that merely fits into the union of an instance", () => {
+    const json = `import type { Show } from "typesugar";
+export type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
+/** @impl */ export const showJson: Show<Json> = { show: (j) => JSON.stringify(j) };
+/** @impl */ export const showAny: Show<object | null> = { show: () => "any" };
+export const toText = (j: Json): string => showJson.show(j);`;
+    it.each(["{ [key: string]: any; name: string }", "{ name: string; show(): string }"])(
+      "%s",
+      (type) => {
+        const main = `import "@typesugar/std/syntax/show";
+import { extend } from "typesugar";
+import { toText } from "./json.js";
+void toText;
+interface Settings ${type}
+const x: Settings = { name: "n", show: () => "own" };
+${uses("show")}`;
+        const files = { "json.ts": json, "main.ts": main };
+        expect(both(files)).toEqual({ is: ["own", "own"], says: [] });
+      }
+    );
+
+    it("a class", () => {
+      const files = {
+        "shapes.ts": `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export class Shape { [k: string]: any; label() { return "own"; } }
+export class Plain { label() { return "own"; } }
+/** @impl */ export const either: Label<Shape | null> = { label: () => "either" };
+/** @impl */ export const plain: Label<Plain | null> = { label: () => "plain" };`,
+        "main.ts": `import { extend } from "typesugar";
+import { Plain, Shape } from "./shapes.js";
+const x = new Shape(), y = new Plain();
+export const is = [() => extend(x).label(), () => extend(y).label()];`,
+      };
+      expect(both(files)).toEqual({ is: ["own", "own"], says: [] });
+    });
+  });
+
+  it("a method that is only declared by `declare global` isn't the value's own", () => {
+    const files = {
+      "names.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+/** @impl Name<Date | undefined> */ export const maybe: Name<Date | undefined> = { who: () => "maybe" };`,
+      "main.ts": `import { extend } from "typesugar";
+import { maybe } from "./names.js";
+void maybe;
+declare global { interface Date { who(): string } }
+export const is = [() => extend(new Date(0)).who()];`,
+    };
+    expect(transformAll(files).diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("[TS9001] No instance found for `Name<Date>`"),
+    ]);
+  });
 });

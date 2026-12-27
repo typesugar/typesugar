@@ -19,7 +19,7 @@ import {
   instanceForMethod,
   isBuiltinMethodReceiver,
   isExportedAsType,
-  mayHoldMethod,
+  mayHaveMethod,
   methodInstanceReference,
   methodBefore,
   receiverTypes,
@@ -227,8 +227,8 @@ export function tryResolveTypeclassMethod(
   if (!chosen) {
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
     reportChange();
+    if (mayHaveMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     if (reportOnlyForWhole(ctx, typeclasses, receiverType, at)) return undefined;
-    if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     return undefined;
   }

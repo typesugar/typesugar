@@ -363,7 +363,7 @@ export {
   hasExtensionNamed,
   hasOwnMethod,
   entriesNamed,
-  mayHoldMethod,
+  mayHaveMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
