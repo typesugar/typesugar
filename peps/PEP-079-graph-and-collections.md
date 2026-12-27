@@ -121,8 +121,11 @@ export function union<S, K>(
   SL: SetLike<S, K> = implicit()
 ): S;
 
-const m = Immutable.Map({ ann: 3, bob: 5 });
-filterEntries(m, (name, score) => score > 4); // name: string, score: number; gives a Map<string, number>
+const scores = Immutable.Map([
+  ["ann", 3],
+  ["bob", 5],
+]); // Map<string, number>
+filterEntries(scores, (name, score) => score > 4); // name: string, score: number; gives a Map<string, number>
 ```
 
 This holds for native collections, Immutable.js 5 and Effect 3, callbacks included.
@@ -136,6 +139,8 @@ const b = new HashSet(eqIgnoreCase, hashIgnoreCase); // holds "ANN"
 union(a, b, hashSetLike(eqString, hashString), hashMutableSetLike(eqString, hashString)).size; // 2, today
 union(a, b).size; // 1
 ```
+
+Each set still decides what is in it: `intersection(a, b)` asks `b`, by `b`'s own `Eq`.
 
 It also means that `hashSetLike<K>()` needs no `Eq` and `Hash`, and that `union` takes one instance instead of two.
 
@@ -185,11 +190,11 @@ I keep them for that, and add this example to the guide with a test. The alterna
 
 Effect has a package of its own, `@typesugar/effect`, so instances for its `HashSet`, `HashMap` and `Chunk` go there, in the main entry.
 
-| Entry                              | Instances for                                                              |
-| ---------------------------------- | -------------------------------------------------------------------------- |
-| `@typesugar/graph/graphology`      | `Graph`, `DirectedGraph`, `UndirectedGraph` and the three `Multi…` classes |
-| `@typesugar/collections/immutable` | `List`, `Set`, `OrderedSet`, `Map`, `OrderedMap`                           |
-| `@typesugar/collections`           | Arrays, strings, `Set`, `Map`, their read-only forms, `HashSet`, `HashMap` |
+| Entry                              | Instances for                                                                                |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `@typesugar/graph/graphology`      | `Graph`, `DirectedGraph`, `UndirectedGraph` and the three `Multi…` classes                   |
+| `@typesugar/collections/immutable` | `List`, `Set`, `OrderedSet`, `Map`, `OrderedMap`, and `MapOf`, the type of `Map({ ann: 3 })` |
+| `@typesugar/collections`           | Arrays, strings, `Set`, `Map`, their read-only forms, `HashSet`, `HashMap`                   |
 
 An instance for a class isn't used for its subclasses, so graphology's six classes have a pair each: `GraphLike` and `WeightedGraphLike`. One of the pair goes when PEP-073's rule for `extends` is built (its Wave 5).
 
