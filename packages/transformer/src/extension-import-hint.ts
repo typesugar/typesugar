@@ -15,7 +15,7 @@ import {
   topLevelNames,
 } from "@typesugar/core";
 import { operatorActivation } from "@typesugar/macros";
-import { isCallee } from "./untyped-as-written.js";
+import { callOf } from "./untyped-as-written.js";
 
 /** TypeScript's "Property '{0}' does not exist on type '{1}'.", and the same with a suggestion. */
 export const NO_SUCH_PROPERTY: ReadonlySet<number> = new Set([2339, 2551]);
@@ -53,8 +53,10 @@ function moduleOfExtension(
   program: ts.Program
 ): string | undefined {
   const file = callee.getSourceFile();
+  const call = callOf(callee);
+  if (!call || !ts.isCallExpression(call)) return undefined;
   // Imported, it doesn't fit the call.
-  if (!isCallee(callee) || topLevelNames(file).has(callee.name.text)) return undefined;
+  if (topLevelNames(file).has(callee.name.text)) return undefined;
   if (isInOptedOutScope(file, callee, operatorActivation(program, file).tracker, "extensions")) {
     return undefined;
   }
@@ -62,7 +64,7 @@ function moduleOfExtension(
   const value = checker.getNonNullableType(checker.getTypeAtLocation(callee.expression));
   // As written, it has no type yet: any function would do.
   if (value.flags & ts.TypeFlags.Any) return undefined;
-  const count = rewrittenArgumentCount(ts.findAncestor(callee, ts.isCallExpression)!);
+  const count = rewrittenArgumentCount(call);
   return modulesExporting(program, file, callee.name.text).find((module) => {
     const fileName = resolveModuleFileName(program, module, file);
     const from = fileName && program.getSourceFile(fileName);

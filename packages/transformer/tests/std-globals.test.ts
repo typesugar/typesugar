@@ -85,10 +85,11 @@ describe.skipIf(!hasBuild)("std's functions as methods", { timeout: CLI_TIMEOUT 
 export const none = (n: number) => n.clamp(0, 1).nothingLikeIt();
 export const ofStrings = (n: number) => n.capitalize();
 export const tooMany = (n: number) => n.isEven(1, 2);
+export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
 `,
     });
     const { output } = await cli("check");
-    expect(found(output).length, output).toBe(3);
+    expect(found(output).length, output).toBe(5);
     expect(output).not.toContain("Add `import");
   });
 
