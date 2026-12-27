@@ -15,6 +15,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { hasNodeSpecifiers } from "./import-mode.js";
 import { leftmostIdentifier } from "./type-node-scope.js";
 import { packageModule } from "./cross-file-facts.js";
@@ -86,7 +87,7 @@ export function importOf(
   target: ts.Symbol,
   nameOf: ExportName = (exported) => exported.name
 ): { module: string; name: string } | undefined {
-  const declaring = target.declarations?.[0]?.getSourceFile();
+  const declaring = declaringFiles(target)[0];
   const home = declaring && packageNameOfSourceFile(declaring);
   if (!home || home === packageNameOfSourceFile(file)) {
     return new SpecifierResolver(program, checker, file).specifierFor(target, nameOf);
@@ -113,8 +114,14 @@ function exportedAs(
   return undefined;
 }
 
-function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
-  return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+/** What `symbol` stands for: itself, or what an import or an `export { … }` names. */
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol;
+export function aliased(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined
+): ts.Symbol | undefined;
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol | undefined) {
+  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
 class SpecifierResolver {
@@ -180,7 +187,7 @@ class SpecifierResolver {
       if (name !== undefined) return { module: stmt.moduleSpecifier.text, name };
     }
     // A source file of this program: a relative path, in this file's style.
-    const declarationFile = target.declarations?.[0]?.getSourceFile();
+    const declarationFile = declaringFiles(target)[0];
     if (
       !declarationFile ||
       declarationFile.isDeclarationFile ||

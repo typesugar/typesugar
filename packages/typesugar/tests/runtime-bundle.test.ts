@@ -22,7 +22,8 @@ async function bundle(source: string) {
     alias: { typesugar: path.join(pkgRoot, "dist/index.js") },
   });
   const inputs = Object.keys(result.metafile!.inputs);
-  return { inputs, size: result.outputFiles[0].contents.length };
+  const { text, contents } = result.outputFiles[0];
+  return { inputs, text, size: contents.length };
 }
 
 describe("typesugar root entry is runtime-safe", () => {
@@ -35,6 +36,15 @@ describe("typesugar root entry is runtime-safe", () => {
     );
     expect(inputs.some((f) => /packages[\\/]macros[\\/]dist[\\/]index\.js$/.test(f))).toBe(false);
     expect(size).toBeLessThan(200_000);
+  });
+
+  // Every published function with an `= implicit()` parameter imports it.
+  it("a program with `implicit` doesn't get the primitive instances", async () => {
+    const { text, size } = await bundle(
+      `import { implicit } from "@typesugar/macros/runtime";\nexport const f = (x = implicit()) => x;\n`
+    );
+    expect(text).not.toContain("notEquals");
+    expect(size).toBeLessThan(1_000);
   });
 });
 

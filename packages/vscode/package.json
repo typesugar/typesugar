@@ -123,7 +123,7 @@
     }
   },
   "scripts": {
-    "build": "tsup",
+    "build": "node ../../scripts/build-cached.mjs tsup",
     "build:watch": "tsup --watch",
     "clean": "rm -rf dist out",
     "typecheck": "tsc --noEmit",

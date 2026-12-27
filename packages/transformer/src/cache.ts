@@ -17,12 +17,13 @@ export { computeCacheConfigKey, getTypesugarVersion } from "./result-record.js";
 
 /** xxhash API - initialized lazily */
 let xxhashApi: XXHashAPI | null = null;
+/** The function that the first hash was made with, for all: with another, every text would look changed. */
+let hashText: ((content: string) => string) | undefined;
 let xxhashInitPromise: Promise<XXHashAPI> | null = null;
 
 /**
- * Initialize xxhash for fast content hashing.
- * Call this early in build startup for best performance.
- * hashContent() will use fallback if not initialized.
+ * Load xxhash for {@link hashContent}, whose first call decides for the whole process:
+ * call this before, for the best performance.
  */
 export async function initHasher(): Promise<void> {
   if (xxhashApi) return;
@@ -33,26 +34,12 @@ export async function initHasher(): Promise<void> {
 }
 
 /**
- * Fast 64-bit content hash for cache invalidation.
- * Uses xxhash64 if initialized, falls back to DJB2 otherwise.
- *
- * @param content - String content to hash
- * @returns Hex string hash (16 chars for xxhash64, shorter for fallback)
+ * 64-bit content hash for cache invalidation, as hex: xxhash64 if it has loaded by the first
+ * call ({@link initHasher}), a part of SHA-256 otherwise.
  */
 export function hashContent(content: string): string {
-  if (xxhashApi) {
-    // xxhash64 returns bigint, convert to hex string
-    return xxhashApi.h64ToString(content);
-  }
-
-  // Fallback: DJB2 hash (32-bit, higher collision risk)
-  let hash = 0;
-  for (let i = 0; i < content.length; i++) {
-    const char = content.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash = hash & hash;
-  }
-  return hash.toString(36);
+  hashText ??= xxhashApi?.h64ToString ?? shortHash;
+  return hashText(content);
 }
 
 /** A file's expansion, and what it rests on */

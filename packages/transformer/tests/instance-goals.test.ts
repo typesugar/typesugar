@@ -1,5 +1,5 @@
 /**
- * Which instance `summon` and `implicit()` find (PEP-073), for the types in
+ * Which instance `summon`, `implicit()` and a derive find (PEP-073), for the types in
  * `fixtures/instance-goals`. The goals come from the prototype in
  * `peps/reviews/2026-12-generic-instances/repros`. How the files are read is in
  * `instance-goals.ts`.
@@ -8,21 +8,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { answersOf, derivedAnswersOf, goalFiles } from "./instance-goals.js";
+import { GOALS_OF } from "./instance-goals.js";
 import { transformAll } from "./external-types-harness.js";
 
-describe.each(["summon", "implicit"] as const)("%s finds the instance", (use) => {
-  it.each(goalFiles)("of each goal in %s.ts", (file) => {
-    const answers = answersOf(file, use);
-    const list = (of: "actual" | "expected") => answers.map((a) => `${a.goal}: ${a[of]}`);
-    expect(list("actual")).toEqual(list("expected"));
-  });
-});
-
-describe("a derive finds the instance", () => {
-  it.each(goalFiles)("of each field in %s.ts", (file) => {
-    const answers = derivedAnswersOf(file);
-    const list = (of: "actual" | "expected") => answers.map((a) => `${a.goal}: ${a[of]}`);
+describe.each(GOALS_OF)("$use finds the instance", ({ files, answers }) => {
+  it.each(files)("of each goal in %s.ts", (file) => {
+    const all = answers(file);
+    expect(all).not.toEqual([]);
+    const list = (of: "actual" | "expected") => all.map((a) => `${a.goal}: ${a[of]}`);
     expect(list("actual")).toEqual(list("expected"));
   });
 });

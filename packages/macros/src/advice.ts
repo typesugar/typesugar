@@ -27,6 +27,7 @@ import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import type { ScopeInstance } from "./instance-resolver.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
+import { isPartOfUnion } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** An instance to have, with those that it needs. */
@@ -60,7 +61,7 @@ export interface Advice {
 }
 
 /** The words of a line. */
-export interface AdviceWords {
+interface AdviceWords {
   /** `To use it`. */
   readonly to: string;
   /** Said of a line that is only for this file: `here`. */
@@ -140,7 +141,7 @@ function ownConstant(ctx: MacroContext, { resolved }: PlacedInstance): ts.Node |
 }
 
 /** What to import to have the name of `instance`. */
-function importedName(instance: PlacedInstance): ImportedName | undefined {
+export function importedName(instance: PlacedInstance): ImportedName | undefined {
   const { exportName, importSpecifier: module } = instance.resolved;
   if (!module) return undefined;
   if (isDefaultExport(instance.resolved))
@@ -176,7 +177,11 @@ function declaration(
     ...others,
     fitsOf: (i: ScopeInstance) => others.fitsOf(i, true),
   };
-  if (!fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance)) return undefined;
+  // One for a union with the type takes it too.
+  const takes =
+    fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance) ||
+    isPartOfUnion(ctx.typeChecker, type, target.instance.resolved.forType);
+  if (!takes) return undefined;
   const names = namesIn(ctx, target);
   if (!names) return undefined;
   const typeText = written.join(", ");

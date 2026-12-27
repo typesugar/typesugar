@@ -45,6 +45,17 @@ export function sourceRangeOf(
 }
 
 /**
+ * The import declarations that `file` was written with. One that typesugar added to its text is only
+ * for the call that needs it: what another call in the file gets doesn't depend on it.
+ */
+export function writtenImportsOf(file: ts.SourceFile): ts.ImportDeclaration[] {
+  return file.statements.filter(ts.isImportDeclaration).filter((statement) => {
+    const { pos, end } = sourceRangeOf(statement, file);
+    return pos !== end;
+  });
+}
+
+/**
  * Is `call`, of a function, one that was written `it?.label(x)`? What is before the arguments
  * then is only for TypeScript to narrow by, and isn't run: `it?.constructor.toString()…label(it!, x)`.
  */

@@ -1,208 +1,130 @@
 /**
- * Typeclass instances for native JS types and hash-based collections.
+ * Instances for JavaScript's own collections, `HashSet` and `HashMap`.
+ *
+ * A type has two, such as `nativeSetLike` and `nativeMutableSetLike`, because an instance
+ * isn't found for the typeclass that its own one extends (PEP-073's Wave 5 changes that).
+ *
+ * The functions have no `@impl` tag: one for a typeclass of several types can't be found (TS9012)
+ * until PEP-076's Wave 2. Pass what they give by hand.
  */
 
-import type { Eq, Hash } from "@typesugar/std";
-import type {
-  IterableOnce,
-  Iterable,
-  Seq,
-  SetLike,
-  MapLike,
-  MutableSetLike,
-  MutableMapLike,
-} from "./typeclasses.js";
+import type { MapLike, MutableMapLike, MutableSetLike, Seq, SetLike } from "./typeclasses.js";
 import { HashSet } from "./hash-set.js";
 import { HashMap } from "./hash-map.js";
 
 // ============================================================================
-// Array instances
+// Sequences
 // ============================================================================
 
-export const arrayIterableOnce: IterableOnce<unknown[], unknown> = {
-  fold: (i, z, f) => {
-    let acc = z;
-    for (let idx = 0; idx < i.length; idx++) acc = f(acc, i[idx]);
-    return acc;
-  },
-};
-
-export const arrayIterable: Iterable<unknown[], unknown> = {
-  ...arrayIterableOnce,
-  iterator: (i) => i[Symbol.iterator]() as IterableIterator<unknown>,
-};
-
-export const arraySeq: Seq<unknown[], unknown> = {
-  ...arrayIterable,
+const indexed: Seq<ArrayLike<any>, any> = {
   length: (s) => s.length,
-  nth: (s, index) => s[index],
-};
-
-/** Typed factory for Array instances */
-export function arraySeqOf<A>(): Seq<A[], A> {
-  return arraySeq as unknown as Seq<A[], A>;
-}
-
-// ============================================================================
-// Native Set instances
-// ============================================================================
-
-export function nativeSetLike<K>(): SetLike<Set<K>, K> {
-  return {
-    fold: (i, z, f) => {
-      let acc = z;
-      for (const k of i) acc = f(acc, k);
-      return acc;
-    },
-    iterator: (i) => i.values(),
-    has: (s, k) => s.has(k),
-    size: (s) => s.size,
-  };
-}
-
-export function nativeMutableSetLike<K>(): MutableSetLike<Set<K>, K> {
-  return {
-    ...nativeSetLike<K>(),
-    create: () => new Set<K>(),
-    add: (s, k) => {
-      s.add(k);
-    },
-    delete: (s, k) => s.delete(k),
-    clear: (s) => s.clear(),
-  };
-}
-
-// ============================================================================
-// Native Map instances
-// ============================================================================
-
-export function nativeMapLike<K, V>(): MapLike<Map<K, V>, K, V> {
-  return {
-    fold: (i, z, f) => {
-      let acc = z;
-      for (const entry of i) acc = f(acc, entry);
-      return acc;
-    },
-    iterator: (i) => i.entries(),
-    get: (m, k) => m.get(k),
-    has: (m, k) => m.has(k),
-    size: (m) => m.size,
-    keys: (m) => m.keys(),
-    values: (m) => m.values(),
-  };
-}
-
-export function nativeMutableMapLike<K, V>(): MutableMapLike<Map<K, V>, K, V> {
-  return {
-    ...nativeMapLike<K, V>(),
-    create: () => new Map<K, V>(),
-    set: (m, k, v) => {
-      m.set(k, v);
-    },
-    delete: (m, k) => m.delete(k),
-    clear: (m) => m.clear(),
-  };
-}
-
-// ============================================================================
-// String instances
-// ============================================================================
-
-export const stringIterable: Iterable<string, string> = {
-  fold: (i, z, f) => {
-    let acc = z;
-    for (let idx = 0; idx < i.length; idx++) acc = f(acc, i[idx]);
-    return acc;
-  },
-  iterator: (i) => i[Symbol.iterator]() as IterableIterator<string>,
-};
-
-export const stringSeq: Seq<string, string> = {
-  ...stringIterable,
-  length: (s) => s.length,
+  // Not `s[index]` alone: an index such as -1 could be a property of the array.
   nth: (s, index) => (index >= 0 && index < s.length ? s[index] : undefined),
 };
 
-// ============================================================================
-// HashSet instances
-// ============================================================================
-
-export function hashSetLike<K>(eq: Eq<K>, hash: Hash<K>): SetLike<HashSet<K>, K> {
-  return {
-    fold: (i, z, f) => {
-      let acc = z;
-      for (const k of i) acc = f(acc, k);
-      return acc;
-    },
-    iterator: (i) => i.values(),
-    has: (s, k) => s.has(k),
-    size: (s) => s.size,
-  };
+export function arraySeqOf<A>(): Seq<A[], A> {
+  return indexed;
 }
 
-export function hashMutableSetLike<K>(eq: Eq<K>, hash: Hash<K>): MutableSetLike<HashSet<K>, K> {
-  return {
-    ...hashSetLike(eq, hash),
-    create: () => new HashSet<K>(eq, hash),
-    add: (s, k) => {
-      s.add(k);
-    },
-    delete: (s, k) => s.delete(k),
-    clear: (s) => s.clear(),
-  };
+export function readonlyArraySeqOf<A>(): Seq<readonly A[], A> {
+  return indexed;
 }
 
+/** By UTF-16 code unit, as `s[index]` does. @impl */
+export const stringSeq: Seq<string, string> = indexed;
+
 // ============================================================================
-// HashMap instances
+// Sets
 // ============================================================================
 
-export function hashMapLike<K, V>(eq: Eq<K>, hash: Hash<K>): MapLike<HashMap<K, V>, K, V> {
-  return {
-    fold: (i, z, f) => {
-      let acc = z;
-      for (const entry of i) acc = f(acc, entry);
-      return acc;
-    },
-    iterator: (i) => i.entries(),
-    get: (m, k) => m.get(k),
-    has: (m, k) => m.has(k),
-    size: (m) => m.size,
-    keys: (m) => m.keys(),
-    values: (m) => m.values(),
-  };
+/** What `Set` and `HashSet` have in common. */
+interface AnySet {
+  readonly size: number;
+  has(k: any): boolean;
+  add(k: any): unknown;
+  delete(k: any): boolean;
+  clear(): void;
 }
 
-export function hashMutableMapLike<K, V>(
-  eq: Eq<K>,
-  hash: Hash<K>
-): MutableMapLike<HashMap<K, V>, K, V> {
-  return {
-    ...hashMapLike<K, V>(eq, hash),
-    create: () => new HashMap<K, V>(eq, hash),
-    set: (m, k, v) => {
-      m.set(k, v);
-    },
-    delete: (m, k) => m.delete(k),
-    clear: (m) => m.clear(),
-  };
+const mutableSet = <S extends AnySet>(
+  withItems: SetLike<S, any>["withItems"]
+): MutableSetLike<S, any> => ({
+  has: (s, k) => s.has(k),
+  size: (s) => s.size,
+  withItems,
+  add: (s, k) => void s.add(k),
+  delete: (s, k) => s.delete(k),
+  clear: (s) => s.clear(),
+});
+
+const nativeSet = mutableSet<Set<any>>((_s, items) => new Set(items));
+const hashSet = mutableSet<HashSet<any>>((s, items) => s.withItems(items));
+
+export function nativeSetLike<K>(): SetLike<Set<K>, K> {
+  return nativeSet;
+}
+
+export function nativeMutableSetLike<K>(): MutableSetLike<Set<K>, K> {
+  return nativeSet;
+}
+
+export function readonlySetLike<K>(): SetLike<ReadonlySet<K>, K> {
+  return nativeSet;
+}
+
+export function hashSetLike<K>(): SetLike<HashSet<K>, K> {
+  return hashSet;
+}
+
+export function hashMutableSetLike<K>(): MutableSetLike<HashSet<K>, K> {
+  return hashSet;
 }
 
 // ============================================================================
-// Auto-derivation: Eq<K> + Hash<K> → MutableSetLike / MutableMapLike
+// Maps
 // ============================================================================
 
-/**
- * Given Eq<K> and Hash<K>, produce a MutableSetLike backed by HashSet<K>.
- * This is the auto-derivation entry point.
- */
-export function mutableSetFor<K>(eq: Eq<K>, hash: Hash<K>): MutableSetLike<HashSet<K>, K> {
-  return hashMutableSetLike(eq, hash);
+/** What `Map` and `HashMap` have in common. */
+interface AnyMap {
+  readonly size: number;
+  get(k: any): any;
+  has(k: any): boolean;
+  set(k: any, v: any): unknown;
+  delete(k: any): boolean;
+  clear(): void;
 }
 
-/**
- * Given Eq<K> and Hash<K>, produce a MutableMapLike backed by HashMap<K, V>.
- * This is the auto-derivation entry point.
- */
-export function mutableMapFor<K, V>(eq: Eq<K>, hash: Hash<K>): MutableMapLike<HashMap<K, V>, K, V> {
-  return hashMutableMapLike<K, V>(eq, hash);
+const mutableMap = <M extends AnyMap>(
+  withEntries: MapLike<M, any, any>["withEntries"]
+): MutableMapLike<M, any, any> => ({
+  get: (m, k) => m.get(k),
+  has: (m, k) => m.has(k),
+  size: (m) => m.size,
+  withEntries,
+  set: (m, k, v) => void m.set(k, v),
+  delete: (m, k) => m.delete(k),
+  clear: (m) => m.clear(),
+});
+
+const nativeMap = mutableMap<Map<any, any>>((_m, entries) => new Map(entries));
+const hashMap = mutableMap<HashMap<any, any>>((m, entries) => m.withEntries(entries));
+
+export function nativeMapLike<K, V>(): MapLike<Map<K, V>, K, V> {
+  return nativeMap;
+}
+
+export function nativeMutableMapLike<K, V>(): MutableMapLike<Map<K, V>, K, V> {
+  return nativeMap;
+}
+
+export function readonlyMapLike<K, V>(): MapLike<ReadonlyMap<K, V>, K, V> {
+  return nativeMap;
+}
+
+export function hashMapLike<K, V>(): MapLike<HashMap<K, V>, K, V> {
+  return hashMap;
+}
+
+export function hashMutableMapLike<K, V>(): MutableMapLike<HashMap<K, V>, K, V> {
+  return hashMap;
 }

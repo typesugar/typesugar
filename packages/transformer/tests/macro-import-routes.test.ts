@@ -89,6 +89,43 @@ describe("the same macro through every kind of import", () => {
   });
 });
 
+describe("a macro that is a member of an exported object", () => {
+  it.each([
+    ["by its name", `import { config } from "typesugar";`],
+    ["renamed", `import { config as c } from "@typesugar/core";`],
+    ["from a project file that re-exports it", `import { config } from "./settings";`],
+  ])("config.when, %s", (_how, imports) => {
+    const name = imports.includes(" as c ") ? "c" : "config";
+    const t = transformAll({
+      "settings.ts": `export { config } from "typesugar";\n`,
+      "main.ts": `${imports}\nexport const g = ${name}.when("no.such.setting", "on", "off");\n`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain(`export const g = "off";`);
+  });
+
+  it("config.when, of a value that holds config, or may", () => {
+    const t = transformAll({
+      "settings.ts": `import { config } from "@typesugar/core";\nexport const conf = config;\n`,
+      "main.ts": `import { config } from "@typesugar/core";
+import { conf } from "./settings";
+const c = config;
+const f = (p: typeof config) => p.when("no.such.setting", "on", "off");
+const own = { when: (a: string, b: string, c: string) => a + b + c };
+const either = Date.now() > 0 ? own : config;
+export const g = [c.when("no.such.setting", "on", "off"), conf.when("no.such.setting", "on", "off"), f(c)];
+export const h = either.when("a", "b", "c");
+`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain(`=> "off";`);
+    expect(t.code["main.ts"]).toContain(`["off", "off", f(c)]`);
+    expect(t.code["main.ts"]).toContain(`either.when("a", "b", "c")`);
+    const { g, h } = run(t.code, "main.ts");
+    expect({ g, h }).toEqual({ g: ["off", "off", "off"], h: "abc" });
+  });
+});
+
 describe("the import that brought a macro in, once every use has expanded", () => {
   const PRELUDE = `(globalThis as any).preludeRan = ((globalThis as any).preludeRan ?? 0) + 1;
 export { comptime } from "typesugar";
