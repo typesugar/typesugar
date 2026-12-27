@@ -4,7 +4,7 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -504,6 +504,59 @@ describe("installed packages", () => {
     remove();
     expect(expand()).toBe(p.expand(false).code);
     expect(new Set([without, other, expand()]).size).toBe(3);
+  });
+
+  describe("without a list: a package that another one imports is there later", () => {
+    /** `main.ts` has the fields of `Glob`, and those of `Base` once `deep` is there. */
+    const withoutDeep = () => {
+      const p = project({
+        "src/main.ts": eqOf(
+          "Both",
+          `import type { Base, Glob } from "dep";\nexport interface Both extends Base, Glob {}\n`
+        ),
+      });
+      put(p, "dep", "1.0.0", `export * from "deep";\nexport interface Glob { c: number }\n`);
+      return p;
+    };
+
+    it.each([
+      ["the package", () => {}],
+      ["its package.json", (p: Project) => p.write("node_modules/deep/i.d.ts", ONE)],
+      [
+        "its types",
+        (p: Project) =>
+          p.write("node_modules/deep/package.json", {
+            name: "deep",
+            version: "1.0.0",
+            types: "i.d.ts",
+          }),
+      ],
+    ])("%s", (_, before) => {
+      const p = withoutDeep();
+      before(p);
+      expectNoticed(p, () => put(p, "deep", "1.0.0", ONE));
+    });
+
+    it.each([
+      ["just now", 0],
+      ["long ago, so that where an import leads is kept", 3_600_000],
+    ])("in the middle of an install while a process runs, the folders written %s", (_, later) => {
+      const now = Date.now;
+      onTestFinished(vi.spyOn(Date, "now").mockImplementation(() => now() + later).mockRestore);
+      const p = withoutDeep();
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      fs.rmSync(path.join(p.dir, "node_modules/deep"), { recursive: true });
+      expect(expand()).toBe(without);
+      pipeline.invalidateAll();
+      pipeline.getProgram();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
   });
 
   it("without a list: a new package that every file gets", () => {

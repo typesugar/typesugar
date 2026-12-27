@@ -3209,7 +3209,7 @@ export class TransformationPipeline {
   /**
    * What every file depends on, though no import of its own leads there: the
    * project's files that declare something for all with what these import, and
-   * the packages that do. Found once per Program.
+   * the packages that do. And the {@link missingForPackages}. Found once per Program.
    */
   private behindAll(): Behind {
     const { program } = this;
@@ -3224,10 +3224,26 @@ export class TransformationPipeline {
       const imports = own
         .flatMap((f) => this.importsOf(f))
         .filter(([, , to]) => to !== null && !isInstalled(to));
+      imports.push(...this.missingForPackages(program));
       const files = new Set([...own, ...installed]);
       behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
     }
     return found;
+  }
+
+  /**
+   * The imports of installed and linked packages that lead nowhere, where no package manager's
+   * list would change once they do: what they name may be installed later.
+   */
+  private missingForPackages(program: ts.Program): ResolvedImport[] {
+    this.project();
+    return program
+      .getSourceFiles()
+      .filter((f) => !program.isSourceFileDefaultLibrary(f))
+      .map((f) => path.normalize(f.fileName))
+      .filter((f) => !this.projectFiles!.has(f) && installListsOf(f).length === 0)
+      .flatMap((f) => this.importsOf(f))
+      .filter(([, spec, to]) => to === null && !this.ambientModules().has(spec));
   }
 
   /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */

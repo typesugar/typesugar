@@ -598,15 +598,10 @@ export const x = ${call};
     }
   );
 
-  it("a file that would take the place of an imported one is watched", () => {
-    const { dir, file } = project({
-      "src/index.ts": NAMES.replace("version, type User", "type User")
-        .replace("./user.ts", "./user.js")
-        .replace("export { version };", ""),
-      "src/user.d.ts": "export interface User { id: number }\n",
-    });
+  /** The missing files that webpack is told to watch for `src/index.ts`. */
+  function missingFor({ dir, file }: ReturnType<typeof project>): string[] {
     const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
-    const addMissingDependency = vi.fn();
+    const addMissingDependency = vi.fn<(missing: string) => void>();
     const loaderContext = { cacheable: vi.fn(), addMissingDependency };
     const ctx = {
       error: vi.fn(),
@@ -617,8 +612,33 @@ export const x = ${call};
     hooks.buildStart.call(ctx);
     const index = file("src/index.ts");
     hooks.transform.call(ctx, fs.readFileSync(index, "utf8"), index);
+    return addMissingDependency.mock.calls.map(([missing]) => missing);
+  }
+
+  it("a file that would take the place of an imported one is watched", () => {
+    const p = project({
+      "src/index.ts": NAMES.replace("version, type User", "type User")
+        .replace("./user.ts", "./user.js")
+        .replace("export { version };", ""),
+      "src/user.d.ts": "export interface User { id: number }\n",
+    });
     // TypeScript would take it before `user.d.ts`; webpack has never looked for it.
-    expect(addMissingDependency).toHaveBeenCalledWith(file("src/user.ts"));
+    expect(missingFor(p)).toContain(p.file("src/user.ts"));
+  });
+
+  it("a package that another one imports, and that isn't there, is watched", () => {
+    const p = project({
+      "src/index.ts": NAMES.replace("version, type User", "type User")
+        .replace("./user.ts", "users")
+        .replace("export { version };", ""),
+      "node_modules/users/package.json": `{ "name": "users", "version": "1.0.0", "types": "i.d.ts" }`,
+      "node_modules/users/i.d.ts": `export * from "people";\nexport interface User { id: number }\n`,
+    });
+    const missing = missingFor(p);
+    expect(missing).toContain(p.file("node_modules/people"));
+    // Not each of the files that could be in it.
+    const inIt = p.file("node_modules/people") + path.sep;
+    expect(missing.filter((file) => file.startsWith(inIt))).toEqual([]);
   });
 
   it("the filesystem cache's version depends on the plugin options", () => {

@@ -14,7 +14,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { importModeOf, type RawSourceMap } from "@typesugar/core";
+import { importModeOf, settledFileStamp, type RawSourceMap } from "@typesugar/core";
 import { copyCompilerOptions, type WrittenFile } from "@typesugar/transformer-core";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createProjectHost } from "./project-typescript.js";
@@ -202,7 +202,55 @@ function resolveModule(
   const asBundler = resolve(
     copyCompilerOptions(options, { moduleResolution: ts.ModuleResolutionKind.Bundler })
   );
-  return asBundler.resolvedModule ? asBundler : result;
+  if (asBundler.resolvedModule) return asBundler;
+  const missing = [...missingAfter(result), ...missingAfter(asBundler)];
+  return { ...result, failedLookupLocations: missing } as typeof result;
+}
+
+/** The files that a resolution looked for and that aren't there. Not in TypeScript's own types. */
+const missingAfter = (looked: ts.ResolvedModuleWithFailedLookupLocations): readonly string[] =>
+  (looked as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [];
+
+/** Where an import leads. */
+interface LookedUp {
+  readonly module: ts.ResolvedModule | undefined;
+  /** What would take the place of `module`, or its place if there is none. */
+  readonly missing: readonly string[];
+}
+
+/** An import that leads nowhere, and what tells whether that is still so. */
+interface Nowhere extends LookedUp {
+  /** The stamps of the folders that `missing` would be in. */
+  readonly folders: ReadonlyMap<string, string | undefined>;
+  /** The files read to know where to look, such as a `package.json`, with their texts. */
+  readonly read: ReadonlyMap<string, string | undefined>;
+}
+
+/**
+ * What has to come before any of `files` can: the file, or the first of the folders above it that
+ * is missing too. With the stamps of the folders that these would be in.
+ */
+function firstMissing(files: readonly string[]): Pick<Nowhere, "missing" | "folders"> {
+  const known = new Map<string, boolean>();
+  const isThere = (folder: string): boolean => {
+    let is = known.get(folder);
+    if (is === undefined) known.set(folder, (is = ts.sys.directoryExists(folder)));
+    return is;
+  };
+  const missing = new Set<string>();
+  for (let file of files) {
+    let folder = path.dirname(file);
+    while (!isThere(folder) && folder !== path.dirname(folder)) {
+      file = folder;
+      folder = path.dirname(folder);
+    }
+    missing.add(file);
+  }
+  const folders = new Set([...missing].map((file) => path.dirname(file)));
+  return {
+    missing: [...missing],
+    folders: new Map([...folders].map((folder) => [folder, settledFileStamp(folder)])),
+  };
 }
 
 /** An `import` and a `require` of one name in one file may lead to different ones. */
@@ -533,18 +581,48 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     specifier: string,
     mode: ts.ResolutionMode
   ): ts.ResolvedModule | undefined {
-    const { compilerOptions } = this.options;
-    const host = this.resolutionHost();
-    return resolveModule(specifier, file, compilerOptions, host, undefined, mode).resolvedModule;
+    return this.lookUp(file, specifier, mode).module;
   }
 
-  /** The files that would take the place of what an import leads to, or its place if it leads nowhere. */
+  /** What would take the place of what an import leads to, or its place if it leads nowhere. */
   placesBefore(file: string, specifier: string, mode: ts.ResolutionMode): readonly string[] {
-    const { compilerOptions } = this.options;
-    const host = this.resolutionHost();
+    return this.lookUp(file, specifier, mode).missing;
+  }
+
+  /**
+   * The imports that led nowhere when last looked up. Every file's result rests on those of the
+   * installed packages, and to look one up takes long.
+   */
+  private readonly nowhere = new Map<string, Nowhere>();
+
+  private lookUp(file: string, specifier: string, mode: ts.ResolutionMode): LookedUp {
+    const place = `${path.dirname(file)}\0${importKey(specifier, mode)}`;
+    const known = this.nowhere.get(place);
+    if (known && this.isStillNowhere(known)) return known;
+    this.nowhere.delete(place);
+
+    const { compilerOptions, fileExists } = this.options;
+    const read = new Map<string, string | undefined>();
+    const readFile = (name: string): string | undefined => {
+      const text = this.readFile(name);
+      read.set(name, text);
+      return text;
+    };
+    const host = { ...this.resolutionHost(), readFile };
     const looked = resolveModule(specifier, file, compilerOptions, host, undefined, mode);
-    // Not in TypeScript's own types.
-    return (looked as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [];
+    const module = looked.resolvedModule;
+    // A host's own `fileExists` can know files that no folder on disk shows, such as an editor's.
+    if (module || fileExists) return { module, missing: missingAfter(looked) };
+    const nowhere = { module, read, ...firstMissing(missingAfter(looked)) };
+    this.nowhere.set(place, nowhere);
+    return nowhere;
+  }
+
+  private isStillNowhere({ folders, read }: Nowhere): boolean {
+    for (const [folder, stamp] of folders) {
+      if (stamp === undefined || settledFileStamp(folder) !== stamp) return false;
+    }
+    return [...read].every(([file, text]) => this.readFile(file) === text);
   }
 
   /** The files of the packages that a program has without an import of them (`types`, `typeRoots`). */
