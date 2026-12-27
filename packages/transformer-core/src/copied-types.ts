@@ -8,7 +8,6 @@
  */
 
 import * as ts from "typescript";
-import { isJavaScript } from "./transformer-utils.js";
 import {
   canonicalSymbol,
   cloneNodeDeep,
@@ -19,6 +18,7 @@ import {
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
+import { isJavaScript } from "./transformer-utils.js";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 

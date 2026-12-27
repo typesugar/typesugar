@@ -66,7 +66,7 @@ function resultOf(main: string, others?: Files): { out: unknown; code: string } 
 const errorsOf = (main: string): string =>
   (transformErrors(transformAll(files(main)))["main.ts"] ?? []).join("\n");
 /** No instance, one that an argument doesn't go with, or what TypeScript says of the types. */
-const NO_FIT = /TS9001|TS9014|^main\.ts: /;
+const NO_FIT = /TS9001|TS9014|^main\.ts: .*(is not assignable to| is missing )/;
 /** TypeScript's too: it has the instance in the call, and says what is wrong with its other types. */
 function allErrorsOf(main: string): string {
   const transformed = transformAll(files(main));

@@ -48,7 +48,11 @@ export type Deciding =
   /** The enclosing function's own implicit parameter. */
   | { readonly parameter: string }
   /** `needs`: how many instances a generic one takes. */
-  | { readonly instance: ResolvedInstance; readonly needs: number };
+  | {
+      readonly instance: ResolvedInstance;
+      /** How many instances the function takes that makes it. Undefined for one that isn't made. */
+      readonly needs?: number;
+    };
 
 /** Has a function with one of these signatures an implicit parameter whose typeclass has several types? */
 export function takesDecidingInstance(
@@ -110,8 +114,9 @@ function decidingInstance(
   const types = typesToTry(checker, wanted[0]);
   const how = { target, isQuiet: true };
   const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, how);
-  if (found) return { instance: found.instance.resolved, needs: found.needs.length };
-  return whole && { instance: whole, needs: 0 };
+  if (!found) return whole && { instance: whole };
+  const { resolved } = found.instance;
+  return { instance: resolved, needs: resolved.generic && found.needs.length };
 }
 
 /**
