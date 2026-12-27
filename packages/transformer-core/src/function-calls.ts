@@ -98,8 +98,8 @@ type Answer =
   | "unknown";
 
 /**
- * How often a call can be found to be one of another function, or to need other instances: that of
- * `x = x.flip()` in a loop could go on.
+ * How often a call can be found to be one of another function, or to need other instances while the
+ * calls that seem to don't get fewer: that of `x = x.flip()` in a loop could go on.
  */
 const MAX_CHANGES = 4;
 
@@ -151,6 +151,8 @@ interface FileSearch {
 export class FunctionCalls {
   private readonly files = new Map<string, KnownFile>();
   private isPrepared = false;
+  /** What the last {@link check} found. */
+  private lastDoubts: readonly string[] = [];
 
   constructor(
     private readonly isProjectFile: (file: ts.SourceFile) => boolean,
@@ -193,7 +195,22 @@ export class FunctionCalls {
       for (const one of outer) one.ask(true);
       open = inner;
     }
-    if (!hasChanged()) for (const { calls, search } of searches) calls.check(search);
+    if (!hasChanged()) this.check(searches);
+  }
+
+  /**
+   * Has the calls asked again that seem to need other instances now. A type can hide that it wasn't
+   * known, and calls that are asked at once can rest on each other: each time, the next one of a chain
+   * gets the right instance. If the same ones seem to need the same again, they don't.
+   */
+  private check(searches: readonly FileSearch[]): void {
+    const doubts = searches.flatMap(({ calls, search }) => calls.doubtsIn(search));
+    const texts = doubts.map((doubt) => doubt.text);
+    const last = this.lastDoubts;
+    this.lastDoubts = texts;
+    if (texts.join("\n") === last.join("\n")) return;
+    const areFewer = texts.length < last.length;
+    for (const doubt of doubts) doubt.takeOut(areFewer);
   }
 
   private callsOf(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
@@ -261,10 +278,16 @@ interface CallInstances {
   readonly argumentTypes: readonly (string | undefined)[];
 }
 
-/** Why a call had its instances taken out. */
+/** A call that seems to need other instances than it has. */
+interface Doubt {
+  /** The call, what it seems to need, and the types that it got its instances by. */
+  readonly text: string;
+  /** Takes the instances out, for it to be asked again. That counts as a change unless it `isFree`. */
+  takeOut(isFree: boolean): void;
+}
+
+/** What is known of a call that had its instances taken out. */
 interface TakenOut {
-  /** What it seemed to need, by which types, and the types that it had got them by. */
-  readonly reason: string;
   /**
    * The places in its arguments that were still unknown when every call had its instances. No call can
    * say them, so it doesn't wait for them.
@@ -290,7 +313,7 @@ class CallsOfFile {
   private readonly changeCounts = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
   private readonly instances = new Map<FillableCall, CallInstances>();
-  /** The calls that {@link check} took the instances out of, and why it last did. */
+  /** The calls that had their instances taken out, as of the last time. */
   private readonly takenOut = new Map<FillableCall, TakenOut>();
   /** The calls that the next text has written in another way than the last one. */
   private changed = new Set<FillableCall>();
@@ -420,17 +443,19 @@ class CallsOfFile {
       if (isDecided || this.changed.has(call)) continue;
       const node = this.nodeOf(call, search);
       if (!node || !search.mayAsk(node)) continue;
-      const { neverKnown = [], wrongTypes } = this.takenOut.get(call) ?? {};
       open.push({
         node,
-        isReady:
-          unknownPlaces(search.checker, node).every((place) => neverKnown.includes(place)) &&
-          (wrongTypes === undefined ||
-            wrongTypes !== argumentTexts(search.checker, node).join("; ")),
+        isReady: this.isReady(call, node, search),
         ask: (last) => this.ask(call, node, search, last),
       });
     }
     return open;
+  }
+
+  private isReady(call: FillableCall, node: FillableCall, { checker }: CallSearch): boolean {
+    const { neverKnown = [], wrongTypes } = this.takenOut.get(call) ?? {};
+    if (unknownPlaces(checker, node).some((place) => !neverKnown.includes(place))) return false;
+    return wrongTypes === undefined || wrongTypes !== argumentTexts(checker, node).join("; ");
   }
 
   private ask(call: FillableCall, node: FillableCall, search: CallSearch, last = false): void {
@@ -448,11 +473,11 @@ class CallsOfFile {
   }
 
   /**
-   * Takes the instances out of a call that seems to need others now, for it to be asked again. It can
-   * be wrong about that: an instance in a call says something of its types too. And a type can hide that
-   * it wasn't known, as the name of a class does for its members.
+   * The calls that seem to need other instances now than they have. They can be wrong about that: an
+   * instance in a call says something of its types too.
    */
-  check(search: CallSearch): void {
+  doubtsIn(search: CallSearch): Doubt[] {
+    const doubts: Doubt[] = [];
     for (const [call, { all, argumentTypes }] of this.instances) {
       const node = this.nodeOf(call, search);
       if (!node || !this.canChange(call)) continue;
@@ -460,16 +485,19 @@ class CallsOfFile {
       const types = argumentTexts(search.checker, node);
       const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
-      const reason = [needs, ...types, "by", ...argumentTypes].join("; ");
-      // It has been asked again for that, so it doesn't need it.
-      if (reason === this.takenOut.get(call)?.reason) continue;
-      const neverKnown = unknownPlaces(search.checker, node);
-      const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
-      this.takenOut.set(call, { reason, neverKnown, wrongTypes });
-      this.instances.delete(call);
-      this.count(call);
-      this.changed.add(call);
+      doubts.push({
+        text: [this.base.fileName, call.pos, needs, ...types, "by", ...argumentTypes].join("; "),
+        takeOut: (isFree) => {
+          const neverKnown = unknownPlaces(search.checker, node);
+          const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
+          this.takenOut.set(call, { neverKnown, wrongTypes });
+          this.instances.delete(call);
+          if (!isFree) this.count(call);
+          this.changed.add(call);
+        },
+      });
     }
+    return doubts;
   }
 
   /** Writes the types of the instances of `call`, where TypeScript has made one of other types. */

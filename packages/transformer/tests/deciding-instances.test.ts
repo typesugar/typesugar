@@ -858,6 +858,7 @@ function kindOne<A, R>(a: A, K: One<A, R> = implicit()): R { return K.one(a); }
 const bx = <A>(a: A) => new Box(a);
 function byId<T extends { id: number }>(x: T): T { return x; }
 const hasId = (x: unknown): x is { id: number } => !!x;
+function withFirst<C, A, B>(c: C, f: (a: A) => B, F: First<C, A> = implicit()): B { return f(F.first(c)); }
 function kindBy<T, A, R>(t: T, f: (t: T) => A, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
 type Make<T, A> = (t: T) => A;
 function kindMade<T, A, R>(t: T, f: Make<T, A>, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
@@ -925,6 +926,15 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       // So does what a function with a constraint, or a type guard, makes of it.
       "kind(new Box(b.v)); const a = first(first([[{ id: 1, v: 1 }]])); const b = first([byId(first([byId(a)]))]);",
       "guarded(first(first([[{ id: 1, v: 1 }]]))); function guarded<T>(a: T) { if (!hasId(a)) return 'num'; const b = first([a]); return kind(new Box(b.id)); }",
+      // And calls that wait for each other, where one still has the wrong instance when the other is asked again.
+      "kind(new Box(first(first([[byId(b)]])).v)); const a = first(first([[{ id: 1, v: 1 }]])); const b = withFirst(first([[byId(a)]]), (x) => first([x]));",
+      ...[2, 8].map((count) => {
+        const all = (at: number) => Array.from({ length: at }, (_, i) => `p${i}: byId(d${i})`);
+        const values = Array.from({ length: count }, (_, i) => i + 1).map(
+          (at) => `const d${at} = first([{ v: byId(d${at - 1}), ${all(at - 1).join(", ")} }]).v;`
+        );
+        return `kind(new Box(byId(d${count}).v)); const d0 = first(first([[{ id: 1, v: 1 }]])); ${values.join(" ")}`;
+      }),
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",
       ...[
