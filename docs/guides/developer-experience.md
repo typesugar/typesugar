@@ -168,7 +168,7 @@ const slow = add(numericPoint, p1, p2); // @ts-no-typesugar — left as-is
 "use no typesugar extensions";
 
 // Extension methods disabled — macros still work
-(42).clamp(0, 100); // Won't rewrite (runtime error)
+(42).clamp(0, 100); // Not rewritten: TypeScript's error TS2339
 const x = comptime(() => 1 + 1); // Still transformed → 2
 ```
 
