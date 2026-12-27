@@ -75,7 +75,7 @@ import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
-import { COVERS, EXACT, NEAR, WHOLE_PRIMITIVE, type Fit } from "./type-matching.js";
+import { COVERS, EXACT, WHOLE_PRIMITIVE, type Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
   otherFit,

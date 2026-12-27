@@ -9,6 +9,7 @@ import * as path from "path";
 import * as nodeModule from "module";
 import * as ts from "typescript";
 import { config, TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
+import { loadedMacroPackages, loadMacroPackages, type LoadedMacroPackage } from "./macro-loader.js";
 import { macroTransformerFactory } from "./pipeline.js";
 import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
@@ -952,6 +953,52 @@ export function tryMacroExpansion(cwd: string, verbose: boolean): DiagnosticChec
   }
 }
 
+/**
+ * The macro packages that a build of the project loads, with a warning where two copies of one
+ * are loaded: each file runs the one it imports, which may not be the one that is meant.
+ */
+export function checkMacroPackages(cwd: string): {
+  check: DiagnosticCheck;
+  loaded: readonly LoadedMacroPackage[];
+} {
+  const name = "Macro packages";
+  const none = (check: Omit<DiagnosticCheck, "name">) => ({
+    check: { name, ...check },
+    loaded: [],
+  });
+  const configPath = path.join(cwd, "tsconfig.json");
+  if (!fs.existsSync(configPath)) return none({ status: "skip", message: "No tsconfig.json" });
+  try {
+    const { fileNames, options } = parseTsConfig(configPath);
+    if (fileNames.length === 0) return none({ status: "skip", message: "No files" });
+    const program = inProject(configPath, () =>
+      ts.createProgram(fileNames, options, createProjectHost(options))
+    );
+    loadMacroPackages(program);
+    const loaded = loadedMacroPackages();
+    const versions = new Map<string, LoadedMacroPackage[]>();
+    for (const pkg of loaded) versions.set(pkg.name, [...(versions.get(pkg.name) ?? []), pkg]);
+    const several = [...versions].filter(([, found]) => found.length > 1);
+    if (several.length === 0) return { check: { name, status: "pass", message: "" }, loaded };
+    const places = several.map(([pkg, found]) => {
+      const where = found.map((p) => {
+        const inside = path.relative(cwd, p.folder);
+        return `${p.version} in ${inside.startsWith("..") ? p.folder : inside}`;
+      });
+      return `${pkg}: ${where.join(", ")}`;
+    });
+    const check: DiagnosticCheck = {
+      name,
+      status: "warn",
+      message: `More than one copy is loaded, and each file uses the one it imports. ${places.join("; ")}`,
+      fix: "If you didn't mean this, install one version of each package",
+    };
+    return { check, loaded };
+  } catch (e) {
+    return none({ status: "warn", message: e instanceof Error ? e.message : String(e) });
+  }
+}
+
 export async function runDoctor(verbose: boolean): Promise<void> {
   const cwd = process.cwd();
 
@@ -959,6 +1006,7 @@ export async function runDoctor(verbose: boolean): Promise<void> {
 
   console.log(`Checking typesugar configuration in: ${cwd}\n`);
 
+  const macroPackages = checkMacroPackages(cwd);
   const checks: DiagnosticCheck[] = [
     checkPackageJson(cwd),
     checkTypeScript(cwd),
@@ -973,6 +1021,7 @@ export async function runDoctor(verbose: boolean): Promise<void> {
     checkUnplugin(cwd),
     checkSkipLibCheck(cwd),
     checkMacroRegistration(cwd),
+    macroPackages.check,
     tryMacroExpansion(cwd, verbose),
   ];
 
@@ -998,6 +1047,18 @@ export async function runDoctor(verbose: boolean): Promise<void> {
 
   console.log("");
 
+  if (verbose) {
+    console.log(`${COLORS.dim}Detailed info:${COLORS.reset}`);
+    console.log(`  Working directory: ${cwd}`);
+    console.log(`  TypeScript version: ${ts.version}`);
+    console.log(`  Node.js version: ${process.version}`);
+    console.log(`  Macro packages:`);
+    for (const { name, version, folder } of macroPackages.loaded) {
+      console.log(`    ${name} ${version}: ${folder}`);
+    }
+    console.log("");
+  }
+
   if (failCount > 0) {
     console.log(
       `${COLORS.red}${COLORS.bright}${failCount} issue${failCount === 1 ? "" : "s"} found${COLORS.reset}`
@@ -1014,12 +1075,5 @@ export async function runDoctor(verbose: boolean): Promise<void> {
   } else {
     console.log(`${COLORS.green}${COLORS.bright}✨ All checks passed!${COLORS.reset}`);
     console.log("\n🧊 typesugar is properly configured and ready to use.");
-  }
-
-  if (verbose) {
-    console.log(`\n${COLORS.dim}Detailed info:${COLORS.reset}`);
-    console.log(`  Working directory: ${cwd}`);
-    console.log(`  TypeScript version: ${ts.version}`);
-    console.log(`  Node.js version: ${process.version}`);
   }
 }
