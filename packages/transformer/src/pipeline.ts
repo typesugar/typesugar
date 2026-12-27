@@ -2802,8 +2802,10 @@ export class TransformationPipeline {
   private dropOldProgram(fileName: string, now: CurrentState): void {
     if (!this.held) return;
     const { key, project } = this.held;
-    const { forAll, installed } = now.project();
-    const dependencies = this.cache.getTransformed(fileName)?.record.dependencies ?? {};
+    const record = this.cache.getTransformed(fileName)?.record;
+    const dependencies = record?.dependencies ?? {};
+    const ofWholeProject = record?.projectTexts !== undefined;
+    const { forAll, installed, texts } = now.project(ofWholeProject);
     const isOtherSetup =
       key !== now.key ||
       project.installed !== installed ||
@@ -2812,10 +2814,10 @@ export class TransformationPipeline {
           (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
       );
     // Nobody may have reported an edit of these with invalidate().
-    const files = [fileName, ...Object.keys(dependencies)];
-    if (isOtherSetup || project.forAll !== forAll || files.some((f) => this.isOldInProgram(f))) {
-      this.resetProgram();
-    }
+    const isOldText =
+      (ofWholeProject && project.texts !== texts) ||
+      [fileName, ...Object.keys(dependencies)].some((file) => this.isOldInProgram(file));
+    if (isOtherSetup || project.forAll !== forAll || isOldText) this.resetProgram();
     // TypeScript would take over where a package's import led.
     if (isOtherSetup) this.oldProgram = null;
   }
@@ -2827,7 +2829,10 @@ export class TransformationPipeline {
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
-      project: () => this.project(),
+      project: (lookAgain) => {
+        if (lookAgain) this.projectFiles?.forget();
+        return this.project();
+      },
       answer: (question, name) => {
         if (question !== "bytes") return answerNow(question, name);
         // A macro stays as it was loaded, whatever is in its file now.
