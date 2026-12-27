@@ -519,7 +519,7 @@
             "Built in Wave 3. In Wave 2 the layer worked with a full TypeScript 6 program",
           ],
           checks: [
-            "Same code and source maps on all 24 projects, same diagnostics on 23",
+            "Same code, source maps and errors on all 24 projects",
             "In the prototype the corpus got four extra warnings. Since Wave 3 the <code>@opaque</code> probe asks 7.1, and the diagnostics are the same",
           ],
         },
@@ -550,7 +550,7 @@
           ],
           checks: [
             "A test expands the corpus and the examples with both checkers and compares code, source maps and errors",
-            "CPU of a whole check against PEP-071 Wave 2: at or below it on 19 of 24 projects, 7–13% above on five",
+            "CPU of a whole check against PEP-071 Wave 2: 0.69 to 1.01 times on 24 projects",
           ],
         },
         memo: {
@@ -579,7 +579,7 @@
             "Wave 4 (built): the refined-types check asks only where a refined type can be the target",
           ],
           checks: [
-            "With that check off in both engines: <code>contracts</code> 0.88 and <code>fp</code> 0.89 of PEP-071 Wave 2's CPU, instead of 1.07 and 1.13",
+            "<code>contracts</code> uses 0.84 and <code>fp</code> 0.92 of PEP-071 Wave 2's CPU",
           ],
         },
         print: {
@@ -623,7 +623,7 @@
           inputs: ["7.1's errors", "The source map"],
           outputs: ["What the user sees"],
           decisions: [],
-          checks: ["The measurements count 7.1's errors before this step"],
+          checks: [],
         },
         edit: {
           title: "An edit",
@@ -638,7 +638,7 @@
             "Wave 4 (built): one <code>tsc</code> for <code>watch</code>. When a file is added, removed or resolves elsewhere, everything is asked again",
           ],
           checks: [
-            "After the first edit, CPU is higher on nine of 24 projects and wall time on 13, by up to about 0.14 s at the median. 16 files: 0.38 s against 0.29 s",
+            "After the first edit, CPU is lower on all 24 projects. Time is shorter on 21 and up to 6 ms longer on three. 16 files: 0.13 s against 0.37 s",
           ],
         },
       };
