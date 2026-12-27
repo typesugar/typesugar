@@ -2063,22 +2063,28 @@ export function otherFits(
       ? instanceArguments(checker, tc, instance, wanted.length, target)
       : undefined;
   if (!own) return wanted.slice(1).map(() => 1);
-  const fits: Fit[] = [];
-  for (let i = 1; i < wanted.length; i++) {
-    const isFor = (type: WantedArgument, exact: boolean): boolean =>
-      instanceArgumentFits(checker, own.read[i], () => own.uses()[i], type, {
-        exact,
-        first: false,
-      });
-    const wide = widened(checker, wanted[i]);
-    const { type } = wanted[i];
-    const isNamed = (): boolean => !!type && isNamedOnly(ctx, tc, instance, i, type);
-    if (isFor(wanted[i], true) || isNamed()) fits.push(3);
-    else if (isFor(wide, true)) fits.push(2);
-    else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(1);
-    else return undefined;
-  }
-  return fits;
+  const fits = wanted.slice(1).map((asked, at) => {
+    const i = at + 1;
+    const { type } = asked;
+    if (type && isNamedOnly(ctx, tc, instance, i, type)) return 3;
+    return otherFit(checker, own.read[i], () => own.uses()[i], asked);
+  });
+  return fits.every((fit) => fit !== undefined) ? fits : undefined;
+}
+
+/** {@link otherFits} for one of the types: `read` is what the instance has for it. */
+export function otherFit(
+  checker: ts.TypeChecker,
+  read: readonly ts.Type[],
+  uses: () => TypeParameterUses | undefined,
+  wanted: WantedArgument
+): 1 | 2 | 3 | undefined {
+  const isFor = (asked: WantedArgument, exact: boolean): boolean =>
+    instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
+  const wide = widened(checker, wanted);
+  if (isFor(wanted, true)) return 3;
+  if (isFor(wide, true)) return 2;
+  return isFor(wide, false) || isFor(wanted, false) ? 1 : undefined;
 }
 
 /**

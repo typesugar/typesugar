@@ -28,8 +28,11 @@ export function goalOf(type: ts.Type): Goal {
   return { type, members: membersOf(type) };
 }
 
-/** How well an instance fits: for the type itself, for its enum, or for a wider type that covers it. */
-export type Fit = 3 | 2 | 1;
+/**
+ * How well an instance fits: 3 for the type itself, 2 for its enum, 1 for a wider type that covers
+ * it, 0 for every type that a bound allows (`S extends ZodType`).
+ */
+export type Fit = 3 | 2 | 1 | 0;
 
 /** What each type parameter of a generic instance stands for. */
 export type Bindings = Map<ts.Type, ts.Type>;
@@ -469,6 +472,11 @@ export interface InstanceHead {
   readonly type: ts.Type;
   /** The type parameters of a generic instance. */
   readonly params: readonly ts.Type[];
+}
+
+/** Is it for a type parameter alone, `S extends ZodType`? */
+export function isForBound({ type, params }: InstanceHead): boolean {
+  return params.includes(type);
 }
 
 /** What the parameters of a generic instance stand for, if `goal` is one of its types. */

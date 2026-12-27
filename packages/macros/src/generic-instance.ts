@@ -38,22 +38,63 @@ export interface OtherTypes {
   readonly fitsOf: (instance: ScopeInstance, isWritten?: boolean) => readonly Fit[] | undefined;
 }
 
+/** What a generic instance makes. */
+export interface MadeType extends InstanceType {
+  /** The second and later types of its typeclass: `K` of `SetLike<Set<K>, K>`. */
+  readonly rest: readonly ts.Type[];
+}
+
 export interface GenericInstance {
-  readonly head: InstanceType;
+  readonly head: MadeType;
   /** The function's type parameters. */
   readonly params: readonly ts.Type[];
   /** The instance that each of its parameters takes: for one of `params`. */
   readonly needs: readonly InstanceType[];
 }
 
-/** The typeclass that `type` applies to one type (`Eq<A>`), through aliases. */
-function instanceTypeOf(checker: ts.TypeChecker, type: ts.Type): InstanceType | undefined {
+/** The typeclass that `type` applies to a type (`Eq<A>`) or to several, through aliases. */
+function instanceTypeOf(checker: ts.TypeChecker, type: ts.Type): MadeType | undefined {
   const start = type.aliasSymbol ?? type.symbol;
   const symbol = followTypeclassSymbol(checker, start);
   if (!symbol) return undefined;
   const typeclass = { name: typeclassKeyName(checker, start, symbol), symbol };
-  const args = typeclassArguments(checker, type, typeclass);
-  return args.length === 1 ? { typeclass, type: args[0] } : undefined;
+  const [first, ...rest] = typeclassArguments(checker, type, typeclass);
+  return first && { typeclass, type: first, rest };
+}
+
+/** The first type of a head of several, as it is written: TypeScript infers the others from it. */
+function firstArgument(written: ts.TypeNode, rest: readonly ts.Type[]): ts.TypeNode {
+  if (rest.length === 0 || !ts.isTypeReferenceNode(written)) return written;
+  return written.typeArguments?.length === rest.length + 1 ? written.typeArguments[0] : written;
+}
+
+/** Can everything be assigned to it? `unknown`, `object`, `{}` and `Object` say nothing about a type. */
+function saysNothing(checker: ts.TypeChecker, bound: ts.Type): boolean {
+  const { Any, Unknown, NonPrimitive, Object: ObjectType } = ts.TypeFlags;
+  const everyday = [checker.getStringType(), checker.getNumberType()];
+  return membersOf(bound).some(
+    (t) =>
+      t.flags & (Any | Unknown | NonPrimitive) ||
+      (t.flags & ObjectType && everyday.every((some) => checker.isTypeAssignableTo(some, t)))
+  );
+}
+
+/** Why a type parameter can't be the first type of an instance, if it can't: only its bound says for which types that is. */
+function boundFault(checker: ts.TypeChecker, param: ts.Type): string | undefined {
+  const name = checker.typeToString(param);
+  const written = constraintOf(param);
+  if (!written) return `an instance for ${name} alone would fit every type`;
+  const bound = checker.getTypeFromTypeNode(written);
+  if (saysNothing(checker, bound)) {
+    return `an instance for every ${name} that extends ${written.getText()} would fit nearly every type`;
+  }
+  return nullFault(checker, bound);
+}
+
+function nullFault(checker: ts.TypeChecker, type: ts.Type): string | undefined {
+  return membersOf(type).some((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))
+    ? `${checker.typeToString(type)} includes null or undefined, which TypeScript merges with that of an optional field`
+    : undefined;
 }
 
 /** Does `node` name one of the type parameters `params`? Asks the checker only for a name that could. */
@@ -121,7 +162,9 @@ export function readGenericInstance(
   if (!made || made.flags & ts.TypeFlags.Any) return undefined;
   const [as] = named ? argumentsFor(checker, made, named) : [];
   const head =
-    named && as?.length === 1 ? { typeclass: named, type: as[0] } : instanceTypeOf(checker, made);
+    named && as?.length
+      ? { typeclass: named, type: as[0], rest: as.slice(1) }
+      : instanceTypeOf(checker, made);
   if (!head) {
     return {
       fault: `the function returns ${decl.type.getText()}, not a typeclass applied to a type`,
@@ -129,18 +172,22 @@ export function readGenericInstance(
   }
   const params = signature?.typeParameters ?? [];
   const { type } = head;
-  if (params.includes(type as ts.TypeParameter)) {
-    return { fault: `an instance for ${text(type)} alone would fit every type` };
-  }
-  if (membersOf(type).some((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) {
-    return {
-      fault: `${text(type)} includes null or undefined, which TypeScript merges with that of an optional field`,
-    };
-  }
+  const isBounded = params.includes(type as ts.TypeParameter);
+  const bound = isBounded ? constraintOf(type) : undefined;
+  const isUnresolved =
+    bound &&
+    bound.kind !== ts.SyntaxKind.AnyKeyword &&
+    checker.getTypeFromTypeNode(bound).flags & ts.TypeFlags.Any;
+  if (isUnresolved) return undefined;
+  const fault = isBounded ? boundFault(checker, type) : nullFault(checker, type);
+  if (fault) return { fault };
+  const written = firstArgument(decl.type, head.rest);
   const nameless =
-    params.length > 0 && !type.aliasTypeArguments && !isTypeReference(type)
-      ? text(type)
-      : namelessPart(checker, decl.type, params)?.getText();
+    isBounded || !namesOne(checker, written, params)
+      ? undefined
+      : !type.aliasTypeArguments && !isTypeReference(type)
+        ? text(type)
+        : namelessPart(checker, written, params)?.getText();
   if (nameless) return { fault: `${nameless} has no name to find the instance by` };
   const needs: InstanceType[] = [];
   for (const param of decl.parameters) {
@@ -153,6 +200,9 @@ export function readGenericInstance(
       return {
         fault: `the parameter ${name} isn't an instance, and nothing else can be filled in`,
       };
+    }
+    if (need.rest.length > 0) {
+      return { fault: `the parameter ${name} takes an instance for several types` };
     }
     if (!sameTypeclassRef(need.typeclass, head.typeclass) && !isTypeclass(need.typeclass)) {
       return {

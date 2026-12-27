@@ -299,6 +299,33 @@ The output keeps each instance that is built in a variable, and fills it on firs
 
 **What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
 
+**For several types.** A typeclass can be applied to more than one type, and so can its generic instance. The first type is what it is found by, so it has to mention every type parameter:
+
+```typescript
+/** @typeclass */
+interface Lookup<M, K, V> {
+  get(m: M, key: K): V | undefined;
+}
+
+/** @impl */
+export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
+  return { get: (m, key) => m.get(key) };
+}
+```
+
+**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+
+```typescript
+/** @impl */
+export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+  return { parse: (schema, value) => schema.parse(value) };
+}
+```
+
+The bound has to say something. `S` alone, `S extends object` and `S extends {}` would fit nearly everything, so they are TS9012. Any instance for a type that has a name is a better match than one for a bound, and a narrower bound is a better match than a wider one.
+
+Another instance can't ask for one of several types yet: `K` of a `Map<K, V>` can need an `Eq<K>`, but not a `Lookup<…>`.
+
 **What is missing is shown at the end of the chain**, and only that needs an instance:
 
 ```
@@ -314,7 +341,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 
 `summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule. For a method it also holds [between typeclasses](./extension-methods.md#two-typeclasses-with-a-method-of-one-name) that both have one of that name.
 
-1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
+1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one, and one for every type under a bound (`S extends ZodType`) comes last. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
 2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
 3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
 
