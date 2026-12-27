@@ -14,7 +14,13 @@
 import * as ts from "typescript";
 import { EXACT } from "./type-matching.js";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { packageNameOfSourceFile, TS9054 } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  isWrittenChain,
+  packageNameOfSourceFile,
+  sourceTextOf,
+  TS9054,
+} from "@typesugar/core";
 import {
   adviceFor,
   alone,
@@ -24,11 +30,19 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
+import {
+  declaresMethod,
+  entriesNamed,
+  hasOwnMethod,
+  mayHaveMethod,
+  type CalledExtension,
+} from "./extension-imports.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   fitsBetter,
   fittingFor,
   foundText,
+  instanceDeclaredAt,
   isNearest,
   isReadable,
   nameOf,
@@ -52,6 +66,7 @@ import {
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
+  isSameTypeIdentity,
   resolveDoNotationInstance,
   resolveInModules,
   resolveInstance,
@@ -62,6 +77,7 @@ import {
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
 import type { InstanceUse, MethodBefore } from "./instance-use.js";
+import type { MethodInstance } from "./method-instance.js";
 import { withoutTags } from "./supposed.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -70,12 +86,18 @@ import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 // ============================================================================
 
 /** Is `now` what 0.5 used, for sure? Asked first, because it needs no question to the type checker. */
-function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | undefined) {
+function isSettled(
+  ctx: MacroContext,
+  { typeclass, type }: InstanceType,
+  now: Found | undefined
+): boolean {
   if (hasUntagged(ctx, typeclass)) return false;
   // 0.5 also took one for the type itself, but not before a nearer `Eq<number[]>` for a `Color[]`.
   if (now?.fit !== EXACT || now.instance.place > 3) return false;
-  const { generic, isReread } = now.instance.resolved;
-  return !generic && !isReread && isNearest(ctx, typeclass, now.instance);
+  const { forType, generic, isReread } = now.instance.resolved;
+  if (generic || isReread || !isNearest(ctx, typeclass, now.instance)) return false;
+  // `type Bag = Record<string, any>` was another type to 0.5, which then took the first that fits.
+  return isSameTypeIdentity(ctx.typeChecker, type, forType);
 }
 
 interface PreviousOptions {
@@ -154,11 +176,14 @@ export function changeText(
   {
     isAlone = true,
     ways,
+    nowOf = use.typeclass,
   }: {
     /** The message is about this change only, so "it" says which instance is meant. */
     readonly isAlone?: boolean;
     /** The ways to have `previous`, if not all can be tried. */
     readonly ways?: readonly Way[];
+    /** What `now` is of, if that is another typeclass than the one of `previous`. */
+    readonly nowOf?: TypeclassRef;
   } = {}
 ): ChangeText {
   const { typeclass } = use;
@@ -200,8 +225,9 @@ export function changeText(
   } else if (now && back.way !== "tag") {
     notes.push(...isBetter(ctx, use, previous, now));
   }
+  const kept = { ...use, typeclass: nowOf };
   const keep =
-    now && adviceFor(ctx, use, now, { to: `To keep ${used}`, taken }, ["import", "declare"]);
+    now && adviceFor(ctx, kept, now, { to: `To keep ${used}`, taken }, ["import", "declare"]);
   return {
     notes,
     helps: [back, keep].flatMap((advice) => advice?.help ?? []),
@@ -237,6 +263,12 @@ export function reportOtherInstance(
   known: readonly PlacedInstance["identity"][] = []
 ): void {
   const { typeclass, wanted, before: { target, method } = {} } = asked;
+  if (method) {
+    if (result.kind !== "none") {
+      reportOtherMethod(ctx, at, method, { typeclass, type: wanted[0].type!, result }, known);
+    }
+    return;
+  }
   const { previous, now } = previousFor(ctx, at, asked, result);
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
@@ -252,8 +284,8 @@ export function reportOtherInstance(
   };
   const what = typeText ? `${typeclass.name}<${typeText}>` : soughtText(ctx, now.sought);
   report(ctx, at, changeText(ctx, use, previous, now), {
-    subject: method ? `This ${method.text}` : `This ${what} is`,
-    answer: method ? `uses ${foundText(now)}` : foundText(now),
+    subject: `This ${what} is`,
+    answer: foundText(now),
     before: `used ${nameOf(previous)}`,
   });
 }
@@ -262,21 +294,14 @@ export function reportOtherInstance(
 function previousFor(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclass, wanted, before: { exclude, target, isWidened, method } = {} }: Asked,
+  { typeclass, wanted, before: { exclude, target, isWidened } = {} }: Asked,
   result: ForArguments
 ): { readonly now?: Found; readonly previous?: PlacedInstance } {
-  const found = result.kind === "found" ? result.found : undefined;
-  const whole = result.kind === "whole" ? result.resolved : undefined;
-  const type = found?.sought.type ?? wanted[0].type;
-  if (!type || (!found && !whole)) return {};
-  const sought: InstanceType = { typeclass, type };
-  const now: Found = found ?? {
-    sought,
-    instance: placedAs(ctx, typeclass, whole!),
-    fit: EXACT,
-    needs: [],
-  };
-  if (method) return { now, previous: previousOfMethod(ctx, at, method, now) };
+  const now = foundOf(ctx, { typeclass, type: wanted[0].type }, result);
+  if (!now) return {};
+  const { sought } = now;
+  const found = result.kind === "found" ? now : undefined;
+  const whole = !found;
   const isSeveral = wanted.length > 1;
   const byFirst = (): PlacedInstance | undefined => {
     const isUnsettled = isSeveral || !!whole;
@@ -300,29 +325,273 @@ function previousFor(
   return { now, previous };
 }
 
-/** The instance whose method 0.5 called, if that isn't `now`. */
-function previousOfMethod(
+/** What `result` found, or undefined for an error. */
+function foundOf(
+  ctx: MacroContext,
+  { typeclass, type }: { readonly typeclass: TypeclassRef; readonly type: ts.Type | undefined },
+  result: ForArguments
+): Found | undefined {
+  if (result.kind === "found") return result.found;
+  if (result.kind !== "whole" || !type) return undefined;
+  const instance = placedAs(ctx, typeclass, result.resolved);
+  return { sought: { typeclass, type }, instance, fit: EXACT, needs: [] };
+}
+
+// ============================================================================
+// Methods
+// ============================================================================
+
+/** What a call of a method gets: an instance, the value's own method, or an error. */
+export type MethodNow =
+  | Pick<MethodInstance, "typeclass" | "type" | "result">
+  /** The companion of a type that has no name here (method-sugar.ts). */
+  | { readonly companion: PlacedInstance["identity"]; readonly name: string }
+  | { readonly extension: CalledExtension }
+  | "own"
+  | "error";
+
+/** What 0.5 called. Undefined for an error, or for nothing. */
+type MethodThen =
+  | { readonly typeclass: TypeclassRef; readonly type: ts.Type; readonly instance: PlacedInstance }
+  /** The function `show`, or `format.show`. */
+  | { readonly called: string }
+  | "own"
+  | undefined;
+
+/** TS9054 for the call of a method at `at` that gets `now`, if 0.5 called something else. */
+export function reportOtherMethod(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclasses, type, imported }: MethodBefore,
-  now: Found
-): PlacedInstance | undefined {
-  const { typeclass } = now.sought;
-  if (imported) {
-    const previous = placedConstant(ctx, typeclass, imported, type);
-    return previous.identity === now.instance.identity ? undefined : previous;
+  asked: MethodBefore,
+  now: MethodNow,
+  /** The instances that TS9053 has named as the ones not used. */
+  known: readonly PlacedInstance["identity"][] = []
+): void {
+  const { method, receiver } = asked;
+  const found =
+    typeof now === "object" && "result" in now ? foundOf(ctx, now, now.result) : undefined;
+  const then = methodThen(ctx, at, asked, found);
+  if (!then || then === now) return;
+  const named = nowNamed(ctx, now, receiver.type);
+  const words = {
+    subject: `This ${method}()`,
+    answer: found
+      ? `uses ${foundText(found)}`
+      : (named?.text ?? (now === "own" ? "calls the value's own" : "has no instance")),
+  };
+  if (then === "own" || "called" in then) {
+    // The error says what is wrong.
+    if (now === "error") return;
+    const called = then === "own" ? undefined : then.called;
+    if (called !== undefined) {
+      // That both have the method is an error too, unless an entry stops the function.
+      const isStopped = hasOwnMethod(ctx.typeChecker, receiver.type, method);
+      const isBoth = !!found && !asked.isExtend && !isStopped;
+      if (isBoth || called === named?.called) return;
+    }
+    const [subject, before] = called
+      ? ["the function", `called the function ${called}`]
+      : ["the value's own", "called the value's own"];
+    // Not all of the value may have the method: `extend(x)` had no error for that.
+    const isPossible =
+      called || partsOf(receiver.type).every((t) => mayHaveMethod(ctx.typeChecker, t, method));
+    const helps = isPossible
+      ? [`To call ${subject}, write ${callText(ctx.typeChecker, asked, called)}`]
+      : [];
+    report(ctx, at, { notes: [], helps }, { ...words, before });
+    return;
   }
-  for (const tc of typeclasses) {
-    const isSame = sameTypeclassRef(tc, typeclass);
-    const answer = previousAnswer(ctx, { typeclass: tc, type }, isSame ? now : undefined, {
-      at,
-      isWidened: true,
-      isUnsettled: type !== now.sought.type,
-      isNearOnly: true,
+  const { typeclass, type, instance: previous } = then;
+  const { identity, resolved } = previous;
+  if (identity === (found?.instance.identity ?? named?.identity)) return;
+  if (known.includes(identity)) return;
+  // The error says why an instance that has its tag isn't used.
+  if (now === "error" && isAutomatic(resolved)) return;
+  const wanted = [{ type, by: "written" as const }];
+  const before = `used ${nameOf(previous)}`;
+  // An extension comes before each instance, or is an error beside it, and so does a method that the
+  // value declares: no tag or import changes that. `extend(x)` asks for an instance first.
+  const isFixed =
+    !asked.isExtend &&
+    (now === "own"
+      ? declaresMethod(ctx.typeChecker, receiver.type, method)
+      : typeof now === "object" && "extension" in now);
+  if (isFixed) {
+    const name = nameOf(previous);
+    // Of what the file can't name there is nothing to write.
+    const helps =
+      previous.place > 2
+        ? []
+        : [`To use ${name}, write ${callText(ctx.typeChecker, asked, `${name}.${method}`)}`];
+    report(ctx, at, { notes: [], helps }, { ...words, before });
+    return;
+  }
+  const use: Use = {
+    typeclass,
+    types: [type],
+    others: othersOf(ctx, typeclass, wanted, undefined),
+    gets: (one) => {
+      const [first, ...more] = asked.again();
+      const got = first && foundOf(ctx, first, first.result);
+      if (!one || !got || more.length > 0 || !isSameTarget(got, one)) return false;
+      const then = methodThen(ctx, at, asked, got);
+      if (typeof then !== "object" || !("instance" in then)) return false;
+      return then.instance.identity === got.instance.identity;
+    },
+  };
+  const change = changeText(ctx, use, previous, found, { nowOf: found?.sought.typeclass });
+  report(ctx, at, change, { ...words, before });
+}
+
+/** What `now` names that no lookup found. */
+function nowNamed(
+  ctx: MacroContext,
+  now: MethodNow,
+  type: ts.Type
+):
+  | {
+      readonly text: string;
+      readonly identity?: PlacedInstance["identity"];
+      readonly called?: string;
+    }
+  | undefined {
+  if (typeof now !== "object" || "result" in now) return undefined;
+  if ("companion" in now) return { text: `uses ${now.name}`, identity: now.companion };
+  const { name, instance } = now.extension;
+  if (!instance) return { text: `calls the function ${name}`, called: name };
+  const placed = placedConstant(ctx, instance.typeclass, instance, type);
+  return { text: `uses ${nameOf(placed)}`, identity: placed.identity };
+}
+
+/**
+ * For the value of `it?.label()` or `it?.last.label()`: `it`, which may be `null` or `undefined`, and
+ * whether that is the value itself.
+ */
+export function chainStart(
+  checker: ts.TypeChecker,
+  value: ts.Expression
+): { readonly start: ts.Expression; readonly isValue: boolean } | undefined {
+  if (isSyntheticNode(value)) return undefined;
+  const { parent } = value;
+  const isWritten = ts.isCallExpression(parent) && isWrittenChain(parent);
+  if (!isWritten && !ts.isOptionalChain(parent)) return undefined;
+  let link: ts.Node = isWritten ? parent.expression : parent;
+  while (ts.isOptionalChain(link) && (ts.isNonNullChain(link) || !link.questionDotToken)) {
+    link = link.expression;
+  }
+  const start = ts.isOptionalChain(link) ? link.expression : undefined;
+  if (!isWritten) return start && { start, isValue: link === parent };
+  // `label(it!)` is written for the first, and `label(it!.last)` for the second. What comes before the
+  // arguments has a name again, `it?.constructor…`, where it isn't narrowed yet, but not a call.
+  let written: ts.Expression | undefined;
+  for (let part: ts.Node = value; isLink(part); part = part.expression) {
+    if (ts.isNonNullExpression(part)) written = part.expression;
+  }
+  if (!written) return undefined;
+  const typeOf = (e: ts.Expression): ts.Type =>
+    checker.getNonNullableType(checker.getTypeAtLocation(e));
+  const isNamed = !!start && typeOf(start) === typeOf(written);
+  return {
+    start: isNamed ? start : written,
+    isValue: ts.isNonNullExpression(value) && value.expression === written,
+  };
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** `it!`, `it.last` or `it()`, which starts with another expression. */
+function isLink(node: ts.Node): node is ts.LeftHandSideExpression & { expression: ts.Expression } {
+  return (
+    ts.isNonNullExpression(node) ||
+    ts.isPropertyAccessExpression(node) ||
+    ts.isElementAccessExpression(node) ||
+    ts.isCallExpression(node)
+  );
+}
+
+/** `row["label"]()`, which is no call of an instance's method, or of the function `called`: `label(row)`. */
+function callText(
+  checker: ts.TypeChecker,
+  { method, receiver: { expression }, argumentCount }: MethodBefore,
+  called: string | undefined
+): string {
+  const text = expression && !isSyntheticNode(expression) ? sourceTextOf(expression) : "x";
+  if (called !== undefined) return `${called}(${text}${argumentCount === 1 ? "" : ", ..."})`;
+  const args = argumentCount === 1 ? "()" : "(...)";
+  if (!expression || isSyntheticNode(expression)) return `x["${method}"]${args}`;
+  const { parent } = expression;
+  // `it?.label()` is `label(it!)` by now if an import offers the method.
+  const isChain = ts.isPropertyAccessExpression(parent)
+    ? parent.questionDotToken !== undefined
+    : chainStart(checker, expression)?.isValue;
+  const value = ts.isLeftHandSideExpression(expression) ? text : `(${text})`;
+  return `${value}${isChain ? "?." : ""}["${method}"]${args}`;
+}
+
+/** The types of a union, or `type`. */
+export function partsOf(type: ts.Type): readonly ts.Type[] {
+  return type.isUnion() ? type.types : [type];
+}
+
+/** What 0.5 called where `now` is called. */
+function methodThen(
+  ctx: MacroContext,
+  at: ts.Node,
+  { method, receiver, typeclasses, types, extension, isExtend, isOwn }: MethodBefore,
+  now: Found | undefined
+): MethodThen {
+  if (isOwn && !isExtend) return "own";
+  const isThis = (tc: TypeclassRef, t: ts.Type): boolean =>
+    !!now && sameTypeclassRef(tc, now.sought.typeclass) && t === now.sought.type;
+  const nearestFor = (asked: readonly ts.Type[]) =>
+    typeclasses.flatMap((typeclass) => {
+      for (const type of asked) {
+        const sought = { typeclass, type };
+        const options = { at, isWidened: true, isNearOnly: true };
+        const answer = previousAnswer(
+          ctx,
+          sought,
+          isThis(typeclass, type) ? now : undefined,
+          options
+        );
+        if (answer === "the same") return now ? [{ ...sought, instance: now.instance }] : [];
+        if (typeof answer === "object") return [{ ...sought, instance: answer }];
+      }
+      return [];
     });
-    if (answer !== "none") return typeof answer === "object" ? answer : undefined;
+  const isRefused = extension === "ambiguous";
+  const { name, instance } = isRefused ? {} : (extension ?? {});
+  const byExtension =
+    instance &&
+    ({
+      typeclass: instance.typeclass,
+      type: receiver.type,
+      instance: placedConstant(ctx, instance.typeclass, instance, receiver.type),
+    } as const);
+  const extended = byExtension ?? (name === undefined ? undefined : { called: name });
+  if (isExtend) {
+    // `extend(x)` asked first, and then it was as for `x`.
+    const [first] = nearestFor(types.slice(0, 1));
+    if (first) return first;
+    if (isOwn) return "own";
+    if (isRefused) return undefined;
+    const then = extended ?? nearestFor(types.slice(1))[0];
+    if (then) return then;
+  } else {
+    if (isRefused) return undefined;
+    if (extended) return extended;
+    const [first, another] = nearestFor(types);
+    // Two typeclasses with an instance: 0.5 refused that.
+    if (first) return another ? undefined : first;
   }
-  return undefined;
+  const mayHave = (t: ts.Type): boolean => mayHaveMethod(ctx.typeChecker, t, method);
+  const { typeChecker: checker } = ctx;
+  const holdsUnknown = (t: ts.Type): boolean =>
+    entriesNamed(checker, t, method).some((entry) => entry.flags & ts.TypeFlags.Unknown);
+  // `extend(x).m()` was `x.m()`, whatever the type said.
+  const isPlain = isExtend
+    ? partsOf(receiver.type).some((t) => mayHave(t) || holdsUnknown(t))
+    : mayHave(receiver.type);
+  return isPlain ? "own" : undefined;
 }
 
 function report(
@@ -339,9 +608,9 @@ function report(
     .emit();
 }
 
-/** A use that looks an instance up as 0.5 did, tags aside: an operator, or a method. */
+/** An operator, which looks an instance up as 0.5 did, tags aside. */
 interface OtherUse {
-  /** What is written: `===`, or `show()`. */
+  /** What is written: `===`. */
   readonly text: string;
   readonly candidates: readonly { readonly typeclass: TypeclassRef }[];
   /** The types to look for, in turn. */
@@ -350,13 +619,11 @@ interface OtherUse {
   readonly native?: string;
   /** How to say that this is meant. */
   readonly keep?: string;
-  /** Is it known that nothing is used now? */
-  readonly isLeft?: boolean;
   /** Could 0.5 use this instance? */
   readonly fits?: (candidate: number, instance: ResolvedInstance) => boolean;
 }
 
-/** TS9054 for an operator or a method at `node` that gets another instance than it did, or none. */
+/** TS9054 for an operator at `node` that gets another instance than it did, or none. */
 export function reportOtherUse(
   ctx: MacroContext,
   at: ts.Node,
@@ -394,11 +661,11 @@ export function reportOtherUse(
   );
 }
 
-/** What an operator or a method uses, and what it did. Undefined where either is refused. */
+/** What an operator uses, and what it did. Undefined where either is refused. */
 function usedBy(
   ctx: MacroContext,
   node: ts.Expression,
-  { candidates, types, fits, isLeft }: OtherUse
+  { candidates, types, fits }: OtherUse
 ):
   | {
       readonly typeclass: TypeclassRef;
@@ -422,7 +689,7 @@ function usedBy(
   if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
   if (fits && !fits(first.i, first.answer)) return undefined;
   const { typeclass, type } = first;
-  const [now] = isLeft ? [] : look(typeclass);
+  const [now] = look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;
   const previous = placedAs(ctx, typeclass, first.answer);
   return { typeclass, type, previous, now: now && placedAs(ctx, typeclass, now.answer) };
@@ -499,6 +766,9 @@ function placedConstant(
   { exportName, declaration }: NamedInstance,
   forType: ts.Type
 ): PlacedInstance {
+  // The file can import it under another name.
+  const own = instanceDeclaredAt(ctx, typeclass, declaration);
+  if (own) return own;
   const file = declaration.getSourceFile();
   return placedAs(ctx, typeclass, {
     kind: "resolved",

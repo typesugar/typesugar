@@ -44,7 +44,7 @@ in `fixes` before you apply it.
 | `@derive(Eq)` does nothing                       | `Eq` isn't imported in that file                                                               | The build's warning                        |
 | Instance "not found" for a type in another file  | Instances are found by scope: the one you mean must be **imported**                            | The error's trace                          |
 | "has no @impl tag, so nothing uses it by itself" | A constant's type alone doesn't make it an instance                                            | `typesugar fix` adds the tag               |
-| TS9054                                           | The code uses another instance than with typesugar 0.5                                         | The warning's help: change it, or keep it  |
+| TS9054                                           | The code uses another instance or method than with typesugar 0.5                               | The warning's help: change it, or keep it  |
 | TS9009                                           | `summon` or `implicit()` derived an instance in place, which is deprecated                     | Declare it with `derived<…>()`             |
 
 <!-- remove-in 0.7.0: the row of TS9054 -->

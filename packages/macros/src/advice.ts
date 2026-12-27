@@ -27,6 +27,7 @@ import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import type { ScopeInstance } from "./instance-resolver.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
+import { isPartOfUnion } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** An instance to have, with those that it needs. */
@@ -176,7 +177,11 @@ function declaration(
     ...others,
     fitsOf: (i: ScopeInstance) => others.fitsOf(i, true),
   };
-  if (!fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance)) return undefined;
+  // One for a union with the type takes it too.
+  const takes =
+    fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance) ||
+    isPartOfUnion(ctx.typeChecker, type, target.instance.resolved.forType);
+  if (!takes) return undefined;
   const names = namesIn(ctx, target);
   if (!names) return undefined;
   const typeText = written.join(", ");
