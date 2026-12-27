@@ -473,6 +473,8 @@ export {
   comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";
 
+export { BindingTypes } from "./binding-types.js";
+
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {
   registerAllDiagnosticSuppressionRules,

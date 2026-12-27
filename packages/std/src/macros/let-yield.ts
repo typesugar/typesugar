@@ -692,15 +692,17 @@ function buildChain(
           ...bindSteps.map((s) => s.name).filter((n) => n !== "_"),
           ...mapSteps.map((s) => s.name),
         ];
-        const tuple = factory.createArrayLiteralExpression(
-          names.map((n) => factory.createIdentifier(n))
+        // `as const`: `[b, c]` alone is an array, whose items all have one type.
+        const tuple = factory.createAsExpression(
+          factory.createArrayLiteralExpression(names.map((n) => factory.createIdentifier(n))),
+          factory.createTypeReferenceNode("const")
         );
         const builder = getStdParCombineBuilder(typeConstructor);
         let joined: ts.Expression;
         if (builder) {
           joined = builder(ctx, step.steps, tuple);
         } else {
-          joined = buildApplicativeChain(factory, step.steps, tuple);
+          joined = buildApplicativeChain(ctx, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(
           undefined,

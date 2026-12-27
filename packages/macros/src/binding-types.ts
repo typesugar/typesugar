@@ -6,6 +6,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "@typesugar/core";
+import { namesBoundAround } from "./diagnostic-suppression-rules.js";
 import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
 
 /** Reports `type` for a place of `parameter`: undefined when it isn't known. */
@@ -70,23 +71,27 @@ export class BindingTypes {
     if (ts.isPropertyAccessExpression(e))
       return e.questionDotToken ? undefined : this.typeOfMember(e);
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
-      return this.fromSignatures(e.expression, (signature) => signature.getReturnType());
+      const method = this.typeOfMember(e.expression);
+      return this.fromSignatures(method, (signature) => signature.getReturnType());
     }
     return undefined;
   }
 
   private typeOfMember({ expression, name }: ts.PropertyAccessExpression): ts.Type | undefined {
-    const on = this.typeOf(expression);
-    const member = on && this.checker.getPropertyOfType(on, name.text);
+    return this.memberOf(this.typeOf(expression), name.text);
+  }
+
+  private memberOf(on: ts.Type | undefined, name: string): ts.Type | undefined {
+    const member = on && this.checker.getPropertyOfType(on, name);
     return member && this.checker.getTypeOfSymbol(member);
   }
 
   /** What `read` gives for each signature of a method, if that is one type and the call has no part in it. */
   private fromSignatures(
-    method: ts.PropertyAccessExpression,
+    method: ts.Type | undefined,
     read: (signature: ts.Signature) => ts.Type | undefined
   ): ts.Type | undefined {
-    const signatures = this.typeOfMember(method)?.getCallSignatures() ?? [];
+    const signatures = method?.getCallSignatures() ?? [];
     const [type, ...others] = signatures.map((signature) => {
       const own = signature.getTypeParameters() ?? [];
       const type = read(signature);
@@ -131,21 +136,41 @@ export class BindingTypes {
 
   /** `x` in `b.map((x) => f(x))`. */
   private typeOfCallbackParameter(parameter: ts.ParameterDeclaration): ts.Type | undefined {
-    const { checker } = this;
     const fn = parameter.parent;
     const call = fn.parent;
     if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) {
       return undefined;
     }
     const at = call.arguments.findIndex((arg) => arg === fn);
-    return this.fromSignatures(call.expression, (signature) => {
+    const method = this.typeOfMember(call.expression);
+    return this.passedToCallback(method, at, fn.parameters.indexOf(parameter));
+  }
+
+  /** What `method` passes as argument `index` to the callback that it takes as argument `at`. */
+  private passedToCallback(method: ts.Type | undefined, at: number, index: number) {
+    const { checker } = this;
+    return this.fromSignatures(method, (signature) => {
       const callback = signature.getParameters()[at];
       const [taken] = callback
         ? checker.getNonNullableType(checker.getTypeOfSymbol(callback)).getCallSignatures()
         : [];
-      const own = taken?.getParameters()[fn.parameters.indexOf(parameter)];
+      const own = taken?.getParameters()[index];
       return own && checker.getTypeOfSymbol(own);
     });
+  }
+
+  /**
+   * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
+   * method's own declaration. Undefined when that can't be told: for a
+   * variable that holds a comprehension, or a value made from a bound name
+   * whose type isn't known, or that hides an outer variable.
+   */
+  mappedFrom(value: ts.Expression, program: ts.Program): ts.Type | undefined {
+    if (isSyntheticNode(value)) return undefined;
+    const bound = namesBoundAround(value, program);
+    if (bound.some(({ hides }) => hides)) return undefined;
+    const type = bound.length > 0 ? this.typeOf(value) : this.checker.getTypeAtLocation(value);
+    return this.passedToCallback(this.memberOf(type, "map"), 0, 0);
   }
 }
 

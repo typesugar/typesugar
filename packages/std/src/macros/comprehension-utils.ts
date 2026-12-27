@@ -11,9 +11,11 @@ import {
   recordUndo,
   TS9225,
   typeclassModuleOf,
+  typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
 import {
+  BindingTypes,
   getDoInstanceModule,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
@@ -532,12 +534,14 @@ export function collectReferencedIdentifiers(expr: ts.Expression): Set<string> {
 export function createArrowFn(
   factory: ts.NodeFactory,
   paramName: string,
-  body: ts.Expression
+  body: ts.Expression,
+  paramType?: ts.TypeNode
 ): ts.ArrowFunction {
+  const name = factory.createIdentifier(paramName);
   return factory.createArrowFunction(
     undefined,
     undefined,
-    [factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier(paramName))],
+    [factory.createParameterDeclaration(undefined, undefined, name, undefined, paramType)],
     undefined,
     factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
     body
@@ -768,24 +772,37 @@ export function reportNoInstance(
  *
  * Map steps are pure and don't depend on the binds (validated before), so
  * they are IIFEs around the yield expression.
+ *
+ * `b` and `c` are typed (`b: string`): `.map` types only `a`, and `.ap` comes
+ * too late for TypeScript to infer the others from it.
  */
 export function buildApplicativeChain(
-  factory: ts.NodeFactory,
+  ctx: MacroContext,
   steps: readonly (BindStep | MapStep)[],
   returnExpr: ts.Expression
 ): ts.Expression {
-  const binds = steps.filter((s): s is BindStep => s.kind === "bind");
+  const { factory } = ctx;
+  const [first, ...others] = steps.filter((s): s is BindStep => s.kind === "bind");
   let body = returnExpr;
   for (const step of [...steps].reverse()) {
     if (step.kind === "map") body = createIIFE(factory, step.name, body, step.expression);
   }
-  for (const bind of [...binds].reverse()) body = createArrowFn(factory, bind.name, body);
+  for (const bind of [...others].reverse()) {
+    body = createArrowFn(factory, bind.name, body, mappedTypeNode(ctx, bind.effect));
+  }
+  body = createArrowFn(factory, first.name, body);
 
-  const [first, ...others] = binds;
   return others.reduce<ts.Expression>(
     (chain, bind) => createMethodCall(factory, chain, "ap", bind.effect),
     createMethodCall(factory, first.effect, "map", body)
   );
+}
+
+/** The type of what `value.map(…)` passes to its callback, or undefined when it can't be told or written here. */
+function mappedTypeNode(ctx: MacroContext, value: ts.Expression): ts.TypeNode | undefined {
+  const { program, sourceFile, typeChecker } = ctx;
+  const type = new BindingTypes(typeChecker).mappedFrom(value, program);
+  return type && typeToPortableTypeNode(program, typeChecker, sourceFile, type, value);
 }
 
 /**

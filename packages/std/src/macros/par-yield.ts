@@ -267,7 +267,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
         return undefined;
       }
-      return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
+      return checked(buildApplicativeChain(ctx, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -291,7 +291,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
-      : buildApplicativeChain(ctx.factory, steps, returnExpr);
+      : buildApplicativeChain(ctx, steps, returnExpr);
 
     return checked(result, scoped.doMeta);
   },

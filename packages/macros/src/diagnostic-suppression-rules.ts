@@ -3204,6 +3204,31 @@ function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node
 }
 
 /**
+ * The names read in `expr` that a comprehension around it binds. To the
+ * checker each is nothing, or (`hides`) an outer declaration of that name,
+ * whose type it then gives for this one.
+ */
+export function namesBoundAround(
+  expr: ts.Expression,
+  program: ts.Program
+): { id: ts.Identifier; hides: boolean }[] {
+  const checker = program.getTypeChecker();
+  const { sourceFile, act } = comprehensionFileOf(expr, program);
+  const found: { id: ts.Identifier; hides: boolean }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && isValueReference(node)) {
+      const decl = declarationNamedBy(node, checker);
+      if (isBoundByComprehension(node, decl, sourceFile, act)) {
+        found.push({ id: node, hides: decl !== undefined });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(expr);
+  return found;
+}
+
+/**
  * The expression that says what kind of value `expr` is, for a bind
  * (`x << expr`): `expr` itself, unless it names a variable that holds a
  * comprehension. That variable is `any` to the checker, and a comprehension's
