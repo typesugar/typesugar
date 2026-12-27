@@ -481,6 +481,7 @@ async function inTransaction<A>(
   const fail = (error: unknown): void => {
     outer.failed ??= { error };
   };
+  // remove-in 0.7.0: this branch, with DbConnection
   if (!session.savepoint) {
     try {
       return await body(outer);
@@ -498,6 +499,7 @@ async function inTransaction<A>(
   );
 }
 
+// remove-in 0.7.0: pass the function itself. The class tells it from DbConnection's constructor.
 /** Where a Transactor gets its connections. */
 class Sessions {
   constructor(readonly acquire: () => Promise<Session>) {}

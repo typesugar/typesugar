@@ -44,7 +44,8 @@ export interface Connection<C> {
    * Run one statement. `params` are the values for its placeholders, in order, and an
    * instance converts those that the driver doesn't take. A synchronous driver returns
    * the result itself, and one that waits returns a promise. If `sql` holds several
-   * statements, run them all or fail.
+   * statements, run them all or fail. A COMMIT must fail if the database rolled back
+   * instead, where the driver can tell.
    */
   run(
     connection: C,

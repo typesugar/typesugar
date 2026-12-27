@@ -23,6 +23,7 @@ export interface Session {
   begin(): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
+  // remove-in 0.7.0: the `?`, with DbConnection
   savepoint?(name: string): Promise<Savepoint>;
   /** The hand-written connection behind this session, if there is one. */
   // remove-in 0.7.0: with DbConnection

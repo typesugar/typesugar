@@ -209,8 +209,6 @@ It is deprecated with the release that has `Connection`, and gone in typesugar 0
 | `new Transactor(getConnection, releaseConnection, { dialect })` | A `ConnectionPool` instance                                   |
 | A `DbConnection` that logs, for a test                          | A `Connection` for a class of your own, or PGlite             |
 
-`typesugar fix` can't do this: which client an adapter wraps is in its body.
-
 ## `Queryable`
 
 `Queryable<Q>` lifts another library's query into a program. Today its instance runs the query itself, on a `DbConnection`, so it has to know the driver as well as the query builder. With `Connection`, each typeclass has one job: **`Queryable` gives SQL, `Connection` runs it.**
