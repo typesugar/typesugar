@@ -21,7 +21,7 @@ export function withImplicitTypes(program: ts.Program, file: ts.SourceFile): ts.
   if (/\.[cm]?jsx?$/.test(file.fileName)) return file;
   const checker = program.getTypeChecker();
   const isLacking = (node: ts.Node): node is ts.ParameterDeclaration =>
-    ts.isParameter(node) && lacksImplicitType(node, checker);
+    ts.isParameter(node) && !!statedType(node) && lacksImplicitType(node, checker);
   const paths = pathsTo(file, isLacking);
   if (paths.size === 0) return file;
   const visit = (node: ts.Node): ts.Node => {
@@ -34,18 +34,28 @@ export function withImplicitTypes(program: ts.Program, file: ts.SourceFile): ts.
   return visit(file) as ts.SourceFile;
 }
 
+/** The type that `param` or its default `implicit<Show<number>>()` has. `(a, S = implicit()) => …` has it from where it is. */
+function statedType(param: ts.ParameterDeclaration): ts.TypeNode | undefined {
+  const { type, initializer: call } = param;
+  return type ?? (call && ts.isCallExpression(call) ? call.typeArguments?.[0] : undefined);
+}
+
 /** `import("typesugar").Implicit<Show<A>>`: the file's own names don't matter then. */
 function implicitType(checker: ts.TypeChecker, param: ts.ParameterDeclaration): ts.TypeNode {
   const { factory } = ts;
-  const call = param.initializer!;
-  // `S = implicit<Show<number>>()` has its type there.
-  const type = param.type ?? (ts.isCallExpression(call) ? call.typeArguments?.[0] : undefined);
-  return factory.createImportTypeNode(
-    factory.createLiteralTypeNode(factory.createStringLiteral(implicitPackage(checker, call))),
+  const type = statedType(param)!;
+  const implicit = factory.createImportTypeNode(
+    factory.createLiteralTypeNode(
+      factory.createStringLiteral(implicitPackage(checker, param.initializer!))
+    ),
     undefined,
     factory.createIdentifier("Implicit"),
-    [type ?? factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)]
+    [type]
   );
+  // `Implicit<Show<A> | null>` has no `null`: it is an intersection.
+  return checker.isTypeAssignableTo(checker.getNullType(), checker.getTypeFromTypeNode(type))
+    ? factory.createUnionTypeNode([implicit, factory.createLiteralTypeNode(factory.createNull())])
+    : implicit;
 }
 
 function withType(param: ts.ParameterDeclaration, type: ts.TypeNode): ts.ParameterDeclaration {
