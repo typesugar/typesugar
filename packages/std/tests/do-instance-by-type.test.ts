@@ -926,9 +926,9 @@ const g = seq: { par: { a << Result.parse(); b << Result.parse(); } } yield: { a
         types: `export declare class Ok<A> { a: A }
 export declare class Err<E> { e: E }
 export type Result<A, E> = Ok<A> | Err<E>;`,
-        every: `import type { ResultF } from "./tag.js";
+        every: `import type { ResultF as Tag } from "./tag.js";
 import type { Result } from "./types.js";
-export type Used = Result<1, 2>;${staticInstance("ParCombine<ResultF>", "every").replace("declare", "export declare")}`,
+export type Used = Result<1, 2>;${staticInstance("ParCombine<Tag>", "every").replace("declare", "export declare")}`,
       },
       `import type { Ok, Err, Result } from "./types.js";
 import { every } from "./every.js";

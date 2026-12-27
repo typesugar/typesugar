@@ -1633,14 +1633,11 @@ one for an alias of an object type, and one for a built-in type: Promise.all
 takes any value.
 
 Fix one of:
-1. Declare the instance for the whole type, with an all that handles each member:
+1. Declare the instance for the whole type, with an all that handles each member
+   (also when the one you have does so already):
      /** @impl ParCombine<Loading> ... */
 2. Turn the other values into the type that the instance takes, in the bind:
-     a << toTask(Task.load());
-3. If all already handles more than the type that the instance names, declare it
-   for a tag:
-     interface TaskF { readonly _tag: "Task" }
-     /** @impl ParCombine<TaskF> ... */`,
+     a << toTask(Task.load());`,
   seeAlso: "https://typesugar.org/errors/TS9235",
 };
 

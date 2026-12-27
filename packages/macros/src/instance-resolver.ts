@@ -2442,6 +2442,8 @@ export function partsNotTaken(
   if (!takes) return [];
   const isTaken = (part: ts.Type) => {
     if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return true;
+    // Not even by a type whose members are all optional.
+    if (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return false;
     const symbol = part.getSymbol();
     const members = new Set(part.getProperties().map((member) => member.escapedName));
     return takes.some((taken) => {
@@ -2482,34 +2484,35 @@ export function parCombinePassedOver(
     if (!inst.doMeta?.all || !inst.doMeta.receiver) return false;
     if (isBuiltinObjectSymbol(program, servedType(checker, inst)?.getSymbol())) return false;
     const named = () => {
-      const forType = typeNamedByTag(checker, inst);
+      const forType = typeNamedByTag(checker, inst)?.type;
       return forType && covers({ ...inst, forType });
     };
     return covers(inst) ?? named() ?? brandMatchesForType(baseTypeName(inst.forTypeString), brand);
   });
   if (!found) return undefined;
   const { instance } = isAmbiguous(found) ? found.ambiguous[0] : found;
-  const isNamed = typeNamedByTag(checker, instance) !== undefined;
-  return {
-    instance: instance.exportName,
-    namedType: isNamed ? nameInTag(baseTypeName(instance.forTypeString)) : undefined,
-  };
+  return { instance: instance.exportName, namedType: typeNamedByTag(checker, instance)?.name };
 }
 
 /**
  * The type `Result` for an instance whose tag is `ResultF`: what that name means where the tag, or
  * else the instance, is declared. By name, as nothing else connects them, so only a warning may rest on it.
+ * Not a global type: `RequestF` isn't meant for the DOM's `Request`.
  */
-function typeNamedByTag(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type | undefined {
+function typeNamedByTag(
+  checker: ts.TypeChecker,
+  inst: ScannedInstance
+): { name: string; type: ts.Type } | undefined {
   const tag = inst.forType?.getSymbol();
   const name = tag && nameInTag(tag.name);
   if (!name) return undefined;
   const find = (at: ts.Node | undefined) =>
-    at && checker.resolveName(name, at, ts.SymbolFlags.Type, false);
+    at && checker.resolveName(name, at, ts.SymbolFlags.Type, /* excludeGlobals */ true);
   const found = find(tag.declarations?.[0]) ?? find(inst.origin);
   if (!found) return undefined;
   const isImport = found.flags & ts.SymbolFlags.Alias;
-  return checker.getDeclaredTypeOfSymbol(isImport ? checker.getAliasedSymbol(found) : found);
+  const symbol = isImport ? checker.getAliasedSymbol(found) : found;
+  return { name, type: checker.getDeclaredTypeOfSymbol(symbol) };
 }
 
 /**
