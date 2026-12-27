@@ -7,6 +7,7 @@
  */
 
 import * as ts from "typescript";
+import { collectedFrom } from "./program-internals.js";
 
 const intrinsicNameOf = (type: ts.Type): string | undefined =>
   (type as { intrinsicName?: string }).intrinsicName;
@@ -70,6 +71,88 @@ function isOtherUndefined(checker: ts.TypeChecker, type: ts.Type, which: string)
   const { debugIntrinsicName: name } = type as { debugIntrinsicName?: string };
   // Without the name, any other `undefined` than the declared one counts.
   return name !== undefined ? name === which : type !== checker.getUndefinedType();
+}
+
+/**
+ * The files that `symbol` is declared in, one for each declaration. To know where something comes
+ * from, ask this and not its `declarations`: with the project's checker (PEP-072) a file is only
+ * parsed for its syntax, and `lib.dom.d.ts` is 2.3 MB.
+ */
+export function declaringFiles(symbol: ts.Symbol): readonly ts.SourceFile[] {
+  const { declaringFiles: known } = symbol as { declaringFiles?: readonly ts.SourceFile[] };
+  return known ?? (symbol.declarations ?? []).map((d) => d.getSourceFile());
+}
+
+/**
+ * The file that `symbol` is declared in and the place there, if it has one declaration. Like
+ * {@link declaringFiles}, it doesn't need the file to be parsed.
+ */
+export function declaredOnceAt(
+  symbol: ts.Symbol
+): { readonly file: ts.SourceFile; readonly place: number } | undefined {
+  const files = declaringFiles(symbol);
+  if (files.length !== 1) return undefined;
+  const { declarationPlaces } = symbol as { declarationPlaces?: readonly number[] };
+  const place = declarationPlaces?.[0] ?? symbol.declarations?.[0].pos;
+  return place === undefined ? undefined : { file: files[0], place };
+}
+
+/**
+ * `checker.getSymbolAtLocation` of each of `nodes`. The project's checker (PEP-072) is asked about
+ * them in one message; ask this where all of them are looked at anyway.
+ */
+export function symbolsAtLocations(
+  checker: ts.TypeChecker,
+  nodes: readonly ts.Node[]
+): readonly (ts.Symbol | undefined)[] {
+  (checker as { aboutToAskSymbolsAt?(nodes: readonly ts.Node[]): void }).aboutToAskSymbolsAt?.(
+    nodes
+  );
+  return nodes.map((node) => checker.getSymbolAtLocation(node));
+}
+
+/** Does `file` declare anything for every file: is it a script, or has it a `declare global`? */
+export function declaresGlobals(file: ts.SourceFile): boolean {
+  if (!ts.isExternalModule(file)) return true;
+  // A program has collected them: the file's statements may not be parsed yet.
+  const { moduleAugmentations } = collectedFrom(file);
+  return moduleAugmentations
+    ? moduleAugmentations.some(ts.isIdentifier)
+    : file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);
+}
+
+/** The declarations of `symbol` that can have a body or a value; a declaration file has none. */
+export function declarationsWithCode(symbol: ts.Symbol): readonly ts.Declaration[] {
+  if (declaringFiles(symbol).every((f) => f.isDeclarationFile)) return [];
+  return symbol.declarations ?? [];
+}
+
+/** The file that `signature` is declared in; see {@link declaringFiles}. */
+export function declaringFileOf(signature: ts.Signature): ts.SourceFile | undefined {
+  const known = signature as { declaringFile?: ts.SourceFile };
+  return "declaringFile" in known ? known.declaringFile : signature.declaration?.getSourceFile();
+}
+
+/**
+ * Is the last parameter of `signature` a `...rest`? Like {@link declaringFileOf}, it doesn't need
+ * the file to be parsed, as the parameter's declaration does.
+ */
+export function hasRestParameter(signature: ts.Signature): boolean {
+  const HAS_REST_PARAMETER = 1;
+  const known = signature as { hasRestParameter?: boolean };
+  if (known.hasRestParameter !== undefined) return known.hasRestParameter;
+  return ((signature as { flags?: number }).flags! & HAS_REST_PARAMETER) !== 0;
+}
+
+/**
+ * The file that is the module `symbol`. Undefined for a `declare module "fs"`, whose file isn't
+ * parsed to learn that when it is a script.
+ */
+export function fileOfModule(symbol: ts.Symbol | undefined): ts.SourceFile | undefined {
+  if (!symbol) return undefined;
+  const isScript = (f: ts.SourceFile) => f.isDeclarationFile && !ts.isExternalModule(f);
+  if (declaringFiles(symbol).every(isScript)) return undefined;
+  return symbol.declarations?.find(ts.isSourceFile);
 }
 
 /**

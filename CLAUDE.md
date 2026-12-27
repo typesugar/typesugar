@@ -70,6 +70,7 @@ PEP for migration):
   parsed again with `ts.createSourceFile` (all of them, when another copy of
   TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
   program's own source, so a `ts.factory` node can't be asked about instead.
+  With `checker: "project"` the changed texts go to TypeScript 7.1 instead (`registerProgramWithTexts`).
   Only answers leave the module (does `value` read the representation or a
   member of it), never its types, nodes or text; it replaced code that worked
   out types by hand and got ordinary ones wrong. Not a migration target.
@@ -373,6 +374,17 @@ project's TypeScript 7.1 (`packages/transformer/src/project-checker/`). A member
 is an error, TS9706, so a macro that starts using another checker method, or an internal field of
 a type or symbol, has to work there too. Internals go through `@typesugar/core`'s
 `checker-internals.ts`. `project-checker.test.ts` expands the check corpus and the examples with both checkers.
+
+There, a question is a message to another process, and a declaration file is parsed when something reads its
+syntax. So, in code that runs for every file or every value:
+
+- To learn where a symbol is declared, use `declaringFiles`, `declaringFileOf` or `declaredOnceAt`
+  (`checker-internals.ts`). Reading `symbol.declarations` parses those files.
+- To learn what one name means, use `checker.resolveName`, not `getSymbolsInScope`, which lists every DOM global.
+- To search the program's declaration files, look for the word in `file.text` before reading `file.statements`.
+- What is found about one file and what it can see may be kept over an edit with `keepFor(program)`
+  (`@typesugar/core` `kept.ts`): text, numbers and places only, never a type, symbol or node. TypeScript's
+  diagnostics of a file may be kept too: they hold that file's node, and go when it is parsed again.
 
 When you do catch a checker failure and choose to degrade rather than
 propagate, **the user needs to see that something was skipped** — a

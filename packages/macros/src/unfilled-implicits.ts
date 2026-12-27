@@ -5,7 +5,13 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import {
+  forEachDescendant,
+  getOrCreateWeak,
+  isSyntheticNode,
+  keepFor,
+  type MacroContext,
+} from "@typesugar/core";
 import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
 import { type FillableCall, filledArguments, valueParameters } from "./implicit-params.js";
 
@@ -253,3 +259,60 @@ function runsImplicit(
     : isImplicitDefault(node.initializer, checker);
   return isFilledIn || unfilledDefault(node.initializer, checker) === "throws";
 }
+
+const programsWithImplicits = new WeakMap<ts.Program, boolean>();
+
+/**
+ * Does any function of the program have a parameter that a call gets an instance for, or whose default
+ * runs `implicit()`, or may? If none does, no call has anything to fill in or to report, and which
+ * function each one calls needn't be asked.
+ *
+ * Derived from the declarations, per program: a macro adds no such parameter. What is found about a
+ * file is kept for the next program while it can't see a change.
+ */
+export function hasImplicitParameters({
+  program,
+  typeChecker: checker,
+}: Pick<MacroContext, "program" | "typeChecker">): boolean {
+  const isOne = (node: ts.ParameterDeclaration | ts.BindingElement): boolean =>
+    ts.isParameter(node) && isImplicitParameter(node, checker);
+  const mayRun = ({ initializer }: ts.ParameterDeclaration | ts.BindingElement): boolean =>
+    isImplicitDefault(initializer, checker) || unfilledDefault(initializer, checker) !== undefined;
+  return getOrCreateWeak(programsWithImplicits, program, () => {
+    const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
+    return files.some((file) =>
+      keepFor(program)("implicit parameters", file.fileName, () =>
+        possibleParameters(file).some((node) => isOne(node) || mayRun(node))
+      )
+    );
+  });
+}
+
+const possible = new WeakMap<
+  ts.SourceFile,
+  readonly (ts.ParameterDeclaration | ts.BindingElement)[]
+>();
+
+/** What a file's functions take whose default calls something, or whose type names one. */
+const possibleParameters = (file: ts.SourceFile) =>
+  getOrCreateWeak(possible, file, () => {
+    const found: (ts.ParameterDeclaration | ts.BindingElement)[] = [];
+    forEachDescendant(file, (node) => {
+      if (!ts.isParameter(node) && !ts.isBindingElement(node)) return;
+      const { initializer } = node;
+      const type = ts.isParameter(node) ? node.type : undefined;
+      if (
+        (initializer && has(initializer, ts.isCallExpression)) ||
+        (type && has(type, isNamedType))
+      )
+        found.push(node);
+    });
+    return found;
+  });
+
+const isNamedType = (node: ts.Node): boolean =>
+  ts.isTypeReferenceNode(node) || ts.isImportTypeNode(node);
+
+/** Is `node`, or something in it, `one`? */
+const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
+  one(node) || ts.forEachChild(node, (child) => has(child, one)) === true;

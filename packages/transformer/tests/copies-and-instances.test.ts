@@ -5,14 +5,10 @@
  */
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
-import { afterAll, describe, expect, it } from "vitest";
-
-const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cli = path.join(pkgRoot, "dist", "cli.js");
+import { beforeAll, describe, expect, it } from "vitest";
+import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 
 const LIB = `import "typesugar/required";
 import type { Eq } from "typesugar";
@@ -86,95 +82,82 @@ const x: Item = { id: "x" };
 export const rewritten: boolean[] = [asks(x, new Set(["t"])), compares(x, x)];
 `;
 
-describe("a copy and the lookup of instances", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "copies-"));
-  fs.mkdirSync(path.join(dir, "src"));
-  fs.symlinkSync(path.join(pkgRoot, "..", "..", "node_modules"), path.join(dir, "node_modules"));
-  fs.writeFileSync(path.join(dir, "package.json"), `{"name":"copies","type":"module"}`);
-  const compilerOptions = {
-    target: "ES2022",
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    strict: true,
-    skipLibCheck: true,
-    types: [],
-    rootDir: "src",
-    outDir: "out",
-  };
-  const config = JSON.stringify({ compilerOptions, include: ["src"] });
-  fs.writeFileSync(path.join(dir, "tsconfig.json"), config);
-  fs.writeFileSync(path.join(dir, "src", "lib.ts"), LIB);
-  fs.writeFileSync(path.join(dir, "src", "main.ts"), MAIN);
-  const node = (...args: string[]) =>
+describe.skipIf(!hasBuild)("a copy and the instance that is found", () => {
+  const project = cliProjects();
+  /** Runs Node in `dir`. */
+  const node = (dir: string, ...args: string[]) =>
     spawnSync(process.execPath, args, { cwd: dir, encoding: "utf8" });
-  const built = node(cli, "build", "--strict", "--emit-expanded", "checked");
-  const read = (...file: string[]) => fs.readFileSync(path.join(dir, ...file), "utf8");
-  const printed = node(
-    "--input-type=module",
-    "-e",
-    `import * as m from "./out/main.js"; const [a, b] = m.shadowed("a", "A"), c = m.shadowed("a", "a");
-     console.log(JSON.stringify({ found: m.found, shadowed: [a, b, ...c], rewritten: m.rewritten }));`
-  );
 
-  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  describe("for each type", () => {
+    const options = { module: "ESNext", moduleResolution: "Bundler", types: [] };
+    let built: { output: string; failed: boolean };
+    let dir: string;
+    const read = (...file: string[]) => fs.readFileSync(path.join(dir, ...file), "utf8");
+    beforeAll(async () => {
+      const copies = project("copies", { "lib.ts": LIB, "main.ts": MAIN }, { options });
+      dir = copies.dir;
+      built = await copies.cli("build", "--strict", "--emit-expanded", "checked");
+    }, CLI_TIMEOUT);
 
-  it("builds, and the copy gives the answer of the instance that summon finds", () => {
-    expect(built.stdout + built.stderr).not.toContain("error");
-    expect(built.status).toBe(0);
-    expect(printed.stderr).toBe("");
-    expect(JSON.parse(printed.stdout)).toEqual({
-      found: entries.map(([, { equal }]) => [equal, equal]),
-      shadowed: [false, true, true, true],
-      rewritten: [true, true],
+    it("builds, and the copy gives the answer of the instance that summon finds", () => {
+      expect(built.output).not.toContain("error");
+      expect(built.failed).toBe(false);
+      const printed = node(
+        dir,
+        "--input-type=module",
+        "-e",
+        `import * as m from "./out/main.js"; const [a, b] = m.shadowed("a", "A"), c = m.shadowed("a", "a");
+       console.log(JSON.stringify({ found: m.found, shadowed: [a, b, ...c], rewritten: m.rewritten }));`
+      );
+      expect(printed.stderr).toBe("");
+      expect(JSON.parse(printed.stdout)).toEqual({
+        found: entries.map(([, { equal }]) => [equal, equal]),
+        shadowed: [false, true, true, true],
+        rewritten: [true, true],
+      });
     });
-  });
 
-  it.each(entries)("copies the function for %s only with the project's own instance", (type, c) => {
-    const lines = read("out", "main.js").split("\n");
-    const line =
-      lines[
-        lines.findIndex((l) => l.includes("found =")) + 1 + entries.findIndex(([t]) => t === type)
-      ];
-    expect(/^\s*\[__typesugar___same_/.test(line)).toBe(c.isCopied);
-  });
+    it.each(entries)(
+      "copies the function for %s only with the project's own instance",
+      (type, c) => {
+        const lines = read("out", "main.js").split("\n");
+        const line =
+          lines[
+            lines.findIndex((l) => l.includes("found =")) +
+              1 +
+              entries.findIndex(([t]) => t === type)
+          ];
+        expect(/^\s*\[__typesugar___same_/.test(line)).toBe(c.isCopied);
+      }
+    );
 
-  it.each(["main", "lib"])("names the same instances in the checked text and in %s.js", (file) => {
-    const plain = (text: string) =>
-      ts.transpileModule(text, {
-        compilerOptions: {
-          target: ts.ScriptTarget.ES2022,
-          module: ts.ModuleKind.ESNext,
-          removeComments: true,
-        },
-      }).outputText;
-    const checked = plain(read("checked", "src", `${file}.ts`));
-    // The check reads a method's call as it was written, and the JavaScript has the method's code.
-    const call = "__eqItem_ts0__.equals(i, { ...i })";
-    expect(checked.includes(call)).toBe(file === "main");
-    expect(checked.replace(call, "(i.id === ({ ...i }).id)")).toBe(
-      plain(read("out", `${file}.js`))
+    it.each(["main", "lib"])(
+      "names the same instances in the checked text and in %s.js",
+      (file) => {
+        const plain = (text: string) =>
+          ts.transpileModule(text, {
+            compilerOptions: {
+              target: ts.ScriptTarget.ES2022,
+              module: ts.ModuleKind.ESNext,
+              removeComments: true,
+            },
+          }).outputText;
+        const checked = plain(read("checked", `${file}.ts`));
+        // The check reads a method's call as it was written, and the JavaScript has the method's code.
+        const call = "__eqItem_ts0__.equals(i, { ...i })";
+        expect(checked.includes(call)).toBe(file === "main");
+        expect(checked.replace(call, "(i.id === ({ ...i }).id)")).toBe(
+          plain(read("out", `${file}.js`))
+        );
+      }
     );
   });
-});
 
-describe.skipIf(!fs.existsSync(cli))("a type guard in a copy", () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-guards-")));
-  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-
-  it("is that of the instance that is used, one that a function makes included", () => {
-    fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(dir, "node_modules"));
-    fs.writeFileSync(path.join(dir, "package.json"), `{ "type": "module", "private": true }`);
-    const compilerOptions = { target: "ES2022", module: "NodeNext", strict: true, outDir: "out" };
-    fs.writeFileSync(
-      path.join(dir, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: { ...compilerOptions, skipLibCheck: true, types: ["node"] },
-        files: ["main.ts"],
-      })
-    );
-    fs.writeFileSync(
-      path.join(dir, "main.ts"),
-      `import "typesugar/required";
+  it(
+    "of a type guard is that instance's, one that a function makes included",
+    async () => {
+      const guards = project("guards", {
+        "main.ts": `import "typesugar/required";
 import { implicit } from "typesugar";
 /** @typeclass */ export interface Guard<A> { is(x: unknown): x is A }
 /** @impl */ export const isText: Guard<string> = { is: (x: unknown): x is string => typeof x === "string" && x.length > 0 };
@@ -187,17 +170,19 @@ function only<A>(xs: unknown[], G: Guard<A> = implicit()): A[] {
   return found;
 }
 console.log(JSON.stringify([only<string>([1, "a", ""]), only<string[]>([["a"], [1], 2]), only([["b"], 1], isList(isText))]));
-`
-    );
-    const run = (...args: string[]) =>
-      spawnSync(process.execPath, args, { cwd: dir, encoding: "utf8" });
-    const checked = run(cli, "check", "--check=expanded");
-    expect(checked.stdout + checked.stderr).not.toContain("error");
-    expect(checked.status).toBe(0);
-    expect(run(cli, "build").status).toBe(0);
-    const code = fs.readFileSync(path.join(dir, "out", "main.js"), "utf8");
-    expect(code).toContain("__typesugar___only_string");
-    expect(code).toContain("isList(isText)");
-    expect(run(path.join("out", "main.js")).stdout).toBe(`[["a"],[["a"]],[["b"]]]\n`);
-  }, 120_000);
+`,
+      });
+      const checked = await guards.cli("check", "--check=expanded");
+      expect(checked.output).not.toContain("error");
+      expect(checked.failed).toBe(false);
+      expect((await guards.cli("build")).failed).toBe(false);
+      const code = fs.readFileSync(path.join(guards.dir, "out", "main.js"), "utf8");
+      expect(code).toContain("__typesugar___only_string");
+      expect(code).toContain("isList(isText)");
+      expect(node(guards.dir, path.join("out", "main.js")).stdout).toBe(
+        `[["a"],[["a"]],[["b"]]]\n`
+      );
+    },
+    CLI_TIMEOUT
+  );
 });

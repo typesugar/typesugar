@@ -6,10 +6,12 @@
 
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
+import * as os from "node:os";
 import type * as Ast from "typescript-7/ast";
 import type * as Fs from "typescript-7/fs";
 import type * as Sync from "typescript-7/sync";
 import * as ts from "typescript";
+import { config } from "@typesugar/core";
 import type { RunnableTypeScript } from "../project-typescript.js";
 
 export type { Ast, Sync };
@@ -58,7 +60,7 @@ export function startApi(typescript: RunnableTypeScript, folder: string): Api | 
   let process: Sync.API | undefined;
   try {
     fs.accessSync(tsc, fs.constants.X_OK);
-    process = withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
+    process = withSettings(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
     askNothing(process); // One that ends at once is only noticed here.
   } catch (error) {
     process?.close();
@@ -108,17 +110,27 @@ export function stopApis(): void {
 }
 
 /**
- * Starts the process with `GOGC=200`, unless the user has set it: it collects
- * garbage half as often, which costs 27-48 MB and saves about 4% of the CPU of
- * a whole check (PEP-072 D3). The API passes this process's environment on.
+ * Settings of the Go runtime that the process is started with (PEP-072 D3).
+ * - `GOGC`: it collects garbage half as often, which costs 27-48 MB and saves about 4% of the CPU
+ *   of a whole check.
+ * - `GOMAXPROCS`: a question keeps one thread busy, and a check four (its `--checkers`). With a
+ *   thread for every core, waking the others took up to half of the process's CPU. Where macros
+ *   don't ask, it saves nothing. They ask the process that the check started before.
  */
-function withLessCollection<T>(start: () => T): T {
-  if (process.env.GOGC !== undefined) return start();
-  process.env.GOGC = "200";
+const settings = (): Record<string, string> => ({
+  GOGC: "200",
+  ...(config.get("checker") === "project" && os.availableParallelism() > 4 && { GOMAXPROCS: "4" }),
+});
+
+/** Calls `start` with {@link settings}, except what the user has set. The API passes the environment on. */
+function withSettings<T>(start: () => T): T {
+  const wanted = settings();
+  const added = Object.keys(wanted).filter((name) => process.env[name] === undefined);
+  for (const name of added) process.env[name] = wanted[name];
   try {
     return start();
   } finally {
-    delete process.env.GOGC;
+    for (const name of added) delete process.env[name];
   }
 }
 

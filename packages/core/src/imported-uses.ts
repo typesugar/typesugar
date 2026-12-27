@@ -13,7 +13,9 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { declaringFiles } from "./checker-internals.js";
 import { declaredExportOfSymbol } from "./package-identity.js";
+import { collectedFrom } from "./program-internals.js";
 
 export class ImportedUses {
   /** Names imported by themselves that are one of the exports. */
@@ -30,8 +32,7 @@ export class ImportedUses {
     private readonly exports: ReadonlySet<string>
   ) {
     // What the program resolved, `import()` calls included.
-    const { imports } = file as { imports?: readonly unknown[] };
-    this.isEmpty = imports?.length === 0;
+    this.isEmpty = collectedFrom(file).imports?.length === 0;
     for (const statement of file.statements) {
       if (ts.isImportEqualsDeclaration(statement)) {
         if (this.exportOf(checker.getSymbolAtLocation(statement.name))) {
@@ -99,6 +100,8 @@ export class ImportedUses {
 
   /** What a property written `{ unsafeRefine }` holds; any other symbol as it is. */
   private heldBy(symbol: ts.Symbol): ts.Symbol {
+    // Only an expression has a `{ name }`, and a declaration file has none.
+    if (declaringFiles(symbol).every((f) => f.isDeclarationFile)) return symbol;
     const declaration = symbol.valueDeclaration;
     return (
       (declaration &&
@@ -112,9 +115,10 @@ export class ImportedUses {
   private exportOf(symbol: ts.Symbol | undefined): string | undefined {
     if (!symbol) return undefined;
     if (!this.found.has(symbol)) {
-      const target = declaredExportOfSymbol(this.checker, this.heldBy(symbol));
-      const isOne = target?.module === this.module && this.exports.has(target.name);
-      this.found.set(symbol, isOne ? target.name : undefined);
+      const isWanted = (module: string, name: string) =>
+        module === this.module && this.exports.has(name);
+      const target = declaredExportOfSymbol(this.checker, this.heldBy(symbol), isWanted);
+      this.found.set(symbol, target?.name);
     }
     return this.found.get(symbol);
   }
