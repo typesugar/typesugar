@@ -106,13 +106,15 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   if (!isPassedOn(value) || isSyntheticNode(value)) return;
   const { typeChecker: checker } = ctx;
   const own = checker.getTypeAtLocation(value);
-  const signature = [...own.getCallSignatures(), ...own.getConstructSignatures()].find((s) =>
-    takesInstance(checker, s)
-  );
+  // One overload without an instance may be the one that the place calls: that isn't an error.
+  const [signature] =
+    [own.getCallSignatures(), own.getConstructSignatures()].find(
+      (all) => all.length > 0 && all.every((s) => takesInstance(checker, s))
+    ) ?? [];
   if (!signature) return;
   const isClass = !own.getCallSignatures().includes(signature);
   const place = checker.getContextualType(value);
-  if (!place) return;
+  if (!place || keepsOwnType(checker, value)) return;
   const type = checker.getNonNullableType(place);
   const calls = isClass ? type.getConstructSignatures() : type.getCallSignatures();
   if (calls.length === 0) return;
@@ -136,6 +138,22 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
         : `Write a function that calls it: (${args}) => ${text}(${args})`
     )
     .emit();
+}
+
+/** Is `value` in a `satisfies` that takes nothing from its type: `const f = { g: make } satisfies Api`? */
+function keepsOwnType(checker: ts.TypeChecker, value: ts.Expression): boolean {
+  let outer: ts.Node = value;
+  while (
+    ts.isParenthesizedExpression(outer.parent) ||
+    ts.isArrayLiteralExpression(outer.parent) ||
+    ts.isObjectLiteralExpression(outer.parent) ||
+    ts.isPropertyAssignment(outer.parent) ||
+    ts.isShorthandPropertyAssignment(outer.parent)
+  ) {
+    outer = outer.parent;
+  }
+  const { parent } = outer;
+  return ts.isSatisfiesExpression(parent) && !checker.getContextualType(parent);
 }
 
 /** Is `value`, a name, more than the function of a call, or a name of something? */

@@ -238,6 +238,11 @@ declare function each(all: string[], f: (a: string) => number): number;
     ["a static method", "const f: (a: string) => number = Maker.of;", "Maker.of"],
     ["a property", "const f: { g(a: string): number } = { g: make };", "make"],
     ["what a function gives", "const f = (): ((a: string) => number) => make;", "make"],
+    [
+      "a satisfies in a place that has the type",
+      "const f: { g(a: string): number } = { g: make } satisfies { g(a: string): number };",
+      "make",
+    ],
   ])("%s without it", (_, use, text) => {
     const [error, ...more] = said(MAKE + use);
     expect(more).toEqual([]);
@@ -284,6 +289,21 @@ make(Names<string>);`;
     ["a call", 'declare const n: Named<string>; make("a", n);'],
     ["a name in a type", "type T = typeof make;"],
     ["a comparison", "const same = make === undefined;"],
+    // The value keeps its own type, with the parameter.
+    [
+      "satisfies",
+      "const f = { g: make, all: [make] } satisfies { g(a: string): number; all: ((a: string) => number)[] }; void f;",
+    ],
+    [
+      "satisfies, of the function itself",
+      "const f = make satisfies (a: string) => number; void f;",
+    ],
+    [
+      "an overload that needs no instance",
+      `declare function show(a: number): string;
+declare function show(a: string, N?: Implicit<Named<string>>): string;
+const f: (a: number) => string = show;`,
+    ],
   ])("%s: nothing to report", (_, use) => {
     expect(said(MAKE + use)).toEqual([]);
   });
