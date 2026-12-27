@@ -926,14 +926,16 @@ function instanceFor(
   try {
     const types = typesToTry(ctx.typeChecker, wanted[0]);
     // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
-    const isRefused =
-      decidingArguments(callExpr).length > 0 ? isRefusedCall(ctx.typeChecker, callExpr) : undefined;
-    const find = isRefused === false ? findDeciding : findForArguments;
+    const isInCall = decidingArguments(callExpr).length > 0;
+    const isRefused = isInCall && isRefusedCall(ctx.typeChecker, callExpr);
+    const find = isInCall && !isRefused ? findDeciding : findForArguments;
     const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
-    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
     const { found } = result;
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types, !!found)) {
+      return undefined;
+    }
     if (found && rest.length > 0) {
       reportUnknownResult(ctx, { call: callExpr, param, request, found });
     }

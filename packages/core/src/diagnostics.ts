@@ -582,14 +582,14 @@ export const TS9014: DiagnosticDescriptor = {
   code: 9014,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "This call passes `{said}` where `{instance}` has `{has}`",
+  messageTemplate: "This call has `{said}` where `{instance}` has `{has}`",
   explanation: `The function takes an instance of a typeclass that is applied to several types,
 such as \`GraphLike<G, N, E>\`. The first type of the call has an instance, and one of the
-arguments is of another type than that instance has:
+arguments, or the place that the result goes to, is of another type than that instance has:
 
   has(links, "one") // the nodes of \`links\` are numbers
 
-Pass an argument of the instance's type. If you meant another instance, pass that
+Use the instance's type. If you meant another instance, pass that
 by hand, in the place of its parameter.`,
   seeAlso: "https://typesugar.org/errors/TS9014",
 };

@@ -616,7 +616,7 @@ class CallSearch {
       if (!one) return "undefined";
       if ("parameter" in one) return one.parameter;
       const name = this.nameOfInstance(one.instance, call);
-      if (name === undefined || !isFunction(one.instance)) return name;
+      if (name === undefined || one.needs === undefined) return name;
       return `${name}(${Array(one.needs)
         .fill(isJs ? "undefined" : "undefined!")
         .join(", ")})`;
@@ -661,11 +661,6 @@ class CallSearch {
     const module = companionModuleSpecifier(scope, entry, name);
     return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
   }
-}
-
-/** Is it a generic instance, which a function makes? */
-function isFunction({ origin }: ResolvedInstance): boolean {
-  return !!origin && ts.isFunctionDeclaration(origin);
 }
 
 /** Something of the source that is written in another way. */
