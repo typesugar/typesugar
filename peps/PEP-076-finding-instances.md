@@ -284,6 +284,6 @@ Wave 2 changes the first two in its text, and Wave 3 the third.
 
 ## Decisions
 
-| #      | Question                                                         | Answer                                                                                                                                                              |
-| ------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **D1** | What a plain editor shows for a type that only an instance knows | **For Dean.** Recommended: `unknown`, until `typesugar lsp` (option 1). The other way is option 2: right types there, declared twice, and some wrong arguments pass |
+| #      | Question                                                         | Answer                                                                                                                                                               |
+| ------ | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **D1** | What a plain editor shows for a type that only an instance knows | **Dean, 2026-12-27:** `unknown`, until `typesugar lsp` ([option 1](#options)). `nodeList(roads, roadsGraph)` has the right types there. Option 2's table isn't built |
