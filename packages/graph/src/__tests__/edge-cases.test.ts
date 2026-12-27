@@ -144,7 +144,7 @@ it("dijkstra accepts nodes that share a hash", () => {
     g,
     "a",
     "c",
-    weightedGraphLike,
+    weightedGraphLike(),
     eqString,
     sameHash,
     monoidNumber,

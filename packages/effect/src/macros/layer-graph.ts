@@ -203,7 +203,7 @@ export function resolveGraph(
 
   const resolvedMap = buildResolvedMap(resolvedLayers);
 
-  // Build a LayerGraph and resolve order via topoSort (uses GraphLike directly)
+  // Build a LayerGraph and resolve order via topoSort
   const lg: LayerGraph = { layers: resolvedLayers, services: allRequired };
   const sortResult = topoSort(lg, layerGraphLike, eqString, hashString);
 
@@ -217,7 +217,7 @@ export function resolveGraph(
     sorted = [...sortResult.order].reverse();
   } else {
     // Cycle detected — get the cycle from detectCycles for a better message
-    const cycles = detectCycles(rawGraph, graphLike, eqString, hashString);
+    const cycles = detectCycles(rawGraph, graphLike(), eqString, hashString);
     const cycle = cycles[0] ?? sortResult.cycle;
     throw new CircularDependencyError(cycle.length > 0 ? [...cycle, cycle[0]] : sortResult.cycle);
   }

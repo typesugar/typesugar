@@ -669,8 +669,8 @@ export function transitiveClosure(graph: Graph): Graph {
   const newEdges: GraphEdge[] = [];
 
   // One index for all the searches.
-  const successors = graphLike.successors(graph);
-  const closure = { ...graphLike, successors: () => successors };
+  const successors = graphLike().successors(graph);
+  const closure = { ...graphLike(), successors: () => successors };
   const done = new Set<string>();
   for (const nodeId of nodeIds) {
     const reached = new Set(bfs(graph, nodeId, closure, eqString, hashString));

@@ -39,31 +39,31 @@ describe("graphLike instance", () => {
   );
 
   it("nodes returns string IDs", () => {
-    const nodes = [...graphLike.nodes(g)].sort();
+    const nodes = [...graphLike().nodes(g)].sort();
     expect(nodes).toEqual(["A", "B", "C", "D"]);
   });
 
   it("edges", () => {
-    const edges = [...graphLike.edges(g)];
+    const edges = [...graphLike().edges(g)];
     expect(edges.length).toBe(3);
   });
 
   it("successors", () => {
-    expect([...graphLike.successors(g)("A")].sort()).toEqual(["B", "D"]);
-    expect([...graphLike.successors(g)("B")]).toEqual(["C"]);
-    expect([...graphLike.successors(g)("C")]).toEqual([]);
+    expect([...graphLike().successors(g)("A")].sort()).toEqual(["B", "D"]);
+    expect([...graphLike().successors(g)("B")]).toEqual(["C"]);
+    expect([...graphLike().successors(g)("C")]).toEqual([]);
   });
 
   it("edgeSource/edgeTarget", () => {
-    const edge = [...graphLike.edges(g)][0];
-    expect(graphLike.edgeSource(g, edge)).toBe("A");
-    expect(graphLike.edgeTarget(g, edge)).toBe("B");
+    const edge = [...graphLike().edges(g)][0];
+    expect(graphLike().edgeSource(g, edge)).toBe("A");
+    expect(graphLike().edgeTarget(g, edge)).toBe("B");
   });
 
   it("isDirected", () => {
-    expect(graphLike.isDirected(g)).toBe(true);
+    expect(graphLike().isDirected(g)).toBe(true);
     const ug = createGraph(["A", "B"], [["A", "B"]]);
-    expect(graphLike.isDirected(ug)).toBe(false);
+    expect(graphLike().isDirected(ug)).toBe(false);
   });
 });
 
@@ -80,7 +80,7 @@ describe("Generic algorithms with Graph", () => {
         ["B", "C"],
       ]
     );
-    const result = topoSort(g, graphLike, eqString, hashString);
+    const result = topoSort(g, graphLike(), eqString, hashString);
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.order.indexOf("A")).toBeLessThan(result.order.indexOf("B"));
@@ -97,7 +97,7 @@ describe("Generic algorithms with Graph", () => {
         ["C", "A"],
       ]
     );
-    const result = topoSort(g, graphLike, eqString, hashString);
+    const result = topoSort(g, graphLike(), eqString, hashString);
     expect(result.ok).toBe(false);
   });
 
@@ -110,8 +110,8 @@ describe("Generic algorithms with Graph", () => {
         ["B", "A"],
       ]
     );
-    expect(hasCycles(acyclic, graphLike, eqString, hashString)).toBe(false);
-    expect(hasCycles(cyclic, graphLike, eqString, hashString)).toBe(true);
+    expect(hasCycles(acyclic, graphLike(), eqString, hashString)).toBe(false);
+    expect(hasCycles(cyclic, graphLike(), eqString, hashString)).toBe(true);
   });
 
   it("bfs", () => {
@@ -123,7 +123,7 @@ describe("Generic algorithms with Graph", () => {
         ["B", "D"],
       ]
     );
-    const order = bfs(g, "A", graphLike, eqString, hashString);
+    const order = bfs(g, "A", graphLike(), eqString, hashString);
     expect(order[0]).toBe("A");
     expect(order.indexOf("B")).toBeLessThan(order.indexOf("D"));
   });
@@ -136,7 +136,7 @@ describe("Generic algorithms with Graph", () => {
         ["B", "C"],
       ]
     );
-    const order = dfs(g, "A", graphLike, eqString, hashString);
+    const order = dfs(g, "A", graphLike(), eqString, hashString);
     expect(order).toEqual(["A", "B", "C"]);
   });
 
@@ -148,8 +148,8 @@ describe("Generic algorithms with Graph", () => {
         ["B", "C"],
       ]
     );
-    expect(hasPath(g, "A", "C", graphLike, eqString, hashString)).toBe(true);
-    expect(hasPath(g, "C", "A", graphLike, eqString, hashString)).toBe(false);
+    expect(hasPath(g, "A", "C", graphLike(), eqString, hashString)).toBe(true);
+    expect(hasPath(g, "C", "A", graphLike(), eqString, hashString)).toBe(false);
   });
 
   it("shortestPath", () => {
@@ -162,7 +162,7 @@ describe("Generic algorithms with Graph", () => {
         ["C", "D"],
       ]
     );
-    const path = shortestPath(g, "A", "D", graphLike, eqString, hashString);
+    const path = shortestPath(g, "A", "D", graphLike(), eqString, hashString);
     expect(path).not.toBeNull();
     expect(path![0]).toBe("A");
     expect(path![path!.length - 1]).toBe("D");
@@ -178,7 +178,7 @@ describe("Generic algorithms with Graph", () => {
         ["C", "A"],
       ]
     );
-    const sccs = stronglyConnectedComponents(g, graphLike, eqString, hashString);
+    const sccs = stronglyConnectedComponents(g, graphLike(), eqString, hashString);
     expect(sccs.length).toBe(1);
     expect(sccs[0].sort()).toEqual(["A", "B", "C"]);
   });
@@ -206,7 +206,7 @@ describe("Generic algorithms with Graph", () => {
       greaterThanOrEqual: (a, b) => a >= b,
     } as Ord<number>;
 
-    const result = dijkstra(g, "A", "C", weightedGraphLike, eqString, hashString, monoid, ord);
+    const result = dijkstra(g, "A", "C", weightedGraphLike(), eqString, hashString, monoid, ord);
     expect(result).not.toBeNull();
     expect(result!.path).toEqual(["A", "B", "C"]);
     expect(result!.weight).toBe(2);

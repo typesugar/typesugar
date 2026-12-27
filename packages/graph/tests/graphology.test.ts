@@ -43,25 +43,25 @@ describe("graphology", () => {
       const ours = directed ? createDigraph(names, edges) : createGraph(names, edges);
       const TL = graphologyLike<Graph>();
 
-      expect(hasCycles(theirs, TL, ...strings)).toBe(hasCycles(ours, graphLike, ...strings));
+      expect(hasCycles(theirs, TL, ...strings)).toBe(hasCycles(ours, graphLike(), ...strings));
       for (const a of names) {
         expect(new Set(bfs(theirs, a, TL, ...strings))).toEqual(
-          new Set(bfs(ours, a, graphLike, ...strings))
+          new Set(bfs(ours, a, graphLike(), ...strings))
         );
         for (const b of names) {
           expect(shortestPath(theirs, a, b, TL, ...strings)?.length).toBe(
-            shortestPath(ours, a, b, graphLike, ...strings)?.length
+            shortestPath(ours, a, b, graphLike(), ...strings)?.length
           );
         }
       }
       if (!directed) continue;
-      expect(topoSort(theirs, TL, ...strings).ok).toBe(topoSort(ours, graphLike, ...strings).ok);
+      expect(topoSort(theirs, TL, ...strings).ok).toBe(topoSort(ours, graphLike(), ...strings).ok);
       expect(detectCycles(theirs, TL, ...strings).length).toBe(
-        detectCycles(ours, graphLike, ...strings).length
+        detectCycles(ours, graphLike(), ...strings).length
       );
       const parts = (c: string[][]) => c.map((x) => x.sort().join("")).sort();
       expect(parts(stronglyConnectedComponents(theirs, TL, ...strings))).toEqual(
-        parts(stronglyConnectedComponents(ours, graphLike, ...strings))
+        parts(stronglyConnectedComponents(ours, graphLike(), ...strings))
       );
     }
   });

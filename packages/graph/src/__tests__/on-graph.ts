@@ -12,25 +12,25 @@ export { lib as generic };
 
 const strings = [eqString, hashString] as const;
 
-export const topoSort = (g: Graph) => lib.topoSort(g, graphLike, ...strings);
-export const detectCycles = (g: Graph) => lib.detectCycles(g, graphLike, ...strings);
-export const hasCycles = (g: Graph) => lib.hasCycles(g, graphLike, ...strings);
-export const isDAG = (g: Graph) => lib.isDAG(g, graphLike, ...strings);
-export const bfs = (g: Graph, start: string) => lib.bfs(g, start, graphLike, ...strings);
-export const dfs = (g: Graph, start: string) => lib.dfs(g, start, graphLike, ...strings);
+export const topoSort = (g: Graph) => lib.topoSort(g, graphLike(), ...strings);
+export const detectCycles = (g: Graph) => lib.detectCycles(g, graphLike(), ...strings);
+export const hasCycles = (g: Graph) => lib.hasCycles(g, graphLike(), ...strings);
+export const isDAG = (g: Graph) => lib.isDAG(g, graphLike(), ...strings);
+export const bfs = (g: Graph, start: string) => lib.bfs(g, start, graphLike(), ...strings);
+export const dfs = (g: Graph, start: string) => lib.dfs(g, start, graphLike(), ...strings);
 export const reachable = (g: Graph, start: string) =>
-  new Set(lib.reachable(g, start, graphLike, ...strings));
+  new Set(lib.reachable(g, start, graphLike(), ...strings));
 export const hasPath = (g: Graph, from: string, to: string) =>
-  lib.hasPath(g, from, to, graphLike, ...strings);
+  lib.hasPath(g, from, to, graphLike(), ...strings);
 export const shortestPath = (g: Graph, from: string, to: string) =>
-  lib.shortestPath(g, from, to, graphLike, ...strings);
+  lib.shortestPath(g, from, to, graphLike(), ...strings);
 export const dijkstra = (g: Graph, from: string, to: string) =>
-  lib.dijkstra(g, from, to, weightedGraphLike, ...strings, monoidNumber, ordNumber);
+  lib.dijkstra(g, from, to, weightedGraphLike(), ...strings, monoidNumber, ordNumber);
 export const dijkstraWith = (
   g: Graph,
   from: string,
   to: string,
   weight: (e: GraphEdge) => number
-) => lib.dijkstraWith(g, from, to, weight, graphLike, ...strings, monoidNumber, ordNumber);
+) => lib.dijkstraWith(g, from, to, weight, graphLike(), ...strings, monoidNumber, ordNumber);
 export const stronglyConnectedComponents = (g: Graph) =>
-  lib.stronglyConnectedComponents(g, graphLike, ...strings);
+  lib.stronglyConnectedComponents(g, graphLike(), ...strings);

@@ -6,6 +6,9 @@
  * its typeclass is declared or how that is documented. The scanner takes any
  * `Name<T>` for a typeclass; the types of ours that aren't one are listed too,
  * by declaration, and those of libraries (`ReadonlySet<string>`) are left out.
+ *
+ * It doesn't see an instance that is a function, nor an untagged constant of a
+ * typeclass for several types (`GraphLike<G, N, E>`).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -121,11 +124,9 @@ interface Found {
   /** `<file>#<name>`. */
   id: string;
   name: string;
-  /** The typeclass and its argument, as the scanner reads them. */
   typeclass: string;
-  argument: string;
-  /** Its other arguments, if the typeclass is for several types. */
-  others: string[];
+  /** The typeclass's arguments, the first as the scanner reads it. */
+  args: string[];
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
@@ -228,19 +229,18 @@ function instanceConstants({ program, files }: Sources): Found[] {
         const others = ts.isTypeReferenceNode(annotated)
           ? (annotated.typeArguments ?? []).slice(1).map((type) => type.getText())
           : [];
-        const named = [forTypeString.split("<")[0], ...others].flatMap((argument) => {
+        const named = [forTypeString.split("<")[0], ...others].flatMap((arg) => {
           // fp has instances for type-system's `ArrayF`.
           const owner = [from, "type-system"].find((dir) =>
-            exportedName(dir, ({ name }) => name === argument)
+            exportedName(dir, ({ name }) => name === arg)
           );
-          return owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : [];
+          return owner ? [`import type { ${arg} } from "@typesugar/${owner}";`] : [];
         });
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
-          argument: forTypeString,
-          others,
+          args: [forTypeString, ...others],
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
@@ -255,10 +255,10 @@ function instanceConstants({ program, files }: Sources): Found[] {
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
   // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, argument, others }: Found) =>
-    argument.startsWith("_")
+  const type = ({ name, importedAs, args }: Found) =>
+    args[0].startsWith("_")
       ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${[argument, ...others].join(", ")}>`;
+      : `${importedAs}<${args.join(", ")}>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -381,14 +381,17 @@ describe("the instances that typesugar's packages declare", () => {
   it("have an @impl tag, or a reason to have none", () => {
     const missing = ours
       .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
-      .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
+      .map(({ id, typeclass, args }) => `${id}: ${typeclass}<${args.join(", ")}>`);
     expect(missing, HOW).toEqual([]);
   });
 
   it("have their tag at the start of a line, where it counts", () => {
-    // In prose ("has no @impl tag") the text goes on after it.
-    const misplaced = (tag: ts.JSDocTag) =>
-      tag.tagName.text === "impl" && !tag.comment && jsDocTagPosition(tag) === "mid-line";
+    // Prose ("has no @impl tag") goes on with something else than a type.
+    const misplaced = (tag: ts.JSDocTag) => {
+      if (tag.tagName.text !== "impl" || jsDocTagPosition(tag) !== "mid-line") return false;
+      const text = ts.getTextOfJSDocComment(tag.comment)?.trim();
+      return !text || parseTypeInstantiation(text) !== undefined;
+    };
     const found = sources.files.flatMap((file) =>
       sources.program
         .getSourceFile(file)!
@@ -455,7 +458,6 @@ describe("the instances that typesugar's packages declare", () => {
     ["sql", 10],
     ["effect", 6],
     ["fp", 5],
-    ["graph", 2],
     ["math", 6],
     ["validate", 1],
   ];

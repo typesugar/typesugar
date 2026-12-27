@@ -18,6 +18,7 @@ import {
   stateMachine,
   toMermaid,
   topoSort,
+  type Graph,
   type GraphLike,
 } from "@typesugar/graph";
 
@@ -42,6 +43,16 @@ assert(
     .map((c) => c.join(" -> "))
     .join("; ") === "app -> ui -> core; app -> api -> core"
 );
+
+// A type that extends `Graph`, and a copy with other edges, are graphs too.
+interface Release extends Graph {
+  version: string;
+}
+const release: Release = { ...deps, version: "1.4.0" };
+assert(topoSort(release).ok);
+assert(topoSort({ ...release, edges: looped.edges }).ok === false);
+const isReady = <G extends Graph>(g: G) => topoSort(g).ok;
+assert(isReady(release));
 
 // 2. Cheapest route: roads run both ways, and each has a distance.
 

@@ -41,8 +41,7 @@ export interface WeightedGraphLike<G, N, E, W> extends GraphLike<G, N, E> {
   edgeWeight(g: G, e: E): W;
 }
 
-/** @impl */
-export const graphLike: GraphLike<Graph, string, GraphEdge> = {
+const ownGraph: WeightedGraphLike<Graph, string, GraphEdge, number> = {
   nodes: (g) => g.nodes.map((n) => n.id),
   edges: (g) => g.edges,
   successors(g) {
@@ -52,13 +51,26 @@ export const graphLike: GraphLike<Graph, string, GraphEdge> = {
   edgeSource: (_g, e) => e.from,
   edgeTarget: (_g, e) => e.to,
   isDirected: (g) => g.directed,
+  edgeWeight: (_g, e) => e.weight ?? 1,
 };
+
+// Two that give one object: an instance isn't found for the typeclass that its own one
+// extends (PEP-073's Wave 5 changes that). `G extends Graph` covers `{ ...graph, edges }` too.
+
+/** @impl */
+export function graphLike<G extends Graph>(): GraphLike<G, string, GraphEdge> {
+  return ownGraph;
+}
 
 /**
  * An edge without a weight has weight 1.
  * @impl
  */
-export const weightedGraphLike: WeightedGraphLike<Graph, string, GraphEdge, number> = {
-  ...graphLike,
-  edgeWeight: (_g, e) => e.weight ?? 1,
-};
+export function weightedGraphLike<G extends Graph>(): WeightedGraphLike<
+  G,
+  string,
+  GraphEdge,
+  number
+> {
+  return ownGraph;
+}

@@ -75,7 +75,7 @@ export function verify(sm: StateMachineDefinition): VerificationResult {
     trappedStates: trapped,
     nondeterministic: nondet,
     get cycles() {
-      return (cycles ??= detectCycles(toGraph(sm), graphLike, eqString, hashString));
+      return (cycles ??= detectCycles(toGraph(sm), graphLike(), eqString, hashString));
     },
   };
 }
@@ -198,7 +198,7 @@ export function toMermaid(sm: StateMachineDefinition): string {
 
 /** Find all states reachable from the initial state. */
 export function reachableStates(sm: StateMachineDefinition): Set<string> {
-  return new Set(bfs(toGraph(sm), sm.initial, graphLike, eqString, hashString));
+  return new Set(bfs(toGraph(sm), sm.initial, graphLike(), eqString, hashString));
 }
 
 /** Find states with no outgoing transitions that aren't terminal. */

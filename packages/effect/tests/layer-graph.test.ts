@@ -66,7 +66,7 @@ describe("@typesugar/graph integration", () => {
         ["Flour", "Spoon"],
       ]
     );
-    const result = topoSort(g, graphLike, eqString, hashString);
+    const result = topoSort(g, graphLike(), eqString, hashString);
     expect(result.ok).toBe(true);
     if (result.ok) {
       // Kahn's processes in-degree-0 first, so Cake (no incoming) comes first
@@ -87,10 +87,10 @@ describe("@typesugar/graph integration", () => {
         ["C", "A"],
       ]
     );
-    const result = topoSort(g, graphLike, eqString, hashString);
+    const result = topoSort(g, graphLike(), eqString, hashString);
     expect(result.ok).toBe(false);
 
-    const cycles = detectCycles(g, graphLike, eqString, hashString);
+    const cycles = detectCycles(g, graphLike(), eqString, hashString);
     expect(cycles.length).toBeGreaterThan(0);
   });
 });

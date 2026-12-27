@@ -77,7 +77,16 @@ describe("weights Dijkstra's algorithm can't use", () => {
     const product = { empty: () => 1, combine: (a: number, b: number) => a * b };
     const higherFirst = { ...ordNumber, lessThan: ordNumber.greaterThan };
     const best = (g: Graph) =>
-      generic.dijkstra(g, "s", "t", weightedGraphLike, eqString, hashString, product, higherFirst);
+      generic.dijkstra(
+        g,
+        "s",
+        "t",
+        weightedGraphLike(),
+        eqString,
+        hashString,
+        product,
+        higherFirst
+      );
     expect(best(reliability)?.path).toEqual(["s", "a", "t"]);
     expect(() => best(weighted([["s", "t", 1.5]]))).toThrow(RangeError);
   });

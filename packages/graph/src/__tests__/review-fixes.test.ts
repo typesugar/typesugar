@@ -169,7 +169,13 @@ describe("FMG-13: deep graphs do not overflow the stack", () => {
       ]
     );
     // a -> b -> d -> c -> e (c already visited when a's second child comes up)
-    expect(generic.dfs(g, "a", graphLike, eqString, hashString)).toEqual(["a", "b", "d", "c", "e"]);
+    expect(generic.dfs(g, "a", graphLike(), eqString, hashString)).toEqual([
+      "a",
+      "b",
+      "d",
+      "c",
+      "e",
+    ]);
   });
 });
 
