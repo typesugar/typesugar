@@ -967,11 +967,7 @@ import "@typesugar/sql/pg";
 const transactor = Transactor.fromPool(new pg.Pool());
 ```
 
-Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
-`fromConnection` is one too, because statements in a transaction could then run on different connections.
-
-**Without the transformer**, pass the instance as the second argument:
-`Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`. These are their names:
+There is an entry for each of these drivers:
 
 | Driver           | Import from                     | `fromPool`  | `fromConnection`                                             |
 | ---------------- | ------------------------------- | ----------- | ------------------------------------------------------------ |
@@ -983,9 +979,19 @@ Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A p
 
 Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
 or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
-instances have been tested with the driver, but not yet on a MySQL server. A client from
-`PGlite.create()` still needs the instance passed, `Transactor.fromConnection(db, pglite)`, because its
-type also has the extensions; `new PGlite()` doesn't.
+instances have been tested with the driver, but not yet on a MySQL server.
+
+Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
+`fromConnection` is one too, because statements in a transaction could then run on different connections.
+
+**Pass the instance yourself**, the name in the last two columns, as the second argument:
+`Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`, in two cases:
+
+- **The type isn't the driver's own class.** That is a client from `PGlite.create()`, whose type also has
+  the extensions (`new PGlite()` is fine), a subclass of a driver's class, `pg.ClientBase`, or a union such
+  as `Client | PoolClient`.
+- **You don't use the transformer.** TypeScript alone doesn't report a missing instance: the call throws
+  when it runs, and the error says what to pass.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
