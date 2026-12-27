@@ -12,17 +12,48 @@ import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
 
 // =============================================================================
-// hasExportModifier — Check for `export` keyword on a node
+// hasModifier — Check for a keyword like `export` or `static` on a node
 // =============================================================================
 
-/**
- * Check if a node has an `export` modifier.
- */
+/** Does `node` have the modifier `kind`? */
+export function hasModifier(node: ts.Node, kind: ts.ModifierSyntaxKind): boolean {
+  return ts.canHaveModifiers(node) && !!node.modifiers?.some((m) => m.kind === kind);
+}
+
+/** Does `node` have an `export` modifier? */
 export function hasExportModifier(node: ts.Node): boolean {
-  return (
-    ts.canHaveModifiers(node) &&
-    ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true
-  );
+  return hasModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+// =============================================================================
+// Namespaces
+// =============================================================================
+
+/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
+export function namespaceStatements({ body }: ts.ModuleDeclaration): readonly ts.Statement[] {
+  if (!body) return [];
+  return ts.isModuleBlock(body) ? body.statements : [body as ts.NamespaceDeclaration];
+}
+
+/**
+ * Is `namespace` in the JavaScript? One of types only isn't, and one of `const enum`s only if they
+ * are kept ({@link preservesConstEnums}).
+ */
+export function isInstantiatedModule(
+  namespace: ts.ModuleDeclaration,
+  preserveConstEnums: boolean
+): boolean {
+  // TypeScript's own answer, which its types don't have.
+  const internal = ts as unknown as { isInstantiatedModule: typeof isInstantiatedModule };
+  return internal.isInstantiatedModule(namespace, preserveConstEnums);
+}
+
+/** Does TypeScript write a `const enum` into the JavaScript under these options? */
+export function preservesConstEnums(options: ts.CompilerOptions): boolean {
+  const internal = ts as unknown as {
+    shouldPreserveConstEnums(options: ts.CompilerOptions): boolean;
+  };
+  return internal.shouldPreserveConstEnums(options);
 }
 
 // =============================================================================
@@ -139,8 +170,7 @@ export function isSyntheticNode(node: ts.Node): boolean {
 export function isInDeclaration(node: ts.Node): boolean {
   if (ts.isSourceFile(node)) return node.isDeclarationFile;
   const isDeclared =
-    ts.isModuleDeclaration(node) &&
-    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+    ts.isModuleDeclaration(node) && hasModifier(node, ts.SyntaxKind.DeclareKeyword);
   return isDeclared || (node.parent !== undefined && isInDeclaration(node.parent));
 }
 

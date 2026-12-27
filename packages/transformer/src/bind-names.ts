@@ -20,6 +20,7 @@
  */
 
 import * as ts from "typescript";
+import { hasExportModifier, namespaceStatements } from "@typesugar/core";
 import { holdsOnlyTypes, isNameNotReference, isTypePosition } from "./keep-imports.js";
 
 /** What a scope says a name is: a variable of the output, or one of the names that have none. */
@@ -166,10 +167,10 @@ function bindNames(
 
   /** All the blocks of the namespace that `node`, in `parent`, is one of. */
   const blocksOf = (node: ts.ModuleDeclaration, parent: ts.Node): ts.ModuleDeclaration[] => {
-    const isShared = ts.isModuleDeclaration(parent) || isExported(node);
+    const isShared = ts.isModuleDeclaration(parent) || hasExportModifier(node);
     const around = ts.isModuleBlock(parent) && !isShared ? undefined : namespaces.at(-1);
     const statements: readonly ts.Statement[] =
-      around?.flatMap(statementsOf) ?? (parent as ts.ModuleBlock).statements;
+      around?.flatMap(namespaceStatements) ?? (parent as ts.ModuleBlock).statements;
     return statements.filter(ts.isModuleDeclaration).filter((s) => s.name.text === node.name.text);
   };
 
@@ -234,7 +235,7 @@ function withNamespaceExports(
     const name = stmt.name.text;
     done.add(name);
     const exportedAs = [
-      ...(isExported(stmt) ? [factory.createIdentifier(name)] : []),
+      ...(hasExportModifier(stmt) ? [factory.createIdentifier(name)] : []),
       ...exportNamesOf(statements, name),
     ];
     return [
@@ -272,7 +273,7 @@ function withVariables(
   factory: ts.NodeFactory
 ): ts.NodeArray<ts.Statement> {
   const split = statements.flatMap((stmt) => {
-    if (!ts.isVariableStatement(stmt) || !isExported(stmt)) return [stmt];
+    if (!ts.isVariableStatement(stmt) || !hasExportModifier(stmt)) return [stmt];
     const declared = [...boundNames(stmt.declarationList.declarations)].map((id) => id.text);
     if (!declared.some((name) => names.has(name))) return [stmt];
     return [
@@ -321,7 +322,7 @@ function moduleScope(sourceFile: ts.SourceFile): Scope {
   // A value of the file can share its name with an import that is a type.
   for (const stmt of sourceFile.statements) {
     if (ts.isVariableStatement(stmt)) {
-      if (isExported(stmt)) addExported(scope, stmt, sourceFile);
+      if (hasExportModifier(stmt)) addExported(scope, stmt, sourceFile);
       else for (const { text } of boundNames(stmt.declarationList.declarations)) scope.delete(text);
     } else if (isNamedDeclaration(stmt) && stmt.name && ts.isIdentifier(stmt.name)) {
       scope.delete(stmt.name.text);
@@ -358,7 +359,7 @@ function scopeOf(node: ts.Node, parent: ts.Node): Scope {
   } else if (ts.isModuleBlock(node)) {
     addStatements(node.statements);
     for (const s of node.statements) {
-      if (ts.isVariableStatement(s) && isExported(s) && ts.isModuleDeclaration(parent)) {
+      if (ts.isVariableStatement(s) && hasExportModifier(s) && ts.isModuleDeclaration(parent)) {
         addExported(scope, s, parent);
       }
     }
@@ -392,30 +393,17 @@ function exportedByOthers(
   for (const block of blocks) {
     if (block === node) continue;
     const isDotted = block.body && ts.isModuleDeclaration(block.body);
-    for (const s of statementsOf(block)) {
+    for (const s of namespaceStatements(block)) {
       if (ts.isVariableStatement(s)) {
-        if (isExported(s)) addExported(scope, s, node);
+        if (hasExportModifier(s)) addExported(scope, s, node);
       } else if (isNamedDeclaration(s) && s.name && ts.isIdentifier(s.name)) {
-        if (isDotted || isExported(s)) {
+        if (isDotted || hasExportModifier(s)) {
           scope.set(s.name.text, { kind: "export", name: s.name, from: node });
         }
       }
     }
   }
   return scope;
-}
-
-/** What a block of a namespace holds: `Back`, for `namespace Shop.Back { … }`. */
-function statementsOf({ body }: ts.ModuleDeclaration): readonly ts.Statement[] {
-  if (!body) return [];
-  return ts.isModuleBlock(body) ? body.statements : [body as ts.ModuleDeclaration];
-}
-
-function isExported(stmt: ts.Statement): boolean {
-  return (
-    ts.canHaveModifiers(stmt) &&
-    !!stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-  );
 }
 
 /** The identifiers that `declarations` bind, those in patterns too. */

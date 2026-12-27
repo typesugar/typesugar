@@ -12,7 +12,7 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant, topLevelNames } from "@typesugar/core";
+import { forEachDescendant, namesDeclaredBy, topLevelNames } from "@typesugar/core";
 import { derivedPlaceOf } from "./origin-tags.js";
 
 /** A piece of code to put in. */
@@ -20,7 +20,10 @@ export interface DerivedPart {
   /** Where, in the source's text. */
   readonly at: number;
   readonly text: string;
-  /** The name of the type that it is derived for. None for an import or helper that such code uses. */
+  /**
+   * The name of the type that it is derived for. None for `export { Point as default }`, and for an
+   * import or helper that such code uses.
+   */
   readonly name?: ts.TextSpan;
 }
 
@@ -42,6 +45,7 @@ export function derivedCodeIn(
 ): DerivedCode | undefined {
   const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, expansion);
   const parts: DerivedPart[] = [];
+  const without: ts.TextSpan[] = [];
   const used = new Set<ts.Statement>();
   // A constant that the macros add inside a function isn't among them: a derive writes the types of
   // what it makes there, so nothing outside the derived code depends on it.
@@ -50,23 +54,14 @@ export function derivedCodeIn(
     const place = derivedPlaceOf(node);
     if (!place) return;
     addRead(node, helpers, used);
-    parts.push({ ...place, text: print(node) });
+    parts.push({ at: place.at, name: place.name, text: print(node) });
+    without.push(...(place.without ?? []));
     return false;
   });
-  if (parts.length === 0) return undefined;
-
-  const exported = separateDefault(expansion);
-  const declarations = exported
-    ? source.statements.filter(isDefaultDeclaration).filter((s) => s.name.text === exported.name)
-    : [];
-  if (exported && declarations.length > 0) {
-    parts.push({ at: declarations[declarations.length - 1].end, text: print(exported.statement) });
-  }
+  // The companion of an `@impl` can have a separate default export too.
+  if (parts.every(({ name }) => !name)) return undefined;
   for (const statement of used) parts.push({ at: source.text.length, text: print(statement) });
-  return {
-    parts: parts.sort((a, b) => a.at - b.at),
-    without: declarations.flatMap((d) => defaultExportKeywords(d, source)),
-  };
+  return { parts: parts.sort((a, b) => a.at - b.at), without };
 }
 
 /** An import or a declaration that no one wrote, and its names. */
@@ -87,19 +82,6 @@ function generatedIn(
   });
 }
 
-function namesDeclaredBy(statement: ts.Statement): string[] {
-  if (ts.isVariableStatement(statement)) {
-    return statement.declarationList.declarations.flatMap(({ name }) =>
-      ts.isIdentifier(name) ? [name.text] : []
-    );
-  }
-  if (ts.isFunctionDeclaration(statement)) return statement.name ? [statement.name.text] : [];
-  if (!ts.isImportDeclaration(statement)) return [];
-  const { name, namedBindings: bindings } = statement.importClause ?? {};
-  const named = !bindings ? [] : ts.isNamedImports(bindings) ? bindings.elements : [bindings];
-  return [name, ...named.map((n) => n.name)].flatMap((id) => (id ? [id.text] : []));
-}
-
 /** Adds those of `helpers` that `node` reads, and those that they read, to `read`. */
 function addRead(node: ts.Node, helpers: readonly Helper[], read: Set<ts.Statement>): void {
   if (helpers.length === 0) return;
@@ -110,45 +92,6 @@ function addRead(node: ts.Node, helpers: readonly Helper[], read: Set<ts.Stateme
     read.add(statement);
     addRead(statement, helpers, read);
   }
-}
-
-/** The `export { Point as default }` that companion-exports.ts wrote. */
-function separateDefault(
-  expansion: ts.SourceFile
-): { statement: ts.Statement; name: string } | undefined {
-  for (const statement of expansion.statements) {
-    if (!ts.isExportDeclaration(statement) || ts.getParseTreeNode(statement)) continue;
-    const { exportClause } = statement;
-    if (!exportClause || !ts.isNamedExports(exportClause)) continue;
-    const [specifier] = exportClause.elements;
-    if (specifier?.name.text === "default" && specifier.propertyName) {
-      return { statement, name: specifier.propertyName.text };
-    }
-  }
-  return undefined;
-}
-
-type Declared = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclaration) & {
-  readonly name: ts.Identifier;
-  readonly modifiers: ts.NodeArray<ts.ModifierLike>;
-};
-
-function isDefaultDeclaration(s: ts.Statement): s is Declared {
-  return (
-    (ts.isInterfaceDeclaration(s) || ts.isClassDeclaration(s) || ts.isFunctionDeclaration(s)) &&
-    !!s.name &&
-    !!s.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)
-  );
-}
-
-function defaultExportKeywords({ modifiers }: Declared, source: ts.SourceFile): ts.TextSpan[] {
-  const { ExportKeyword, DefaultKeyword } = ts.SyntaxKind;
-  return modifiers
-    .filter(({ kind }) => kind === ExportKeyword || kind === DefaultKeyword)
-    .map((keyword) => {
-      const start = keyword.getStart(source);
-      return { start, length: keyword.end - start };
-    });
 }
 
 /** A file's text with its derived code put in, and the places of the one in the other. */

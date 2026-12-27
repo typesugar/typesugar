@@ -20,7 +20,10 @@
  */
 
 import * as ts from "typescript";
-import { isDerivedValueName, statementsOf } from "@typesugar/macros";
+import { hasModifier, namespaceStatements, preservesConstEnums } from "@typesugar/core";
+import { isDerivedValueName } from "@typesugar/macros";
+import { emitResolverOf } from "./emit-resolver.js";
+import { markSeparateDefault } from "./origin-tags.js";
 
 type Named = (ts.InterfaceDeclaration | ts.ClassDeclaration | ts.FunctionDeclaration) & {
   readonly name: ts.Identifier;
@@ -38,21 +41,15 @@ export function withCompanionExports(
   return belowWhatTheyRead(
     separate.map((s) => exportedByName(factory, checker, s)),
     checker,
-    isEmit(context) ? program.getCompilerOptions() : { isolatedModules: true }
+    // For a compiler that sees one file at a time, a `const enum` is an object.
+    !emitResolverOf(context) || preservesConstEnums(program.getCompilerOptions())
   );
 }
 
-/**
- * Does TypeScript write the JavaScript? If not, the text goes to a compiler that sees one file at a
- * time, like esbuild, for which a `const enum` is an object.
- */
-function isEmit(context: ts.TransformationContext): boolean {
-  // Not in TypeScript's types. `ts.transform` has none.
-  const { getEmitResolver } = context as { getEmitResolver?(): object | undefined };
-  return !!getEmitResolver?.();
-}
-
-function asDefault(factory: ts.NodeFactory, name: ts.Identifier, from: ts.Statement): ts.Statement {
+/** `export { Point as default }`, for the `export default` of `declarations`. */
+function asDefault(factory: ts.NodeFactory, declarations: readonly Named[]): ts.Statement {
+  const from = declarations[declarations.length - 1];
+  const { name } = from;
   // The emit asks what the source's `name` is: it exports a function before the rest.
   const local = ts.setOriginalNode(factory.createIdentifier(name.text), name);
   const specifier = factory.createExportSpecifier(false, local, "default");
@@ -61,6 +58,7 @@ function asDefault(factory: ts.NodeFactory, name: ts.Identifier, from: ts.Statem
     false,
     factory.createNamedExports([specifier])
   );
+  markSeparateDefault(made, declarations);
   return ts.setSourceMapRange(made, ts.getSourceMapRange(from));
 }
 
@@ -95,7 +93,7 @@ function separateDefaultExport(
     }
     if (!defaults.includes(s as Named)) return [s];
     const declaration = withoutModifiers(factory, s as Named);
-    return s === last ? [declaration, asDefault(factory, last.name, s)] : [declaration];
+    return s === last ? [declaration, asDefault(factory, defaults)] : [declaration];
   });
 }
 
@@ -162,7 +160,7 @@ function exportedByName(
 function belowWhatTheyRead(
   statements: ts.Statement[],
   checker: ts.TypeChecker,
-  options: ts.CompilerOptions
+  keepsConstEnums: boolean
 ): ts.Statement[] {
   const reads = new Map<ts.Statement, Path>();
   for (const s of statements) {
@@ -172,7 +170,7 @@ function belowWhatTheyRead(
   const placed = [...statements];
   // From the last one: each goes right below what it reads, so they keep their order.
   for (const [s, path] of [...reads].reverse()) {
-    for (const source of sourcesOf(path, statements, options)) {
+    for (const source of sourcesOf(path, statements, keepsConstEnums)) {
       const at = placed.indexOf(s);
       const below = placed.indexOf(source);
       if (below > at) placed.splice(below, 0, ...placed.splice(at, 1));
@@ -211,47 +209,46 @@ function within(path: Path | undefined, member: ts.MemberName): Path | undefined
 function sourcesOf(
   path: Path,
   statements: readonly ts.Statement[],
-  options: ts.CompilerOptions
+  keepsConstEnums: boolean
 ): ts.Statement[] {
-  const source = statements.find((s) => makesValue(s, path, options));
+  const source = statements.find((s) => makesValue(s, path, keepsConstEnums));
   if (!source) return [];
   const from = ts.isImportEqualsDeclaration(source) && pathOf(source.moduleReference);
   if (!from) return [source];
   const others = statements.filter((s) => s !== source);
-  return [source, ...sourcesOf([...from, ...path.slice(1)], others, options)];
+  return [source, ...sourcesOf([...from, ...path.slice(1)], others, keepsConstEnums)];
 }
 
 /** Is `path` a value once `s` has run? */
-function makesValue(s: ts.Node, path: Path, options: ts.CompilerOptions): boolean {
+function makesValue(s: ts.Node, path: Path, keepsConstEnums: boolean): boolean {
   const [name, ...rest] = path;
   if (ts.isImportEqualsDeclaration(s)) return !s.isTypeOnly && s.name.text === name;
   // The constructor `Point` of a `@derive(Destructure)`. A namespace of that name adds to it.
   if (ts.isFunctionDeclaration(s) && s.body) return rest.length === 0 && s.name?.text === name;
-  if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s, options)) return false;
-  const exported = statementsOf(s).filter(
+  if (!ts.isModuleDeclaration(s) || s.name.text !== name || !isCode(s, keepsConstEnums))
+    return false;
+  const exported = namespaceStatements(s).filter(
     // The `B` of `namespace A.B` has no `export`.
     (inner) => inner === s.body || hasModifier(inner, ts.SyntaxKind.ExportKeyword)
   );
-  return rest.length === 0 || exported.some((inner) => makesValue(inner, rest, options));
+  return rest.length === 0 || exported.some((inner) => makesValue(inner, rest, keepsConstEnums));
 }
 
 /**
  * Is there anything of a statement in the JavaScript? TypeScript has the same answer
  * (`isInstantiatedModule`), but only for the source, and not for what the macros made.
  */
-function isCode(s: ts.Node, options: ts.CompilerOptions): boolean {
+function isCode(s: ts.Node, keepsConstEnums: boolean): boolean {
   if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return false;
   if (hasModifier(s, ts.SyntaxKind.DeclareKeyword)) return false;
   if (ts.isEnumDeclaration(s) && hasModifier(s, ts.SyntaxKind.ConstKeyword)) {
-    const { preserveConstEnums, isolatedModules, verbatimModuleSyntax } = options;
-    return !!(preserveConstEnums || isolatedModules || verbatimModuleSyntax);
+    return keepsConstEnums;
   }
   if (ts.isImportEqualsDeclaration(s)) return hasModifier(s, ts.SyntaxKind.ExportKeyword);
-  return !ts.isModuleDeclaration(s) || statementsOf(s).some((inner) => isCode(inner, options));
-}
-
-function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
-  return ts.canHaveModifiers(node) && !!node.modifiers?.some((m) => m.kind === kind);
+  return (
+    !ts.isModuleDeclaration(s) ||
+    namespaceStatements(s).some((inner) => isCode(inner, keepsConstEnums))
+  );
 }
 
 function isDefaultExport(s: ts.Statement): boolean {

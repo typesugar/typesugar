@@ -137,6 +137,7 @@ export {
   type LeftAsMethod,
 } from "./left-method-calls.js";
 export type { ErrorsIfOptional } from "./structural-uses.js";
+export { emitResolverOf, type EmitResolver } from "./emit-resolver.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function

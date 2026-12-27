@@ -6,7 +6,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import { isProjectSource } from "@typesugar/core";
-import { namesOfDerivedValues, usesDerivedValue } from "@typesugar/macros";
+import { usesDerivedValue } from "@typesugar/macros";
 
 /**
  * The files (absolute paths) whose errors TypeScript can't tell from the source as written: those
@@ -17,13 +17,10 @@ import { namesOfDerivedValues, usesDerivedValue } from "@typesugar/macros";
  * All files, if one of these declares something that others see without an import.
  */
 export function filesWithDerivedValues(program: ts.Program): ReadonlySet<string> {
-  const names = namesOfDerivedValues(program);
-  if (names.size === 0) return new Set();
-  const checker = program.getTypeChecker();
   const project = program.getSourceFiles().filter((file) => isOfProject(program, file));
-  const found = new Set(project.filter((file) => usesDerivedValue(checker, file, names)));
+  const found = new Set(project.filter((file) => usesDerivedValue(program, file)));
   if (found.size === 0) return new Set();
-  const importers = importersOf(checker, project);
+  const importers = importersOf(program.getTypeChecker(), project);
   // Those added on the way are looked at as well.
   for (const file of found) {
     for (const importer of importers.get(file) ?? []) found.add(importer);

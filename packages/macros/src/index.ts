@@ -276,6 +276,7 @@ export {
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
+  isTypeDeclaration,
 } from "./instance-scanner.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
@@ -480,17 +481,15 @@ export {
   createJSDocDeriveImportRule,
   createLabelImportRule,
   createExtensionImportRule,
-  generatedValueNames,
+  operatorTypeclassesIn,
+  comprehensionBindSource,
+} from "./diagnostic-suppression-rules.js";
+export {
   isDerivedValueExport,
   isDerivedValueName,
   isDerivedValueSymbol,
-  isInstantiatedModule,
-  namesOfDerivedValues,
-  operatorTypeclassesIn,
   usesDerivedValue,
-  statementsOf,
-  comprehensionBindSource,
-} from "./diagnostic-suppression-rules.js";
+} from "./derived-values.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {

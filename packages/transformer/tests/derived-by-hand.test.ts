@@ -870,6 +870,11 @@ export const made = (/*!TS2322 another type*/of: Sized<B> = ofX): Sized<B> => of
 export function get(): Sized<B> { /*!TS2322 another type*/return ofX; }
 export const none = [ofX.none./*!TS2339 another type*/b, summon<Sized<typeof x>>().none./*!TS2339 another type*/b];
 export const right = [summon<Sized<B>>().fits(b, b), fits(b, b), fits(b, b, sizedB), extend(b).fits(b), sizedB.none.b];
+export { ofX };
+`,
+  // The macros leave this one as it is.
+  "given-far.ts": `import { ofX, type B, type Sized } from "./given-with-type.js";
+export const /*!TS2322 another type*/assigned: Sized<B> = ofX;
 `,
   // Errors at one place of three files.
   "place-one.ts": `import { W } from "./unfit.js";

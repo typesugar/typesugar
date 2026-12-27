@@ -36,21 +36,16 @@ import { VirtualCompilerHost } from "./virtual-host.js";
 import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
-import {
-  captureMacroReferencedImports,
-  withoutMacroReferencedImports,
-} from "./unused-import-diagnostics.js";
+import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { filesWithDerivedValues } from "./derived-files.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
 import {
-  type BlindSpots,
-  checkSource,
+  checkAsWritten,
+  errorsOfDiscardedCode,
   expandedCheckRegions,
   filterByRules,
   mapDeclarationErrors,
   needsExpansion,
-  notReportedAsWritten,
-  onlyBlindSpots,
   type SourceErrors,
 } from "./strict-check.js";
 import {
@@ -115,19 +110,16 @@ import { formatChangedStatements, formatExpansions } from "./expansion-view.js";
 import {
   checkExpandedProgram,
   copyCompilerOptions,
-  ensureTypeRewriteProviders,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
 } from "@typesugar/transformer-core";
 import {
-  filterDiagnostics,
   getDiagnosticSuppressionRules,
   setDiagnosticSuppressionAuditMode,
   profiler,
   PROFILING_ENABLED,
   config as typesugarConfig,
   collectFileDependencies,
-  withoutUsedDirectives,
   TS9224,
   TS9706,
   TS9232,
@@ -764,7 +756,7 @@ function build(options: CliOptions): void {
   // Register built-in diagnostic suppression rules (same as language service
   // for consistency). The expanded check registers none: it reads them only
   // for A's errors in code a macro discarded (policy 8), and registers them
-  // then (filterByRules).
+  // then (errorsOfDiscardedCode).
   if (!expandedMode) registerCliDiagnosticSuppressionRules();
 
   // A tsconfig with `noEmit` makes `build` a check: program.emit() would be a
@@ -904,23 +896,11 @@ function build(options: CliOptions): void {
   // checked against their typeclass only in the expansion
   // (`instanceRegions`).
   const suppressed: Array<{ diagnostic: ts.Diagnostic; rule: string }> = [];
-  const filterTsDiagnostics = (raw: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] => {
-    if (getDiagnosticSuppressionRules().length === 0) return raw;
-    // `check` filters before anything is expanded: register what the
-    // TypeRewriteAssignment rule matches against first.
-    ensureTypeRewriteProviders();
+  const filterTsDiagnostics = (raw: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
     // No "start < 0" catch: the transform no longer strips positions off the
     // program's own nodes (audit/FABLE-AUDIT-2026-11.md F20), so the checker
     // is safe to use after emit.
-    const checker = program.getTypeChecker();
-    return filterDiagnostics(
-      raw,
-      checker,
-      (fn) => program.getSourceFile(fn),
-      { program },
-      (diagnostic, rule) => suppressed.push({ diagnostic, rule })
-    );
-  };
+    filterByRules(raw, program, (diagnostic, rule) => suppressed.push({ diagnostic, rule }));
 
   let foundDerived: ReadonlySet<string> | undefined;
   const derivedFiles = () => (foundDerived ??= filesWithDerivedValues(program));
@@ -936,6 +916,8 @@ function build(options: CliOptions): void {
   // Import bindings only the expansion references, whose unused-import
   // diagnostics are dropped (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReferencedImports>();
+  const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
+    withoutUsedByMacros(ds, macroReferenced);
   if (noEmit || declarationOnly || makeProgram) {
     // `check`, or the project's TypeScript writes: program.emit() is a no-op under noEmit, so the macro
     // transformer would never run and macro errors would go unreported.
@@ -959,10 +941,7 @@ function build(options: CliOptions): void {
       expandedSources.set(f, file);
     }
     profiler.end("cli.build.checkExpand");
-    tsDiagnostics = withoutMacroReferencedImports(
-      withoutUsedDirectives(tsDiagnostics),
-      macroReferenced
-    );
+    tsDiagnostics = tidy(tsDiagnostics);
   } else {
     profiler.start("cli.build.emit");
     const writeNow: ts.WriteFileCallback = (...args) => host.writeFile(...args);
@@ -981,10 +960,7 @@ function build(options: CliOptions): void {
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
-    tsDiagnostics = withoutMacroReferencedImports(
-      withoutUsedDirectives(filterTsDiagnostics(aRawDiagnostics)),
-      macroReferenced
-    );
+    tsDiagnostics = tidy(filterTsDiagnostics(aRawDiagnostics));
   }
 
   stopIfUnanswered(...programs);
@@ -1047,7 +1023,7 @@ function build(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => filterByRules(ds, program),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
       makeProgram: makeProgram && ((request) => (program7 = makeProgram(request))),
     });
     if (program7) programs.push(program7.program);
@@ -1086,8 +1062,9 @@ function build(options: CliOptions): void {
     // expansion's `satisfies`). Their files' expanded programs are checked
     // by the same checker, filtered by the rules, and what lies inside those
     // regions reported.
-    let strictDiagnostics: ts.Diagnostic[] = [];
-    source = checkSource({
+    profiler.start("cli.build.strictTypecheck");
+    const startedAt = performance.now();
+    const checked = checkAsWritten({
       program,
       host,
       rootNames: config.fileNames,
@@ -1095,32 +1072,20 @@ function build(options: CliOptions): void {
       derivedFiles: derivedFiles(),
       reported: tsDiagnostics,
       suppressed,
-      tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
+      tidy,
+      macroDiagnostics,
+      texts,
     });
-    const { diagnostics: sourceDiagnostics, blindSpots } = source;
-    if (blindSpots.files.size > 0) {
-      profiler.start("cli.build.strictTypecheck");
-      const startedAt = performance.now();
-      const result = checkExpandedProgram({
-        program,
-        host,
-        rootNames: config.fileNames,
-        options: compilerOptions,
-        expanded: expandedSources,
-        key: (f) => path.resolve(f),
-        written: (k) => texts.of(k),
-        ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
-      });
-      strictDiagnostics = result.diagnostics;
-      profiler.end("cli.build.strictTypecheck");
-      if (options.verbose) {
-        console.log(
-          `🧊 Expanded typecheck of ${blindSpots.files.size} file(s): ${result.diagnostics.length} diagnostics in the regions the source check can't see (${(performance.now() - startedAt).toFixed(0)}ms)`
-        );
-      }
+    profiler.end("cli.build.strictTypecheck");
+    source = checked;
+    const inExpansion = source.blindSpots.files.size;
+    if (options.verbose && inExpansion > 0) {
+      console.log(
+        `🧊 Expanded typecheck of ${inExpansion} file(s): ${checked.fromExpansion.length} diagnostics that the source check can't see (${(performance.now() - startedAt).toFixed(0)}ms)`
+      );
     }
     emitDeclarationsUnless(
-      [...sourceDiagnostics, ...strictDiagnostics, ...macroDiagnostics].some(
+      [...checked.written, ...checked.fromExpansion, ...macroDiagnostics].some(
         (d) => d.category === ts.DiagnosticCategory.Error
       )
     );
@@ -1129,16 +1094,12 @@ function build(options: CliOptions): void {
     // rewrites — extension methods, newtype assignment, opaque types).
     // Positions in a comprehension-rewritten file are mapped back to the
     // text as written; the declaration diagnostics are about the expanded
-    // text, which they are positioned in. An error the source as written
-    // already reports is not repeated by the expanded check: not at the same
-    // place, nor with the same message on the same line.
-    const writtenTs = texts.diagnostics(sourceDiagnostics);
-    const writtenMacro = texts.diagnostics(macroDiagnostics);
+    // text, which they are positioned in.
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
-      ...writtenTs,
-      ...notReportedAsWritten(writtenTs, strictDiagnostics),
-      ...writtenMacro,
+      ...checked.written,
+      ...checked.fromExpansion,
+      ...texts.diagnostics(macroDiagnostics),
       ...declarationDiagnostics,
     ]);
   }
@@ -1309,6 +1270,8 @@ function watch(options: CliOptions): void {
   let tsDiagnostics: ts.Diagnostic[] = [];
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReferencedImports>();
+  const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
+    withoutUsedByMacros(ds, macroReferenced);
   const expandedSources = new Map<string, ExpandedCheckFile>();
   // Keeps what the macros reported in a file until it is expanded again.
   const crossFileEmitter = new CrossFileEmitter(() => transformerState.takeDiagnostics());
@@ -1340,71 +1303,69 @@ function watch(options: CliOptions): void {
   };
   /** What TypeScript says in this cycle: of the source, and of the expansion where that can't see. */
   const typeErrors = (program: ts.Program): ts.Diagnostic[] => {
-    if (expandedMode) return [...texts.diagnostics(tsDiagnostics), ...expandedCheck(program)];
-    const { diagnostics, blindSpots } = checkSource({
-      program,
-      host: hostOf(program),
-      expanded: expandedSources,
-      derivedFiles: filesWithDerivedValues(program),
-      reported: tsDiagnostics,
-      suppressed,
-      tidy: (ds) => withoutMacroReferencedImports(withoutUsedDirectives(ds), macroReferenced),
-    });
-    const written = texts.diagnostics(diagnostics);
-    if (blindSpots.files.size === 0) return written;
-    return [...written, ...notReportedAsWritten(written, expandedCheck(program, blindSpots))];
+    const reported = texts.diagnostics(tsDiagnostics);
+    try {
+      if (expandedMode) return [...reported, ...expandedCheck(program)];
+      const { written, fromExpansion } = checkAsWritten({
+        program,
+        host: hostOf(program),
+        expanded: withoutGone(expandedSources, program),
+        derivedFiles: filesWithDerivedValues(program),
+        reported: tsDiagnostics,
+        suppressed,
+        tidy,
+        macroDiagnostics: crossFileEmitter.diagnostics(),
+        texts,
+      });
+      return [...written, ...fromExpansion];
+    } catch (e: unknown) {
+      // Watch keeps running; say what this cycle didn't check.
+      const reason = e instanceof Error ? e.message : String(e);
+      console.error(
+        `🧊 Warning: the check of the expanded code was skipped this cycle — ${reason}`
+      );
+      return reported;
+    }
   };
+  /** Files no longer in the program have no expansion that counts. */
+  const withoutGone = <T>(
+    sources: ReadonlyMap<string, T>,
+    program: ts.Program
+  ): ReadonlyMap<string, T> =>
+    new Map([...sources].filter(([file]) => program.getSourceFile(file) !== undefined));
   /** Every file as `program` read it (preprocessed), so that another program reuses its SourceFiles. */
   const hostOf = (program: ts.Program): ts.CompilerHost => {
     const host = createProjectHost(program.getCompilerOptions());
     host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
     return host;
   };
-  const expandedCheck = (program: ts.Program, blindSpots?: BlindSpots): ts.Diagnostic[] => {
-    // --check=expanded: the whole program expanded now, as `check` does, not
-    // the builder's emit-time expansions. Those exist only for files it
-    // re-emitted (none under noEmit, none when noEmitOnError skips the
-    // emit), and a file it didn't re-emit keeps a stale expansion (a
-    // specialised copy of a function another file changed).
+  /**
+   * --check=expanded: the whole program expanded now, as `check` does, not the builder's emit-time
+   * expansions. Those exist only for files it re-emitted (none under noEmit, none when noEmitOnError
+   * skips the emit), and a file it didn't re-emit keeps a stale expansion (a specialised copy of a
+   * function another file changed).
+   */
+  const expandedCheck = (program: ts.Program): ts.Diagnostic[] => {
     let sources = expandedSources;
     let macroDiagnostics: ts.Diagnostic[] = [];
-    if (expandedMode && currentTransformerFactory) {
+    if (currentTransformerFactory) {
       transformerState.takeDiagnostics();
       sources = expandProgramSources(program, currentTransformerFactory);
       macroDiagnostics = transformerState.takeDiagnostics();
       report(macroDiagnostics.filter((d) => !d.file));
     }
-    // Files no longer in the program have no expansion that counts.
-    const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    const host = hostOf(program);
-    try {
-      const startedAt = performance.now();
-      const result = checkExpandedProgram({
-        program,
-        host,
-        expanded: input,
-        key: (f) => path.resolve(f),
-        written: (k) => texts.of(k),
-        ...(blindSpots
-          ? onlyBlindSpots(blindSpots, program, crossFileEmitter.diagnostics())
-          : {
-              macroDiagnostics: macroDiagnostics.filter((d) => d.file),
-              filterDiscarded: (ds: readonly ts.Diagnostic[]) => filterByRules(ds, program),
-            }),
-      });
-      if (!blindSpots && options.verbose) {
-        reportExpandedCheckSummary(result, performance.now() - startedAt);
-      }
-      return result.diagnostics;
-    } catch (e: unknown) {
-      // Watch keeps running; say what this cycle didn't check.
-      console.error(
-        `🧊 Warning: the expanded type check was skipped this cycle — ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-      return [];
-    }
+    const startedAt = performance.now();
+    const result = checkExpandedProgram({
+      program,
+      host: hostOf(program),
+      expanded: withoutGone(sources, program),
+      key: (f) => path.resolve(f),
+      written: (k) => texts.of(k),
+      macroDiagnostics: macroDiagnostics.filter((d) => d.file),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
+    });
+    if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
+    return result.diagnostics;
   };
 
   // Files the macros read (includeStr, comptime fs, schema providers) are
@@ -1533,12 +1494,10 @@ function watch(options: CliOptions): void {
       (file) => ts.transform(file, transformers, projectOptions).dispose(),
       ({ fileName }) => expandedSources.has(path.resolve(fileName))
     );
-    const isLive = ([name]: [string, unknown]) => program.getSourceFile(name) !== undefined;
-    const expanded = new Map([...expandedSources].filter(isLive));
     let program7: ProgramOf7 | undefined;
     const startedAt = performance.now();
-    const expandedHost = createProjectHost(projectOptions);
-    expandedHost.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
+    const expandedHost = hostOf(program);
+    const expanded = withoutGone(expandedSources, program);
     const result = checkExpandedProgram({
       program,
       host: expandedHost,
@@ -1546,7 +1505,7 @@ function watch(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => texts.of(k),
       macroDiagnostics: crossFileEmitter.diagnostics(),
-      filterDiscarded: (ds) => filterByRules(ds, program),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
       makeProgram: (request) => (program7 = makeProgram!(request)),
     });
     if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
@@ -1596,27 +1555,17 @@ function watch(options: CliOptions): void {
       // check at the end of the cycle reports A's syntax errors and B's.
       const isConfigError = currentProgram?.getConfigFileParsingDiagnostics().includes(diagnostic);
       if (expandedMode && !isConfigError) return;
-      // Filter through diagnostic suppression rules before reporting. This
-      // runs after emit; the transform leaves the program's own nodes intact
+      // This runs after emit; the transform leaves the program's own nodes intact
       // (audit/FABLE-AUDIT-2026-11.md F20 — it used to strip their positions,
       // and this caught the checker's "start < 0"), so the checker is safe.
-      if (currentProgram && getDiagnosticSuppressionRules().length > 0) {
-        const program = currentProgram;
-        const filtered = filterDiagnostics(
-          [diagnostic],
-          program.getTypeChecker(),
-          (fn) => program.getSourceFile(fn),
-          { program },
-          (hidden, rule) => suppressed.push({ diagnostic: hidden, rule })
-        );
-        if (filtered.length === 0) return;
-      }
+      const filtered = currentProgram
+        ? filterByRules([diagnostic], currentProgram, (hidden, rule) =>
+            suppressed.push({ diagnostic: hidden, rule })
+          )
+        : [diagnostic];
       // Reported after the emit, so the expansion's imports are known, and
       // the directives that accepted a macro's error.
-      const kept = withoutMacroReferencedImports(
-        withoutUsedDirectives([diagnostic]),
-        macroReferenced
-      );
+      const kept = tidy(filtered);
       // One without a file can be the last before the process ends ("Cannot read file").
       if (diagnostic.file) tsDiagnostics.push(...kept);
       else report(kept);

@@ -1,9 +1,14 @@
 /**
- * Where derives are switched off, read from the declaration's own file.
+ * Where a derive makes something, read from the declaration's own file.
  */
 
 import * as ts from "typescript";
-import { ResolutionScopeTracker, isInOptedOutScope, scanImportsForScope } from "@typesugar/core";
+import {
+  ResolutionScopeTracker,
+  isInDeclaration,
+  isInOptedOutScope,
+  scanImportsForScope,
+} from "@typesugar/core";
 
 const scopeByFile = new WeakMap<ts.SourceFile, ResolutionScopeTracker>();
 
@@ -26,4 +31,12 @@ export function isDeriveOff(decl: ts.Node): boolean {
   return (
     isInOptedOutScope(file, decl, scope, "derive") || isInOptedOutScope(file, decl, scope, "macros")
   );
+}
+
+/**
+ * Do the derives on `decl` make values? Not where they are off, and not in a `.d.ts` or a `declare
+ * namespace`, for which no JavaScript is written: a `.d.ts` declares what they made.
+ */
+export function isDeriveExpanded(decl: ts.Node): boolean {
+  return !isInDeclaration(decl) && !isDeriveOff(decl);
 }

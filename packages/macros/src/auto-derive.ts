@@ -2638,7 +2638,7 @@ export function makePrimitiveChecker(
 
 // The functions of each instance are written as methods, `show(a: T) { ... }`. TypeScript compares a
 // method's parameters both ways, as those of `Show<T>` itself, but those of a function in a property one
-// way: with those, `class Dog extends Animal` with a derived `Eq` on both was an error (TS2417).
+// way: with those, `class Dog extends Animal` with a derived `Eq` on both would be an error (TS2417).
 
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {

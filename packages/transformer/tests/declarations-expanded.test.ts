@@ -400,6 +400,29 @@ export const isUser = is<User>();
       expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
     });
 
+    it("returns none for an import that only the expansion uses", () => {
+      const dir = makeProject(
+        { outDir: "out", noUnusedLocals: true },
+        {
+          "src/point.ts": `import type { Eq } from "typesugar";
+export interface Point { x: number }
+/** @impl Eq<Point> */
+export const eqPoint: Eq<Point> = {
+  equals: (a, b) => a.x === b.x,
+  notEquals: (a, b) => a.x !== b.x,
+};
+`,
+          "src/index.ts": `import { summon, type Eq } from "typesugar";
+import { eqPoint, type Point } from "./point.js";
+export const eq = summon<Eq<Point>>();
+`,
+        }
+      );
+      const { diagnostics, files } = emitDeclarations({ cwd: dir });
+      expect(diagnostics).toEqual([]);
+      expect(files).toHaveLength(2);
+    });
+
     it("returns errors that only the expansion shows", () => {
       const POINT = `import type { Eq } from "typesugar";
 /** @derive(Eq) */

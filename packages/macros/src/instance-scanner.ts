@@ -26,12 +26,11 @@ import {
   deriveMacroAt,
   isJSDocTagAtLineStart,
   deriveNamesOf,
-  isInDeclaration,
   isSyntheticNode,
   recordUndo,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
-import { isDeriveOff } from "./derive-opt-out.js";
+import { isDeriveExpanded, isDeriveOff } from "./derive-opt-out.js";
 import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
 import {
   unresolvedTagMessage,
@@ -1373,7 +1372,10 @@ function exportedOfItsFile(specifier: ts.ExportSpecifier): readonly ts.Declarati
   }).get(nameExported(specifier));
 }
 
-type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
+export type TypeDeclaration =
+  | ts.InterfaceDeclaration
+  | ts.ClassDeclaration
+  | ts.TypeAliasDeclaration;
 
 /** Is it a declaration that `@derive` can stand on? */
 export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
@@ -1433,7 +1435,7 @@ function deriveCompanionInstances(
   if (names.length === 0) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
   // The derive makes nothing there.
-  if (!inDeclarationFile && (isInDeclaration(decl) || isDeriveOff(decl))) return [];
+  if (!inDeclarationFile && !isDeriveExpanded(decl)) return [];
   let forType: ts.Type | undefined;
   try {
     forType = typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
