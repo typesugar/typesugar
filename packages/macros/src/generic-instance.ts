@@ -68,14 +68,11 @@ function firstArgument(written: ts.TypeNode, rest: readonly ts.Type[]): ts.TypeN
   return written.typeArguments?.length === rest.length + 1 ? written.typeArguments[0] : written;
 }
 
-/** Can everything be assigned to it? `unknown`, `object`, `{}` and `Object` say nothing about a type. */
+/** Does nearly every type meet it? `unknown` and `{}` take a string as well as a number. */
 function saysNothing(checker: ts.TypeChecker, bound: ts.Type): boolean {
-  const { Any, Unknown, NonPrimitive, Object: ObjectType } = ts.TypeFlags;
-  const everyday = [checker.getStringType(), checker.getNumberType()];
-  return membersOf(bound).some(
-    (t) =>
-      t.flags & (Any | Unknown | NonPrimitive) ||
-      (t.flags & ObjectType && everyday.every((some) => checker.isTypeAssignableTo(some, t)))
+  const unlike = [checker.getStringType(), checker.getNumberType()];
+  return membersOf(bound).some((t) =>
+    unlike.every((other) => checker.isTypeAssignableTo(other, t))
   );
 }
 

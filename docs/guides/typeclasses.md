@@ -324,7 +324,9 @@ export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
 }
 ```
 
-The bound has to say something. `S` alone, `S extends object` and `S extends {}` would fit nearly everything, so they are TS9012. Any instance for a type that has a name is a better match than one for a bound, and a narrower bound is a better match than a wider one.
+The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. A value of type `any` or `never` meets no bound.
+
+An instance for a bound covers its types, as `Eq<string>` covers `"a"`. So one for the type itself comes before it, and a narrower bound comes before a wider one. A bound can also be narrower than the type of another instance: for a `UserId`, which is a string, `S extends UserId` comes before `Eq<string>`.
 
 Another instance can't ask for one of several types yet: `K` of a `Map<K, V>` can need an `Eq<K>`, but not a `Lookup<…>`.
 
@@ -343,7 +345,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 
 `summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule. For a method it also holds [between typeclasses](./extension-methods.md#two-typeclasses-with-a-method-of-one-name) that both have one of that name.
 
-1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one, and one for every type under a bound (`S extends ZodType`) comes last. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
+1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
 2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
 3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
 

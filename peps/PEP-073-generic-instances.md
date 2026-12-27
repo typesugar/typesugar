@@ -203,7 +203,7 @@ A concrete instance fits its own type, and also **covers** two kinds of others:
 
 ### Which one wins
 
-1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse. With a typeclass of several types, `Conv<A, B>`, an instance is better if it is at least as good for every type and better for one.
+1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse. An instance for a bound covers what meets it, and is as general as the bound (PEP-076). With a typeclass of several types, `Conv<A, B>`, an instance is better if it is at least as good for every type and better for one.
 2. **If neither matches better, the nearest**, by the list above.
 3. **If they are equally near, TS9052**, which names both.
 
@@ -365,7 +365,7 @@ Two types are refused, each with an error that names the field:
 
 ### Left out
 
-- Type constructors (`Monad<OptionT<M>>`) and typeclasses with several parameters.
+- Type constructors (`Monad<OptionT<M>>`) and, until PEP-076, typeclasses with several parameters.
 - `a.equals(b)` on a `Set` or a `Date`, which is TS2339 even with an instance.
 
 ## Errors

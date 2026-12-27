@@ -67,12 +67,12 @@ export function instanceForMethod(
 }
 
 function matchOfResult(ctx: MacroContext, { found, failure }: ForArguments): Match | undefined {
-  if (found) return matchOf(found);
+  if (found) return matchOf(ctx, found);
   if (!failure) return undefined;
   const [step] = failure.steps;
   const sought = step?.sought ?? failure.sought;
   const instance = step?.by ?? instanceOf(failure);
-  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: 3 });
+  return instance && matchOf(ctx, fittingFor(ctx, sought, instance) ?? { instance, fit: 3 });
 }
 
 /** The instance that `failure` is about. */
@@ -105,7 +105,7 @@ export function bestMethods<T extends FromTypeclass>(
 ): readonly T[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
-    const best = bestOf(ctx, fitting, matchAmongTypeclasses);
+    const best = bestOf(fitting, matchAmongTypeclasses);
     return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.

@@ -549,7 +549,7 @@ instances for its parameters. So the function has to meet these rules:
   \`eqBox<A, B>(E: Eq<B>): Eq<Box<A>>\` nothing says what \`B\` is
 - The return type is for a named type, an array or a tuple, or for a type parameter
   with a bound, \`S extends ZodType\`. \`Eq<A>\` would fit every type, as would a bound
-  like \`object\`, and \`Eq<{ v: A }>\` has no name to find it by. Nor has the \`A | null\` in
+  like \`{}\`, and \`Eq<{ v: A }>\` has no name to find it by. Nor has the \`A | null\` in
   \`Eq<Pair<A, A | null>>\`: give it one, as in \`type Maybe<A> = A | null\`
 - It isn't for a union with \`null\` or \`undefined\`, which TypeScript merges with that
   of an optional field

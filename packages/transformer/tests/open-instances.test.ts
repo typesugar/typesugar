@@ -13,7 +13,7 @@ import {
   typecheck,
 } from "./external-types-harness.js";
 
-const KINDS = `import { type Eq, implicit } from "typesugar";
+const KINDS = `import { type Eq, implicit, type Implicit } from "typesugar";
 export abstract class Kind<T> { declare readonly out: T; abstract read(value: unknown): T }
 export class Str extends Kind<string> { read(value: unknown): string { return "" + value; } }
 export class Loud extends Str { loud = true; }
@@ -23,11 +23,11 @@ export class List<T> extends Kind<T[]> {
 }
 export type Out<S extends Kind<unknown>> = S["out"];
 /** @typeclass */ export interface Schema<S, A> { parse(schema: S, value: unknown): A; readonly by: string }
-export function by<S, A>(schema: S, S: Schema<S, A> = implicit()): string { return S.by; }
+export function by<S, A>(schema: S, S: Implicit<Schema<S, A>> = implicit()): string { return S.by; }
 /** @typeclass */ export interface MapLike<M, K, V> { get(m: M, key: K): V | undefined; same(a: K, b: K): boolean }
-export function lookUp<M, K, V>(m: M, key: K, ML: MapLike<M, K, V> = implicit()): V | undefined { return ML.get(m, key); }
+export function lookUp<M, K, V>(m: M, key: K, ML: Implicit<MapLike<M, K, V>> = implicit()): V | undefined { return ML.get(m, key); }
 /** @typeclass */ export interface Convert<A, B> { convert(a: A): B }
-export function convert<A, B>(a: A, C: Convert<A, B> = implicit()): B { return C.convert(a); }
+export function convert<A, B>(a: A, C: Implicit<Convert<A, B>> = implicit()): B { return C.convert(a); }
 `;
 const INSTANCES = `import type { Eq } from "typesugar";
 import type { Convert, Kind, MapLike, Out, Schema } from "./kinds.js";
@@ -118,12 +118,20 @@ export const out = [s.parse(new Str(), 1), l.parse(new List(new Str()), [1, 2]),
     const own = files("");
     const { "kinds.d.ts": kinds, "instances.d.ts": instances } = emitDeclarations(own);
     const main = `${HEAD}export const out = [by(new Str()), summon<MapLike<Map<string, number>, string, number>>().same("a", "a")];`;
-    const lib: Files = { "kinds.d.ts": tagged(kinds), "instances.d.ts": instances };
+    const lib: Files = { "kinds.d.ts": kinds, "instances.d.ts": instances };
     const published = transformAll({ ...lib, "main.ts": main }, ["main.ts"]);
     expect(transformErrors(published)).toEqual({});
     expect(typecheck({ ...lib, ...published.code })).toEqual([]);
     const code = { ...transformAll(own).code, ...published.code };
     expect(run(code, "main.ts", values).out).toEqual(["bound", true]);
+  });
+  it("can be object, for what isn't a primitive", () => {
+    const main = `/** @impl */ function sameRef<S extends object>(): Eq<S> { return { equals: (a, b) => a === b, notEquals: (a, b) => a !== b }; }
+class Id { constructor(readonly id: number) {} }
+const id = new Id(1);
+export const out = [summon<Eq<Id>>().equals(id, id), summon<Eq<Id>>().equals(id, new Id(1))];`;
+    expect(resultOf(main).out).toEqual([true, false]);
+    expect(errorsOf(`${main} summon<Eq<1n | "a">>();`)).toContain("TS9001");
   });
   it("isn't for a type outside it, or one that nothing says", () => {
     expect(errorsOf("summon<Schema<Date, string>>();")).toContain("TS9001");
@@ -158,11 +166,30 @@ export const out = by(new ${made});`;
     expect(transformErrors(transformed)).toEqual({});
     expect(run(transformed.code, "main.ts", values).out).toBe("own");
   });
-  it("comes after one for a wider type", () => {
+  it.each([
+    ["narrower than the type", `S extends "s" | "m"`, `"s"`, "bounded"],
+    ["narrower than the type, for a brand", "S extends Id", "UserId", "bounded"],
+    ["wider than the type", "S extends string | number", `"s"`, "eqString"],
+    ["wider than the type, that is the goal", "S extends string", "string", "eqString"],
+  ])("against one for a wider type, with a bound %s", (_, bound, goal, used) => {
+    const { code } = resultOf(`type Id = string & { readonly __id: true };
+type UserId = Id & { readonly __user: true };
+/** @impl */ function bounded<${bound}>(): Eq<S> { return ${SAME}; }
+export const out = summon<Eq<${goal}>>();`);
+    expect(code).toMatch(new RegExp(`out = .*\\b${used}\\b`));
+  });
+  it("that takes as much as an instance for a wider type is decided by which is nearer", () => {
     const { code } =
-      resultOf(`/** @impl */ function sized<S extends "s" | "m">(): Eq<S> { return ${SAME}; }
-export const out = summon<Eq<"s">>().equals("s", "s");`);
-    expect(code).toMatch(/out = eqString\b/);
+      resultOf(`/** @impl */ function near<S extends string>(): Eq<S> { return ${SAME}; }
+export const out = summon<Eq<"s">>();`);
+    expect(code).toMatch(/out = .*\bnear\b/);
+  });
+  it("comes after a generic one, also where the bound is narrower", () => {
+    const { out } =
+      resultOf(`/** @impl */ function own<T>(): Schema<List<T>, T[]> { return { parse: () => [], by: "own" }; }
+/** @impl */ function near<S extends List<string>>(): Schema<S, string[]> { return { parse: null!, by: "near" }; }
+export const out = by(new List(new Str()));`);
+    expect(out).toBe("own");
   });
   it("that is as near as another is an error", () => {
     const main = `/** @impl */ function one<S extends Str>(): Schema<S, string> { return null!; }
@@ -196,7 +223,6 @@ export const out = [summon<Eq<Post>>().equals({ by: a }, { by: b }), a.equals(b)
       " extends unknown",
       "an instance for every S that extends unknown would fit nearly every type",
     ],
-    [" extends object", "an instance for every S that extends object would"],
     [" extends {}", "an instance for every S that extends {} would"],
     [" extends Object", "an instance for every S that extends Object would"],
     [" extends any", "an instance for every S that extends any would"],
@@ -206,6 +232,3 @@ export const out = [summon<Eq<Post>>().equals({ by: a }, { by: b }), a.equals(b)
     expect(errorsOf(main)).toContain(`[TS9012] This @impl tag can't work: ${why}`);
   });
 });
-
-/** The harness declares what `tsc` would; our builds add the tags (published-implicits.test.ts). */
-const tagged = (dts: string): string => dts.replace(/\b(S|ML|C)\?: /g, "/** @implicit */ $&");

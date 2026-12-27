@@ -59,9 +59,9 @@ import {
   coverOf,
   goalOf,
   hasParameter,
+  constraintOf,
   isForBound,
   isForType,
-  isMoreSpecific,
   isSameType,
   matchHead,
   membersOf,
@@ -81,6 +81,8 @@ export type Place = 1 | 2 | 3 | 4;
 /** An instance, as a file has it. */
 export interface PlacedInstance {
   readonly resolved: ScopeInstance;
+  /** The typeclass that it was looked up for: its own, or one that this extends. */
+  readonly typeclass: TypeclassRef;
   readonly place: Place;
   /** The declaration it stands for: `eqString`'s, for `const eqText: Eq<string> = eqString`. */
   readonly identity: ts.Node | string;
@@ -177,6 +179,7 @@ export function placed(
     (identity ??= origin ? standsFor(ctx, tc, origin) : `${sourceModule}\0${exportName}`);
   return {
     resolved,
+    typeclass: tc,
     place:
       source === "local-scope"
         ? 1
@@ -490,7 +493,7 @@ function coveringOf(
     if (generic) {
       const head = headOf(instance.resolved);
       const isCovered = type && isForBound(head) && bindingsFor(checker, head, type);
-      return isCovered ? [{ instance, fit: 0 }] : [];
+      return isCovered ? [{ instance, fit: 1 }] : [];
     }
     const fit = coverOf(checker, tc, goal, forType, scanWarnings(ctx));
     return fit ? [{ instance, fit }] : [];
@@ -580,15 +583,33 @@ export function fittingInstances(
 
 /** What says which of several instances is used. */
 export interface Match extends Fits {
-  readonly head: InstanceHead;
-  readonly isGeneric: boolean;
+  /** What it is for: its type, or the bound that its types meet. */
+  readonly forType: ts.Type;
+  readonly isAlsoFor: (type: ts.Type) => boolean;
   readonly place: Place;
   readonly identity: ts.Node | string;
 }
 
-export function matchOf({ instance, fit, otherFits }: Fitting): Match {
-  const { resolved, place, identity } = instance;
-  return { fit, otherFits, head: headOf(resolved), isGeneric: !!resolved.generic, place, identity };
+export function matchOf(ctx: MacroContext, { instance, fit, otherFits }: Fitting): Match {
+  const { resolved, typeclass, place, identity } = instance;
+  const head = headOf(resolved);
+  const bound = isForBound(head) ? constraintOf(head.type) : undefined;
+  return {
+    fit,
+    otherFits,
+    forType: bound ? ctx.typeChecker.getTypeFromTypeNode(bound) : head.type,
+    isAlsoFor: (type) => fittingFor(ctx, { typeclass, type }, instance) !== undefined,
+    place,
+    identity,
+  };
+}
+
+/**
+ * Is `a` more specific than `b`? `b` serves what `a` is for too, and not the reverse: `Eq<Pair<A,
+ * string>>` against `Eq<Pair<A, B>>`, and `Eq<S>` for each `S extends UserId` against `Eq<string>`.
+ */
+function isMoreSpecific(a: Match, b: Match): boolean {
+  return b.isAlsoFor(a.forType) && !a.isAlsoFor(b.forType);
 }
 
 /**
@@ -597,19 +618,11 @@ export function matchOf({ instance, fit, otherFits }: Fitting): Match {
  * Several where none is, and those are equally near. The one rule, also for
  * the instances of several typeclasses that have a method of one name.
  */
-export function bestOf<T>(
-  { typeChecker: checker }: MacroContext,
-  all: readonly T[],
-  match: (one: T) => Match
-): readonly T[] {
+export function bestOf<T>(all: readonly T[], match: (one: T) => Match): readonly T[] {
   if (all.length < 2) return all;
   const matches = all.map((one) => ({ one, ...match(one) }));
   const isBeaten = (m: Match): boolean =>
-    matches.some(
-      (o) =>
-        fitsBetter(o, m) ||
-        (o !== m && m.isGeneric && !fitsBetter(m, o) && isMoreSpecific(checker, o.head, m.head))
-    );
+    matches.some((o) => fitsBetter(o, m) || (o !== m && !fitsBetter(m, o) && isMoreSpecific(o, m)));
   const matching = matches.filter((m) => !isBeaten(m));
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
@@ -624,7 +637,7 @@ export function choose(
   ctx: MacroContext,
   fitting: readonly Fitting[]
 ): { best: Fitting; tie?: readonly PlacedInstance[] } {
-  const [best, ...more] = bestOf(ctx, fitting, matchOf);
+  const [best, ...more] = bestOf(fitting, (f) => matchOf(ctx, f));
   return { best, tie: more.length > 0 ? [best, ...more].map((f) => f.instance) : undefined };
 }
 

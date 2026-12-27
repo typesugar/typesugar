@@ -29,10 +29,10 @@ export function goalOf(type: ts.Type): Goal {
 }
 
 /**
- * How well an instance fits: 3 for the type itself, 2 for its enum, 1 for a wider type that covers
- * it, 0 for every type that a bound allows (`S extends ZodType`).
+ * How well an instance fits: for the type itself, for its enum, or for a wider type or a bound
+ * (`S extends ZodType`) that covers it.
  */
-export type Fit = 3 | 2 | 1 | 0;
+export type Fit = 3 | 2 | 1;
 
 /** What each type parameter of a generic instance stands for. */
 export type Bindings = Map<ts.Type, ts.Type>;
@@ -523,12 +523,4 @@ export function coverOf(
     if ((isEnum || isWhole) && onlyTakes(checker, tc)) return isEnum ? 2 : 1;
   }
   return type && isTypeMatch(checker, type, own, onFailure) ? 1 : undefined;
-}
-
-/**
- * Is `a` more specific than `b`? `b` fits the type of `a` too, and not the
- * reverse: `Eq<Pair<A, string>>` against `Eq<Pair<A, B>>`.
- */
-export function isMoreSpecific(checker: ts.TypeChecker, a: InstanceHead, b: InstanceHead): boolean {
-  return !!bindingsFor(checker, b, a.type) && !bindingsFor(checker, a, b.type);
 }

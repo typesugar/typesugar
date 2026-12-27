@@ -344,7 +344,8 @@ export {
   type MethodTypeclasses,
   type Receiver,
 } from "./method-instance.js";
-export type { Place } from "./instance-lookup.js";
+export type { Match, Place } from "./instance-lookup.js";
+export { isSameType } from "./type-matching.js";
 export { askingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {

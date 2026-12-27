@@ -37,6 +37,8 @@ import {
   type MethodInstance,
   type MethodTypeclasses,
   type RewrittenCall,
+  isSameType,
+  type Match,
 } from "@typesugar/macros";
 
 import {
@@ -556,9 +558,14 @@ function derivedMethodInstance(
   const companion = typeDerivesTypeclass(ctx, type, typeclass);
   const path = companion && companionReference(ctx, call, companion);
   if (!path) return undefined;
-  const head = { type, params: [] };
-  const identity = companion.decl;
-  return { typeclass, match: { fit: 3, head, isGeneric: false, place: 1, identity }, ...path };
+  const match: Match = {
+    fit: 3,
+    forType: type,
+    isAlsoFor: (other) => isSameType(ctx.typeChecker, type, other),
+    place: 1,
+    identity: companion.decl,
+  };
+  return { typeclass, match, ...path };
 }
 
 /** A `@derive` companion: the member (`Eq`) of the companion of the type `decl` declares. */
