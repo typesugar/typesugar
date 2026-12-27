@@ -97,7 +97,12 @@ import {
   type ResolutionAttempt,
   type ResolutionTrace,
 } from "@typesugar/core";
-import type { DerivationResult } from "./auto-derive.js";
+import {
+  hasGenericDerivation,
+  tryDeriveForFix,
+  tryDeriveViaGeneric,
+  type DerivationResult,
+} from "./auto-derive.js";
 import type { AmbiguousField, FieldUse } from "./field-instances.js";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
@@ -2607,8 +2612,6 @@ export function summonInstanceExpression(
   // 2. Try Scala 3-style derivation via Generic (GenericMeta)
   let derivationResult: DerivationResult;
   try {
-    const { tryDeriveViaGeneric } =
-      require("./auto-derive.js") as typeof import("./auto-derive.js");
     // The type by identity (CLAUDE.md): the symbol `innerType` names here,
     // so a local type shadowing an outer one of the same name is the local
     // one. Not for an instantiation (`Box<number>`), which summon doesn't
@@ -2765,7 +2768,6 @@ function missingInstancesRemedy(
   result: DerivationResult
 ): { help?: string; fix?: DiagnosticFix } {
   if (!result.failedFieldTypes?.length) return {};
-  const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
   return missingInstancesFix(
     ctx,
     typeclass,
@@ -2861,8 +2863,6 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
   outcomes.set(decl, "expanding");
   let ok = true;
   try {
-    const { tryDeriveViaGeneric } =
-      require("./auto-derive.js") as typeof import("./auto-derive.js");
     const subject = derivedSubject(ctx, typeArg.typeArguments[0]);
     ok =
       !subject ||
@@ -3046,8 +3046,6 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  const { tryDeriveViaGeneric, hasGenericDerivation } =
-    require("./auto-derive.js") as typeof import("./auto-derive.js");
   const subject = derivedSubject(ctx, innerType, { at: callExpr, tcName });
   if (!subject) return undefined;
 
@@ -3663,13 +3661,9 @@ export function tryExpandGenericDerive(
   typeName: string,
   node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration
 ): GenericDeriveExpansion | null {
-  // Lazy import to avoid circular dependency at module load time
-  const { hasGenericDerivation: hasGD, tryDeriveViaGeneric: tryGD } =
-    require("./auto-derive.js") as typeof import("./auto-derive.js");
+  if (!hasGenericDerivation(typeclass)) return null;
 
-  if (!hasGD(typeclass)) return null;
-
-  const result = tryGD(ctx, typeclass, typeName, node);
+  const result = tryDeriveViaGeneric(ctx, typeclass, typeName, node);
   if (!result.expression) {
     // A strategy exists but derivation failed: surface WHY (field-by-field
     // trace) instead of returning null, which the caller would report as the

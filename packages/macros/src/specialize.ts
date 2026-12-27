@@ -57,7 +57,24 @@ import {
 } from "@typesugar/core";
 import { HygieneContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
-import * as primitives from "./primitives.js";
+import {
+  eqBigint,
+  eqBoolean,
+  eqNumber,
+  eqString,
+  hashBigint,
+  hashBoolean,
+  hashNumber,
+  hashString,
+  ordBigint,
+  ordBoolean,
+  ordNumber,
+  ordString,
+  showBigint,
+  showBoolean,
+  showNumber,
+  showString,
+} from "./primitives.js";
 import { canChange, constantName, isConstantName } from "./can-change.js";
 
 // ============================================================================
@@ -697,7 +714,13 @@ export function getPrimitiveIntrinsicMethods(dictName: string): DictMethodMap | 
 // isn't available at all degrades to "no intrinsics registered," not a
 // crash that takes down every other export this package provides.
 
-const PRIMITIVE_INTRINSIC_NAME = /^(eq|ord|show|hash)(Number|String|Boolean|Bigint)$/;
+/** Named one by one: with `import * as`, a bundler keeps all of primitives.ts in every program that has `implicit`. */
+const PRIMITIVE_INSTANCES = {
+  number: { eqNumber, ordNumber, showNumber, hashNumber },
+  string: { eqString, ordString, showString, hashString },
+  boolean: { eqBoolean, ordBoolean, showBoolean, hashBoolean },
+  bigint: { eqBigint, ordBigint, showBigint, hashBigint },
+};
 
 const SAFE_GLOBALS = new Set([
   "JSON",
@@ -795,32 +818,30 @@ function loadPrimitiveIntrinsicsFromReflection(): void {
   // function calls, and every OTHER export from this module still loads
   // normally instead of the whole package failing to import.
   try {
-    for (const [dictName, dict] of Object.entries(primitives)) {
-      const match = dictName.match(PRIMITIVE_INTRINSIC_NAME);
-      if (!match || typeof dict !== "object" || dict === null) continue;
+    for (const [brand, instances] of Object.entries(PRIMITIVE_INSTANCES)) {
+      for (const [dictName, dict] of Object.entries(instances)) {
+        const methods = new Map<string, DictMethod>();
+        for (const [methodName, fn] of Object.entries<Function>(dict)) {
+          const node = parseAsStandaloneExpression(fn.toString());
+          if (!node || !ts.isArrowFunction(node)) continue;
+          // Reject destructuring params outright rather than fabricating a
+          // placeholder name that could never be substituted. NOTE: this only
+          // checks `p.name` is a plain identifier — it does NOT reject rest
+          // params or defaulted params (both still have an identifier name),
+          // and a defaulted param's initializer expression is never scanned by
+          // hasOnlySafeFreeIdentifiers (only node.body is). None of the 16 real
+          // primitives use rest/default params today, so this is a latent gap
+          // for a hypothetical future primitives.ts rewrite, not a live one.
+          if (!node.parameters.every((p) => ts.isIdentifier(p.name))) continue;
+          const params = node.parameters.map((p) => (p.name as ts.Identifier).text);
+          if (!hasOnlySafeFreeIdentifiers(node.body, new Set(params))) continue;
 
-      const methods = new Map<string, DictMethod>();
-      for (const [methodName, fn] of Object.entries(dict)) {
-        if (typeof fn !== "function") continue;
-        const node = parseAsStandaloneExpression(fn.toString());
-        if (!node || !ts.isArrowFunction(node)) continue;
-        // Reject destructuring params outright rather than fabricating a
-        // placeholder name that could never be substituted. NOTE: this only
-        // checks `p.name` is a plain identifier — it does NOT reject rest
-        // params or defaulted params (both still have an identifier name),
-        // and a defaulted param's initializer expression is never scanned by
-        // hasOnlySafeFreeIdentifiers (only node.body is). None of the 16 real
-        // primitives use rest/default params today, so this is a latent gap
-        // for a hypothetical future primitives.ts rewrite, not a live one.
-        if (!node.parameters.every((p) => ts.isIdentifier(p.name))) continue;
-        const params = node.parameters.map((p) => (p.name as ts.Identifier).text);
-        if (!hasOnlySafeFreeIdentifiers(node.body, new Set(params))) continue;
+          methods.set(methodName, { node: cloneNodeDeep(node), params });
+        }
 
-        methods.set(methodName, { node: cloneNodeDeep(node), params });
-      }
-
-      if (methods.size > 0) {
-        primitiveIntrinsicRegistry.set(dictName, { brand: match[2].toLowerCase(), methods });
+        if (methods.size > 0) {
+          primitiveIntrinsicRegistry.set(dictName, { brand, methods });
+        }
       }
     }
   } catch {
