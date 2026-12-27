@@ -1584,8 +1584,9 @@ export const TS9234: DiagnosticDescriptor = {
     "This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds",
   explanation: `A par: block combines its binds with the ParCombine instance for their type.
 One is in scope that may be meant for them, but nothing says that it is, so it
-isn't used. A FlatMap instance runs the binds one after another and stops at the
-first failure, so a ParCombine that collects every error has no effect:
+isn't used. The binds are then combined in another way, mostly one after another
+through a FlatMap instance. That stops at the first failure, so a ParCombine that
+collects every error has no effect:
 
   type Result<T, E> = Ok<T> | Err<E>;
   type Checked = Ok<number> | Err<string[]>;
@@ -1626,15 +1627,20 @@ for, so all would fail on it, or go on as if it had succeeded:
   par: { a << Task.load(); b << Task.load(); }   // Task.load(): Loading
   yield: { a + b }
 
-A type that has every member of Task counts as one. Nothing is reported for an
-instance whose tag doesn't say its type (interface TaskF { _tag: "Task" }), nor
-for one for a built-in type: Promise.all takes any value.
+A type that has every member that Task requires counts as one. Not checked are an
+instance for a tag, which doesn't say its type (interface TaskF { _tag: "Task" }),
+one for an alias of an object type, and one for a built-in type: Promise.all
+takes any value.
 
 Fix one of:
 1. Declare the instance for the whole type, with an all that handles each member:
      /** @impl ParCombine<Loading> ... */
 2. Turn the other values into the type that the instance takes, in the bind:
-     a << toTask(Task.load());`,
+     a << toTask(Task.load());
+3. If all already handles more than the type that the instance names, declare it
+   for a tag:
+     interface TaskF { readonly _tag: "Task" }
+     /** @impl ParCombine<TaskF> ... */`,
   seeAlso: "https://typesugar.org/errors/TS9235",
 };
 

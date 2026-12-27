@@ -17,5 +17,5 @@ A bind whose type is an alias:
 
 Two new diagnostics for a `ParCombine` with an `all=`:
 
-- TS9234 (warning): a `par:` block doesn't use a `ParCombine` in scope that may be meant for its binds, so they run one after another and only the first error is kept. It happens with one for a tag, such as `ResultF`, when the binds go by the name of an alias, and with the last case above.
-- TS9235 (error): a bind in `par:` can hold a value that the `ParCombine` isn't for, such as a bind typed `Task<number> | Failed` with a `ParCombine<Task>`. Its `all` crashed on that value, or went on with it as if it had succeeded. Declare the instance for the whole union, or turn the value into a `Task` in the bind. A type that has every member of `Task` counts as one, and nothing changes for `Promise`.
+- TS9234 (warning): a `par:` block doesn't use a `ParCombine` in scope that may be meant for its binds. They are usually chained instead, which keeps only the first error. It happens with one for a tag, such as `ResultF`, when the binds go by the name of an alias, and with the last case above.
+- TS9235 (error): a bind in `par:` can hold a value that the `ParCombine` isn't for, such as a bind typed `Task<number> | Failed` with a `ParCombine<Task>`. Its `all` crashed on that value, or went on with it as if it had succeeded. Declare the instance for the whole union, or turn the value into a `Task` in the bind. A type that has every member that `Task` requires counts as one, and nothing changes for `Promise`.

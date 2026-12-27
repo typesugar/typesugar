@@ -852,15 +852,16 @@ export function warnParCombinePassedOver(
   { brand, type }: BindKind
 ): void {
   if (!type || steps.filter((s) => s.kind === "bind").length < 2) return;
-  const instance = parCombinePassedOver(ctx, brand, type);
-  if (!instance) return;
+  const found = parCombinePassedOver(ctx, brand, type);
+  if (!found) return;
+  const { instance, namedType } = found;
   ctx
     .diagnostic(TS9234)
     .at(at)
     .withArgs({ instance })
     .help(
       `To combine the binds with '${instance}', declare it for their type: ` +
-        `\`@impl ParCombine<${type.aliasSymbol?.name ?? brand}>\`. To run them one after another, write them in \`seq:\`, not in \`par:\`.`
+        `\`@impl ParCombine<${type.aliasSymbol?.name ?? namedType ?? brand}>\`. To run them one after another, write them in \`seq:\`, not in \`par:\`.`
     )
     .emit();
 }
@@ -887,12 +888,15 @@ export function reportBindsNotTaken(
     }
     const parts = type ? partsNotTaken(parCombine, type) : [];
     if (parts.length === 0) continue;
+    // `boolean` is a union of two: `true` and `false`.
+    const { typeChecker: checker } = ctx;
+    const types = parts.map((p) => checker.typeToString(checker.getBaseTypeOfLiteralType(p)));
     ctx
       .diagnostic(TS9235)
       .at(effect)
       .withArgs({
         instance: parCombine.exportName,
-        types: parts.map((part) => `'${ctx.typeChecker.typeToString(part)}'`).join(", "),
+        types: [...new Set(types)].map((name) => `'${name}'`).join(", "),
       })
       .emit();
   }

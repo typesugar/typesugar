@@ -577,7 +577,7 @@ This is how the built-in instances achieve zero-cost output: `par:` over Promise
 
 `all` gets the values of the binds, so the instance has to be for every type that a bind can have. With `@impl ParCombine<Task>`, a bind typed `Task<number> | Failed` is the error TS9235: declare the instance for the union (`type Loading = Task<number> | Failed`, `@impl ParCombine<Loading>`), or turn a `Failed` into a `Task` in the bind.
 
-When an instance with `all=` is in scope for a type that covers the binds', but isn't chosen, the block runs the binds one after another and keeps only the first error. That is the warning TS9234, which says how to have it chosen.
+An instance with `all=` can be in scope without being used: it is for a tag, such as `ResultF`, and the binds go by the name of an alias, or their alias has a `FlatMap` of its own. The binds are then usually chained, which keeps only the first error. The warning TS9234 names the instance and says how to have it used.
 
 ### How It Works Under the Hood
 
