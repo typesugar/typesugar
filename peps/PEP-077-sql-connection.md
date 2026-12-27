@@ -236,7 +236,7 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 | Types `LegacyGet`, `LegacyPut`, `LegacyMeta`, `LegacyRead`, `LegacyWrite`, `LegacySqlRow`, `LegacySqlTypeName`                       | The same names without `Legacy`                       |
 | `SimpleConnectionIO`, `SimpleTransactor`, type `SimpleDbConnection`                                                                  | `ConnectionIO`, `Transactor`, a `Connection` instance |
 
-**Recommendation: yes, in the same release, without a deprecation first.** No guide, README or example names any of them. The two copies have already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` doesn't. `SimpleTransactor` has no transactions. The other answer is to deprecate them now and delete them in 0.7.0, which keeps the older instances findable for one more release.
+**Recommendation: yes, in the same release, without a deprecation first.** No guide or README names any of them; two of sql's own examples do, and would move to the documented names with it. The two copies have already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` doesn't. `SimpleTransactor` has no transactions. The other answer is to deprecate them now and delete them in 0.7.0, which keeps the older instances findable for one more release.
 
 ## Plan
 
