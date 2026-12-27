@@ -1111,33 +1111,24 @@ What differs from running the query with the library itself:
 
 Build the query for the database that the `Transactor` runs on: its placeholders are sent as they are.
 
-Drizzle changes more between the database and your code, and none of that happens here:
+With Drizzle the first of these matters more, because Drizzle converts between the database and your code:
 
-- **Names.** The keys of `select({ … })` aren't in the SQL. A column `full_name` is `full_name`, not
-  `fullName`; `select({ lo: min(a.x), hi: min(b.x) })` gives columns named by the database, which in
-  Postgres are both `min`, so one is lost. Two joined columns with the same name collide too. Name
-  such a column in the SQL: `min(a.x).as("lo")`.
-- **Values.** Drizzle converts a value both when it writes it and when it reads it, and here only the
-  writing happens:
-
-  | Drizzle column                           | What you get                                                                      |
-  | ---------------------------------------- | --------------------------------------------------------------------------------- |
-  | `timestamp()` in Postgres                | **The wrong time**, unless the process runs in UTC: written as UTC, read as local |
-  | `integer({ mode: "timestamp" })`, SQLite | Seconds, a number. `new Date(…)` and `Get.date` take it for milliseconds          |
-  | `integer({ mode: "boolean" })`, SQLite   | `0` or `1`                                                                        |
-  | `text({ mode: "json" })`, SQLite         | The JSON text                                                                     |
-  | `date()` in Postgres                     | A `Date`, not a string                                                            |
-
-  `timestamp({ withTimezone: true })` is right both ways.
-
+- **Names.** Columns have their database names: `full_name`, not `fullName`. Of two with one name, one is
+  lost, as in a join, or `min(a.x)` beside `min(b.x)` in Postgres. Name them in the SQL: `min(a.x).as("lo")`.
+- **Values.** They are written as Drizzle does and read as the driver does. So a `timestamp()` in Postgres,
+  and a `timestamp()` or `datetime()` in MySQL, comes back as **the wrong time** unless the process runs in
+  UTC. In Postgres use `timestamp({ withTimezone: true })`; for MySQL, give the mysql2 pool `timezone: "Z"`.
+  A column with a `mode` comes back as stored: in SQLite, `mode: "timestamp"` is a number of seconds, which
+  `Get.date` takes for milliseconds.
 - **`sql.placeholder(…)`** isn't filled in, so the program fails. Put the value itself in the query.
-- **`db.query.….findMany()`** gives its nested rows as JSON arrays, by position. Run those with Drizzle.
+- **`db.query.….findMany()`** gives nested rows as JSON arrays, by position. Run those with Drizzle.
 
 ### Another Library
 
 Write the instance:
 
 ```typescript
+import type { Knex } from "knex";
 import type { Queryable } from "@typesugar/sql";
 
 const knexQuery: Queryable<Knex.QueryBuilder> = {
@@ -1160,8 +1151,7 @@ To run a typesugar fragment through another library, hand over its SQL text
 `fragment.render("mysql")` for `?`) and `fragment.values`. Kysely's and
 Drizzle's `sql.raw(...)` take a single string, so they would drop the
 parameters and leave the placeholders unbound; use an API that takes text plus
-parameters instead (for Kysely, `CompiledQuery.raw(text, parameters)`), or the
-[`Queryable`](#queryable-queries-from-other-libraries) route above.
+parameters instead (for Kysely, `CompiledQuery.raw(text, parameters)`).
 
 ## Macro Features
 

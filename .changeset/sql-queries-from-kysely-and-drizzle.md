@@ -12,9 +12,8 @@ ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQ
 
 For Drizzle, pass `query.toSQL()` and `drizzleQuery` from `@typesugar/sql/drizzle`. [The guide](https://github.com/typesugar/typesugar/blob/main/docs/guides/sql.md#queryable-queries-from-other-libraries) says what differs from running the query with the library itself.
 
-An instance of `Queryable` now gives the SQL, `toSql(query): { sql, params }`, and the `Transactor` runs it. Deprecated, gone in typesugar 0.7.0: `QueryableCompanion.make(execute)`, whose instance ran the query itself. It works as before until then, with two changes to its types:
+An instance of `Queryable` now gives the SQL, `toSql(query): { sql, params }`, and the `Transactor` runs it. Deprecated, gone in typesugar 0.7.0: `QueryableCompanion.make(execute)`, whose instance ran the query itself. It works as before until then, with three changes to types:
 
 - A `Queryable` written as an object, without `make`, needs `toSql` now.
-- `execute` is optional on `Queryable<Q>`, so `instance.execute(query, conn)` doesn't compile on a value annotated with that type. Leave the annotation out, or run the query with `ConnectionIO.fromQueryable`.
-
-`ConnectionIO.fromQueryable` gives `ConnectionIO<SqlRow[]>` unless you name another type; it was `ConnectionIO<unknown>`, and still is for an instance that `make` gave.
+- `Queryable<Q>` no longer has `execute`, so `instance.execute(query, conn)` doesn't compile on a value annotated with that type. Leave the annotation out, or run the query with `ConnectionIO.fromQueryable`.
+- `ConnectionIO.fromQueryable` gives `ConnectionIO<SqlRow[]>` unless you name another type; it was `ConnectionIO<unknown>`. It still is for an instance from `make`, if that isn't annotated as `Queryable<Q>`.
