@@ -8,6 +8,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { defineAttributeMacro, defineLabeledBlockMacro, globalRegistry } from "@typesugar/core";
+import "@typesugar/contracts/macros";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const INSTANCE = `
@@ -103,6 +104,54 @@ describe("a macro that is a member of an exported object", () => {
     expect(transformErrors(t)).toEqual({});
     expect(t.code["main.ts"]).toContain(`export const g = "off";`);
   });
+});
+
+describe("a decorator through a namespace", () => {
+  const code = (name: string, imports: string) => ({
+    "main.ts": `${imports}
+@${name}((self) => self.balance >= 0, "never negative")
+export class Account { constructor(public balance: number) {} take(n: number) { this.balance -= n; } }
+`,
+  });
+
+  it("is the macro, as through a named import", () => {
+    const byName = transformAll(
+      code("invariant", `import { invariant } from "@typesugar/contracts";`)
+    );
+    const through = transformAll(code("C.invariant", `import * as C from "@typesugar/contracts";`));
+    expect(transformErrors(through)).toEqual({});
+    expect(through.code["main.ts"]).toContain("never negative");
+    expect(through.code["main.ts"]).not.toContain("@C.");
+    expect(through.code["main.ts"].replace(/^import .*$/gm, "")).toBe(
+      byName.code["main.ts"].replace(/^import .*$/gm, "")
+    );
+  });
+
+  it("is TypeScript's own for a member that has a macro's name", () => {
+    const t = transformAll({
+      "main.ts": `import { invariant } from "@typesugar/contracts";
+const mine = { invariant: (target: unknown) => {}, derive: (of: string) => (target: unknown) => {} };
+@mine.invariant
+@mine.derive("Eq")
+export class Account {}
+`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain(
+      '@mine.invariant\n@mine.derive("Eq")\nexport class Account'
+    );
+  });
+});
+
+it("a value of the file's own named `macro` keeps its members", () => {
+  const t = transformAll({
+    "main.ts": `import { comptime } from "typesugar";
+const macro = { comptime: (f: () => number) => f() + 1 };
+export const r = [comptime(() => 1), macro.comptime(() => 1)];
+`,
+  });
+  expect(transformErrors(t)).toEqual({});
+  expect(run(t.code, "main.ts").r).toEqual([1, 2]);
 });
 
 describe("the import that brought a macro in, once every use has expanded", () => {

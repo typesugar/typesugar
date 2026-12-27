@@ -225,8 +225,9 @@ function receiverOwnMember(
   // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
   // union only has the properties of ALL its members, so `bind` was "not
   // native" and the call was offered to every import's `.bind`.
+  // `ops.save(1)` of an `ops: Record<string, F>` calls the entry `save`.
   const { checker, sourceFile } = env;
-  let own: ts.Symbol | undefined;
+  let own: ReturnType<typeof ownMember>;
   try {
     own = ownMember(checker, receiverType, methodName);
   } catch {
@@ -234,7 +235,7 @@ function receiverOwnMember(
     // property table is the same question without it (no degradation).
     own = receiverType.getProperty(methodName);
   }
-  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
+  const hasNativeMember = own !== undefined && !isStub(own);
   let hasNativeMethod = false;
   if (own && hasNativeMember) {
     try {
@@ -252,20 +253,42 @@ function receiverOwnMember(
   return { hasNativeMember, hasNativeMethod };
 }
 
-function ownMember(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Symbol | undefined {
-  return checker.getPropertyOfType(checker.getApparentType(checker.getNonNullableType(type)), name);
+/**
+ * The member `name` of a value of `type`: its symbol, or the index signature that gives it. One of
+ * `Record<string, number>` gives no member that a call could mean, and stops no extension.
+ */
+function ownMember(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  name: string
+): ts.Symbol | ts.IndexInfo | undefined {
+  const apparent = checker.getApparentType(checker.getNonNullableType(type));
+  const property = checker.getPropertyOfType(apparent, name);
+  if (property) return property;
+  const key = checker.getStringLiteralType(name);
+  return checker
+    .getIndexInfosOfType(apparent)
+    .find((index) => checker.isTypeAssignableTo(key, index.keyType) && isCallable(checker, index));
 }
 
-function isCallable(checker: ts.TypeChecker, member: ts.Symbol): boolean {
-  // Callable once `undefined` is removed (an optional method is
-  // `F | undefined` under strictNullChecks), or, for a union of
-  // unrelated function types, when every member is callable: neither
-  // shape has call signatures of its own.
-  const type = checker.getNonNullableType(checker.getTypeOfSymbol(member));
-  return (
-    type.getCallSignatures().length > 0 ||
-    (type.isUnion() && type.types.every((t) => t.getCallSignatures().length > 0))
+function isCallable(checker: ts.TypeChecker, member: ts.Symbol | ts.IndexInfo): boolean {
+  const type = checker.getNonNullableType(
+    isSymbol(member) ? checker.getTypeOfSymbol(member) : member.type
   );
+  // For a union of unrelated function types, when every member is callable: it
+  // has no call signatures of its own. TypeScript lets `any` be called.
+  return (type.isUnion() ? type.types : [type]).every(
+    (t) => (t.flags & ts.TypeFlags.Any) !== 0 || t.getCallSignatures().length > 0
+  );
+}
+
+function isSymbol(member: ts.Symbol | ts.IndexInfo): member is ts.Symbol {
+  return !("keyType" in member);
+}
+
+/** Does a type have `member` only for a call of an extension to type-check, as with std's `declare global`? */
+function isStub(member: ts.Symbol | ts.IndexInfo): boolean {
+  return isSymbol(member) && isGlobalAugmentationStub(member);
 }
 
 /**
@@ -274,7 +297,7 @@ function isCallable(checker: ts.TypeChecker, member: ts.Symbol): boolean {
  */
 export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const own = ownMember(checker, type, name);
-  return own !== undefined && !isGlobalAugmentationStub(own) && isCallable(checker, own);
+  return own !== undefined && !isStub(own) && isCallable(checker, own);
 }
 
 /** Has an array, a string or another of the common built-in values a method `name`? */

@@ -34,6 +34,7 @@ import {
   type LeftOut,
   tagParts,
   decoratorMacro,
+  type DecoratorCallee,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -2063,16 +2064,12 @@ class MacroTransformer {
     if (ts.isIdentifier(node.expression)) {
       macroName = node.expression.text;
       identNode = node.expression;
-    } else if (ts.isPropertyAccessExpression(node.expression)) {
-      if (ts.isIdentifier(node.expression.expression)) {
-        if (node.expression.expression.text === "macro") {
-          macroName = node.expression.name.text;
-          identNode = node.expression.name;
-        } else {
-          macroName = node.expression.name.text;
-          identNode = node.expression;
-        }
-      }
+    } else if (
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression)
+    ) {
+      macroName = node.expression.name.text;
+      identNode = node.expression;
     }
 
     if (!macroName || !identNode) return undefined;
@@ -2540,18 +2537,19 @@ class MacroTransformer {
     // (attribute-dispatch.ts). The others stay.
     const sources = new Map<ts.Decorator, AttributeSource>();
     for (const decorator of decorators) {
-      const { macroName, args, identNode } = parseDecorator(decorator);
-      const macro =
-        identNode && isNodeInProgram(this.ctx.program, identNode)
-          ? decoratorMacro(this.ctx.typeChecker, identNode)
-          : { name: macroName, isDerive: isDeriveName(macroName) };
+      const { macroName, args, callee } = parseDecorator(decorator);
+      const inProgram = callee && isNodeInProgram(this.ctx.program, callee);
+      // A declaration that another macro made: only a plain name says which macro its decorator is.
+      if (!inProgram && callee && !ts.isIdentifier(callee)) continue;
+      const macro = inProgram
+        ? decoratorMacro(this.ctx.typeChecker, callee)
+        : { name: macroName, isDerive: isDeriveName(macroName) };
       if (!macro) continue;
       sources.set(decorator, {
         macroName: macro.name,
         isDerive: macro.isDerive,
-        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, identNode),
+        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, callee),
         args,
-        identNode,
         decorator,
         reportAt: decorator,
         optOutAt: decorator,
@@ -2649,8 +2647,9 @@ class MacroTransformer {
    * macros of several modules by the file's imports (lookupMacroByName), as
    * every other bare-name site does.
    */
-  private attributeMacro(name: string, ident?: ts.Identifier): AttributeMacro | undefined {
-    const resolved = ident && this.resolveMacroFromSymbol(ident, ident.text, "attribute");
+  private attributeMacro(name: string, callee?: DecoratorCallee): AttributeMacro | undefined {
+    const written = callee && (ts.isIdentifier(callee) ? callee : callee.name).text;
+    const resolved = written && this.resolveMacroFromSymbol(callee, written, "attribute");
     return (resolved ?? lookupMacroByName(this.ctx.sourceFile, name, "attribute")) as
       | AttributeMacro
       | undefined;

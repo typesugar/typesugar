@@ -19,6 +19,7 @@ import {
   getTypeclassesDeclaringMethod,
   getMethodCandidates,
   getOpMapForTypeclass,
+  hasOwnMethod,
   derivedTypeclassesOf,
   type ResolvedInstance,
   type MethodCall,
@@ -190,7 +191,7 @@ export function tryResolveTypeclassMethod(
   // Mirrors the equivalent guard in `tryRewriteExtensionMethod`; recomputed
   // here rather than shared because this function runs as an independent
   // sibling dispatcher, not nested inside that one.
-  const existingProp = receiverType.getProperty(methodName);
+  const existingProp = hasMember(ctx, receiverType, methodName);
   let forceRewrite = false;
   if (existingProp) {
     const potentialExt = resolveExtensionFromImports(node, methodName, receiverType);
@@ -335,6 +336,11 @@ export function tryResolveTypeclassMethod(
   return preserveSourceMap(rewritten, node);
 }
 
+/** Has `type` a member `name`, or an index signature that gives a method for it? */
+function hasMember(ctx: MacroContextImpl, type: ts.Type, name: string): boolean {
+  return type.getProperty(name) !== undefined || hasOwnMethod(ctx.typeChecker, type, name);
+}
+
 /**
  * The type a typeclass method-sugar call (`p.clone()`) will have after its
  * rewrite, for a call the checker typed as an error: when exactly one
@@ -357,7 +363,7 @@ export function rewrittenSugarCall(
 ): RewrittenCall | undefined {
   const methodName = call.expression.name.text;
   const receiver = call.expression.expression;
-  if (receiverType.getProperty(methodName)) return undefined;
+  if (hasMember(ctx, receiverType, methodName)) return undefined;
 
   const sfn = ctx.sourceFile.fileName;
   const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);

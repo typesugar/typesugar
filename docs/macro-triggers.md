@@ -32,9 +32,6 @@ The transformer recognizes several distinct trigger patterns:
 // Direct call
 const result = comptime(() => fibonacci(10));
 
-// Namespaced call (for macro conflicts)
-const result = macro.comptime(() => ...);
-
 // Via namespace import
 import * as M from "typesugar";
 M.comptime(() => ...);
@@ -48,7 +45,7 @@ import { comptime } from "./prelude";
 comptime(() => 1 + 2);
 ```
 
-The namespace form is for expression macros called as `M.name(...)`. A tagged template (`` M.regex`a+` ``), a decorator (`@M.derive(Eq)`) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
+The namespace form is for expression macros called as `M.name(...)`, and for decorators (`@M.invariant(...)`). A tagged template (`` M.regex`a+` ``) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
 
 A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 

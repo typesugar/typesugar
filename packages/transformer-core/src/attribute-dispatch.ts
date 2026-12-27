@@ -44,8 +44,6 @@ export interface AttributeSource {
    * (a tag's own line is inside the comment block).
    */
   optOutAt: ts.Node;
-  /** A real decorator's identifier, resolved through the checker; none for a tag. */
-  identNode?: ts.Identifier;
   /**
    * A `@derive` written as documentation (`@derive Eq, then ...`): applied to
    * a type declaration, but never reported (TS9102) on anything else.

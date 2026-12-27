@@ -164,10 +164,10 @@ function failed(_node: ts.Node, message: string): never {
 
 /**
  * Is `callee` a macro: a name (or a namespace's member) that the file imports,
- * under its own name or another, from a macro's package? Without
- * `host.isMacro`: one that stands for an export named like a registered
- * expression or tagged-template macro, and is not declared in the project. A
- * false positive only costs an inlining.
+ * under its own name or another, from a macro's package, or a member of such an
+ * export (`config.when`)? Without `host.isMacro`: one that stands for an export
+ * named like a registered expression or tagged-template macro, and is not
+ * declared in the project. A false positive only costs an inlining.
  */
 function isMacro(
   host: RewriteCheckHost,
@@ -179,21 +179,37 @@ function isMacro(
   if (host.isMacro) return host.isMacro(callee, name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
-  const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-  if (!isAlias && !isMacroName(name.text)) return false;
-  if (!isAlias) {
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    return importedNames(checker, name.text, symbol).some(isMacroName);
+  }
+  if (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) {
     return (
-      (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
+      isMacroName(name.text) &&
       (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
     );
   }
+  const { expression: object } = callee;
+  if (!ts.isIdentifier(object)) return false;
+  const imported = checker.getSymbolAtLocation(object);
+  return (
+    imported !== undefined &&
+    (imported.flags & ts.SymbolFlags.Alias) !== 0 &&
+    importedNames(checker, object.text, imported).some((exported) =>
+      isMacroName(`${exported}.${name.text}`)
+    )
+  );
+}
+
+/** The names of what an import binds: `local` in this file, then its own at each step to its declaration. */
+function importedNames(checker: ts.TypeChecker, local: string, binding: ts.Symbol): string[] {
+  const names = new Set([local]);
   const seen = new Set<ts.Symbol>();
-  for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
-    if (isMacroName(s.name)) return true;
+  for (let s: ts.Symbol | undefined = binding; s && !seen.has(s); ) {
     seen.add(s);
+    names.add(s.name);
     s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
   }
-  return isMacroName(name.text);
+  return [...names];
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */

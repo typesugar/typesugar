@@ -62,6 +62,7 @@ import {
   deriveMacroAt,
   isJSDocDeriveActive,
   fileImportsModule,
+  type DecoratorCallee,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -825,28 +826,21 @@ export function createSyntheticDecorator(
 // Decorator parsing and sorting
 // ---------------------------------------------------------------------------
 
+/** `macroName` is as written, without what it is a member of: `derive` for `@T.derive(Eq)`. */
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Identifier | undefined;
+  callee: DecoratorCallee | undefined;
 } {
-  const expr = decorator.expression;
-
-  if (ts.isIdentifier(expr)) {
-    return { macroName: expr.text, args: [], identNode: expr };
+  const { expression } = decorator;
+  const [callee, args] = ts.isCallExpression(expression)
+    ? [expression.expression, Array.from(expression.arguments)]
+    : [expression, []];
+  if (ts.isIdentifier(callee)) return { macroName: callee.text, args, callee };
+  if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+    return { macroName: callee.name.text, args, callee: callee as DecoratorCallee };
   }
-
-  if (ts.isCallExpression(expr)) {
-    if (ts.isIdentifier(expr.expression)) {
-      return {
-        macroName: expr.expression.text,
-        args: Array.from(expr.arguments),
-        identNode: expr.expression,
-      };
-    }
-  }
-
-  return { macroName: "", args: [], identNode: undefined };
+  return { macroName: "", args: [], callee: undefined };
 }
 
 export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]): ts.Decorator[] {

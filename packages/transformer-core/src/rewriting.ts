@@ -757,7 +757,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    if (apparent.getProperty(methodName)) return "yes";
+    if (apparent.getProperty(methodName) || hasOwnMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&
