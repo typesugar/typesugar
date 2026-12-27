@@ -19,7 +19,7 @@ On a client passed this way, and unlike before:
 - Programs on one connection run one after the other. Started at once, two transactions used to share one: the second failed with "cannot start a transaction within a transaction", and a failing one could undo what another program had written.
 - A pool's connection whose `ROLLBACK` failed is closed, not lent again. On a single connection, the next program starts by rolling back what was left.
 - A nested `transact()` always undoes only its own work.
-- `transact` fails if the database has undone the transaction. Postgres does that after any error, also one that the program handled, and its `COMMIT` then reports success. To go on after an error, put `transact()` around the statement that may fail.
+- `transact` fails if Postgres has undone the transaction. It does that after any error, also one that the program handled, and its `COMMIT` then reports success. To go on after an error, put `transact()` around the statement that may fail.
 
 `Get.buffer` and `Meta.buffer` also read a `Uint8Array`, which is what `node:sqlite` and PGlite give for bytes. They gave `null`.
 

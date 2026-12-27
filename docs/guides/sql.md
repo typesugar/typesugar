@@ -1045,13 +1045,13 @@ export const postgresJs: ConnectionPool<Sql> = {
 ```
 
 - `run` takes one statement and the values for its placeholders, and returns the result or a
-  promise of it. `BEGIN`, `COMMIT`, `ROLLBACK` and `SAVEPOINT` go through it too, so every statement
+  promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
   must reach the same database session. If the database opens a transaction with another statement,
   give that as `begin`. When `sql` holds several statements, run them all or fail.
 - `release` is called with `true` when a transaction may still be open on the connection. If the
   driver can close one connection, do that then, rather than lend it again.
 
-In a unit test the client can be anything, such as the rows to answer with:
+In a unit test the client can be any object, such as the rows to answer with:
 
 ```typescript
 import { postgres, type Connection, type SqlRow } from "@typesugar/sql";

@@ -9,6 +9,7 @@ import {
   type Connection,
   type ConnectionPool,
   type DbConnection,
+  type SqlDialect,
   type SqlRow,
 } from "../src/index.js";
 
@@ -177,26 +178,54 @@ describe("a Transactor on a driver's own client", () => {
     expect(client.log).toEqual(["ROLLBACK", "later", "last"]);
   });
 
-  it("goes on after a BEGIN that SQLite refused, where ROLLBACK is refused too", async () => {
-    const none = new Error("cannot rollback - no transaction is active");
-    const client = new Client({ "BEGIN IMMEDIATE": new Error("busy"), ROLLBACK: none });
-    let open = false;
-    const lite: Connection<Client> = {
-      dialect: sqlite,
-      begin: "BEGIN IMMEDIATE",
+  /** A database that refuses ROLLBACK when nothing is open, and BEGIN when something is. */
+  function strictClient(dialect: SqlDialect) {
+    const state = { open: false, log: [] as string[] };
+    const strict: Connection<typeof state> = {
+      dialect,
       run: (c, text) => {
         c.log.push(text);
-        if (text === "BEGIN IMMEDIATE") throw c.fail[text];
-        if (text === "ROLLBACK" && !open) throw none;
-        if (text === "BEGIN" || text === "ROLLBACK") open = text === "BEGIN";
+        if (text === "BEGIN" && c.open) throw new Error("within a transaction");
+        if (/^(ROLLBACK|COMMIT)$/.test(text) && !c.open) throw new Error("none is active");
+        if (/^(BEGIN|ROLLBACK|COMMIT)$/.test(text)) c.open = text === "BEGIN";
         return { rows: [], rowCount: 0 };
       },
     };
-    const xa = Transactor.fromConnection(client, lite);
-    await expect(xa.transact(ConnectionIO.unit)).rejects.toThrow("busy");
+    return { state, xa: Transactor.fromConnection(state, strict) };
+  }
+
+  it.each([sqlite, { ...sqlite, name: "other" as never }])(
+    "goes on after a program that ended its transaction itself (%o)",
+    async (dialect) => {
+      const { state, xa } = strictClient(dialect);
+      await expect(xa.transact(ConnectionIO.raw("COMMIT").andThen(boom))).rejects.toThrow("boom");
+      await xa.run(ConnectionIO.raw("next"));
+      expect(state.log.slice(-4)).toEqual(["ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+    }
+  );
+
+  it("leaves a transaction alone that it didn't open", async () => {
+    const { state, xa } = strictClient(sqlite);
+    state.open = true; // the app's own BEGIN
+    await expect(xa.transact(ConnectionIO.unit)).rejects.toThrow("within a transaction");
     await xa.run(ConnectionIO.raw("next"));
-    expect(client.log).toEqual(["BEGIN IMMEDIATE", "ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
-    expect(open).toBe(false);
+    expect(state).toEqual({ open: true, log: ["BEGIN", "next"] });
+  });
+
+  it("names the error that ended the transaction, not one that a savepoint undid", async () => {
+    const undone = new Error("undone");
+    const wrong = new Error("wrong");
+    const client = new Client({ undone, wrong, "SELECT 1": new Error("aborted") });
+    const xa = Transactor.fromConnection(client, onClient);
+    const nested = ConnectionIO.raw("undone").transact().attempt();
+    const bare = ConnectionIO.raw("wrong").attempt();
+    await expect(xa.transact(nested.andThen(bare))).rejects.toMatchObject({ cause: wrong });
+    await expect(xa.transact(bare.transact())).rejects.toMatchObject({ cause: wrong });
+    client.log.length = 0;
+    await xa.transact(nested);
+    expect(client.log).not.toContain("SELECT 1");
+    client.fail.COMMIT = new Error("connection lost");
+    await expect(xa.transact(nested)).rejects.toThrow("connection lost");
   });
 
   it("fails when a handled error has ended the transaction, with that error as its cause", async () => {

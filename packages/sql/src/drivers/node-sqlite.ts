@@ -5,15 +5,17 @@ import { sqlite } from "../dialect.js";
 import type { SqlRow } from "../row.js";
 import { sqliteValue } from "./sqlite-value.js";
 
-const NOTHING_MORE = /^(?:[\s;]|--.*|\/\*[^]*?\*\/)*$/;
+// Each part starts and ends in one way only, so that no text takes long.
+const NO_STATEMENT = /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$))*$/;
 
 /** @impl */
 export const nodeSqlite: Connection<DatabaseSync> = {
   dialect: sqlite,
   run: (db, sql, params) => {
+    if (NO_STATEMENT.test(sql)) throw new Error("The SQL text contains no statements");
     const statement = db.prepare(sql);
     // `prepare` reads one statement and says nothing about the rest.
-    if (!NOTHING_MORE.test(sql.slice(statement.sourceSQL.length))) {
+    if (!NO_STATEMENT.test(sql.slice(statement.sourceSQL.length))) {
       throw new Error("node:sqlite runs one statement at a time, and this text has more than one");
     }
     const values = params.map(sqliteValue) as SQLInputValue[];

@@ -50,37 +50,58 @@ function sessionOn(lent: LentConnection): Session {
     }
   };
   const command = async (sql: string) => void (await run(sql, []));
+  /**
+   * After an error, Postgres refuses every statement but COMMIT, which then rolls back and
+   * reports success. Any other statement tells.
+   */
+  const checkStillOpen = async () => {
+    if (!failure) return;
+    const { cause } = failure;
+    try {
+      await instance.run(connection, "SELECT 1", []);
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        "A statement in this transaction failed (see `cause`), and the database now refuses " +
+          `the rest: ${said}. To go on after such an error, put transact() around the statement`,
+        { cause }
+      );
+    }
+  };
   return {
     dialect: resolveDialect(instance.dialect),
     query: async (sql, params) => (await run(sql, params)).rows,
     execute: async (sql, params) => (await run(sql, params)).rowCount,
-    begin: () => {
+    async begin() {
       failure = undefined;
-      return command(instance.begin ?? "BEGIN");
+      // A driver that throws at once has refused it, so a transaction that is open isn't ours.
+      const begun = instance.run(connection, instance.begin ?? "BEGIN", []);
+      try {
+        await begun;
+      } catch (error) {
+        this.broken = true;
+        throw error;
+      }
     },
     async commit() {
-      // After an error, Postgres refuses every statement but COMMIT, which then rolls back
-      // and reports success. Any other statement tells.
-      if (failure) {
-        const { cause } = failure;
-        await command("SELECT 1").catch(() => {
-          throw new Error(
-            "A statement in this transaction failed, and the database undoes the transaction " +
-              "with it. To go on after such an error, put transact() around that statement",
-            { cause }
-          );
-        });
-      }
+      await checkStillOpen();
       await command("COMMIT");
     },
     rollback: () => command("ROLLBACK"),
     savepoint: async (name) => {
       await command(`SAVEPOINT ${name}`);
+      const before = failure;
+      failure = undefined;
       return {
-        release: () => command(`RELEASE SAVEPOINT ${name}`),
+        release: async () => {
+          await checkStillOpen();
+          await command(`RELEASE SAVEPOINT ${name}`);
+          failure ??= before;
+        },
         rollback: async () => {
           await command(`ROLLBACK TO SAVEPOINT ${name}`);
           await command(`RELEASE SAVEPOINT ${name}`);
+          failure = before;
         },
       };
     },

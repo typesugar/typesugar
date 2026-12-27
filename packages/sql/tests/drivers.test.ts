@@ -21,6 +21,8 @@ const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 /** A driver under test: how to make a Transactor on it, and how to close everything. */
 interface Driver {
   xa: Transactor;
+  /** Runs a statement on the same connection, but not through a program. */
+  client?: (text: string) => Promise<unknown>;
   /** Connections still lent by the pool, if there is one. */
   lent?: () => number;
   /** Connections the pool holds open. */
@@ -65,6 +67,7 @@ const drivers: Record<string, () => Promise<Driver>> = {
     await client.connect();
     return {
       xa: Transactor.fromConnection(client, pgClient),
+      client: (text) => client.query(text),
       close: () => client.end(),
     };
   },
@@ -79,7 +82,11 @@ const drivers: Record<string, () => Promise<Driver>> = {
   },
   PGlite: async () => {
     const db = await PGlite.create();
-    return { xa: Transactor.fromConnection(db, pglite), close: () => db.close() };
+    return {
+      xa: Transactor.fromConnection(db, pglite),
+      client: (text) => db.query(text),
+      close: () => db.close(),
+    };
   },
   "better-sqlite3": async () => {
     const db = new Database(":memory:");
@@ -131,8 +138,10 @@ const fail = ConnectionIO.delay((): number => {
 
 describe.each(Object.entries(drivers))("%s", (name, start) => {
   let driver: Driver;
+  let client: Driver["client"];
   beforeAll(async () => {
     driver = await start();
+    client = driver.client;
     await driver.xa.run(ConnectionIO.raw("DROP TABLE IF EXISTS t"));
     await driver.xa.run(ConnectionIO.raw("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"));
   });
@@ -201,6 +210,14 @@ describe.each(Object.entries(drivers))("%s", (name, start) => {
       () => false
     );
     expect(await xa.run(ids)).toEqual(kept ? [1] : []);
+  });
+
+  it("nor when the statement that failed went past the program", async () => {
+    const { xa } = driver;
+    if (!client) return;
+    const behind = ConnectionIO.async(() => client!("SELECT nope FROM t").catch(() => {}));
+    await expect(xa.transact(add(1).andThen(behind))).rejects.toThrow(/undone/);
+    expect(await xa.run(ids)).toEqual([]);
   });
 
   it("keeps bytes", async () => {
@@ -281,6 +298,18 @@ describe.each([
     expect(await run(xa, "SELECT id FROM t")).toEqual([]);
   });
 
+  it("answers at once for a long comment before a second statement", async () => {
+    const xa = open();
+    for (const comment of ["-- " + "-".repeat(20_000) + "\n", "/* a */ ".repeat(20_000)]) {
+      await expect(run(xa, `SELECT 1; ${comment} SELECT 2`)).rejects.toThrow(/statement/);
+    }
+    expect(await run(xa, "SELECT 1 AS n; /* not closed")).toEqual([{ n: 1 }]);
+  }, 2000);
+
+  it("says so when there is no statement", async () => {
+    await expect(run(open(), " -- nothing")).rejects.toThrow(/no statements/);
+  });
+
   it("counts only the rows that this statement changed", async () => {
     const xa = open();
     const count = (text: string) => xa.run(ConnectionIO.execute(Fragment.raw(text).toUpdate()));
@@ -291,7 +320,7 @@ describe.each([
     expect(await count("PRAGMA foreign_keys = ON")).toBe(0);
   });
 
-  it.each([[[]], [["a"]], [{}], [{ a: 1 }]])("refuses %o as a value", async (value) => {
+  it.each([[[]], [["a"]], [{}], [{ a: 1 }], [() => 1]])("refuses %o as a value", async (value) => {
     const xa = open();
     await run(xa, "CREATE TABLE t (id, v)");
     const insert = sql`INSERT INTO t (id, v) VALUES (${value as never}, ${7})`.toUpdate();

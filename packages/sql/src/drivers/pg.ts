@@ -2,11 +2,13 @@
 import type { Client, ClientBase, Pool, PoolClient, QueryResult } from "pg";
 import type { Connection, ConnectionPool } from "../connection.js";
 import { postgres } from "../dialect.js";
+import { UNDONE } from "./undone.js";
 
 const run: Connection<ClientBase>["run"] = async (client, sql, params) => {
   const result: QueryResult | QueryResult[] = await client.query(sql, [...params]);
   // Several statements in one text give a result each; the types don't say so.
   const last = Array.isArray(result) ? result[result.length - 1] : result;
+  if (sql === "COMMIT" && last.command === "ROLLBACK") throw new Error(UNDONE);
   return { rows: last.rows, rowCount: last.rowCount ?? 0 };
 };
 

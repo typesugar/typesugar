@@ -32,7 +32,8 @@ export interface StatementResult {
  * Typeclass: `C` is one connection to a database.
  *
  * Transactions need nothing from an instance. `Transactor` runs `BEGIN`, `COMMIT`,
- * `ROLLBACK` and `SAVEPOINT` through {@link run}, so it must accept them.
+ * `ROLLBACK` and `SAVEPOINT` through {@link run}, so it must accept them, and `SELECT 1` to
+ * ask whether an error has ended the transaction.
  */
 export interface Connection<C> {
   /** The SQL that the database reads: its placeholders and quotes. */
@@ -107,10 +108,10 @@ async function settle<C>(connection: C, instance: Connection<C>): Promise<void> 
     try {
       await run("ROLLBACK");
     } catch (error) {
-      // SQLite also refuses it when no transaction is open, and then it takes a BEGIN. MySQL
-      // doesn't refuse it, and a BEGIN there would commit what is open.
-      if (instance.dialect.name !== "sqlite") throw error;
-      await run("BEGIN");
+      // SQLite, for one, also refuses it when no transaction is open, and then it takes a BEGIN.
+      // MySQL never does, and a BEGIN there would commit what is open.
+      if (instance.dialect.name === "mysql") throw error;
+      await run(instance.begin ?? "BEGIN");
       await run("ROLLBACK");
     }
   } catch (cause) {

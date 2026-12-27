@@ -460,12 +460,7 @@ async function inTransaction<A>(
 ): Promise<A> {
   if (!outer) {
     const tx: OpenTransaction = { savepoints: 0 };
-    try {
-      await session.begin();
-    } catch (error) {
-      session.broken = true;
-      throw error;
-    }
+    await session.begin();
     return keepOrUndo(
       () => body(tx),
       async () => {
