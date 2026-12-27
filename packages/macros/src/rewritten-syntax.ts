@@ -176,11 +176,11 @@ function isMacro(
   const name = ts.isIdentifier(callee) ? callee : callee.name;
   // A synthetic callee is outside the checker's contract (CLAUDE.md): by name.
   if (isSyntheticNode(callee)) return ts.isIdentifier(callee) && isMacroName(name.text);
+  if (host.isMacro) return host.isMacro(callee, name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
   const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
   if (!isAlias && !isMacroName(name.text)) return false;
-  if (host.isMacro) return host.isMacro(callee, name.text);
   if (!isAlias) {
     return (
       (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
