@@ -39,6 +39,22 @@ describe("playground transform", () => {
       expect(error?.message).toContain("Write 'value: { a: string }'");
     });
 
+    it("combines and filters arrays without the library's types", () => {
+      const expand = (block: string) =>
+        transform(`import "@typesugar/std/syntax/do";\n${block}`, {
+          fileName: "do.ts",
+        });
+      const errors = (result: ReturnType<typeof expand>) =>
+        result.diagnostics.filter((d) => d.severity === "error");
+      const combined = expand("par: { a << [1, 2]; b << [3]; }\nyield: { a + b }");
+      expect(errors(combined)).toEqual([]);
+      expect(combined.code).toContain(".flatMap(");
+      expect(combined.code).not.toContain(".ap(");
+      const filtered = expand("seq: { a << [1, 2]; if (a > 1) {} }\nyield: { a }");
+      expect(errors(filtered)).toEqual([]);
+      expect(filtered.code).toContain("[]");
+    });
+
     it("should report errors for invalid syntax", () => {
       const result = transform(`const x: = ;`, { fileName: "invalid.ts" });
       expect(result.original).toBe(`const x: = ;`);

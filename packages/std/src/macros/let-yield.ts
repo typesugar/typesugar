@@ -108,6 +108,7 @@ import {
   createTupleBindingPattern,
   importSelfReceiver,
   kindOfBind,
+  isNamesake,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -119,7 +120,8 @@ import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
  * literal as both `pure` (`[x]`) and `empty` (`[]`) — `flatMapIterable` /
  * `flatMapAsyncIterable` `yield*` over any iterable. Every other brand
  * rejects guards: the old `cond ? inner : undefined` put `undefined` INTO
- * the result instead of filtering (deep review #7).
+ * the result instead of filtering (deep review #7). So does another type of
+ * one of these names ({@link isNamesake}).
  */
 const GUARD_CAPABLE_BRANDS = new Set(["Array", "Iterable", "AsyncIterable"]);
 
@@ -224,7 +226,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // Found by type (a bind typed `Ok<…>` for `@impl FlatMap<Result>`): go
     // on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
     if (!scoped) {
       reportNoInstance(ctx, "FlatMap", typeConstructorName, firstBind.effect, bindType);
       return undefined;
@@ -235,13 +237,16 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     doMeta = importSelfReceiver(ctx, scoped, doMeta, typeConstructorName, firstBind.effect);
 
     // Guards need an empty value to filter with (deep review #7).
-    if (!GUARD_CAPABLE_BRANDS.has(typeConstructorName)) {
+    const canGuard =
+      GUARD_CAPABLE_BRANDS.has(typeConstructorName) &&
+      !isNamesake(ctx, typeConstructorName, bindType);
+    if (!canGuard) {
       const guard = steps.find((s): s is GuardStep => s.kind === "guard");
       if (guard) {
         ctx.reportError(
           guard.node,
           `${label}: guards (\`if (cond) {}\`) need a type with an empty value to filter with; ` +
-            `they are supported for Array, Iterable and AsyncIterable, not ${typeConstructorName}. ` +
+            `they are supported for the built-in Array, Iterable and AsyncIterable, not ${typeConstructorName}. ` +
             `Filter inside a bind instead (e.g. \`x << (cond ? some(v) : none)\`).`
         );
         return undefined;
@@ -593,7 +598,7 @@ function buildChain(
       }
 
       case "guard": {
-        // Only reached for GUARD_CAPABLE_BRANDS (checked in expand): an array
+        // Only reached for the types of GUARD_CAPABLE_BRANDS (checked in expand): an array
         // literal is both `pure` and `empty` for them.
         const effect = innerIsEffect ? inner : factory.createArrayLiteralExpression([inner]);
         inner = factory.createConditionalExpression(
@@ -634,7 +639,7 @@ function buildChain(
         // Ambiguous (reported): the generic chain below, not the std fallback.
         const parScoped = isAmbiguousDoNotationInstance(parFound)
           ? undefined
-          : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor));
+          : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor, bindType));
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
@@ -659,7 +664,8 @@ function buildChain(
         //    is static style (fp's Option/Either/IO/List: no `.map`/`.ap`
         //    methods on the values): chain the group's independent binds
         //    straight into the surrounding chain (docs review r3 guides-a #1).
-        if (!getStdParCombineBuilder(typeConstructor) && doMeta.style === "static") {
+        const stdBuilder = getStdParCombineBuilder(ctx, typeConstructor, bindType);
+        if (!stdBuilder && doMeta.style === "static") {
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
@@ -688,7 +694,7 @@ function buildChain(
               "* @type {const} "
             )
           : factory.createAsExpression(items, factory.createTypeReferenceNode("const"));
-        const build = getStdParCombineBuilder(typeConstructor) ?? buildApplicativeChain;
+        const build = stdBuilder ?? buildApplicativeChain;
         const joined = build(ctx, step.steps, tuple);
         const tupleParam = factory.createParameterDeclaration(
           undefined,

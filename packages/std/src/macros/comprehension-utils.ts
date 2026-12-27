@@ -334,7 +334,8 @@ export function kindOfBind(
     }
     brand =
       (type && brandOfType(type, ctx.typeChecker)) ??
-      inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
+      inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx) ??
+      type?.aliasSymbol?.name;
   } catch (error) {
     brand = brandWithoutChecker(source, error, ctx);
   }
@@ -378,7 +379,7 @@ function arrayInsteadOf(
   );
   if (hasInstance) return undefined;
   // The global one, by its declaration: a file may have a class `Array`, with an instance.
-  const array = checker.resolveName("Array", undefined, ts.SymbolFlags.Interface, false);
+  const array = builtinCalled(ctx, "Array");
   return { brand: "Array", type: array && checker.getDeclaredTypeOfSymbol(array) };
 }
 
@@ -400,40 +401,38 @@ function brandWithoutChecker(
   return fromAst;
 }
 
-/** The name of the type constructor of `type`: `Option` for an `Option<number>`. */
+/**
+ * The name of the type constructor of `type`: `Option` for an `Option<number>`. An object type has the
+ * name of its alias, and a union the one it prints before a `<`: its alias's, or its first member's.
+ * None for a union whose alias has no type parameters: what the bind calls, `Task` in `Task.load()`, may
+ * say more ({@link kindOfBind}).
+ *
+ * An instance serves `type` by its declaration (`resolveDoNotationInstance`). The name says which one
+ * is tried first, serves the types that can't be compared, and is what a message calls the type.
+ */
 function brandOfType(type: ts.Type, checker: ts.TypeChecker): string | undefined {
-  // Handle Array<T> and T[]
-  if (type.symbol?.name === "Array") return "Array";
+  const { symbol, aliasSymbol } = type;
+  const { TypeLiteral, ObjectLiteral } = ts.SymbolFlags;
+  if (aliasSymbol && symbol && symbol.flags & (TypeLiteral | ObjectLiteral))
+    return aliasSymbol.name;
+  return symbol?.name || checker.typeToString(type).match(/^(\w+)</)?.[1];
+}
 
-  const typeString = checker.typeToString(type);
+/**
+ * Is `type` one that is only called like `brand`, a built-in type that std has instances for, such as a
+ * file's own class `Array`? A part is enough to be the built-in one: `Promise<A> & { cancel(): void }`
+ * is a promise. Without a type, or the library's types, the name decides.
+ */
+export function isNamesake(ctx: MacroContext, brand: string, type: ts.Type | undefined): boolean {
+  if (!type || !(brand in STD_BRANDS)) return false;
+  const builtin = builtinCalled(ctx, brand);
+  const parts = type.isUnionOrIntersection() ? type.types : [type];
+  return builtin !== undefined && !parts.some((part) => part.symbol === builtin);
+}
 
-  // Handle Promise<T>
-  if (type.symbol?.name === "Promise" || typeString.startsWith("Promise<")) {
-    return "Promise";
-  }
-
-  // Handle Effect.Effect<A, E, R>
-  // Effect types are branded and may appear as "Effect<A, E, R>" in the type string
-  if (
-    type.symbol?.name === "Effect" ||
-    typeString.startsWith("Effect<") ||
-    typeString.includes("Effect.Effect<")
-  ) {
-    return "Effect";
-  }
-
-  // Handle Iterable<T>
-  if (type.symbol?.name === "Iterable" || typeString.startsWith("Iterable<")) {
-    return "Iterable";
-  }
-
-  // Handle AsyncIterable<T>
-  if (type.symbol?.name === "AsyncIterable" || typeString.startsWith("AsyncIterable<")) {
-    return "AsyncIterable";
-  }
-
-  // For other types, the symbol's name, or the name before `<` ("Option<number>" -> "Option")
-  return type.symbol?.name || typeString.match(/^(\w+)</)?.[1];
+/** The global interface of that name, whatever the name means in the file. */
+function builtinCalled(ctx: MacroContext, name: string): ts.Symbol | undefined {
+  return ctx.typeChecker.resolveName(name, undefined, ts.SymbolFlags.Interface, false);
 }
 
 export function inferTypeConstructor(
@@ -748,7 +747,7 @@ const DO_FALLBACK_BY_SPECIFIER: ReadonlyMap<string, DoFallbackTable[]> = new Map
 ]);
 
 /**
- * The builtin instance a do marker import serves for `brand`, read from the
+ * The builtin instance a do marker import serves for `type`, whose name is `brand`, read from the
  * tables above, for imports the checker could not resolve only: where the
  * marker module is in the program, its instances are found by scope and by
  * typeclass identity, and this table is not consulted (PEP-060 item 13).
@@ -756,8 +755,10 @@ const DO_FALLBACK_BY_SPECIFIER: ReadonlyMap<string, DoFallbackTable[]> = new Map
 export function resolveStdDoFallback(
   ctx: MacroContext,
   tcName: "FlatMap" | "ParCombine",
-  brand: string
+  brand: string,
+  type: ts.Type | undefined
 ): DoFallback | undefined {
+  if (isNamesake(ctx, brand, type)) return undefined;
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     if (moduleResolves(ctx, stmt.moduleSpecifier)) continue;
@@ -824,10 +825,11 @@ export function reportNoInstance(
   type: ts.Type | undefined
 ): void {
   const module = doInstanceModuleFor(ctx, brand, type);
-  ctx
-    .diagnostic(TS9225)
-    .at(bind)
-    .withArgs({ typeclass, brand })
+  const report = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
+  if (isNamesake(ctx, brand, type)) {
+    report.note(`This '${brand}' isn't the built-in type of that name.`);
+  }
+  report
     .help(
       module
         ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`

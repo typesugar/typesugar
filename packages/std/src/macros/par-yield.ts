@@ -218,7 +218,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (isAmbiguousDoNotationInstance(found)) return undefined;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName, bindType);
     if (!scoped) {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
@@ -234,7 +234,8 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
-      const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
+      const flatMap =
+        flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(
           ctx,
@@ -272,7 +273,8 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
-    const build = getStdParCombineBuilder(typeConstructorName) ?? buildApplicativeChain;
+    const build =
+      getStdParCombineBuilder(ctx, typeConstructorName, bindType) ?? buildApplicativeChain;
     return checked(build(ctx, steps, returnExpr), scoped.doMeta);
   },
 });

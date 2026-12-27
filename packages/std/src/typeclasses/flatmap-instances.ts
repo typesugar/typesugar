@@ -9,7 +9,7 @@
  * runtime bundles.
  *
  * The bare `@impl` tag reads the annotation: `flatMapArray: FlatMap<_ArrayTag>`
- * serves the inferred brand `Array`, by the `_BTag` convention (`do-tags.ts`).
+ * serves the type that the tag makes, `Array` (`do-tags.ts`).
  *
  * @internal
  */
