@@ -375,14 +375,15 @@ function isCallable(checker: ts.TypeChecker, member: ts.Type): boolean {
   );
 }
 
-/** Is `type` `any` or the global `Function`, which TypeScript lets be called with anything? */
+/**
+ * Does TypeScript let `type`, which has no call signature, be called with anything? By its own rule:
+ * `any`, and what is assignable to the global `Function` and is no class.
+ */
 function isUntypedFunction(checker: ts.TypeChecker, type: ts.Type): boolean {
   if (type.flags & ts.TypeFlags.Any) return true;
-  const symbol = type.getSymbol();
-  return (
-    symbol?.name === "Function" &&
-    symbol === checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false)
-  );
+  if (type.flags & ts.TypeFlags.Never || type.getConstructSignatures().length > 0) return false;
+  const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  return !!symbol && checker.isTypeAssignableTo(type, checker.getDeclaredTypeOfSymbol(symbol));
 }
 
 /**

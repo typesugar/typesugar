@@ -42,6 +42,7 @@ describe.each([
     "Readonly<Record<string, (n: number) => number>> & { tag: 1 }",
     "{ same: any }",
     "{ same: Function }",
+    "{ same: Function & { tag: 1 } }",
   ])("stays out of the way of %s", (type) => {
     expect(call(type, provider)).toBe("ops.same(1);");
   });
@@ -59,6 +60,13 @@ describe.each([
     expect(call(type, provider)).toBe(rewritten);
   });
 });
+
+it.each(["{ same: number }", "{ same: undefined }", "{ same: new () => object }"])(
+  "a function is called instead of a field that can't be: %s",
+  (type) => {
+    expect(call(type, `import { same } from "./lib";`)).toBe("same(ops, 1);");
+  }
+);
 
 it("a typeclass's method syntax stays out of the way of an entry too", () => {
   const code = (type: string) =>

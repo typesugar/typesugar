@@ -9,6 +9,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { transformCode } from "../src/pipeline.js";
+import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 import "@typesugar/contracts/macros";
 import * as contractsRuntime from "@typesugar/contracts";
@@ -65,6 +66,13 @@ interface Neg<A> {
 }
 /** @impl Neg<P> */
 const negP: Neg<P> = { negate: (a: P): P => ({ x: 0 - a.x }) };
+`;
+
+/** A typeclass's method on data whose type allows any member. */
+const ROW = `import "@typesugar/std/syntax/eq";
+interface Row { id: number; [more: string]: any }
+/** @impl Eq<Row> */
+const eqRow: Eq<Row> = { equals: (a: Row, b: Row): boolean => a.id === b.id, notEquals: (a: Row, b: Row): boolean => a.id !== b.id };
 `;
 
 describe("a method with syntax the transformer rewrites is not inlined", () => {
@@ -191,6 +199,12 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       3,
     ],
     [
+      "a typeclass's method, on a type with an index signature",
+      `${ROW}${CODEC}const codec: Codec<Row> = { enc: (r: Row): number => (r.equals(r) ? 1 : 0) };
+       function run() { return codec.enc({ id: 1 }); }`,
+      1,
+    ],
+    [
       "a macro that a tag names",
       `import { tailrec } from "typesugar";
        ${CODEC}const codec: Codec<number> = { enc: (n: number): number => {
@@ -222,6 +236,25 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
     expect(check(body).result).toBe(expected);
   });
 
+  it("a macro that is a member of an object of the project's own", () => {
+    globalRegistry.register(
+      defineExpressionMacro({
+        name: "kit.now",
+        module: "@typesugar/transformer",
+        expand: (ctx) => ctx.factory.createNumericLiteral(7),
+      })
+    );
+    const t = transformAll({
+      "kit.ts": `export const kit = { now: (): number => { throw new Error("not expanded"); } };\n`,
+      "main.ts": `import { kit } from "./kit";
+${CODEC}const codec: Codec<number> = { enc: (n: number): number => n + kit.now() };
+export const r = [kit.now(), codec.enc(4)];
+`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(run(t.code, "main.ts").r).toEqual([7, 11]);
+  });
+
   it("a method without any is still inlined", () => {
     const { code, result } = check(`${CODEC}
       const codec: Codec<number> = { enc(n: number): number { return n.toFixed(1).length; } };
@@ -244,6 +277,7 @@ describe("a function with syntax the transformer rewrites is not specialized", (
       "'.getOrElse'",
       3,
     ],
+    ["const r: Row = { id: min };\n return r.equals(r) ? S.size(a) : 0;", "'.equals'", 3],
     ["return ct(() => 1 + 2) + S.size(a);", "the macro 'ct'", 6],
     ["return TS.comptime(() => 1 + 2) + S.size(a);", "the macro 'TS.comptime'", 6],
     [
@@ -252,7 +286,7 @@ describe("a function with syntax the transformer rewrites is not specialized", (
       3,
     ],
   ])("%s", (body, named, expected) => {
-    const { code, result, warnings } = check(`${SIZE}${POINT}
+    const { code, result, warnings } = check(`${ROW}${SIZE}${POINT}
       function sizeOver<A>(a: A, min: number, S: Size<A> = implicit()): number { ${body} }
       function run() { return sizeOver("abc", -1); }`);
     expect(result).toBe(expected);

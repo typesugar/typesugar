@@ -189,9 +189,10 @@ function failed(_node: ts.Node, message: string): never {
 /**
  * Is `callee` a macro: a name (or a namespace's member) that the file imports,
  * under its own name or another, from a macro's package, or a member of such an
- * export (`config.when`)? Without `host.isMacro`: one that is not declared in
- * the project, and has the name of a registered expression or tagged-template
- * macro, or of the member that one is. A false positive only costs an inlining.
+ * export (`config.when`)? Without `host.isMacro`, by the names of the registered
+ * expression and tagged-template macros: an imported name, one that the project
+ * doesn't declare, or any member called what such a member is. A false positive
+ * only costs an inlining.
  */
 function isMacro(
   host: RewriteCheckHost,
@@ -213,11 +214,11 @@ function isMacro(
     }
     return false;
   }
+  if (ts.isPropertyAccessExpression(callee) && !isNamespace(checker, callee.expression)) {
+    return globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
+  }
   const declarations = symbol?.getDeclarations() ?? [];
-  if (!declarations.every((d) => d.getSourceFile().isDeclarationFile)) return false;
-  return ts.isIdentifier(callee) || isNamespace(checker, callee.expression)
-    ? isMacroName(name.text)
-    : globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
+  return isMacroName(name.text) && declarations.every((d) => d.getSourceFile().isDeclarationFile);
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */
@@ -282,6 +283,5 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return true;
   }
 
-  if (hasOwnMember(checker, receiver, name)) return false;
-  return !checker.getSymbolAtLocation(access.name);
+  return !hasOwnMember(checker, receiver, name);
 }
