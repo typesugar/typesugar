@@ -11,6 +11,7 @@
  */
 
 import * as ts from "typescript";
+import { isSyntheticNode } from "./ast-utils.js";
 import { withoutShortCircuit } from "./checker-internals.js";
 
 /** A step of a chain: a member read, or a call. */
@@ -73,4 +74,28 @@ export function questionOf(e: ts.Expression): ChainLink | undefined {
 export function linkedType(checker: ts.TypeChecker, link: ChainLink, type: ts.Type): ts.Type {
   if (link.questionDotToken) return checker.getNonNullableType(type);
   return link.flags & ts.NodeFlags.OptionalChain ? withoutShortCircuit(checker, type) : type;
+}
+
+/** `UserOps` in `UserOps.label`, and `label` itself. Undefined for a member of a value. */
+export function rootIdentifier(callee: ts.Expression): ts.Identifier | undefined {
+  while (ts.isPropertyAccessExpression(callee)) callee = callee.expression;
+  return ts.isIdentifier(callee) ? callee : undefined;
+}
+
+/** Does TypeScript narrow `e` by a test of it: `a`, `this.b`, `a?.b`, `a[0]`, `a[key]`, `a!`? */
+export function isReference(e: ts.Expression): boolean {
+  if (isSyntheticNode(e)) return false;
+  if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
+    return isReference(e.expression);
+  }
+  if (ts.isIdentifier(e) || e.kind === ts.SyntaxKind.ThisKeyword || ts.isMetaProperty(e))
+    return true;
+  const isRead =
+    ts.isPropertyAccessExpression(e) ||
+    (ts.isElementAccessExpression(e) &&
+      (ts.isStringLiteralLike(e.argumentExpression) ||
+        ts.isNumericLiteral(e.argumentExpression) ||
+        rootIdentifier(e.argumentExpression) !== undefined));
+  if (!isRead) return false;
+  return e.expression.kind === ts.SyntaxKind.SuperKeyword || isReference(e.expression);
 }

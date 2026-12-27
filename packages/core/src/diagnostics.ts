@@ -659,7 +659,7 @@ An instance that comes with its own type is expected: no warning for \`eqColor\`
   seeAlso: "https://typesugar.org/errors/TS9053",
 };
 
-// remove-in 0.7.0: TS9054, with `previous-answers.ts` and `field-changes.ts` in @typesugar/macros, and its page
+// remove-in 0.7.0: TS9054, with `previous-answers.ts`, `previous-methods.ts` and `field-changes.ts` in @typesugar/macros, and its page
 export const TS9054: DiagnosticDescriptor = {
   code: 9054,
   severity: "warning",

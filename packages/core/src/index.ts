@@ -556,9 +556,11 @@ export { keepFor, notedFor, registerKeep, type Keep, type Noted } from "./kept.j
 export {
   isLink,
   isOptionalLink,
+  isReference,
   linkedType,
   nextLink,
   questionOf,
+  rootIdentifier,
   skipNonNull,
   type ChainLink,
 } from "./optional-chain.js";

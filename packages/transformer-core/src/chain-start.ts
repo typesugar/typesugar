@@ -14,10 +14,11 @@ import {
   cloneWithoutComments,
   eraseTo,
   isLink,
-  isSyntheticNode,
+  isReference,
   linkedType,
   preserveSourceMap,
   questionOf,
+  rootIdentifier,
 } from "@typesugar/core";
 
 /** The type of an expression as written, or undefined where there is none to tell. */
@@ -162,7 +163,7 @@ export function chainLink(
   method: ts.CallExpression
 ): ts.Expression {
   const { name } = method.expression as ts.PropertyAccessExpression;
-  const root = ts.isCallExpression(value) ? rootOf(value.expression) : undefined;
+  const root = ts.isCallExpression(value) ? rootIdentifier(value.expression) : undefined;
   // An error for the chain so far would be where the name is, if this had a place of its own.
   const placeless = root && ts.setSourceMapRange(cloneOf(root), undefined);
   const held = placeless
@@ -191,7 +192,7 @@ export function chainLinkText(
   file: ts.SourceFile
 ): string {
   const f = ts.factory;
-  const root = rootOf(callee);
+  const root = rootIdentifier(callee);
   if (!root) throw new Error("an extension that is no member of a name");
   const held = f.createPropertyAssignment(cloneOf(root), cloneOf(root));
   const from = startOf(f, held, start, f.createIdentifier("pop"), true);
@@ -380,27 +381,4 @@ export function isAccess(
   e: ts.Node
 ): e is ts.PropertyAccessExpression | ts.ElementAccessExpression {
   return ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
-}
-
-/** `UserOps` in `UserOps.label`, and `label` itself. Undefined for a member of a value. */
-function rootOf(callee: ts.Expression): ts.Identifier | undefined {
-  while (ts.isPropertyAccessExpression(callee)) callee = callee.expression;
-  return ts.isIdentifier(callee) ? callee : undefined;
-}
-
-/** Does TypeScript narrow `e` by a test of it: `a`, `this.b`, `a?.b`, `a[0]`, `a[key]`, `a!`? */
-function isReference(e: ts.Expression): boolean {
-  if (isSyntheticNode(e)) return false;
-  if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
-    return isReference(e.expression);
-  }
-  if (ts.isIdentifier(e) || isThis(e) || ts.isMetaProperty(e)) return true;
-  const isRead =
-    ts.isPropertyAccessExpression(e) ||
-    (ts.isElementAccessExpression(e) &&
-      (ts.isStringLiteralLike(e.argumentExpression) ||
-        ts.isNumericLiteral(e.argumentExpression) ||
-        rootOf(e.argumentExpression) !== undefined));
-  if (!isRead) return false;
-  return e.expression.kind === ts.SyntaxKind.SuperKeyword || isReference(e.expression);
 }

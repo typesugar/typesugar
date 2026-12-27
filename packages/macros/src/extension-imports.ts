@@ -125,12 +125,6 @@ export interface ExtensionImportEnv {
   // remove-in 0.7.0: this, with TS9054
   /** Match what 0.5 did (`receiverMatchesFirstParam`). */
   isBefore?: boolean;
-  // remove-in 0.7.0: this, with TS9054
-  /**
-   * The receiver is `it?.last`. Its `undefined` is one of the checker's own, so for 0.5 no instance
-   * of an import was for that type.
-   */
-  isLaterInChain?: boolean;
 }
 
 export interface ImportedExtensionMatch {
@@ -150,7 +144,7 @@ const providersByMethod = new WeakMap<
  * The imports of `sourceFile` that may provide `methodName` for some receiver: one of that name, or
  * whose value has such a member and may give extensions. One that the checker fails on is among them.
  */
-function providersOf(
+export function providersOf(
   sourceFile: ts.SourceFile,
   methodName: string,
   { checker, program }: Pick<ExtensionImportEnv, "checker" | "program">
@@ -445,119 +439,12 @@ export function findImportedExtensionMatches(
   return matches.map((m) => (m.ext.offers ? { ...m, ext: { ...m.ext, offers: all } } : m));
 }
 
-// remove-in 0.7.0: from here to importedInstanceBefore, with TS9054
-/** An instance that the file imports by name. */
-interface ImportedInstance {
-  readonly typeclass: TypeclassRef;
-  readonly exportName: string;
-  readonly declaration: ts.VariableDeclaration;
-}
-
-/** What a call of a method runs that no lookup finds: `label`, or `format.label`. */
-export interface CalledExtension {
-  readonly name: string;
-  /** Where it is the method of an instance. */
-  readonly instance?: ImportedInstance;
-}
-
-/**
- * The extension that `x.label()` at `at` calls, for an `x` of `receiverType`: the file's own first,
- * then an import's. The rewrite reports what is wrong with it. If `env.isBefore`, the one that 0.5
- * called, which took other instances of the imports, and refused the call of an instance's method
- * that a function also was.
- */
-export function calledExtension(
-  env: ExtensionImportEnv,
-  at: ts.Node,
-  methodName: string,
-  receiverType: ts.Type,
-  argumentCount: number | undefined
-): CalledExtension | "ambiguous" | undefined {
-  const asked = [methodName, receiverType, argumentCount] as const;
-  const nameOf = ({ qualifier }: StandaloneExtensionInfo): string =>
-    qualifier === undefined ? methodName : `${qualifier}.${methodName}`;
-  const location = ts.getParseTreeNode(at) ?? env.sourceFile;
-  const own = chooseExtensionMatch(findLocalExtensionMatches(env, location, ...asked)).match;
-  if (own) return { name: nameOf(own.ext) };
-  const instanceOf = (ident: ts.Identifier): ImportedInstance | undefined => {
-    const [instance] = importedInstances(env, ident) ?? [];
-    const { origin } = instance ?? {};
-    if (!origin || !ts.isVariableDeclaration(origin)) return undefined;
-    const typeclass = instanceTypeclassRef(instance);
-    return { typeclass, exportName: ident.text, declaration: origin };
-  };
-  const matches = findImportedExtensionMatches(env, ...asked).map((match) => ({
-    ...match,
-    instance: match.ext.qualifier === undefined ? undefined : instanceOf(match.ident),
-  }));
-  if (env.isBefore) {
-    const instance = importedInstanceBefore(env, ...asked);
-    const others = matches.filter((m) => !m.instance && !m.ext.offers);
-    const { match, ambiguous } = chooseExtensionMatch(others);
-    if (instance ? match : ambiguous) return "ambiguous";
-    if (instance) return { name: `${instance.exportName}.${methodName}`, instance };
-    return match && { name: nameOf(match.ext) };
-  }
-  const { match } = chooseExtensionMatch(matches);
-  // One that only offers the method is for the lookup.
-  if (!match || match.ext.offers) return undefined;
-  return { name: nameOf(match.ext), instance: match.instance };
-}
-
-/**
- * The imported instance whose `methodName` 0.5 called for a receiver of `receiverType`: the first
- * with a long tag, or a tag on its import, that is for the type, or for a union that has all of it.
- */
-function importedInstanceBefore(
-  env: ExtensionImportEnv,
-  methodName: string,
-  receiverType: ts.Type,
-  argumentCount: number | undefined
-): ImportedInstance | undefined {
-  const { checker, sourceFile } = env;
-  if (env.isLaterInChain) return undefined;
-  if (receiverOwnMember(env, methodName, receiverType).hasNativeMember) return undefined;
-  const parts = receiverType.isUnion() ? receiverType.types : [receiverType];
-  // `"a"` was a `string`, and `"a" | undefined` was itself.
-  const isLiteral = parts.every((part) => part.flags & ts.TypeFlags.Literal);
-  const receiver = isLiteral ? checker.getBaseTypeOfLiteralType(receiverType) : receiverType;
-  const isAmong = (type: ts.Type, types: readonly ts.Type[]): boolean =>
-    types.some((t) => isSameTypeByIdentity(checker, type, t, 0));
-  const serves = ({ forType }: ScannedInstance): boolean =>
-    !!forType &&
-    (isAmong(receiver, [forType]) ||
-      (forType.isUnion() &&
-        (receiver.isUnion() ? receiver.types : [receiver]).every((t) =>
-          isAmong(t, forType.types)
-        )));
-  for (const { ident, optedIn } of providersOf(sourceFile, methodName, env)) {
-    const instance = importedInstances(env, ident)?.find(
-      (one) => (optedIn || (!!one.origin && hasLongTag(one.origin))) && serves(one)
-    );
-    const declaration = instance?.origin;
-    if (!declaration || !ts.isVariableDeclaration(declaration)) continue;
-    const isFor = checkImportedSymbolForExtension(
-      checker,
-      ident,
-      methodName,
-      receiverType,
-      env.program,
-      argumentCount,
-      env
-    );
-    if (!isFor) continue;
-    const typeclass = instanceTypeclassRef(instance);
-    return { typeclass, exportName: ident.text, declaration };
-  }
-  return undefined;
-}
-
 /**
  * The receiver's own `methodName` member, as the extension decisions see it:
  * whether it has one (a `declare global` stub doesn't count) and whether that
  * member is callable. Shared by the import and same-file decisions.
  */
-function receiverOwnMember(
+export function receiverOwnMember(
   env: ExtensionImportEnv,
   methodName: string,
   receiverType: ts.Type
@@ -1303,7 +1190,7 @@ export function mayHaveLocalExtension(
   });
 }
 
-function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
+export function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
   if (d.isObject === false) return d.name.text === methodName;
   return d.members === undefined || d.members.has(methodName);
 }
@@ -1387,16 +1274,6 @@ export function findLocalExtensionMatches(
     }
   }
   return matches;
-}
-
-// remove-in 0.7.0: this, with TS9054
-/** Can more than one import or declaration of the file have an extension `methodName`? Read by name. */
-export function hasSeveralExtensionsNamed(env: ExtensionImportEnv, methodName: string): boolean {
-  const { sourceFile } = env;
-  const own = localExtensionDeclarations(sourceFile).filter((d) =>
-    localCandidateFor(d, methodName)
-  );
-  return own.length + providersOf(sourceFile, methodName, env).length > 1;
 }
 
 /** Is there an extension `methodName` in `env.sourceFile`, imported or its own, for a value of any type? */
@@ -1544,7 +1421,7 @@ function extensionTarget(
  * an opted-in import stays an ordinary extension object, and an import that
  * is not opted in provides nothing.
  */
-function importedInstances(
+export function importedInstances(
   env: ExtensionImportEnv,
   ident: ts.Identifier
 ): ScannedInstance[] | undefined {

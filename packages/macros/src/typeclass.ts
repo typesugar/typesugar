@@ -101,8 +101,9 @@ import {
   reportAmbiguousMethod,
   writtenInstance,
   methodInstanceReference,
-  reportMethodChange,
 } from "./method-instance.js";
+// remove-in 0.7.0: this, with TS9054
+import { changeOfInstance, reportMethodChange } from "./previous-methods.js";
 import {
   derivationNotes,
   derivationRemedy,
@@ -3318,7 +3319,12 @@ export const extendMacro = defineExpressionMacro({
         return callExpr;
       }
       if (found) {
-        const instance = methodInstanceReference(ctx, found, use);
+        const instance = methodInstanceReference(
+          ctx,
+          found,
+          callExpr,
+          changeOfInstance(ctx, use, found)
+        );
         if (!instance) return callExpr;
         return f.createCallExpression(
           f.createPropertyAccessExpression(instance, methodName),

@@ -14,6 +14,7 @@ import * as ts from "typescript";
 
 import {
   activatedCandidates,
+  changeOfInstance,
   firstForMethod,
   hasMethodInstance,
   instancesForMethod,
@@ -173,6 +174,7 @@ export function tryResolveTypeclassMethod(
 
   const views = receiverViews(ctx, value, offers);
   const types = views.map((view) => view.type);
+  // remove-in 0.7.0: this and the `types` below, with TS9054
   const isOfClass = views.some((view) => view.isStatic);
   const use = { ...asked, at: node, offers, isExtend, types: isOfClass ? types : undefined };
   const typeclasses = typeclassesOfMethodFor(ctx, use, types);
@@ -203,7 +205,7 @@ export function tryResolveTypeclassMethod(
   }
 
   const factory = ctx.factory;
-  const instance = methodInstanceReference(ctx, matched, use);
+  const instance = methodInstanceReference(ctx, matched, node, changeOfInstance(ctx, use, matched));
   if (!instance) return undefined;
   const methodAccess = factory.createPropertyAccessExpression(instance, methodName);
 

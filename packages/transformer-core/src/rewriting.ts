@@ -705,8 +705,8 @@ export function reportNothingExtends(
     );
     return;
   }
-  // That something else is no function is an error of TypeScript's. A `declare global` stub is only
-  // there for the types, and `null` and `undefined`, which `mayHoldMethod` leaves out, have nothing.
+  // A member that can't be called is TypeScript's error. A `declare global` stub is only there for
+  // the types, and `null` and `undefined`, which `mayHoldMethod` leaves out, have nothing.
   const own = type.getProperty(method);
   const isMaybe = checker.getNonNullableType(type) !== type;
   if (own ? !isGlobalAugmentationStub(own) : !isMaybe && mayHoldMethod(checker, type, method)) {
@@ -860,7 +860,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    // Not `mayHaveMethod`: that something else is no function is an error of TypeScript's.
+    // Not `mayHaveMethod`: a member that can't be called is TypeScript's error.
     if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&

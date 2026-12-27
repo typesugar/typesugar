@@ -6,9 +6,13 @@
 import type * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
-import type { CalledExtension } from "./extension-imports.js";
 import type { TryDerive } from "./instance-fixes.js";
-import { isOnlyMissing, type ForArguments, type NotFound } from "./instance-lookup.js";
+import {
+  isOnlyMissing,
+  type ForArguments,
+  type NotFound,
+  type PlacedInstance,
+} from "./instance-lookup.js";
 import {
   buildImportedReference,
   buildModuleReferenceAt,
@@ -17,7 +21,6 @@ import {
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
 // remove-in 0.7.0: this, with TS9054
 import { reportOtherInstance } from "./previous-answers.js";
-import type { MethodInstance, Receiver } from "./method-instance.js";
 import type { WantedArgument } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
@@ -37,6 +40,9 @@ export interface InstanceUse {
   readonly notes?: readonly string[];
   // remove-in 0.7.0: this and InstanceBefore, which only TS9054 reads
   readonly before?: InstanceBefore;
+  // remove-in 0.7.0: this, with TS9054
+  /** Says itself what 0.5 used, for a method. It gets the instances that TS9053 has named. */
+  readonly reportChange?: (known: readonly PlacedInstance["identity"][]) => void;
 }
 
 // remove-in 0.7.0: this, with TS9054
@@ -48,27 +54,6 @@ export interface InstanceBefore {
   readonly target?: ts.Type;
   /** 0.5 looked for a `string` too, if nothing was for the literal type: `implicit()` did. */
   readonly isWidened?: boolean;
-  readonly method?: MethodBefore;
-}
-
-// remove-in 0.7.0: this, with TS9054
-/** What 0.5 went by for a call of a method: `extend(x).show()` and `x.show()`. */
-export interface MethodBefore {
-  /** `show` */
-  readonly method: string;
-  readonly receiver: Receiver;
-  /** The typeclasses whose nearest instance it took, and the types that it looked for, in turn. */
-  readonly typeclasses: readonly TypeclassRef[];
-  readonly types: readonly ts.Type[];
-  /** `x.show()` was the value's own, whatever else there is. For `extend(x)` its instance came first. */
-  readonly isOwn: boolean;
-  /** The extension that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
-  readonly extension?: CalledExtension | "ambiguous";
-  readonly isExtend: boolean;
-  /** With the receiver. Undefined where that isn't known. */
-  readonly argumentCount?: number;
-  /** Asks again what the call gets now. */
-  readonly again: () => readonly MethodInstance[];
 }
 
 /** The code for the use at `at`, or what is missing if it `canDerive` that. Undefined after an error. */
@@ -87,7 +72,8 @@ export function useInstance(
   const known =
     result.kind === "found" ? reportBroughtInParts(ctx, at, result.found, result.without) : [];
   // remove-in 0.7.0: this call, with TS9054, and what `reportBroughtInParts` gives for it
-  reportOtherInstance(ctx, at, use, result, known);
+  if (use.reportChange) use.reportChange(known);
+  else reportOtherInstance(ctx, at, use, result, known);
   if (result.kind === "found") {
     return { expression: buildFound(ctx, result.found, { at, within: at }) };
   }
