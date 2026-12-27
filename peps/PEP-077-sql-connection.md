@@ -247,7 +247,7 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 | 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076; #332 for Kysely |
 | 4    | Tags on `Get`, `Put` and `Meta`; `@derive` takes fields with an instance; the old API goes                                                                                          | M    | #332; the answer above   |
 
-**Wave 3 needs the engine to see `= implicit()` in a published function.** A `.d.ts` keeps only `instance?: Connection<C>`, so today the call compiles and the parameter is missing when it runs. PEP-076 owns that. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
+**Wave 3 needs the engine to see `= implicit()` in a published function.** A `.d.ts` keeps only `instance?: Connection<C>`, so today the call compiles and the parameter is missing when it runs. PEP-076 owns that: it plans a tag on the parameter, `/** @implicit */ instance?: Connection<C>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 
