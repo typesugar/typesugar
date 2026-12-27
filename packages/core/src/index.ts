@@ -413,6 +413,8 @@ export {
   packageNameOfFile,
   packageFolderOfFile,
   packageOfSpecifier,
+  isFileOfPackage,
+  isInNodeModules,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";

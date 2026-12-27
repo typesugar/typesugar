@@ -749,10 +749,10 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
   }
 }
 
-/** File → the files that the loader ran for its imports. */
+/** File → a file of each macro package that the loader found for its imports. */
 const macroFilesOf = new Map<string, readonly string[]>();
 
-/** Tells which files the imports of `fileName` got their macros from. */
+/** Tells which macro packages the imports of `fileName` lead to, by a file of each. */
 export function noteMacroFiles(fileName: string, macroFiles: readonly string[]): void {
   macroFilesOf.set(fileName, macroFiles);
 }
@@ -768,6 +768,19 @@ function copySeenBy(
   macro: MacroDefinition | undefined
 ): MacroDefinition | undefined {
   return macro && globalRegistry.copyFor(macro, macroFilesFor(sourceFile));
+}
+
+/**
+ * The files that say which version of a macro `symbol` is: those that its import leads through,
+ * then what the loader found for `sourceFile`, where the import leads to no installed package.
+ */
+function* filesSaying(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol
+): Generator<string> {
+  yield* filesLeadingTo(typeChecker, symbol);
+  yield* macroFilesFor(sourceFile);
 }
 
 const warnedAmbiguous = new Set<string>();
@@ -957,6 +970,7 @@ function isModuleExport(decl: ts.Declaration): boolean {
  */
 function macroOfExportedObject(
   typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
   access: ts.PropertyAccessExpression,
   member: ts.Symbol,
   kind: MacroDefinition["kind"]
@@ -969,7 +983,10 @@ function macroOfExportedObject(
   for (const object of [named, objectWritingMember(typeChecker, member)]) {
     if (!object) continue;
     const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
-    if (found) return globalRegistry.copyFor(macroOf(found)!, filesLeadingTo(typeChecker, object));
+    if (found) {
+      const files = filesSaying(typeChecker, sourceFile, object);
+      return globalRegistry.copyFor(macroOf(found)!, files);
+    }
   }
   return undefined;
 }
@@ -1125,7 +1142,7 @@ export function resolveSymbolToMacro(
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
   const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
-  return macro && globalRegistry.copyFor(macro, filesLeadingTo(typeChecker, symbol));
+  return macro && globalRegistry.copyFor(macro, filesSaying(typeChecker, sourceFile, symbol));
 }
 
 /** {@link resolveSymbolToMacro}, whichever version of the macro. */
@@ -1394,7 +1411,7 @@ export function resolveMacroFromSymbol(
   }
 
   if (ts.isPropertyAccessExpression(node)) {
-    const macro = macroOfExportedObject(typeChecker, node, symbol, kind);
+    const macro = macroOfExportedObject(typeChecker, sourceFile, node, symbol, kind);
     if (macro) {
       if (onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
       return macro;

@@ -775,11 +775,8 @@ export function labelsOfMacro(macro: LabelMacro): readonly string[] {
   return macro.triggerLabels ?? [];
 }
 
-/**
- * The folder of the version of `pkg` whose macro is being registered. Undefined where that isn't
- * known, and null for a macro to leave out.
- */
-export type FolderOf = (pkg: string) => string | null | undefined;
+/** The folder of the version of `pkg` whose macro is being registered, where that is known. */
+export type FolderOf = (pkg: string) => string | undefined;
 
 /** Union of all macro types */
 export type MacroDefinition =
@@ -853,14 +850,27 @@ export interface MacroRegistry {
     kind?: MacroDefinition["kind"]
   ): MacroDefinition | undefined;
 
-  /** Runs `load`, which loads a macro package. `folderOf` is asked about each macro it registers. */
+  /**
+   * Runs `load`, which loads a macro package. `folderOf` is asked about each macro it registers.
+   * A macro whose identity is held by one that was registered outside `loadFrom` is left out.
+   */
   loadFrom<T>(folderOf: FolderOf, load: () => T): T;
 
   /**
+   * Tells that the package in `folder` has the macros that were loaded for the one in `loadedFor`:
+   * another version of it, whose macros are in one package that both depend on.
+   */
+  shareMacros(folder: string, loadedFor: string): void;
+
+  /** The folders of the packages that have a macro which {@link loadFrom} loaded. */
+  loadedFolders(): ReadonlySet<string>;
+
+  /**
    * The version of `macro` that `files` lead to: those that an import leads through to the macro,
-   * nearest first. Undefined when that version of its package has no such macro, or isn't loaded:
-   * the function that the import leads to is no macro then. `macro` itself when no file is one of
-   * the package's, and for a labeled-block macro: {@link getLabelMacro} says which version it is.
+   * nearest first, and then those that the loader found for the file. Undefined when that version
+   * of its package has no such macro, or isn't loaded: the function that the import leads to is no
+   * macro then. `macro` itself when no file is one of the package's, and for a labeled-block macro:
+   * {@link getLabelMacro} says which version it is.
    */
   copyFor<M extends MacroDefinition>(macro: M, files: Iterable<string>): M | undefined;
 

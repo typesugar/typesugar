@@ -93,9 +93,9 @@ function importedMacro(
  *
  * With `suffix`, the macro is registered as the name with that added.
  *
- * `loaded` has the files that the loader ran for the file's imports. They say
- * which version of the macro it is where the import leads to declarations
- * outside the macro's package, as with `paths` in a tsconfig.
+ * `loaded` has a file of each macro package that the loader found for the
+ * file's imports. They say which version of the macro it is where the import
+ * leads to no installed package, as with `paths` in a tsconfig.
  *
  * `declaration` is a node of the checker's own program, or a synthetic one.
  */

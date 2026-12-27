@@ -42,6 +42,7 @@ const packageByDir = new Map<string, PackageAt | null>();
 export function clearPackageIdentityCache(): void {
   packageByDir.clear();
   realFolders.clear();
+  manifests.clear();
 }
 
 /** The package `fileName` belongs to, or `undefined`. See the module comment. */
@@ -63,6 +64,44 @@ export function packageFolderOfFile(fileName: string): string | undefined {
     realFolders.set(folder, real);
   }
   return real;
+}
+
+/** What the `package.json` in a folder says. */
+const manifests = new Map<string, { readonly name?: unknown; readonly version?: unknown }>();
+
+function manifestIn(folder: string): { readonly name?: unknown; readonly version?: unknown } {
+  let manifest = manifests.get(folder);
+  if (!manifest) {
+    const text = (ts.sys as ts.System | undefined)?.readFile(`${folder}/package.json`);
+    try {
+      manifest = (JSON.parse(text ?? "{}") ?? {}) as { name?: unknown };
+    } catch {
+      manifest = {}; // Unreadable: it says nothing.
+    }
+    manifests.set(folder, manifest);
+  }
+  return manifest;
+}
+
+/** The version of the package in `folder`. */
+export function packageVersionIn(folder: string): string | undefined {
+  const { version } = manifestIn(folder);
+  return typeof version === "string" ? version : undefined;
+}
+
+/**
+ * Is `fileName` in a copy of the package `pkg`? Its folder may have another name: npm installs
+ * `"old": "npm:pkg@1"` in `node_modules/old`.
+ */
+export function isFileOfPackage(fileName: string, pkg: string): boolean {
+  if (packageNameOfFile(fileName) === pkg) return true;
+  const folder = packageFolderOfFile(fileName);
+  return folder !== undefined && manifestIn(folder).name === pkg;
+}
+
+/** Is `file` inside a `node_modules` folder? */
+export function isInNodeModules(file: string): boolean {
+  return file.split(/[\\/]/).includes("node_modules");
 }
 
 function packageOfFile(fileName: string): PackageAt | undefined {
