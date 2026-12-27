@@ -51,10 +51,8 @@ function expandSource(source: string, files: Record<string, string> = {}) {
       ])
     ),
   });
-  const errors = result.diagnostics.filter((d) => d.severity === "error");
   return {
-    errors: errors.map((d) => d.message),
-    help: errors.map((d) => d.help).join("\n"),
+    errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
     code: result.code,
   };
 }
@@ -354,17 +352,17 @@ import type { Task } from "./__task";
  * @do-instance-module @my/lib
  */
 export declare const flatMapTask: { flatMap: Function; map: Function };`;
-    const helpFor = (body: string) =>
+    const errorFor = (body: string) =>
       expandWith(
         { __task: provider, __instances: instances, __other: `import "./__instances";` },
         `import { task } from "./__task";
 import * as other from "./__other";
 class Mine { }
 ${body}`
-      ).help;
-    expect(helpFor(`const a = seq: { x << task(1); } yield: x;`)).toContain(`import "@my/lib";`);
+      ).errors.join("\n");
+    expect(errorFor(`const a = seq: { x << task(1); } yield: x;`)).toContain(`import "@my/lib";`);
     expect(
-      helpFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
+      errorFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
 const a = seq: { x << new own.Task(1); } yield: x;`)
     ).not.toContain("@my/lib");
   });
