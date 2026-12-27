@@ -3338,6 +3338,7 @@ export const extendMacro = defineExpressionMacro({
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
       const receiver = { type: valueType, expression: value };
+      // remove-in 0.7.0: this, with TS9054
       const argumentCount = rewrittenArgumentCount(callExpr);
       const use = { method: methodName, receiver, at: callExpr, isExtend: true, argumentCount };
       const [found, ...tied] = instancesForMethod(ctx, use);
@@ -3358,8 +3359,11 @@ export const extendMacro = defineExpressionMacro({
           [value, ...extraArgs]
         );
       }
-      // remove-in 0.7.0: this call, with TS9054
-      reportMethodChange(ctx, use, undefined);
+      // remove-in 0.7.0: this, with TS9054
+      const left = ts.isOptionalChain(callExpr)
+        ? { ...use, receiver: { ...receiver, type: ctx.typeChecker.getNonNullableType(valueType) } }
+        : undefined;
+      reportMethodChange(ctx, use, undefined, left);
     }
 
     // An unconstrained type parameter has no instance or extension to

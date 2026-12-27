@@ -327,6 +327,7 @@ function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
   return checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
 }
 
+// remove-in 0.7.0: the export, with TS9054
 /**
  * Is `candidateType` the requested type itself, by identity: the same type
  * object, or the same declaring symbol (alias, class, interface) after

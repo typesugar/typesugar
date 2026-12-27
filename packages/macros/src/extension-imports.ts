@@ -125,6 +125,12 @@ export interface ExtensionImportEnv {
   // remove-in 0.7.0: this, with TS9054
   /** Match what 0.5 did (`receiverMatchesFirstParam`). */
   isBefore?: boolean;
+  // remove-in 0.7.0: this, with TS9054
+  /**
+   * The receiver is `it?.last`. Its `undefined` is one of the checker's own, so for 0.5 no instance
+   * of an import was for that type.
+   */
+  isLaterInChain?: boolean;
 }
 
 export interface ImportedExtensionMatch {
@@ -509,6 +515,7 @@ function importedInstanceBefore(
   argumentCount: number | undefined
 ): ImportedInstance | undefined {
   const { checker, sourceFile } = env;
+  if (env.isLaterInChain) return undefined;
   if (receiverOwnMember(env, methodName, receiverType).hasNativeMember) return undefined;
   const parts = receiverType.isUnion() ? receiverType.types : [receiverType];
   // `"a"` was a `string`, and `"a" | undefined` was itself.
@@ -1376,6 +1383,16 @@ export function findLocalExtensionMatches(
     }
   }
   return matches;
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** Can more than one import or declaration of the file have an extension `methodName`? Read by name. */
+export function hasSeveralExtensionsNamed(env: ExtensionImportEnv, methodName: string): boolean {
+  const { sourceFile } = env;
+  const own = localExtensionDeclarations(sourceFile).filter((d) =>
+    localCandidateFor(d, methodName)
+  );
+  return own.length + providersOf(sourceFile, methodName, env).length > 1;
 }
 
 /** Is there an extension `methodName` in `env.sourceFile`, imported or its own, for a value of any type? */

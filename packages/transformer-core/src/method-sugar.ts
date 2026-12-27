@@ -156,6 +156,7 @@ export function tryResolveTypeclassMethod(
   const asked = {
     method: methodName,
     receiver: value,
+    // remove-in 0.7.0: this, with TS9054
     argumentCount: rewrittenArgumentCount(node),
   };
   if (existingProp && !ext && !isExtend) {
@@ -171,8 +172,9 @@ export function tryResolveTypeclassMethod(
   if (activated.length === 0 && !isExtend && !offers) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType, offers);
-  const use = { ...asked, at: node, offers, isExtend };
   const types = views.map((view) => view.type);
+  const isOfClass = views.some((view) => view.isStatic);
+  const use = { ...asked, at: node, offers, isExtend, types: isOfClass ? types : undefined };
   const typeclasses = typeclassesOfMethodFor(ctx, use, types);
   if (typeclasses.length === 0) return undefined;
   const candidates = typeclasses.map((typeclass) => ({ typeclass }));
@@ -192,12 +194,8 @@ export function tryResolveTypeclassMethod(
   if (!chosen) {
     const askedTypes = types.filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
-    // remove-in 0.7.0: this, with TS9054. `extend` has done it.
-    if (!isExtend) {
-      // 0.5 looked for the instance type of a class too, and not for what a value is narrowed from.
-      const before = views.filter((v, i) => i === 0 || v.isStatic).map((v) => v.type);
-      reportMethodChange(ctx, { ...use, at }, undefined, before);
-    }
+    // remove-in 0.7.0: this, with TS9054. `extend` has done it, but for a class.
+    if (!isExtend || isOfClass) reportMethodChange(ctx, { ...use, at }, undefined);
     if (mayHaveMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     if (reportOnlyForWhole(ctx, typeclasses, receiverType, at)) return undefined;
     reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);

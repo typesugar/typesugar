@@ -14,13 +14,19 @@ import { isTypeDeclaration } from "./instance-scanner.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
-  orUndefined,
+  isSyntheticNode,
   sameTypeclassRef,
   TypeclassRefSet,
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
-import { calledExtension, mayHaveMethod, type ExtensionImportEnv } from "./extension-imports.js";
+import {
+  calledExtension,
+  hasOwnMethod,
+  hasSeveralExtensionsNamed,
+  mayHaveMethod,
+  type ExtensionImportEnv,
+} from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -39,7 +45,8 @@ import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js"
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
-import { chainStart, reportOtherMethod, type MethodNow } from "./previous-answers.js";
+import { mayNameInstance, tryExtractInstanceFromSource } from "./instance-extraction.js";
+import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -252,6 +259,8 @@ export interface MethodUse {
   // remove-in 0.7.0: this, with TS9054
   /** How many arguments the instance's method gets. Undefined where that isn't known. */
   readonly argumentCount?: number;
+  /** The types that the call can be for, where the receiver is a class: `User`, of `User.fromJson()`. */
+  readonly types?: readonly ts.Type[];
 }
 
 /**
@@ -307,7 +316,7 @@ export function firstForMethod<V extends { readonly type: ts.Type }>(
 
 /** {@link firstForMethod}, for the types of the receiver: nothing, one, or several. */
 export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly MethodInstance[] {
-  const views = receiverTypes(ctx, use.receiver).map((type) => ({ type }));
+  const views = (use.types ?? receiverTypes(ctx, use.receiver)).map((type) => ({ type }));
   return firstForMethod(ctx, use, views)?.instances ?? [];
 }
 
@@ -392,21 +401,27 @@ export function constantForMethod(
 /**
  * TS9054 for the call of a method that gets `now`, or no instance, if 0.5 called something else.
  * Without an instance it is a call of an extension, of the value's own method, or an error.
- * {@link methodInstanceReference} reports it itself.
+ * `left` is what `extend(x)?.m()` goes on as if nothing is for the whole of `x`: `x?.m()`, which looks
+ * for an instance again. {@link methodInstanceReference} reports it itself.
  */
 export function reportMethodChange(
   ctx: MacroContext,
   use: MethodUse,
   now: MethodNow | undefined,
-  types?: readonly ts.Type[]
+  left?: MethodUse
 ): void {
-  const { method, receiver, at, argumentCount } = use;
   const instead = (): MethodNow => {
+    const { method, receiver, at, argumentCount } = left ?? use;
+    // What `extend(x)` is for has to be known.
+    if (use.isExtend && receiver.type.flags & ts.TypeFlags.Any) return "error";
     const extension = calledExtension(importsOf(ctx), at, method, receiver.type, argumentCount);
-    if (typeof extension === "object") return { extension };
+    if (extension === "ambiguous") return "error";
+    if (extension) return { extension };
+    const [instance] = left ? instancesForMethod(ctx, left) : [];
+    if (instance) return instance;
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
-  reportOtherMethod(ctx, at, methodBefore(ctx, use, types), now ?? instead());
+  reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
 }
 
 // remove-in 0.7.0: this, with TS9054
@@ -416,6 +431,7 @@ export function reportExtensionCall(ctx: MacroContext, use: MethodUse): void {
   // Else 0.5 had nothing other to call.
   if (
     getTypeclassesDeclaringMethod(ctx.program, method).length > 0 ||
+    hasSeveralExtensionsNamed(importsOf(ctx), method) ||
     mayHaveMethod(ctx.typeChecker, receiver.type, method)
   ) {
     reportMethodChange(ctx, use, undefined);
@@ -431,20 +447,27 @@ function importsOf(ctx: MacroContext): ExtensionImportEnv {
 // remove-in 0.7.0: this, with TS9054
 /**
  * What 0.5 went by for the call. It didn't look for the type that a value is narrowed from, and
- * the type of `it` in `it?.label()` had its `undefined`. For `extend("a")` it was `string` first.
+ * the type of `it` in `it?.label()` had its `null` and `undefined`. For `extend("a")` it was `string`
+ * first.
  */
-function methodBefore(ctx: MacroContext, use: MethodUse, types?: readonly ts.Type[]): MethodBefore {
-  const { method, receiver, isExtend = false, argumentCount } = use;
+function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
+  const { method, receiver, argumentCount } = use;
+  // No instance was for a class itself: `extend(User).m()` went on as `User.m()`.
+  const isExtend = !!use.isExtend && !use.types;
   const { program, sourceFile, typeChecker: checker } = ctx;
   const active = activatedMethodTypeclasses(program, sourceFile);
-  const start = receiver.expression && chainStart(receiver.expression);
-  const startType = start && checker.getTypeAtLocation(start);
+  const chain = receiver.expression && chainStart(checker, receiver.expression);
+  const startType = chain && checker.getTypeAtLocation(chain.start);
   const isMaybe = !!startType && checker.getNonNullableType(startType) !== startType;
-  const asked = isMaybe ? orUndefined(checker, receiver.type) : receiver.type;
-  const before = { ...importsOf(ctx), isBefore: true };
+  const isLaterInChain = isMaybe && !chain.isValue;
+  const missing = isLaterInChain ? ts.TypeFlags.Undefined : nullishFlags(startType);
+  const asBefore = (type: ts.Type): ts.Type =>
+    isMaybe ? checker.getNullableType(type, missing) : type;
+  const asked = asBefore(receiver.type);
+  const before = { ...importsOf(ctx), isBefore: true, isLaterInChain };
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(receiver.type), receiver.type])]
-    : [receiver.type];
+    : (use.types ?? [receiver.type]);
   return {
     method,
     receiver,
@@ -453,14 +476,35 @@ function methodBefore(ctx: MacroContext, use: MethodUse, types?: readonly ts.Typ
     typeclasses: getTypeclassesDeclaringMethod(program, method)
       .map((c) => c.typeclass)
       .filter((tc) => isExtend || active.has(tc)),
-    types: (types ?? written)
+    types: written
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
-      .flatMap((t) => (isMaybe ? (orUndefined(checker, t) ?? []) : t)),
-    extension: asked && calledExtension(before, use.at, method, asked, argumentCount),
+      .map(asBefore),
+    isOwn:
+      (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
+      wasInlined(ctx, receiver.expression, method),
+    extension: calledExtension(before, use.at, method, asked, argumentCount),
     again: () => instancesForMethod(ctx, use),
   };
+}
+
+// remove-in 0.7.0: this, with TS9054
+/**
+ * Did 0.5.0 put the body of the value's own `method` here? It took a constant with a type like
+ * `Record<string, any>` for an instance, whose type is written the same way (`Eq<Point>`).
+ */
+function wasInlined(ctx: MacroContext, value: ts.Expression | undefined, method: string): boolean {
+  if (!value || !ts.isIdentifier(value) || isSyntheticNode(value)) return false;
+  if (!mayNameInstance(value)) return false;
+  return !!tryExtractInstanceFromSource(ctx, value)?.methods.has(method);
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** Which of `null` and `undefined` are in `type`. */
+function nullishFlags(type: ts.Type | undefined): ts.TypeFlags {
+  const flags = (type ? partsOf(type) : []).reduce((all, part) => all | part.flags, 0);
+  return flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
 }
 
 /**
