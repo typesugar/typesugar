@@ -103,6 +103,7 @@ const reserved: Connection<ReservedSql> = {
   dialect: postgres,
   run: async (client, sql, params) => {
     const result = await client.unsafe(sql, [...params] as never[]);
+    if (sql === "COMMIT" && result.command === "ROLLBACK") throw new Error("Rolled back instead");
     return { rows: [...result], rowCount: result.count ?? 0 };
   },
 };
