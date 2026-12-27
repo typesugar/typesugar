@@ -50,13 +50,13 @@ import {
   derivedTypeclassesOf,
   exportedCompanionOwner,
   instanceScanner,
-  isTypeDeclaration,
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
+import { isTypeDeclaration } from "./type-declarations.js";
 import {
   aliasUsesOf,
   bindingsFor,

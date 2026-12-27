@@ -10,7 +10,7 @@
  */
 
 import * as ts from "typescript";
-import { isTypeDeclaration } from "./instance-scanner.js";
+import { isTypeDeclaration } from "./type-declarations.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {

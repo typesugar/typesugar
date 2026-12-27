@@ -85,13 +85,7 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import {
-  appliedName,
-  derivedCallOf,
-  implTagOf,
-  implTextOf,
-  needsArguments,
-} from "./instance-scanner.js";
+import { appliedName, derivedCallOf, implTagOf, implTextOf } from "./instance-scanner.js";
 import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { writtenType } from "./instance-emission.js";
@@ -149,7 +143,7 @@ import {
 } from "./union-members.js";
 import { declaringFiles, getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
-import { isGenericDeclaration } from "./type-declarations.js";
+import { isGenericDeclaration, needsArguments } from "./type-declarations.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import {
   namesTypeFunction,

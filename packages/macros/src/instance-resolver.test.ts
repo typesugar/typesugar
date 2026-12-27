@@ -873,4 +873,16 @@ export const flatMapTask: FlatMap<TaskF> = {} as never;
     expect(getDoInstanceModule(t.program, "TaskF")).toBe("my-lib/syntax/do");
     expect(getDoInstanceModule(t.program, "Task")).toBe("my-lib/syntax/do");
   });
+
+  it("not of an instance without a tag, which an import doesn't bring", () => {
+    const provider = `
+import type { FlatMap } from "@typesugar/std";
+interface TaskF { readonly _tag: "Task" }
+/** @do-instance-module my-lib/syntax/do */
+export const flatMapTask: FlatMap<TaskF> = {} as never;
+`;
+    const files = { "provider.ts": provider, "main.ts": `import "./provider.js"; export {};` };
+    const t = createResolverContext(files, "main.ts");
+    expect(getDoInstanceModule(t.program, "Task")).toBeUndefined();
+  });
 });

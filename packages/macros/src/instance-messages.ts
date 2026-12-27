@@ -64,7 +64,7 @@ import {
   findNearInstances,
   nearInstanceAdvice,
 } from "./instance-resolver.js";
-import type { ScannedInstance } from "./instance-scanner.js";
+import { isAutomatic, type DoNotationMeta, type ScannedInstance } from "./instance-scanner.js";
 import type { DerivationResult, FailedField } from "./auto-derive.js";
 import type { ImportedName } from "./supposed.js";
 import { typeclassArguments } from "./type-arguments.js";
@@ -428,16 +428,19 @@ export function untaggedText(ctx: MacroContext, sought: InstanceType | undefined
 
 /**
  * {@link untaggedText} for the `FlatMap` or the `ParCombine` of `brand` that a comprehension needs.
- * Another constant would lack its `@do-methods`, so there is nothing to declare.
+ * Another constant would lack its `@do-methods`, so there is nothing to declare. `serves` says
+ * whether the comprehension could use one, by those.
  */
 export function untaggedDoText(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   brand: string,
-  valueType?: ts.Type
+  valueType?: ts.Type,
+  serves: (doMeta: DoNotationMeta | undefined) => boolean = () => true
 ): FailureText {
-  const instance = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
-  const all = instance ? [placedAs(ctx, typeclass, instance)] : [];
+  const { resolved, doMeta } = doInstanceWithoutTags(ctx, typeclass, brand, valueType) ?? {};
+  const lacksTag = resolved && !isAutomatic(resolved) && serves(doMeta);
+  const all = lacksTag ? [placedAs(ctx, typeclass, resolved)] : [];
   return lacksTagText(ctx, all, `${typeclass.name}<${brand}>`, () => undefined);
 }
 

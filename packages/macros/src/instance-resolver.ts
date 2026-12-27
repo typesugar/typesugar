@@ -2499,12 +2499,12 @@ export function doInstanceWithoutTags(
   tc: TypeclassRef,
   brand: string,
   valueType?: ts.Type
-): ResolvedInstance | undefined {
+): ResolvedDoNotationInstance | undefined {
   if (!hasUntagged(ctx, tc)) return undefined;
   const result = withoutTags(ctx.program, () =>
     resolveDoNotationInstanceCached(ctx, tc, brand, defaultScanner, valueType)
   );
-  return result && !("ambiguous" in result) ? result.resolved : undefined;
+  return result && !("ambiguous" in result) ? result : undefined;
 }
 
 function resolveDoNotationInstanceCached(

@@ -112,6 +112,7 @@ import {
   buildApplicativeChain,
   reportNoInstance,
   importSelfReceiver,
+  isStaticStyle,
   bindTypeOf,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
@@ -264,9 +265,9 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       const { doMeta } = flatMap ?? {};
-      const isStatic = doMeta?.style === "static" && !!doMeta.receiver;
-      // Otherwise the generic applicative chain, for types with .map/.ap methods.
-      // Only a missing `.map` is an error: `.ap` is called on what that returns.
+      const isStatic = isStaticStyle(doMeta);
+      // Without one, the chain calls `.map` on the first value, and `.ap` on what that
+      // returns: only a missing `.map` is an error.
       const isAny = !bindType || !!(bindType.flags & ts.TypeFlags.Any);
       if (!isStatic && !isAny && !bindType.getProperty("map")) {
         reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
@@ -294,7 +295,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     //    continuation). Covers Promise and Effect without per-brand builders.
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
-    if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
+    if (scoped.doMeta?.all && scoped.doMeta.receiver) {
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }

@@ -48,6 +48,7 @@ import {
 import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
+import { isTypeDeclaration, needsArguments, type TypeDeclaration } from "./type-declarations.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
@@ -250,11 +251,6 @@ export function wholeInstance(inst: ScannedInstance): ScannedInstance {
 /** `now`, with what 0.5 read as its type, if that is another. */
 function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): ScannedInstance {
   return now.forType === forType ? now : { ...now, before: { ...now, forType } };
-}
-
-/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
-export function needsArguments(decl: ts.Declaration): boolean {
-  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
@@ -1453,17 +1449,6 @@ function derivedTypeOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
     type.typeArguments?.length === 1
     ? type
     : undefined;
-}
-
-type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
-
-/** Is it a declaration that `@derive` can stand on? */
-export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
-  return (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
-  );
 }
 
 /**

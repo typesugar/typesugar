@@ -53,17 +53,42 @@ describe("comprehensions", () => {
     `);
   });
 
-  // The values have no `map` to go by, so it is an error, which says it all.
-  it.each(["ParCombine", "FlatMap"])("par: names a %s without a tag", (typeclass) => {
-    const code = `class Task<A> { constructor(readonly run: () => A) {} }
+  describe("par: over values without a map, which is an error", () => {
+    const errorOf = (tags: string, type: string): string[] =>
+      said(`class Task<A> { constructor(readonly run: () => A) {} }
 declare const task: Task<number>;
-const forTask: ${typeclass}<Task<unknown>> = {} as never;
-export const sum = par: { a << task; b << task; } yield: a + b;`;
-    expect(said(code)).toEqual([
-      `error: [typesugar] [TS9225] No ParCombine instance for 'Task' is in scope
-  = note: forTask (__shared_case.ts:13) is a ${typeclass}<Task>, but has no @impl tag, so nothing uses it by itself
+/** ${tags} */
+const forTask: ${type} = {} as never;
+export const sum = par: { a << task; b << task; } yield: a + b;`);
+    const error = "error: [typesugar] [TS9225] No ParCombine instance for 'Task' is in scope";
+
+    it.each([
+      ["ParCombine", ""],
+      ["FlatMap", "@do-methods style=static receiver=forTask"],
+    ])("names a %s without a tag", (typeclass, tags) => {
+      expect(errorOf(tags, `${typeclass}<Task<unknown>>`)).toEqual([
+        `${error}
+  = note: forTask (__shared_case.ts:14) is a ${typeclass}<Task>, but has no @impl tag, so nothing uses it by itself
   = help: Add /** @impl */ above it`,
-    ]);
+      ]);
+    });
+
+    // `par:` can't call the values' own `chain`, with a tag or without.
+    it.each(["", "@impl"])("doesn't name a FlatMap of the values' own methods: %s", (tag) => {
+      const said = errorOf(`${tag} @do-methods bind=chain map=fmap`, "FlatMap<Task<unknown>>");
+      expect(said).toEqual([expect.stringMatching(/^error: .* help: Import a module exporting/s)]);
+    });
+  });
+
+  // 0.5 took a type function by its name only, so it didn't use this one.
+  it("par: says nothing of one that 0.5 didn't use either", () => {
+    const code = `class Ok<A> { constructor(readonly a: A) {} map(f: any): any {} ap(b: any): any {} }
+class Err { map(f: any): any {} ap(b: any): any {} }
+interface ResultF { readonly __kind__: unknown; readonly _: Ok<this["__kind__"]> | Err }
+declare const ok: Ok<number>;
+const parResult: ParCombine<ResultF> = {} as never;
+export const sum = par: { a << ok; b << ok; } yield: a + b;`;
+    expect(said(code)).toEqual([]);
   });
 
   it("seq: says that it now uses another instance", () => {
