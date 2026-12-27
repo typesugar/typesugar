@@ -50,6 +50,10 @@ interface Groups<A> { by<K extends string>(f: (a: A) => K): Record<K, A[]> }
 declare class Grouped<T> { by<K extends string>(f: (a: T) => K): Record<K, T[]> }
 declare class Counted<T> { by<K extends string>(f: (a: T) => K): Record<K, number> }
 declare function grouped<A extends string>(self: Groups<A>): A;
+type Loop<K extends string, A> = readonly [A, Record<K, Loop<K, A>>];
+interface Loops<A> { nest<K extends string>(k: K): Loop<K, A> }
+declare class Looping<T> { nest<K extends string>(k: K): Loop<K, T>; more: number }
+declare function looped<A extends string>(self: Loops<A>): A;
 declare function patched<A extends Id>(self: Partial<A>): A;
 
 interface Nested<A> { value: A; inner: Nested<A[]> }
@@ -139,6 +143,7 @@ describe("a value and the first parameter of an extension function", () => {
     ["extracted", "Identity<string>"],
     ["unnested", "Nest<string>"],
     ["grouped", "Grouped<string>"],
+    ["looped", "Looping<string>"],
     ["patched", "Partial<Id & { name: string }>"],
     ["reveal", "OwnSecret"],
     ["orElse", "{ fallback: number; more: string }"],
@@ -199,6 +204,7 @@ describe("a value and the first parameter of an extension function", () => {
     ["unnested", "Nest<number>"],
     ["grouped", "Grouped<number>"],
     ["grouped", "Counted<string>"],
+    ["looped", "Looping<number>"],
     ["patched", "Partial<{ name: string }>"],
     ["reveal", "OpenSecret"],
     ["orElse", "Id"],

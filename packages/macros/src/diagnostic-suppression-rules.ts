@@ -50,11 +50,11 @@ import {
   findImportedExtensionMatches,
   importClauseBindings,
   findLocalExtensionMatches,
-  isGlobalAugmentationStub,
   localExtensionDeclarations,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
+  isGlobalAugmentationStub,
 } from "./extension-imports.js";
 import { reportCheckerFailure } from "./checker-failure.js";
 import {

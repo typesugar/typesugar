@@ -16,7 +16,6 @@ import {
   forEachDescendant,
   globalResolutionScope,
   isInOptedOutScope,
-  isSyntheticNode,
   isUnchecked,
   type MacroContextImpl,
   nameInFile,
@@ -25,6 +24,7 @@ import {
 } from "@typesugar/core";
 import { isGlobalAugmentationStub } from "@typesugar/macros";
 import { isAccess } from "./chain-start.js";
+import { isProgramNode } from "./rewriting.js";
 
 const STD = "@typesugar/std";
 
@@ -49,7 +49,7 @@ export function reportOnlyDeclared(
   access: ts.PropertyAccessExpression | ts.ElementAccessExpression
 ): void {
   const { program, sourceFile: file, typeChecker: checker } = ctx;
-  if (!hasStdGlobals(program) || isSyntheticNode(access)) return;
+  if (!hasStdGlobals(program) || !isProgramNode(access)) return;
   if (isUnchecked(file, program.getCompilerOptions())) return;
   const name = ts.isPropertyAccessExpression(access) ? access.name : access.argumentExpression;
   if (!ts.isMemberName(name) && !ts.isStringLiteralLike(name)) return;
