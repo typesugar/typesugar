@@ -108,11 +108,11 @@ export function extendedValue(
   const { expression: callee } = expr;
   let symbol = checker.getSymbolAtLocation(callee);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  const decl = symbol?.valueDeclaration;
+  // The name first: asking for the declaration may parse the file that it is in.
+  const decl = symbol?.name === "extend" ? symbol.valueDeclaration : undefined;
   const isExtend =
     decl &&
     ts.isFunctionDeclaration(decl) &&
-    decl.name?.text === "extend" &&
     packageNameOfSourceFile(decl.getSourceFile()) === "@typesugar/macros";
   return isExtend ? expr.arguments[0] : undefined;
 }
