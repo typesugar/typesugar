@@ -17,6 +17,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   aliased,
   declaringFiles,
+  exportedAs,
   getOrCreateWeak,
   importOf,
   packageNameOfSourceFile,
@@ -324,7 +325,10 @@ function homeInstances(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
 
-/** `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. */
+/**
+ * `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. Without a
+ * module to import it from, if there is none: {@link isReadable} says that it can't be used.
+ */
 function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
   const symbols = new Set([type.aliasSymbol, type.symbol]);
@@ -336,15 +340,33 @@ function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): Plac
       .scanCompanions(checker, symbol, file.fileName, program, warn)
       .filter((i) => isAutomatic(i) && i.exportName.includes("."));
     const companions = asScopeInstances(ctx, scanned, tc, "module-scan");
-    const nameOf = (exported: ts.Symbol): string | undefined =>
-      isExportedAsType(checker, exported) ? undefined : exported.name;
-    const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol, nameOf);
-    if (!from) return [];
+    const from = companions.length > 0 ? importOfType(ctx, symbol) : undefined;
     return companions.map((i) => {
+      if (!from) return placed(ctx, tc, i, 4);
       const exportName = from.name + i.exportName.slice(i.exportName.indexOf("."));
       return placed(ctx, tc, { ...i, exportName, importSpecifier: from.module }, 4);
     });
   });
+}
+
+/** What the file can import `type` by, as a value: `Money`, or `Bank.Money` for one in a namespace. */
+function importOfType(
+  ctx: AskingContext,
+  type: ts.Symbol
+): { readonly module: string; readonly name: string } | undefined {
+  const { typeChecker: checker, program, sourceFile } = ctx;
+  const nameOf = (exported: ts.Symbol): string | undefined =>
+    isExportedAsType(checker, exported) ? undefined : exported.name;
+  const parent = type.declarations?.[0].parent;
+  const outer = parent && ts.isModuleBlock(parent) ? parent.parent : parent;
+  // Not `declare module "bank"`, which is the module itself.
+  if (!outer || !ts.isModuleDeclaration(outer) || !ts.isIdentifier(outer.name)) {
+    return importOf(program, checker, sourceFile, type, nameOf);
+  }
+  const namespace = checker.getSymbolAtLocation(outer.name);
+  const name = namespace && exportedAs(checker, namespace, type, nameOf);
+  const from = name && importOfType(ctx, namespace);
+  return from ? { module: from.module, name: `${from.name}.${name}` } : undefined;
 }
 
 /** The instances of `pool` for `goal` itself. */
@@ -751,10 +773,14 @@ export function nothingFits(
   const end = unfollowedAlias(ctx, sought, at);
   if (end) return { why: "alias", end, sought, steps };
   const { typeclass, type } = sought;
-  const hidden = poolsOf(ctx, typeclass).near.all.filter((i) => !isReadable(ctx, i.resolved, at));
-  const [outOfReach] = exactOf(ctx, typeclass, goalOf(type), hidden)
+  const { near, companions } = poolsOf(ctx, typeclass);
+  const isHidden = ({ resolved }: PlacedInstance): boolean => !isReadable(ctx, resolved, at);
+  const outOfReach = [
+    ...exactOf(ctx, typeclass, goalOf(type), near.all.filter(isHidden)),
+    ...(companions.get(type) ?? []),
+  ]
     .map((f) => f.instance)
-    .filter(({ resolved }) => resolved.forType === type);
+    .find((i) => i.resolved.forType === type && isHidden(i));
   return { why: "missing", outOfReach, sought, steps };
 }
 

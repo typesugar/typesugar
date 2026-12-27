@@ -55,8 +55,9 @@ export interface MethodInstance {
 /**
  * The instance of `typeclass` for a value of type `type` whose method the call `at` is of.
  * Undefined if there is none, which is no error here: `x.m()` can be something else. One that a
- * `@derive` makes too late for the call is there, so nothing else is called: `summon` derives a
- * copy in its place, which goes in 2.0. Reports nothing: that is for {@link methodInstanceReference}.
+ * `@derive` makes too late for the call, or that this file can't name, is there, so nothing else is
+ * called: `summon` derives a copy in its place, which goes in 2.0. Reports nothing: that is for
+ * {@link methodInstanceReference}.
  */
 export function instanceForMethod(
   ctx: AskingContext,
@@ -65,7 +66,7 @@ export function instanceForMethod(
   at: ts.Node
 ): MethodInstance | undefined {
   const result = lookUpFor(ctx, typeclass, type, at);
-  if (result.kind === "none" && isOnlyMissing(result.failure) && !isLater(result.failure)) {
+  if (result.kind === "none" && isOnlyMissing(result.failure) && !instanceOf(result.failure)) {
     return undefined;
   }
   return { typeclass, type, result, match: matchOfResult(ctx, result) };
@@ -89,38 +90,34 @@ function instanceOf(failure: Failure): PlacedInstance | undefined {
     case "early":
       return failure.by;
     case "missing":
-      return failure.later;
+      return failure.later ?? failure.outOfReach;
     default:
       return undefined;
   }
 }
-
-/** What one of several typeclasses gives for the method. */
-type FromTypeclass = Pick<MethodInstance, "typeclass" | "match"> &
-  Partial<Pick<MethodInstance, "result">>;
 
 /**
  * Which of `all` the call of `method` is of, where several typeclasses have a method of that name:
  * the best match, then the nearest, as for the instances of one typeclass ({@link bestOf}). Several
  * where that doesn't settle it, which is an error.
  */
-function bestMethods<T extends FromTypeclass>(
+function bestMethods(
   ctx: AskingContext,
-  all: readonly T[],
+  all: readonly MethodInstance[],
   method: string
-): readonly T[] {
+): readonly MethodInstance[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
     const best = bestOf(ctx, fitting, matchAmongTypeclasses);
     return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
-  const loose = all.filter(({ result }) => result && hasMethodInstance({ result }));
+  const loose = all.filter(hasMethodInstance);
   return loose.length > 0 ? loose : all.slice(0, 1);
 }
 
 /** The `Eq` and the `Ord` that a type derives stand for its one declaration: they are two instances here. */
-function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
+function matchAmongTypeclasses({ typeclass, match }: MethodInstance): Match {
   const { identity } = match!;
   const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
   return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
@@ -131,11 +128,11 @@ function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
  * which extends `Semigroup`. So of `tied`, the instance of the typeclass that declares it first is
  * called, if all the others extend that one. By the declarations, not by a name.
  */
-function withoutOverrides<T extends FromTypeclass>(
+function withoutOverrides(
   ctx: AskingContext,
-  tied: readonly T[],
+  tied: readonly MethodInstance[],
   method: string
-): readonly T[] {
+): readonly MethodInstance[] {
   const bases = new Map(tied.map((one) => [one, basesWith(ctx, one.typeclass, method)]));
   const first = tied.find(
     (one) =>
@@ -160,10 +157,6 @@ function basesWith(ctx: AskingContext, { symbol }: TypeclassRef, method: string)
     const typeclass = { name: base.symbol.name, symbol: base.symbol };
     return [typeclass, ...basesWith(ctx, typeclass, method)];
   });
-}
-
-function isLater(failure: Failure): boolean {
-  return failure.why === "missing" && !!failure.later;
 }
 
 /** The value whose method is called. */
@@ -264,31 +257,28 @@ export function typeclassesOfMethodFor(
 }
 
 /**
- * What the call gets: what `find` gives for the first of the `views` of the receiver that has any.
- * Several if they fit equally well ({@link bestMethods}). The one place that says which
- * typeclasses are asked, for which types and in which order.
+ * What the call gets of the instances that `summon` finds: those for the first of the `views` of the
+ * receiver that has any. Several if they fit equally well ({@link bestMethods}). The one place that
+ * says which typeclasses are asked, for which types and in which order. Reports nothing.
  */
-export function firstForMethod<V extends { readonly type: ts.Type }, T extends FromTypeclass>(
+export function firstForMethod<V extends { readonly type: ts.Type }>(
   ctx: AskingContext,
-  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
-  views: readonly V[],
-  find: (typeclass: TypeclassRef, type: ts.Type) => T | undefined
-): { readonly view: V; readonly instances: readonly T[] } | undefined {
+  use: Omit<MethodUse, "receiver">,
+  views: readonly V[]
+): { readonly view: V; readonly instances: readonly MethodInstance[] } | undefined {
   for (const view of views) {
     for (const typeclasses of typeclassesOfMethod(ctx, use, view.type)) {
-      const all = typeclasses.flatMap((typeclass) => find(typeclass, view.type) ?? []);
+      const all = typeclasses.flatMap((tc) => instanceForMethod(ctx, tc, view.type, use.at) ?? []);
       if (all.length > 0) return { view, instances: bestMethods(ctx, all, use.method) };
     }
   }
   return undefined;
 }
 
-/** What the call gets of the instances that `summon` finds: nothing, one, or several. Reports nothing. */
+/** {@link firstForMethod}, for the types of the receiver: nothing, one, or several. */
 export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly MethodInstance[] {
   const views = receiverTypes(ctx, use.receiver).map((type) => ({ type }));
-  const find = (typeclass: TypeclassRef, type: ts.Type) =>
-    instanceForMethod(ctx, typeclass, type, use.at);
-  return firstForMethod(ctx, use, views, find)?.instances ?? [];
+  return firstForMethod(ctx, use, views)?.instances ?? [];
 }
 
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */

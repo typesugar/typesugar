@@ -119,7 +119,7 @@ import { moduleSpecifierFor, packageOf } from "./module-specifier.js";
 import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
-import { derivesMethod, returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
+import { returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -924,13 +924,10 @@ function rewrittenCall(
 ): RewrittenCall | undefined {
   const extended = rewrittenExtendCall(ctx, call);
   if (extended) return extended;
-  const extension = rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType);
-  if (!extension) return rewrittenSugarCall(ctx, call, receiverType);
-  // Which of the two `extend(p).show()` calls, where a function `show` is in scope too, depends on
-  // whether the instance is there yet: it isn't above the `@derive(Show)` of a type in a function.
-  const { expression: receiver, name } = call.expression;
-  const isExtend = extendedValue(ctx.typeChecker, receiver) !== undefined;
-  return isExtend && derivesMethod(ctx, receiverType, name.text) ? {} : extension;
+  return (
+    rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType) ??
+    rewrittenSugarCall(ctx, call, receiverType)
+  );
 }
 
 /**

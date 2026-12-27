@@ -2155,15 +2155,17 @@ export function typeNameAt(
 }
 
 /**
- * Can `at` read `instance`? Always, but for the companion of a type that a block declares, which
- * needs a name for the type there ({@link typeNameAt}).
+ * Can `at` read `instance`? Always, but for a companion: that of a type that a block declares needs a
+ * name for the type there ({@link typeNameAt}), and that of a type of another file has to be
+ * exported.
  */
 export function isReadable(
   ctx: Pick<MacroContext, "typeChecker" | "sourceFile">,
-  instance: Pick<ResolvedInstance, "source" | "detectedVia" | "origin">,
+  instance: Pick<ResolvedInstance, "source" | "detectedVia" | "origin" | "importSpecifier">,
   at: ts.Node | undefined
 ): boolean {
-  const { origin } = instance;
+  const { origin, source, importSpecifier } = instance;
+  if (source === "module-scan") return importSpecifier !== undefined;
   if (!isCompanionOfBlock(instance) || !origin || !isTypeDeclaration(origin)) return true;
   return typeNameAt(ctx, origin, at) !== undefined;
 }

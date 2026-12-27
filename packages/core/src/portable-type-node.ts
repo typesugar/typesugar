@@ -100,8 +100,8 @@ export function importOf(
 
 type ExportName = (exported: ts.Symbol) => string | undefined;
 
-/** The first name by which `module` exports `target`. */
-function exportedAs(
+/** The first name by which `module`, or a namespace, exports `target`. */
+export function exportedAs(
   checker: ts.TypeChecker,
   module: ts.Symbol,
   target: ts.Symbol,
