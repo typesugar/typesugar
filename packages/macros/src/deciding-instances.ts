@@ -44,7 +44,6 @@ import { findDeciding } from "./instance-lookup.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
 import {
   fullTypeText,
-  holds,
   matchTypeParameters,
   placesOf,
   typeclassArguments,
@@ -86,7 +85,24 @@ export function takesDecidingInstance(
   );
 }
 
-const Unknown = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+/**
+ * Can a call that still needs an instance have left `type`? It gives `unknown`, and `a!`, `a ?? b`, `if (a)`
+ * and `typeof a === "object"` make `{}` and `object` of that.
+ */
+function isUnknown(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive))
+    return true;
+  const isAnonymous =
+    type.flags & ts.TypeFlags.Object &&
+    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Anonymous;
+  return (
+    !!isAnonymous &&
+    type.getProperties().length === 0 &&
+    type.getCallSignatures().length === 0 &&
+    type.getConstructSignatures().length === 0 &&
+    checker.getIndexInfosOfType(type).length === 0
+  );
+}
 
 /**
  * Where the {@link passedTypes} of `call` have a type that TypeScript doesn't know ({@link placesOf}).
@@ -94,7 +110,7 @@ const Unknown = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
  */
 export function unknownPlaces(checker: ts.TypeChecker, call: FillableCall): readonly string[] {
   return passedTypes(checker, call).flatMap((type, i) =>
-    type ? [...placesOf(checker, type, Unknown)].map((place) => i + place) : []
+    type ? [...unknownIn(checker, type)].map((place) => i + place) : []
   );
 }
 
@@ -199,8 +215,11 @@ function typeParametersIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.T
 }
 
 function isKnown(checker: ts.TypeChecker, type: ts.Type): boolean {
-  return !holds(checker, type, Unknown);
+  return unknownIn(checker, type).next().done === true;
 }
+
+const unknownIn = (checker: ts.TypeChecker, type: ts.Type): Generator<string, void> =>
+  placesOf(checker, type, (part) => isUnknown(checker, part));
 
 /**
  * One for each parameter after the arguments of `call`, up to the last that has one. While `call` has

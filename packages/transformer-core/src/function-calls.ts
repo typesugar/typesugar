@@ -212,7 +212,7 @@ export class FunctionCalls {
     const searches: FileSearch[] = [];
     const files = program.getSourceFiles().filter(this.isProjectFile);
     // Before anything else is asked: a file can have the type of another one's function.
-    files.filter(filesThatMayAsk(program)).forEach((file) => resolveInOrder(program, file));
+    for (const file of files) resolveInOrder(program.getTypeChecker(), file);
     for (const file of files) {
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
@@ -617,14 +617,16 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
  * in their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
  * says nothing, if it is asked about the second call before it knows the first.
  */
-function resolveInOrder(program: ts.Program, file: ts.SourceFile): void {
-  const checker = program.getTypeChecker();
+function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
   for (const call of callsWithUntyped(file)) checker.getResolvedSignature(call);
 }
 
 const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
 
-/** The calls in the statements that use such a variable. */
+/**
+ * The calls in the statements that use such a variable. Not all calls around it: that took a build with
+ * many files out of memory.
+ */
 function callsWithUntyped(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
   let calls = withUntyped.get(file);
   if (!calls) {

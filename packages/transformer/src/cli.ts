@@ -691,7 +691,8 @@ interface ResumedBuilder {
 const createPrograms =
   (files: readonly string[], options: ts.CompilerOptions, host: ts.CompilerHost) =>
   (old?: ts.Program): ts.Program => {
-    // It isn't asked again, nor kept until the end: calls that wait for each other take many programs.
+    // `old` isn't asked again. To keep each until the end for this takes much memory: calls that wait for
+    // each other take many programs.
     if (old) stopIfUnanswered(old);
     const program = ts.createProgram(files, options, host, old);
     useProjectChecker(program);

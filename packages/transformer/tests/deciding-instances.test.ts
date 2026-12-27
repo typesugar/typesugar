@@ -905,6 +905,13 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       ),
       "nested(); function nested() { { var xs = []; } xs.push(first(nums)); { xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!)); }",
       "byHand(); function byHand() { const xs = []; xs.push(first(nums, arrFirst())); xs.push(next(ctx, new Box(xs[0]!), nextNum)); return kind(new Box(xs[1]!)); }",
+      // `unknown` without `null` and `undefined` is `{}`, and `object` where its `typeof` is.
+      ...[
+        "const a = first(first([[1]]))!; const b = first([a])!;",
+        "const a = first(first([[1]])) ?? 0; const b = first([a]) ?? 0;",
+      ].map((code) => `kind(new Box(b)); ${code}`),
+      "ifThere(); function ifThere() { const a = first(first([[1]])); if (!a) return 'num'; const b = first([a]); if (!b) return 'num'; return kind(new Box(b)); }",
+      "ofObject(); function ofObject() { const a = first(first([[{ a: 1, b: 1, c: 1, d: 1, e: 1 }]])); if (typeof a !== 'object') return 'num'; const b = first([a]); if (typeof b !== 'object') return 'num'; return next(ctx, new Box(b)); }",
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",
       "destructured(new Box(first(nums))); const { kind: destructured } = first([{ kind }]);",
@@ -915,6 +922,14 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       expect(
         errorsOf(`${KINDS}${rest}\nexport const r_ = ${call}; export const r: "num" = r_;`)
       ).toEqual([]);
+    });
+    it("an array in a file without such calls", () => {
+      const plain = `interface Reader<C, R> { read(from: C): R }
+function head<A>(): Reader<A[], A> { return { read: (xs) => xs[0]! }; }
+function read<C, R>(from: C, by: Reader<C, R>): R { return by.read(from); }
+export function last() { const xs = []; xs.push(1); xs.push(read([xs[0]!], head())); return xs[1]!; }`;
+      const main = `import { last } from "./plain.js"; export const r: "num" = kind(new Box(last()));`;
+      expect(errorsOf(main.replace(";", ";" + KINDS), { "plain.ts": plain })).toEqual([]);
     });
   });
 });
