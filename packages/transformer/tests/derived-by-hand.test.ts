@@ -738,6 +738,11 @@ export const made = (/*!TS2322*/of: Sized<B> = ofX): Sized<B> => of;
 export function get(): Sized<B> { /*!TS2322*/return ofX; }
 export const none = [ofX.none./*!TS2339*/b, summon<Sized<typeof x>>().none./*!TS2339*/b];
 export const right = [summon<Sized<B>>().fits(b, b), fits(b, b), fits(b, b, sizedB), extend(b).fits(b), sizedB.none.b];
+export { ofX };
+`,
+  // The macros leave this one as it is.
+  "given-far.ts": `import { ofX, type B, type Sized } from "./given-with-type.js";
+export const /*!TS2322*/assigned: Sized<B> = ofX;
 `,
   // Errors at one place of three files.
   "place-one.ts": `import { W } from "./unfit.js";
@@ -1206,7 +1211,7 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
     ]);
     const another =
       /typesugar took the instance of another type here: .* a type annotation, or .*\.$/gm;
-    expect(output.match(another)).toHaveLength(31);
+    expect(output.match(another)).toHaveLength(32);
     expect(output).toContain(`Operator '+' cannot be applied to types 'W' and 'number'.`);
     expect(output).toContain(`Operator '-' cannot be applied to type 'Sum'.`);
     expect(output).toContain(`Operator '===' cannot be applied to types 'W' and 'W'.`);

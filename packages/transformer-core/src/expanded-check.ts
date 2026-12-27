@@ -916,8 +916,8 @@ export function checkExpandedProgram(
             continue;
           }
         }
-        if (!keep({ ...placed, file: aFile, start }, false)) continue;
-        mapped.push(placed);
+        const kept = keep({ ...d, file: aFile, start }, false);
+        if (kept) mapped.push(atWritten(kept, aFile, start, length));
       } else {
         mapped.push(d);
       }
