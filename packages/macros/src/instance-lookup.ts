@@ -215,10 +215,15 @@ type Fits = Pick<Fitting, "fit" | "otherFits">;
 
 const fitsOf = ({ fit, otherFits = [] }: Fits): readonly Fit[] => [fit, ...otherFits];
 
+/** Is `a` at least as good for every type? */
+function fitsAsWell(a: Fits, b: Fits): boolean {
+  const other = fitsOf(b);
+  return fitsOf(a).every((fit, i) => fit >= other[i]);
+}
+
 /** Is `a` at least as good for every type, and better for one? */
 export function fitsBetter(a: Fits, b: Fits): boolean {
-  const [x, y] = [fitsOf(a), fitsOf(b)];
-  return x.every((fit, i) => fit >= y[i]) && x.some((fit, i) => fit > y[i]);
+  return fitsAsWell(a, b) && !fitsAsWell(b, a);
 }
 
 /** Is it for the types themselves? */
@@ -622,7 +627,7 @@ export function bestOf<T>(all: readonly T[], match: (one: T) => Match): readonly
   if (all.length < 2) return all;
   const matches = all.map((one) => ({ one, ...match(one) }));
   const isBeaten = (m: Match): boolean =>
-    matches.some((o) => fitsBetter(o, m) || (o !== m && !fitsBetter(m, o) && isMoreSpecific(o, m)));
+    matches.some((o) => fitsBetter(o, m) || (fitsAsWell(o, m) && isMoreSpecific(o, m)));
   const matching = matches.filter((m) => !isBeaten(m));
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
