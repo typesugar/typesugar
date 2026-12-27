@@ -283,6 +283,12 @@ export const from = Box;`;
         "TS9052"
       );
     });
+    it("and a null argument chooses none", () => {
+      const main = `${SEVERAL}
+function convertOr<A, B>(a: A, other: B, C: Convert<A, B> = implicit()): B { return C.convert(a) ?? other; }
+export const out = convertOr(new Set([1]), null);`;
+      expect(errorsOf(main)).toContain("TS9052");
+    });
     it("and it is an error where two can be it", () => {
       expect(errorsOf(`${SEVERAL}const out: Iterable<unknown> = convert(new Set([1]));`)).toContain(
         "TS9052"
