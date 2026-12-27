@@ -70,7 +70,9 @@ export const out = [summon<MapLike<Map<string, number>, string, number>>().get(m
   it("isn't one for others", () => {
     expect(errorsOf("summon<MapLike<Map<string, number>, number, number>>();")).toContain("TS9001");
     expect(errorsOf("summon<Convert<Set<string>, number[]>>();")).toContain("TS9001");
-    expect(errorsOf("export const n: number = convert(new Set([1]));")).toContain("TS9001");
+    // The only instance is used, so this one is TypeScript's to report.
+    const { code } = transformAll(files("export const n: number = convert(new Set([1]));"));
+    expect(typecheck(code).join()).toContain("Type 'number[]' is not assignable to type 'number'");
   });
   it.each(["number[]", "readonly number[]", "number[] | null", "Iterable<number>"])(
     "gives what a wider place takes: %s",

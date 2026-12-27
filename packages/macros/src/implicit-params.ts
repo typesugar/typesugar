@@ -23,6 +23,35 @@ export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.Para
     : decl.parameters;
 }
 
+const decidingArguments = new WeakMap<ts.SourceFile, ReadonlyMap<number, number>>();
+
+/**
+ * How many arguments of the calls in `file` typesugar wrote (deciding-instances.ts), by where the
+ * function's name starts.
+ */
+export function recordDecidingArguments(
+  file: ts.SourceFile,
+  byName: ReadonlyMap<number, number>
+): void {
+  decidingArguments.set(file, byName);
+}
+
+/** The name of the function that `call` calls: `nodeList`, or that of `graphs.nodeList`. */
+export function calledFunctionName({ expression }: FillableCall): ts.Identifier | undefined {
+  const name = ts.isPropertyAccessExpression(expression) ? expression.name : expression;
+  return ts.isIdentifier(name) ? name : undefined;
+}
+
+/** The arguments of `call` without those of {@link recordDecidingArguments}. */
+export function writtenArguments(call: FillableCall): readonly ts.Expression[] {
+  const args = call.arguments ?? [];
+  const source = ts.getParseTreeNode(call) as FillableCall | undefined;
+  const file = source?.getSourceFile();
+  const byName = file && decidingArguments.get(file);
+  const name = byName && calledFunctionName(source!);
+  return args.slice(0, args.length - ((name && byName.get(name.getStart(file))) ?? 0));
+}
+
 /**
  * For `f.call(thisArg, ...args)`, the declaration of `f`. The checker resolves
  * such a call to `Function.prototype.call`, whose declaration has no

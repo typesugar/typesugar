@@ -575,6 +575,42 @@ minifier can still remove the comments from the JavaScript.`,
   seeAlso: "https://typesugar.org/errors/TS9013",
 };
 
+export const TS9014: DiagnosticDescriptor = {
+  code: 9014,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "This call passes `{said}` where `{instance}` has `{has}`",
+  explanation: `The function takes an instance of a typeclass that is applied to several types,
+such as \`GraphLike<G, N, E>\`. The first type of the call has an instance, and one of the
+arguments is of another type than that instance has:
+
+  has(links, "one") // the nodes of \`links\` are numbers
+
+Pass an argument of the instance's type. If you meant another instance, pass that
+by hand, as the function's last argument.`,
+  seeAlso: "https://typesugar.org/errors/TS9014",
+};
+
+export const TS9015: DiagnosticDescriptor = {
+  code: 9015,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate:
+    "`{instance}` says a type of this call that TypeScript doesn't know, and has as `unknown`",
+  explanation: `Where only an instance says what a call gives, typesugar writes the instance into
+the call before TypeScript checks it. It couldn't do that here. The call gets the
+instance when it runs, but its type has \`unknown\` in it. The reason is one of these:
+
+- Another variable has the instance's name where the call is
+- A macro made the call
+- The types of the call kept changing, because it depends on others that also need
+  an instance
+
+Pass the instance by hand. If another variable has its name there, rename one of
+the two.`,
+  seeAlso: "https://typesugar.org/errors/TS9015",
+};
+
 // Coherence Checking (9050-9059)
 
 export const TS9050: DiagnosticDescriptor = {
@@ -2194,6 +2230,8 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9011, TS9011],
   [9012, TS9012],
   [9013, TS9013],
+  [9014, TS9014],
+  [9015, TS9015],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],

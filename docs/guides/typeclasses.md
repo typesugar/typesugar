@@ -174,7 +174,36 @@ Where TypeScript can't be given the function call, the method call is an error t
 
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
-A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, the instance has to fit the first type as it would in a typeclass with one, and the others by how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. [Which instance is used](#which-instance) decides between several.
+A typeclass can have several type parameters. The first type finds the instances, so put the one that the others follow from first. The other types choose between several instances. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, `const n: number = convert(date)` uses a `Convert<Date, number>` and not a `Convert<Date, string>`. [Which instance is used](#which-instance) decides between those that agree.
+
+#### Types that only the instance says {#deciding-instances}
+
+Nothing in `nodeList(links)` says what the nodes of a `Links` are. The instance does, and TypeScript gives the call its types:
+
+```typescript
+/** @typeclass */
+interface GraphLike<G, N> {
+  nodes(graph: G): Iterable<N>;
+}
+function nodeList<G, N>(graph: G, GL: GraphLike<G, N> = implicit()): N[] {
+  return [...GL.nodes(graph)];
+}
+
+class Links {
+  constructor(readonly to: Map<number, number[]>) {}
+}
+/** @impl */
+const linksGraph: GraphLike<Links, number> = { nodes: (g) => g.to.keys() };
+
+const links = new Links(new Map([[1, [2]]]));
+nodeList(links).map((n) => n + 1); // number[]: TypeScript checks nodeList(links, linksGraph)
+```
+
+So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in a callback `(n) => …` `n` is a `number`. Give the function's parameters in any order.
+
+An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
+
+An editor without typesugar shows `unknown` for such a type, and so does [TS9015](/errors/TS9015) where typesugar can't write the instance into the call. Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 

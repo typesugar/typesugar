@@ -272,14 +272,14 @@ describe("the instance of a call that is written as a method", () => {
     expect(Object.fromEntries(table)).toMatchInlineSnapshot(`
       {
         ""a".same("A")": "TS9054",
-        "(() => { const one: null = dog.get(); return one; })()": "TS9001",
+        "(() => { const one: null = dog.get(); return one; })()": "() => (() => { const one: null = get(dog, bark); return one; })()",
         "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()": "() => ((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true]), E); })((eqSet_eqBoolean ??= eqSet(eqBoolean)))",
-        "((x: null) => x)(dog.get())": "TS9001",
-        "dog.call([])": "TS9001",
+        "((x: null) => x)(dog.get())": "() => ((x: null) => x)(get(dog, bark))",
+        "dog.call([])": "TS9014",
         "dog.call(null)": "() => call(dog, null, bark)",
-        "dog.done((b: null) => {})": "TS9001",
+        "dog.done((b: null) => {})": "TS9014",
         "dog.get()": "() => get(dog, bark)",
-        "dog.getOr()": "TS9001",
+        "dog.getOr()": "() => getOr(dog, bark)",
         "dog.list([])": "() => list(dog, [], bark)",
         "new Set(["a"]).same(new Set(["a"]))": "() => same(new Set(["a"]), new Set(["a"]), (eqSet_eqString ??= eqSet(eqString)))",
         "new Set([1]).same(new Set([1]))": "() => same(new Set([1]), new Set([1]), setOfNumbers)",
@@ -288,6 +288,18 @@ describe("the instance of a call that is written as a method", () => {
         "new Tag(1).same(new Tag(1))": "TS9009",
       }
     `);
+  });
+
+  it.each([
+    "(() => { const one: null = dog.get(); return one; })()",
+    "((x: null) => x)(dog.get())",
+  ])("says its types to TypeScript, which reports %s", (method) => {
+    const { code } = transformAll({
+      "ops.ts": PICKED_OPS,
+      "loose.ts": PICKED_LOOSE,
+      "main.ts": `${PICKED_HEAD}export const m = () => ${method};`,
+    });
+    expect(typecheck(code).filter((e) => e.includes("to type 'null'"))).toHaveLength(1);
   });
 
   // What follows is called on what the method returns, so the walk before the expansion and the
