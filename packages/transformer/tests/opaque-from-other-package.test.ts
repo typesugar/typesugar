@@ -102,6 +102,35 @@ console.log(cash.doubled(), cup.doubled(), load.doubled());
   );
 
   it(
+    "has its import after those of the project's files, which it may depend on",
+    async () => {
+      const weight = amount("Weight");
+      const { cli, dir, write } = project("cycle", {
+        "a.ts": `${GUARD}import { load } from "./scale.js";\nconsole.log(load.doubled());\n`,
+        "scale.ts": `import type { Weight } from "./weight.js";
+import { unit } from "./weight.js";
+export const two = 2;
+export const load: Weight = unit();
+`,
+        "weight.d.ts": `${weight.types}export declare function unit(): Weight;\n`,
+      });
+      const built = await cli("build");
+      expect(built.output).not.toMatch(/TS\d/);
+      write("out/package.json", `{ "type": "module" }`);
+      // Started first, it would start `scale.js`, which needs a `unit` that isn't there yet.
+      write(
+        "out/weight.js",
+        `import { two } from "./scale.js";
+export const unit = () => 3;
+export const doubled = (self) => self * two;
+`
+      );
+      expect(run(dir, "a.js")).toBe("6\n");
+    },
+    CLI_TIMEOUT
+  );
+
+  it(
     "is an error that says what to do, where a file can't import the function",
     async () => {
       const files = ["a.ts", "b/b.ts", "c.cts", "d.ts"];

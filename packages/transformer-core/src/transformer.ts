@@ -420,6 +420,8 @@ class MacroTransformer {
     }
     const { importClause, moduleSpecifier } = statement;
     if (!importClause || importClause.isTypeOnly) return false;
+    // Behind a `./weight.d.ts` there is JavaScript of the project too.
+    if (ts.isExternalModuleNameRelative(moduleSpecifier.text)) return true;
     const { program, sourceFile } = this.ctx;
     const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
     // One that isn't found stays where it is.
