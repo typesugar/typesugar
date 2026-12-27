@@ -13,6 +13,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
+import { namespaceStatements } from "@typesugar/core";
 import { macroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 
 /** "'X' is declared but its value is never read." */
@@ -103,9 +104,7 @@ function importBindingsAt(
   for (const stmt of statements) {
     if (start < stmt.getStart(file) || start >= stmt.end) continue;
     if (ts.isModuleDeclaration(stmt)) {
-      const { body } = stmt;
-      const inside = !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
-      return importBindingsAt(file, inside as readonly ts.Statement[], start, wholeDeclaration);
+      return importBindingsAt(file, namespaceStatements(stmt), start, wholeDeclaration);
     }
     if (ts.isImportEqualsDeclaration(stmt)) return [stmt.name];
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;

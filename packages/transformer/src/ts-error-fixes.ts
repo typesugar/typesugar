@@ -17,7 +17,7 @@ import {
   topLevelNames,
   type DiagnosticFix,
 } from "@typesugar/core";
-import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
+import { hasGenericDerivation, isTypeDeclaration, resolveTypeclassNameAt } from "@typesugar/macros";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -72,11 +72,7 @@ export function tsErrorFixes(
 const isBlock = (n: ts.Node): boolean =>
   ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isSourceFile(n);
 
-/**
- * What typesugar can add to a TypeScript error that has no fix: `Point.Clone`
- * on a type of the file, whose `@derive(Clone)` makes that value, or another
- * value `Point` beside the one that a derive makes.
- */
+/** What typesugar can add to a TypeScript error `code` at `start` that has no fix. */
 export function tsErrorHelp(
   code: number,
   start: number,
@@ -85,49 +81,65 @@ export function tsErrorHelp(
 ): string | undefined {
   const isClash = CANT_BE_MERGED.has(code);
   if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
-  const node = nodeStartingAt(sourceFile, start);
+  const name = nodeStartingAt(sourceFile, start);
   const file = program.getSourceFile(sourceFile.fileName);
-  if (!file || !node || !ts.isIdentifier(node)) return undefined;
+  if (!file || !name || !ts.isIdentifier(name)) return undefined;
+  return isClash
+    ? nameTakenHelp(code, start, name.text, file, program)
+    : notDerivedHelp(name, file, program);
+}
+
+/** About another value `Point` beside the one that a derive makes. */
+function nameTakenHelp(
+  code: number,
+  start: number,
+  text: string,
+  file: ts.SourceFile,
+  program: ts.Program
+): string | undefined {
+  // Not of one that is there without the derive.
+  const asWritten = program.getSemanticDiagnostics(file);
+  if (asWritten.some((d) => d.code === code && d.start === start)) return undefined;
+  // In a namespace or a function too: the type declared beside it, or in another block of the same
+  // namespace.
   const checker = program.getTypeChecker();
-  const isNamed = (s: ts.Node): s is ts.DeclarationStatement =>
-    (ts.isInterfaceDeclaration(s) ||
-      ts.isTypeAliasDeclaration(s) ||
-      (isClash && ts.isClassDeclaration(s))) &&
-    s.name?.text === node.text;
-  if (isClash) {
-    // Not of one that is there without the derive.
-    const asWritten = program.getSemanticDiagnostics(file);
-    if (asWritten.some((d) => d.code === code && d.start === start)) return undefined;
-    // In a namespace or a function too: the type declared beside it, or in another block of the same
-    // namespace.
-    const name = nodeStartingAt(file, start);
-    const blockOf = (n: ts.Node | undefined) => ts.findAncestor(n?.parent, isBlock);
-    const symbol = name && checker.getSymbolAtLocation(name);
-    const derived: string[] = [];
-    forEachDescendant(file, (n) => {
-      if (!isNamed(n)) return;
-      const isSame = symbol !== undefined && checker.getSymbolAtLocation(n.name!) === symbol;
-      if (isSame || blockOf(n) === blockOf(name)) derived.push(...deriveNamesOf(checker, n));
-    });
-    if (derived.length === 0) return undefined;
-    return (
-      `\`@derive(${derived.join(", ")})\` makes a \`namespace ${node.text}\` for what it derives, ` +
-      `and TypeScript can't merge it with the other declaration.`
-    );
-  }
-  const declarations = file.statements.filter(isNamed);
-  if (declarations.length === 0) return undefined;
-  const derived = declarations.flatMap((declaration) => deriveNamesOf(checker, declaration));
-  const access = node.parent;
+  const name = nodeStartingAt(file, start);
+  const blockOf = (n: ts.Node | undefined) => ts.findAncestor(n?.parent, isBlock);
+  const symbol = name && checker.getSymbolAtLocation(name);
+  const derived: string[] = [];
+  forEachDescendant(file, (n) => {
+    if (!isTypeDeclaration(n) || n.name?.text !== text) return;
+    const isSame = symbol !== undefined && checker.getSymbolAtLocation(n.name) === symbol;
+    if (isSame || blockOf(n) === blockOf(name)) derived.push(...deriveNamesOf(checker, n));
+  });
+  if (derived.length === 0) return undefined;
+  return (
+    `\`@derive(${derived.join(", ")})\` makes a \`namespace ${text}\` for what it derives, ` +
+    `and TypeScript can't merge it with the other declaration.`
+  );
+}
+
+/** About `Point.Clone`, where `@derive(Clone)` on the file's type `Point` would make that value. */
+function notDerivedHelp(
+  type: ts.Identifier,
+  file: ts.SourceFile,
+  program: ts.Program
+): string | undefined {
+  const access = type.parent;
   if (!ts.isPropertyAccessExpression(access)) return undefined;
   const member = access.name.text;
-  // It is written, and made nothing: the derive failed, and says so, or is switched off.
-  if (derived.includes(member)) return undefined;
+  const checker = program.getTypeChecker();
+  const declarations = file.statements.filter(
+    (s) => isTypeDeclaration(s) && s.name?.text === type.text
+  );
+  // Where it is written, and made nothing, the derive failed and says so, or is switched off.
+  const isDerived = declarations.some((d) => deriveNamesOf(checker, d).includes(member));
+  if (declarations.length === 0 || isDerived) return undefined;
   // By what the name means in the file, as `@derive` itself reads it.
   const typeclass = resolveTypeclassNameAt(checker, member, file, program);
   if (!typeclass || !hasGenericDerivation(typeclass)) return undefined;
   return (
-    `\`${node.text}.${member}\` exists when \`${node.text}\` derives it: ` +
+    `\`${type.text}.${member}\` exists when \`${type.text}\` derives it: ` +
     `write \`/** @derive(${member}) */\` before its declaration.`
   );
 }

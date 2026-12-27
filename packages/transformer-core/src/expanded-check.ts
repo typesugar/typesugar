@@ -50,18 +50,21 @@ import * as ts from "typescript";
 import {
   TS9228,
   UNUSED_EXPECT_ERROR,
-  assignmentTargets,
   commentDirectives,
   forEachDescendant,
+  hasModifier,
   isImportUsedByJSDocTag,
+  isInstantiatedModule,
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
   isUnchecked,
-  isWriteTarget,
   lineCoveredBy,
   parseAsWritten,
+  preservesConstEnums,
+  symbolReadBy,
   usedDirectivesIn,
+  writeOf,
   type RawSourceMap,
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
@@ -153,7 +156,7 @@ export interface CheckExpandedProgramParams {
   readonly filterDiscarded?: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
   /**
    * The source check's rules over B's own diagnostics, before anything else
-   * (the legacy blind-spot check only; the expanded check registers none).
+   * (for its blind spots only; the expanded check registers none).
    */
   readonly filterRaw?: (
     diagnostics: readonly ts.Diagnostic[],
@@ -161,7 +164,7 @@ export interface CheckExpandedProgramParams {
   ) => readonly ts.Diagnostic[];
   /**
    * Keep only the diagnostics this accepts, judged at A's positions (before
-   * the written layers): the legacy check's blind-spot regions. The source
+   * the written layers): the source check's blind spots. That
    * check reports A's own errors itself, and the macros', so policies 8 and 9
    * and unused directives are left to it. `isGenerated`: about code that only the expansion has.
    * What it returns is reported: the diagnostic, or the same with more to say.
@@ -256,38 +259,26 @@ export function unerasableSyntax(
     return [];
   }
 
+  const keepsConstEnums = preservesConstEnums(options);
   const found: Array<[start: number, end: number]> = [];
   const reported = (n: ts.Node, ambient: boolean): ts.Node | undefined => {
     if (ts.isParameter(n)) return ts.getModifiers(n) && n;
     if (ambient) return undefined;
     if (ts.isEnumDeclaration(n)) return n.name;
-    if (ts.isModuleDeclaration(n)) return isInstantiated(n, options) ? n.name : undefined;
+    if (ts.isModuleDeclaration(n))
+      return isInstantiatedModule(n, keepsConstEnums) ? n.name : undefined;
     if (ts.isImportEqualsDeclaration(n)) return n;
     return ts.isExportAssignment(n) && n.isExportEquals ? n : undefined;
   };
   const nodes: Array<[node: ts.Node, ambient: boolean]> = [[file, false]];
   for (const [n, within] of nodes) {
-    const ambient =
-      within ||
-      (ts.canHaveModifiers(n) &&
-        !!ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
+    const ambient = within || hasModifier(n, ts.SyntaxKind.DeclareKeyword);
     const at = reported(n, ambient);
     if (at) found.push([at.getStart(file), at.end]);
     if (ts.isTypeAssertionExpression(n)) found.push([n.getStart(file), n.expression.pos]);
     ts.forEachChild(n, (child) => void nodes.push([child, ambient]));
   }
   return found.sort(([a], [b]) => a - b).map(([start, end]) => ({ start, length: end - start }));
-}
-
-/** Does this namespace exist at run time? One of types only doesn't. */
-function isInstantiated(namespace: ts.ModuleDeclaration, options: ts.CompilerOptions): boolean {
-  const { getModuleInstanceState } = ts as unknown as {
-    getModuleInstanceState(node: ts.ModuleDeclaration): number;
-  };
-  const state = getModuleInstanceState(namespace);
-  const CONST_ENUM_ONLY = 2;
-  if (state !== CONST_ENUM_ONLY) return state !== 0;
-  return !!(options.preserveConstEnums || options.isolatedModules || options.verbatimModuleSyntax);
 }
 
 interface FileMap {
@@ -598,6 +589,7 @@ export function checkExpandedProgram(
   const inScope = (fileName: string) => !params.files || params.files.has(key(fileName));
   /** Does the source check report on the files, and this one only what that can't see? */
   const isPartial = !!params.keepAtProgramPosition;
+  const keep = params.keepAtProgramPosition ?? ((d: ts.Diagnostic) => d);
   const { program: B, errorsIfOptional } = (params.makeProgram ?? makeExpandedProgram)({
     program: A,
     rootNames: params.rootNames ?? A.getRootFileNames(),
@@ -911,24 +903,20 @@ export function checkExpandedProgram(
       // positions are A's.
       if (aFile && aFile.text.length === d.file.text.length) {
         const start = d.start;
-        const placed = atWritten(d, aFile, start, d.length ?? 0);
+        const length = d.length ?? 0;
+        const placed = atWritten(d, aFile, start, length);
         if (d.code === UNUSED_EXPECT_ERROR && directivesUsedByMacro(aFile).inA.has(start)) {
           dropped.push({ diagnostic: placed, reason: "directive" });
           continue;
         }
         // Policy 5, in a file that is as it was because its macros failed: a tag uses the import.
         if (UNUSED_BINDING_CODES.has(d.code) && macroErrors.has(k)) {
-          const { names, unused } = bindingsAsWritten(A, aFile, start, d.length ?? 0);
-          if (names > 0 && unused.length === 0) {
+          if (bindingsAsWritten(A, aFile, start, length).used === "all") {
             dropped.push({ diagnostic: placed, reason: "unused-binding-used-as-written" });
             continue;
           }
         }
-        if (
-          params.keepAtProgramPosition &&
-          !params.keepAtProgramPosition({ ...placed, file: aFile, start }, false)
-        )
-          continue;
+        if (!keep({ ...placed, file: aFile, start }, false)) continue;
         mapped.push(placed);
       } else {
         mapped.push(d);
@@ -1013,7 +1001,7 @@ export function checkExpandedProgram(
       if (UNUSED_BINDING_CODES.has(d.code)) {
         const bImport = importDeclarationStartingAt(d.file, d.start);
         const aImport = bImport && nodesAt(aFile, placed.start).find(ts.isImportDeclaration);
-        const { names, unused } = aImport
+        const { used, unused } = aImport
           ? bindingsAsWritten(
               A,
               aFile,
@@ -1022,23 +1010,21 @@ export function checkExpandedProgram(
               new Set(importBindingNames(bImport).map((n) => n.text))
             )
           : bindingsAsWritten(A, aFile, placed.start, placed.length);
-        if (names > 0 && unused.length === 0) {
+        if (used === "all") {
           dropped.push({ diagnostic: aDiag, reason: "unused-binding-used-as-written" });
           markDirective(atWritten(d, aFile, placed.start, placed.length));
           continue;
         }
         // One error for several names ("All variables are unused"), of which the source uses some.
-        if (unused.length < names) {
+        if (used === "some") {
           for (const one of unused.map(unusedBinding)) {
-            if (params.keepAtProgramPosition && !params.keepAtProgramPosition(one, false)) continue;
-            report(atWritten(one, aFile, one.start, one.length));
+            const kept = keep(one, false);
+            if (kept) report(atWritten(kept, aFile, one.start, one.length));
           }
           continue;
         }
       }
-      const kept = params.keepAtProgramPosition
-        ? params.keepAtProgramPosition(aDiag, placed.generated)
-        : aDiag;
+      const kept = keep(aDiag, placed.generated);
       if (!kept) continue;
       result = atWritten(kept, aFile, placed.start, placed.length);
     }
@@ -1070,7 +1056,7 @@ export function checkExpandedProgram(
   const macros = (params.macroDiagnostics ?? []).map(placedAsWritten);
   const fromA = [
     ...aSyntax.map(placedAsWritten),
-    ...(params.keepAtProgramPosition ? [] : macros),
+    ...(isPartial ? [] : macros),
     ...discardedDiagnostics.map(({ d }) => atWritten(d, d.file!, d.start!, d.length ?? 0)),
   ];
 
@@ -1459,11 +1445,6 @@ function returnKeywordSite(
   return undefined;
 }
 
-/**
- * Policy 5: does the source as written use a binding declared in A's
- * `[start, start + length)`? The bindings there are resolved through A's
- * checker and searched for elsewhere in the file by symbol.
- */
 /** The import declaration that starts at `pos` in `sf`, if any. */
 function importDeclarationStartingAt(
   sf: ts.SourceFile,
@@ -1485,8 +1466,8 @@ function importBindingNames(decl: ts.ImportDeclaration): ts.Identifier[] {
 }
 
 /**
- * The bindings that an unused-binding error at `start..start+length` of the source as written is
- * about (only those named in `only`, when given): how many, and those that the source doesn't use.
+ * Policy 5: does the source as written use the bindings that an unused-binding error at its
+ * `start..start+length` is about (only those named in `only`, when given), and which doesn't it?
  */
 function bindingsAsWritten(
   A: ts.Program,
@@ -1494,7 +1475,7 @@ function bindingsAsWritten(
   start: number,
   length: number,
   only?: ReadonlySet<string>
-): { names: number; unused: ts.Identifier[] } {
+): { used: "all" | "some" | "none"; unused: ts.Identifier[] } {
   const checker = A.getTypeChecker();
   const end = start + Math.max(length, 1);
   const names: ts.Identifier[] = [];
@@ -1520,7 +1501,7 @@ function bindingsAsWritten(
   const pending = new Map<ts.Symbol, ts.Identifier>();
   const unused: ts.Identifier[] = [];
   for (const n of names) {
-    if (isSyntheticNode(n)) return { names: names.length, unused: names };
+    if (isSyntheticNode(n)) return { used: "none", unused: names };
     if (isImportUsedByJSDocTag(n, checker)) continue;
     const s = checker.getSymbolAtLocation(n);
     if (s) pending.set(s, n);
@@ -1530,19 +1511,16 @@ function bindingsAsWritten(
   const search = (n: ts.Node): void => {
     if (pending.size === 0) return;
     if (ts.isIdentifier(n) && texts.has(n.text) && !names.includes(n) && !onlyWrites(n)) {
-      const found = [checker.getSymbolAtLocation(n)];
-      if (n.parent && ts.isShorthandPropertyAssignment(n.parent)) {
-        found.push(checker.getShorthandAssignmentValueSymbol(n.parent));
-      }
-      for (const s of found) {
-        const name = s && pending.get(s);
-        if (name && !isInItsDeclaration(n, name)) pending.delete(s);
-      }
+      const s = symbolReadBy(checker, n);
+      const name = s && pending.get(s);
+      if (name && !isInItsDeclaration(n, name)) pending.delete(s);
     }
     n.forEachChild(search);
   };
   search(aFile);
-  return { names: names.length, unused: [...unused, ...pending.values()] };
+  unused.push(...pending.values());
+  if (unused.length === names.length) return { used: "none", unused };
+  return { used: unused.length === 0 ? "all" : "some", unused };
 }
 
 /** TypeScript's error for one name that is unused beside others that aren't. */
@@ -1565,9 +1543,8 @@ function unusedBinding(name: ts.Identifier): ts.DiagnosticWithLocation {
 
 /** Does the reference `id` only write the variable (`x = 1`)? To TypeScript, `x++` reads it too. */
 function onlyWrites(id: ts.Identifier): boolean {
-  if (!isWriteTarget(id)) return false;
-  let by: ts.Node = id.parent;
-  while (!assignmentTargets(by).includes(id)) by = by.parent;
+  const by = writeOf(id);
+  if (!by) return false;
   return ts.isBinaryExpression(by)
     ? by.operatorToken.kind === ts.SyntaxKind.EqualsToken
     : ts.isForInStatement(by) || ts.isForOfStatement(by);

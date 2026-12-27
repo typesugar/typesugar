@@ -843,11 +843,10 @@ export function errorsOfDiscardedCode(
   if (diagnostics.length === 0) return diagnostics;
   // The expanded check registers none before.
   if (getDiagnosticSuppressionRules().length === 0) registerAllDiagnosticSuppressionRules();
-  const checker = program.getTypeChecker();
   const isAboutOne = ({ file, start }: ts.Diagnostic): boolean =>
     !!file &&
     start !== undefined &&
-    usesDerivedValue(checker, statementAround(deepestNodeAt(file, start), file));
+    usesDerivedValue(program, statementAround(deepestNodeAt(file, start), file));
   return filterByRules(diagnostics, program).filter((d) => !isAboutOne(d));
 }
 

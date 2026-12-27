@@ -254,7 +254,11 @@ export { isWithinDirectory, projectRoots } from "./project-roots.js";
 
 // AST Utilities
 export {
+  hasModifier,
   hasExportModifier,
+  namespaceStatements,
+  isInstantiatedModule,
+  preservesConstEnums,
   stripDecorator,
   isSyntheticNode,
   isInDeclaration,
@@ -328,6 +332,7 @@ export {
   isConstVariable,
   isOwnTarget,
   isWriteTarget,
+  writeOf,
   isPrimitive,
   isStructuredClone,
   skipWrappers,
