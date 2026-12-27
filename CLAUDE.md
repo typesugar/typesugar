@@ -322,7 +322,7 @@ the import the call throws when it runs.
 One specific exception (Dean, 2026-12-27): `@typesugar/std/globals` (`packages/std/src/globals.ts`) has such declarations
 for std's functions, for a ts-patched `tsc` only. That checks the source before typesugar runs, so it can't be given the
 function call. Nothing that std exports loads the file; a project lists it in its tsconfig. The transformer reports each
-use of such a method that it didn't rewrite (`transformer-core/src/std-globals.ts`), by the declaration that the name
+`n.clamp` that it didn't rewrite (TS9062, `transformer-core/src/std-globals.ts`), by the declaration that the name
 resolves to. If ts-patch support goes, the file and that check go with it.
 
 ## One spelling for each job

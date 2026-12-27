@@ -79,6 +79,19 @@ describe.skipIf(!hasBuild)("std's functions as methods", { timeout: CLI_TIMEOUT 
     );
   });
 
+  it("is imported from the package whose function takes the value", async () => {
+    const { cli } = project("two-packages", {
+      "a.ts": `import { clamp } from "@typesugar/std";
+import type { Matrix } from "@typesugar/math";
+export const turned = (m: Matrix<2, 3>) => m.transpose();
+export const table = (m: number[][]) => m.transpose().length.clamp(0, 9);
+`,
+    });
+    const { output } = await cli("check");
+    const hints = [...output.matchAll(/Add `import { transpose } from "([^"]+)"`/g)];
+    expect(hints.map(([, from]) => from)).toEqual(["@typesugar/math", "@typesugar/std"]);
+  });
+
   it("gets no hint for a name that no function has, or that takes something else", async () => {
     const { cli } = project("no-hint", {
       "a.ts": `import { clamp } from "@typesugar/std";
@@ -97,11 +110,11 @@ export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
     const { cli, dir } = project("with", TEXTS, { options: globals });
     for (const command of ["check", "build"]) {
       const { output } = await cli(command);
-      expect(found(output), output).toEqual(places("TS9999"));
+      expect(found(output), output).toEqual(places("TS9062"));
       for (const name of NAMES) {
         expect(output).toContain(`Add \`import { ${name} } from "@typesugar/std"\``);
       }
-      expect(output).toContain('Call the function of "@typesugar/std" instead: clamp(n, ...).');
+      expect(output).toContain('Call the function of "@typesugar/std" instead: `clamp(value)`.');
     }
     expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
   });
@@ -109,7 +122,7 @@ export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
   it("are errors in a file that opts out, without the advice to add an import", async () => {
     for (const [name, code, options] of [
       ["out-without", "TS2339", {}],
-      ["out-with", "TS9999", globals],
+      ["out-with", "TS9062", globals],
     ] as const) {
       const { cli } = project(name, OPTED_OUT, { options });
       const { output } = await cli("check");
@@ -119,25 +132,57 @@ export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
         )
       );
       expect(output).not.toContain("Add `import");
-      const instead = [...output.matchAll(/instead: (.+)\.$/gm)].map(([, call]) => call).sort();
-      const ofBoth = ["clamp(n, ...)", "clamp(n, ...)", "isEven(n)", "isEven(n)"];
+      const instead = [...output.matchAll(/instead: `(\w+)/g)].map(([, name]) => name).sort();
+      const ofBoth = ["clamp", "clamp", "isEven", "isEven"];
       expect(instead).toEqual(options === globals ? ofBoth : []);
     }
   });
 
-  it("is imported by `typesugar fix`", async () => {
-    const { cli, dir } = project("fixed", {
-      "a.ts": `import { clamp } from "@typesugar/std";
+  it("are errors where the file has something else of the name", async () => {
+    const { cli } = project(
+      "taken",
+      {
+        "own.ts": `export const isEven = (s: string) => s.length % 2 === 0;
+`,
+        "a.ts": `import { clamp } from "@typesugar/std";
+import { isEven } from "./own.js";
+export const f = (n: number) => [n.clamp(0, 3), n.isEven(), "ab".isEven()];
+interface isOdd { odd: true }
+export const g = (n: number, isPrime: isOdd) => [n.isOdd(), n.isPrime(), isPrime];
+`,
+      },
+      { options: globals }
+    );
+    const { output } = await cli("check");
+    expect(found(output), output).toEqual([
+      "a.ts(3,51) TS9062",
+      "a.ts(5,52) TS9062",
+      "a.ts(5,63) TS9062",
+    ]);
+    const names = [...output.matchAll(/Import std's '(\w+)' under another name/g)].map(
+      ([, n]) => n
+    );
+    expect(names).toEqual(["isEven", "isOdd", "isPrime"]);
+  });
+
+  it.each([
+    ["without the declarations", {}, "typescript", "TS2339"],
+    ["with them", globals, "typesugar", "TS9062"],
+  ])("is imported by `typesugar fix`, %s", async (_, options, source, code) => {
+    const { cli, dir } = project(
+      `fixed-${code}`,
+      {
+        "a.ts": `import { clamp } from "@typesugar/std";
 export const f = (n: number) => n.clamp(0, 3) + n.isEven().toString().length;
 console.log(f(4));
 `,
-    });
-    const { stdout } = await cli("check", "--json");
-    const [error] = JSON.parse(stdout).diagnostics.filter(
-      (d: { code: string }) => d.code === "TS2339"
+      },
+      { options }
     );
+    const { stdout } = await cli("check", "--json");
+    const [error] = JSON.parse(stdout).diagnostics.filter((d: { code: string }) => d.code === code);
     expect(error).toMatchObject({
-      source: "typescript",
+      source,
       help: expect.stringContaining('Add `import { isEven } from "@typesugar/std"`'),
       fixes: [{ id: "add-import", preferred: true, safe: true }],
     });
@@ -156,7 +201,8 @@ console.log(f(4));
         resolve(out)
       )
     );
-    expect(found(output), output).toEqual(places("TS9999"));
+    expect(found(output), output).toEqual(places("TS9062"));
+    expect(output).toContain('Add `import { isEven } from "@typesugar/std"`');
     expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
   });
 });

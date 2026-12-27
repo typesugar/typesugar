@@ -280,8 +280,8 @@ exist (TS2339). Add std's declarations of these methods to the `types` of the ts
 ```
 
 The declarations are there whatever a file imports, so TypeScript doesn't say when the import of `clamp` is missing.
-typesugar does: a call of such a method that it can't turn into a function call is an error, which names the import to
-add. A method that your own polyfill or the runtime declares too has no such error.
+typesugar does: a call of such a method that it can't turn into a function call is an error
+([TS9062](../../errors/TS9062.md)), which names the import to add. A method that your own polyfill or the runtime declares too has no such error.
 
 `typesugar build`, the bundler plugins and the editor don't need this file. Don't list it for them.
 

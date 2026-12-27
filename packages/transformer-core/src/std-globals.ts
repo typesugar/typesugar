@@ -10,6 +10,8 @@
 
 import * as ts from "typescript";
 import {
+  addImportFixes,
+  extensionImportHint,
   forEachDescendant,
   globalResolutionScope,
   isInOptedOutScope,
@@ -17,91 +19,67 @@ import {
   isUnchecked,
   type MacroContextImpl,
   packageNameOfSourceFile,
-  skipWrappers,
-  topLevelNames,
+  TS9062,
 } from "@typesugar/core";
+import { isGlobalAugmentationStub } from "@typesugar/macros";
 
 const STD = "@typesugar/std";
 
-const declaredNames = new WeakMap<ts.Program, ReadonlySet<string>>();
-
-/** The names of the methods that std declares; none unless the program has that file. */
-function namesDeclaredByStd(program: ts.Program): ReadonlySet<string> {
-  let names = declaredNames.get(program);
-  if (!names) {
-    const found = new Set<string>();
-    for (const { statements } of program.getSourceFiles()) {
-      for (const block of statements) {
-        if (!isGlobal(block) || !isOfStd(block)) continue;
-        forEachDescendant(block, (node) => {
-          if (ts.isMethodSignature(node)) found.add(node.name.getText());
-        });
-      }
-    }
-    names = found;
-    declaredNames.set(program, names);
-  }
-  return names;
-}
-
-const isGlobal = (node: ts.Node): node is ts.ModuleDeclaration =>
-  ts.isModuleDeclaration(node) && (node.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
-
 const isOfStd = (node: ts.Node): boolean => packageNameOfSourceFile(node.getSourceFile()) === STD;
 
-/** What is wrong with `access`, a member that no rewrite took: only std's declarations have it. */
-function onlyDeclared(
-  program: ts.Program,
-  file: ts.SourceFile,
-  { name, expression, parent }: ts.PropertyAccessExpression
-): string | undefined {
-  if (isSyntheticNode(name) || !namesDeclaredByStd(program).has(name.text)) return undefined;
-  if (isUnchecked(file, program.getCompilerOptions())) return undefined;
-  const declarations = program.getTypeChecker().getSymbolAtLocation(name)?.declarations ?? [];
-  const isStds = (d: ts.Declaration): boolean => isOfStd(d) && !!ts.findAncestor(d, isGlobal);
-  if (declarations.length === 0 || !declarations.every(isStds)) return undefined;
-  const method = name.text;
-  const isLeftToYou =
-    topLevelNames(file).has(method) ||
-    isInOptedOutScope(file, name, globalResolutionScope, "extensions");
-  const value = isSyntheticNode(expression) ? "value" : skipWrappers(expression).getText(file);
-  const isAlone = parent && ts.isCallExpression(parent) && parent.arguments.length === 0;
-  return (
-    `'${method}' is only declared here, for a ts-patched tsc: a value has no such method when it ` +
-    `runs. ` +
-    (isLeftToYou
-      ? `Call the function of "${STD}" instead: ${method}(${value}${isAlone ? "" : ", ..."}).`
-      : `Add \`import { ${method} } from "${STD}"\`, and typesugar calls that function.`)
-  );
+const declaresMethods = new WeakMap<ts.Program, boolean>();
+
+/** Does `program` have the file with std's declarations? */
+function hasStdGlobals(program: ts.Program): boolean {
+  let answer = declaresMethods.get(program);
+  if (answer === undefined) {
+    const isGlobal = (s: ts.Statement) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
+    answer = program.getSourceFiles().some((f) => f.statements.some(isGlobal) && isOfStd(f));
+    declaresMethods.set(program, answer);
+  }
+  return answer;
 }
 
 /** Report `access`, a member that no rewrite took, if only std's declarations have it. */
 export function reportOnlyDeclared(
   ctx: MacroContextImpl,
-  access: ts.PropertyAccessExpression
+  { name }: ts.PropertyAccessExpression
 ): void {
-  const message = onlyDeclared(ctx.program, ctx.sourceFile, access);
-  if (message) ctx.reportError(access.name, message);
+  const { program, sourceFile: file, typeChecker: checker } = ctx;
+  if (!hasStdGlobals(program) || isSyntheticNode(name)) return;
+  if (isUnchecked(file, program.getCompilerOptions())) return;
+  const declared = checker.getSymbolAtLocation(name);
+  if (!declared || !isGlobalAugmentationStub(declared) || !declared.declarations!.every(isOfStd)) {
+    return;
+  }
+  const method = name.text;
+  const type = declared.declarations!.map((d) => d.parent).find(ts.isInterfaceDeclaration);
+  const error = ctx.diagnostic(TS9062).at(name).withArgs({ method, type: type?.name.text });
+  error.note(
+    "It is only declared, for a ts-patched tsc: the value has no such method when it runs."
+  );
+
+  const { Value, Type, Namespace, Alias } = ts.SymbolFlags;
+  const here = checker.resolveName(method, name, Value | Type | Namespace | Alias, true);
+  const target = here && here.flags & Alias ? checker.getAliasedSymbol(here) : here;
+  if (target && !target.declarations?.some(isOfStd)) {
+    error.help(
+      `Import std's '${method}' under another name, as '${method}' is something else here.`
+    );
+  } else if (here || isInOptedOutScope(file, name, globalResolutionScope, "extensions")) {
+    error.help(`Call the function of "${STD}" instead: \`${method}(value)\`.`);
+  } else {
+    error.help(extensionImportHint(method, STD));
+    for (const fix of addImportFixes(program, file, [{ name: method, module: STD }]))
+      error.fix(fix);
+  }
+  error.emit();
 }
 
-/** The same errors for all of `file`, which opts out as a whole, so that no macro looks at it. */
-export function onlyDeclaredIn(program: ts.Program, file: ts.SourceFile): ts.Diagnostic[] {
-  const found: ts.Diagnostic[] = [];
-  if (namesDeclaredByStd(program).size === 0) return found;
-  forEachDescendant(file, (node) => {
-    if (!ts.isPropertyAccessExpression(node)) return;
-    const message = onlyDeclared(program, file, node);
-    if (!message) return;
-    const start = node.name.getStart(file);
-    found.push({
-      file,
-      start,
-      length: node.name.end - start,
-      messageText: `[typesugar] ${message}`,
-      category: ts.DiagnosticCategory.Error,
-      code: 9999,
-      source: "typesugar",
-    });
+/** The same for all of a file that opts out as a whole, so that no macro looks at it. */
+export function reportOnlyDeclaredIn(ctx: MacroContextImpl): void {
+  if (!hasStdGlobals(ctx.program)) return;
+  forEachDescendant(ctx.sourceFile, (node) => {
+    if (ts.isPropertyAccessExpression(node)) reportOnlyDeclared(ctx, node);
   });
-  return found;
 }

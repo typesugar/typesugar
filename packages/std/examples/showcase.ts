@@ -5,7 +5,7 @@
  * extension methods (with dot syntax), data types,
  * pattern matching, and do-notation.
  *
- * With PEP-012 Wave 8, extension methods work as dot syntax on primitives:
+ * An imported function can be called as a method, on primitives too:
  *   (42).clamp(0, 100)         → clamp(42, 0, 100)
  *   "hello".capitalize()       → capitalize("hello")
  *   [1, 2, 3].head()           → head([1, 2, 3])
@@ -17,7 +17,7 @@
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
  * Run:   typesugar run examples/showcase.ts
- * Build: npx tspc && node dist/examples/showcase.js
+ * Build: typesugar build
  */
 
 import "@typesugar/core/required";

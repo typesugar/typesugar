@@ -1,5 +1,5 @@
 /**
- * Global Augmentation ↔ Extension Implementation Consistency (PEP-012 Wave 8)
+ * The methods that `@typesugar/std/globals` declares are functions of std.
  *
  * Every method declared in src/globals.ts must be the function of that
  * name in the type's extension module, a member of the type's `*Ext` object,

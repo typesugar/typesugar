@@ -230,7 +230,7 @@ import { last as rangeLast } from "./range";
 import { toInt as stringToInt } from "./string";
 import type { Range } from "../data/range";
 
-// Map methods, and Set functions (Set is not augmented)
+// Functions of maps and sets
 export {
   getOrDefault,
   getOrPut,
