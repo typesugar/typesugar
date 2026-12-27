@@ -13,7 +13,7 @@ import {
   detectCycles,
   dijkstra,
   reverseGraph,
-  shortestPathG,
+  shortestPath,
   stateMachine,
   toMermaid,
   topoSort,
@@ -79,10 +79,10 @@ const knight: GraphLike<number, number, [number, number]> = {
   nodes: (size) => Array.from({ length: size * size }, (_, i) => i),
   *edges(size) {
     for (const from of this.nodes(size)) {
-      for (const to of this.successors(size, from)) yield [from, to];
+      for (const to of this.successors(size)(from)) yield [from, to];
     }
   },
-  successors(size, square) {
+  successors: (size) => (square) => {
     const [row, col] = [Math.floor(square / size), square % size];
     return [-2, -1, 1, 2].flatMap((dr) =>
       [-1, 1]
@@ -91,12 +91,12 @@ const knight: GraphLike<number, number, [number, number]> = {
         .map((dc) => (row + dr) * size + col + dc)
     );
   },
-  edgeSource: ([from]) => from,
-  edgeTarget: ([, to]) => to,
+  edgeSource: (_size, [from]) => from,
+  edgeTarget: (_size, [, to]) => to,
   isDirected: () => false,
 };
 
-const cornerToCorner = shortestPathG(8, 0, 63, knight, eqNumber, hashNumber);
+const cornerToCorner = shortestPath(8, 0, 63, knight, eqNumber, hashNumber);
 assert(cornerToCorner !== null && cornerToCorner.length - 1 === 6);
 
 console.log("@typesugar/graph showcase: all assertions passed!");

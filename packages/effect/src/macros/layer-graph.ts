@@ -12,7 +12,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { createDigraph, detectCycles, topoSortG } from "@typesugar/graph";
+import { createDigraph, detectCycles, graphLike, topoSort } from "@typesugar/graph";
 import type { Graph, GraphLike } from "@typesugar/graph";
 import { eqString, hashString } from "@typesugar/std";
 import type { LayerInfo } from "./layer.js";
@@ -95,14 +95,13 @@ export const layerGraphLike: GraphLike<LayerGraph, string, LayerEdge> = {
     }
     return result;
   },
-  successors(g, node) {
-    const layer = g.layers.find((l) => l.provides === node);
-    return layer ? layer.requires : [];
+  successors(g) {
+    return (node) => g.layers.find((l) => l.provides === node)?.requires ?? [];
   },
-  edgeSource(e) {
+  edgeSource(_g, e) {
     return e.from;
   },
-  edgeTarget(e) {
+  edgeTarget(_g, e) {
     return e.to;
   },
   isDirected() {
@@ -204,9 +203,9 @@ export function resolveGraph(
 
   const resolvedMap = buildResolvedMap(resolvedLayers);
 
-  // Build a LayerGraph and resolve order via topoSortG (uses GraphLike directly)
+  // Build a LayerGraph and resolve order via topoSort (uses GraphLike directly)
   const lg: LayerGraph = { layers: resolvedLayers, services: allRequired };
-  const sortResult = topoSortG(lg, layerGraphLike, eqString, hashString);
+  const sortResult = topoSort(lg, layerGraphLike, eqString, hashString);
 
   // Also build the raw Graph for backward-compat (rawGraph field)
   const rawGraph = layersToGraph(resolvedLayers);
@@ -218,7 +217,7 @@ export function resolveGraph(
     sorted = [...sortResult.order].reverse();
   } else {
     // Cycle detected — get the cycle from detectCycles for a better message
-    const cycles = detectCycles(rawGraph);
+    const cycles = detectCycles(rawGraph, graphLike, eqString, hashString);
     const cycle = cycles[0] ?? sortResult.cycle;
     throw new CircularDependencyError(cycle.length > 0 ? [...cycle, cycle[0]] : sortResult.cycle);
   }

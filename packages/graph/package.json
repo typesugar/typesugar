@@ -31,6 +31,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./graphology": {
+      "import": {
+        "types": "./dist/graphology.d.ts",
+        "default": "./dist/graphology.js"
+      },
+      "require": {
+        "types": "./dist/graphology.d.cts",
+        "default": "./dist/graphology.cjs"
+      }
+    },
     "./macros": {
       "import": {
         "types": "./dist/macros.d.ts",
@@ -60,11 +70,25 @@
   },
   "devDependencies": {
     "tsup": "^8.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^3.0.0",
+    "graphology": "^0.26.0",
+    "graphology-types": "^0.24.8"
   },
   "files": [
     "dist",
     "src"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "graphology": ">=0.25.0 <0.27.0",
+    "graphology-types": ">=0.24.0 <0.25.0"
+  },
+  "peerDependenciesMeta": {
+    "graphology": {
+      "optional": true
+    },
+    "graphology-types": {
+      "optional": true
+    }
+  }
 }

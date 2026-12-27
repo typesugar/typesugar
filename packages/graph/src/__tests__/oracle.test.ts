@@ -19,7 +19,7 @@ import {
   topoSort,
   transitiveClosure,
   type Graph,
-} from "../index.js";
+} from "./on-graph.js";
 
 const GRAPHS = 400;
 const NAMES = ["a", "b", "c", "d", "e", "f"];

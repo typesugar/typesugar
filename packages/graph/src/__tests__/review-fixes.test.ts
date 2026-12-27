@@ -5,6 +5,7 @@
 import { describe, it, expect } from "vitest";
 import { eqString, hashString } from "@typesugar/std";
 import {
+  generic,
   createDigraph,
   createGraph,
   dijkstra,
@@ -15,12 +16,9 @@ import {
   detectCycles,
   transitiveClosure,
   parseDigraph,
-  dfsG,
-  sccG,
-  hasCyclesG,
   graphLike,
   type GraphLike,
-} from "../index.js";
+} from "./on-graph.js";
 
 describe("FMG-9: dijkstra on undirected graphs", () => {
   it("traverses an edge stored in the reverse direction", () => {
@@ -116,9 +114,9 @@ function chainGraph(n: number, closeLoop = false) {
   const GL: GraphLike<Map<string, string[]>, string, [string, string]> = {
     nodes: (g) => [...g.keys()],
     edges: (g) => [...g].flatMap(([f, ts]) => ts.map((t) => [f, t] as [string, string])),
-    successors: (g, v) => g.get(v) ?? [],
-    edgeSource: (e) => e[0],
-    edgeTarget: (e) => e[1],
+    successors: (g) => (v) => g.get(v) ?? [],
+    edgeSource: (_g, e) => e[0],
+    edgeTarget: (_g, e) => e[1],
     isDirected: () => true,
   };
   return { g: adj, GL };
@@ -127,22 +125,24 @@ function chainGraph(n: number, closeLoop = false) {
 describe("FMG-13: deep graphs do not overflow the stack", () => {
   const N = 50_000;
 
-  it("dfsG on a long chain", () => {
+  it("dfs on a long chain", () => {
     const { g, GL } = chainGraph(N);
-    const order = dfsG(g, "v0", GL, eqString, hashString);
+    const order = generic.dfs(g, "v0", GL, eqString, hashString);
     expect(order.length).toBe(N);
     expect(order[0]).toBe("v0");
     expect(order[N - 1]).toBe("v" + (N - 1));
   });
 
-  it("sccG on a long chain and on a long cycle", () => {
+  it("stronglyConnectedComponents on a long chain and on a long cycle", () => {
     const chain = chainGraph(N);
-    expect(sccG(chain.g, chain.GL, eqString, hashString).length).toBe(N);
+    expect(
+      generic.stronglyConnectedComponents(chain.g, chain.GL, eqString, hashString).length
+    ).toBe(N);
     const loop = chainGraph(N, true);
-    const sccs = sccG(loop.g, loop.GL, eqString, hashString);
+    const sccs = generic.stronglyConnectedComponents(loop.g, loop.GL, eqString, hashString);
     expect(sccs.length).toBe(1);
     expect(sccs[0].length).toBe(N);
-    expect(hasCyclesG(loop.g, loop.GL, eqString, hashString)).toBe(true);
+    expect(generic.hasCycles(loop.g, loop.GL, eqString, hashString)).toBe(true);
   });
 
   it("detectCycles on a long cycle", () => {
@@ -157,7 +157,7 @@ describe("FMG-13: deep graphs do not overflow the stack", () => {
     expect(cycles[0].length).toBe(n);
   });
 
-  it("dfsG preserves recursive preorder on a branching graph", () => {
+  it("dfs preserves recursive preorder on a branching graph", () => {
     const g = createDigraph(
       ["a", "b", "c", "d", "e"],
       [
@@ -169,7 +169,7 @@ describe("FMG-13: deep graphs do not overflow the stack", () => {
       ]
     );
     // a -> b -> d -> c -> e (c already visited when a's second child comes up)
-    expect(dfsG(g, "a", graphLike, eqString, hashString)).toEqual(["a", "b", "d", "c", "e"]);
+    expect(generic.dfs(g, "a", graphLike, eqString, hashString)).toEqual(["a", "b", "d", "c", "e"]);
   });
 });
 

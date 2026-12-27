@@ -16,7 +16,8 @@ import {
 import type { LayerInfo } from "../src/macros/layer.js";
 
 // Also verify we can import the @typesugar/graph algorithms directly
-import { topoSort, createDigraph, detectCycles } from "@typesugar/graph";
+import { topoSort, createDigraph, detectCycles, graphLike } from "@typesugar/graph";
+import { eqString, hashString } from "@typesugar/std";
 
 // ============================================================================
 // Helpers
@@ -65,7 +66,7 @@ describe("@typesugar/graph integration", () => {
         ["Flour", "Spoon"],
       ]
     );
-    const result = topoSort(g);
+    const result = topoSort(g, graphLike, eqString, hashString);
     expect(result.ok).toBe(true);
     if (result.ok) {
       // Kahn's processes in-degree-0 first, so Cake (no incoming) comes first
@@ -86,10 +87,10 @@ describe("@typesugar/graph integration", () => {
         ["C", "A"],
       ]
     );
-    const result = topoSort(g);
+    const result = topoSort(g, graphLike, eqString, hashString);
     expect(result.ok).toBe(false);
 
-    const cycles = detectCycles(g);
+    const cycles = detectCycles(g, graphLike, eqString, hashString);
     expect(cycles.length).toBeGreaterThan(0);
   });
 });
