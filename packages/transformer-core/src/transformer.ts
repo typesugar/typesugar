@@ -17,11 +17,13 @@ import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
+  implTagOf,
   transformImplicitsCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   SpecializationCache,
   type ImplicitScope,
+  isExtendFallbackCall,
   isImportExtensionInScopeAt,
 } from "@typesugar/macros";
 
@@ -47,6 +49,7 @@ import {
   isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
+  isProjectSource,
   isSyntheticNode,
   labeledStatementsIn,
   preserveSourceMap,
@@ -54,6 +57,7 @@ import {
   isRemoveExpression,
   getRemoveComment,
   TS9222,
+  resolveModuleInProgram,
   rewrittenArgumentCount,
 } from "@typesugar/core";
 
@@ -68,7 +72,8 @@ import {
 } from "./label-activation.js";
 
 import {
-  isDirective,
+  endOfImports,
+  prologueLength,
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
@@ -82,6 +87,7 @@ import {
   unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
+  errorCount,
 } from "./label-value.js";
 import { reportRetiredDirective, reportRetiredImports } from "./retired-names.js";
 
@@ -101,6 +107,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  commentPlaceholderFor,
 } from "./import-resolution.js";
 
 import {
@@ -128,6 +135,7 @@ import {
   tryExpandTaggedTemplate as tryExpandTaggedTemplateFn,
   tryExpandTypeMacro as tryExpandTypeMacroFn,
   tryRewriteExtensionMethod as tryRewriteExtensionMethodFn,
+  reportNothingExtends,
   reportUnrewrittenSugaredReceiverCall,
   tryTransformHKTDeclaration as tryTransformHKTDeclarationFn,
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
@@ -145,7 +153,10 @@ import {
 import { chainsOf } from "./optional-chain.js";
 import { writtenCallsOf } from "./written-calls.js";
 
-import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import {
+  reportWrittenMethod,
+  tryResolveTypeclassMethod as tryResolveTypeclassMethodFn,
+} from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
@@ -394,6 +405,53 @@ class MacroTransformer {
     }
   }
 
+  /** What `ctx.declareOnce` made for `container`, whose statements are `statements`. */
+  private onceDeclarations(
+    container: ts.Node,
+    statements: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(container);
+    return this.ctx.fileBindingCache.getOnceDeclarations(original, statements, referencedNames);
+  }
+
+  /**
+   * Does `statement` import values from a file of this project? Not `import "./setup.js"`,
+   * which is written first to run first.
+   */
+  private importsOwnFile(statement: ts.Statement): boolean {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      return false;
+    }
+    const { importClause, moduleSpecifier } = statement;
+    if (!importClause || importClause.isTypeOnly) return false;
+    const { program, sourceFile } = this.ctx;
+    const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
+    // One that isn't found stays where it is.
+    return !file || isProjectSource(program, file);
+  }
+
+  /** `added` before `statements`, after the comments of the first: a file's header stays at its start. */
+  private withCommentsFirst(
+    added: readonly ts.Statement[],
+    [first, ...rest]: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(first) as ts.Statement;
+    const comments = commentPlaceholderFor(this.ctx.factory, original);
+    if (!ts.isImportDeclaration(first) || !ts.getSyntheticLeadingComments(comments)?.length) {
+      return [...added, first, ...rest];
+    }
+    const { modifiers, importClause, moduleSpecifier, attributes } = first;
+    const bare = this.ctx.factory.createImportDeclaration(
+      modifiers,
+      importClause,
+      moduleSpecifier,
+      attributes
+    );
+    ts.setTextRange(ts.setOriginalNode(bare, first), first);
+    ts.setEmitFlags(bare, ts.EmitFlags.NoLeadingComments);
+    return [comments, ...added, bare, ...rest];
+  }
+
   /**
    * Place each module-level alias `ctx.referenceModuleBinding` handed out
    * (`const __showNumber_ts0__ = showNumber;`, for a reference emitted where
@@ -423,7 +481,9 @@ class MacroTransformer {
       }
       let index = -1;
       statements.forEach((s, i) => {
-        if (declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
+        // The namespace that a derive writes for a type declares the name too.
+        const isCompanion = ts.isModuleDeclaration(s) && s.name.text === symbol.name;
+        if (isCompanion || declared.has(s) || declared.has(ts.getOriginalNode(s))) index = i;
       });
       if (index < 0) {
         this.ctx.reportError(
@@ -1355,6 +1415,11 @@ class MacroTransformer {
     const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
+    // A specialized copy goes to the top of the module, so it can only use what is declared there.
+    const onceDeclared = this.onceDeclarations(
+      node,
+      ts.isSourceFile(node) ? [...collapsed, ...this.specCache.getHoistedDeclarations()] : collapsed
+    );
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(
           this.ctx.factory,
@@ -1364,7 +1429,8 @@ class MacroTransformer {
           this.appliedTagNames,
           (decl, macros) =>
             runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros),
-          this.keepsMacroCalls || this.inlinedInstanceNames.size > 0
+          this.keepsMacroCalls || this.inlinedInstanceNames.size > 0,
+          onceDeclared
         )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
@@ -1389,7 +1455,7 @@ class MacroTransformer {
     if (ts.isSourceFile(node)) {
       // It is the last of this file, and the names in another are in a scope of their own.
       this.ctx.hygiene.withoutCounting(() => this.expandLeft());
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
+      const hoistedDecls = [...onceDeclared, ...this.specCache.getHoistedDeclarations()];
       const isReferenced = referencedNames([...cleanedStatements, ...hoistedDecls]);
       const isOnlyChecked = this.namesOnlyChecked(isReferenced);
       const cache = this.ctx.fileBindingCache;
@@ -1401,30 +1467,23 @@ class MacroTransformer {
         : [];
 
       if (pendingImports.length > 0 || hoistedDecls.length > 0) {
-        // Insert after the leading directive prologue ("use client", "use strict":
-        // a directive that is no longer first is ignored) and the leading imports.
-        let insertIndex = 0;
-        while (
-          insertIndex < cleanedStatements.length &&
-          isDirective(cleanedStatements[insertIndex])
-        ) {
-          insertIndex++;
-        }
-        for (let i = insertIndex; i < cleanedStatements.length; i++) {
-          if (
-            ts.isImportDeclaration(cleanedStatements[i]) ||
-            // placeholder carrying a removed macro import's comments
-            cleanedStatements[i].kind === ts.SyntaxKind.NotEmittedStatement
-          ) {
-            insertIndex = i + 1;
-          } else {
-            break;
-          }
-        }
+        const insertIndex = endOfImports(cleanedStatements);
 
+        const leading = cleanedStatements.slice(0, insertIndex);
+        // A package can't import this project's files, so it is loaded in full before any of
+        // them. In an import cycle, a function of this file can be called while it loads what
+        // it imports, and then needs what was added for it.
+        const firstOwn = leading.findIndex((s) => this.importsOwnFile(s));
+        const isEarly = (s: ts.Statement) => ts.isImportDeclaration(s) && !this.importsOwnFile(s);
+        const early = firstOwn < 0 ? [] : pendingImports.filter(isEarly);
+        const [before, after] = [leading.slice(0, firstOwn), leading.slice(firstOwn)];
         cleanedStatements = [
-          ...cleanedStatements.slice(0, insertIndex),
-          ...pendingImports,
+          ...(early.length === 0
+            ? leading
+            : before.length === 0
+              ? this.withCommentsFirst(early, after)
+              : [...before, ...early, ...after]),
+          ...pendingImports.filter((s) => !early.includes(s)),
           ...hoistedDecls,
           ...cleanedStatements.slice(insertIndex),
         ];
@@ -1437,7 +1496,7 @@ class MacroTransformer {
           }
           if (hoistedDecls.length > 0) {
             console.log(
-              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to the top of the module`
+              `[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to the top of the module`
             );
           }
         }
@@ -1445,6 +1504,14 @@ class MacroTransformer {
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, isReferenced);
+    } else if (onceDeclared.length > 0) {
+      // Keep a function body's own "use strict" prologue first.
+      const prologueEnd = prologueLength(cleanedStatements);
+      cleanedStatements = [
+        ...cleanedStatements.slice(0, prologueEnd),
+        ...onceDeclared,
+        ...cleanedStatements.slice(prologueEnd),
+      ];
     }
 
     if (ts.isSourceFile(node)) {
@@ -1530,6 +1597,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node)) {
+      reportWrittenMethod(this.ctx, node);
       const result = this.tryExpandExpressionMacro(node);
       if (result !== undefined) {
         return result;
@@ -1695,6 +1763,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const errorsBefore = isExtendFallbackCall(node) ? errorCount(this.ctx) : undefined;
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
@@ -1778,6 +1847,10 @@ class MacroTransformer {
         this.resolveExtensionFromImports.bind(this),
         node
       );
+      // `extend(x).m()`: what is reported by now is why nothing was found.
+      if (errorsBefore === errorCount(this.ctx)) {
+        reportNothingExtends(this.ctx, this.resolveExtensionFromImports.bind(this), node);
+      }
     }
 
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
@@ -2025,9 +2098,7 @@ class MacroTransformer {
         isExpanded(init, visited.declarationList.declarations[i]?.initializer)
       );
     });
-    const hasTag = () =>
-      ts.getJSDocTags(node).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
-    if (!isDerived || visited === node || hasTag()) return;
+    if (!isDerived || visited === node || implTagOf(node)) return;
     const { text } = this.ctx.sourceFile;
     const comments = ts.getLeadingCommentRanges(text, node.pos) ?? [];
     const last = comments.at(-1);
@@ -2447,7 +2518,14 @@ class MacroTransformer {
       }
 
       if (result === (node as ts.Expression)) {
-        return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+        // The macro has said what is wrong with the chain: its own call isn't expanded again alone.
+        const visitInChain = (n: ts.Node): ts.VisitResult<ts.Node | undefined> => {
+          const isPart = n === rootCall || (n.pos === node.pos && n.end >= rootCall.end);
+          if (!isPart) return this.visit(n);
+          const visit = n === rootCall ? this.visit.bind(this) : visitInChain;
+          return ts.visitEachChild(n, visit, this.ctx.transformContext);
+        };
+        return visitInChain(node) as ts.Expression;
       }
       const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
       return preserveSourceMap(visited, node);

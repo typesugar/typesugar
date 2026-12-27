@@ -22,11 +22,9 @@
  *   unconstrained `T` accepts every receiver, so without this an imported
  *   `log.info(msg: unknown)` turned `user.info()` -- a TS2339 mistake -- into
  *   `log.info(user)`, and the shared suppression rule hid the error;
- * - a member of an imported value declared as a typeclass instance by a long
- *   tag, `@impl Eq<Point>` (an instance is meant to supply its methods), for
- *   receivers of its own type ({@link instancesServeReceiver}). Not by a bare
- *   `@impl`, which leaves the typeclass to the annotation, and so not by
- *   `derived<TC<T>>()` either: a published `.d.ts` shows a bare tag there.
+ * - a member of an imported value declared as a typeclass instance, by an
+ *   `@impl` tag or `derived<TC<T>>()` (an instance is meant to supply its
+ *   methods), for receivers of its own type ({@link partServed}).
  *
  * A match is used only at a call where its name is still the import binding
  * ({@link isImportExtensionInScopeAt}, applied per call by each consumer).
@@ -50,6 +48,7 @@
 
 import * as ts from "typescript";
 import {
+  aliased,
   acceptsArgumentCount,
   declaredOnceAt,
   getOrCreateWeak,
@@ -59,11 +58,14 @@ import {
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
   type MacroContext,
+  type OfferedMethod,
   type StandaloneExtensionInfo,
   declaresGlobals,
   declaringFiles,
   isDeclaredOnlyInDefaultLib,
   type TypeArguments,
+  type TypeclassRef,
+  TypeclassRefSet,
 } from "@typesugar/core";
 import { isDefaultLibMember } from "./default-lib-member.js";
 import {
@@ -72,7 +74,19 @@ import {
   sameExtensionTarget,
   type ExtensionTarget,
 } from "./extension-target.js";
-import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
+import type { GenericInstance } from "./generic-instance.js";
+import {
+  hasImplTag,
+  hasLongTag,
+  implTagOf,
+  instanceScanner,
+  isAutomatic,
+  mayMakeInstances,
+  wholeInstance,
+  type ScannedInstance,
+  type ScannerCheckerFailure,
+} from "./instance-scanner.js";
+import { bindingsFor, isPartOfUnion, isSameTypeByIdentity } from "./type-matching.js";
 import {
   getTypeclassesDeclaringMethod,
   isHktTypeclass,
@@ -136,11 +150,18 @@ function providersOf(
       if (ident.text === methodName) return true;
       try {
         const symbol = importedSymbol(checker, ident);
-        // Without an opt-in, its members only count if it is an instance, which is a variable.
-        if (!symbol || (!optedIn && !isVariable(symbol))) return false;
+        // Without an opt-in, its members only count if it is an instance.
+        if (!symbol || (!optedIn && !isVariable(symbol) && !mayMakeInstances(symbol))) return false;
         const hasMember = (): boolean => {
-          const member = checker.getTypeOfSymbol(symbol).getProperty(methodName);
-          return !!member && !isDefaultLibMember(member, program);
+          const type = checker.getTypeOfSymbol(symbol);
+          const isIn = (t: ts.Type): boolean => {
+            const member = t.getProperty(methodName);
+            return !!member && !isDefaultLibMember(member, program);
+          };
+          if ((optedIn || isVariable(symbol)) && isIn(type)) return true;
+          // A generic instance offers the methods of what it makes.
+          const makes = mayMakeInstances(symbol) ? type.getCallSignatures() : [];
+          return makes.some((made) => isIn(made.getReturnType())) && makesInstance(symbol);
         };
         const declared = declaredOnceAt(symbol);
         if (!declared) return hasMember();
@@ -175,9 +196,11 @@ export const mayHaveExtensionNamed = (
 const isVariable = (symbol: ts.Symbol | undefined): boolean =>
   !!symbol && (symbol.flags & ts.SymbolFlags.Variable) !== 0;
 
+const makesInstance = (symbol: ts.Symbol): boolean =>
+  !!symbol.declarations?.some((d) => ts.isFunctionDeclaration(d) && implTagOf(d));
+
 function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
-  const symbol = checker.getSymbolAtLocation(ident);
-  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  return aliased(checker, checker.getSymbolAtLocation(ident));
 }
 
 /** An import that can provide extensions. */
@@ -217,6 +240,99 @@ const providersIn = (sourceFile: ts.SourceFile): readonly ExtensionProvider[] =>
     })
   );
 
+/** The typeclass whose method the `method` of `typeclass` is: `Eq`, for the `equals` of an `Ord`. */
+function declaringTypeclass(
+  { checker, program }: ExtensionImportEnv,
+  { symbol }: TypeclassRef,
+  method: string
+): TypeclassRef | undefined {
+  const member = symbol && checker.getDeclaredTypeOfSymbol(symbol).getProperty(method);
+  if (!member || !program) return undefined;
+  const isIn = (tc: TypeclassRef): boolean =>
+    !!tc.symbol?.declarations?.some((d) => member.declarations?.some((m) => m.parent === d));
+  return getTypeclassesDeclaringMethod(program, method).find((c) => isIn(c.typeclass))?.typeclass;
+}
+
+/** What `instances` say of a call of their `method`: whose instance the lookup is to find. */
+function offersOf(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier,
+  method: string,
+  instances: readonly ScannedInstance[]
+): OfferedMethod | undefined {
+  const { program } = env;
+  const own = instances.map(instanceTypeclassRef);
+  // No type of a value names what a `Functor<OptionF>` is for: such an import is called itself.
+  if (!program || own.some((tc) => isHktTypeclass(program, tc))) return undefined;
+  // As `extend(x).equals(y)`, which asks for an `Eq`. A type can have only an `Ord`.
+  const typeclasses = new TypeclassRefSet(
+    own.flatMap((tc) => declaringTypeclass(env, tc, method) ?? [])
+  );
+  const inheriting = own.filter((tc) => !typeclasses.has(tc));
+  // remove-in 0.7.0: `imported`, with TS9054. In 0.5 only a long tag offered the methods.
+  const origin = instances.find(({ origin: from }) => from && hasLongTag(from))?.origin;
+  const imported =
+    origin && ts.isVariableDeclaration(origin)
+      ? { exportName: ident.text, declaration: origin }
+      : undefined;
+  return { typeclasses: [...typeclasses], inheriting, imported };
+}
+
+/** The generic instance that `ident` imports: a function with an `@impl` tag. */
+function importedMaker(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier
+): (ScannedInstance & { readonly generic: GenericInstance }) | undefined {
+  const { checker, program } = env;
+  const symbol = importedSymbol(checker, ident);
+  if (!symbol || !mayMakeInstances(symbol)) return undefined;
+  const decl = symbol.declarations?.find(ts.isFunctionDeclaration);
+  if (!program || !decl || !hasImplTag(decl)) return undefined;
+  const warn: ScannerCheckerFailure = (node, error, what) =>
+    env.warn(
+      ident,
+      `typesugar skipped ${what} while checking the import '${ident.text}': ${error}.`
+    );
+  const [made] = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
+  return made?.generic && { ...made, generic: made.generic };
+}
+
+/**
+ * The method that a generic instance offers for a receiver of its type: `box.clone()` with
+ * `cloneBox<A>(C: Clone<A>): Clone<Box<A>>` imported. The function has no such member itself.
+ */
+function offeredByMaker(
+  env: ExtensionImportEnv,
+  ident: ts.Identifier,
+  methodName: string,
+  receiverType: ts.Type,
+  argumentCount: number | undefined
+): Pick<ImportedExtensionMatch, "ext" | "target"> | undefined {
+  const { checker } = env;
+  const made = importedMaker(env, ident);
+  if (!made?.forType) return undefined;
+  const { symbol } = instanceTypeclassRef(made);
+  const member = symbol && checker.getDeclaredTypeOfSymbol(symbol).getProperty(methodName);
+  if (!member) return undefined;
+  const signatures = checker.getTypeOfSymbol(member).getCallSignatures();
+  if (
+    argumentCount !== undefined &&
+    !signatures.some((signature) => acceptsArgumentCount(signature, argumentCount))
+  ) {
+    return undefined;
+  }
+  // `any`: asked for every value ({@link hasExtensionNamed}).
+  const isFor =
+    receiverType.flags & ts.TypeFlags.Any ||
+    bindingsFor(checker, { type: made.forType, params: made.generic.params }, receiverType);
+  const offers = isFor && offersOf(env, ident, methodName, [made]);
+  if (!offers) return undefined;
+  return {
+    ext: { methodName, forType: "", qualifier: ident.text, offers },
+    target: functionTarget(env, member, ident),
+  };
+}
+
 /**
  * Every import of `env.sourceFile` that provides `methodName` for
  * `receiverType`, in import order (see the module comment for the rules).
@@ -231,6 +347,8 @@ export function findImportedExtensionMatches(
 ): ImportedExtensionMatch[] {
   const { checker, sourceFile } = env;
   const matches: ImportedExtensionMatch[] = [];
+  /** Instances for a union that the receiver is a part of: for a value that is narrowed from it. */
+  const forWhole: ImportedExtensionMatch[] = [];
   if (!sourceFile?.statements) return matches;
 
   let own: ReturnType<typeof receiverOwnMember> | undefined;
@@ -239,6 +357,8 @@ export function findImportedExtensionMatches(
     let ext: StandaloneExtensionInfo | undefined;
     let target: ExtensionTarget | undefined;
     let isInstance = false;
+    let offers: OfferedMethod | undefined;
+    let isForWhole = false;
     try {
       // Most calls are of the receiver's own method, also `ns.find(x)` with `import * as ns`. That
       // takes fewer questions than what the import's function can be called with.
@@ -253,21 +373,28 @@ export function findImportedExtensionMatches(
         argumentCount,
         env.standsFor
       );
-      if (!ext) continue;
+      if (!ext) {
+        const made =
+          !own.hasNativeMember &&
+          offeredByMaker(env, ident, methodName, receiverType, argumentCount);
+        if (made) matches.push({ ...made, importSource, ident });
+        continue;
+      }
       if (ext.qualifier !== undefined) {
         // A member of an imported object never replaces a native member,
         // callable or not.
         if (own.hasNativeMember) continue;
         const instances = importedInstances(env, ident);
-        // Not opted in: only an instance declared in a form that reads the
-        // same from source and from a published `.d.ts` supplies its members:
-        // a long `@impl Eq<Point>` tag. `derived<TC<T>>()` becomes a `TC<T>`
-        // annotation with a bare tag in the `.d.ts`, and an annotation doesn't
-        // open the gate: whether `TC` is a typeclass is read by name
-        // (isTypeclassDeclared), and without a program not at all.
-        if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) continue;
-        if (instances && !instancesServeReceiver(env, instances, receiverType)) continue;
+        // Not opted in: only an instance that typesugar may use by itself
+        // supplies its members. A `derived<TC<T>>()` counts here as in its
+        // published `.d.ts`, where it has a tag.
+        if (!optedIn && !instances?.some(isAutomatic)) continue;
+        const served = instances ? partServed(env, instances, receiverType) : "all";
+        if (!served) continue;
+        // The lookup has the type that the receiver is narrowed from, and says if there is none.
+        isForWhole = !optedIn && served === "part";
         isInstance = instances !== undefined && instances.length > 0;
+        if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? []);
       }
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
@@ -278,9 +405,18 @@ export function findImportedExtensionMatches(
       );
       continue;
     }
-    matches.push({ ext, importSource, ident, target });
+    const found = isForWhole ? forWhole : matches;
+    found.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
   }
-  return matches;
+  if (matches.length === 0) matches.push(...forWhole);
+  // The lookup decides between all that offer it. 0.5 called the first with a long tag.
+  const offers = matches.flatMap(({ ext }) => ext.offers ?? []);
+  const all: OfferedMethod = {
+    typeclasses: [...new TypeclassRefSet(offers.flatMap((o) => o.typeclasses))],
+    inheriting: [...new TypeclassRefSet(offers.flatMap((o) => o.inheriting))],
+    imported: offers.find((o) => o.imported)?.imported,
+  };
+  return matches.map((m) => (m.ext.offers ? { ...m, ext: { ...m.ext, offers: all } } : m));
 }
 
 /**
@@ -419,7 +555,8 @@ export function isBuiltInMethod(checker: ts.TypeChecker, name: string): boolean 
 /**
  * The match the rewrite uses among `matches` (all the imports that provide one
  * call, or all the file's own `@extension` declarations that do, in source
- * order): the only one; the first when they share a qualifier; the
+ * order): the only one; the first when they share a qualifier, or when all are
+ * instances that only offer the method; the
  * bare function when every match is the same function reached two ways
  * (`import { head }` and `import * as std`). Otherwise the call is ambiguous:
  * the rewrite reports an error and uses the first. The one rule for this,
@@ -430,13 +567,19 @@ export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext
   matches: readonly M[]
 ): { match: M | undefined; ambiguous: boolean } {
   if (matches.length <= 1) return { match: matches[0], ambiguous: false };
+  // Instances that only offer the method: the lookup says which one is called.
+  if (matches.every((m) => m.ext.offers)) return { match: matches[0], ambiguous: false };
   if (new Set(matches.map((m) => m.ext.qualifier ?? "")).size === 1) {
     return { match: matches[0], ambiguous: false };
   }
   const first = matches[0].target;
   if (first && matches.every((m) => m.target && sameExtensionTarget(m.target, first))) {
     return {
-      match: matches.find((m) => m.ext.qualifier === undefined) ?? matches[0],
+      match:
+        matches.find((m) => m.ext.qualifier === undefined) ??
+        // An import with `@extension` names what is called.
+        matches.find((m) => !m.ext.offers) ??
+        matches[0],
       ambiguous: false,
     };
   }
@@ -587,6 +730,13 @@ export function extensionImportUses(
         for (const prop of checker.getTypeOfSymbol(sym).getProperties()) {
           candidates.add(prop.name);
         }
+        const made = importedMaker(env, ident);
+        const typeclass = made && instanceTypeclassRef(made).symbol;
+        for (const prop of typeclass
+          ? checker.getDeclaredTypeOfSymbol(typeclass).getProperties()
+          : []) {
+          candidates.add(prop.name);
+        }
       } catch (error) {
         env.warn(
           ident,
@@ -631,7 +781,8 @@ export function extensionImportUses(
    * Add the imports the rewrite calls for `call`: the first match, unless a
    * local shadows it at the call (the rewrite then leaves the call). When
    * the call is ambiguous, an error is reported on it and every candidate
-   * in scope counts, so the unused report doesn't pile on.
+   * in scope counts, so the unused report doesn't pile on. So do all that only
+   * offer the method: the lookup can choose any of them.
    */
   const addImported = (call: MethodCall): void => {
     const receiver = receiverOf(call);
@@ -639,7 +790,8 @@ export function extensionImportUses(
     const site = extensionCallSite(call);
     const matches = matchesFor(site, receiver.type);
     const { match, ambiguous } = chooseExtensionMatch(matches);
-    for (const m of match && !ambiguous && receiver.isKnown ? [match] : matches) {
+    const isTheOne = match && !match.ext.offers && !ambiguous && receiver.isKnown;
+    for (const m of isTheOne ? [match] : matches) {
       if (inScope(site, m)) (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
     }
   };
@@ -1250,16 +1402,6 @@ function extensionTarget(
 }
 
 /**
- * An instance form that a published `.d.ts` keeps: a long
- * `@impl Eq<Point>` tag. (`@derive` companions are read from the derived type's own
- * declaration, never an imported variable, so they don't come through here;
- * their methods reach a call through typeclass method sugar.)
- */
-function isDeclarationVisibleInstance(inst: ScannedInstance): boolean {
-  return inst.detectedVia === "impl-tag";
-}
-
-/**
  * The typeclass instances the imported value `ident` is, as the instance
  * scanner reads them (empty: not an instance). Undefined when the check
  * failed, after a warning: the value is then not treated as an instance, so
@@ -1309,7 +1451,8 @@ function importedInstances(
 /**
  * May an imported value that is the typeclass `instances` (as
  * {@link importedInstances} reads them; empty: not an instance) serve
- * `receiver.method()` as an object extension provider?
+ * `receiver.method()` as an object extension provider? "all" where it is for
+ * the receiver's type, "part" where it is for a union that this is a part of.
  *
  * An opted-in extension object (`EffectExt`) serves any receiver its
  * member's first parameter accepts, but a typeclass instance is FOR one
@@ -1319,13 +1462,14 @@ function importedInstances(
  * serves only receivers of its own instance type, compared by identity
  * (CLAUDE.md "Deciding what a type is"): the same type, or the same symbol
  * after alias resolution with identical type arguments. A literal receiver
- * (`Color.Red`, `3`) is widened by the checker to its base type first.
- * A receiver NARROWED from a union instance type is served too: for
- * `@impl Describe<Shape>` with `type Shape = Circle | Square`, `t.describe()`
- * where `if (t.kind === "circle")` made `t` a `Circle` -- each member of the
- * receiver (one, or a union) is, by identity, a member of the instance's
- * union type. Assignability is not used, so enum and number never match each
- * other. A receiver that only matches the instance's type by shape is left
+ * (`Color.Red`, `3`) counts as one of its base type too.
+ * A receiver can be NARROWED from a union: for `@impl Describe<Shape>` with
+ * `type Shape = Circle | Square`, `t.describe()` where
+ * `if (t.kind === "circle")` made `t` a `Circle` ({@link isPartOfUnion}).
+ * Only an opted-in import serves it by this alone. For any other the
+ * instance lookup decides, which reads the type that `t` is declared with: a
+ * value that is only ever a `Circle` has no `Describe<Shape>`, as in `summon`.
+ * A receiver that only matches the instance's type by shape is left
  * to the typeclass method-sugar path, which applies its own instance policy.
  *
  * What counts as an instance is read by the instance scanner, the same way
@@ -1336,27 +1480,27 @@ function importedInstances(
  * check does not apply to it and it keeps the plain first-parameter match.
  * An instance whose type the scanner could not resolve serves nothing here.
  */
-function instancesServeReceiver(
+function partServed(
   env: ExtensionImportEnv,
   instances: readonly ScannedInstance[],
   receiverType: ts.Type
-): boolean {
+): "all" | "part" | undefined {
   // `any`: asked for every value ({@link hasExtensionNamed}).
-  if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return true;
+  if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return "all";
   const checker = env.checker;
-  const receiver = widenLiteralType(checker, receiverType);
-  return instances.some((inst) => {
+  // As the lookup asks: for `"a"` itself, and then for a `string`.
+  const receivers = [...new Set([receiverType, widenLiteralType(checker, receiverType)])];
+  const isForAll = instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
-    const forType = inst.forType;
-    if (forType === undefined) return false;
-    if (isSameTypeByIdentity(checker, receiver, forType, 0)) return true;
-    // A narrowed union receiver: every member of it is a member of the
-    // instance's union type, by identity.
-    if (!forType.isUnion()) return false;
-    const members = receiver.isUnion() ? receiver.types : [receiver];
-    return members.every((m) => forType.types.some((u) => isSameTypeByIdentity(checker, m, u, 0)));
+    const { forType } = wholeInstance(inst);
+    return !!forType && receivers.some((r) => isSameTypeByIdentity(checker, r, forType, 0));
   });
+  if (isForAll) return "all";
+  const isForPart = instances
+    .map((inst) => wholeInstance(inst).forType)
+    .some((forType) => forType && receivers.some((r) => isPartOfUnion(checker, r, forType)));
+  return isForPart ? "part" : undefined;
 }
 
 /** A literal type (or a union of literals) widened to its base type by the checker. */
@@ -1364,44 +1508,4 @@ function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
   const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
   if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
   return checker.getBaseTypeOfLiteralType(t);
-}
-
-function isReferenceType(type: ts.Type): type is ts.TypeReference {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-  );
-}
-
-/**
- * Are `a` and `b` the same type by identity: the same type object, or the
- * same declaring symbol (aliases resolved) with pairwise identical type
- * arguments? Never assignability or printed names.
- */
-function isSameTypeByIdentity(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  depth: number
-): boolean {
-  if (a === b) return true;
-  if (depth > 8) return false;
-  const symbolOf = (t: ts.Type) => {
-    const s = t.aliasSymbol ?? t.getSymbol();
-    return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
-  };
-  const sa = symbolOf(a);
-  if (!sa || sa !== symbolOf(b)) return false;
-  const argsOf = (t: ts.Type): readonly ts.Type[] =>
-    t.aliasSymbol
-      ? (t.aliasTypeArguments ?? [])
-      : isReferenceType(t)
-        ? checker.getTypeArguments(t)
-        : [];
-  const aa = argsOf(a);
-  const ba = argsOf(b);
-  return (
-    aa.length === ba.length &&
-    aa.every((t, i) => isSameTypeByIdentity(checker, t, ba[i], depth + 1))
-  );
 }

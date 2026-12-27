@@ -70,9 +70,9 @@ import {
   type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
-  isJSDocTagAtLineStart,
   isSyntheticNode,
   packageNameOfSourceFile,
+  packageModule,
   resolveModuleInProgram,
 } from "@typesugar/core";
 import {
@@ -84,28 +84,43 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import { derivedCallOf } from "./instance-scanner.js";
 import {
-  warnDerivedInPlace,
-  notOwnedTypeHelp,
-  primitiveInstanceHelp,
-  suggestedInstanceName,
-} from "./derived-in-place.js";
+  appliedName,
+  derivedCallOf,
+  implTagOf,
+  implTextOf,
+  needsArguments,
+} from "./instance-scanner.js";
+import { readGenericInstance, type InstanceType } from "./generic-instance.js";
+import { typeclassArguments } from "./type-arguments.js";
+import { writtenType } from "./instance-emission.js";
+import { findForArguments } from "./instance-lookup.js";
 import {
-  formatResolutionTrace,
-  generateHelpFromTrace,
-  type ResolutionAttempt,
-  type ResolutionTrace,
-} from "@typesugar/core";
+  instancesForMethod,
+  reportAmbiguousMethod,
+  writtenInstance,
+  methodInstanceReference,
+} from "./method-instance.js";
 import {
+  derivationNotes,
+  derivationRemedy,
+  reportNoInstance,
+  untaggedText,
+  type FailureText,
+} from "./instance-messages.js";
+import { warnDerivedInPlace, suggestedInstanceName } from "./derived-in-place.js";
+import { formatResolutionTrace, type ResolutionAttempt } from "@typesugar/core";
+import {
+  derivationForFix,
   hasGenericDerivation,
-  tryDeriveForFix,
   tryDeriveViaGeneric,
   type DerivationResult,
 } from "./auto-derive.js";
-import type { AmbiguousField, FieldUse } from "./field-instances.js";
-import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
-import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
+import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
+import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
+import { useInstance } from "./instance-use.js";
+import { reportOtherUse } from "./previous-answers.js";
+import { keptBy } from "./supposed.js";
 import {
   globalResolutionScope,
   cloneNodeDeep,
@@ -113,7 +128,6 @@ import {
   unresolvedImportRef,
 } from "@typesugar/core";
 import {
-  TS9001,
   TS9005,
   TS9008,
   TS9010,
@@ -132,20 +146,14 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import {
-  declaringFiles,
-  getSuggestionsForTypeclass,
-  recordUndo,
-  sharedAcrossBuilds,
-} from "@typesugar/core";
+import { declaringFiles, getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
+  type AskingContext,
+  isExpansion,
   resolveInstance,
-  resolveFromTypeclassHome,
-  findNearInstances,
-  nearInstanceAdvice,
   followTypeclassSymbol,
   typeclassKeyName,
   resolveTypeclassNameAt,
@@ -153,8 +161,8 @@ import {
   type TypeclassRef,
   type ResolutionResult,
   buildInstanceReference,
-  buildInstanceReferenceAt,
 } from "./instance-resolver.js";
+import type { WantedArgument } from "./type-arguments.js";
 import { setDerivedCallCheck } from "./derived-call-check.js";
 // Circular by design (typeclass-index seeds from this module's STANDARD_TYPECLASS_DEFS);
 // only referenced inside macro `expand` bodies, so the binding is resolved at call time.
@@ -162,6 +170,7 @@ import {
   getTypeclassesDeclaringMethod,
   getTypeclassDef,
   isHktTypeclass as isHktTypeclassDeclared,
+  isTypeclassDeclared,
 } from "./typeclass-index.js";
 
 // ============================================================================
@@ -1413,25 +1422,38 @@ function parseTypeclassInstantiation(
 }
 
 /**
- * The typeclass and type of a bare `@impl` tag, read from the
- * target const's `: TC<T>` annotation (one type argument, a plain typeclass
- * name) — the shape the instance scanner's annotation fallback accepts
- * (`extractFromTypeAnnotation` in instance-scanner.ts), minus its PascalCase
- * check: that one guesses whether an UNTAGGED const is an instance, while
- * here the tag already says so.
+ * What a bare `@impl` tag stands for, read from the annotation of its constant:
+ * `Eq<Item>`, `Conv<A, B>`, or an alias that says one, `ItemEq`, or an
+ * `import("…").Eq<Item>` (both with the typeclass itself, which has no name there).
  */
 function implArgsFromAnnotation(
+  ctx: MacroContext,
   target: ts.Declaration
-): { tcName: string; typeName: string } | undefined {
+): { tcName: string; typeName: string; typeclass?: TypeclassRef } | undefined {
   const decl = ts.isVariableStatement(target)
     ? target.declarationList.declarations[0]
     : ts.isVariableDeclaration(target)
       ? target
       : undefined;
   const type = decl?.type;
-  if (!type || !ts.isTypeReferenceNode(type) || !ts.isIdentifier(type.typeName)) return undefined;
-  if (type.typeArguments?.length !== 1) return undefined;
-  return { tcName: type.typeName.text, typeName: getNodeText(type.typeArguments[0]) };
+  const applied = type && appliedName(type);
+  if (!applied) return undefined;
+  const { typeName, typeArguments } = applied;
+  if (typeArguments.length > 0 && ts.isTypeReferenceNode(type)) {
+    const text = typeArguments.map((t) => getNodeText(t)).join(", ");
+    return { tcName: getNodeText(typeName), typeName: text };
+  }
+  if (isSyntheticNode(type)) return undefined;
+  const { typeChecker: checker } = ctx;
+  const stands = checker.getTypeFromTypeNode(type);
+  const start = checker.getSymbolAtLocation(typeName);
+  const symbol = followTypeclassSymbol(checker, start);
+  if (!symbol) return undefined;
+  const typeclass = { name: symbol.name, symbol };
+  const args = typeclassArguments(checker, stands, typeclass);
+  if (args.length === 0) return undefined;
+  const text = args.map((t) => checker.typeToString(t, type)).join(", ");
+  return { tcName: typeclass.name, typeName: text, typeclass };
 }
 
 /** Is the text after `@impl` a type, and not a note? It is only parsed to tell. */
@@ -1440,16 +1462,15 @@ function isTypeText(text: string): boolean {
   return statements.length === 1 && ts.isTypeAliasDeclaration(statements[0]);
 }
 
-/** The `@impl` tag on the statement of a constant. */
-function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
-  const statement = ts.isVariableDeclaration(target) ? target.parent?.parent : target;
-  return (
-    statement &&
-    ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
-  );
-}
-
 const onOneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** `text` without the spaces and comments between its tokens. Those inside a string literal stay. */
+function tokensOf(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, undefined, text);
+  const tokens: string[] = [];
+  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) tokens.push(scanner.getTokenText());
+  return tokens.join("\n");
+}
 
 /**
  * Report a tag that names another instance than the type beside it: the
@@ -1464,7 +1485,7 @@ function tagDisagrees(
   // The tag and the type beside it are read at one place, so one text is one
   // type, also where the checker has another for it than was written.
   const written = decl.type ?? derivedCallOf(decl)?.typeArguments?.[0];
-  if (written && onOneLine(getNodeText(written)) === onOneLine(tag)) return false;
+  if (written && tokensOf(getNodeText(written)) === tokensOf(tag)) return false;
   let type: ts.Type;
   try {
     type = ctx.typeChecker.getTypeAtLocation(decl);
@@ -1495,6 +1516,44 @@ function tagDisagrees(
   return true;
 }
 
+/** Report a tag on a function that can't be a generic instance (TS9012). */
+function reportUnusableFunction(ctx: MacroContext, decl: ts.FunctionDeclaration): void {
+  if (isSyntheticNode(decl)) return;
+  const { typeChecker, program } = ctx;
+  const comment = implTextOf(decl);
+  const long = parseTypeclassInstantiation(comment);
+  const named = long ? implTypeclassAt(ctx, long.typeclassName, decl) : undefined;
+  if (long && !named) return;
+  try {
+    const read = readGenericInstance(
+      typeChecker,
+      decl,
+      (tc) => isTypeclassDeclared(program, tc),
+      named
+    );
+    const made = decl.type && typeChecker.getTypeFromTypeNode(decl.type);
+    const fault =
+      read && "fault" in read
+        ? read.fault
+        : named && made && tagAgreement(program, comment, named, made, decl) === "differs"
+          ? `it says ${comment}, but the function returns ${onOneLine(getNodeText(decl.type!))}`
+          : undefined;
+    if (!fault) return;
+    ctx
+      .diagnostic(TS9012)
+      .at(implTagOf(decl) ?? decl)
+      .withArgs({ reason: fault })
+      .help("Correct the function, or leave out the tag: it can still be called by hand")
+      .emit();
+  } catch (error) {
+    ctx.reportWarning(
+      decl,
+      `couldn't check the @impl tag of this function ` +
+        `(${error instanceof Error ? error.message : String(error)}); the tag is not checked.`
+    );
+  }
+}
+
 /**
  * Attribute macro to register a typeclass instance.
  *
@@ -1509,7 +1568,7 @@ export const implAttribute = defineAttributeMacro({
   module: "@typesugar/typeclass",
   optOutFeature: "typeclasses",
   description: "Register a typeclass instance for a specific type",
-  validTargets: ["property"],
+  validTargets: ["property", "function"],
   form: "tag",
 
   expand(
@@ -1529,10 +1588,17 @@ export const implAttribute = defineAttributeMacro({
       return target;
     }
 
+    if (ts.isFunctionDeclaration(target)) {
+      reportUnusableFunction(ctx, target);
+      return target;
+    }
+
     // Parse the arguments to extract typeclass name and type name
     let tcName: string | undefined;
     let typeName: string | undefined;
     let isHKTInstance = false;
+    /** The typeclass, when the annotation says it by another name. */
+    let read: TypeclassRef | undefined;
 
     const firstArg = args[0];
     const text = firstArg && ts.isStringLiteral(firstArg) ? firstArg.text : undefined;
@@ -1558,7 +1624,7 @@ export const implAttribute = defineAttributeMacro({
       // Bare `/** @impl */`, perhaps with a note after it: the typeclass and
       // type come from the const's `: TC<T>` annotation, as the instance
       // scanner already reads it (audit/FABLE-AUDIT-2026-11.md F19).
-      const fromAnnotation = implArgsFromAnnotation(target);
+      const fromAnnotation = implArgsFromAnnotation(ctx, target);
       if (!fromAnnotation) {
         ctx
           .diagnostic(TS9012)
@@ -1573,7 +1639,8 @@ export const implAttribute = defineAttributeMacro({
       }
       tcName = fromAnnotation.tcName;
       typeName = fromAnnotation.typeName;
-      isHKTInstance = isHktImpl(ctx, tcName, target);
+      read = fromAnnotation.typeclass;
+      isHKTInstance = isHktImpl(ctx, tcName, target, read);
     } else if (ts.isIdentifier(firstArg)) {
       // @impl(Typeclass, Type) format
       if (args.length < 2) {
@@ -1643,7 +1710,7 @@ export const implAttribute = defineAttributeMacro({
     if (isSyntheticNode(target)) {
       tcName = companionName;
     } else {
-      tcRef = implTypeclassAt(ctx, tcName, target);
+      tcRef = read ?? implTypeclassAt(ctx, tcName, target);
       if (!tcRef) return target;
       if (parsed && decl && tagDisagrees(ctx, `${tcName}<${typeName}>`, tcRef, decl)) {
         return target;
@@ -1923,8 +1990,12 @@ function isHKTTypeclass(program: ts.Program, tc: TypeclassRef): boolean {
 }
 
 /** Whether an `@impl`'s typeclass (resolved at the instance) is higher-kinded. */
-function isHktImpl(ctx: MacroContext, tcName: string, at: ts.Node): boolean {
-  const tc = implTypeclassAt(ctx, tcName, at);
+function isHktImpl(
+  ctx: MacroContext,
+  tcName: string,
+  at: ts.Node,
+  tc: TypeclassRef | undefined = implTypeclassAt(ctx, tcName, at)
+): boolean {
   return !!tc && isHKTTypeclass(ctx.program, tc);
 }
 
@@ -2306,14 +2377,33 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
   if (ts.isTypeReferenceNode(innerType) && !innerType.typeArguments?.length) {
     let sym = checker.getSymbolAtLocation(innerType.typeName);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const isGenericDecl = (d: ts.Declaration) =>
-      (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0;
-    if (sym && sym.flags & ts.SymbolFlags.Type && (sym.declarations ?? []).some(isGenericDecl)) {
+    if (sym && sym.flags & ts.SymbolFlags.Type && sym.declarations?.some(needsArguments)) {
       return checker.getDeclaredTypeOfSymbol(sym);
     }
   }
   return checker.getTypeFromTypeNode(innerType);
+}
+
+/**
+ * What `applied`, a use of `typeclass` or of an alias of one, is applied to:
+ * `Set<string>` for `EqOfSet<string>`, with `type EqOfSet<A> = Eq<Set<A>>`. A
+ * default counts too. `isAliased`: `type` isn't the first argument written.
+ */
+function appliedTo(
+  ctx: MacroContext,
+  applied: ts.TypeReferenceNode,
+  typeclass: TypeclassRef
+): { type: ts.Type; rest: readonly ts.Type[]; isAliased: boolean } {
+  const checker = ctx.typeChecker;
+  const [first, ...others] = applied.typeArguments!;
+  const written = summonTargetType(ctx, first);
+  // `Option` in `Functor<Option>` is no type to the checker.
+  const isBare = written !== checker.getTypeFromTypeNode(first);
+  const whole = checker.getTypeFromTypeNode(applied);
+  const [type, ...rest] = isBare ? [] : typeclassArguments(checker, whole, typeclass);
+  return type
+    ? { type, rest, isAliased: type !== written }
+    : { type: written, rest: others.map((n) => checker.getTypeFromTypeNode(n)), isAliased: false };
 }
 
 /**
@@ -2548,8 +2638,14 @@ export function summonInstanceExpression(
     typeName = getNodeText(innerType);
   }
 
+  /** `Conv<number, string>`: all that the typeclass is applied to, for messages. */
+  let allTypes = [typeName, ...innerTypeArgs.slice(1).map(getNodeText)].join(", ");
+
   // Build resolution trace for detailed error messages
   const attempts: ResolutionAttempt[] = [];
+  /** What the lookup asked for, if it could. */
+  let sought: InstanceType | undefined;
+  const derive = derivationForFix(ctx);
 
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
   //    or imported-module `@impl` value for this typeclass +
@@ -2566,34 +2662,20 @@ export function summonInstanceExpression(
     );
   } else {
     try {
-      const forType = summonTargetType(ctx, innerType);
-      // The typeclass by identity: an instance of another module's
-      // same-named typeclass is not one of this one (PEP-060 item 13).
-      let scopeResult = resolveInstance(
-        ctx,
-        typeclass,
-        forType,
-        undefined,
-        initializedDeclarationName(errorNode),
-        errorNode
-      );
-      // Then the typeclass's own package (`Ord` imported from `typesugar` is
-      // `@typesugar/std`'s, whose instances the file doesn't import).
-      if (!scopeResult && typeclass.symbol) {
-        scopeResult = resolveFromTypeclassHome(ctx, typeclass.symbol, typeclass, forType).result;
-      }
-      if (scopeResult && scopeResult.kind === "resolved") {
-        return buildInstanceReferenceAt(ctx, scopeResult, errorNode);
-      }
-      if (scopeResult && scopeResult.kind === "ambiguous") {
-        ctx.reportError(
-          errorNode,
-          `Ambiguous ${tcName} instance for '${typeName}': ` +
-            `${scopeResult.candidates.map((c) => c.localName ?? c.exportName).join(", ")} ` +
-            `are all in scope. Keep exactly one in scope, or pass the instance explicitly.`
-        );
-        return undefined;
-      }
+      const { type: forType, rest, isAliased } = appliedTo(ctx, typeArg, typeclass);
+      if (!isAliased)
+        allTypes = [typeName, ...rest.map((t) => ctx.typeChecker.typeToString(t))].join(", ");
+      const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
+      const exclude = initializedDeclarationName(errorNode);
+      const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
+      const options = { exclude, target };
+      const again = () => findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
+      // What follows derives for the type that is written, which an alias can change.
+      const use = { typeclass, wanted, ...options, again, canDerive: !isAliased, derive };
+      const used = useInstance(ctx, errorNode, use);
+      if (!used) return undefined;
+      if ("expression" in used) return used.expression;
+      ({ sought } = used.failure);
     } catch (e) {
       ctx.reportWarning(
         errorNode,
@@ -2604,7 +2686,7 @@ export function summonInstanceExpression(
   }
   attempts.push({
     step: "explicit-instance",
-    target: `${tcName}<${typeName}>`,
+    target: `${tcName}<${allTypes}>`,
     result: "not-found",
     reason: "no @impl value for this type in scope",
   });
@@ -2625,7 +2707,8 @@ export function summonInstanceExpression(
       typeName,
       undefined,
       defaultedGenericType(ctx, innerType),
-      isInstantiation ? undefined : typeSymbolOfReference(ctx, innerType)
+      isInstantiation ? undefined : typeSymbolOfReference(ctx, innerType),
+      errorNode
     );
   } catch {
     derivationResult = {
@@ -2652,14 +2735,11 @@ export function summonInstanceExpression(
     });
   }
 
-  if (derivationResult.ambiguous) {
-    reportAmbiguousField(ctx, errorNode, typeclass, derivationResult.ambiguous);
-    return undefined;
-  }
+  if (reportAmbiguousField(ctx, errorNode, derivationResult)) return undefined;
   if (derivationResult.expression) {
     if (!isSyntheticNode(innerType)) {
       const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
-      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult.fieldUses ?? []);
+      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult);
     }
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
@@ -2668,7 +2748,7 @@ export function summonInstanceExpression(
     const isInitializer = isCall && topLevelConstInitialized(errorNode) !== undefined;
     const instanceType = (): ts.Type | undefined =>
       isSyntheticNode(innerType) ? undefined : ctx.typeChecker.getTypeFromTypeNode(innerType);
-    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, () =>
+    const fix = (): DiagnosticFix | undefined =>
       isInitializer && isCall
         ? summonToDerivedFix(ctx, errorNode, typeclass, instanceType())
         : isSyntheticNode(typeArg)
@@ -2681,99 +2761,40 @@ export function summonInstanceExpression(
               instanceType(),
               typeName,
               derived
-            )
-    );
+            );
+    const untagged = () => untaggedText(ctx, sought);
+    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, fix, untagged);
     return derived;
   }
 
   // 3. No instance found — compile error with resolution trace
-  const trace: ResolutionTrace = {
-    sought: `${tcName}<${typeName}>`,
-    attempts,
-    finalResult: "failed",
-  };
-
-  const traceNotes = formatResolutionTrace(trace);
-  const remedy = missingInstancesRemedy(ctx, typeclass, derivationResult);
-  const helpMessage = remedy.help ?? generateHelpFromTrace(trace, tcName, typeName);
-
-  const builder = ctx
-    .diagnostic(TS9001)
-    .at(errorNode)
-    .withArgs({ typeclass: tcName, type: typeName });
-
-  for (const traceNote of traceNotes) {
-    builder.note(traceNote);
-  }
-
-  const tcSuggestions = getSuggestionsForTypeclass(tcName);
   const typeParam = typeParameterName(ctx, innerType);
-  if (!typeParam && !isSyntheticNode(innerType)) {
-    const forType = summonTargetType(ctx, innerType);
-    for (const why of findNearInstances(ctx, typeclass, forType, errorNode, true)) {
-      builder.note(`${why}. ${nearInstanceAdvice(ctx, tcName, forType)}`);
-    }
-  }
-  const notOwned = (() => {
-    if (typeParam || isSyntheticNode(innerType)) return undefined;
-    try {
-      const target = summonTargetType(ctx, innerType);
-      const primitive = primitiveInstanceHelp(target, tcName, typeName, ctx.program);
-      return primitive ? { replace: primitive } : notOwnedTypeHelp(ctx, target, tcName, typeName);
-    } catch (e) {
-      ctx.reportWarning(
-        errorNode,
-        `summon<${tcName}<${typeName}>>(): could not tell where '${typeName}' is declared ` +
-          `(${e instanceof Error ? e.message : String(e)}); the help below omits derived<...>().`
-      );
-      return undefined;
-    }
-  })();
-  const helpText =
-    typeof notOwned === "object"
-      ? notOwned.replace
-      : notOwned
-        ? `${helpMessage}\n    ${notOwned}`
-        : helpMessage;
-  if (typeParam) {
+  reportNoInstance(ctx, errorNode, {
+    typeclass,
+    type: typeParam || isSyntheticNode(innerType) ? undefined : summonTargetType(ctx, innerType),
+    typeName,
+    allTypes,
+    sought,
+    derivation: derivationResult,
+    attempts,
+    derive,
     // `function f<A>(x: A, S: Show<A> = summon<Show<A>>())`: summon resolves
     // at the definition site, where `A` is still abstract. The supported form
     // for an instance-parameter default is `= implicit()`, which the CALLER
     // fills in with the instance for its concrete `A`.
-    builder.note(
-      `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
-        `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`
-    );
-    builder.help(
-      `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
-        `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``
-    );
-  } else if (tcSuggestions.length > 0 && !typeclass.symbol) {
-    // Only when the typeclass itself isn't in scope: suggesting an import of
-    // the `Eq` the file already imported (the instance is what's missing)
-    // was wrong.
-    builder.help(`${helpText}\n    Add: ${tcSuggestions[0].importStatement}`);
-  } else {
-    builder.help(helpText);
-  }
-
-  builder.fix(remedy.fix).emit();
+    instead: typeParam
+      ? {
+          notes: [
+            `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
+              `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`,
+          ],
+          help:
+            `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
+            `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``,
+        }
+      : undefined,
+  });
   return undefined;
-}
-
-/** How to supply the field instances a failed derivation lacked. */
-function missingInstancesRemedy(
-  ctx: MacroContext,
-  typeclass: TypeclassRef,
-  result: DerivationResult
-): { help?: string; fix?: DiagnosticFix } {
-  if (!result.failedFieldTypes?.length) return {};
-  return missingInstancesFix(
-    ctx,
-    typeclass,
-    result.failedFieldTypes,
-    tryDeriveForFix(ctx, typeclass)
-  );
 }
 
 // ============================================================================
@@ -2826,12 +2847,11 @@ type DerivedOutcome = "expanding" | "ok" | "failed";
 // that a CJS `./macros` entry's resolveInstance reads (review of #124).
 const derivedOutcomes = sharedAcrossBuilds(
   "derivedOutcomes@1",
-  () => new WeakMap<ts.Program, Map<ts.VariableDeclaration, DerivedOutcome>>()
+  () => new WeakMap<object, Map<ts.VariableDeclaration, DerivedOutcome>>()
 );
-function derivedOutcomesFor(program: ts.Program): Map<ts.VariableDeclaration, DerivedOutcome> {
-  let m = derivedOutcomes.get(program);
-  if (!m) derivedOutcomes.set(program, (m = new Map()));
-  return m;
+/** `of`: the program, or for what is only tried, what that is {@link keptBy}. */
+function derivedOutcomesFor(of: object): Map<ts.VariableDeclaration, DerivedOutcome> {
+  return getOrCreateWeak(derivedOutcomes, of, () => new Map());
 }
 
 /**
@@ -2843,11 +2863,13 @@ function derivedOutcomesFor(program: ts.Program): Map<ts.VariableDeclaration, De
  * const in another file that hasn't been transformed yet counts: that file
  * reports its own failure.
  */
-function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): boolean {
-  const outcomes = derivedOutcomesFor(ctx.program);
-  const known = outcomes.get(decl);
+function derivedCallSucceeds(ctx: AskingContext, decl: ts.VariableDeclaration): boolean {
+  const tried = derivedOutcomesFor(keptBy(ctx.program));
+  const known = derivedOutcomesFor(ctx.program).get(decl) ?? tried.get(decl);
   if (known) return known !== "failed";
   if (decl.getSourceFile().fileName !== ctx.sourceFile.fileName) return true;
+  // Nothing derives before the expansion, which says what fails.
+  if (!isExpansion(ctx)) return true;
   const call = derivedCallOf(decl);
   const typeArg = call?.typeArguments?.length === 1 ? call.typeArguments[0] : decl.type;
   if (
@@ -2860,19 +2882,22 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
   ) {
     return true; // the expansion reports the shape error
   }
-  outcomes.set(decl, "expanding");
+  tried.set(decl, "expanding");
   let ok = true;
   try {
-    const subject = derivedSubject(ctx, typeArg.typeArguments[0]);
+    const typeclass = typeclassOf(ctx, typeArg.typeName);
+    const subject =
+      aliasedSubject(ctx, typeArg, typeclass) ?? derivedSubject(ctx, typeArg.typeArguments[0]);
     ok =
       !subject ||
       tryDeriveViaGeneric(
         ctx,
-        typeclassOf(ctx, typeArg.typeName),
+        typeclass,
         subject.typeName,
         undefined,
         subject.concrete,
-        subject.symbol
+        subject.symbol,
+        decl
       ).expression !== null;
   } catch (e) {
     // Visible degrade (CLAUDE.md): keep the instance; its expansion reports.
@@ -2882,9 +2907,9 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
         `(${e instanceof Error ? e.message : String(e)}); using it.`
     );
   } finally {
-    outcomes.delete(decl);
+    tried.delete(decl);
   }
-  if (!ok) outcomes.set(decl, "failed");
+  if (!ok) tried.set(decl, "failed");
   return ok;
 }
 setDerivedCallCheck(derivedCallSucceeds);
@@ -2953,6 +2978,21 @@ function derivedSubject(
   }
 }
 
+/** {@link derivedSubject} for `EqOfBox<Point>`, an alias of `Eq<Box<Point>>`: `Box<Point>`. */
+function aliasedSubject(
+  ctx: MacroContext,
+  applied: ts.TypeReferenceNode,
+  typeclass: TypeclassRef
+): { typeName: string; concrete: ts.Type; symbol?: ts.Symbol } | undefined {
+  const { type, isAliased } = appliedTo(ctx, applied, typeclass);
+  if (!isAliased) return undefined;
+  const node = writtenType(ctx, type, ctx.sourceFile);
+  const typeName = node
+    ? printer.printNode(ts.EmitHint.Unspecified, node, dummySourceFile)
+    : ctx.typeChecker.typeToString(type);
+  return { typeName, concrete: type, symbol: type.aliasSymbol ?? type.symbol };
+}
+
 /** The names of type parameters `typeNode` refers to (`G` in `Feature<G>`). */
 function freeTypeParameters(ctx: MacroContext, typeNode: ts.TypeNode): string[] {
   const names: string[] = [];
@@ -3004,7 +3044,8 @@ function derivedInstanceExpression(
   const typeclass = typeclassOf(ctx, typeArg.typeName);
   const tcName = typeclass.name;
   const innerType = typeArg.typeArguments[0];
-  const typeText = getNodeText(innerType).replace(/\s+/g, " ").trim();
+  const aliased = isSyntheticNode(typeArg) ? undefined : aliasedSubject(ctx, typeArg, typeclass);
+  const typeText = aliased?.typeName ?? onOneLine(getNodeText(innerType));
   const withArgs = { typeclass: tcName, type: typeText };
 
   // A synthetic type argument is outside the checker's contract (CLAUDE.md).
@@ -3046,7 +3087,7 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  const subject = derivedSubject(ctx, innerType, { at: callExpr, tcName });
+  const subject = aliased ?? derivedSubject(ctx, innerType, { at: callExpr, tcName });
   if (!subject) return undefined;
 
   // The type by identity, not by name (CLAUDE.md): `subject.symbol` is what
@@ -3057,15 +3098,13 @@ function derivedInstanceExpression(
     subject.typeName,
     undefined,
     subject.concrete,
-    subject.symbol
+    subject.symbol,
+    callExpr
   );
-  if (result.ambiguous) {
-    reportAmbiguousField(ctx, callExpr, typeclass, result.ambiguous);
-    return undefined;
-  }
+  if (reportAmbiguousField(ctx, callExpr, result)) return undefined;
   if (result.expression) {
-    const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
-    reportFieldUses(ctx, callExpr, typeclass, type, result.fieldUses ?? []);
+    const type = aliased?.concrete ?? ctx.typeChecker.getTypeFromTypeNode(innerType);
+    reportFieldUses(ctx, callExpr, typeclass, type, result);
     // As @derive's companion const: the initializer needs no parentheses.
     let expr = result.expression;
     while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
@@ -3077,29 +3116,20 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  if (result.failedField) {
-    const f = result.failedField;
-    const builder = ctx
-      .diagnostic(TS9107)
-      .at(callExpr)
-      .withArgs({
-        ...withArgs,
-        field: f.variant ? `${f.variant}.${f.name}` : f.name,
-        fieldType: f.type,
-      });
-    for (const n of formatResolutionTrace({
-      sought: `${tcName}<${typeText}>`,
-      attempts: result.trace,
-      finalResult: "failed",
-    })) {
-      builder.note(n);
-    }
-    const remedy = missingInstancesRemedy(ctx, typeclass, result);
+  const [failed] = result.failedFields ?? [];
+  if (failed) {
+    const { field, type: fieldType } = failed;
+    const builder = ctx.diagnostic(TS9107).at(callExpr);
+    builder.withArgs({ ...withArgs, field, fieldType });
+    for (const n of derivationNotes(ctx, result, `${tcName}<${typeText}>`)) builder.note(n);
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
+    for (const note of remedy.notes) builder.note(note);
     builder
       .fix(remedy.fix)
       .help(
-        `${remedy.help ? `${remedy.help}\n    Or: ` : ""}Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
-          `when it can be derived), or write ${tcName}<${typeText}> by hand with /** @impl ${tcName}<${typeText}> */.`
+        remedy.help ??
+          `Declare an instance of ${tcName}<${fieldType}> here, or export const … = derived<${tcName}<${fieldType}>>() if it can be derived`,
+        `Or write the instance of ${tcName}<${typeText}> by hand, with /** @impl */ above it`
       )
       .emit();
     return undefined;
@@ -3225,25 +3255,6 @@ function extendWithoutMethodMessage(
   );
 }
 
-/**
- * The instance whose method `extend(value).method()` calls, for a value of type `valueType` (a
- * literal's base type), and its typeclass by identity. Undefined when no typeclass that declares
- * the method has one: the call is then what `value.method()` is. `call` is where it is asked for:
- * a `@derive` further down in the file counts if its instance is there when the call runs.
- */
-export function instanceExtended(
-  ctx: MacroContext,
-  valueType: ts.Type,
-  method: string,
-  call: ts.CallExpression
-): { typeclass: TypeclassRef; instance: NonNullable<ResolutionResult> } | undefined {
-  for (const { typeclass } of getTypeclassesDeclaringMethod(ctx.program, method)) {
-    const instance = resolveInstance(ctx, typeclass, valueType, undefined, undefined, call);
-    if (instance) return { typeclass, instance };
-  }
-  return undefined;
-}
-
 export const extendMacro = defineExpressionMacro({
   name: "extend",
   module: "@typesugar/typeclass",
@@ -3295,10 +3306,10 @@ export const extendMacro = defineExpressionMacro({
       );
     } else {
       try {
-        valueType = ctx.typeChecker.getBaseTypeOfLiteralType(
-          ctx.typeChecker.getTypeAtLocation(value)
+        valueType = ctx.typeChecker.getTypeAtLocation(value);
+        typeName = ctx.typeChecker.typeToString(
+          ctx.typeChecker.getBaseTypeOfLiteralType(valueType)
         );
-        typeName = ctx.typeChecker.typeToString(valueType);
       } catch (e) {
         ctx.reportWarning(
           callExpr,
@@ -3309,32 +3320,43 @@ export const extendMacro = defineExpressionMacro({
     }
 
     // Find which typeclass provides this method (op-index, scope-based; PEP-052).
-    // Multiple typeclasses can declare a method with the same name, so a
-    // candidate is only accepted once an INSTANCE for the value's type is
-    // actually resolved in scope — otherwise the first (arbitrary-order) match
-    // would blindly win. The emitted call references that resolved instance
+    // Multiple typeclasses can declare a method with the same name: the best match of
+    // their instances is taken, and then the nearest. The emitted call references that instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    const found = valueType && instanceExtended(ctx, valueType, methodName, callExpr);
-    if (found) {
-      const { typeclass, instance } = found;
-      if (instance.kind === "ambiguous") {
-        ctx.reportError(
-          callExpr,
-          `Ambiguous ${typeclass.name} instance for '${typeName}' in extend(...).${methodName}(): ` +
-            `${instance.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
-            `Keep exactly one in scope.`
-        );
+    if (valueType) {
+      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
+      const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
+      const text = `${methodName}()`;
+      const receiver = { type: valueType, expression: value };
+      const use = { method: methodName, receiver, at: callExpr, isExtend: true };
+      const [found, ...tied] = instancesForMethod(ctx, use);
+      if (tied.length > 0) {
+        const named = [found, ...tied].map((one) => ({
+          typeclass: one.typeclass,
+          name: writtenInstance(one),
+        }));
+        reportAmbiguousMethod(ctx, callExpr, methodName, found.type, named, true);
         return callExpr;
       }
-      return f.createCallExpression(
-        f.createPropertyAccessExpression(
-          buildInstanceReferenceAt(ctx, instance, callExpr),
-          methodName
-        ),
-        undefined,
-        [value, ...extraArgs]
-      );
+      if (found) {
+        const typeclasses = candidates.map((c) => c.typeclass);
+        const previous = { text, typeclasses, type };
+        const instance = methodInstanceReference(ctx, found, callExpr, previous);
+        if (!instance) return callExpr;
+        return f.createCallExpression(
+          f.createPropertyAccessExpression(instance, methodName),
+          undefined,
+          [value, ...extraArgs]
+        );
+      }
+      // remove-in 0.7.0: this call, with TS9054
+      reportOtherUse(ctx, callExpr, callExpr, {
+        text,
+        candidates,
+        types: type.flags & ts.TypeFlags.TypeParameter ? [] : [type],
+        isLeft: true,
+      });
     }
 
     // An unconstrained type parameter has no instance or extension to
@@ -3484,17 +3506,13 @@ export function reportUnionProblem(
  */
 export class GenericDeriveError extends Error {
   constructor(
+    /** As the derive names it. */
     readonly typeclass: string,
     readonly typeName: string,
+    readonly result: DerivationResult,
     readonly traceNotes: string[],
     /** How to supply the instances its fields lack, when that is known. */
-    readonly remedy: { help?: string; fix?: DiagnosticFix } = {},
-    /** The fields that hold a function, when they are why (TS9101). */
-    readonly functionFields?: DerivationResult["functionFields"],
-    /** Why nothing tells the union's members apart, when that is why (TS9103). */
-    readonly unionProblem?: string,
-    /** The field that two instances fit equally well, when that is why (TS9052). */
-    readonly ambiguous?: AmbiguousField
+    readonly remedy: FailureText = { notes: [] }
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3516,25 +3534,20 @@ export function reportGenericDeriveFailure(
   error: unknown
 ): void {
   if (error instanceof GenericDeriveError) {
-    if (error.functionFields) {
-      reportFunctionFields(ctx, node, error.typeclass, error.typeName, error.functionFields);
+    const { typeclass, typeName, result, traceNotes, remedy } = error;
+    if (result.functionFields) {
+      reportFunctionFields(ctx, node, typeclass, typeName, result.functionFields);
       return;
     }
-    if (error.unionProblem) {
-      reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
+    if (result.unionProblem) {
+      reportUnionProblem(ctx, node, typeclass, typeName, result.unionProblem);
       return;
     }
-    if (error.ambiguous) {
-      reportAmbiguousField(ctx, node, { name: error.typeclass }, error.ambiguous);
-      return;
-    }
-    const builder = ctx
-      .diagnostic(TS9106)
-      .at(node)
-      .withArgs({ typeclass: error.typeclass, type: error.typeName })
-      .note(error.traceNotes.join("\n"));
-    if (error.remedy.help) builder.help(error.remedy.help);
-    builder.fix(error.remedy.fix).emit();
+    if (reportAmbiguousField(ctx, node, result)) return;
+    const builder = ctx.diagnostic(TS9106).at(node).withArgs({ typeclass, type: typeName });
+    for (const note of [...traceNotes, ...remedy.notes]) builder.note(note);
+    if (remedy.help) builder.help(remedy.help);
+    builder.fix(remedy.fix).emit();
     return;
   }
   ctx.reportError(node, `GenericDerivation failed for ${deriveName}: ${error}`);
@@ -3556,7 +3569,7 @@ export interface GenericDeriveExpansion {
   member?: DeriveMember;
   registryEntry: InstanceInfo;
   /** The instances that the fields use, for {@link reportFieldUses}. */
-  fieldUses: readonly FieldUse[];
+  fields: FieldReport;
 }
 
 /** An instance derived for a type in a function: `Local.Eq` is `name` "Eq" and its value. */
@@ -3669,21 +3682,9 @@ export function tryExpandGenericDerive(
     // trace) instead of returning null, which the caller would report as the
     // misleading "Unknown derive: 'Eq'". The caller reports a thrown error as
     // "GenericDerivation failed for <TC>: ..." and stops trying other paths.
-    const notes = formatResolutionTrace({
-      sought: `${deriveName}<${typeName}>`,
-      attempts: result.trace,
-      finalResult: "failed",
-    });
-    const remedy = missingInstancesRemedy(ctx, typeclass, result);
-    throw new GenericDeriveError(
-      deriveName,
-      typeName,
-      notes,
-      remedy,
-      result.functionFields,
-      result.unionProblem,
-      result.ambiguous
-    );
+    const notes = derivationNotes(ctx, result, `${deriveName}<${typeName}>`);
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
+    throw new GenericDeriveError(deriveName, typeName, result, notes, remedy);
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);
@@ -3863,7 +3864,7 @@ export function tryExpandGenericDerive(
       companionPath: `${typeName}.${deriveName}`,
       derived: true,
     },
-    fieldUses: result.fieldUses ?? [],
+    fields: result,
   };
 }
 
@@ -3991,7 +3992,7 @@ function declaringPackageExport(
   const declFile = declaringFiles(symbol)[0];
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
-  const root = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+  const root = packageModule(ctx.program, module, ctx.sourceFile, declFile);
   if (root) {
     const rootSymbol = ctx.typeChecker.getSymbolAtLocation(root);
     const own = rootSymbol && ctx.typeChecker.tryGetMemberInModuleExports(name, rootSymbol);

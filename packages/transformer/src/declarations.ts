@@ -28,8 +28,8 @@ import {
   withKeptForms,
   isProjectSource,
 } from "@typesugar/core";
-import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
-import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/core";
+import { implTagOf, registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
+import { TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
@@ -282,11 +282,7 @@ export function droppedTags(
       const symbol = isAlias ? checker.getAliasedSymbol(exported) : exported;
       const declarations = symbol.declarations?.filter((d) => d.getSourceFile() === file) ?? [];
       const isInstance = declarations.some(
-        (d) =>
-          ts.isVariableDeclaration(d) &&
-          ts
-            .getJSDocTags(d.parent.parent)
-            .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag))
+        (d) => (ts.isVariableDeclaration(d) || ts.isFunctionDeclaration(d)) && implTagOf(d)
       );
       if (isInstance) names.push(prefix + exported.name);
       if (declarations.some(ts.isModuleDeclaration))

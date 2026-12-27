@@ -21,7 +21,6 @@ import type {
   DiagnosticSuppressionContext,
   DiagnosticSuppressionRule,
   LabelBinding,
-  MacroContext,
   TypeRewriteEntry,
   TypeclassRef,
 } from "@typesugar/core";
@@ -54,7 +53,8 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { resolveInstance } from "./instance-resolver.js";
+import { askingContext, type AskingContext } from "./instance-resolver.js";
+import { isInstanceCall } from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -178,8 +178,6 @@ function isRewrittenMethodCall(
     return false;
   }
 
-  const typeName = checker.typeToString(receiverType);
-
   // The rewrite skips extension functions and typeclass method sugar in a
   // scope opted out of extensions ("use no typesugar extensions"; rewriting.ts
   // checkMethodCallDispatchGuards, method-sugar.ts tryResolveTypeclassMethod),
@@ -240,7 +238,6 @@ function isRewrittenMethodCall(
   if (
     resolveTypeclassInstanceMethod(
       propertyName,
-      typeName,
       receiverType,
       checker,
       sourceFile,
@@ -250,18 +247,10 @@ function isRewrittenMethodCall(
     return true;
   }
 
-  // 4. Typeclass instance method over a PRIMITIVE: e.g. `n.equals(m)` for
+  // 4. The method of an instance that `summon` finds: `n.equals(m)` for
   // `n: number` is rewritten to `eqNumber.equals(n, m)` when Eq method
-  // syntax is active AND an Eq<number> instance is in scope; decided by
-  // the same scope resolution the rewrite uses.
-  return resolvePrimitiveTypeclassMethod(
-    propertyName,
-    typeName,
-    receiverType,
-    checker,
-    sourceFile,
-    context?.program
-  );
+  // syntax is active AND an Eq<number> instance is in scope.
+  return resolveInstanceMethod(propertyName, receiverType, call, sourceFile, context?.program);
 }
 
 /**
@@ -330,56 +319,30 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
 }
 
 /**
- * Check whether `methodName` is a typeclass method the transformer will
- * rewrite for a PRIMITIVE receiver: `n.equals(m)` for `n: number` becomes
- * `eqNumber.equals(n, m)` when Eq method syntax is active in this file AND an
- * `Eq<number>` instance resolves from its scope, the same resolution the
- * rewrite uses (method-sugar.ts: `resolveInstance`, literal receivers widened
- * by the checker). Activation alone isn't enough: with
+ * Is `methodName` a method that the transformer calls on an instance of a
+ * typeclass with active method syntax? Decided by the lookup that the rewrite
+ * uses (`isInstanceCall`). Activation alone isn't enough: with
  * `import "@typesugar/std/syntax/eq"` and no instance in scope the call is
- * left as written, a TypeError at run time, and `typesugar build` used to
- * hide its TS2339 while `typesugar check` reported it. Primitive by the
- * type's flags, not its printed name.
+ * left as written, a TypeError at run time, so its TS2339 is real.
  */
-function resolvePrimitiveTypeclassMethod(
+function resolveInstanceMethod(
   methodName: string,
-  _typeName: string,
   receiverType: ts.Type,
-  checker: ts.TypeChecker,
+  call: ts.Node,
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): boolean {
   // The rewrite resolves the instance from scope (method-sugar.ts), so this
   // does too: without the program it can't, and suppresses nothing.
   if (!program) return false;
-  const candidates = typeclassesForMethod(methodName, program);
-  if (!candidates) return false;
-
-  const primitive =
-    ts.TypeFlags.NumberLike |
-    ts.TypeFlags.StringLike |
-    ts.TypeFlags.BooleanLike |
-    ts.TypeFlags.BigIntLike;
-  if (!(receiverType.flags & primitive)) return false;
-  const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
-
-  for (const candidate of candidates) {
-    const tc = candidate.typeclass;
-    if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
-    try {
-      // A literal receiver (`(7).equals(7)`) is retried with its base type,
-      // widened by the checker, as the rewrite does. The typeclass by identity.
-      let r = resolveInstance(ctx, tc, receiverType);
-      const widened = checker.getBaseTypeOfLiteralType(receiverType);
-      if (!r && widened !== receiverType) r = resolveInstance(ctx, tc, widened);
-      if (r?.kind === "resolved") return true;
-    } catch (e) {
-      if (isDiagnosticSuppressionAuditEnabled()) {
-        console.error(`[DiagnosticSuppression] resolvePrimitiveTypeclassMethod: ${e}`);
-      }
-    }
+  const receiver = { type: receiverType, expression: receiverOf(call) };
+  try {
+    const ctx = askingContext(program, sourceFile);
+    return isInstanceCall(ctx, { method: methodName, receiver, at: call });
+  } catch (e) {
+    reportCheckerFailure("ExtensionMethodCall", `lookup of the instance failed: ${e}`);
+    return false;
   }
-  return false;
 }
 
 /**
@@ -440,7 +403,6 @@ function isMethodSyntaxActive(
  */
 function resolveTypeclassInstanceMethod(
   methodName: string,
-  _typeName: string,
   receiverType: ts.Type,
   checker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
@@ -855,6 +817,15 @@ function resolveExtensionFromImports(
     findImportedExtensionMatches(env, methodName, receiverType, argumentCount)
   );
   if (!match) return false;
+  const { offers } = match.ext;
+  // The import says that there is the method, and `summon`'s lookup what it calls. An error of
+  // that lookup is said at the call.
+  if (offers && program) {
+    const call = location.parent;
+    const receiver = { type: receiverType, expression: receiverOf(call) };
+    const use = { method: methodName, receiver, at: call, offers };
+    if (!isInstanceCall(askingContext(program, sourceFile), use)) return false;
+  }
   try {
     return isImportExtensionInScopeAt(checker, location, match.ext);
   } catch (e) {
@@ -866,6 +837,13 @@ function resolveExtensionFromImports(
 // ===========================================================================
 // Shared helpers
 // ===========================================================================
+
+/** The `x` of the call `x.m()`. */
+function receiverOf(call: ts.Node): ts.Expression | undefined {
+  return ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
+    ? call.expression.expression
+    : undefined;
+}
 
 /** Leave a visible trace when a checker call fails and the rule degrades (CLAUDE.md). */
 const reportedCheckerFailures = new Set<string>();
@@ -3640,7 +3618,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         );
         if (!operandOf) return false;
         const { activated, tracker } = operatorActivation(program, sourceFile);
-        const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+        const ctx = askingContext(program, sourceFile);
         return (
           operatorRewriteResult(
             ctx,
@@ -3674,7 +3652,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       // type by its flags, one instance from scope, the operands' declared
       // types for a narrowed operand, and a right operand that fits.
       const { tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       if (
         operatorRewriteResult(
           ctx,
@@ -3805,7 +3783,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value) return false;
       const { activated, tracker } = operatorActivation(program, sourceFile);
       if (activated.size === 0) return false;
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       try {
         if (diagnostic.code === 2322) {
@@ -3842,7 +3820,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value || !call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return [];
       const args = call.arguments ?? ts.factory.createNodeArray<ts.Expression>();
       const { activated, tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       // Throws propagate: the framework then keeps the original diagnostic.
       // An overloaded callee: the parameter types below are the overload
@@ -4013,7 +3991,7 @@ function anyOverloadAccepts(
  * callee isn't overloaded, or the choice can't be told.
  */
 function overloadReturnTypeWithRewrittenArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4096,7 +4074,7 @@ function rewrittenValueMisuse(
 ): ts.Diagnostic | undefined {
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
-  const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+  const ctx = askingContext(program, sourceFile);
   const hooks = filterChainHooks(sourceFile, tracker, rule);
   const result = operatorRewriteResult(ctx, binary, activated, hooks);
   if (!result || result === true) return undefined;
@@ -4292,7 +4270,7 @@ function isLiteralOrFunction(e: ts.Expression): boolean {
 
 /** Is there an operator in `node` that the transform rewrites? */
 function containsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.Node,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4314,7 +4292,7 @@ function containsRewritten(
  * doesn't. By assignability, through the checker.
  */
 function fitsAsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   target: ts.Type,
   activated: TypeclassRefSet,

@@ -18,6 +18,8 @@ import * as ts from "typescript";
 import { declaringFiles } from "./checker-internals.js";
 import { hasNodeSpecifiers } from "./import-mode.js";
 import { leftmostIdentifier } from "./type-node-scope.js";
+import { packageModule } from "./cross-file-facts.js";
+import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
 /** Flags for a type node that is written into code (not a hover). */
 export const PORTABLE_NODE_BUILDER_FLAGS =
@@ -72,6 +74,56 @@ export function portableTypeNode(
   return failed ? undefined : result;
 }
 
+/**
+ * What `file` can import `target` by: the module, and the name that it exports
+ * it under. A declaration of another package is imported from that package's
+ * own entry. Undefined when nothing that `file` can reach exports it. `nameOf` is
+ * the name to use for an export of `target`, if it can be used at all.
+ */
+export function importOf(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  file: ts.SourceFile,
+  target: ts.Symbol,
+  nameOf: ExportName = (exported) => exported.name
+): { module: string; name: string } | undefined {
+  const declaring = declaringFiles(target)[0];
+  const home = declaring && packageNameOfSourceFile(declaring);
+  if (!home || home === packageNameOfSourceFile(file)) {
+    return new SpecifierResolver(program, checker, file).specifierFor(target, nameOf);
+  }
+  const entry = packageModule(program, home, file, declaring);
+  const module = entry && checker.getSymbolAtLocation(entry);
+  const name = module && exportedAs(checker, module, target, nameOf);
+  return name === undefined ? undefined : { module: home, name };
+}
+
+type ExportName = (exported: ts.Symbol) => string | undefined;
+
+/** The first name by which `module` exports `target`. */
+function exportedAs(
+  checker: ts.TypeChecker,
+  module: ts.Symbol,
+  target: ts.Symbol,
+  nameOf: ExportName
+): string | undefined {
+  for (const exported of checker.getExportsOfModule(module)) {
+    const name = aliased(checker, exported) === target ? nameOf(exported) : undefined;
+    if (name !== undefined) return name;
+  }
+  return undefined;
+}
+
+/** What `symbol` stands for: itself, or what an import or an `export { … }` names. */
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol;
+export function aliased(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined
+): ts.Symbol | undefined;
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol | undefined) {
+  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+}
+
 class SpecifierResolver {
   constructor(
     private readonly program: ts.Program,
@@ -119,20 +171,20 @@ class SpecifierResolver {
   }
 
   private resolve(symbol: ts.Symbol): ts.Symbol {
-    return symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
+    return aliased(this.checker, symbol);
   }
 
   /** How this file can name `target`: one of its imports' modules that exports it, or a relative path. */
-  private specifierFor(target: ts.Symbol): { module: string; name: string } | undefined {
+  specifierFor(
+    target: ts.Symbol,
+    nameOf: ExportName = (exported) => exported.name
+  ): { module: string; name: string } | undefined {
     for (const stmt of this.file.statements) {
       if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
       const moduleSymbol = this.checker.getSymbolAtLocation(stmt.moduleSpecifier);
       if (!moduleSymbol) continue;
-      for (const exported of this.checker.getExportsOfModule(moduleSymbol)) {
-        if (this.resolve(exported) === target) {
-          return { module: stmt.moduleSpecifier.text, name: exported.name };
-        }
-      }
+      const name = exportedAs(this.checker, moduleSymbol, target, nameOf);
+      if (name !== undefined) return { module: stmt.moduleSpecifier.text, name };
     }
     // A source file of this program: a relative path, in this file's style.
     const declarationFile = declaringFiles(target)[0];
@@ -144,14 +196,9 @@ class SpecifierResolver {
       return undefined;
     }
     const moduleSymbol = this.checker.getSymbolAtLocation(declarationFile);
-    const exported = moduleSymbol
-      ? this.checker.getExportsOfModule(moduleSymbol).find((s) => this.resolve(s) === target)
-      : undefined;
-    if (!exported) return undefined;
-    return {
-      module: relativeSpecifier(this.file, declarationFile.fileName, this.program),
-      name: exported.name,
-    };
+    const name = moduleSymbol && exportedAs(this.checker, moduleSymbol, target, nameOf);
+    if (name === undefined) return undefined;
+    return { module: relativeSpecifier(this.file, declarationFile.fileName, this.program), name };
   }
 }
 

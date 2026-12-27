@@ -4,21 +4,16 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
 import { stableStringify } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder } from "./cli-project.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("record");
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();

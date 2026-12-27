@@ -45,6 +45,9 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 // Re-export for programmatic use
 export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
+// remove-in 0.7.0: this, with TS9054
+export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
+export { untaggedDoText } from "./instance-messages.js";
 export {
   comptimeMacro,
   jsToComptimeValue,
@@ -100,7 +103,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -170,7 +172,12 @@ export {
 } from "./instance-extraction.js";
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
-export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
+export {
+  activatedCandidates,
+  activatedMethodTypeclasses,
+  activatedOperatorTypeclasses,
+  operatorActivation,
+} from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
@@ -181,7 +188,6 @@ export {
 export {
   summonAllMacro,
   hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -270,8 +276,11 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  isExportedAsType,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
@@ -312,6 +321,29 @@ export {
   type TypeclassArg,
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
+export {
+  constantOf,
+  constantForMethod,
+  firstForMethod,
+  hasMethodInstance,
+  instanceForMethod,
+  instancesForMethod,
+  isBuiltinMethodReceiver,
+  methodInstanceReference,
+  previousMethod,
+  receiverTypes,
+  reportAmbiguousMethod,
+  reportMethodChange,
+  reportOnlyForWhole,
+  typeclassesOfMethodFor,
+  writtenInstance,
+  type MethodInstance,
+  type MethodUse,
+  type Receiver,
+} from "./method-instance.js";
+export { EXACT, typesToTry } from "./type-matching.js";
+export type { Place } from "./instance-lookup.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,

@@ -49,6 +49,9 @@ import {
   type TypeclassRef,
 } from "@typesugar/core";
 import {
+  implTagOf,
+  implTextOf,
+  reportOtherNamed,
   resolveTypeclassNameAt,
   sameTypeclassRef,
   typeclassRefFromTypeName,
@@ -166,6 +169,8 @@ function isFieldName(s: string): boolean {
 // ---------------------------------------------------------------------------
 
 interface DestructureInstance {
+  /** Only one with an `@impl` tag is used by itself (PEP-073). */
+  isTagged: boolean;
   /** The constructor the instance is for (`Some`), alias-resolved. */
   target: ts.Symbol;
   exportName: string;
@@ -214,11 +219,13 @@ function jsDocTagText(tag: ts.JSDocTag): string {
 const IMPL_DESTRUCTURE_TAG =
   /^((?:import\(\s*["'][^"']+["']\s*\)\.)?[A-Za-z_$][\w$.]*)\s*<\s*typeof\s+([A-Za-z_$][\w$]*)/;
 
-/** The `typeof X` symbol of a `Destructure<typeof X, ...>` annotation or `@impl` tag. */
+/**
+ * The `typeof X` symbol of a `Destructure<typeof X, ...>`: in the annotation, or in the
+ * `@impl` tag.
+ */
 function instanceTarget(
   checker: ts.TypeChecker,
   program: ts.Program,
-  stmt: ts.VariableStatement,
   decl: ts.VariableDeclaration
 ): ts.Symbol | undefined {
   const t = decl.type;
@@ -232,19 +239,15 @@ function instanceTarget(
     const sym = checker.getSymbolAtLocation(t.typeArguments[0].exprName);
     if (sym) return resolveAlias(checker, sym);
   }
-  for (const tag of ts.getJSDocTags(stmt)) {
-    if (tag.tagName.text !== "impl") continue;
-    const m = IMPL_DESTRUCTURE_TAG.exec(jsDocTagText(tag));
-    if (!m) continue;
-    // The tag's typeclass, resolved where the instance is declared (a name in
-    // scope, or `import("@typesugar/std").Destructure`); a name that means no
-    // type there is no typeclass (PEP-060 item 13).
-    const named = resolveTypeclassNameAt(checker, m[1], decl, program);
-    if (!named || !isStdDestructure(named)) continue;
-    const sym = checker.resolveName(m[2], decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
-    if (sym) return resolveAlias(checker, sym);
-  }
-  return undefined;
+  const m = IMPL_DESTRUCTURE_TAG.exec(implTextOf(decl));
+  if (!m) return undefined;
+  // The tag's typeclass, resolved where the instance is declared (a name in
+  // scope, or `import("@typesugar/std").Destructure`); a name that means no
+  // type there is no typeclass (PEP-060 item 13).
+  const named = resolveTypeclassNameAt(checker, m[1], decl, program);
+  if (!named || !isStdDestructure(named)) return undefined;
+  const sym = checker.resolveName(m[2], decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
+  return sym && resolveAlias(checker, sym);
 }
 
 /**
@@ -273,7 +276,7 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
       if (!ts.isIdentifier(decl.name)) continue;
       let target: ts.Symbol | undefined;
       try {
-        target = instanceTarget(checker, ctx.program, stmt, decl);
+        target = instanceTarget(checker, ctx.program, decl);
       } catch (e) {
         // Degrade (the declaration is not used as an instance), visibly (CLAUDE.md).
         ctx.reportWarning(
@@ -286,6 +289,7 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
       if (!target) continue;
       const tag = ts.getJSDocTags(stmt).find((t) => t.tagName.text === "destructure");
       out.push({
+        isTagged: implTagOf(decl) !== undefined,
         target,
         exportName: decl.name.text,
         declaration: decl,
@@ -318,7 +322,13 @@ export function nodeCache<V>() {
   };
 }
 
-const resolvedCache = nodeCache<{ def?: ExtractorDef }>();
+interface Resolved {
+  readonly def?: ExtractorDef;
+  /** The instance that the name would stand for if it had an `@impl` tag, when there is no other. */
+  readonly untagged?: string;
+}
+
+const resolvedCache = nodeCache<Resolved>();
 
 /** Names whose instance lookup already reported an error (a bad descriptor). */
 const reportedNames = nodeCache<true>();
@@ -337,11 +347,20 @@ export function extractorErrorReported(ctx: MacroContext, name: ts.Identifier): 
  * A descriptor error is reported once and treated as no instance.
  */
 export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): ExtractorDef | undefined {
+  return resolve(ctx, name).def;
+}
+
+/** The instance that `name` would stand for if it had an `@impl` tag, when there is no other. */
+export function untaggedExtractor(ctx: MacroContext, name: ts.Identifier): string | undefined {
+  return resolve(ctx, name).untagged;
+}
+
+function resolve(ctx: MacroContext, name: ts.Identifier): Resolved {
   const cached = resolvedCache.get(ctx.program, name);
-  if (cached) return cached.def;
-  let def: ExtractorDef | undefined;
+  if (cached) return cached;
+  let resolved: Resolved;
   try {
-    def = resolveUncached(ctx, name);
+    resolved = resolveUncached(ctx, name);
   } catch (e) {
     // Degrade to "no instance", visibly (CLAUDE.md): `Name(...)` then falls
     // back to a type-constructor pattern, which the user should know.
@@ -350,21 +369,21 @@ export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): Extrac
       `match: looking up a Destructure instance for ${name.text} failed ` +
         `(${e instanceof Error ? e.message : String(e)}); ${name.text}(...) is treated as having none.`
     );
-    def = undefined;
+    resolved = {};
   }
-  resolvedCache.set(ctx.program, name, { def });
-  return def;
+  resolvedCache.set(ctx.program, name, resolved);
+  return resolved;
 }
 
-function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef | undefined {
+function resolveUncached(ctx: MacroContext, name: ts.Identifier): Resolved {
   // A macro-generated node is outside the checker's contract (CLAUDE.md).
-  if (isSyntheticNode(name)) return undefined;
+  if (isSyntheticNode(name)) return {};
   const checker = ctx.typeChecker;
   const local = checker.getSymbolAtLocation(name);
-  if (!local) return resolveDerived(ctx, name);
+  if (!local) return { def: resolveDerived(ctx, name) };
   const target = resolveAlias(checker, local);
   // An import of a name its module doesn't declare (yet): a derived extractor?
-  if (!target.declarations?.length) return resolveDerived(ctx, name);
+  if (!target.declarations?.length) return { def: resolveDerived(ctx, name) };
 
   // Scope: this file, the modules it imports, the module that declares Name.
   const files: ts.SourceFile[] = [ctx.sourceFile];
@@ -381,14 +400,14 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
     if (!files.includes(sf) && !ctx.program.isSourceFileDefaultLibrary(sf)) files.push(sf);
   }
 
-  const matches: DestructureInstance[] = [];
-  for (const file of files) {
-    for (const inst of instancesIn(ctx, file, name)) {
-      if (inst.target === target && !matches.includes(inst)) matches.push(inst);
-    }
-  }
-  if (matches.length === 0) return undefined;
+  const declared = files
+    .flatMap((file) => instancesIn(ctx, file, name))
+    .filter((inst) => inst.target === target);
+  const matches = declared.filter((inst) => inst.isTagged);
   const inst = matches[0];
+  // remove-in 0.7.0: this call, with TS9054. 0.5 used the first one, tagged or not.
+  if (declared[0]?.isTagged === false) reportOther(ctx, name, target, declared[0], inst);
+  if (!inst) return { untagged: declared[0]?.exportName };
   if (matches.length > 1) {
     ctx.reportWarning(
       name,
@@ -403,10 +422,33 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
       `match: the @destructure descriptor of ${inst.exportName} is invalid: ${inst.descriptor}`
     );
     reportedNames.set(ctx.program, name, true);
-    return undefined;
+    return {};
   }
-  if (inst.descriptor) return withPayloadTyping(ctx, name, inst.descriptor, inst);
-  return { kind: "custom", zeroArg: false, instance: (c) => instanceReference(c, name, inst) };
+  if (inst.descriptor) return { def: withPayloadTyping(ctx, name, inst.descriptor, inst) };
+  const instance = (c: MacroContext) => instanceReference(c, name, inst);
+  return { def: { kind: "custom", zeroArg: false, instance } };
+}
+
+// remove-in 0.7.0: this function, with TS9054
+/** TS9054 for the pattern of `name`, where typesugar 0.5 used `previous`. */
+function reportOther(
+  ctx: MacroContext,
+  name: ts.Identifier,
+  target: ts.Symbol,
+  previous: DestructureInstance,
+  now: DestructureInstance | undefined
+): void {
+  const call = ts.isCallExpression(name.parent) && name.parent.expression === name;
+  const count = call ? (name.parent as ts.CallExpression).arguments.length : 0;
+  // An error says it: only `X(v)` with a class is a pattern without an instance.
+  if (!now && call && (count > 1 || target.flags & ts.SymbolFlags.Function)) return;
+  reportOtherNamed(ctx, name, {
+    text: call ? `${name.text}(...)` : name.text,
+    typeclass: STD_DESTRUCTURE,
+    previous,
+    now,
+    native: call ? `tests for the class ${name.text}` : "matches every value",
+  });
 }
 
 // ---------------------------------------------------------------------------

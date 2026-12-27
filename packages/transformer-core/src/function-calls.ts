@@ -30,14 +30,19 @@ import {
   linkedType,
   type ChainLink,
   type MacroDefinition,
+  type OfferedMethod,
   type RawSourceMap,
   skipNonNull,
+  aliased,
   notedFor,
   type Noted,
 } from "@typesugar/core";
 import {
+  type AskingContext,
+  askingContext,
   assignedType,
   chooseExtensionMatch,
+  constantForMethod,
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
@@ -47,6 +52,7 @@ import {
   mayRunImplicit,
   type MethodCall,
   operatorActivation,
+  type Receiver,
 } from "@typesugar/macros";
 import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
@@ -65,6 +71,8 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
+  /** For an instance, whose method an import offers. */
+  readonly offers?: OfferedMethod;
 }
 
 type Answer =
@@ -235,6 +243,11 @@ class CallsOfFile {
       recordWrittenCalls(search.file, {
         qualifiers: new Set(qualifiers),
         chains: this.text.chains,
+        offered: new Map(
+          [...this.callees].flatMap(([call, { offers }]) =>
+            offers ? [[this.text.nameOf(call), offers]] : []
+          )
+        ),
         source: this.base.text,
         rangeOf: (start, end) => this.text.rangeOf(start, end),
       });
@@ -253,8 +266,14 @@ class CallsOfFile {
         ? search.calleeOfWritten(node, call.expression.name.text)
         : search.calleeOf(node as MethodCall);
       if (answer === "unknown") continue;
-      const after = answer === "none" ? undefined : answer;
-      if (after?.root === before?.root && after?.member === before?.member) continue;
+      // `{ Money.Join }` can't be handed along in the start of a chain (chain-start.ts).
+      const isLeft = answer !== "none" && answer.root.includes(".") && isOptionalLink(call);
+      const after = answer === "none" || isLeft ? undefined : answer;
+      if (after?.root === before?.root && after?.member === before?.member) {
+        // What it says of the instance is of this program.
+        if (after) this.callees.set(call, after);
+        continue;
+      }
       this.count(call);
       // One that goes on changing is left as it is, and the transformer says what is wrong with it.
       if (after && this.canChange(call)) this.callees.set(call, after);
@@ -402,6 +421,7 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
+  private asking: AskingContext | undefined;
   /** Was there a method of an `@opaque` type whose function no module was found to import from? */
   lacksImport = false;
 
@@ -489,10 +509,48 @@ class CallSearch {
     // An import's member called on that import itself.
     if (!own.match && ts.isIdentifier(receiver) && receiver.text === ext.qualifier)
       return undefined;
-    const { qualifier } = ext;
+    const { qualifier, offers } = ext;
+    if (offers) {
+      const root = this.nameOffered(offers, { type, expression: receiver }, call);
+      return root === undefined ? undefined : { root, member: call.method, offers };
+    }
     return qualifier === undefined
       ? { root: call.method }
       : { root: qualifier, member: call.method };
+  }
+
+  /**
+   * How to write the instance whose method is called where an import offers it: that import, or
+   * another constant that is nearer. TypeScript then knows what the call gives. One that a function
+   * makes, or that a `@derive` of the program does, is for the transformer to write.
+   */
+  private nameOffered(
+    offers: OfferedMethod,
+    receiver: Receiver,
+    { method, at }: ExtensionCallSite
+  ): string | undefined {
+    const { program, file } = this;
+    const ctx = (this.asking ??= askingContext(program, file));
+    const constant = constantForMethod(ctx, { method, receiver, at, offers });
+    if (!constant) return undefined;
+    const { source, localName, exportName, importSpecifier, typeOnlyImport } = constant;
+    const isImport = source === "explicit-import" && localName && !typeOnlyImport;
+    const name = isImport ? localName : source === "local-scope" ? exportName : undefined;
+    if (name !== undefined && this.isValueAt(name, constant.origin, at)) return name;
+    if (source === "local-scope" || !importSpecifier || exportName === "default") return undefined;
+    const [base, ...rest] = exportName.split(".");
+    return [this.bindings().ensureImport(base, importSpecifier).text, ...rest].join(".");
+  }
+
+  /** Is `name` (`near`, `Money.Join`) the value that `origin` declares, where it is used `at`? */
+  private isValueAt(name: string, origin: ts.Node | undefined, at: ts.Node): boolean {
+    const { checker } = this;
+    const [base, ...rest] = name.split(".");
+    let symbol = aliased(checker, checker.resolveName(base, at, ts.SymbolFlags.Value, false));
+    for (const part of rest) {
+      symbol = symbol && checker.getTypeOfSymbol(symbol).getProperty(part);
+    }
+    return !!symbol?.declarations?.some((d) => d === origin);
   }
 
   /** "none" for a method of an `@opaque` type that the transformer makes the call of itself. */

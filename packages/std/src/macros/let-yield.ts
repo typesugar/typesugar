@@ -89,6 +89,8 @@ import {
   isAmbiguousDoNotationInstance,
   getDoInstanceModule,
   DEFAULT_DO_METHODS,
+  reportOtherInDo,
+  untaggedDoText,
   type DoNotationMeta,
 } from "@typesugar/macros";
 import {
@@ -226,18 +228,20 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // builtins come in through the `@typesugar/std/syntax/do` marker every
     // do-notation file already imports). No global registry. The static
     // fallback serves the std builtins in hosts that cannot resolve modules.
+    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_FLATMAP,
       typeConstructorName,
       undefined,
       firstBind.effect,
-      bindTypeOf(bindSource, typeChecker)
+      bindType
     );
     // Two instances in scope: reported there; no fallback, no TS9225.
     if (isAmbiguousDoNotationInstance(found)) return undefined;
     // Found by type (a bind typed `Ok<…>` for `@impl FlatMap<Result>`): go
     // on as the brand the instance is declared for.
+    const inferred = typeConstructorName;
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
     if (!scoped) {
@@ -247,18 +251,32 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const knownModule =
         getDoInstanceModule(ctx.program, typeConstructorName) ??
         KNOWN_DO_INSTANCE_MODULES[typeConstructorName];
-      ctx
+      const untagged = untaggedDoText(ctx, STD_FLATMAP, inferred, bindType);
+      const builder = ctx
         .diagnostic(TS9225)
         .at(firstBind.effect)
-        .withArgs({ typeclass: "FlatMap", brand: typeConstructorName })
+        .withArgs({ typeclass: "FlatMap", brand: typeConstructorName });
+      for (const note of untagged.notes) builder.note(note);
+      builder
+        .fix(untagged.fix)
         .help(
-          knownModule
-            ? `Add \`import "${knownModule}";\` to bring the ${typeConstructorName} instance into scope.`
-            : `Import a module exporting an @impl FlatMap<${typeConstructorName}> instance, or declare one in this file.`
+          untagged.help ??
+            (knownModule
+              ? `Add \`import "${knownModule}";\` to bring the ${typeConstructorName} instance into scope.`
+              : `Import a module exporting an @impl FlatMap<${typeConstructorName}> instance, or declare one in this file.`)
         )
         .emit();
       return undefined;
     }
+
+    // remove-in 0.7.0: this call, with TS9054
+    reportOtherInDo(ctx, firstBind.effect, {
+      text: `${label}:`,
+      typeclass: STD_FLATMAP,
+      brand: inferred,
+      valueType: bindType,
+      now: scoped,
+    });
 
     // Method names + emission style from the instance's @do-methods metadata.
     let doMeta: DoNotationMeta = scoped.doMeta ?? DEFAULT_DO_METHODS;
@@ -654,6 +672,13 @@ function buildChain(
         const parScoped = isAmbiguousDoNotationInstance(parFound)
           ? undefined
           : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor));
+        // remove-in 0.7.0: this call, with TS9054
+        reportOtherInDo(ctx, bindSteps[0].effect, {
+          text: "par:",
+          typeclass: STD_PAR_COMBINE,
+          brand: typeConstructor,
+          now: parScoped,
+        });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
