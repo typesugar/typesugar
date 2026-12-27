@@ -114,6 +114,7 @@ const untyped: any = "untyped";
 const missing = undefined as string | undefined;
 const byName: Record<string, () => string> = { first: () => "first" };
 const counts: Record<string, number> = { first: 1 };
+const dashed: { [key: \`data-\${string}\`]: any } = {};
 const part: string | number = Math.random() > 2 ? "part" : 1;
 export const call = () => ${call};`);
 
@@ -123,6 +124,7 @@ export const call = () => ${call};`);
       ["extend(note).nosuch()", "there is no extension 'nosuch' in scope that takes it"],
       ["extend(note).shout()", "there is no extension 'shout' in scope that takes it"],
       ["extend(counts).first()", "'Record<string, number>' has no method 'first'"],
+      ["extend(dashed).first()", "has no method 'first'"],
       ["extend(part).toUpperCase()", "'string | number' has no method 'toUpperCase'"],
       ["extend(missing).trim()", "check the value first"],
       ["extend(untyped).label()", "typesugar can't tell the type of the value"],

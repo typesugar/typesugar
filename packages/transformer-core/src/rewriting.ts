@@ -42,6 +42,7 @@ import {
   reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
+  entriesNamed,
   hasOwnMember,
   hasOwnMethod,
   isBuiltInMethod,
@@ -698,12 +699,12 @@ export function reportNothingExtends(
     return;
   }
   if (type.getProperty(method)) return;
-  // Nor for an entry that is a method, or may be one: of type `any`.
-  const isName = ({ keyType }: ts.IndexInfo): boolean =>
-    (keyType.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)) === 0;
-  const entries = checker.getIndexInfosOfType(type).filter(isName);
-  const isAny = (entry: ts.IndexInfo): boolean => (entry.type.flags & ts.TypeFlags.Any) !== 0;
-  if (entries.some(isAny) || (entries.length > 0 && hasOwnMember(checker, type, method))) return;
+  const isMaybe = checker.getNonNullableType(type) !== type;
+  // An entry that is a method, or may be one (of type `any`), is no error either.
+  const isAny = (entry: ts.Type): boolean => (entry.flags & ts.TypeFlags.Any) !== 0;
+  const hasEntry =
+    hasOwnMember(checker, type, method) || entriesNamed(checker, type, method).some(isAny);
+  if (hasEntry && !isMaybe) return;
   const typeText = checker.typeToString(type);
   // Any file can declare a typeclass with this method, also one that no import leads to.
   recordProjectRead();
@@ -715,7 +716,6 @@ export function reportNothingExtends(
       ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
         `'${method}' that takes it`
       : `there is no extension '${method}' in scope that takes it`;
-  const isMaybe = checker.getNonNullableType(type) !== type;
   ctx.reportError(
     at,
     `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +

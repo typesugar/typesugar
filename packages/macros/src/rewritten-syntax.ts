@@ -31,6 +31,7 @@ import {
 import {
   findImportedExtensionMatches,
   findLocalExtensionMatches,
+  entriesNamed,
   hasOwnMember,
 } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
@@ -285,7 +286,7 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
   }
 
   if (hasOwnMember(checker, receiver, name)) return false;
-  if (checker.getIndexInfoOfType(checker.getApparentType(receiver), ts.IndexKind.String)) {
+  if (entriesNamed(checker, receiver, name).length > 0) {
     // `row.save()` on a `Record<string, any>` calls an entry, unless a typeclass
     // whose method syntax the file activates has a method of that name.
     const activated = program && activatedMethodTypeclasses(program, sourceFile);

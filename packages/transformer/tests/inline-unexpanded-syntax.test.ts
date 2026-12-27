@@ -205,6 +205,13 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       1,
     ],
     [
+      "a typeclass's method, on a type with an index signature for some names",
+      `${ROW.replace("more: string", "more: `equal${string}`")}${CODEC}
+       const codec: Codec<Row> = { enc: (r: Row): number => (r.equals(r) ? 1 : 0) };
+       function run() { return codec.enc({ id: 1 }); }`,
+      1,
+    ],
+    [
       "a macro that a tag names",
       `import { tailrec } from "typesugar";
        ${CODEC}const codec: Codec<number> = { enc: (n: number): number => {

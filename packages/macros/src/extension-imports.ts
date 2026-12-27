@@ -484,21 +484,25 @@ function ownMember(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Sym
   return checker.getPropertyOfType(checker.getApparentType(checker.getNonNullableType(type)), name);
 }
 
+/** The type of the entry `name`, for each index signature of `type` whose keys can be that name. */
+export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Type[] {
+  const apparent = checker.getApparentType(checker.getNonNullableType(type));
+  const indexes = checker.getIndexInfosOfType(apparent);
+  if (indexes.length === 0) return [];
+  const key = checker.getStringLiteralType(name);
+  return indexes
+    .filter(({ keyType }) => checker.isTypeAssignableTo(key, keyType))
+    .map((index) => index.type);
+}
+
 /**
  * Does an index signature of `type` give a method `name`, as that of `Record<string, () => void>`
  * does? Not one of type `any`: it doesn't say that there is a method, and `row.mapValues(f)` on a
  * `Record<string, any>` of data means the extension.
  */
 function hasMethodEntry(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  const apparent = checker.getApparentType(checker.getNonNullableType(type));
-  const indexes = checker.getIndexInfosOfType(apparent);
-  if (indexes.length === 0) return false;
-  const key = checker.getStringLiteralType(name);
-  return indexes.some(
-    ({ keyType, type: entry }) =>
-      (entry.flags & ts.TypeFlags.Any) === 0 &&
-      checker.isTypeAssignableTo(key, keyType) &&
-      isCallable(checker, entry)
+  return entriesNamed(checker, type, name).some(
+    (entry) => (entry.flags & ts.TypeFlags.Any) === 0 && isCallable(checker, entry)
   );
 }
 
