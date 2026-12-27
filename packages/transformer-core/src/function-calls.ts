@@ -98,8 +98,9 @@ type Answer =
   | "unknown";
 
 /**
- * How often a call can be found to be one of another function, or to need other instances while the
- * calls that seem to don't get fewer: that of `x = x.flip()` in a loop could go on.
+ * How often a call can be found to be one of another function, or to need other instances: that of
+ * `x = x.flip()` in a loop could go on. A check that finds fewer such calls than the last one doesn't
+ * count.
  */
 const MAX_CHANGES = 4;
 
@@ -205,7 +206,7 @@ export class FunctionCalls {
    */
   private check(searches: readonly FileSearch[]): void {
     const doubts = searches.flatMap(({ calls, search }) => calls.doubtsIn(search));
-    const texts = doubts.map((doubt) => doubt.text);
+    const texts = doubts.map((doubt) => doubt.text).sort();
     const last = this.lastDoubts;
     this.lastDoubts = texts;
     if (texts.join("\n") === last.join("\n")) return;
@@ -466,7 +467,7 @@ class CallsOfFile {
     found.forEach((one, i) => {
       if ((all[i] ?? NO_INSTANCE) === NO_INSTANCE) all[i] = one;
     });
-    // Without a new one, the types that it got the others by stay, for `check`.
+    // Without a new one, the types that it got the others by stay, for `doubtsIn`.
     if (all.every((one, i) => one === before[i])) return;
     this.instances.set(call, { all, argumentTypes });
     this.changed.add(call);
