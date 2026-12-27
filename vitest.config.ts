@@ -33,7 +33,8 @@ export default defineConfig({
     }),
     {
       // The first source that the plugin expands takes several seconds. Here that doesn't
-      // count against the time limit of the test that asks for it.
+      // count against the time limit of the test that asks for it. Only on CI: a local run
+      // of one test file may not need it.
       name: "expand-before-tests",
       async configureServer(server) {
         if (process.env.CI)

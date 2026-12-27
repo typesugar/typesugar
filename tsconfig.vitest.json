@@ -3,14 +3,13 @@
   // For a source that isn't listed or imported by a listed one, the plugin builds its
   // TypeScript program again.
   "extends": "./tsconfig.base.json",
-  "include": ["packages/*/src/**/*.ts"],
-  // The packages that the plugin skips, and the test files.
+  "include": ["packages/*/src/**/*.ts", "api/**/*.ts"],
+  // What the plugin's `exclude` skips.
   "exclude": [
     "packages/core",
     "packages/transformer*",
     "packages/unplugin-typesugar",
     "packages/vscode",
-    "**/__tests__",
-    "**/*.test.ts"
+    "**/__tests__"
   ]
 }
