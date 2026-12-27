@@ -47,6 +47,7 @@
 // value import here would be a runtime import cycle.
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
 import { Read, SqlRow } from "./meta.js";
+import type { Implicit } from "@typesugar/macros/runtime";
 import type { Queryable, SelfRunningQueryable } from "./queryable.js";
 import {
   type Identifier,
@@ -307,11 +308,22 @@ export class ConnectionIO<A> {
    * any other, in the same transaction.
    *
    * ```typescript
-   * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQuery());
+   * import "@typesugar/sql/kysely";
+   *
+   * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile());
    * ```
+   *
+   * The transformer passes the instance. Without it, give it as the second argument:
+   * `kyselyQuery()`.
    */
-  static fromQueryable<Q, A = SqlRow[]>(query: Q, queryable: Queryable<Q>): ConnectionIO<A>;
-  static fromQueryable<Q, A>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
+  static fromQueryable<Q, A = SqlRow[]>(
+    query: Q,
+    queryable?: Implicit<Queryable<Q>>
+  ): ConnectionIO<A>;
+  static fromQueryable<Q, A>(query: Q, queryable?: Queryable<Q>): ConnectionIO<A> {
+    if (!queryable) {
+      throw missingInstance("ConnectionIO.fromQueryable", "Queryable", "kyselyQuery()", "kysely");
+    }
     return new ConnectionIO({
       _tag: "ExecuteQueryable",
       query,
@@ -516,10 +528,17 @@ class Sessions {
   constructor(readonly acquire: () => Promise<Session>) {}
 }
 
-function missingInstance(method: string, typeclass: string): TypeError {
+/** For a call that the transformer didn't fill in; `example` is from `entry`. */
+function missingInstance(
+  call: string,
+  typeclass: string,
+  example: string,
+  entry: string
+): TypeError {
   return new TypeError(
-    `Transactor.${method}: no ${typeclass} instance for this value. Pass the driver's as the ` +
-      `second argument, such as pgPool or pgClient from "@typesugar/sql/pg"`
+    `${call}: no ${typeclass} instance for this value. The typesugar transformer passes it; ` +
+      `without the transformer, pass it as the second argument, such as ${example} from ` +
+      `"@typesugar/sql/${entry}"`
   );
 }
 
@@ -561,18 +580,22 @@ export class Transactor {
     this.acquire = dbConnectionSessions(source, releaseConnection, options);
   }
 
+  // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value.
+  /** @deprecated Pass the driver's own pool. */
+  static fromPool(pool: DbConnectionPool, options?: TransactorOptions): Transactor;
   /**
    * Run programs on the connections of a driver's pool. Each program has one to itself
    * from its first statement to its last.
    *
    * ```typescript
-   * const xa = Transactor.fromPool(new pg.Pool(), pgPool);
+   * import "@typesugar/sql/pg";
+   *
+   * const xa = Transactor.fromPool(new pg.Pool());
    * ```
+   *
+   * The transformer passes the instance. Without it, give it as the second argument: `pgPool`.
    */
-  static fromPool<P>(pool: P, instance: ConnectionPool<P>): Transactor;
-  // remove-in 0.7.0: with DbConnection
-  /** @deprecated Pass the driver's own pool and its `ConnectionPool` instance. */
-  static fromPool(pool: DbConnectionPool, options?: TransactorOptions): Transactor;
+  static fromPool<P>(pool: P, instance?: Implicit<ConnectionPool<P>>): Transactor;
   static fromPool(
     pool: unknown,
     instance?: ConnectionPool<unknown> | TransactorOptions
@@ -582,7 +605,7 @@ export class Transactor {
     }
     const old = pool as DbConnectionPool;
     if (typeof old?.connect !== "function" || typeof old.release !== "function") {
-      throw missingInstance("fromPool", "ConnectionPool");
+      throw missingInstance("Transactor.fromPool", "ConnectionPool", "pgPool", "pg");
     }
     return new Transactor(
       () => old.connect(),
@@ -591,6 +614,9 @@ export class Transactor {
     );
   }
 
+  // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value.
+  /** @deprecated Pass the driver's own client. */
+  static fromConnection(connection: DbConnection, options?: TransactorOptions): Transactor;
   /**
    * Run programs on one connection of a driver. They run one after the other, however
    * many are started at once, because statements on one connection share its transaction.
@@ -598,13 +624,15 @@ export class Transactor {
    * `ConnectionIO.async(() => xa.run(other))`.
    *
    * ```typescript
-   * const xa = Transactor.fromConnection(new Database("app.db"), betterSqlite3);
+   * import "@typesugar/sql/better-sqlite3";
+   *
+   * const xa = Transactor.fromConnection(new Database("app.db"));
    * ```
+   *
+   * The transformer passes the instance. Without it, give it as the second argument:
+   * `betterSqlite3`.
    */
-  static fromConnection<C>(connection: C, instance: Connection<C>): Transactor;
-  // remove-in 0.7.0: with DbConnection
-  /** @deprecated Pass the driver's own client and its `Connection` instance. */
-  static fromConnection(connection: DbConnection, options?: TransactorOptions): Transactor;
+  static fromConnection<C>(connection: C, instance?: Implicit<Connection<C>>): Transactor;
   static fromConnection(
     connection: unknown,
     instance?: Connection<unknown> | TransactorOptions
@@ -616,7 +644,7 @@ export class Transactor {
     }
     const old = connection as DbConnection;
     if (typeof old?.query !== "function" || typeof old.begin !== "function") {
-      throw missingInstance("fromConnection", "Connection");
+      throw missingInstance("Transactor.fromConnection", "Connection", "pgClient", "pg");
     }
     return new Transactor(
       new Sessions(

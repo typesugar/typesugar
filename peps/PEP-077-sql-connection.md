@@ -259,14 +259,16 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 ## Plan
 
-| Wave | What                                                                                                                                                                                | Size | Waits for                |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------ |
-| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool)` | M    | Nothing                  |
-| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                   |
-| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076; #332 for Kysely |
-| 4    | Tags on `Get`, `Put` and `Meta`; `@derive` takes fields with an instance; the old API goes                                                                                          | M    | #332; the answer above   |
+| Wave | What                                                                                                                                                                                | Size | Waits for                               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | --------------------------------------- |
+| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool)` | M    | Nothing                                 |
+| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                                  |
+| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076, Waves 1 and 2; #332 for Kysely |
+| 4    | Tags on `Get`, `Put` and `Meta`; `@derive` takes fields with an instance; the old API goes                                                                                          | M    | #332; the answer above                  |
 
-**Wave 3 needs the engine to see `= implicit()` in a published function.** A `.d.ts` keeps only `instance?: Connection<C>`, so today the call compiles and the parameter is missing when it runs. PEP-076 owns that: it plans a tag on the parameter, `/** @implicit */ instance?: Connection<C>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
+**Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
+
+PGlite's instance also needs PEP-076's Wave 2, instances with a bound: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. Until then such a client takes the instance by hand.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 

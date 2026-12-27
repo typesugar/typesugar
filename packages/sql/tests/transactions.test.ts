@@ -278,7 +278,10 @@ describe("a Transactor on a driver's own client", () => {
       /no ConnectionPool instance.*@typesugar\/sql\/pg/
     );
     expect(() => Transactor.fromConnection(new Client() as never)).toThrow(
-      /no Connection instance/
+      /no Connection instance.*@typesugar\/sql\/pg/
+    );
+    expect(() => ConnectionIO.fromQueryable({ sql: "SELECT 1" })).toThrow(
+      /no Queryable instance.*@typesugar\/sql\/kysely/
     );
   });
 });
