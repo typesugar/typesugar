@@ -200,6 +200,7 @@ export class FunctionCalls {
       for (const one of outer) one.ask(true);
       open = inner;
     }
+    if (!hasChanged()) for (const { calls } of searches) calls.stopIgnoring();
     if (!hasChanged()) this.check(searches);
   }
 
@@ -497,6 +498,12 @@ class CallsOfFile {
     this.wereIgnored.add(call);
     this.ignored.add(call);
     this.changed.add(call);
+  }
+
+  /** Of the calls that weren't asked again: the last program is to have the types that they give. */
+  stopIgnoring(): void {
+    for (const call of this.ignored) this.changed.add(call);
+    this.ignored.clear();
   }
 
   private ask(call: FillableCall, node: FillableCall, search: CallSearch, last = false): void {
