@@ -1598,11 +1598,13 @@ collects every error has no effect:
   }
   yield: { a + b }
 
-It happens in two cases:
+It happens in three cases:
 - The instance is for a tag (ResultF), and the binds go by another name, such as
   an alias (Checked). A tag says nothing about the type that it stands for.
 - The binds' type is an alias with a FlatMap instance of its own, and the
   ParCombine is for the class that every member of the alias is.
+- The instance is for a built-in type, such as Array, and has no all= in its
+  @do-methods tag. par: then uses its own output for that type.
 
 Fix one of:
 1. To combine the binds, declare the ParCombine for their type:
@@ -1616,10 +1618,11 @@ export const TS9235: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate:
-    "The ParCombine instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
-  explanation: `A par: block gives the values of its binds to the all function of a ParCombine
-instance. This bind can hold a value of a type that the instance isn't declared
-for, so all would fail on it, or go on as if it had succeeded:
+    "The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
+  explanation: `seq: gives the values of its binds to the functions of a FlatMap instance, and par:
+to the all function of a ParCombine instance. This bind can hold a value of a type
+that the instance isn't declared for, so the function would fail on it, or go on
+as if it had succeeded:
 
   type Loading = Task<number> | Failed;
   /** @impl ParCombine<Task>
@@ -1629,11 +1632,12 @@ for, so all would fail on it, or go on as if it had succeeded:
 
 A type that has every member that Task requires counts as one. Not checked are an
 instance for a tag, which doesn't say its type (interface TaskF { _tag: "Task" }),
-one for an alias of an object type, and one for a built-in type: Promise.all
-takes any value.
+one for an alias of an object type, one for a built-in type (Promise.all takes
+any value), and one whose methods are called on the value itself (without
+style=static or all=), as TypeScript finds those missing.
 
 Fix one of:
-1. Declare the instance for the whole type, with an all that handles each member
+1. Declare the instance for the whole type, with functions that handle each member
    (also when the one you have does so already):
      /** @impl ParCombine<Loading> ... */
 2. Turn the other values into the type that the instance takes, in the bind:

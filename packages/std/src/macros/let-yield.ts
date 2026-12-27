@@ -88,6 +88,7 @@ import {
   isAmbiguousDoNotationInstance,
   DEFAULT_DO_METHODS,
   type DoNotationMeta,
+  type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
 import {
   type ComprehensionStep,
@@ -112,6 +113,7 @@ import {
   isNamesake,
   reportBindsNotTaken,
   warnParCombinePassedOver,
+  warnParCombineWithoutAll,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -339,14 +341,17 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         methods,
         typeConstructorName,
         kind,
-        doMeta,
+        { ...scoped, doMeta },
         true
       );
       return checked(chain);
     }
 
     // Build the chain
-    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, doMeta);
+    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, {
+      ...scoped,
+      doMeta,
+    });
 
     return checked(result, returnExpr);
   },
@@ -557,11 +562,13 @@ function buildChain(
   methods: MethodNames,
   typeConstructor: string,
   kind: BindKind,
-  doMeta: DoNotationMeta,
+  flatMap: ResolvedDoNotationInstance & { doMeta: DoNotationMeta },
   returnIsEffect = false
 ): ts.Expression {
   const { factory } = ctx;
+  const { doMeta } = flatMap;
   const bindType = kind.type;
+  if (doMeta.style === "static") reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
 
   if (steps.length === 0) {
     return returnExpr;
@@ -638,7 +645,7 @@ function buildChain(
           : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor, bindType));
         if (!parScoped && !parFound) warnParCombinePassedOver(ctx, step.node, step.steps, kind);
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
-          reportBindsNotTaken(ctx, parScoped, step.steps);
+          reportBindsNotTaken(ctx, "ParCombine", parScoped, step.steps);
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
@@ -663,7 +670,11 @@ function buildChain(
         //    methods on the values): chain the group's independent binds
         //    straight into the surrounding chain (docs review r3 guides-a #1).
         const stdBuilder = getStdParCombineBuilder(ctx, typeConstructor, bindType);
+        if (stdBuilder && parFound && !isAmbiguousDoNotationInstance(parFound)) {
+          warnParCombineWithoutAll(ctx, step.node, parFound);
+        }
         if (!stdBuilder && doMeta.style === "static") {
+          reportBindsNotTaken(ctx, "FlatMap", flatMap, step.steps);
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);

@@ -112,6 +112,7 @@ import {
   kindOfBind,
   reportBindsNotTaken,
   warnParCombinePassedOver,
+  warnParCombineWithoutAll,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
@@ -240,6 +241,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const flatMap =
         flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
+        reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
         const meta = importSelfReceiver(
           ctx,
           flatMap,
@@ -273,12 +275,13 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
-      reportBindsNotTaken(ctx, scoped, steps);
+      reportBindsNotTaken(ctx, "ParCombine", scoped, steps);
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
-    const build =
-      getStdParCombineBuilder(ctx, typeConstructorName, bindType) ?? buildApplicativeChain;
+    const stdBuilder = getStdParCombineBuilder(ctx, typeConstructorName, bindType);
+    if (stdBuilder && found) warnParCombineWithoutAll(ctx, mainBlock, found);
+    const build = stdBuilder ?? buildApplicativeChain;
     return checked(build(ctx, steps, returnExpr), scoped.doMeta);
   },
 });

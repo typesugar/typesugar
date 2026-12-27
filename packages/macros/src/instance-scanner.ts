@@ -33,6 +33,7 @@ import {
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
+  resolveDottedNameAt,
   unresolvedTagMessage,
   instanceTypeclassRef,
   isSameTypeclass,
@@ -1371,8 +1372,8 @@ function literalType(checker: ts.TypeChecker, text: string): ts.Type | undefined
 /**
  * Resolve a type name string (e.g., "number", "Point") into a ts.Type.
  *
- * Keywords resolve directly. A plain identifier (`Point` in
- * `/** @impl Show<Point> *\/`) is resolved in the scope of `location` — the
+ * Keywords resolve directly. A name (`Point` in
+ * `/** @impl Show<Point> *\/`, or `Shapes.Point`) is resolved in the scope of `location` — the
  * instance's own declaration — so an `@impl`-tagged value WITHOUT a
  * `: Show<Point>` annotation is still matchable by type (previously its
  * `forType` stayed undefined and summon/implicits/operators/method sugar
@@ -1387,7 +1388,11 @@ function resolveTypeString(
   onFailure?: ScannerCheckerFailure
 ): ts.Type | undefined {
   const trimmed = typeString.trim();
-  if (!KEYWORD_TYPES[trimmed] && location && /^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+  if (
+    !KEYWORD_TYPES[trimmed] &&
+    location &&
+    /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(trimmed)
+  ) {
     return resolveTypeNameInScope(typeChecker, trimmed, location, onFailure);
   }
   const failed = (error: unknown): void => {
@@ -1438,7 +1443,7 @@ function resolveTypeString(
   return undefined;
 }
 
-/** The type that the plain name `name` means at `location`, a node of a parsed file. */
+/** The type that `name`, plain or dotted, means at `location`, a node of a parsed file. */
 function resolveTypeNameInScope(
   typeChecker: ts.TypeChecker,
   name: string,
@@ -1446,7 +1451,7 @@ function resolveTypeNameInScope(
   onFailure?: ScannerCheckerFailure
 ): ts.Type | undefined {
   try {
-    let sym = typeChecker.resolveName(name, location, ts.SymbolFlags.Type, false);
+    let sym = resolveDottedNameAt(typeChecker, name, location);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = typeChecker.getAliasedSymbol(sym);
     // An import that doesn't resolve is no type.
     if (!sym || !(sym.flags & ts.SymbolFlags.Type)) return undefined;

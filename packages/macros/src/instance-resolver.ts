@@ -2020,10 +2020,10 @@ export function findInstanceInScopeByName(
   return { exportName: hit.instance.exportName, modulePath: hit.modulePath };
 }
 
-/** First identifier of a type string: `"Ord<number>"`-style args → `Ord`. */
+/** The name a type string starts with, without a qualifier: `Ord` for `Ord<number>` and `Std.Ord`. */
 export function baseTypeName(s: string): string {
-  const m = /^[A-Za-z_$][\w$]*/.exec(s.trim());
-  return m ? m[0] : s.trim();
+  const m = /^(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)/.exec(s.trim());
+  return m ? m[1] : s.trim();
 }
 
 /**
@@ -2229,7 +2229,7 @@ export interface ResolvedDoNotationInstance {
    */
   brand?: string;
   /**
-   * The types whose values a `ParCombine` with an `all=` takes, one by one: `Ok` and `Err` for
+   * The types whose values the functions of its `receiver=` take, one by one: `Ok` and `Err` for
    * `Result`. Undefined when its type doesn't say: a tag, or a built-in type (`Promise.all`
    * takes any value).
    */
@@ -2385,13 +2385,20 @@ function resolveDoNotationInstanceUncached(
   // Then the brand's name, and by type after it: a bind typed `Ok<…>` is served
   // by the instance for `Result = Ok | Err` (PEP-062 "match by type, not by name").
   // Last, for a type with no name of its own, the brand it was given decides:
-  // `Task<A> | Retried<A>` is `Task`, whose instance doesn't cover the other member.
+  // `Task<A> | Retried<A>` is `Task`, whose instance doesn't cover the other member. It has to
+  // take one of them: std's for `Promise` takes nothing of a file's own class of that name.
+  const takesSome = (inst: ScannedInstance) => {
+    const served = servedType(ctx.typeChecker, inst);
+    return !valueType || !served || partsOf(valueType).some((p) => isTaken(p, partsOf(served)));
+  };
   const ownName = (alias ?? valueType?.getSymbol())?.name;
   const hit =
     (alias && (findNamed(alias.name, isOwn) ?? find(isOwn))) ??
     findNamed(brand, (inst) => covers(inst) !== false && isAllowed(inst)) ??
     find((inst) => covers(inst) === true && isAllowed(inst)) ??
-    (ownName === brand ? undefined : findNamed(brand, isAllowed));
+    (ownName === brand
+      ? undefined
+      : findNamed(brand, (inst) => isAllowed(inst) && takesSome(inst)));
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
   const forTypeName = baseTypeName(hit.instance.forTypeString);
@@ -2408,10 +2415,7 @@ function resolveDoNotationInstanceUncached(
     brand: brandMatchesForType(forTypeName, brand)
       ? undefined
       : ((served?.aliasSymbol ?? served?.getSymbol())?.name ?? forTypeName),
-    takes:
-      sameTypeclassRef(tc, STD_PAR_COMBINE) && hit.instance.doMeta?.all
-        ? takenTypes(ctx, hit.instance, served)
-        : undefined,
+    takes: hit.instance.doMeta?.receiver ? takenTypes(ctx, hit.instance, served) : undefined,
   };
 }
 
@@ -2424,39 +2428,42 @@ function takenTypes(
   const declarations = served && declarationsOf(ctx.typeChecker, served);
   if (!declarations || isTag(inst, served, declarations)) return undefined;
   if (declarations.some((d) => isBuiltinObjectSymbol(ctx.program, d))) return undefined;
-  return served.isUnion() ? served.types : [served];
+  return partsOf(served);
 }
+
+const partsOf = (type: ts.Type): readonly ts.Type[] => (type.isUnion() ? type.types : [type]);
 
 /**
  * The parts of `type` that `instance` doesn't take: `Retried<A>`, for a bind typed
- * `Task<A> | Retried<A>` and an instance for `Task`. Taken are values of the same
- * declaration, and of a type with the members that it requires, called if it is. By name only:
- * assignability needs the `A` of `Task<A>`, which an instance doesn't say, and a
- * member of another type is for TypeScript's check of the `all(…)` call to find.
+ * `Task<A> | Retried<A>` and an instance for `Task`.
  */
 export function partsNotTaken(
-  instance: ResolvedDoNotationInstance,
+  { takes }: ResolvedDoNotationInstance,
   type: ts.Type
 ): readonly ts.Type[] {
-  const { takes } = instance;
-  if (!takes) return [];
-  const isTaken = (part: ts.Type) => {
-    if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return true;
-    // Not even by a type whose members are all optional.
-    if (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return false;
-    const symbol = part.getSymbol();
-    const members = new Set(part.getProperties().map((member) => member.escapedName));
-    return takes.some((taken) => {
-      const own = taken.getSymbol();
-      if (symbol && own && isSameDeclaration(own, symbol)) return true;
-      if (taken.getCallSignatures().length > 0 && part.getCallSignatures().length === 0)
-        return false;
-      return taken
-        .getProperties()
-        .every((m) => m.flags & ts.SymbolFlags.Optional || members.has(m.escapedName));
-    });
-  };
-  return (type.isUnion() ? type.types : [type]).filter((part) => !isTaken(part));
+  return takes ? partsOf(type).filter((part) => !isTaken(part, takes)) : [];
+}
+
+/**
+ * Is `part` a value of one of the types `takes`: of the same declaration, or of a type with the
+ * members that one requires, called if it is? By name only: assignability needs the `A` of
+ * `Task<A>`, which an instance doesn't say, and a member of another type is for TypeScript's
+ * check of the call to find.
+ */
+function isTaken(part: ts.Type, takes: readonly ts.Type[]): boolean {
+  if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return true;
+  // Not even by a type whose members are all optional.
+  if (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return false;
+  const symbol = part.getSymbol();
+  const members = new Set(part.getProperties().map((member) => member.escapedName));
+  return takes.some((taken) => {
+    const own = taken.getSymbol();
+    if (symbol && own && isSameDeclaration(own, symbol)) return true;
+    if (taken.getCallSignatures().length > 0 && part.getCallSignatures().length === 0) return false;
+    return taken
+      .getProperties()
+      .every((m) => m.flags & ts.SymbolFlags.Optional || members.has(m.escapedName));
+  });
 }
 
 /**
