@@ -196,7 +196,7 @@ A typeclass can be applied to several types, and a generic instance can fill the
 export function mapLike<K, V>(): MapLike<Map<K, V>, K, V> { … }
 ```
 
-The first type is what the instance is found by, so the rules for a head apply to it: it has to have a name. **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). Each has to be what TypeScript would take in its place: an `A[]` from a `Set<number>` serves for a `readonly number[]`, but not for a `string[]`. No type can be made from one with a parameter in it, so typesugar compares the parts. One that is worked out, such as `keyof R` or `output<S>`, can't be compared so.
+The first type is what the instance is found by, so the rules for a head apply to it: it has to have a name. **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). No type can be made from one with a parameter in it, `A[]`, so typesugar can't ask whether it is a `readonly number[]`. It only rules out what surely isn't: a type without the members that the call needs. Whether the one that is left fits is TypeScript's to say, with the instance in the call. Copying TypeScript's comparison was tried in Wave 2 and dropped: after four reviews it still differed.
 
 ### A bound
 
