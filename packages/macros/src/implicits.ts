@@ -121,6 +121,7 @@ import {
   type FillableCall,
   filledArguments,
   implicitCallTarget,
+  writtenParts,
   spreadWrittenOut,
   valueParameters,
   writtenArguments,
@@ -609,12 +610,13 @@ export function implicitRequests(
    * The type that the arguments themselves have for `parameter`, where `actual` is another one because
    * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
    * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
-   * `Round`). That matters for the first type, which finds the instance, also where it is a `T[]`.
+   * `Round`). That matters for the first type, which finds the instance. It is for whoever asks
+   * while the instance is in the call: the transformer, and the last check of the calls.
    */
-  const ownType = (wanted: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
-    if (decidingArguments(callExpr).length === 0 || callExpr.typeArguments) return undefined;
-    if (!isFirst && !own.includes(wanted)) return undefined;
-    const types = own.includes(wanted) ? typesFor(wanted) : typesOfWhole(wanted, actual);
+  const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
+    if (callExpr.typeArguments) return undefined;
+    const types = typesFor(parameter);
     if (types.includes(actual)) return undefined;
     return (
       sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
@@ -629,18 +631,6 @@ export function implicitRequests(
       });
     }
     return types;
-  };
-  /** The types of the arguments for `wanted` itself, such as `T[]`, that are an array as `actual` is. */
-  const typesOfWhole = (wanted: ts.Type, actual: ts.Type): ts.Type[] => {
-    const args = new Set<ts.Expression>();
-    matchTypeParameters(checker, wanted, undefined, (p) => {
-      if (!own.includes(p)) return;
-      evidence(p).from.forEach(({ declared, arg }) => declared === wanted && args.add(arg));
-    });
-    const targetOf = (type: ts.Type) => (isTypeReference(type) ? type.target : undefined);
-    const target = targetOf(actual);
-    const types = [...args].map((arg) => checker.getTypeAtLocation(arg));
-    return target ? types.filter((type) => targetOf(type) === target) : [];
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
@@ -711,9 +701,9 @@ export function implicitRequests(
       });
       return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
     };
-    return (
-      type && { typeclass, wanted: [{ ...first, type }, ...rest], declared, target, passed, given }
-    );
+    if (!type) return undefined;
+    const wanted: ImplicitRequest["wanted"] = [{ ...first, type }, ...rest];
+    return { typeclass, wanted, declared, target, passed, given };
   };
 }
 
@@ -739,8 +729,7 @@ function narrower(
   if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
   const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
   const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
-  // Where they don't go together, TypeScript takes the first, and refuses the others.
-  const widest = bases.find((type) => bases.every((other) => goes(other, type))) ?? bases[0];
+  const widest = bases.find((type) => bases.every((other) => goes(other, type)));
   return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 
@@ -757,13 +746,7 @@ function takesTypesFromCall(arg: ts.Node): boolean {
   if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
     return arg.parameters.some((p) => !p.type);
   }
-  const isPassedOn =
-    ts.isObjectLiteralExpression(arg) ||
-    ts.isPropertyAssignment(arg) ||
-    ts.isArrayLiteralExpression(arg) ||
-    ts.isConditionalExpression(arg) ||
-    ts.isParenthesizedExpression(arg);
-  return isPassedOn && !!ts.forEachChild(arg, (part) => takesTypesFromCall(part) || undefined);
+  return !!writtenParts(arg)?.some(takesTypesFromCall);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */
