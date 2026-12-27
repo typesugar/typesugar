@@ -18,6 +18,7 @@ import {
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
+import { isGenericDeclaration } from "@typesugar/macros";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 
@@ -244,12 +245,7 @@ function bareDefaultInstantiation(
   // `Array<T>` has none: that is known without its declaration, in a large file of the library.
   const [first] = (!t.aliasSymbol && (t as ts.TypeReference).target?.localTypeParameters) || [];
   if (first && !checker.getDefaultFromTypeParameter(first)) return undefined;
-  const decl = sym?.declarations?.find(
-    (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-      (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0
-  );
-  const params = decl?.typeParameters;
+  const params = sym?.declarations?.find(isGenericDeclaration)?.typeParameters;
   if (!sym || !params || !params.every((tp) => tp.default)) return undefined;
   const args = t.aliasSymbol
     ? t.aliasTypeArguments
