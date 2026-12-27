@@ -6,14 +6,8 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
-import {
-  type FillableCall,
-  filledArguments,
-  isImplicitDefault,
-  isImplicitParameter,
-  unfilledDefault,
-  valueParameters,
-} from "./implicit-params.js";
+import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
+import { type FillableCall, filledArguments, valueParameters } from "./implicit-params.js";
 
 /**
  * Report each parameter that the call of `decl` leaves to a default that would

@@ -107,16 +107,18 @@ import { reportOtherInstance } from "./previous-answers.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   calledName,
-  filledArguments,
-  type FillableCall,
-  implicitCallTarget,
+  insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
   type NamedTypeNode,
-  spreadWrittenOut,
-  insideImplicitType,
   typeclassNodeOf,
   typeNameOf,
+} from "./implicit-names.js";
+import {
+  type FillableCall,
+  filledArguments,
+  implicitCallTarget,
+  spreadWrittenOut,
   valueParameters,
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
