@@ -35,14 +35,14 @@ export class OpenCalls {
   /** The other calls of `open` that `call` rests on, also through others. */
   private under(call: FillableCall, open: ReadonlySet<FillableCall>): Set<FillableCall> {
     const found = new Set<FillableCall>();
-    const parts = new Set<ts.Node>(partsOf(call));
+    const parts = new Set<ts.Node>(this.partsOf(call));
     let isUnderItself = false;
     const reach = (node: ts.Node): void => {
       const other = node as FillableCall;
       if (!open.has(other) || found.has(other)) return;
       if (other === call) return void (isUnderItself = true);
       found.add(other);
-      partsOf(other).forEach((part) => parts.add(part));
+      this.partsOf(other).forEach((part) => parts.add(part));
     };
     // A set also gives what is added while it is gone through.
     for (const part of parts) {
@@ -63,15 +63,29 @@ export class OpenCalls {
     return found;
   }
 
-  /** What says the type of `name`, in the files of the project. */
+  /** What the types of a call rest on: its function, what it is given, and the type of its place. */
+  private partsOf(call: FillableCall): ts.Node[] {
+    const { expression, typeArguments = [], arguments: args = [] } = call;
+    // In `x = first(xs)` for a `let x;`, the call says the type of `x`.
+    const place = placeOf(call).nodes.filter(
+      (node) => !ts.isIdentifier(node) || !this.declarationsOf(node).some(isWithoutValue)
+    );
+    return [expression, ...typeArguments, ...args, ...place];
+  }
+
+  /** What says the type of `name`. */
   private sourcesOf(name: ts.Identifier): Sources[] {
+    return this.declarationsOf(name).map(sourcesOf);
+  }
+
+  /** Those in the files of the project. */
+  private declarationsOf(name: ts.Identifier): readonly ts.Declaration[] {
     const { checker } = this;
     let symbol = ts.isShorthandPropertyAssignment(name.parent)
       ? checker.getShorthandAssignmentValueSymbol(name.parent)
       : checker.getSymbolAtLocation(name);
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    const declarations = symbol?.declarations ?? [];
-    return declarations.filter((d) => this.isProjectFile(d.getSourceFile())).map(sourcesOf);
+    return (symbol?.declarations ?? []).filter((d) => this.isProjectFile(d.getSourceFile()));
   }
 }
 
@@ -84,12 +98,6 @@ interface Sources {
 
 const isIn = (node: ts.Node, other: ts.Node): boolean =>
   node.getSourceFile() === other.getSourceFile() && other.pos <= node.pos && node.end <= other.end;
-
-/** What the types of a call rest on: its function, what it is given, and the type of its place. */
-function partsOf(call: FillableCall): ts.Node[] {
-  const { expression, typeArguments = [], arguments: args = [] } = call;
-  return [expression, ...typeArguments, ...args, ...placeOf(call).nodes];
-}
 
 /** What gives `node` a type from outside: a declared type, or the function of a call that it goes to. */
 function placeOf(node: ts.Node): Sources {
@@ -135,31 +143,35 @@ function sourcesOf(decl: ts.Declaration): Sources {
   if (ts.isVariableDeclaration(at) && ts.isForOfStatement(at.parent.parent)) {
     return { nodes: [at.parent.parent.expression] };
   }
-  if (ts.isVariableDeclaration(at) && !at.type && !hasValue(at.initializer)) {
-    return { nodes: [at, ...statementsWith(at)] };
-  }
+  if (isWithoutValue(at)) return { nodes: valuesOf(at) };
   // JavaScript's `this.x = 1`.
   const isInAssignment = ts.isPropertyAccessExpression(at) && ts.isBinaryExpression(at.parent);
   return { nodes: [isInAssignment ? at.parent : at] };
 }
 
-/** Not in `let x;`, `let x = null` and `const xs = []`, whose types are from what is done with them. */
-function hasValue(initializer: ts.Expression | undefined): boolean {
-  if (!initializer || initializer.kind === ts.SyntaxKind.NullKeyword) return false;
-  if (ts.isArrayLiteralExpression(initializer)) return initializer.elements.length > 0;
-  return !(ts.isIdentifier(initializer) && initializer.text === "undefined");
+/** Is `node` a `let x;`, `let x = null` or `const xs = []`? Its type is from what it is given later. */
+function isWithoutValue(node: ts.Node): node is ts.VariableDeclaration {
+  if (!ts.isVariableDeclaration(node) || node.type) return false;
+  const { initializer: value } = node;
+  if (!value || value.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isArrayLiteralExpression(value)) return value.elements.length === 0;
+  return ts.isIdentifier(value) && value.text === "undefined";
 }
 
-/** What is done with the variable that `decl` declares: `x = first(xs)`, `xs.push(y)`. */
-function statementsWith({ name, parent }: ts.VariableDeclaration): ts.Node[] {
-  const found: ts.Node[] = [];
-  if (!ts.isIdentifier(name)) return found;
+/** What the variable of `decl` is given: `x = first(xs)`, `xs.push(y)`. */
+function valuesOf({ name, parent }: ts.VariableDeclaration): ts.Node[] {
+  const isIt = (node: ts.Node): boolean =>
+    ts.isIdentifier(name) && ts.isIdentifier(node) && node.text === name.text;
+  const values: ts.Node[] = [];
   forEachDescendant(parent.parent.parent, (node) => {
-    if (!ts.isIdentifier(node) || node.text !== name.text) return;
-    const statement = ts.findAncestor(node, ts.isStatement);
-    if (statement && ts.isExpressionStatement(statement)) found.push(statement);
+    if (ts.isBinaryExpression(node) && isAssignment(node)) {
+      const { left, right } = node;
+      if (isIt(ts.isElementAccessExpression(left) ? left.expression : left)) values.push(right);
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      if (isIt(node.expression.expression)) values.push(...node.arguments);
+    }
   });
-  return found;
+  return values;
 }
 
 /** For the `x` of `each(xs, (x) => …)`, what else `each` is given. */
