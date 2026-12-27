@@ -11,6 +11,7 @@ import type * as Ast from "typescript-7/ast";
 import type * as Fs from "typescript-7/fs";
 import type * as Sync from "typescript-7/sync";
 import * as ts from "typescript";
+import { config } from "@typesugar/core";
 import type { RunnableTypeScript } from "../project-typescript.js";
 
 export type { Ast, Sync };
@@ -35,13 +36,8 @@ const running = new Map<string, Api>();
 /**
  * The API of `typescript`, with its process running; the reason in words if it can't be used.
  * `folder` is the tsconfig's: 7.1 looks for the packages of `types` from where its process runs.
- * `isAsked`: do macros ask it, or does it only check?
  */
-export function startApi(
-  typescript: RunnableTypeScript,
-  folder: string,
-  { isAsked = false }: { isAsked?: boolean } = {}
-): Api | string {
+export function startApi(typescript: RunnableTypeScript, folder: string): Api | string {
   const { manifest, name, version, tsc } = typescript;
   const key = JSON.stringify([manifest, folder]);
   const known = running.get(key);
@@ -64,10 +60,7 @@ export function startApi(
   let process: Sync.API | undefined;
   try {
     fs.accessSync(tsc, fs.constants.X_OK);
-    process = withSettings(
-      isAsked ? FOR_QUESTIONS : FOR_CHECKS,
-      () => new modules.sync.API({ tsserverPath: tsc, cwd: folder })
-    );
+    process = withSettings(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
     askNothing(process); // One that ends at once is only noticed here.
   } catch (error) {
     process?.close();
@@ -116,25 +109,24 @@ export function stopApis(): void {
   [...running.values()].forEach(stopApi);
 }
 
-/** Of the Go runtime that the process is started with, unless the user has set them (PEP-072 D3). */
-type Settings = Readonly<Record<string, string>>;
-
-/** It collects garbage half as often: 27-48 MB more, for about 4% less CPU of a whole check. */
-const FOR_CHECKS: Settings = { GOGC: "200" };
 /**
- * A question keeps one thread busy, and a check four (its `--checkers`). With a thread for every
- * core, waking the others took up to half of the process's CPU. A process that only checks gains
- * nothing from it.
+ * Settings of the Go runtime that the process is started with (PEP-072 D3).
+ * - `GOGC`: it collects garbage half as often, which costs 27-48 MB and saves about 4% of the CPU
+ *   of a whole check.
+ * - `GOMAXPROCS`: a question keeps one thread busy, and a check four (its `--checkers`). With a
+ *   thread for every core, waking the others took up to half of the process's CPU. Where macros
+ *   don't ask, it saves nothing. They ask the process that the check started before.
  */
-const FOR_QUESTIONS: Settings = {
-  ...FOR_CHECKS,
-  ...(os.availableParallelism() > 4 && { GOMAXPROCS: "4" }),
-};
+const settings = (): Record<string, string> => ({
+  GOGC: "200",
+  ...(config.get("checker") === "project" && os.availableParallelism() > 4 && { GOMAXPROCS: "4" }),
+});
 
-/** Calls `start` with them. The API passes this process's environment on. */
-function withSettings<T>(settings: Settings, start: () => T): T {
-  const added = Object.keys(settings).filter((name) => process.env[name] === undefined);
-  for (const name of added) process.env[name] = settings[name];
+/** Calls `start` with {@link settings}, except what the user has set. The API passes the environment on. */
+function withSettings<T>(start: () => T): T {
+  const wanted = settings();
+  const added = Object.keys(wanted).filter((name) => process.env[name] === undefined);
+  for (const name of added) process.env[name] = wanted[name];
   try {
     return start();
   } finally {

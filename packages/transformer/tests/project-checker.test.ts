@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
-import { isTypeNodeNameableAt } from "@typesugar/core";
+import { config, isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
@@ -517,8 +517,7 @@ export interface User { id: Id; name: string }
       const host = createProjectHost(parsed.options);
       const program = ts.createProgram(parsed.fileNames, parsed.options, host);
       const typescript = runnableTypeScript(configFile);
-      const api =
-        typeof typescript === "string" ? typescript : startApi(typescript, dir, { isAsked: true });
+      const api = typeof typescript === "string" ? typescript : startApi(typescript, dir);
       if (typeof api === "string") throw new Error(api);
       const opened = openProgram(program, configFile, api);
       if (typeof opened === "string") throw new Error(opened);
@@ -534,7 +533,7 @@ export interface User { id: Id; name: string }
     const configFile = path.join(dir, "tsconfig.json");
     const { options, fileNames } = readTsConfig(configFile);
     const api = inProject(configFile, () =>
-      startApi(runnableTypeScript(configFile) as never, dir, { isAsked: true })
+      startApi(runnableTypeScript(configFile) as never, dir)
     ) as Api;
     let last: { program: ts.Program; as: Opened } | undefined;
     const next = (failures = new Failures(api)) =>
@@ -1396,6 +1395,7 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       }) as typeof spawn;
       syncBuiltinESMExports();
     });
+    afterEach(() => config.reset());
     afterAll(() => {
       childProcess.spawn = original;
       syncBuiltinESMExports();
@@ -1408,18 +1408,24 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       ["stays what the user has set, even to nothing", "", ""],
     ])("%s", (_name, own, expected) => {
       set(own);
+      config.set({ checker: "project" });
       started = [];
       open({ "main.ts": "export {};\n" });
       expect(started).toEqual([expected]);
       expect(process.env[name]).toBe(own);
     });
 
-    it("is only set for a process that macros ask, unless it helps a check too", () => {
+    // The check of the expanded code has the process first, and macros ask it later.
+    it.each([
+      ["project", usual],
+      ["built-in", name === "GOGC" ? usual : undefined],
+    ] as const)("is set for the process that checks, with `checker: %j`", (checker, expected) => {
       set(undefined);
+      config.set({ checker });
       started = [];
       const configFile = path.join(makeProject({ "main.ts": "export {};\n" }), "tsconfig.json");
       expect(projectProgramMaker(configFile)).toBeDefined();
-      expect(started).toEqual([name === "GOGC" ? usual : undefined]);
+      expect(started).toEqual([expected]);
     });
   });
 });
