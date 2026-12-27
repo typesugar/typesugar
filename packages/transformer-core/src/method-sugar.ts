@@ -33,6 +33,7 @@ import {
   type MethodCall,
   type MethodUse,
   type RewrittenCall,
+  type ReceiverView,
 } from "@typesugar/macros";
 
 import {
