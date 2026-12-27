@@ -1798,7 +1798,10 @@ describe("a call of a function that a JavaScript comment types", () => {
       "/** @callback Cb\n * @this {void}\n * @param {string} a\n * @returns {number} */\n/** @param {Cb} cb */",
     ],
   ])("is left as written: %s", (_, comment) => {
-    const old = `${comment}\nexport function old(cb) { return cb(""); }\n`;
+    // Without the import, no call in the file could have an implicit parameter to look for.
+    const old = `import "./ops.js";
+${comment}
+export function old(cb) { return cb(""); }\n`;
     expect(changed({ "old.js": old }, "old.js")).toBe(old);
   });
 
