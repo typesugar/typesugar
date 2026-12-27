@@ -8,6 +8,7 @@
  */
 
 import * as ts from "typescript";
+import { isErrorType } from "@typesugar/core";
 import type { Fitting } from "./instance-lookup.js";
 import { boundOf, constraintOf, hasParameter, type Fit } from "./type-matching.js";
 import { argumentsFor } from "./tag-agreement.js";
@@ -161,21 +162,6 @@ function firstTypeFault(
   return nameless && `${nameless} has no name to find the instance by`;
 }
 
-/** Does the type of `param`'s bound come from a module that the host can't resolve? */
-function isBoundUnresolved(checker: ts.TypeChecker, param: ts.Type): boolean {
-  if (!((boundOf(checker, param)?.flags ?? 0) & ts.TypeFlags.Any)) return false;
-  let written = constraintOf(param);
-  // `type Loose = any` is one that somebody wrote.
-  const seen = new Set<ts.TypeNode>();
-  while (written && ts.isTypeReferenceNode(written) && !seen.has(written)) {
-    seen.add(written);
-    let symbol = checker.getSymbolAtLocation(written.typeName);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    written = symbol?.declarations?.find(ts.isTypeAliasDeclaration)?.type;
-  }
-  return written?.kind !== ts.SyntaxKind.AnyKeyword;
-}
-
 /**
  * What the function `decl` is an instance of, or `fault`: why it can't be one
  * (TS9012), as what follows "This @impl tag can't work:". Undefined where the
@@ -209,7 +195,9 @@ export function readGenericInstance(
   }
   const params = signature?.typeParameters ?? [];
   const { type } = head;
-  if (isBoundUnresolved(checker, type)) return undefined;
+  // Its bound comes from a module that the host can't resolve.
+  const bound = boundOf(checker, type);
+  if (bound && isErrorType(bound)) return undefined;
   const fault = firstTypeFault(checker, type, firstArgument(decl.type, head.rest), params);
   if (fault) return { fault };
   const needs: InstanceType[] = [];

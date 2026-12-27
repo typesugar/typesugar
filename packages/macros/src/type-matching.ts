@@ -11,14 +11,7 @@
 
 import * as ts from "typescript";
 import { getOrCreateWeak } from "@typesugar/core";
-import type { GenericInstance } from "./generic-instance.js";
-import {
-  enumTypeOf,
-  isDefaultInstantiation,
-  isTypeMatch,
-  otherFit,
-  widened,
-} from "./instance-resolver.js";
+import { enumTypeOf, isDefaultInstantiation, isTypeMatch } from "./instance-resolver.js";
 import type { ScannerCheckerFailure } from "./instance-scanner.js";
 import {
   indexOf,
@@ -30,15 +23,7 @@ import {
   recordOf,
   sharedAlias,
 } from "./same-type.js";
-import {
-  fitsUse,
-  matchTypeParameters,
-  mentions as mentionsFlags,
-  sameProperty,
-  typeParameterUses,
-  type TypeParameterUses,
-  type WantedArgument,
-} from "./type-arguments.js";
+import { holds } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** A type to find an instance for. */
@@ -108,10 +93,7 @@ export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
  * few forms in which that shows ({@link whereItIs}). A type that no member
  * mentions (`TypeGuard`'s) is not taken either.
  */
-export function onlyTakes(
-  checker: ts.TypeChecker,
-  { symbol }: Pick<TypeclassRef, "symbol">
-): boolean {
+export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): boolean {
   if (!symbol) return false;
   const bySymbol = getOrCreateWeak(takers, checker, () => new WeakMap<ts.Symbol, boolean>());
   const known = bySymbol.get(symbol);
@@ -234,7 +216,7 @@ const takers = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, boolean>>();
  * `{ v: K }` has no name.
  */
 function partsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
-  if (isTypeReference(t)) return checker.getTypeArguments(t).slice(0, arity(t));
+  if (isTypeReference(t)) return argumentsOf(checker, t);
   if (t.isUnion()) return t.types;
   const { Object: ObjectType, Intersection, Instantiable } = ts.TypeFlags;
   if (!(t.flags & (ObjectType | Intersection | Instantiable))) return [];
@@ -261,7 +243,11 @@ export function hasParameter(
 }
 
 /** Can {@link matchHead} take all of `t` apart, and so tell that another type isn't it? */
-function isComparable(checker: ts.TypeChecker, t: ts.Type, params: readonly ts.Type[]): boolean {
+export function isComparable(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  params: readonly ts.Type[]
+): boolean {
   const seen = new Set<ts.Type>();
   const isKnown = (part: ts.Type): boolean => {
     if (params.includes(part) || seen.has(part)) return true;
@@ -271,11 +257,11 @@ function isComparable(checker: ts.TypeChecker, t: ts.Type, params: readonly ts.T
   return isKnown(t);
 }
 
-/** How many of a reference's type arguments its declaration has: a class or interface can carry its `this` as one more. */
-function arity(t: ts.TypeReference): number {
+/** A reference's type arguments, without the `this` that a class or interface can carry as one more. */
+export function argumentsOf(checker: ts.TypeChecker, t: ts.TypeReference): readonly ts.Type[] {
   // TypeScript 7 gives a tuple's target no type parameters.
   const { elementFlags, typeParameters } = t.target as Partial<ts.TupleType>;
-  return (elementFlags ?? typeParameters)?.length ?? 0;
+  return checker.getTypeArguments(t).slice(0, (elementFlags ?? typeParameters)?.length ?? 0);
 }
 
 /** Walks `head` and `goal` together, and gives each of `params` the type that is opposite it. */
@@ -303,8 +289,7 @@ export function matchHead(
   if (shared) return all(...shared);
   if (isTypeReference(head) && isTypeReference(goal)) {
     if (head.target !== goal.target && !isSameTuple(checker, head, goal)) return false;
-    const [mine, theirs] = [head, goal].map((t) => checker.getTypeArguments(t).slice(0, arity(t)));
-    return all(mine, theirs);
+    return all(argumentsOf(checker, head), argumentsOf(checker, goal));
   }
   if (head.isUnion()) {
     // Which members `A` of `A | null` is opposite isn't known before `A` is, which can be a union.
@@ -340,7 +325,11 @@ function meets(checker: ts.TypeChecker, type: ts.Type, limit: ts.Type): boolean 
   const isIn = (t: ts.Type, l: ts.Type): boolean => checker.isTypeAssignableTo(t, l);
   const isEnum = (t: ts.Type): boolean => (t.flags & ts.TypeFlags.EnumLike) !== 0;
   if (!isIn(type, limit)) return false;
-  return membersOf(type).every((t) => {
+  // Every `T extends UserId` is a string.
+  const all = membersOf(type).flatMap((t) =>
+    t.flags & ts.TypeFlags.Instantiable ? membersOf(checker.getBaseConstraintOfType(t) ?? t) : [t]
+  );
+  return all.every((t) => {
     if (!kindOf(t)) return true;
     const value = t.isIntersection() ? t.types.find((part) => kindOf(part))! : t;
     return membersOf(limit).some((l) => {
@@ -425,135 +414,30 @@ export function coverOf(
 
 /**
  * Is `a` declared as narrower than `b`: a class or interface that extends `b`'s, or `Kind<string>`
- * against `Kind<any>`? TypeScript assigns each of two such types to the other if they have the same
- * members.
+ * against `Kind<any>`? TypeScript assigns each of two such types to the other: classes that have the
+ * same members, and anything to and from `any`.
  */
 export function isDeclaredNarrower(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
-  if (!a.symbol || !b.symbol) return false;
-  if (a.symbol === b.symbol) {
-    return (
-      !mentionsFlags(checker, a, ts.TypeFlags.Any) && mentionsFlags(checker, b, ts.TypeFlags.Any)
-    );
-  }
+  if (isDeclaredUnder(checker, a.symbol, b.symbol)) return true;
+  if (isDeclaredUnder(checker, b.symbol, a.symbol)) return false;
+  const [isLoose, isOtherLoose] = [a, b].map((t) => holds(checker, t, ts.TypeFlags.Any));
+  return !isLoose && isOtherLoose;
+}
+
+/** Does the class or interface `symbol` extend `base`, or one that does? */
+function isDeclaredUnder(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined,
+  base: ts.Symbol | undefined
+): boolean {
   const seen = new Set<ts.Symbol>();
-  const isUnder = (symbol: ts.Symbol): boolean => {
-    if (symbol === b.symbol) return true;
-    if (seen.has(symbol) || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
+  const isUnder = (one: ts.Symbol): boolean => {
+    if (seen.has(one) || !(one.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
       return false;
     }
-    seen.add(symbol);
-    const bases = checker.getBaseTypes(checker.getDeclaredTypeOfSymbol(symbol) as ts.InterfaceType);
-    return bases.some((base) => !!base.symbol && isUnder(base.symbol));
+    seen.add(one);
+    const bases = checker.getBaseTypes(checker.getDeclaredTypeOfSymbol(one) as ts.InterfaceType);
+    return bases.some((type) => type.symbol && (type.symbol === base || isUnder(type.symbol)));
   };
-  return isUnder(a.symbol);
-}
-
-// ============================================================================
-// The second and later types of a generic instance
-// ============================================================================
-
-/**
- * `own`, one of the second and later types of a generic instance, where nothing has to be made for
- * it: a type parameter is what it stands for, and a type without any is itself.
- */
-export function knownType(
-  checker: ts.TypeChecker,
-  own: ts.Type,
-  params: readonly ts.Type[],
-  bound: Bindings
-): ts.Type | undefined {
-  const isFixed = () =>
-    isComparable(checker, own, params) && !params.some((p) => hasParameter(checker, own, p));
-  return bound.get(own) ?? (isFixed() ? own : undefined);
-}
-
-/** How one of the later types of a generic instance is compared with what is `asked` for. */
-interface Comparison {
-  readonly checker: ts.TypeChecker;
-  readonly params: readonly ts.Type[];
-  readonly bound: Bindings;
-  readonly asked: WantedArgument;
-  /** The typeclass's members take such a value, rather than give one. */
-  readonly taken: boolean;
-}
-
-/**
- * Would TypeScript take an instance with `own`, a type with parameters in it, where `type` is asked
- * for: `A[]` for a `readonly number[]`? No type can be made from `own`, so its parts are compared.
- * True where that can't tell: `output<S>` has to be worked out.
- */
-function mayServe(how: Comparison, own: ts.Type, type: ts.Type): boolean {
-  const { checker, params, bound, asked, taken } = how;
-  const known = knownType(checker, own, params, bound);
-  if (known) return fitsUse(checker, known, { ...asked, type }, taken);
-  const { Any, Unknown, Instantiable, Object: ObjectType, Intersection } = ts.TypeFlags;
-  if (type.flags & (Any | Unknown) || own.flags & Instantiable) return true;
-  // Each member that comes has to be one of those that are taken.
-  if (taken && type.isUnion()) return type.types.every((t) => mayServe(how, own, t));
-  if (own.isUnion()) {
-    return taken
-      ? own.types.some((o) => mayServe(how, o, type))
-      : own.types.every((o) => mayServe(how, o, type));
-  }
-  if (type.isUnion()) return type.types.some((t) => mayServe(how, own, t));
-  return (type.flags & (ObjectType | Intersection)) !== 0 && membersMayServe(how, own, type);
-}
-
-/** {@link mayServe} for two types with members: none is missing, and each parameter agrees with what is in its place. */
-function membersMayServe(how: Comparison, own: ts.Type, type: ts.Type): boolean {
-  const { checker, bound, asked, taken } = how;
-  const [needed, given] = taken ? [own, type] : [type, own];
-  const isMissing = (p: ts.Symbol): boolean =>
-    !(p.flags & ts.SymbolFlags.Optional) && !sameProperty(given, p);
-  if (needed.getProperties().some(isMissing)) return false;
-  if (needed.getCallSignatures().length > given.getCallSignatures().length) return false;
-  // `Check<A>`, which only takes an `A`, serves for a narrower type.
-  const isTaker =
-    isTypeReference(own) &&
-    isTypeReference(type) &&
-    own.target === type.target &&
-    onlyTakes(checker, own);
-  let serves = true;
-  matchTypeParameters(checker, own, type, (param, inPlace, isParameter) => {
-    const is = bound.get(param);
-    if (!is || !inPlace) return;
-    const isServed = (into: boolean): boolean =>
-      fitsUse(checker, is, { ...asked, type: inPlace }, into);
-    const into = taken !== isTaker;
-    // TypeScript lets the parameters of a method be wider or narrower.
-    serves &&= isServed(into) || (isParameter && isServed(!into));
-  });
-  return serves;
-}
-
-/**
- * How well a generic instance fits `others`, the second and later types that are asked for: `K` of
- * `SetLike<Set<K>, K>`, which is `bound` by the first. Undefined if one doesn't fit.
- */
-export function genericOtherFits(
-  checker: ts.TypeChecker,
-  tc: TypeclassRef,
-  { head: { rest }, params }: GenericInstance,
-  bound: Bindings,
-  others: readonly WantedArgument[]
-): readonly Fit[] | undefined {
-  let allUses: readonly TypeParameterUses[] | undefined;
-  const usesOf = (i: number) => () =>
-    (allUses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
-  const fits = others.map((asked, i): Fit | undefined => {
-    const own = rest[i];
-    if (!own) return 1;
-    const known = knownType(checker, own, params, bound);
-    if (known) return otherFit(checker, [known], usesOf(i), asked);
-    const { type, by } = asked;
-    if (!type) return 1;
-    if (matchHead(checker, own, type, params, new Map(bound))) return 3;
-    if (by === "written" && isComparable(checker, own, params)) return undefined;
-    const seen = by === "nothing" ? [] : (usesOf(i)()?.seen ?? []);
-    const uses = seen.length > 0 ? new Set(seen.map(({ taken }) => taken)) : [false];
-    const isServed = (t: ts.Type): boolean =>
-      [...uses].every((taken) => mayServe({ checker, params, bound, asked, taken }, own, t));
-    return isServed(type) || isServed(widened(checker, asked).type!) ? 1 : undefined;
-  });
-  return fits.every((fit) => fit !== undefined) ? fits : undefined;
+  return !!symbol && !!base && isUnder(symbol);
 }

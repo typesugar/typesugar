@@ -74,11 +74,13 @@ import { isNamedInTag } from "./tag-agreement.js";
 import type { Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
+  otherFit,
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
   membersServe,
   type TypeParameterUses,
+  widened,
   type WantedArgument,
 } from "./type-arguments.js";
 
@@ -2070,32 +2072,6 @@ export function otherFits(
     return otherFit(checker, own.read[i], () => own.uses()[i], asked);
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
-}
-
-/** {@link otherFits} for one of the types: `read` is what the instance has for it. */
-export function otherFit(
-  checker: ts.TypeChecker,
-  read: readonly ts.Type[],
-  uses: () => TypeParameterUses | undefined,
-  wanted: WantedArgument
-): Fit | undefined {
-  const isFor = (asked: WantedArgument, exact: boolean): boolean =>
-    instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
-  const wide = widened(checker, wanted);
-  if (isFor(wanted, true)) return 3;
-  if (isFor(wide, true)) return 2;
-  return isFor(wide, false) || isFor(wanted, false) ? 1 : undefined;
-}
-
-/**
- * A literal argument infers a literal type, which instances rarely name. An
- * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
- * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
- */
-export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
-  const { type, by } = wanted;
-  const isOpen = by === "nothing" || by === "written";
-  return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
 /**
