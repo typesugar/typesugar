@@ -99,6 +99,8 @@ import {
 } from "./instance-resolver.js";
 import { isTypeReference } from "./type-arguments.js";
 import {
+  derivedWithin,
+  fieldFailure,
   fieldInstance,
   fieldTypeText,
   inField,
@@ -107,8 +109,6 @@ import {
   inPlaceOnly,
   isFieldFailure,
   isHandledInPlace,
-  lastMissed,
-  missedField,
   ownInstance,
   ownKinds,
   recordFound,
@@ -119,6 +119,7 @@ import {
   noteFirstDerived,
   notePrevious,
   withFieldUses,
+  withState,
   type FieldChange,
   type FieldFailure,
   type FieldUse,
@@ -128,7 +129,7 @@ import {
   type TakesApart,
 } from "./field-instances.js";
 import { buildFound, writtenType } from "./instance-emission.js";
-import { foundText, isTakenApart } from "./instance-lookup.js";
+import { foundText, isFound, isTakenApart } from "./instance-lookup.js";
 import type { Failure, Found, Part, TakenApart } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
 import { keptBy } from "./supposed.js";
@@ -432,25 +433,26 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   index names.
  * - `passedOver`: for the error of the derivation in progress, why it didn't
  *   use an instance that the resolver found for a type.
- * - `lacking`: the type the last failed field lookup was for (`Date` for a field
- *   `at?: Date[]`). Optional: a store made by an older build lacks it.
+ * - `deriving`: the typeclass of the derivation in progress, by identity when
+ *   the caller resolved it (see {@link fieldTypeclassRef}).
+ * - `missed`: the type the last failed field lookup was for (`Date` for a field
+ *   `at?: Date[]`), and why there is none, where that is known.
  * - `instanceNames`: the instances that the code of the derivation in progress
- *   uses, by what it calls them. Optional for the same reason.
+ *   uses, by what it calls them.
  * - `cloneGen`: the state of the `Clone` derivation in progress.
- * - `at`: the declaration with the `@derive` in progress, for a warning.
- * - `within`: what the code of the derivation in progress is written in or next to.
+ * - `declaration`: that with the `@derive` in progress, for a warning.
  */
-const derivationStore = sharedAcrossBuilds("derivations@4", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@5", () => ({
   strategies: new Map<string, GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   lambdaDepth: 0,
   passedOver: [] as string[],
-  lacking: undefined as ts.Type | undefined,
+  deriving: undefined as TypeclassRef | undefined,
+  missed: undefined as { type: ts.Type; failure?: Failure } | undefined,
   instanceNames: undefined as Map<string, ResolvedInstance> | undefined,
   cloneGen: undefined as CloneGen | undefined,
-  at: undefined as ts.Node | undefined,
-  within: undefined as ts.Node | undefined,
+  declaration: undefined as ts.Node | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -665,11 +667,7 @@ export function tryDeriveViaGeneric(
   knownSymbol?: ts.Symbol,
   within: ts.Node | undefined = node
 ): DerivationResult {
-  const outer = derivingTypeclass;
-  const { passedOver: outerPassedOver, at: outerAt, within: outerWithin } = deriveState;
   const ref = typeclassRefOf(typeclass);
-  derivingTypeclass = ref;
-  Object.assign(deriveState, { passedOver: [], at: node, within });
   const trace: ResolutionAttempt[] = [];
   const derive = (): DerivationResult => {
     try {
@@ -688,33 +686,23 @@ export function tryDeriveViaGeneric(
       return { expression: null, trace };
     }
   };
-  try {
-    const { result, uses, changes } = withFieldUses(derive, {
-      apart: takesApartFor(ref),
-      at: within,
-    });
+  return withState(deriveState, { deriving: ref, passedOver: [], declaration: node }, () => {
+    const how = { apart: takesApartFor(ref), within };
+    const { result, uses, changes } = withFieldUses(derive, how);
     if (result.expression) {
       const again = (): DerivationResult | undefined => {
         const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
         const then = tryDeriveViaGeneric(unheard(ctx), ...args);
         return then.expression ? then : undefined;
       };
-      Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
-    } else {
-      for (const reason of new Set(deriveState.passedOver)) {
-        result.trace.push({
-          step: "explicit-instance",
-          target: ref.name,
-          result: "not-found",
-          reason,
-        });
-      }
+      return Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
+    }
+    for (const reason of new Set(deriveState.passedOver)) {
+      const [step, target] = ["explicit-instance", ref.name];
+      result.trace.push({ step, target, result: "not-found", reason });
     }
     return result;
-  } finally {
-    derivingTypeclass = outer;
-    Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt, within: outerWithin });
-  }
+  });
 }
 
 /** `ctx` for code that nobody writes: its messages, imports and names go nowhere. */
@@ -758,21 +746,13 @@ export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): Try
 }
 
 /**
- * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
- * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
- * same typeclass ({@link fieldInstanceRef}) finds only instances of that
- * declaration, not of a same-named typeclass of another module. A lookup of
- * another typeclass (Ord's strategy needing Eq) is by the `(module, name)`
- * the strategy names.
+ * The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`, which
+ * finds only instances of that declaration. Another is by the `(module, name)` the strategy names.
  */
-let derivingTypeclass: TypeclassRef | undefined;
-
-/** The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`. */
 function fieldTypeclassRef(tc: TypeclassKey): TypeclassRef {
-  const deriving = derivingTypeclass && typeclassKeyOf(derivingTypeclass);
-  if (deriving && deriving.module === tc.module && deriving.name === tc.name) {
-    return derivingTypeclass!;
-  }
+  const { deriving } = deriveState;
+  const key = deriving && typeclassKeyOf(deriving);
+  if (key && key.module === tc.module && key.name === tc.name) return deriving;
   return { name: tc.name, module: tc.module };
 }
 
@@ -1020,11 +1000,12 @@ function deriveViaGeneric(
     let lacking = fieldTsType;
     const field = variant ? `${variant}.${fieldName}` : fieldName;
     if (!hasInstance && fieldTsType && strategy.probeField) {
-      deriveState.lacking = undefined;
+      deriveState.missed = undefined;
       try {
         hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType, optional));
-        failure = deriveState.lacking && lastMissed(deriveState.lacking);
-        lacking = deriveState.lacking ?? fieldTsType;
+        const missed = missedPart();
+        failure = missed?.failure;
+        lacking = missed?.type ?? fieldTsType;
       } catch (e) {
         if (!isFieldFailure(e)) throw e;
         failure = e.failure;
@@ -1110,14 +1091,10 @@ function deriveViaGeneric(
 
   // Generate the derivation code
   const before = deriveState.scopeDependence;
-  const outerInstances = deriveState.instanceNames;
-  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
-  let code: string | null;
-  try {
-    code = generateDerivationCode(strategy, ctx, typeName, meta);
-  } finally {
-    deriveState.instanceNames = outerInstances;
-  }
+  const instances = new Map<string, ResolvedInstance>();
+  const code = withState(deriveState, { instanceNames: instances }, () =>
+    generateDerivationCode(strategy, ctx, typeName, meta)
+  );
   const dependsOnScope = deriveState.scopeDependence !== before;
   if (!code) {
     trace.push({
@@ -1935,9 +1912,9 @@ function fieldInstanceRef(
       optional,
       inPlace: () => inPlace && !exact,
     });
-    if (found) return refText(ctx, found, probe);
+    if (isFound(found)) return refText(ctx, found, probe);
     noteNearInstances(ctx, ref, base);
-    if (!exact) deriveState.lacking = base;
+    if (!exact) deriveState.missed = { type: base, failure: found };
     return undefined;
   }
   const companion = (): string | undefined => {
@@ -1961,7 +1938,7 @@ function fieldInstanceRef(
       if (!probe) notePrevious(ctx, { typeclass: ref, type: base }, { nowText: own });
       if (own) return own;
       noteNearInstances(ctx, ref, base);
-      if (!exact) deriveState.lacking = base;
+      if (!exact) deriveState.missed = { type: base };
       return undefined;
     }
     if (r.kind === "resolved") {
@@ -2022,7 +1999,7 @@ function printRef(e: ts.Expression | ts.TypeNode): string {
 function refText(ctx: MacroContext, found: Found, probe = false): string {
   if (probe) return foundText(found);
   deriveState.scopeDependence++;
-  const code = buildFound(ctx, found, { within: deriveState.within });
+  const code = buildFound(ctx, found, { within: derivedWithin() });
   const { instanceNames } = deriveState;
   const note = (part: Part): void => {
     if (isTakenApart(part)) return;
@@ -2039,15 +2016,12 @@ function refText(ctx: MacroContext, found: Found, probe = false): string {
  * the text that `write` gives.
  */
 function writeApart(ctx: MacroContext, tc: TypeclassKey, write: () => string): ts.Expression {
-  const { instanceNames } = deriveState;
-  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
-  try {
+  const instances = new Map<string, ResolvedInstance>();
+  return withState(deriveState, { instanceNames: instances }, () => {
     const code = parseDerivedExpression(ctx, write());
     refuseHiddenInstance(ctx, fieldTypeclassRef(tc), code, instances);
     return ts.isParenthesizedExpression(code) ? code.expression : code;
-  } finally {
-    deriveState.instanceNames = instanceNames;
-  }
+  });
 }
 
 /** Code text for {@link ownInstance}'s answer, and the values that it isn't for. */
@@ -2311,13 +2285,18 @@ function eqExpr(
   return nullable ? `(${x} === ${y} || (${x} != null && ${y} != null && ${inner}))` : inner;
 }
 
+/** What the last lookup of a field that failed was for. Assigned in a call, which TypeScript can't see. */
+function missedPart(): typeof deriveState.missed {
+  return deriveState.missed;
+}
+
 /** An `Eq` for a type inside a container that nothing fits: compares it as a field of that type. */
 function eqApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | Failure | undefined {
-  deriveState.lacking = undefined;
+  deriveState.missed = undefined;
   try {
     if (eqExpr(ctx, t, "a", "b", { probe: true }) === null) {
-      const { lacking } = deriveState;
-      return lacking && lacking !== t ? lastMissed(lacking) : undefined;
+      const missed = missedPart();
+      return missed?.type === t ? undefined : missed?.failure;
     }
   } catch (e) {
     if (isFieldFailure(e)) return e.failure;
@@ -2945,7 +2924,7 @@ function cloneWarn(g: CloneGen, message: string): void {
   if (g.warned.has(message)) return;
   g.warned.add(message);
   g.ctx.reportWarning(
-    deriveState.at ?? g.ctx.sourceFile,
+    deriveState.declaration ?? g.ctx.sourceFile,
     `derived Clone<${g.rootTypeName}>: ${message}`
   );
 }
@@ -3040,9 +3019,13 @@ function cloneInstanceCall(
   x: string,
   options: FieldLookup = {}
 ): string | undefined {
+  const found = findClone(ctx, t, options);
+  return isFound(found) ? `${refText(ctx, found)}.clone(${x})` : undefined;
+}
+
+function findClone(ctx: MacroContext, t: ts.Type, options: FieldLookup): Found | Failure {
   const lookup = { inPlace: () => true, skipsStd: true, isCopy: true, ...options };
-  const found = fieldInstance(ctx, fieldTypeclassRef(STD_CLONE), t, lookup);
-  return found && `${refText(ctx, found)}.clone(${x})`;
+  return fieldInstance(ctx, fieldTypeclassRef(STD_CLONE), t, lookup);
 }
 
 /**
@@ -3103,9 +3086,9 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
   }
   // Nothing in a function says what a copy of it is: only an instance can.
   if (isFunctionType(t) || isLibFunction(ctx, t)) {
-    const copy = cloneInstanceCall(g, t, x, { isNew: true });
-    if (!copy) throw missedField(t);
-    return copy;
+    const found = findClone(ctx, t, { isNew: true, inPlace: () => false });
+    if (!isFound(found)) throw fieldFailure(found);
+    return `${refText(ctx, found)}.clone(${x})`;
   }
 
   // Arrays and tuples: element-wise, through the element type's Clone.
@@ -3627,9 +3610,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     taken: identifiersOf(ctx.sourceFile),
     warned: new Set(),
   };
-  const { cloneGen } = deriveState;
-  deriveState.cloneGen = g;
-  try {
+  return withState(deriveState, { cloneGen: g }, () => {
     const root = types.self;
     // The instance's `clone` member: an arrow function, or a helper's name.
     let member: string;
@@ -3644,9 +3625,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
       member = g.helperNames.get(root) ?? `(a: ${typeName}): ${typeName} => (${expr})`;
     }
     return cloneInstance(g, member);
-  } finally {
-    deriveState.cloneGen = cloneGen;
-  }
+  });
 }
 
 /** The instance whose `clone` is `member`: an arrow function, or a helper's name. */

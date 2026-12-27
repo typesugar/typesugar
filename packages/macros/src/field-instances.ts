@@ -147,57 +147,60 @@ export interface TakesApart {
   readonly write: (ctx: MacroContext, type: ts.Type) => TakenApart["apart"] | Failure | undefined;
 }
 
-/**
- * The derivation in progress. Shared by the two builds of this package, like
- * the strategies that report to it (F20).
- */
-const progress = sharedAcrossBuilds("fieldInstances@3", () => ({
+/** What a derivation starts with. */
+const freshProgress = () => ({
   field: "",
   uses: [] as FieldUse[],
   changes: [] as FieldChange[],
   /** 0.5.0 refused to derive the type ({@link noteFirstDerived}). */
   isFirst: false,
-  /** Above 0, only what the derive does in place is asked for. */
-  inPlaceOnly: 0,
+  /** Only what the derive does in place is asked for. */
+  isInPlaceOnly: false,
   /** What no lookup is to find, while TS9053 asks what would be used without it. */
   without: undefined as Without | undefined,
   /** What the code is written in or next to: only the names that this can read are used. */
-  at: undefined as ts.Node | undefined,
-  /** Undefined for a derive that uses no generic instances yet. */
+  within: undefined as ts.Node | undefined,
+  /** Undefined for a derive that uses no generic instances. */
   apart: undefined as TakesApart | undefined,
   /** The way from the field's type to the part of it that is asked for. */
   steps: [] as readonly Step[],
   /** How many steps there were before those ({@link inMethod}). */
   levels: 0,
-  /** Why the last lookup of {@link fieldInstance} found nothing. */
-  missed: undefined as Failure | undefined,
-}));
+});
+
+/**
+ * The derivation in progress. Shared by the two builds of this package, like
+ * the strategies that report to it (F20).
+ */
+const progress = sharedAcrossBuilds("fieldInstances@4", freshProgress);
+
+/** Runs `run` with `changes` made to `state`, and puts back what they replace. */
+export function withState<S extends object, T>(state: S, changes: Partial<S>, run: () => T): T {
+  const outer = { ...state };
+  Object.assign(state, changes);
+  try {
+    return run();
+  } finally {
+    for (const key of Object.keys(changes) as (keyof S)[]) state[key] = outer[key];
+  }
+}
 
 /** Runs a derivation, and gives the instances that its fields used. */
 export function withFieldUses<T>(
   derivation: () => T,
-  { apart, at }: { readonly apart?: TakesApart; readonly at?: ts.Node } = {}
+  how: { readonly apart?: TakesApart; readonly within?: ts.Node } = {}
 ): { result: T; uses: readonly FieldUse[]; changes: readonly FieldChange[] } {
-  const outer = { ...progress };
-  const fresh = {
-    field: "",
-    uses: [],
-    changes: [],
-    isFirst: false,
-    steps: [],
-    levels: 0,
-    missed: undefined,
-    without: undefined,
-  };
-  Object.assign(progress, fresh, { apart, at });
-  try {
+  return withState(progress, { ...freshProgress(), ...how }, () => {
     const result = derivation();
     const isNew = !progress.isFirst;
     const uses = progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew }));
     return { result, uses, changes: progress.changes };
-  } finally {
-    Object.assign(progress, outer);
-  }
+  });
+}
+
+/** What the code of the derivation in progress is written in or next to. */
+export function derivedWithin(): ts.Node | undefined {
+  return progress.within;
 }
 
 /** The derive in progress, if it uses generic instances of `tc`. */
@@ -214,23 +217,12 @@ export function noteFirstDerived(): void {
 
 /** Runs `generate`, which makes the code for the field `name`. */
 export function inField<T>(name: string, generate: () => T): T {
-  const outer = progress.field;
-  progress.field = outer ? `${outer}.${name}` : name;
-  try {
-    return generate();
-  } finally {
-    progress.field = outer;
-  }
+  const { field } = progress;
+  return withState(progress, { field: field ? `${field}.${name}` : name }, generate);
 }
 
 function withSteps<T>(steps: readonly Step[], run: () => T): T {
-  const outer = progress.steps;
-  progress.steps = steps;
-  try {
-    return run();
-  } finally {
-    progress.steps = outer;
-  }
+  return withState(progress, { steps }, run);
 }
 
 /**
@@ -247,7 +239,7 @@ export function inPart<T>(
   const sought: InstanceType = { typeclass: tc, type: whole };
   const { steps, levels } = progress;
   const unending = unendingFailure(ctx, sought, steps, levels);
-  if (unending) throw new FieldFailure(progress.field, unending);
+  if (unending) throw fieldFailure(unending);
   return withSteps([...steps, { sought, needs: { typeclass: tc, type: part } }], write);
 }
 
@@ -257,17 +249,13 @@ export function inPart<T>(
  */
 export function inMethod<T>(write: () => T): T {
   const { steps, levels } = progress;
-  progress.steps = [];
-  progress.levels = levels + steps.length;
   try {
-    return write();
+    return withState(progress, { steps: [], levels: levels + steps.length }, write);
   } catch (e) {
     if (isFieldFailure(e)) {
       throw new FieldFailure(e.field, { ...e.failure, steps: [...steps, ...e.failure.steps] });
     }
     throw e;
-  } finally {
-    Object.assign(progress, { steps, levels });
   }
 }
 
@@ -336,7 +324,7 @@ function presentMembers(t: ts.Type): readonly ts.Type[] {
  */
 function searchOf(ctx: MacroContext, tc: TypeclassRef, without = progress.without): Search {
   const apart = takesApart(tc);
-  const { at, levels } = progress;
+  const { within: at, levels } = progress;
   if (!apart) {
     return newSearch({ without: eitherOf(without, (i) => !!i.resolved.generic), at, levels });
   }
@@ -450,7 +438,7 @@ export function ownInstance(
   t: ts.Type,
   { optional = false, probe = false, inPlace = () => true }: OwnLookup = {}
 ): OwnInstance | undefined {
-  if (progress.inPlaceOnly > 0 || !isHandledInPlace(ctx, t)) return undefined;
+  if (progress.isInPlaceOnly || !isHandledInPlace(ctx, t)) return undefined;
   const written = goalOfField(t, optional);
   const present = withoutNull(written) ?? written;
   const whole = present === written ? undefined : ownFor(ctx, tc, written, t);
@@ -487,7 +475,7 @@ export function ownKinds(
   { probe = false }: OwnLookup = {}
 ): readonly KindCase[] {
   const present = presentMembers(t);
-  if (progress.inPlaceOnly > 0 || oneKind(present) || !isHandledInPlace(ctx, t)) return [];
+  if (progress.isInPlaceOnly || oneKind(present) || !isHandledInPlace(ctx, t)) return [];
   if (present.some((m) => isListType(ctx, m))) return [];
   return KINDS.flatMap(([kind]) => {
     const goal = goalOfSome(present.filter((m) => kindOf(m) === kind));
@@ -517,26 +505,17 @@ export function usesOwn(
 
 /** Runs `ask` as if there were no instances that {@link ownInstance} could use. */
 export function inPlaceOnly<T>(ask: () => T): T {
-  progress.inPlaceOnly++;
-  try {
-    return ask();
-  } finally {
-    progress.inPlaceOnly--;
-  }
+  return withState(progress, { isInPlaceOnly: true }, ask);
 }
 
 /** Runs `ask` as if nothing that `without` leaves out were in scope. Undefined if it can't be derived so. */
 function lookingWithout<T>(without: Without | undefined, ask: () => T): T | undefined {
   if (without === progress.without) return ask();
-  const outer = progress.without;
-  progress.without = without;
   try {
-    return ask();
+    return withState(progress, { without }, ask);
   } catch (e) {
     if (isFieldFailure(e) || e instanceof UndecidableField) return undefined;
     throw e;
-  } finally {
-    progress.without = outer;
   }
 }
 
@@ -586,8 +565,7 @@ export interface OldField {
 
 /**
  * The instance that `summon` would find for a value of type `t`, for a derive
- * that {@link takesApart}. If none fits, undefined, and {@link lastMissed} says
- * why. {@link FieldFailure} for a tie, and for one that lacks another that it
+ * that {@link takesApart}, or why none fits. {@link FieldFailure} for a tie, and for one that lacks another that it
  * needs: the winner is final.
  */
 export function fieldInstance(
@@ -595,15 +573,14 @@ export function fieldInstance(
   tc: TypeclassRef,
   t: ts.Type,
   lookup: FieldLookup = {}
-): Found | undefined {
+): Found | Failure {
   const { optional = false, probe = false, inPlace = () => false, skipsStd = false } = lookup;
   const goal = goalOfField(t, optional);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
   // remove-in 0.7.0: this call, with TS9054
   const isNew = !probe && noteOldField(ctx, tc, t, goal, found, lookup);
   if (!found) {
-    progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.at);
-    return undefined;
+    return nothingFits(ctx, { typeclass: tc, type: t }, progress.steps, progress.within);
   }
   if (!probe) recordUse(ctx, tc, t, found, goal, { isNew, inPlace, skipsStd });
   return found;
@@ -678,7 +655,7 @@ export function notePrevious(
   const { field, changes } = progress;
   if (progress.without) return false;
   const previous = previousAnswer(ctx, sought, now, {
-    within: progress.at,
+    within: progress.within,
     isUnsettled,
     match: isCopy ? "assignable" : undefined,
   });
@@ -691,15 +668,9 @@ export function notePrevious(
   return false;
 }
 
-/** Why {@link fieldInstance} found none for `type`, when that was the last it was asked for. */
-export function lastMissed(type: ts.Type): Failure | undefined {
-  const { missed } = progress;
-  return missed?.sought.type === type ? missed : undefined;
-}
-
-/** For a field that the derive can't handle in place, when {@link fieldInstance} found none for `type`. */
-export function missedField(type: ts.Type): FieldFailure {
-  return new FieldFailure(progress.field, lastMissed(type)!);
+/** For a field that the derive can't handle in place, and that has no instance either. */
+export function fieldFailure(failure: Failure): FieldFailure {
+  return new FieldFailure(progress.field, failure);
 }
 
 // ============================================================================
@@ -746,7 +717,7 @@ export function settleTie(
     const covers = !candidates.some((c) => c.sameTypeIdentity);
     const sought = { typeclass: tc, type: t };
     const failure: Failure = { why: "ambiguous", candidates: tie, covers, sought, steps: [] };
-    throw new FieldFailure(progress.field, failure);
+    throw fieldFailure(failure);
   }
   return best.instance.resolved;
 }
