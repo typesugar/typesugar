@@ -203,7 +203,13 @@ So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in 
 
 An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
 
-An editor without typesugar shows `unknown` for such a type. Where typesugar itself can't write the instance into the call, the type stays `unknown` too, and you get a warning, [TS9015](/errors/TS9015). Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
+An editor without typesugar's plugin shows `unknown` for such a type: `nodeList(links)` is an `unknown[]` there. Pass the instance by hand, and it shows the right types too:
+
+```typescript
+nodeList(links, linksGraph).map((n) => n + 1); // number[] in every editor
+```
+
+Where typesugar itself can't write the instance into the call, the type stays `unknown` as well, and you get a warning, [TS9015](/errors/TS9015). Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 
