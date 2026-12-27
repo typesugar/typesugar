@@ -3,9 +3,6 @@
  *
  * A type has two, such as `nativeSetLike` and `nativeMutableSetLike`, because an instance
  * isn't found for the typeclass that its own one extends (PEP-073's Wave 5 changes that).
- *
- * The functions have no `@impl` tag: one for a typeclass of several types can't be found (TS9012)
- * until PEP-076's Wave 2. Pass what they give by hand.
  */
 
 import type { MapLike, MutableMapLike, MutableSetLike, Seq, SetLike } from "./typeclasses.js";
@@ -22,10 +19,12 @@ const indexed: Seq<ArrayLike<any>, any> = {
   nth: (s, index) => (index >= 0 && index < s.length ? s[index] : undefined),
 };
 
+/** @impl */
 export function arraySeqOf<A>(): Seq<A[], A> {
   return indexed;
 }
 
+/** @impl */
 export function readonlyArraySeqOf<A>(): Seq<readonly A[], A> {
   return indexed;
 }
@@ -60,22 +59,27 @@ const mutableSet = <S extends AnySet>(
 const nativeSet = mutableSet<Set<any>>((_s, items) => new Set(items));
 const hashSet = mutableSet<HashSet<any>>((s, items) => s.withItems(items));
 
+/** @impl */
 export function nativeSetLike<K>(): SetLike<Set<K>, K> {
   return nativeSet;
 }
 
+/** @impl */
 export function nativeMutableSetLike<K>(): MutableSetLike<Set<K>, K> {
   return nativeSet;
 }
 
+/** @impl */
 export function readonlySetLike<K>(): SetLike<ReadonlySet<K>, K> {
   return nativeSet;
 }
 
+/** @impl */
 export function hashSetLike<K>(): SetLike<HashSet<K>, K> {
   return hashSet;
 }
 
+/** @impl */
 export function hashMutableSetLike<K>(): MutableSetLike<HashSet<K>, K> {
   return hashSet;
 }
@@ -109,22 +113,27 @@ const mutableMap = <M extends AnyMap>(
 const nativeMap = mutableMap<Map<any, any>>((_m, entries) => new Map(entries));
 const hashMap = mutableMap<HashMap<any, any>>((m, entries) => m.withEntries(entries));
 
+/** @impl */
 export function nativeMapLike<K, V>(): MapLike<Map<K, V>, K, V> {
   return nativeMap;
 }
 
+/** @impl */
 export function nativeMutableMapLike<K, V>(): MutableMapLike<Map<K, V>, K, V> {
   return nativeMap;
 }
 
+/** @impl */
 export function readonlyMapLike<K, V>(): MapLike<ReadonlyMap<K, V>, K, V> {
   return nativeMap;
 }
 
+/** @impl */
 export function hashMapLike<K, V>(): MapLike<HashMap<K, V>, K, V> {
   return hashMap;
 }
 
+/** @impl */
 export function hashMutableMapLike<K, V>(): MutableMapLike<HashMap<K, V>, K, V> {
   return hashMap;
 }
