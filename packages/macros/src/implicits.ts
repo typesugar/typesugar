@@ -121,6 +121,7 @@ import {
   type FillableCall,
   filledArguments,
   implicitCallTarget,
+  partsOfLiteral,
   spreadWrittenOut,
   valueParameters,
   writtenArguments,
@@ -609,8 +610,8 @@ export function implicitRequests(
    * The type that the arguments themselves have for `parameter`, where `actual` is another one because
    * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
    * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
-   * `Round`). That matters for the first type, which finds the instance. For the transformer, which asks
-   * while the instance is in the call: to choose it, a call is asked about without one.
+   * `Round`). That matters for the first type, which finds the instance. It is for whoever asks
+   * while the instance is in the call: the transformer, and the last check of the calls.
    */
   const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
     if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
@@ -745,13 +746,7 @@ function takesTypesFromCall(arg: ts.Node): boolean {
   if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
     return arg.parameters.some((p) => !p.type);
   }
-  const isPassedOn =
-    ts.isObjectLiteralExpression(arg) ||
-    ts.isPropertyAssignment(arg) ||
-    ts.isArrayLiteralExpression(arg) ||
-    ts.isConditionalExpression(arg) ||
-    ts.isParenthesizedExpression(arg);
-  return isPassedOn && !!ts.forEachChild(arg, (part) => takesTypesFromCall(part) || undefined);
+  return !!partsOfLiteral(arg)?.some(takesTypesFromCall);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */

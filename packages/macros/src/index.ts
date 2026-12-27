@@ -208,9 +208,9 @@ export {
   argumentTexts,
   type Deciding,
   decidingInstances,
-  knowsArguments,
   madeTypes,
   takesDecidingInstance,
+  unknownPlaces,
 } from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---

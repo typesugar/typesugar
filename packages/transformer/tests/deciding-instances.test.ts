@@ -839,8 +839,18 @@ function viaFirst<C, N, A, R>(c: C, f: (n: N) => A, F: First<C, N> = implicit(),
 function pipe<A, B, C>(a: A, f: (a: A) => B, g: (b: B) => C): C { return g(f(a)); }
 function using<A, B>(o: { value: A; on: (a: A) => B }): B { return o.on(o.value); }
 class Kinds { kind<A, R>(a: A, K: Kind<A, R> = implicit()): R { return K.kind(a); } }
+/** @typeclass */ interface Next<A, R> { next(a: A): R }
+/** @impl */ const nextNum: Next<Box<number>, number> = { next: (b) => b.v + 1 };
+/** @impl */ const nextSum: Next<Box<{ a: number; b: number; c: number; d: number; e: number }>, "num"> = { next: () => "num" };
+/** @impl */ function nextAny<A>(): Next<Box<A>, string> { return { next: () => "any" }; }
+function next<A, R>(ctx: unknown, a: A, N: Next<A, R> = implicit()): R { return N.next(a); }
+function nextIn<A, R>(o: { ctx: unknown; a: A }, N: Next<A, R> = implicit()): R { return N.next(o.a); }
+const box = <A>(a: A) => ({ ctx, a: new Box(a) });
+function kindOf<A, R>(ctx: unknown, a: A[], f: (r: R) => void, K: Kind<Box<A>, R> = implicit()): R { return K.kind(new Box(a[0]!)); }
+/** @impl */ const kindOfNum: Kind<Box<"num">, "num"> = { kind: () => "num" };
+declare const ctx: any;
 const nums: number[] = [1];
-export const used = [kindNum, kindAny, arrFirst];
+export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kindOfNum];
 `;
     it.each([
       // What the callback of a call returns decides its instance, and rests on another call.
@@ -862,6 +872,12 @@ export const used = [kindNum, kindAny, arrFirst];
       "guarded(1); const one = first(nums); function isOne(u: unknown): u is typeof one { return u === one; } function guarded(u: unknown) { return isOne(u) ? kind(new Box(u)) : 'num'; }",
       "assigned(); function assigned() { let x; ({ x } = { x: first(nums) }); return kind(new Box(x)); }",
       "narrowed(''); function narrowed(x: string | number) { x = first(nums); return kind(new Box(x)); }",
+      // An argument that TypeScript never knows, for a type that decides nothing, and in one that does.
+      "last; const got = kindOf(ctx, [1], (r) => void r); const last = kindOf(ctx, [got], (r) => void r);",
+      "next(ctx, new Box({ a, b, c, d, e })); const a = next(ctx, new Box(1)), b = next(ctx, new Box(a)), c = next(ctx, new Box(b)), d = next(ctx, new Box(c)), e = next(ctx, new Box(d));",
+      "nextIn(box({ a, b, c, d, e })); const a = nextIn(box(1)), b = nextIn(box(a)), c = nextIn(box(b)), d = nextIn(box(c)), e = nextIn(box(d));",
+      // TypeScript says something else of this one where it's asked about before what is pushed.
+      "pushed(); function pushed() { const xs = []; xs.push(first(nums)); return kind(new Box(xs[0]!)); }",
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",
       "destructured(new Box(first(nums))); const { kind: destructured } = first([{ kind }]);",

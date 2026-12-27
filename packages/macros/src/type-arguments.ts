@@ -47,16 +47,30 @@ export function mentions(
 }
 
 /** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
-export function holds(
+export function holds(checker: ts.TypeChecker, type: ts.Type, flags: ts.TypeFlags): boolean {
+  return !placesOf(checker, type, flags).next().done;
+}
+
+/**
+ * Where in `type` one of `flags` is, by the numbers of the parts: `.1.0` for the `unknown` in
+ * `{ v: number; w: Box<unknown> }`. The same places in another program have the same numbers. The last one
+ * is `more` where `type` has more parts than are looked at.
+ */
+export function* placesOf(
   checker: ts.TypeChecker,
   type: ts.Type,
   flags: ts.TypeFlags,
+  place = "",
   seen = new Set<ts.Type>()
-): boolean {
-  if (type.flags & flags || seen.size > 100) return true;
-  if (seen.has(type) || hasNoTypeParameters(type)) return false;
+): Generator<string, void> {
+  if (seen.size > 100) return yield "more";
+  if (type.flags & flags) return yield place;
+  if (seen.has(type) || hasNoTypeParameters(type)) return;
   seen.add(type);
-  return partsOf(checker, type).some((part) => holds(checker, part, flags, seen));
+  for (const [i, part] of partsOf(checker, type).entries()) {
+    yield* placesOf(checker, part, flags, `${place}.${i}`, seen);
+    if (seen.size > 100) return yield "more";
+  }
 }
 
 /** The types that `type` is made of: type arguments, or the types of its members and signatures. */
@@ -86,7 +100,9 @@ export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
   let text = fullTexts.get(type);
   if (text !== undefined) return text;
   const named = ts.SymbolFlags.Class | ts.SymbolFlags.Interface;
-  const texts = [checker.typeToString(type)];
+  const textOf = (one: ts.Type): string =>
+    checker.typeToString(one, undefined, ts.TypeFormatFlags.NoTruncation);
+  const texts = [textOf(type)];
   const seen = new Set([type]);
   const add = (parts: readonly ts.Type[]): void => parts.forEach((part) => seen.add(part));
   // A set also gives what is added while it is gone through.
@@ -97,7 +113,7 @@ export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
     if (declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
       const members = typesOfMembers(checker, one);
       add(members);
-      texts.push(...members.map((member) => checker.typeToString(member)));
+      texts.push(...members.map(textOf));
     } else if (!declarations && one.flags & ts.TypeFlags.Object) {
       add(partsOf(checker, one));
     }

@@ -47,11 +47,11 @@ import {
   type Deciding,
   decidingInstances,
   type FillableCall,
-  knowsArguments,
   madeTypes,
   recordAddedText,
   type ResolvedInstance,
   takesDecidingInstance,
+  unknownPlaces,
   chooseExtensionMatch,
   activatedMethodTypeclasses,
   constantForMethod,
@@ -98,7 +98,10 @@ type Answer =
   /** TypeScript has no type for what it is called on, so far. */
   | "unknown";
 
-/** How often a call can be found to be one of another function: that of `x = x.flip()` in a loop could go on. */
+/**
+ * How often a call can be found to be one of another function, or to need other instances: that of
+ * `x = x.flip()` in a loop could go on.
+ */
 const MAX_CHANGES = 4;
 
 /** A piece of the written text. */
@@ -130,7 +133,8 @@ interface KnownFile {
 interface OpenCall {
   /** In the file of the program. */
   readonly node: FillableCall;
-  readonly search: CallSearch;
+  /** Can no other call that gets an instance still say something of its arguments? */
+  readonly isReady: boolean;
   /** Gives it the instances that it needs by the types there are. The `last` time, also for types that aren't known. */
   ask(last?: boolean): void;
 }
@@ -177,23 +181,19 @@ export class FunctionCalls {
   /**
    * Finds the instances that calls need for their types. A call is asked once the types of its
    * arguments are known: `kind(first(xs))` after `first(xs)`, which is `unknown` until it has its
-   * own. Where no other call can still say them, the outer one is asked first: it can say the
-   * parameters of a callback in it.
+   * own. Where that gives nothing new, the others are asked too, the outer ones first: they can say
+   * the parameters of a callback in them. One that was asked too early is asked again at the end.
    */
   private findInstances(searches: readonly FileSearch[]): void {
     const hasChanged = (): boolean => searches.some(({ calls }) => calls.hasChanged);
-    const [ready, others] = partition(
-      searches.flatMap(({ calls, search }) => calls.openIn(search)),
-      ({ node, search }) => knowsArguments(search.checker, node)
-    );
-    for (const one of ready) one.ask();
-    for (let left = others; left.length > 0 && !hasChanged(); ) {
-      const nodes = new Set<ts.Node>(left.map(({ node }) => node));
-      const [inner, outer] = partition(left, ({ node }) => isInOneOf(nodes, node));
+    let open = searches.flatMap(({ calls, search }) => calls.openIn(search));
+    for (const one of open) if (one.isReady) one.ask();
+    while (open.length > 0 && !hasChanged()) {
+      const nodes = new Set<ts.Node>(open.map(({ node }) => node));
+      const [inner, outer] = partition(open, ({ node }) => isInOneOf(nodes, node));
       for (const one of outer) one.ask(true);
-      left = inner;
+      open = inner;
     }
-    // A type can hide that it wasn't known yet, as the name of a class does for its members.
     if (!hasChanged()) for (const { calls, search } of searches) calls.check(search);
   }
 
@@ -253,6 +253,13 @@ function textOf({ name, made, hasTypes }: WrittenInstance): string {
   return made ? `${name}${hasTypes ? `<${made.types}>` : ""}${made.args}` : name;
 }
 
+/** The instances of a call, up to the last that it has. */
+interface CallInstances {
+  readonly all: readonly WrittenInstance[];
+  /** What the types of its arguments were when it got those ({@link argumentTexts}). */
+  readonly argumentTypes: readonly (string | undefined)[];
+}
+
 /** What a call asks for, whether its text has the types or not. */
 function wantedText(all: readonly WrittenInstance[]): string {
   return all.map((one) => textOf({ ...one, hasTypes: true })).join(", ");
@@ -263,13 +270,16 @@ class CallsOfFile {
   private readonly callees = new Map<MethodCall, Callee>();
   /** How the chain after a `?.` starts, by the link with it. */
   private readonly starts = new Map<ChainLink, Start>();
-  private readonly changes = new Map<ts.Node, number>();
+  private readonly changeCounts = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
-  private readonly instances = new Map<FillableCall, readonly WrittenInstance[]>();
-  /** The types of the arguments of a call when it got those. */
-  private readonly askedBy = new Map<FillableCall, readonly (string | undefined)[]>();
-  /** What a call seemed to need with instances in it, and doesn't without. */
-  private readonly refuted = new Map<FillableCall, string>();
+  private readonly instances = new Map<FillableCall, CallInstances>();
+  /** What isn't known of the arguments of a call with an instance in every call either: no call says it. */
+  private readonly neverKnown = new Map<FillableCall, readonly string[]>();
+  /**
+   * What a call seemed to need when its instances were last taken out, and the types that it had got
+   * them by. If both are the same again, it doesn't need it.
+   */
+  private readonly askedAgainFor = new Map<FillableCall, string>();
   /** The calls that the next text has written in another way than the last one. */
   private changed = new Set<FillableCall>();
   private text: CallText;
@@ -308,15 +318,27 @@ class CallsOfFile {
     const { imports } = this.text;
     if (this.instances.size > 0 || imports) {
       const counts = [...this.instances].map(
-        ([call, all]) => [this.text.nameOf(call), all.length] as const
+        ([call, { all }]) => [this.text.nameOf(call), all.length] as const
       );
       recordAddedText(search.file, { instances: new Map(counts), imports });
     }
+    if (this.mayNeed().length > this.instances.size) this.resolveDecided(search);
     const before = this.changed;
     this.changed = new Set();
     this.findCallees(search);
     this.findStarts(search);
     for (const call of before) this.addTypes(call, search);
+  }
+
+  /**
+   * Has TypeScript work out the calls with an instance, before others are asked about. It gives another type
+   * for `xs[0]` after `const xs = []; xs.push(first(ys))` if that is asked before it knows `first(ys)`.
+   */
+  private resolveDecided(search: CallSearch): void {
+    for (const call of this.instances.keys()) {
+      const node = this.nodeOf(call, search);
+      if (node) search.checker.getResolvedSignature(node);
+    }
   }
 
   /** The text for the next program, if it is another one than `search` has. */
@@ -346,7 +368,9 @@ class CallsOfFile {
   /** Is `name` in a call that is written? An earlier round can have added an import for another one. */
   private isUsed(name: string): boolean {
     const functions = [...this.callees.values()].map(({ root }) => root);
-    const instances = [...this.instances.values()].flatMap((all) => all.map((one) => one.name));
+    const instances = [...this.instances.values()].flatMap(({ all }) =>
+      all.map(({ name }) => name)
+    );
     // `Money.Join` is in the import of `Money`.
     return [...functions, ...instances].some((written) => written.split(".")[0] === name);
   }
@@ -383,49 +407,60 @@ class CallsOfFile {
     return this.changed.size > 0;
   }
 
-  /** The calls that may need an instance: those without, and those with a callback that got nothing known. */
+  /** The calls that can need an instance. An extension's is one of a function once it is written. */
+  private mayNeed(): readonly FillableCall[] {
+    return [...new Set([...this.asks, ...this.callees.keys()])];
+  }
+
+  /** Those of them that have none, or that have a callback which got nothing known. */
   openIn(search: CallSearch): OpenCall[] {
     const open: OpenCall[] = [];
-    // An extension's is one of a function once it is written.
-    for (const call of new Set([...this.asks, ...this.callees.keys()])) {
-      const isDecided = this.instances.has(call) && !this.askedBy.get(call)!.includes(undefined);
+    for (const call of this.mayNeed()) {
+      const isDecided = this.instances.get(call)?.argumentTypes.includes(undefined) === false;
       if (isDecided || this.changed.has(call)) continue;
       const node = this.nodeOf(call, search);
       if (!node || !search.mayAsk(node)) continue;
-      const ask = (last = false): void => {
-        const types = argumentTexts(search.checker, node);
-        const all = search.instancesFor(node, types.includes(undefined) && !last);
-        this.askedBy.set(call, types);
-        const before = this.instances.get(call) ?? [];
-        const after = [...before];
-        all.forEach((one, i) => {
-          if ((after[i] ?? NO_INSTANCE) === NO_INSTANCE) after[i] = one;
-        });
-        if (after.every((one, i) => one === before[i])) return;
-        this.instances.set(call, after);
-        this.changed.add(call);
-      };
-      open.push({ node, search, ask });
+      const never = this.neverKnown.get(call) ?? [];
+      open.push({
+        node,
+        isReady: unknownPlaces(search.checker, node).every((place) => never.includes(place)),
+        ask: (last) => this.ask(call, node, search, last),
+      });
     }
     return open;
   }
 
+  private ask(call: FillableCall, node: FillableCall, search: CallSearch, last = false): void {
+    const argumentTypes = argumentTexts(search.checker, node);
+    const found = search.instancesFor(node, argumentTypes.includes(undefined) && !last);
+    const before = this.instances.get(call)?.all ?? [];
+    const all = [...before];
+    found.forEach((one, i) => {
+      if ((all[i] ?? NO_INSTANCE) === NO_INSTANCE) all[i] = one;
+    });
+    // Without a new one, the types that it got the others by stay, for `check`.
+    if (all.every((one, i) => one === before[i])) return;
+    this.instances.set(call, { all, argumentTypes });
+    this.changed.add(call);
+  }
+
   /**
    * Takes the instances out of a call that seems to need others now, for it to be asked again. It can
-   * be wrong about that: an instance in a call says something of its types too.
+   * be wrong about that: an instance in a call says something of its types too. And a type can hide that
+   * it wasn't known, as the name of a class does for its members.
    */
   check(search: CallSearch): void {
-    for (const [call, all] of this.instances) {
+    for (const [call, { all, argumentTypes }] of this.instances) {
       const node = this.nodeOf(call, search);
       if (!node || !this.canChange(call)) continue;
       const needs = wantedText(search.instancesFor(node));
       const types = argumentTexts(search.checker, node);
-      const before = this.askedBy.get(call)!;
-      const isSame = types.every((type, i) => before[i] === undefined || type === before[i]);
+      const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
-      const now = [needs, ...types].join("; ");
-      if (now === this.refuted.get(call)) continue;
-      this.refuted.set(call, now);
+      const now = [needs, ...types, "by", ...argumentTypes].join("; ");
+      if (now === this.askedAgainFor.get(call)) continue;
+      this.askedAgainFor.set(call, now);
+      this.neverKnown.set(call, unknownPlaces(search.checker, node));
       this.instances.delete(call);
       this.count(call);
       this.changed.add(call);
@@ -435,13 +470,14 @@ class CallsOfFile {
   /** Writes the types of the instances of `call`, where TypeScript has made one of other types. */
   private addTypes(call: FillableCall, search: CallSearch): void {
     const node = this.nodeOf(call, search);
-    const all = this.instances.get(call);
-    if (!node || !all || this.changed.has(call)) return;
+    const instances = this.instances.get(call);
+    if (!node || !instances || this.changed.has(call)) return;
+    const { all } = instances;
     const typed = all.map((one, i) =>
       search.hasOtherTypes(node, one, i) ? { ...one, hasTypes: true } : one
     );
     if (typed.every((one, i) => one === all[i])) return;
-    this.instances.set(call, typed);
+    this.instances.set(call, { ...instances, all: typed });
     this.changed.add(call);
   }
 
@@ -450,11 +486,11 @@ class CallsOfFile {
   }
 
   private canChange(node: ts.Node): boolean {
-    return (this.changes.get(node) ?? 0) < MAX_CHANGES;
+    return (this.changeCounts.get(node) ?? 0) < MAX_CHANGES;
   }
 
   private count(node: ts.Node): void {
-    this.changes.set(node, (this.changes.get(node) ?? 0) + 1);
+    this.changeCounts.set(node, (this.changeCounts.get(node) ?? 0) + 1);
   }
 
   /** Finds how the chains of the calls start. */
@@ -859,7 +895,7 @@ class CallText {
     private readonly base: ts.SourceFile,
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
-    instances: ReadonlyMap<FillableCall, readonly WrittenInstance[]>,
+    instances: ReadonlyMap<FillableCall, CallInstances>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
@@ -876,7 +912,7 @@ class CallText {
       // The inner call's first, where two end at one place: `f(new Foo)`.
       ...[...instances]
         .sort(([a], [b]) => b.pos - a.pos)
-        .map(([call, all]) => this.argumentsAfter(call, all.map(textOf), callees)),
+        .map(([call, { all }]) => this.argumentsAfter(call, all.map(textOf), callees)),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
     const end = base.text.length;
     this.writeRange(0, end);
