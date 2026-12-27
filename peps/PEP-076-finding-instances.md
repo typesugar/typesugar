@@ -196,7 +196,7 @@ A typeclass can be applied to several types, and a generic instance can fill the
 export function mapLike<K, V>(): MapLike<Map<K, V>, K, V> { … }
 ```
 
-The first type is what the instance is found by, so the rules for a head apply to it: it has to have a name. **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). One that is worked out, such as `keyof R` or `output<S>`, isn't compared then; TypeScript checks it with the rest of the call.
+The first type is what the instance is found by, so the rules for a head apply to it: it has to have a name. **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). Each has to be what TypeScript would take in its place: an `A[]` from a `Set<number>` serves for a `readonly number[]`, but not for a `string[]`. No type can be made from one with a parameter in it, so typesugar compares the parts. One that is worked out, such as `keyof R` or `output<S>`, can't be compared so.
 
 ### A bound
 
@@ -208,8 +208,9 @@ export function zodSchema<S extends ZodType>(): Schema<S, output<S>> { … }
 An instance for `S` alone fits every type that is assignable to `S`'s bound. This is Scala's `given [S <: ZodType]`.
 
 - **A bound is needed, and has to say something.** One that every type meets (`unknown`, `{}`, `any`) is TS9012, as an `S` without a bound is.
-- **It covers a type, as `Eq<string>` covers `"a"`.** So an instance for the type itself (`Schema<ZodString, string>`, or `Schema<ZodArray<T>, …>` for an array) is better, wherever it is declared. Otherwise the more specific one is, by PEP-073's rule: the one whose types the other serves too, and not the reverse. Of two bounds that is the narrower, and `<S extends UserId>` beats an `Eq<string>` for a `UserId`.
-- **`any` and `never` meet no bound**, as they fit no other instance in PEP-073.
+- **It covers a type, as `Eq<string>` covers `"a"`.** So an instance for the type itself (`Schema<ZodString, string>`, or `Schema<ZodArray<T>, …>` for an array) is better, wherever it is declared. Otherwise the more specific one is, by PEP-073's rule: the one whose types the other serves too, and not the reverse. Of two bounds that is the narrower, and `<S extends UserId>` beats an `Eq<string>` for a `UserId`. TypeScript assigns each of two types to the other if they have the same members, and then the declaration decides: a class that extends the other's, or `Kind<string>` against `Kind<any>`.
+- **`any` and `never` meet no bound**, as they fit no other instance in PEP-073. Nor does a `null` where `strictNullChecks` is off.
+- **What TypeScript only takes for convenience doesn't count.** It assigns `string & { __id: true }` to `object`, but the value is a string, and an instance that keeps objects in a `WeakMap` would throw. It also assigns any number to an enum of numbers.
 - **Nothing changes for other instances.** An instance for a class still doesn't serve its subclass by itself, because `Eq<Animal>` isn't an `Eq<Dog>` that compares a dog's own fields. An author who means more says so with a bound: `<G extends Links>(): GraphLike<G, number, Link>`. TypeScript compares a bound by structure, so that is everything with the members of `Links`; a private member or a brand narrows it.
 
 ## Which functions take instances, and where
