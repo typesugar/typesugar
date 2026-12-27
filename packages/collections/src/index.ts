@@ -3,15 +3,13 @@ export type { Eq, Hash } from "@typesugar/std";
 
 // Typeclasses
 export type {
-  IterableOnce,
-  Iterable,
-  Seq,
   SetLike,
-  MapLike,
   PersistentSetLike,
-  PersistentMapLike,
   MutableSetLike,
+  MapLike,
+  PersistentMapLike,
   MutableMapLike,
+  Seq,
 } from "./typeclasses.js";
 
 // Data structures
@@ -20,39 +18,29 @@ export { HashMap } from "./hash-map.js";
 
 // Instances
 export {
-  arrayIterableOnce,
-  arrayIterable,
-  arraySeq,
   arraySeqOf,
+  readonlyArraySeqOf,
+  stringSeq,
   nativeSetLike,
   nativeMutableSetLike,
+  readonlySetLike,
   nativeMapLike,
   nativeMutableMapLike,
-  stringIterable,
-  stringSeq,
+  readonlyMapLike,
   hashSetLike,
   hashMutableSetLike,
   hashMapLike,
   hashMutableMapLike,
-  mutableSetFor,
-  mutableMapFor,
 } from "./instances.js";
 
-// Derived operations
+// Functions for any collection with the instance
 export {
-  forEach,
-  toArray,
-  find,
-  exists,
-  forAll,
-  count,
-  sum,
+  sorted,
+  contains,
   head,
   last,
   take,
   drop,
-  sorted,
-  seqContains,
   union,
   intersection,
   difference,
@@ -60,5 +48,21 @@ export {
   getOrElse,
   mapValues,
   filterEntries,
-  mapEntries,
 } from "./derived.js";
+
+// Names from before PEP-079
+export {
+  arrayIterableOnce,
+  arrayIterable,
+  stringIterable,
+  arraySeq,
+  forEach,
+  toArray,
+  find,
+  exists,
+  forAll,
+  count,
+  sum,
+  mapEntries,
+  seqContains,
+} from "./deprecated.js";

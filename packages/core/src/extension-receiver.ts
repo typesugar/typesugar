@@ -14,6 +14,7 @@
  */
 
 import * as ts from "typescript";
+import { hasRestParameter } from "./checker-internals.js";
 
 /**
  * Can `receiverType` be passed as the first argument of `sig`?
@@ -35,7 +36,6 @@ export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
-  location: ts.Node,
   standsFor?: TypeArguments
 ): boolean {
   const params = sig.getParameters();
@@ -43,9 +43,10 @@ export function receiverMatchesFirstParam(
   // A rest first parameter (`join(...paths: string[])`) is not a receiver
   // slot: its array type would swallow an array receiver, turning
   // `xs.join("/")` into node:path's `join(xs, "/")`.
-  const decl = params[0].valueDeclaration;
+  const decl =
+    params.length === 1 && hasRestParameter(sig) ? params[0].valueDeclaration : undefined;
   if (decl && ts.isParameter(decl) && decl.dotDotDotToken) return false;
-  const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
+  const paramType = checker.getTypeOfSymbol(params[0]);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
   const typeParams = sig.getTypeParameters() ?? [];
   if (typeParams.length === 0 && !standsFor) return false;
@@ -79,9 +80,12 @@ export function rewrittenArgumentCount(call: ts.CallExpression): number | undefi
  * parameters may be left out; a rest parameter takes any number.
  */
 export function acceptsArgumentCount(sig: ts.Signature, count: number): boolean {
+  const params = sig.getParameters();
+  // Whether one can be left out is in its declaration, which is only read if that matters (PEP-072).
+  if (!hasRestParameter(sig) && count >= params.length) return count === params.length;
   let required = 0;
   let max = 0;
-  for (const param of sig.getParameters()) {
+  for (const param of params) {
     const decl = param.valueDeclaration;
     if (decl && ts.isParameter(decl)) {
       if (decl.dotDotDotToken) return count >= required;
@@ -203,6 +207,9 @@ function isReferenceType(type: ts.Type): type is ts.TypeReference {
   );
 }
 
+/** `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`). */
+const OPEN = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
+
 /** Structural match of `recv` against `param`, treating `typeParams` as wildcards bounded by their constraints. */
 function matchesErased(
   checker: ts.TypeChecker,
@@ -214,12 +221,20 @@ function matchesErased(
   depth: number
 ): boolean {
   if (depth > 8) return false;
-  if (checker.isTypeAssignableTo(recv, param)) return true;
-  // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
-  const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
+  // What can be passed as `A` can be as what `A` extends, which is asked below.
+  const isAskedBelow = typeParams.has(param) && (recv.flags & OPEN) === 0;
+  if (!isAskedBelow && checker.isTypeAssignableTo(recv, param)) return true;
+  return matchesByParts(checker, recv, param, typeParams, standsFor, depth);
+}
+
+/** {@link matchesErased}, where `recv` can't be passed as `param` as they are. */
+function matchesByParts(
+  ...[checker, recv, param, typeParams, standsFor, depth]: Parameters<typeof matchesErased>
+): boolean {
+  if (depth > 8) return false;
   const next = (r: ts.Type, p: ts.Type) =>
     matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
-  if (standsFor && recv.flags & open) {
+  if (standsFor && recv.flags & OPEN) {
     return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
   }
 
@@ -232,8 +247,14 @@ function matchesErased(
     return next(recv, constraint);
   }
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
-  if (param.isUnion()) return param.types.some((t) => next(recv, t));
+  // A type that could be passed as one of them could be passed as `param`.
+  if (param.isUnion()) {
+    return param.types.some((t) =>
+      matchesByParts(checker, recv, t, typeParams, standsFor, depth + 1)
+    );
+  }
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
+  // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
   if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
 
   if (checker.isArrayType(param)) {

@@ -68,6 +68,8 @@ export function rewrittenSyntax(
       const tag = n === body ? undefined : macroTag(n);
       const what = tag ? `the tag '@${tag.tagName.text}'` : rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
+      const undeclared = found ? undefined : undeclaredCallee(host, n);
+      if (undeclared) found = `it uses '${undeclared}', which nothing declares`;
       if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
         found =
@@ -85,6 +87,28 @@ export function rewrittenSyntax(
   return found;
 }
 
+/** What a call or a tagged template may name a macro with. */
+function calleesOf(node: ts.CallExpression | ts.TaggedTemplateExpression): Set<ts.Expression> {
+  if (ts.isCallExpression(node)) return new Set([node.expression]);
+  // gql.billing`...` is a use of the macro `gql` (`memberTags`).
+  const base = tagParts(node.tag)?.base;
+  return new Set(base ? [node.tag, base] : [node.tag]);
+}
+
+/**
+ * The name `node` calls, or tags a template with, when nothing declares it (an
+ * import left out). That is an error where the body is written: a copy would
+ * repeat it at each call, or not, by which macros other files had loaded.
+ */
+function undeclaredCallee(host: RewriteCheckHost, node: ts.Node): string | undefined {
+  if (!ts.isCallExpression(node) && !ts.isTaggedTemplateExpression(node)) return undefined;
+  for (const c of calleesOf(node)) {
+    if (!ts.isIdentifier(c) || isSyntheticNode(c)) continue;
+    if (!host.typeChecker.getSymbolAtLocation(c)) return c.text;
+  }
+  return undefined;
+}
+
 /** What the transformer rewrites at `node` itself (not inside it), as text for a message. */
 function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefined {
   // A loop's label is JavaScript's own: no label macro takes a loop.
@@ -94,11 +118,8 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
       : `the block '${node.label.text}:'`;
   }
   if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-    const callee = ts.isCallExpression(node) ? node.expression : node.tag;
-    // gql.billing`...` is a use of the macro `gql` (`memberTags`).
-    const base = ts.isTaggedTemplateExpression(node) ? tagParts(node.tag)?.base : undefined;
-    for (const c of new Set([callee, base])) {
-      if (c && (ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
+    for (const c of calleesOf(node)) {
+      if ((ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && isMacro(host, c))
         return `the macro '${ts.isIdentifier(c) ? c.text : c.getText()}'`;
     }
   }
@@ -178,6 +199,7 @@ function isMacro(
   if (isSyntheticNode(callee)) return ts.isIdentifier(callee) && isMacroName(name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
+  if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
   const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
   if (!isAlias && !isMacroName(name.text)) return false;
   if (host.isMacro) return host.isMacro(callee, name.text);

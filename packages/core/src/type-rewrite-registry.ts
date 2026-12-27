@@ -34,6 +34,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles } from "./checker-internals.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
 // ---------------------------------------------------------------------------
@@ -484,6 +485,7 @@ export function getTypeRewriteForSymbol(
       // An unresolvable alias names no declaration we index.
     }
   }
+  if (!declaringFiles(target).some((f) => index.byFile.has(f))) return undefined;
   for (const declaration of target.declarations ?? []) {
     const entry = index.byDeclaration.get(declaration);
     if (entry) return entry;

@@ -30,6 +30,16 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
+    },
+    "./immutable": {
+      "import": {
+        "types": "./dist/immutable.d.ts",
+        "default": "./dist/immutable.js"
+      },
+      "require": {
+        "types": "./dist/immutable.d.cts",
+        "default": "./dist/immutable.cjs"
+      }
     }
   },
   "scripts": {
@@ -43,11 +53,21 @@
     "@typesugar/std": "workspace:*"
   },
   "devDependencies": {
-    "vitest": "^3.0.0"
+    "vitest": "^3.0.0",
+    "immutable": "^5.1.4",
+    "effect": "^3.0.0"
   },
   "files": [
     "dist",
     "src"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "immutable": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "immutable": {
+      "optional": true
+    }
+  }
 }

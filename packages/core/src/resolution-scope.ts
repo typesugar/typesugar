@@ -10,10 +10,11 @@
  */
 
 import { sharedAcrossBuilds } from "./shared-state.js";
+import { fileOfModule } from "./checker-internals.js";
 import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isSyntheticNode, mentions } from "./ast-utils.js";
 import {
   TypeclassRefSet,
   isDeclaredOnlyInDefaultLib,
@@ -80,7 +81,7 @@ export interface FileResolutionScope {
   fileName: string;
   /** The resolution mode for this file */
   mode: ResolutionMode;
-  /** Typeclasses defined in this file (via @typeclass) — always in scope */
+  /** Typeclasses defined in this file (with `@typeclass`) — always in scope */
   definedTypeclasses: TypeclassRefSet;
   /** Whether this file has a "use no typesugar" directive */
   optedOut: boolean;
@@ -337,7 +338,7 @@ export function resolveMarkerTypeclass(
   at: ts.Node,
   name: string
 ): TypeclassRef | undefined {
-  const exported = checker.getExportsOfModule(moduleSymbol).find((e) => e.name === name);
+  const exported = checker.tryGetMemberInModuleExports(name, moduleSymbol);
   const sym =
     exported ?? checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   const ref = typeclassRefOfSymbol(checker, sym);
@@ -353,9 +354,7 @@ function readSyntaxActivationMarkers(
   // Resolve the imported module via the checker (respects the program's module
   // resolution — works for on-disk and virtual/in-memory hosts alike).
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-    ts.isSourceFile(d)
-  );
+  const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return empty;
 
   let perChecker = markerCache.get(checker);
@@ -368,7 +367,8 @@ function readSyntaxActivationMarkers(
   // Scan every top-level statement so we don't depend on declaration ordering in
   // the generated declaration file.
   const result: SyntaxMarkers = { ...empty, moduleFile, operatorTCs: [], methodTCs: [] };
-  for (const stmt of moduleFile.statements) {
+  const hasMarkers = /@syntax-(operators|methods)/.test(moduleFile.text);
+  for (const stmt of hasMarkers ? moduleFile.statements : []) {
     for (const tag of ts.getJSDocTags(stmt)) {
       const tagName = tag.tagName.text;
       if (tagName !== "syntax-operators" && tagName !== "syntax-methods") continue;
@@ -518,22 +518,13 @@ export function hasInlineOptOut(
   // Synthetic nodes have no source position — no comment to check
   if (isSyntheticNode(node)) return false;
 
-  const nodeStart = node.getStart(sourceFile);
+  if (!mentionsOptOut(sourceFile)) return false;
+
+  // The line this node is on
+  const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   const lineStarts = sourceFile.getLineStarts();
-
-  // Find the line this node is on
-  let lineIndex = 0;
-  for (let i = 0; i < lineStarts.length; i++) {
-    if (lineStarts[i] <= nodeStart) {
-      lineIndex = i;
-    } else {
-      break;
-    }
-  }
-
-  const lineStart = lineStarts[lineIndex];
-  const lineEnd =
-    lineIndex + 1 < lineStarts.length ? lineStarts[lineIndex + 1] : sourceFile.getEnd();
+  const lineStart = lineStarts[line];
+  const lineEnd = lineStarts[line + 1] ?? sourceFile.getEnd();
 
   // Only COMMENT text on the line counts: a marker inside a string literal
   // (`log("// @ts-no-typesugar")`) is not an opt-out.
@@ -554,6 +545,10 @@ export function hasInlineOptOut(
 
   return comments.some((c) => c.includes("@ts-no-typesugar"));
 }
+
+/** Asked of every node, and hardly any file has it. */
+const mentionsOptOut = (sourceFile: ts.SourceFile): boolean =>
+  mentions(sourceFile, "@ts-no-typesugar");
 
 /** `@ts-no-typesugar` not followed by `-all`/a word char or by a feature name. */
 const BARE_OPT_OUT = /@ts-no-typesugar(?![\w-]|[ \t]+\w)/;

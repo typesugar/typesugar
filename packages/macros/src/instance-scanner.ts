@@ -25,7 +25,11 @@ import {
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
+  declaringFiles,
+  mayHaveTag,
+  fileOfModule,
   recordUndo,
+  notedFor,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -37,6 +41,81 @@ import {
   type TypeclassRef,
 } from "./typeclass-identity.js";
 import { typeclassArguments } from "./type-arguments.js";
+
+/** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
+interface VariablePlace {
+  readonly fileName: string;
+  readonly statement: number;
+  readonly declaration: number;
+}
+
+interface ScannedModule {
+  readonly typeChecker: ts.TypeChecker;
+  readonly moduleSymbol: ts.Symbol;
+  readonly resolvedPath: string;
+}
+
+/** An export with an instance. */
+interface ExportPlace {
+  readonly name: string;
+  /** For a variable, which is then found without a question. */
+  readonly at?: VariablePlace;
+}
+
+/**
+ * Is `symbol` a type of declaration files, with no value in a namespace of its name and no
+ * `@derive` that could give it companions? Its declarations have no instance then, and their files
+ * aren't parsed to see that (PEP-072).
+ */
+function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
+  if (symbol.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.ValueModule)) return false;
+  return !declaringFiles(symbol).some(mayDerive);
+}
+
+/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
+const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+
+/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
+const mayDerive = (file: ts.SourceFile): boolean =>
+  !file.isDeclarationFile ||
+  getOrCreateWeak(
+    filesThatMayDerive,
+    file,
+    () =>
+      mayHaveTag(file, "@derive") ||
+      mayHaveTag(file, "@deriving") ||
+      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+  );
+
+/** For a symbol that stands for a variable and nothing else. */
+function placeOfVariable(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol
+): VariablePlace | undefined {
+  const isAlias = symbol.flags & ts.SymbolFlags.Alias;
+  const { declarations = [] } = isAlias ? typeChecker.getAliasedSymbol(symbol) : symbol;
+  const [decl, other] = declarations;
+  if (other || !ts.isVariableDeclaration(decl) || !ts.isVariableStatement(decl.parent.parent)) {
+    return undefined;
+  }
+  const statement = decl.parent.parent;
+  if (!ts.isSourceFile(statement.parent)) return undefined;
+  return {
+    fileName: statement.parent.fileName,
+    statement: statement.parent.statements.indexOf(statement),
+    declaration: statement.declarationList.declarations.indexOf(decl),
+  };
+}
+
+function variableAt(
+  program: ts.Program | undefined,
+  { fileName, statement, declaration }: VariablePlace
+): ts.VariableDeclaration | undefined {
+  const found = program?.getSourceFile(fileName)?.statements[statement];
+  return found && ts.isVariableStatement(found)
+    ? found.declarationList.declarations[declaration]
+    : undefined;
+}
 
 /**
  * Result of scanning a module export for typeclass instance information.
@@ -247,12 +326,14 @@ export class InstanceScanner {
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
 
+  private failures = 0;
   private checkerFailed = (
     node: ts.Node,
     error: unknown,
     what: string,
     kind: "checker" | "unresolved" = "checker"
   ): void => {
+    this.failures++;
     const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
@@ -365,26 +446,66 @@ export class InstanceScanner {
     const cached = cache.get(resolvedPath);
     if (cached) return cached;
 
-    const results: ScannedInstance[] = [];
+    // After an edit elsewhere, only the exports that something was found for are looked at.
+    const kept = notedFor<readonly ExportPlace[]>(program)("exports with instances", resolvedPath);
+    const module = { typeChecker, moduleSymbol, resolvedPath };
+    const results = kept.last
+      ? this.scanKept(module, kept.last, program)
+      : this.scanAll(module, (found) => (kept.last = found));
+    cache.set(resolvedPath, results);
+    return results;
+  }
 
-    let exports: ts.Symbol[];
+  private scanKept(
+    module: ScannedModule,
+    places: readonly ExportPlace[],
+    program: ts.Program | undefined
+  ): ScannedInstance[] {
+    const { typeChecker, moduleSymbol, resolvedPath } = module;
+    return places.flatMap(({ name, at }) => {
+      const variable = at && variableAt(program, at);
+      if (variable) return this.scanDeclaration(typeChecker, variable, name, resolvedPath);
+      const symbol = this.askExports(module, () =>
+        typeChecker.tryGetMemberInModuleExports(name, moduleSymbol)
+      );
+      return symbol ? this.scanExport(typeChecker, symbol, resolvedPath) : [];
+    });
+  }
+
+  /** `keep` is told the exports with an instance, and those that the checker failed on. */
+  private scanAll(
+    module: ScannedModule,
+    keep: (found: readonly ExportPlace[]) => void
+  ): ScannedInstance[] {
+    const { typeChecker, moduleSymbol, resolvedPath } = module;
+    const exports = this.askExports(module, () => typeChecker.getExportsOfModule(moduleSymbol));
+    if (!exports) return [];
+    const found: ExportPlace[] = [];
+    const results = exports.flatMap((symbol) => {
+      const { failures } = this;
+      const instances = this.scanExport(typeChecker, symbol, resolvedPath);
+      if (this.failures !== failures) found.push({ name: symbol.name });
+      else if (instances.length > 0) {
+        found.push({ name: symbol.name, at: placeOfVariable(typeChecker, symbol) });
+      }
+      return instances;
+    });
+    keep(found);
+    return results;
+  }
+
+  private askExports<T>(
+    { moduleSymbol, resolvedPath }: ScannedModule,
+    ask: () => T
+  ): T | undefined {
     try {
-      exports = typeChecker.getExportsOfModule(moduleSymbol);
+      return ask();
     } catch (error) {
       const decl = moduleSymbol?.declarations?.[0];
       if (decl) this.checkerFailed(decl, error, "the exports of this module");
       else console.warn(`[typesugar] instance scan skipped ${resolvedPath}: ${error}`);
-      cache.set(resolvedPath, []);
-      return [];
+      return undefined;
     }
-
-    for (const sym of exports) {
-      const instances = this.scanExport(typeChecker, sym, resolvedPath);
-      results.push(...instances);
-    }
-
-    cache.set(resolvedPath, results);
-    return results;
   }
 
   /**
@@ -431,7 +552,7 @@ export class InstanceScanner {
         // `export * as Ns from "..."`: the alias's target is a module (its
         // declaration is the source file), not a value or a type.
         if (!(target.flags & ts.SymbolFlags.ValueModule)) continue;
-        if (!target.declarations?.some(ts.isSourceFile) || visited.has(target)) continue;
+        if (!fileOfModule(target) || visited.has(target)) continue;
         visited.add(target);
         const path = `${prefix}${sym.getName()}.`;
         for (const member of typeChecker.getExportsOfModule(target)) {
@@ -499,6 +620,11 @@ export class InstanceScanner {
       }
     }
 
+    // An instance is a variable, or in a namespace or a type's companions. The declarations of
+    // anything else aren't read, for which their file may have to be parsed (PEP-072).
+    const { Variable, Type, Namespace } = ts.SymbolFlags;
+    if (!(resolvedSym.flags & (Variable | Type | Namespace))) return results;
+    if (isTypeWithoutInstances(resolvedSym)) return results;
     const declarations = resolvedSym.getDeclarations();
     if (!declarations || declarations.length === 0) return results;
 

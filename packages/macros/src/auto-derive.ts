@@ -79,7 +79,12 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { isSyntheticNode, mappedTypeSource, typeclassModuleOf } from "@typesugar/core";
+import {
+  declaringFiles,
+  isSyntheticNode,
+  mappedTypeSource,
+  typeclassModuleOf,
+} from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
@@ -557,26 +562,16 @@ function findTypeSymbol(
     const sym = typeChecker.getSymbolAtLocation(node.name);
     if (sym) return sym;
   }
-  const symbols = typeChecker.getSymbolsInScope(
-    ctx.sourceFile,
-    ts.SymbolFlags.Type | ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.Alias
-  );
-  for (let sym of symbols) {
-    if (sym.name !== typeName) continue;
-    if (sym.flags & ts.SymbolFlags.Alias) {
-      try {
-        sym = typeChecker.getAliasedSymbol(sym);
-      } catch {
-        continue;
-      }
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
+  let sym = typeChecker.resolveName(typeName, ctx.sourceFile, meaning, false);
+  if (sym && sym.flags & ts.SymbolFlags.Alias) {
+    try {
+      sym = typeChecker.getAliasedSymbol(sym);
+    } catch {
+      return undefined;
     }
-    if (sym.flags & ts.SymbolFlags.Type) return sym;
-    // `export class Box` in this file: the local symbol is only the export's
-    // stand-in (ExportValue/ExportType); the type is on the export symbol.
-    const exported = typeChecker.getExportSymbolOfSymbol(sym);
-    if (exported !== sym && exported.flags & ts.SymbolFlags.Type) return exported;
   }
-  return undefined;
+  return sym && sym.flags & ts.SymbolFlags.Type ? sym : undefined;
 }
 
 /** Stable identity of a type declaration for cache keys. */
@@ -1426,9 +1421,8 @@ function symbolKey(ctx: MacroContext, prop: ts.Symbol): string | undefined {
   if (ts.isPropertyAccessExpression(at)) {
     // Only the lib's: another object's member may not exist at run time.
     const owner = target(at.expression);
-    const isLib = owner?.declarations?.every((d) =>
-      ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-    );
+    const files = owner && declaringFiles(owner);
+    const isLib = files?.length && files.every((f) => ctx.program.isSourceFileDefaultLibrary(f));
     const ownerHere = owner && isLib ? nameHere(owner) : undefined;
     return ownerHere && `${ownerHere}.${at.name.text}`;
   }
@@ -3631,8 +3625,9 @@ const JSON_CONTAINERS: Partial<Record<string, "set" | "map" | "date">> = {
 
 /** Does a value of type `t` have a `toJSON` of its own, so that `JSON.stringify` calls that? */
 function writesItself(ctx: MacroContext, t: ts.Type): boolean {
-  const declarations = t.getProperty("toJSON")?.declarations ?? [];
-  return declarations.some((d) => !ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  const own = t.getProperty("toJSON");
+  const files = own ? declaringFiles(own) : [];
+  return files.some((file) => !ctx.program.isSourceFileDefaultLibrary(file));
 }
 
 /** The fields of `t` that a value has itself: `JSON.stringify` doesn't see a class's `get x()`. */
@@ -3965,22 +3960,14 @@ function jsonEntryLambda(
  * Effect's `Array`).
  */
 function builtinName(ctx: MacroContext, name: string): string {
-  let own = ownValues.get(ctx.sourceFile);
-  if (!own) {
-    const inScope = ctx.typeChecker.getSymbolsInScope(
-      ctx.sourceFile,
-      ts.SymbolFlags.Value | ts.SymbolFlags.Alias
-    );
-    const isOwn = (s: ts.Symbol): boolean =>
-      !s.declarations?.some((d) => ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
-    own = new Set(inScope.filter(isOwn).map((s) => s.name));
-    ownValues.set(ctx.sourceFile, own);
-  }
-  return own.has(name) ? `globalThis.${name}` : name;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const found = ctx.typeChecker.resolveName(name, ctx.sourceFile, meaning, false);
+  const isBuiltIn = !found || isFromLib(ctx, found);
+  return isBuiltIn ? name : `globalThis.${name}`;
 }
 
-/** The names that a file can use for values that lib doesn't declare. */
-const ownValues = new WeakMap<ts.SourceFile, Set<string>>();
+const isFromLib = (ctx: MacroContext, symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some((file) => ctx.program.isSourceFileDefaultLibrary(file));
 
 /** The code for `x`, a Set, Map, Date, array or tuple of type `t`. */
 function jsonContained(

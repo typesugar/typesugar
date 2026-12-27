@@ -56,6 +56,7 @@ import {
 } from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
+import { declaringFileOf } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import {
@@ -83,8 +84,9 @@ import {
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { reportUnfilledDefaults } from "./unfilled-implicits.js";
+import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
@@ -742,9 +744,14 @@ export function transformImplicitsCall(
 ): ts.Expression | undefined {
   let decl: ts.SignatureDeclaration | undefined;
   let resolvedSig: ts.Signature | undefined;
+  let target: ReturnType<typeof functionCallTarget>;
   try {
+    if (!hasImplicitDefaults(ctx)) return undefined;
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
+    target = functionCallTarget(ctx, callExpr);
+    // A declaration file has no defaults.
+    if (!target && declaringFileOf(resolvedSig)?.isDeclarationFile) return undefined;
     decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
   } catch {
     return undefined;
@@ -758,7 +765,6 @@ export function transformImplicitsCall(
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
   let args: readonly ts.Expression[] = callExpr.arguments;
   if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const target = functionCallTarget(ctx, callExpr);
     const through = target ? callExpr.arguments.slice(1) : args;
     reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
     if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;
@@ -1106,9 +1112,6 @@ export const summonAllMacro = defineExpressionMacro({
       typeArgs.length === 1 && ts.isTupleTypeNode(typeArgs[0])
         ? typeArgs[0].elements.map((e) => (ts.isNamedTupleMember(e) ? e.type : e))
         : typeArgs;
-
-    const { summonInstanceExpression } =
-      require("./typeclass.js") as typeof import("./typeclass.js");
 
     const summonedExprs: ts.Expression[] = [];
     let failed = false;

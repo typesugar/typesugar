@@ -31,7 +31,6 @@ import {
   isSyntheticNode,
   linkedType,
   packageNameOfSourceFile,
-  skipWrappers,
   type ChainLink,
 } from "@typesugar/core";
 import {
@@ -108,38 +107,56 @@ export function extendedValue(
   const { expression: callee } = expr;
   let symbol = checker.getSymbolAtLocation(callee);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  const decl = symbol?.valueDeclaration;
+  // The name first: asking for the declaration may parse the file that it is in.
+  const decl = symbol?.name === "extend" ? symbol.valueDeclaration : undefined;
   const isExtend =
     decl &&
     ts.isFunctionDeclaration(decl) &&
-    decl.name?.text === "extend" &&
     packageNameOfSourceFile(decl.getSourceFile()) === "@typesugar/macros";
   return isExtend ? expr.arguments[0] : undefined;
 }
 
+/**
+ * `expr` and what it is built on, as {@link sugaredType} goes from one to the next: `f(x).a`, then
+ * `f(x)`, then `f`. From a name, what `initializerOf` gives: what its variable starts with.
+ */
+export function* builtOn(
+  expr: ts.Expression,
+  initializerOf: (name: ts.Identifier) => ts.Expression | undefined
+): Generator<ts.Expression, void> {
+  const seen = new Set<ts.Node>(); // A variable can be built on itself.
+  let at: ts.Expression | undefined = expr;
+  while (at && !seen.has(at)) {
+    seen.add(at);
+    yield at;
+    if (ts.isIdentifier(at)) at = initializerOf(at);
+    else if (
+      ts.isPropertyAccessExpression(at) ||
+      ts.isElementAccessExpression(at) ||
+      ts.isCallExpression(at) ||
+      ts.isAwaitExpression(at) ||
+      ts.isNonNullExpression(at) ||
+      ts.isParenthesizedExpression(at) ||
+      ts.isSatisfiesExpression(at)
+    ) {
+      at = at.expression;
+    } else return;
+  }
+}
+
+/** What `declaration` starts with, if it is a variable without a type of its own. */
+export const untypedInitializer = (
+  declaration: ts.Declaration | undefined
+): ts.Expression | undefined =>
+  declaration && ts.isVariableDeclaration(declaration) && !declaration.type
+    ? declaration.initializer
+    : undefined;
+
 /** Is `expr`, which TypeScript has `any` for, what a method of `extend(x)` returned, or a part of it? */
 function isMadeOfExtended(checker: ts.TypeChecker, expr: ts.Expression): boolean {
-  const seen = new Set<ts.Node>();
-  for (let e: ts.Expression | undefined = expr; e && !seen.has(e); ) {
-    seen.add(e);
-    if (extendedValue(checker, e)) return true;
-    if (
-      ts.isPropertyAccessExpression(e) ||
-      ts.isElementAccessExpression(e) ||
-      ts.isCallExpression(e) ||
-      ts.isAwaitExpression(e) ||
-      ts.isNonNullExpression(e) ||
-      ts.isParenthesizedExpression(e) ||
-      ts.isSatisfiesExpression(e)
-    ) {
-      e = e.expression;
-      continue;
-    }
-    const decl: ts.Declaration | undefined = ts.isIdentifier(e)
-      ? checker.getSymbolAtLocation(e)?.valueDeclaration
-      : undefined;
-    e = decl && ts.isVariableDeclaration(decl) && !decl.type ? decl.initializer : undefined;
-  }
+  const initializerOf = (name: ts.Identifier) =>
+    untypedInitializer(checker.getSymbolAtLocation(name)?.valueDeclaration);
+  for (const part of builtOn(expr, initializerOf)) if (extendedValue(checker, part)) return true;
   return false;
 }
 

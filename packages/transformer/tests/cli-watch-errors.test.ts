@@ -69,23 +69,28 @@ export function next(xs: number[]): number {
 };
 
 interface Report {
-  /** `file(line,column) TScode`, sorted; errors and warnings. */
+  /** `file(line,column) TScode`, or the code of one without a place, sorted; errors and warnings. */
   readonly found: readonly string[];
   readonly errors: number;
 }
 
+const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
+
 let dir: string;
+/** Whose checker the macros of the watch ask. `check`, which it is compared with, has TypeScript 6's. */
+let checker: "built-in" | "project";
 const at = (name: string): string => path.join(dir, "src", name);
 const write = (name: string, text: string): void => fs.writeFileSync(at(name), text);
 
 /** Without `with7`, on this repo's TypeScript. */
 function begin(
   options: Record<string, unknown>,
-  { proveAtCompileTime = true, with7 = false } = {}
+  { proveAtCompileTime = true, with7 = false, asks7 = false, files = FILES } = {}
 ): void {
+  checker = asks7 ? "project" : "built-in";
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-watch-errors-")));
   const nodeModules = path.resolve(pkgRoot, "..", "..", "node_modules");
-  if (with7) linkPackagesWith7(dir);
+  if (with7 || asks7) linkPackagesWith7(dir);
   else fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
   const compilerOptions = {
     target: "ES2022",
@@ -107,32 +112,44 @@ function begin(
     JSON.stringify({ contracts: { proveAtCompileTime } })
   );
   fs.mkdirSync(path.join(dir, "src"));
-  for (const [name, text] of Object.entries(FILES)) write(name, text);
+  for (const [name, text] of Object.entries(files)) write(name, text);
 }
 
 function reportIn(output: string): Report {
   const found: string[] = [];
   let errors = 0;
   for (const line of output.split("\n")) {
-    const m = /^(.+?)\((\d+),(\d+)\): (error|warning) TS(\d+)/.exec(line);
+    const m = /^(?:(.+?)\((\d+),(\d+)\): )?(error|warning) TS(\d+)/.exec(line);
     if (!m) continue;
-    found.push(`${path.basename(m[1])}(${m[2]},${m[3]}) TS${m[5]}`);
+    const place = m[1] === undefined ? "" : `${path.basename(m[1])}(${m[2]},${m[3]}) `;
+    found.push(`${place}TS${m[5]}`);
     if (m[4] === "error") errors++;
   }
   return { found: found.sort(), errors };
 }
 
 const checked = new Map<string, Promise<Report>>();
+/** What is written or installed, and not the project's. */
+const NOT_FILES = ["node_modules", "out", "info.json"];
+/** The project's files, with their texts. */
+function filesIn(folder: string): [string, string][] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    if (NOT_FILES.includes(entry.name)) return [];
+    const file = path.join(folder, entry.name);
+    return entry.isFile() ? [[file, fs.readFileSync(file, "utf8")]] : filesIn(file);
+  });
+}
 /** What `typesugar check` finds in the files as they are; each state of a project is checked once. */
 function check(...args: string[]): Promise<Report> {
-  const names = fs.readdirSync(path.join(dir, "src")).sort();
-  const files = names.filter((f) => f.endsWith(".ts"));
-  const key = JSON.stringify([dir, args, files.map((f) => [f, fs.readFileSync(at(f), "utf8")])]);
+  const key = JSON.stringify([args, filesIn(dir)]);
   let report = checked.get(key);
   if (!report) {
     report = new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, "check", ...args], { cwd: dir }, (_, stdout, stderr) =>
-        resolve(reportIn(stdout + stderr))
+      execFile(
+        process.execPath,
+        [cliPath, "check", ...args],
+        { cwd: dir, env: { ...process.env, TYPESUGAR_CHECKER: "built-in" } },
+        (_, stdout, stderr) => resolve(reportIn(stdout + stderr))
       )
     );
     checked.set(key, report);
@@ -153,11 +170,12 @@ class Watch {
   /** Its output and errors, in the order of writing: from two pipes, one can come late on Windows. */
   private readonly log = `${dir}.log`; // Not in the folder, which it watches.
   private read: number;
-  constructor(...args: string[]) {
+  constructor(args: readonly string[] = [], node: readonly string[] = []) {
     const log = fs.openSync(this.log, "a");
     this.read = fs.fstatSync(log).size;
-    this.child = spawn(process.execPath, [cliPath, "watch", ...args], {
+    this.child = spawn(process.execPath, [...node, cliPath, "watch", ...args], {
       cwd: dir,
+      env: { ...process.env, TYPESUGAR_CHECKER: checker },
       stdio: ["ignore", log, log],
     });
     fs.closeSync(log);
@@ -188,6 +206,20 @@ class Watch {
     return report;
   }
 
+  /** Its report, which has to be what `check` finds. */
+  async asCheck(...args: string[]): Promise<Report> {
+    const [report, fresh] = await Promise.all([this.settled(), check(...args)]);
+    expect(report).toEqual(fresh);
+    return report;
+  }
+
+  /** The same, with these errors: each as `file TScode`. */
+  async expect(expected: string[], ...args: string[]): Promise<Report> {
+    const report = await this.asCheck(...args);
+    expect(codes(report)).toEqual(expected);
+    return report;
+  }
+
   async stop(): Promise<void> {
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     const exited = new Promise((resolve) => this.child.once("exit", resolve));
@@ -210,9 +242,8 @@ afterEach(async () => {
  * A project whose `use.ts` has a macro call that becomes `(null! as import("../gen/hidden").H)`.
  * Nothing else leads to `gen`. Its files are `gen`, and `deep.ts`.
  */
-function beginWithHidden(gen: Record<string, string>, ...typescript: BeginWith): void {
-  begin({ noEmit: true, rootDir: "." }, ...typescript);
-  for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+function beginWithHidden(gen: Record<string, string>, typescript: Typescript): void {
+  begin({ noEmit: true, rootDir: "." }, { ...typescript, files: {} });
   const writeAll = (folder: string, texts: Record<string, string>): void => {
     fs.mkdirSync(path.join(dir, folder));
     for (const [name, text] of Object.entries(texts)) {
@@ -246,9 +277,7 @@ exports.__typesugar_macros__ = [{ kind: "expression", name: "typed", module: "ty
   write("use.ts", `${GUARD}import { typed } from "typed";\nexport const s: string = typed().v;\n`);
   write("deep.ts", "export type D = string;\n");
 }
-type BeginWith = [NonNullable<Parameters<typeof begin>[1]>];
 
-const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
 const CALL = "call.ts TS9901";
 const NAME = "name.ts TS9001";
 const IMPURE = "impure.ts TS9999";
@@ -259,7 +288,8 @@ const outputs = (): Record<string, string> => {
   return Object.fromEntries(names.map((f) => [f, fs.readFileSync(path.join(out, f), "utf8")]));
 };
 
-const MODES: Array<[string, Record<string, unknown>, string[], { with7: true }?]> = [
+type Typescript = { with7: true } | { asks7: true };
+const MODES: Array<[string, Record<string, unknown>, string[], Typescript?]> = [
   ["that emits", {}, []],
   ["with isolatedModules", { isolatedModules: true }, []],
   ["with noEmit", { noEmit: true }, []],
@@ -271,14 +301,26 @@ const MODES: Array<[string, Record<string, unknown>, string[], { with7: true }?]
   ["with TypeScript 7.1", { declaration: true }, [], { with7: true }],
   ["with TypeScript 7.1 and noEmit", { noEmit: true }, [], { with7: true }],
   ["with TypeScript 7.1 and noEmitOnError", { noEmitOnError: true }, [], { with7: true }],
+  ["whose macros ask TypeScript 7.1", { declaration: true }, [], { asks7: true }],
+  ["whose macros ask TypeScript 7.1, with noEmit", { noEmit: true }, [], { asks7: true }],
+  [
+    "whose macros ask TypeScript 7.1, going on from a .tsbuildinfo",
+    { incremental: true, tsBuildInfoFile: "info.json" },
+    [],
+    { asks7: true },
+  ],
 ];
 
 describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
-  it.each([{ args: [] }, { args: ["--strict"] }, { args: [], with7: true }])(
+  it.each([
+    { args: [] },
+    { args: ["--strict"] },
+    { args: [], with7: true },
+    { args: [], asks7: true },
+  ])(
     "in the source of a linked package: %j",
-    async ({ args, with7 }: { args: string[]; with7?: boolean }) => {
-      begin({ noUnusedLocals: true }, { with7 });
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    async ({ args, ...typescript }: { args: string[]; with7?: boolean; asks7?: boolean }) => {
+      begin({ noUnusedLocals: true }, { ...typescript, files: {} });
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
       fs.mkdirSync(at("node_modules"));
@@ -293,35 +335,46 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
 `;
       fs.writeFileSync(path.join(lib, "index.ts"), text);
       write("app.ts", `export { isSame } from "lib";\n`);
-      watch = new Watch(...args);
-      const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
-        expect(codes(report)).toEqual(expected);
-        expect(report).toEqual(fresh);
-        checked.clear(); // it is kept for the files of `src`
-      };
-      await step([]);
+      watch = new Watch(args);
+      await watch.expect([]);
       const broken = `${text}export const wrong: string = 1;\nsummon<Eq<RegExp>>();\n`;
       fs.writeFileSync(path.join(lib, "index.ts"), broken);
-      await step(["index.ts TS2322", "index.ts TS9001"]);
+      await watch.expect(["index.ts TS2322", "index.ts TS9001"]);
       write("app.ts", `export { list } from "lib";\n`);
-      await step(["index.ts TS2322", "index.ts TS9001"]);
+      await watch.expect(["index.ts TS2322", "index.ts TS9001"]);
       fs.writeFileSync(path.join(lib, "index.ts"), text);
-      await step([]);
+      await watch.expect([]);
     },
-    60_000
+    120_000
   );
+
+  it("after files are gone or back, when the system says nothing of their folder", async () => {
+    begin({ noEmit: true });
+    // macOS can lose that, for a folder that is watched while the watchers of others begin or stop.
+    const silent = path.join(dir, "silent.cjs");
+    const text = `const fs = require("node:fs"), { watch } = fs;
+fs.watch = (at, options, ...rest) =>
+  fs.statSync(at).isDirectory() ? watch(at, options, () => {}) : watch(at, options, ...rest);`;
+    fs.writeFileSync(silent, text);
+    watch = new Watch([], ["--require", silent]);
+    expect(codes(await watch.settled())).toEqual([CALL, IMPURE, NAME]);
+    fs.renameSync(at("call.ts"), at("again.ts"));
+    expect(codes(await watch.settled())).toEqual(["again.ts TS9901", IMPURE, NAME]);
+    fs.rmSync(at("again.ts"));
+    fs.rmSync(at("name.ts"));
+    expect(codes(await watch.settled())).toEqual([IMPURE]);
+    write("name.ts", FILES["name.ts"]);
+    expect(codes(await watch.settled())).toEqual([IMPURE, NAME]);
+  }, 120_000);
 
   it.each(MODES)(
     "in a project %s",
     async (_, options, args, typescript) => {
       begin(options, typescript);
-      watch = new Watch(...args);
+      watch = new Watch(args);
       let before = outputs();
       const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
-        expect(codes(report)).toEqual(expected);
-        expect(report).toEqual(fresh);
+        const report = await watch!.expect(expected, ...args);
         if (options.noEmitOnError && report.errors > 0) expect(outputs()).toEqual(before);
         before = outputs();
       };
@@ -369,31 +422,109 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     180_000
   );
 
-  it("after an edit to a file that only a macro's output imports", async () => {
-    const hidden = (type: string): string =>
-      `import type { D } from "../src/deep";\nexport interface H { v: ${type} }\n`;
-    beginWithHidden({}, { with7: true });
-    const [file, moved] = ["hidden.ts", "hidden.d.ts"].map((name) => path.join(dir, "gen", name));
+  /** What an edit can change in files that it isn't in: the answers kept for those have to go. */
+  it.each([{ with7: true as const }, { asks7: true as const }])(
+    "after edits that other files see: %j",
+    async (typescript) => {
+      begin({ noEmit: true, lib: ["ES2022"], types: [] }, { ...typescript, files: {} });
+      const app = `${GUARD}import { summon, type Eq } from "typesugar";
+import type { Shape } from "./shape";
+export const same = summon<Eq<Shape>>();
+`;
+      const shape = `${GUARD}import type { Eq } from "typesugar";\n/** @derive(Eq) */\nexport interface Shape { x: number }\n`;
+      write("app.ts", app);
+      write("alone.ts", `export const when = new Date(0).stamp;\nexport const all = [1].newest;\n`);
+      fs.mkdirSync(at("shape"));
+      write("shape/index.ts", shape);
+      watch = new Watch();
+      const STAMP = "alone.ts TS2339";
+      await watch.expect([STAMP, STAMP]);
+
+      // A script's globals, and those that a module adds.
+      write("script.ts", "interface Date { stamp: number }\n");
+      await watch.expect(["alone.ts TS2339"]);
+      write("adds.ts", "export {};\ndeclare global { interface Array<T> { newest: T } }\n");
+      await watch.expect([]);
+      write("script.ts", "interface Date { stamp: number; stamp: string }\n");
+      await watch.expect(["script.ts TS2300", "script.ts TS2300", "script.ts TS2717"]);
+      fs.rmSync(at("script.ts"));
+      await watch.expect([STAMP]);
+
+      // `./shape` leads to another file, whose type has no instance.
+      write("shape.ts", `export interface Shape { f: () => void; g: symbol }\n`);
+      await watch.expect([STAMP, "app.ts TS9001"]);
+      fs.rmSync(at("shape.ts"));
+      await watch.expect([STAMP]);
+      // The instance goes, and comes back.
+      write("shape/index.ts", "export interface Shape { x: RegExp }\n");
+      await watch.expect([STAMP, "app.ts TS9001"]);
+      write("shape/index.ts", shape);
+      await watch.expect([STAMP]);
+
+      // Syntax that needs a global type the project's `lib` doesn't have.
+      write("uses.ts", "export {};\n");
+      await watch.expect([STAMP]);
+      write(
+        "uses.ts",
+        "export function f(x: { [Symbol.dispose](): void }) { using é = x; return é; }\n"
+      );
+      await watch.expect(["TS2318", STAMP, "uses.ts TS2550"]);
+    },
+    90_000
+  );
+
+  it("only that TypeScript 7.1 couldn't answer a macro, and writes nothing, until an edit mends it", async () => {
+    begin({}, { asks7: true });
+    const spread = (result: string) => `${GUARD}import "@typesugar/contracts/syntax";
+export function all(x: Set<number>): Set<number> {
+  ensures: { [...${result}].every((v) => v > 0); }
+  return x;
+}
+`;
+    write("spread.ts", spread("result"));
     watch = new Watch();
-    const next = async (): Promise<string[]> => codes(await watch!.settled());
-    expect(await next()).toEqual(["use.ts TS2307"]);
-    fs.writeFileSync(file, hidden("D"));
-    expect(await next()).toEqual([]);
-    write("deep.ts", "export type D = number;\n");
-    expect(await next()).toEqual(["use.ts TS2322"]);
-    fs.writeFileSync(file, hidden("string"));
-    expect(await next()).toEqual([]);
-    fs.rmSync(file);
-    expect(await next()).toEqual(["use.ts TS2307"]);
-    fs.writeFileSync(moved, hidden("D"));
-    expect(await next()).toEqual(["use.ts TS2322"]);
+    expect(await watch.settled()).toEqual({ found: ["TS9706"], errors: 1 });
+    expect(outputs()).toEqual({});
+    // Nor after an edit elsewhere: what the macro made without its answer isn't right by then.
+    write("plain.ts", "export const plain = 2;\n");
+    expect(await watch.settled()).toEqual({ found: ["TS9706"], errors: 1 });
+    expect(outputs()).toEqual({});
+
+    write("spread.ts", spread("(result as Set<number>)"));
+    const mended = await watch.settled();
+    expect(codes(mended)).toEqual(expect.arrayContaining([IMPURE, NAME]));
+    expect(mended).toEqual(await check());
+    expect(Object.keys(outputs())).toContain("spread.js");
   }, 60_000);
 
-  it.each([{}, { with7: true as const }])(
+  it.each([{ with7: true as const }, { asks7: true as const }])(
+    "after an edit to a file that only a macro's output imports: %j",
+    async (typescript) => {
+      const hidden = (type: string): string =>
+        `import type { D } from "../src/deep";\nexport interface H { v: ${type} }\n`;
+      beginWithHidden({}, typescript);
+      const [file, moved] = ["hidden.ts", "hidden.d.ts"].map((name) => path.join(dir, "gen", name));
+      watch = new Watch();
+      const next = async (): Promise<string[]> => codes(await watch!.settled());
+      expect(await next()).toEqual(["use.ts TS2307"]);
+      fs.writeFileSync(file, hidden("D"));
+      expect(await next()).toEqual([]);
+      write("deep.ts", "export type D = number;\n");
+      expect(await next()).toEqual(["use.ts TS2322"]);
+      fs.writeFileSync(file, hidden("string"));
+      expect(await next()).toEqual([]);
+      fs.rmSync(file);
+      expect(await next()).toEqual(["use.ts TS2307"]);
+      fs.writeFileSync(moved, hidden("D"));
+      expect(await next()).toEqual(["use.ts TS2322"]);
+    },
+    60_000
+  );
+
+  it.each([{}, { with7: true as const }, { asks7: true as const }])(
     "after an edit behind a module that only an @impl tag names: %j",
     async (typescript) => {
-      begin({}, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({}, { ...typescript, files: {} });
       const base = (
         more: string
       ): string => `${GUARD}import type { Kind } from "@typesugar/type-system";
@@ -417,25 +548,163 @@ export const arrays = { of: <A>(a: A): A[] => [a] };
 `
       );
       watch = new Watch();
-      const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-        expect(report).toEqual(fresh);
-        expect(codes(report)).toEqual(expected);
-      };
-      await step([]);
+      await watch.expect([]);
       write("base.ts", base("\n  size<A>(xs: Kind<F, A>): number;"));
-      await step(["arrays.ts TS1360"]);
+      await watch.expect(["arrays.ts TS1360"]);
       write("base.ts", base(""));
-      await step([]);
+      await watch.expect([]);
     },
     60_000
   );
 
-  it.each([{}, { with7: true as const }])(
+  // What was found in a module's exports is kept while neither it nor what it sees changes.
+  it("after edits beside and in a module with an instance", async () => {
+    begin({}, { asks7: true, files: {} });
+    write(
+      "show.ts",
+      `${GUARD}/** @typeclass */\nexport interface Show<A> { show(a: A): string }\n`
+    );
+    const shapes = (tag: string): string => `${GUARD}import type { Show } from "./show.js";
+export interface Dot { x: number }
+export const origin: Dot = { x: 0 };
+/** ${tag} */
+export const showDot = { show: (d: Dot): string => String(d.x) };
+`;
+    write("shapes.ts", shapes("@impl Show<Dot>"));
+    const use = (more: string): string => `${GUARD}import { summon } from "typesugar";
+import type { Show } from "./show.js";
+import { origin, showDot, type Dot } from "./shapes.js";
+export const text = summon<Show<Dot>>().show(origin);
+export const other = showDot;${more}
+`;
+    write("use.ts", use(""));
+    watch = new Watch();
+    await watch.expect([]);
+    write("use.ts", use("\nexport const one = 1;"));
+    await watch.expect([]);
+    write("shapes.ts", shapes("Shows a dot."));
+    await watch.expect(["use.ts TS9001"]);
+    write("use.ts", use(""));
+    await watch.expect(["use.ts TS9001"]);
+    write("shapes.ts", shapes("@impl Show<Dot>"));
+    await watch.expect([]);
+  }, 60_000);
+
+  // Which files have such a call is kept while nothing they see changes.
+  it("after edits that decide whether a method left in the expansion is an extension's", async () => {
+    begin({}, { asks7: true, files: {} });
+    const kind = (type: string): string => `export const kind: ${type} = null!;\n`;
+    write("kind.ts", kind("{ told(): string }"));
+    write(
+      "told.ts",
+      `declare global { interface String { told(): string } }
+/** @extension */
+export function told(self: string): string { return self; }
+`
+    );
+    write(
+      "use.ts",
+      `${GUARD}import "@typesugar/std/syntax/do";
+import { kind } from "./kind.js";
+import { told } from "./told.js";
+const list = seq: { a << [kind] } yield: { a };
+export const texts = list.map((a) => a.told());
+export const text = told("a");
+`
+    );
+    write("beside.ts", "export const beside = 1;\n");
+    watch = new Watch();
+    await watch.expect([]);
+    write("beside.ts", "export const beside = 2;\n");
+    await watch.expect([]);
+    write("kind.ts", kind("string"));
+    await watch.expect(["use.ts TS2339"]);
+    write("beside.ts", "export const beside = 3;\n");
+    await watch.expect(["use.ts TS2339"]);
+    write("kind.ts", kind("{ told(): string }"));
+    await watch.expect([]);
+  }, 60_000);
+
+  // The method's file doesn't see the package's entry, which decides what can be imported from it.
+  it.each([{}, { asks7: true as const }])(
+    "after a linked package exports the function of an @opaque method: %j",
+    async (typescript) => {
+      begin({}, { ...typescript, files: {} });
+      const lib = path.join(dir, "lib");
+      fs.mkdirSync(lib);
+      fs.mkdirSync(at("node_modules"));
+      fs.symlinkSync(lib, at("node_modules/lib"), "dir");
+      const inLib = (name: string, text: string): void =>
+        fs.writeFileSync(path.join(lib, name), text);
+      const exports = { ".": "./index.ts", "./make": "./make.ts" };
+      inLib("package.json", JSON.stringify({ name: "lib", type: "module", exports }));
+      inLib(
+        "money.ts",
+        `${GUARD}import { implicit } from "typesugar";
+import type { Eq } from "@typesugar/std";
+/** @opaque readonly A[] */
+export interface Money<A> { total(x: A): boolean }
+export function total<A>(self: Money<A>, x: A, E: Eq<A> = implicit()): boolean {
+  return E.equals(x, x);
+}
+`
+      );
+      inLib(
+        "make.ts",
+        `import type { Money } from "./money.js";
+export const make = <A,>(...xs: A[]): Money<A> => xs as never;
+`
+      );
+      inLib("index.ts", `export { type Money } from "./money.js";\n`);
+      write("other.ts", `import type { Money } from "lib";\nexport type Other = Money<1>;\n`);
+      write("made.ts", `import { make } from "lib/make";\nexport const made = make(1);\n`);
+      write(
+        "use.ts",
+        `${GUARD}import { made } from "./made.js";\nexport const all = made.total(2);\n`
+      );
+      watch = new Watch();
+      const step = async (canImport: boolean): Promise<void> => {
+        const report = await watch!.asCheck();
+        expect(report.errors === 0).toBe(canImport);
+        expect(codes(report).includes("use.ts TS9999")).toBe(!canImport);
+      };
+      await step(false);
+      inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
+      await step(true);
+    },
+    60_000
+  );
+
+  // The contracts package stays loaded, and only a name that some macro has would say so.
+  it("after an edit that drops the import of a macro an inlined method uses", async () => {
+    begin({}, { files: {} });
+    const rest = `/** @typeclass */
+interface Add<A> {
+  add(a: A, b: A): A;
+}
+class Money {
+  constructor(readonly cents: number) {}
+}
+/** @impl Add<Money> */
+const addMoney: Add<Money> = {
+  add: (a, b) => {
+    requires(b.cents > 0, "nothing to add");
+    return new Money(a.cents + b.cents);
+  },
+};
+export const total = (a: Money, b: Money) => addMoney.add(a, b);
+`;
+    write("money.ts", `${GUARD}import { requires } from "@typesugar/contracts";\n${rest}`);
+    watch = new Watch();
+    expect(codes(await watch.settled())).toEqual([]);
+    write("money.ts", `${GUARD}${rest}`);
+    await watch.expect(["money.ts TS2552"]);
+  }, 60_000);
+
+  it.each([{}, { with7: true as const }, { asks7: true as const }])(
     "after an edit to a typeclass that only an @impl tag elsewhere names: %j",
     async (typescript) => {
-      begin({}, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({}, { ...typescript, files: {} });
       const typeclass = (name: string): string =>
         `${GUARD}/** @typeclass */\nexport interface ${name}<A> { show(a: A): string }\n`;
       write("tc.ts", typeclass("Show"));
