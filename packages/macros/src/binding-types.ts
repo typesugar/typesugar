@@ -121,6 +121,15 @@ export class BindingTypes {
     return name && { name, type: this.checker.getTypeAtLocation(value) };
   }
 
+  /** The first name in `values` that {@link asOuter} is about. */
+  hidingNameIn(values: readonly ts.Expression[]): ts.Identifier | undefined {
+    for (const value of values) {
+      const outer = this.asOuter(value);
+      if (outer) return outer.name;
+    }
+    return undefined;
+  }
+
   /** The checker's type of `value`, `any` too, unless it rests on a name that a comprehension binds. */
   private typeHere(value: ts.Expression): ts.Type | undefined {
     if (isSyntheticNode(value)) return undefined;
@@ -138,8 +147,7 @@ export class BindingTypes {
     if (ts.isIdentifier(node)) {
       const bound = boundByComprehension(node, this.program);
       if (!bound || !isHiding) return bound && node;
-      const isOther = () => this.typeOfName(node) !== this.checker.getTypeAtLocation(node);
-      return bound.hides && isOther() ? node : undefined;
+      return bound.hides && this.typeOfName(node) !== this.typeOfHidden(node) ? node : undefined;
     }
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
@@ -202,9 +210,26 @@ export class BindingTypes {
     return !parts.some((part) => part.flags & (Any | InstantiableNonPrimitive));
   }
 
+  /** The declared type of the outer variable that `name` hides, whatever a test around `name` narrows it to. */
+  private typeOfHidden(name: ts.Identifier): ts.Type | undefined {
+    const symbol = this.checker.resolveName(name.text, name, ts.SymbolFlags.Value, false);
+    return symbol && regular(this.checker.getTypeOfSymbol(symbol));
+  }
+
+  /**
+   * Does a test around `e` narrow the checker's type of it, which is `declared`
+   * without one? What the test says of another type isn't known.
+   */
+  private isNarrowed(e: ts.Expression, declared: ts.Type | undefined): boolean {
+    const isAny = !declared || (declared.flags & ts.TypeFlags.Any) !== 0;
+    return !isAny && regular(this.checker.getTypeAtLocation(e)) !== regular(declared);
+  }
+
   /** The type of `e` by what it is made from, each name by its own declaration or step. */
   private followed(e: ts.Expression): ts.Type | undefined {
-    if (ts.isIdentifier(e)) return this.typeOfName(e);
+    if (ts.isIdentifier(e)) {
+      return this.isNarrowed(e, this.typeOfHidden(e)) ? undefined : this.typeOfName(e);
+    }
     if (ts.isAwaitExpression(e)) {
       const promised = this.typeOf(e.expression);
       return promised && this.checker.getAwaitedType(promised);
@@ -218,7 +243,10 @@ export class BindingTypes {
     return undefined;
   }
 
-  private typeOfMember({ expression, name }: ts.PropertyAccessExpression): ts.Type | undefined {
+  private typeOfMember(access: ts.PropertyAccessExpression): ts.Type | undefined {
+    const { expression, name } = access;
+    const declared = this.memberOf(this.checker.getTypeAtLocation(expression), name.text);
+    if (this.isNarrowed(access, declared)) return undefined;
     return this.memberOf(this.typeOf(expression), name.text);
   }
 
@@ -313,6 +341,11 @@ export class BindingTypes {
   private passedByMap(type: ts.Type | undefined): ts.Type | undefined {
     return this.passedToCallback(this.memberOf(type, "map"), 0, 0);
   }
+}
+
+/** The type of `1` itself, for that of a `const` that is `1`. */
+function regular(type: ts.Type): ts.Type {
+  return (type.flags & ts.TypeFlags.Literal && (type as ts.LiteralType).regularType) || type;
 }
 
 function isConst({ parent }: ts.VariableDeclaration): boolean {

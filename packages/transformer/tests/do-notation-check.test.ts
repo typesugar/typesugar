@@ -133,6 +133,16 @@ const r = seq: { t << [new User("ann", 5)]; } yield: { show(t) };
 console.log(r.join(), show(t));`,
     "ann5 outer",
   ],
+  "narrowed-hidden-type": [
+    `${WITH_BOX}type Held = { kind: "box"; it: Box<number> } | { kind: "list"; it: number[] };
+const held = (n: number): Held => (n ? { kind: "box", it: Box.of(n) } : { kind: "list", it: [n] });
+const f = (t: Held) =>
+  (seq: { t << [held(5), held(0)]; } yield: {
+    t.kind === "box" ? (seq: { v << t.it; } yield: { v + 1 }).value : t.it.length
+  });
+console.log(f(held(1)).join());`,
+    "6,1",
+  ],
   "map-passes-no-argument": [
     `${WITH_BOX}class Keyed<K extends string> extends Box<number> { constructor(readonly key: K) { super(key.length); } }
 const r = par: { a << Box.of(1); b << new Keyed("key"); } yield: { a + b };

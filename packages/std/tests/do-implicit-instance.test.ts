@@ -156,6 +156,18 @@ function outer<A, B>(a: A, b: B, SA: Show<A> = implicit(), SB: Show<B> = implici
     expect(code).toContain("first([q, same(t)], SB)");
   });
 
+  it("a call whose type isn't known, beside a value whose type isn't known either", () => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
+declare function same<X>(x: X): X;
+function outer<A, B>(a: A, b: B, SA: Show<A> = implicit(), SB: Show<B> = implicit()) {
+  const t = b;
+  return seq: { s << [b]; q << same([s]); t << [b]; } yield: { first([q, same(t)]) };
+}
+`);
+    expect(diagnostics.map((d) => d.message)).toEqual([expect.stringContaining("without knowing")]);
+    expect(code).toContain("first([q, same(t)], SB)");
+  });
+
   // Both have a `name`, so TypeScript takes a `Show<Named>` for a `User`.
   const NAMED = `${NO_ANY}
 declare class Named { readonly name: string; }
@@ -169,7 +181,7 @@ declare const showNames: Show<Named[]>;
 declare const users: User[];
 declare function same<X>(x: X): X;
 `;
-  const HIDDEN = expect.stringMatching(/what it would be with the outer 't'/);
+  const HIDDEN = expect.stringMatching(/the type here with the outer 't'/);
 
   it.each([
     ["the binding", "one(t)", "one(t, showUser)", []],
@@ -186,6 +198,40 @@ const r = seq: { t << users; } yield: { ${call} };
 `);
     expect(diagnostics.map((d) => d.message)).toEqual(said);
     expect(code).toContain(expected);
+  });
+
+  it.each([
+    ["Named", "Named", "t instanceof User ? one(t) : 0", "one(t, showUser)", []],
+    ["object", "Named", "t instanceof User ? one(t) : 0", "one(t, showUser)", [HIDDEN]],
+    [
+      "{ v: Named }",
+      "{ v: Named }",
+      "t.v instanceof User ? one(t.v) : 0",
+      "one(t.v, showUser)",
+      [HIDDEN],
+    ],
+  ])("a test narrows: %s hidden by %s, %s", (outer, inner, call, expected, said) => {
+    const { code, diagnostics } = transformShared(`${NAMED}
+declare const xs: (${inner})[];
+const f = (t: ${outer}) => { return seq: { t << xs; } yield: { ${call} }; };
+`);
+    expect(diagnostics.map((d) => d.message)).toEqual(said);
+    expect(code).toContain(expected);
+  });
+
+  it("a property whose type is literals, where the binding hides a variable of another type", () => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
+type Role = "admin" | "guest";
+/** @impl Show<Role> */
+declare const showRole: Show<Role>;
+/** @impl Show<string> */
+declare const showString: Show<string>;
+declare const t: { role: Role };
+declare const xs: { role: Role; id: 1 }[];
+const r = seq: { t << xs; } yield: { one(t.role) };
+`);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("one(t.role, showRole)");
   });
 
   it("a call whose type isn't known, where the hidden variable has the binding's type", () => {

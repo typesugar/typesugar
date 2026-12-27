@@ -358,6 +358,11 @@ export interface WantedArgument {
   readonly by: "call" | "any" | "nothing";
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
+  /**
+   * A name in the call that a comprehension binds, when `type` rests on the outer
+   * variable that it hides.
+   */
+  readonly hiding?: ts.Identifier;
 }
 
 /**

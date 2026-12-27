@@ -410,11 +410,6 @@ interface ImplicitRequest {
   /** The parameter's type at the call. */
   readonly target?: ts.Type;
   /**
-   * A name in the call that a comprehension binds, when `wanted` has the type of
-   * the outer variable that it hides because its own can't be told.
-   */
-  readonly hiding: ts.Identifier | undefined;
-  /**
    * How the call gives the first of `wanted`. `"itself"`: it is a type
    * parameter, with a written type argument or a value for a parameter
    * `a: A`. `"inside"`: a value has it in it (`o: { v: A }`).
@@ -539,6 +534,7 @@ function implicitRequests(
     });
     return found;
   };
+  /** The two of {@link evidence} together, for `type`. */
   const evidenceFor = (type: ts.Type): Pick<WantedArgument, "by" | "empty"> => {
     if (callExpr.typeArguments) return { by: "call" };
     const found = evidenceIn(type);
@@ -571,25 +567,38 @@ function implicitRequests(
   };
   const bindings = once(() => new BindingTypes(ctx.program));
   /**
+   * The types that the arguments have in the place of `parameter`. With `isOuter`,
+   * by an outer variable that a bound name hides.
+   */
+  const typesGiven = (parameter: ts.Type) => {
+    const types: { readonly type: ts.Type | undefined; readonly isOuter: boolean }[] = [];
+    for (const { declared, arg } of evidence(parameter).from) {
+      bindings().match(declared, arg, (p, type, taken, isOuter = false) => {
+        // What a callback takes is up to the call.
+        if (p !== parameter || (taken && isOuter)) return;
+        if (saysOfType(checker, type, taken) === "nothing") return;
+        types.push({ type: type ?? undefined, isOuter });
+      });
+    }
+    return types;
+  };
+  /**
    * What `wanted` is where an argument has a name that a comprehension binds and
    * that hides an outer variable: the checker has inferred it from the outer one.
-   * `hiding` is that name when the type can't be told.
+   * `hiding` is that name where the checker's type has to do: the bound name's
+   * isn't known, or `wanted` is made from it (`A[]`).
    */
   const fromBinds = (wanted: ts.Type): { type?: ts.Type; hiding?: ts.Identifier } => {
     if (callExpr.typeArguments) return {};
     const from = evidenceIn(wanted).flatMap((e) => e.from);
-    const [hiding] = from.flatMap(({ arg }) => bindings().asOuter(arg)?.name ?? []);
+    const hiding = bindings().hidingNameIn(from.map(({ arg }) => arg));
     if (!hiding) return {};
-    const types: (ts.Type | undefined)[] = [];
-    for (const { declared, arg } of from) {
-      bindings().match(declared, arg, (p, t, taken, isOuter) => {
-        if (p !== wanted || saysOfType(checker, t, taken) === "nothing") return;
-        types.push(t && !isOuter ? checker.getBaseTypeOfLiteralType(t) : undefined);
-      });
-    }
+    const types = own.includes(wanted) ? typesGiven(wanted) : [];
     // As TypeScript infers it: the one that takes all the others.
-    const type = types.find((t) => types.every((o) => t && o && checker.isTypeAssignableTo(o, t)));
-    return type ? { type } : { hiding };
+    const all = types.find(({ type }) =>
+      types.every((o) => type && o.type && !o.isOuter && checker.isTypeAssignableTo(o.type, type))
+    );
+    return all ? { type: all.type } : { hiding };
   };
   return (index) => {
     const node = params[index].type;
@@ -603,19 +612,18 @@ function implicitRequests(
     const atCall = target ? typeclassArguments(checker, target, typeclass) : [];
     const annotated = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
     const declared = declaredArguments(checker, node, annotated);
-    let hiding: ts.Identifier | undefined;
     const [first, ...rest] = declared.map((parameter, n): WantedArgument => {
       const bind = fromBinds(parameter);
       if (bind.type) return { type: bind.type, by: "call" };
       const actual = atCall[n];
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) hiding ??= bind.hiding;
       const said: Pick<WantedArgument, "by" | "empty"> =
         actual && isUninferred(actual, parameter)
           ? { by: "nothing", empty: true }
           : evidenceFor(parameter);
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) return { type: actual, ...said };
+      const isAny = (type: ts.Type) => (type.flags & ts.TypeFlags.Any) !== 0;
+      if (actual && !isAny(actual)) return { type: actual, ...said, hiding: bind.hiding };
       const given = explicit(parameter) ?? bound().get(parameter);
-      if (given) return { type: given, ...said };
+      if (given) return { type: given, ...said, hiding: isAny(given) ? undefined : bind.hiding };
       // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
       const depends = annotated[n] && mentionsTypeParameter(checker, annotated[n]);
       if (actual && depends && said.by !== "nothing") return { type: actual, ...said };
@@ -639,21 +647,18 @@ function implicitRequests(
           : undefined;
     const given: ImplicitRequest["given"] = (types, isFor) => {
       const says = new Set<boolean | undefined>();
-      // The type of an outer variable that a bound name hides proves nothing. It
-      // rules a type out only when nothing else says that it is the one.
+      // An outer variable that a bound name hides mostly has a type like it: that
+      // decides between two, where nothing else does.
       let isOutersOther = false;
       declared.forEach((d, n) => {
         if (!types[n]) return;
         matchTypeParameters(checker, d, types[n], (parameter, type) => {
           if (!type || !own.includes(parameter)) return void says.add(undefined);
           if (!evidence(parameter).complete) says.add(undefined);
-          for (const { declared, arg } of evidence(parameter).from) {
-            bindings().match(declared, arg, (p, t, taken, isOuter) => {
-              if (p !== parameter || saysOfType(checker, t, taken) === "nothing") return;
-              const fits = t ? isFor(type, t) : undefined;
-              says.add(isOuter ? undefined : fits);
-              if (isOuter && fits === false) isOutersOther = true;
-            });
+          for (const { type: there, isOuter } of typesGiven(parameter)) {
+            const fits = there ? isFor(type, there) : undefined;
+            says.add(isOuter ? undefined : fits);
+            if (isOuter && fits === false) isOutersOther = true;
           }
         });
       });
@@ -661,7 +666,7 @@ function implicitRequests(
       return says.has(undefined) || says.size === 0 ? undefined : true;
     };
     if (!type) return undefined;
-    return { typeclass, wanted: [{ ...first, type }, ...rest], target, hiding, passed, given };
+    return { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, given };
   };
 }
 
@@ -877,7 +882,7 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    const { typeclass, wanted, target, hiding } = request;
+    const { typeclass, wanted, target } = request;
     const [{ type: concreteTsType }, ...rest] = wanted;
     const typeclassSymbol = typeclass.symbol;
     const typeclassName = typeclass.name;
@@ -888,12 +893,13 @@ export function transformImplicitsCall(
       ...rest.map((t) => (t.type ? ctx.typeChecker.typeToString(t.type) : "unknown")),
     ].join(", ");
     const asked = `${typeclassName}<${askedType}>`;
+    const hiding = wanted.find((w) => w.hiding)?.hiding;
     if (hiding) {
       ctx.reportWarning(
         callExpr,
-        `implicit(): the type for '${parameterName(param)}' is not known: it is taken to be ` +
-          `'${askedType}', what it would be with the outer '${hiding.text}', which an enclosing ` +
-          `comprehension hides. Rename one of the two, or pass the instance explicitly.`
+        `implicit(): '${parameterName(param)}' is filled for '${askedType}', the type here with the ` +
+          `outer '${hiding.text}', which an enclosing comprehension hides. Rename one of the two, ` +
+          `or pass the instance explicitly.`
       );
     }
 

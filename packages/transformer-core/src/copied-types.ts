@@ -84,8 +84,8 @@ export function typesOfCopy(
 
   const signature = call && checker.getResolvedSignature(call);
   const isOwnSignature = signature?.declaration === fn;
-  const bindings = new BindingTypes(ctx.program);
-  const [hiding] = call?.arguments.flatMap((arg) => bindings.asOuter(arg)?.name ?? []) ?? [];
+  const usesCall = named.size > 0 || guarded.size > 0 || !isOwnSignature;
+  const hiding = usesCall && call && new BindingTypes(ctx.program).hidingNameIn(call.arguments);
   if (hiding) {
     return `a comprehension binds '${hiding.text}', and the call's types are those of the outer one`;
   }
