@@ -196,6 +196,8 @@ Effect has a package of its own, `@typesugar/effect`, so instances for its `Hash
 | `@typesugar/collections/immutable` | `List`, `Set`, `OrderedSet`, `Map`, `OrderedMap`, and `MapOf`, the type of `Map({ ann: 3 })` |
 | `@typesugar/collections`           | Arrays, strings, `Set`, `Map`, their read-only forms, `HashSet`, `HashMap`                   |
 
+`MapOf` has a `MapLike` and no `PersistentMapLike`. Its type lists the keys the map has, so a `remove` that returned the same type would let `get` of the removed key compile as a value that is never `undefined`.
+
 An instance for a class isn't used for its subclasses, so graphology's six classes have a pair each: `GraphLike` and `WeightedGraphLike`. One of the pair goes when PEP-073's rule for `extends` is built (its Wave 5).
 
 ## What it costs at run time
