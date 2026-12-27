@@ -79,7 +79,12 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { isSyntheticNode, mappedTypeSource, typeclassModuleOf } from "@typesugar/core";
+import {
+  declaringFiles,
+  isSyntheticNode,
+  mappedTypeSource,
+  typeclassModuleOf,
+} from "@typesugar/core";
 import {
   getOrCreateWeak,
   HygieneContext,
@@ -97,19 +102,17 @@ import {
   resolveInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
-import { isTypeReference } from "./type-arguments.js";
 import {
+  derivedWithin,
+  fieldFailure,
   fieldInstance,
   fieldTypeText,
-  FieldFailure,
   inField,
   inMethod,
   inPart,
   inPlaceOnly,
-  isAmbiguousField,
   isFieldFailure,
   isHandledInPlace,
-  lastMissed,
   ownInstance,
   ownKinds,
   recordFound,
@@ -120,8 +123,9 @@ import {
   noteFirstDerived,
   notePrevious,
   withFieldUses,
-  type AmbiguousField,
+  withState,
   type FieldChange,
+  type FieldFailure,
   type FieldUse,
   type FieldLookup,
   type OwnInstance,
@@ -129,13 +133,15 @@ import {
   type TakesApart,
 } from "./field-instances.js";
 import { buildFound, writtenType } from "./instance-emission.js";
-import { foundText, isTakenApart } from "./instance-lookup.js";
+import { foundText, isFound, isTakenApart } from "./instance-lookup.js";
 import type { Failure, Found, Part, TakenApart } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
 import { keptBy } from "./supposed.js";
 import { primitiveKindOf } from "./type-matching.js";
 import {
   sameTypeclassRef,
+  STD_EQ,
+  STD_HASH,
   typeclassCacheKey,
   typeclassRefOf,
   type TypeclassArg,
@@ -203,38 +209,39 @@ export interface DerivationResult {
   expression: ts.Expression | null;
   /** Resolution attempts made, regardless of success/failure */
   trace: ResolutionAttempt[];
-  /**
-   * When derivation failed because a field has no instance and none can be
-   * derived: the first such field (`variant` names the sum-type member it
-   * belongs to). `derived<TC<T>>()` reports it as TS9107.
-   */
-  failedField?: { name: string; type: string; variant?: string };
+  /** The fields that have no instance, when derivation failed because of those. */
+  failedFields?: readonly FailedField[];
   /**
    * The fields that hold a function, which the typeclass can't work with
-   * (`variant` as in `failedField`): reported as TS9101. `passedOver`: why
+   * (`variant`: the member of a union that it is in): reported as TS9101. `passedOver`: why
    * the instances found for its type aren't used.
    */
   functionFields?: { name: string; type: string; variant?: string; passedOver: string[] }[];
   /** Why nothing tells the members of the union apart: reported as TS9103 by `@derive`. */
   unionProblem?: string;
-  /**
-   * For every field with no instance, the type to give one: the field's, or the
-   * part of it the derivation looked one up for (`Date` in `Date[] | null`).
-   * Undefined: not known. For the TS9001 and TS9106 fixes.
-   */
-  failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
   builtin?: boolean;
-  /** When derivation failed because two instances fit a field equally well: reported as TS9052. */
-  ambiguous?: AmbiguousField;
-  /** Why the fields that have no instance have none, where that is known. */
-  failures?: readonly FieldFailure[];
   /** The instances that the fields use. None are listed when the instance comes from a cache. */
   fieldUses?: readonly FieldUse[];
+  // remove-in 0.7.0: this, with TS9054
   /** The fields that 0.5.0 handled by another instance. */
   fieldChanges?: readonly FieldChange[];
   /** Derives it again, for a message: with what is supposed then ({@link supposing}). */
   again?: () => DerivationResult | undefined;
+}
+
+/** A field with no instance, or with one that can't be used. */
+export interface FailedField {
+  /** `address.name`, or `Circle.radius` for one of a member of a union. */
+  readonly field: string;
+  readonly type: string;
+  /**
+   * The type to give an instance: the field's, or the part of it the derivation looked one up for
+   * (`Date` in `Date[] | null`). Undefined: not known.
+   */
+  readonly lacking?: ts.Type;
+  /** Why it has none, where that is known. */
+  readonly failure?: Failure;
 }
 
 // ============================================================================
@@ -307,8 +314,7 @@ export interface GenericDerivation {
 
   /**
    * The strategy (Clone's) reads the type itself, so no type is refused for
-   * what `meta` leaves out. Only `@derive` refuses a function field, going by
-   * the text of its type. @internal
+   * what `meta` leaves out. @internal
    */
   readonly readsType?: boolean;
 
@@ -431,25 +437,26 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   index names.
  * - `passedOver`: for the error of the derivation in progress, why it didn't
  *   use an instance that the resolver found for a type.
- * - `lacking`: the type the last failed field lookup was for (`Date` for a field
- *   `at?: Date[]`). Optional: a store made by an older build lacks it.
+ * - `deriving`: the typeclass of the derivation in progress, by identity when
+ *   the caller resolved it (see {@link fieldTypeclassRef}).
+ * - `missed`: the type the last failed field lookup was for (`Date` for a field
+ *   `at?: Date[]`), and why there is none, where that is known.
  * - `instanceNames`: the instances that the code of the derivation in progress
- *   uses, by what it calls them. Optional for the same reason.
+ *   uses, by what it calls them.
  * - `cloneGen`: the state of the `Clone` derivation in progress.
- * - `at`: the declaration with the `@derive` in progress, for a warning.
- * - `within`: what the code of the derivation in progress is written in or next to.
+ * - `declaration`: that with the `@derive` in progress, for a warning.
  */
-const derivationStore = sharedAcrossBuilds("derivations@4", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@5", () => ({
   strategies: new Map<string, GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   lambdaDepth: 0,
   passedOver: [] as string[],
-  lacking: undefined as ts.Type | undefined,
+  deriving: undefined as TypeclassRef | undefined,
+  missed: undefined as { type: ts.Type; failure?: Failure } | undefined,
   instanceNames: undefined as Map<string, ResolvedInstance> | undefined,
   cloneGen: undefined as CloneGen | undefined,
-  at: undefined as ts.Node | undefined,
-  within: undefined as ts.Node | undefined,
+  declaration: undefined as ts.Node | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -594,26 +601,16 @@ function findTypeSymbol(
     const sym = typeChecker.getSymbolAtLocation(node.name);
     if (sym) return sym;
   }
-  const symbols = typeChecker.getSymbolsInScope(
-    ctx.sourceFile,
-    ts.SymbolFlags.Type | ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.Alias
-  );
-  for (let sym of symbols) {
-    if (sym.name !== typeName) continue;
-    if (sym.flags & ts.SymbolFlags.Alias) {
-      try {
-        sym = typeChecker.getAliasedSymbol(sym);
-      } catch {
-        continue;
-      }
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
+  let sym = typeChecker.resolveName(typeName, ctx.sourceFile, meaning, false);
+  if (sym && sym.flags & ts.SymbolFlags.Alias) {
+    try {
+      sym = typeChecker.getAliasedSymbol(sym);
+    } catch {
+      return undefined;
     }
-    if (sym.flags & ts.SymbolFlags.Type) return sym;
-    // `export class Box` in this file: the local symbol is only the export's
-    // stand-in (ExportValue/ExportType); the type is on the export symbol.
-    const exported = typeChecker.getExportSymbolOfSymbol(sym);
-    if (exported !== sym && exported.flags & ts.SymbolFlags.Type) return exported;
   }
-  return undefined;
+  return sym && sym.flags & ts.SymbolFlags.Type ? sym : undefined;
 }
 
 /** Stable identity of a type declaration for cache keys. */
@@ -664,57 +661,42 @@ export function tryDeriveViaGeneric(
   knownSymbol?: ts.Symbol,
   within: ts.Node | undefined = node
 ): DerivationResult {
-  const outer = derivingTypeclass;
-  const { passedOver: outerPassedOver, at: outerAt, within: outerWithin } = deriveState;
   const ref = typeclassRefOf(typeclass);
-  derivingTypeclass = ref;
-  Object.assign(deriveState, { passedOver: [], at: node, within });
   const trace: ResolutionAttempt[] = [];
   const derive = (): DerivationResult => {
     try {
       return deriveViaGeneric(ctx, ref, typeName, node, concreteType, knownSymbol, trace);
     } catch (e) {
-      if (isFieldFailure(e)) return failedFor(e, trace);
-      const ambiguous = isAmbiguousField(e) ? e : undefined;
-      if (!ambiguous && !isDerivationRefused(e)) throw e;
+      if (isFieldFailure(e)) {
+        return { expression: null, trace, failedFields: [failedField(ctx, e)] };
+      }
+      if (!isDerivationRefused(e)) throw e;
       trace.push({
         step: "code-generation",
         target: `${ref.name}<${typeName}>`,
         result: "rejected",
-        reason: isDerivationRefused(e)
-          ? e.reason
-          : `for the field \`${ambiguous!.field}\`, ${ambiguous!.message}`,
+        reason: e.reason,
       });
-      return { expression: null, trace, ambiguous };
+      return { expression: null, trace };
     }
   };
-  try {
-    const { result, uses, changes } = withFieldUses(derive, {
-      apart: takesApartFor(ref),
-      at: within,
-    });
+  return withState(deriveState, { deriving: ref, passedOver: [], declaration: node }, () => {
+    const how = { apart: takesApartFor(ref), within };
+    const { result, uses, changes } = withFieldUses(derive, how);
     if (result.expression) {
       const again = (): DerivationResult | undefined => {
         const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
         const then = tryDeriveViaGeneric(unheard(ctx), ...args);
         return then.expression ? then : undefined;
       };
-      Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
-    } else {
-      for (const reason of new Set(deriveState.passedOver)) {
-        result.trace.push({
-          step: "explicit-instance",
-          target: ref.name,
-          result: "not-found",
-          reason,
-        });
-      }
+      return Object.assign(result, { fieldUses: uses, fieldChanges: changes, again });
+    }
+    for (const reason of new Set(deriveState.passedOver)) {
+      const [step, target] = ["explicit-instance", ref.name];
+      result.trace.push({ step, target, result: "not-found", reason });
     }
     return result;
-  } finally {
-    derivingTypeclass = outer;
-    Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt, within: outerWithin });
-  }
+  });
 }
 
 /** `ctx` for code that nobody writes: its messages, imports and names go nowhere. */
@@ -730,9 +712,15 @@ function takesApartFor(typeclass: TypeclassRef): TakesApart | undefined {
   return write && { typeclass, write };
 }
 
-/** The result of a derivation that `e` stopped. */
-function failedFor(e: FieldFailure, trace: ResolutionAttempt[]): DerivationResult {
-  return { expression: null, trace, failures: [e], failedFieldTypes: [e.failure.sought.type] };
+/** What a message says of a field that has no instance. */
+function failedField(
+  { typeChecker }: MacroContext,
+  { field, failure }: Pick<FieldFailure, "field" | "failure">,
+  type = typeChecker.typeToString((failure.steps[0]?.sought ?? failure.sought).type)
+): FailedField {
+  // Another instance wouldn't settle a tie by itself.
+  const lacking = failure.why === "ambiguous" ? undefined : failure.sought.type;
+  return { field, type, lacking, failure };
 }
 
 /**
@@ -747,26 +735,24 @@ export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): Try
     if (!name) return [];
     const symbol = ctx.typeChecker.getSymbolAtLocation(name);
     const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
-    return result.expression ? undefined : (result.failedFieldTypes ?? []);
+    return result.expression ? undefined : (result.failedFields ?? []).map((f) => f.lacking);
   };
 }
 
-/**
- * The typeclass {@link tryDeriveViaGeneric} is deriving, by identity when the
- * caller resolved it (`@derive`, `summon`, `derived`): a field lookup for the
- * same typeclass ({@link fieldInstanceRef}) finds only instances of that
- * declaration, not of a same-named typeclass of another module. A lookup of
- * another typeclass (Ord's strategy needing Eq) is by the `(module, name)`
- * the strategy names.
- */
-let derivingTypeclass: TypeclassRef | undefined;
+/** {@link tryDeriveForFix}, for a message that has its typeclass itself. */
+export const derivationForFix =
+  (ctx: MacroContext) =>
+  (typeclass: TypeclassRef): TryDerive | undefined =>
+    tryDeriveForFix(ctx, typeclass);
 
-/** The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`. */
+/**
+ * The reference a field lookup of `tc` uses: the derived typeclass's own when it is `tc`, which
+ * finds only instances of that declaration. Another is by the `(module, name)` the strategy names.
+ */
 function fieldTypeclassRef(tc: TypeclassKey): TypeclassRef {
-  const deriving = derivingTypeclass && typeclassKeyOf(derivingTypeclass);
-  if (deriving && deriving.module === tc.module && deriving.name === tc.name) {
-    return derivingTypeclass!;
-  }
+  const { deriving } = deriveState;
+  const key = deriving && typeclassKeyOf(deriving);
+  if (key && key.module === tc.module && key.name === tc.name) return deriving;
   return { name: tc.name, module: tc.module };
 }
 
@@ -990,19 +976,9 @@ function deriveViaGeneric(
     }
   }
 
-  if (node && types && strategy.readsType && meta.kind === "product") {
-    const failures = uncopiedFunctions(ctx, typeclass, types.self);
-    if (failures.length > 0) {
-      const failedFieldTypes = failures.map((f) => f.failure.sought.type);
-      return { expression: null, trace, failures, failedFieldTypes };
-    }
-  }
-
   // Step 3: Check all fields have the required instances (product types only —
   // sum types are checked per variant during code generation)
-  let failedField: DerivationResult["failedField"];
-  const failedFieldTypes: (ts.Type | undefined)[] = [];
-  const failures: FieldFailure[] = [];
+  const failedFields: FailedField[] = [];
   /**
    * Whether the strategy can build the field (by the same code that generates
    * it, when the mirror has its `ts.Type`), recorded in the trace. A field's
@@ -1020,20 +996,20 @@ function deriveViaGeneric(
     const passedOver = deriveState.passedOver.length;
     let hasInstance = strategy.hasFieldInstance(fieldType);
     let via = "";
+    let failure: Failure | undefined;
     let lacking = fieldTsType;
     const field = variant ? `${variant}.${fieldName}` : fieldName;
     if (!hasInstance && fieldTsType && strategy.probeField) {
-      deriveState.lacking = undefined;
-      let failure: Failure | undefined;
+      deriveState.missed = undefined;
       try {
         hasInstance = inField(fieldName, () => strategy.probeField!(ctx, fieldTsType, optional));
-        failure = deriveState.lacking && lastMissed(deriveState.lacking);
+        const missed = missedPart();
+        failure = missed?.failure;
+        lacking = missed?.type ?? fieldTsType;
       } catch (e) {
         if (!isFieldFailure(e)) throw e;
         failure = e.failure;
       }
-      lacking = failure?.sought.type ?? deriveState.lacking ?? fieldTsType;
-      if (!hasInstance && failure) failures.push(new FieldFailure(field, failure));
       // Name the instance the field goes through, when it is one from scope.
       const ref = hasInstance && instanceForTrace(ctx, tc, fieldTsType);
       if (ref) via = ` (instance ${ref})`;
@@ -1048,12 +1024,12 @@ function deriveViaGeneric(
       result: hasInstance ? "found" : "rejected",
       reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
-    // Of an object, an instance would change nothing: these derives look for none yet (PEP-073, Wave 2).
+    // Of an object, an instance would change nothing: these derives look for none.
     const looksForOne =
       !!strategy.probeField || (!!fieldTsType && isHandledInPlace(ctx, fieldTsType));
     if (hasInstance) deriveState.passedOver.length = passedOver;
-    else failedFieldTypes.push(looksForOne ? lacking : undefined);
-    if (!hasInstance && !failedField) failedField = { name: fieldName, type: fieldType, variant };
+    else if (failure) failedFields.push(failedField(ctx, { field, failure }, fieldType));
+    else failedFields.push({ field, type: fieldType, lacking: looksForOne ? lacking : undefined });
     return hasInstance;
   };
 
@@ -1076,7 +1052,7 @@ function deriveViaGeneric(
       genericMetaAttempt.result = "rejected";
       genericMetaAttempt.reason = "one or more fields lack required instance";
       trace.push(genericMetaAttempt);
-      return { expression: null, trace, failedField, failedFieldTypes, failures };
+      return { expression: null, trace, failedFields };
     }
   }
 
@@ -1107,7 +1083,7 @@ function deriveViaGeneric(
       genericMetaAttempt.result = "rejected";
       genericMetaAttempt.reason = "one or more variant fields lack required instance";
       trace.push(genericMetaAttempt);
-      return { expression: null, trace, failedField, failedFieldTypes, failures };
+      return { expression: null, trace, failedFields };
     }
   }
 
@@ -1115,14 +1091,10 @@ function deriveViaGeneric(
 
   // Generate the derivation code
   const before = deriveState.scopeDependence;
-  const outerInstances = deriveState.instanceNames;
-  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
-  let code: string | null;
-  try {
-    code = generateDerivationCode(strategy, ctx, typeName, meta);
-  } finally {
-    deriveState.instanceNames = outerInstances;
-  }
+  const instances = new Map<string, ResolvedInstance>();
+  const code = withState(deriveState, { instanceNames: instances }, () =>
+    generateDerivationCode(strategy, ctx, typeName, meta)
+  );
   const dependsOnScope = deriveState.scopeDependence !== before;
   if (!code) {
     trace.push({
@@ -1500,9 +1472,8 @@ function symbolKey(ctx: MacroContext, prop: ts.Symbol): string | undefined {
   if (ts.isPropertyAccessExpression(at)) {
     // Only the lib's: another object's member may not exist at run time.
     const owner = target(at.expression);
-    const isLib = owner?.declarations?.every((d) =>
-      ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-    );
+    const files = owner && declaringFiles(owner);
+    const isLib = files?.length && files.every((f) => ctx.program.isSourceFileDefaultLibrary(f));
     const ownerHere = owner && isLib ? nameHere(owner) : undefined;
     return ownerHere && `${ownerHere}.${at.name.text}`;
   }
@@ -1636,56 +1607,6 @@ function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
   return isFunctionType(type) || isLibFunction(ctx, type);
 }
 
-/**
- * The fields whose type is written with a function that `Clone` has no instance
- * for. `derived<Clone<T>>()` shares it between the copies; `@derive` asks.
- */
-function uncopiedFunctions(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): FieldFailure[] {
-  const lookUp = (t: ts.Type): Failure | undefined =>
-    fieldInstance(ctx, tc, t, { probe: true }) ? undefined : lastMissed(t);
-  const failureOf = ({ name, type: whole, optional }: DataProperty): FieldFailure | undefined => {
-    const t = ctx.typeChecker.getNonNullableType(whole);
-    const part = functionIn(ctx, t);
-    try {
-      // First the type as written: one for `Fn | null` copies a field of that type.
-      if (part && fieldInstance(ctx, tc, whole, { probe: true, optional })) return undefined;
-      const failure = part && lookUp(t) && lookUp(part);
-      if (!failure) return undefined;
-      const sought = { typeclass: tc, type: t };
-      const steps = part === t ? [] : [{ sought, needs: failure.sought }];
-      return new FieldFailure(name, { ...failure, steps });
-    } catch (e) {
-      if (isFieldFailure(e)) return e;
-      throw e;
-    }
-  };
-  return [...dataProperties(ctx, type, false, true), ...functionProperties(ctx, type)].flatMap(
-    (p) => inField(p.name, () => failureOf(p)) ?? []
-  );
-}
-
-/** A function in a value of `type`: itself, in a container or in an object without a name. */
-function functionIn(ctx: MacroContext, type: ts.Type, depth = 0): ts.Type | undefined {
-  const checker = ctx.typeChecker;
-  if (isFunctionType(type) || isLibFunction(ctx, type)) return type;
-  if (depth > 5) return undefined;
-  const isWritten =
-    !type.aliasSymbol && !!type.symbol && !!(type.symbol.flags & ts.SymbolFlags.TypeLiteral);
-  // TypeScript 7 fails when it is asked for the arguments of a type that isn't generic: `Date`.
-  const parts = type.isUnion()
-    ? type.types
-    : isTypeReference(type) && (checker.isTupleType(type) || isLibType(ctx, type))
-      ? checker.getTypeArguments(type)
-      : isWritten
-        ? type.getProperties().map((p) => checker.getTypeOfSymbol(p))
-        : [];
-  for (const part of parts) {
-    const found = functionIn(ctx, part, depth + 1);
-    if (found) return found;
-  }
-  return undefined;
-}
-
 /** The lib's `Function`, which has no signature. */
 function isLibFunction(ctx: MacroContext, type: ts.Type): boolean {
   return type.symbol?.name === "Function" && isLibType(ctx, type);
@@ -1765,9 +1686,7 @@ function extractMetaFromSymbol(
 // ============================================================================
 
 /** std's typeclasses the built-in strategies look up field instances of. */
-const STD_EQ = stdTypeclass("Eq");
 const STD_ORD = stdTypeclass("Ord");
-const STD_HASH = stdTypeclass("Hash");
 const STD_CLONE = stdTypeclass("Clone");
 const STD_SHOW = stdTypeclass("Show");
 const STD_SEMIGROUP = stdTypeclass("Semigroup");
@@ -1987,14 +1906,14 @@ function fieldInstanceRef(
   const ref = fieldTypeclassRef(tc);
   const base = exact ? t : splitNullable(ctx, t).base;
   if (takesApart(ref)) {
-    // Without one for `A | null`, the derive uses the one for `A`.
-    const present = (): Found | undefined =>
-      fieldInstance(ctx, ref, splitNullable(ctx, t).base, { probe: true });
-    const without = (): boolean | Found => (exact && present()) || (!exact && inPlace);
-    const found = fieldInstance(ctx, ref, base, { probe, optional, inPlace: without });
-    if (found) return refText(ctx, found, probe);
+    const found = fieldInstance(ctx, ref, base, {
+      probe,
+      optional,
+      inPlace: () => inPlace && !exact,
+    });
+    if (isFound(found)) return refText(ctx, found, probe);
     noteNearInstances(ctx, ref, base);
-    if (!exact) deriveState.lacking = base;
+    if (!exact) deriveState.missed = { type: base, failure: found };
     return undefined;
   }
   const companion = (): string | undefined => {
@@ -2018,7 +1937,7 @@ function fieldInstanceRef(
       if (!probe) notePrevious(ctx, { typeclass: ref, type: base }, { nowText: own });
       if (own) return own;
       noteNearInstances(ctx, ref, base);
-      if (!exact) deriveState.lacking = base;
+      if (!exact) deriveState.missed = { type: base };
       return undefined;
     }
     if (r.kind === "resolved") {
@@ -2036,7 +1955,7 @@ function fieldInstanceRef(
     const settled = settleTie(ctx, ref, base, r.candidates, inPlace);
     return settled && use(settled);
   } catch (e) {
-    if (isAmbiguousField(e)) throw e;
+    if (isFieldFailure(e)) throw e;
     ctx.reportWarning(
       ctx.sourceFile,
       `derive: instance lookup for ${tc.name}<${checker.typeToString(base)}> failed ` +
@@ -2052,7 +1971,7 @@ function instanceForTrace(ctx: MacroContext, tc: TypeclassKey, t: ts.Type): stri
     return fieldInstanceRef(ctx, tc, t, { probe: true });
   } catch (e) {
     // The field has its code: this only looked for one name to give.
-    if (isFieldFailure(e) || isAmbiguousField(e)) return undefined;
+    if (isFieldFailure(e)) return undefined;
     throw e;
   }
 }
@@ -2079,7 +1998,7 @@ function printRef(e: ts.Expression | ts.TypeNode): string {
 function refText(ctx: MacroContext, found: Found, probe = false): string {
   if (probe) return foundText(found);
   deriveState.scopeDependence++;
-  const code = buildFound(ctx, found, { within: deriveState.within });
+  const code = buildFound(ctx, found, { within: derivedWithin() });
   const { instanceNames } = deriveState;
   const note = (part: Part): void => {
     if (isTakenApart(part)) return;
@@ -2096,15 +2015,12 @@ function refText(ctx: MacroContext, found: Found, probe = false): string {
  * the text that `write` gives.
  */
 function writeApart(ctx: MacroContext, tc: TypeclassKey, write: () => string): ts.Expression {
-  const { instanceNames } = deriveState;
-  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
-  try {
+  const instances = new Map<string, ResolvedInstance>();
+  return withState(deriveState, { instanceNames: instances }, () => {
     const code = parseDerivedExpression(ctx, write());
     refuseHiddenInstance(ctx, fieldTypeclassRef(tc), code, instances);
     return ts.isParenthesizedExpression(code) ? code.expression : code;
-  } finally {
-    deriveState.instanceNames = instanceNames;
-  }
+  });
 }
 
 /** Code text for {@link ownInstance}'s answer, and the values that it isn't for. */
@@ -2368,13 +2284,18 @@ function eqExpr(
   return nullable ? `(${x} === ${y} || (${x} != null && ${y} != null && ${inner}))` : inner;
 }
 
+/** What the last lookup of a field that failed was for. Assigned in a call, which TypeScript can't see. */
+function missedPart(): typeof deriveState.missed {
+  return deriveState.missed;
+}
+
 /** An `Eq` for a type inside a container that nothing fits: compares it as a field of that type. */
 function eqApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | Failure | undefined {
-  deriveState.lacking = undefined;
+  deriveState.missed = undefined;
   try {
     if (eqExpr(ctx, t, "a", "b", { probe: true }) === null) {
-      const { lacking } = deriveState;
-      return lacking && lacking !== t ? lastMissed(lacking) : undefined;
+      const missed = missedPart();
+      return missed?.type === t ? undefined : missed?.failure;
     }
   } catch (e) {
     if (isFieldFailure(e)) return e.failure;
@@ -2638,7 +2559,7 @@ export function makePrimitiveChecker(
 
 // The functions of each instance are written as methods, `show(a: T) { ... }`. TypeScript compares a
 // method's parameters both ways, as those of `Show<T>` itself, but those of a function in a property one
-// way: with those, `class Dog extends Animal` with a derived `Eq` on both was an error (TS2417).
+// way: with those, `class Dog extends Animal` with a derived `Eq` on both would be an error (TS2417).
 
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {
@@ -2927,9 +2848,8 @@ registerBuiltinDerivation("Hash", {
 // Clone derivation via Generic: field-wise, like Rust's #[derive(Clone)]
 // ============================================================================
 //
-// Each field is cloned through its own Clone: primitives (and functions) are
-// copied as they are, arrays and tuples element by element, Date/Map/Set into
-// new ones, a type with a Clone instance in scope (`@impl`, or a `@derive`
+// Each field is cloned through its own Clone: primitives are copied as they
+// are, arrays and tuples element by element, Date/Map/Set into new ones, a type with a Clone instance in scope (`@impl`, or a `@derive`
 // companion) through that instance, and any other object type or
 // discriminated union structurally, by these same rules, in place. `any`,
 // `unknown`, `object` and type parameters name no type to clone by, so they
@@ -3013,7 +2933,7 @@ function cloneWarn(g: CloneGen, message: string): void {
   if (g.warned.has(message)) return;
   g.warned.add(message);
   g.ctx.reportWarning(
-    deriveState.at ?? g.ctx.sourceFile,
+    deriveState.declaration ?? g.ctx.sourceFile,
     `derived Clone<${g.rootTypeName}>: ${message}`
   );
 }
@@ -3108,9 +3028,13 @@ function cloneInstanceCall(
   x: string,
   options: FieldLookup = {}
 ): string | undefined {
+  const found = findClone(ctx, t, options);
+  return isFound(found) ? `${refText(ctx, found)}.clone(${x})` : undefined;
+}
+
+function findClone(ctx: MacroContext, t: ts.Type, options: FieldLookup): Found | Failure {
   const lookup = { inPlace: () => true, skipsStd: true, isCopy: true, ...options };
-  const found = fieldInstance(ctx, fieldTypeclassRef(STD_CLONE), t, lookup);
-  return found && `${refText(ctx, found)}.clone(${x})`;
+  return fieldInstance(ctx, fieldTypeclassRef(STD_CLONE), t, lookup);
 }
 
 /**
@@ -3143,14 +3067,11 @@ function cloneValue(g: CloneGen, t: ts.Type, x: string, path: string): string | 
  */
 function cloneWithNull(g: CloneGen, t: ts.Type, x: string, optional = false): string | undefined {
   const { ctx } = g;
-  const { base } = splitNullable(ctx, t);
   if (isHandledInPlace(ctx, t)) {
     const isWhole = ownRef(ctx, STD_CLONE, t, { optional, probe: true })?.besides === "undefined";
     return isWhole ? `${ownRef(ctx, STD_CLONE, t, { optional })!.ref}.clone(${x})` : undefined;
   }
-  const tc = fieldTypeclassRef(STD_CLONE);
-  const inPlace = () => fieldInstance(ctx, tc, base, { probe: true, skipsStd: true }) ?? true;
-  return cloneInstanceCall(g, t, x, { optional, inPlace });
+  return cloneInstanceCall(g, t, x, { optional });
 }
 
 /** {@link cloneValue} for a type that includes neither `null` nor `undefined`. */
@@ -3171,9 +3092,12 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
       ? cloneInstanceCall(g, t, x)
       : undefined;
   }
-  // Functions are shared, like Rc, if they have no instance.
-  if (isFunctionType(t) || isLibFunction(ctx, t))
-    return cloneInstanceCall(g, t, x, { isNew: true });
+  // Nothing in a function says what a copy of it is: only an instance can.
+  if (isFunctionType(t) || isLibFunction(ctx, t)) {
+    const found = findClone(ctx, t, { isNew: true, inPlace: () => false });
+    if (!isFound(found)) throw fieldFailure(found);
+    return `${refText(ctx, found)}.clone(${x})`;
+  }
 
   // Arrays and tuples: element-wise, through the element type's Clone.
   const elem = arrayElementType(ctx, t);
@@ -3224,7 +3148,7 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
       return fn === undefined ? `new Set(${x})` : `new Set(Array.from(${x}, ${fn}))`;
     }
     // Promise, Error, WeakMap, ...
-    warnByReference(g, t, "a type of TypeScript's own lib");
+    warnByReference(g, t, "a type of TypeScript's own lib", checker.typeToString(t));
     return undefined;
   }
 
@@ -3234,21 +3158,23 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
 
   const sym = t.aliasSymbol ?? t.symbol;
   if (sym && sym.flags & ts.SymbolFlags.Class) {
-    warnByReference(g, t, "a class");
+    warnByReference(g, t, "a class", sym.name, "@derive(Clone), or ");
     return undefined;
   }
   return cloneProduct(g, t, x, path);
 }
 
+/** Refuses a function without an instance among `types`, which the copy shares with the original. */
+function refuseFunctions(g: CloneGen, types: readonly ts.Type[], x: string, path: string): void {
+  for (const t of types) if (holdsFunction(g.ctx, t)) cloneValue(g, t, x, path);
+}
+
 /** Warns that a `t`, which is `what`, is shared by the copy and the original. */
-function warnByReference(g: CloneGen, t: ts.Type, what: string): void {
-  const type = g.ctx.typeChecker.typeToString(t);
-  const derive = what === "a class" ? "@derive(Clone), or " : "";
-  const name = what === "a class" ? t.symbol.name : type;
+function warnByReference(g: CloneGen, t: ts.Type, what: string, name: string, or = ""): void {
   cloneWarn(
     g,
-    `'${type}' is ${what} with no Clone instance in scope, so it is ` +
-      `copied by reference. Give it one (${derive}an @impl Clone<${name}>) to clone it.`
+    `'${g.ctx.typeChecker.typeToString(t)}' is ${what} with no Clone instance in scope, so it is ` +
+      `copied by reference. Give it one (${or}an @impl Clone<${name}>) to clone it.`
   );
 }
 
@@ -3278,6 +3204,7 @@ function cloneTuple(
       : null;
   if (fn === undefined) return `${x}.slice() as ${cast}`;
   if (fn === null) {
+    refuseFunctions(g, elems, x, path);
     cloneWarn(
       g,
       `a tuple with optional or rest elements of different types ('${checker.typeToString(t)}') ` +
@@ -3352,6 +3279,7 @@ function cloneUnion(g: CloneGen, t: ts.UnionType, x: string, path: string): stri
     const helper = cloneSumHelper(g, t, path);
     if (helper) return helperCall(g, helper, x);
   }
+  refuseFunctions(g, objs, x, path);
   cloneWarn(
     g,
     `values of type '${ctx.typeChecker.typeToString(t)}' (a union of object types with no ` +
@@ -3687,9 +3615,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     taken: identifiersOf(ctx.sourceFile),
     warned: new Set(),
   };
-  const { cloneGen } = deriveState;
-  deriveState.cloneGen = g;
-  try {
+  return withState(deriveState, { cloneGen: g }, () => {
     const root = types.self;
     if (meta.kind === "sum") {
       if (!root.isUnion()) return null;
@@ -3701,9 +3627,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     const helper = g.helperNames.get(root);
     const own = `(a: ${typeName}): ${typeName} { return ${expr}; }`;
     return cloneInstance(g, helper ? ownOrCall(g, helper, typeName) : own);
-  } finally {
-    deriveState.cloneGen = cloneGen;
-  }
+  });
 }
 
 /**
@@ -3742,7 +3666,7 @@ function freshHelpers(): Pick<
 
 /**
  * A `Clone` for a type inside a container that nothing fits: copies it as a field
- * of that type. Not for a function, which has no copy.
+ * of that type. Not for a function, which has no copy without an instance.
  */
 function cloneApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | undefined {
   const outer = deriveState.cloneGen;
@@ -3927,8 +3851,9 @@ const JSON_CONTAINERS: Partial<Record<string, "set" | "map" | "date">> = {
 
 /** Does a value of type `t` have a `toJSON` of its own, so that `JSON.stringify` calls that? */
 function writesItself(ctx: MacroContext, t: ts.Type): boolean {
-  const declarations = t.getProperty("toJSON")?.declarations ?? [];
-  return declarations.some((d) => !ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  const own = t.getProperty("toJSON");
+  const files = own ? declaringFiles(own) : [];
+  return files.some((file) => !ctx.program.isSourceFileDefaultLibrary(file));
 }
 
 /** The fields of `t` that a value has itself: `JSON.stringify` doesn't see a class's `get x()`. */
@@ -4261,22 +4186,14 @@ function jsonEntryLambda(
  * Effect's `Array`).
  */
 function builtinName(ctx: MacroContext, name: string): string {
-  let own = ownValues.get(ctx.sourceFile);
-  if (!own) {
-    const inScope = ctx.typeChecker.getSymbolsInScope(
-      ctx.sourceFile,
-      ts.SymbolFlags.Value | ts.SymbolFlags.Alias
-    );
-    const isOwn = (s: ts.Symbol): boolean =>
-      !s.declarations?.some((d) => ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
-    own = new Set(inScope.filter(isOwn).map((s) => s.name));
-    ownValues.set(ctx.sourceFile, own);
-  }
-  return own.has(name) ? `globalThis.${name}` : name;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const found = ctx.typeChecker.resolveName(name, ctx.sourceFile, meaning, false);
+  const isBuiltIn = !found || isFromLib(ctx, found);
+  return isBuiltIn ? name : `globalThis.${name}`;
 }
 
-/** The names that a file can use for values that lib doesn't declare. */
-const ownValues = new WeakMap<ts.SourceFile, Set<string>>();
+const isFromLib = (ctx: MacroContext, symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some((file) => ctx.program.isSourceFileDefaultLibrary(file));
 
 /** The code for `x`, a Set, Map, Date, array or tuple of type `t`. */
 function jsonContained(

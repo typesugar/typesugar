@@ -4,6 +4,7 @@ type Tags = Set<string>;
 interface Set2<A> { has(a: A): boolean }
 interface Money { cents: number }
 type Stock = Record<string, number>;
+type Rates = { [sku: string]: number };
 type Sku = string & { readonly __sku: unique symbol };
 enum Size { S, M }
 interface Goals {
@@ -13,6 +14,7 @@ interface Goals {
   d: Eq<Record<string, Date>>; // => eqRecord(eqDate)
   e: Eq<Stock>; // => eqRecord(eqNumber)
   f: Eq<{ [sku: string]: number }>; // => eqRecord(eqNumber)
+  f2: Eq<Rates>; // => eqRecord(eqNumber)
   g: Eq<Record<"x" | "y", number>>; // => eqRecord(eqNumber)
   h: Eq<string[]>; // => eqArray(eqString)
   i: Eq<Array<Set<string>>>; // => eqArray(eqSet(eqString))

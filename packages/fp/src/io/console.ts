@@ -97,14 +97,14 @@ export const Console = {
    * Read a line from stdin
    */
   readLine(): IO<string> {
-    // Only works in Node.js. `node:readline` is loaded with a dynamic import:
-    // a bare `require` is not defined in the ESM build.
     return IO.flatMap(
-      IO.fromPromise(() =>
-        typeof process === "undefined" || !process.stdin
-          ? Promise.reject(new Error("stdin not available"))
-          : import("node:readline")
-      ),
+      IO.delay(() => {
+        if (typeof process === "undefined" || !process.stdin) {
+          throw new Error("stdin not available");
+        }
+        // An import would be resolved by a bundler, which for a browser fails.
+        return process.getBuiltinModule("node:readline");
+      }),
       (readline) =>
         IO.async<string>((cb) => {
           const rl = readline.createInterface({

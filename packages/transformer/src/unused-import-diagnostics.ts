@@ -13,6 +13,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
+import { namespaceStatements, withoutUsedDirectives } from "@typesugar/core";
 import { macroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 
 /** "'X' is declared but its value is never read." */
@@ -47,12 +48,23 @@ export function captureMacroReferencedImports(
 }
 
 /**
+ * `diagnostics` without the "unused" errors about what the macros use: the import bindings in
+ * `referenced`, and a `@ts-expect-error` that is there for a macro's error.
+ */
+export function withoutUsedByMacros(
+  diagnostics: readonly ts.Diagnostic[],
+  referenced: ReadonlyMap<string, ReferencedImports>
+): ts.Diagnostic[] {
+  return withoutMacroReferencedImports(withoutUsedDirectives(diagnostics), referenced);
+}
+
+/**
  * `diagnostics` without the unused-import errors for bindings in
  * `referenced`. A TS6192 whose declaration has some referenced bindings and
  * some not becomes one TS6133 per binding nothing uses, as TypeScript reports
  * a declaration with only some bindings unused.
  */
-export function withoutMacroReferencedImports(
+function withoutMacroReferencedImports(
   diagnostics: readonly ts.Diagnostic[],
   referenced: ReadonlyMap<string, ReferencedImports>
 ): ts.Diagnostic[] {
@@ -103,9 +115,7 @@ function importBindingsAt(
   for (const stmt of statements) {
     if (start < stmt.getStart(file) || start >= stmt.end) continue;
     if (ts.isModuleDeclaration(stmt)) {
-      const { body } = stmt;
-      const inside = !body ? [] : ts.isModuleBlock(body) ? body.statements : [body];
-      return importBindingsAt(file, inside as readonly ts.Statement[], start, wholeDeclaration);
+      return importBindingsAt(file, namespaceStatements(stmt), start, wholeDeclaration);
     }
     if (ts.isImportEqualsDeclaration(stmt)) return [stmt.name];
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;

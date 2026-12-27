@@ -6,9 +6,13 @@ import { HashMap } from "./hash-map.js";
  * first of two equal elements. See `HashMap` for iteration and NaN.
  */
 export class HashSet<K> {
+  private readonly _eq: Eq<K>;
+  private readonly _hash: Hash<K>;
   private readonly _map: HashMap<K, true>;
 
   constructor(eq: Eq<K>, hash: Hash<K>) {
+    this._eq = eq;
+    this._hash = hash;
     this._map = new HashMap(eq, hash);
   }
 
@@ -43,6 +47,13 @@ export class HashSet<K> {
 
   forEach(fn: (value: K) => void): void {
     for (const k of this) fn(k);
+  }
+
+  /** A set with this one's `Eq` and `Hash` that holds `items` instead. */
+  withItems(items: Iterable<K>): HashSet<K> {
+    const result = new HashSet<K>(this._eq, this._hash);
+    for (const k of items) result.add(k);
+    return result;
   }
 
   toArray(): K[] {

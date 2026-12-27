@@ -19,41 +19,33 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import {
-  createCodePrinter,
-  config,
-  filterDiagnostics,
-  getDiagnosticSuppressionRules,
-  withoutUsedDirectives,
-  withKeptForms,
-  isProjectSource,
-} from "@typesugar/core";
-import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
-import { isJSDocTagAtLineStart, TS9013, type RawSourceMap } from "@typesugar/core";
+import { createCodePrinter, config, withKeptForms, isProjectSource } from "@typesugar/core";
+import { implTagOf, registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
+import { TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { filesWithDerivedValues } from "./derived-files.js";
+import type { ReferencedImports } from "./keep-imports.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
+import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
 import {
-  checkSource,
+  checkAsWritten,
+  errorsOfDiscardedCode,
   filterByRules,
   mapDeclarationErrors,
-  notReportedAsWritten,
-  onlyBlindSpots,
 } from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
   checkExpandedProgram,
   type DerivedCode,
   derivedCodeIn,
-  ensureTypeRewriteProviders,
   type ExpandedCheckFile,
   type HiddenDiagnostic,
   type OriginSpan,
@@ -295,11 +287,7 @@ export function droppedTags(
       const symbol = isAlias ? checker.getAliasedSymbol(exported) : exported;
       const declarations = symbol.declarations?.filter((d) => d.getSourceFile() === file) ?? [];
       const isInstance = declarations.some(
-        (d) =>
-          (ts.isVariableDeclaration(d) || ts.isFunctionDeclaration(d)) &&
-          ts
-            .getJSDocTags(ts.isVariableDeclaration(d) ? d.parent.parent : d)
-            .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag))
+        (d) => (ts.isVariableDeclaration(d) || ts.isFunctionDeclaration(d)) && implTagOf(d)
       );
       if (isInstance) names.push(prefix + exported.name);
       if (declarations.some(ts.isModuleDeclaration))
@@ -469,7 +457,7 @@ function emitProjectDeclarations(
       key,
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => filterByRules(ds, program),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
       makeProgram: (request) => (program7 = makeProgram(request)),
     });
     const diagnostics = [...ofLabels(), ...checked.diagnostics];
@@ -490,46 +478,34 @@ function emitProjectDeclarations(
     sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
   }
   const suppressed: HiddenDiagnostic[] = [];
-  if (getDiagnosticSuppressionRules().length > 0) {
-    // Filtered before the expansion below: register the @opaque types first.
-    ensureTypeRewriteProviders();
-    sourceDiagnostics = filterDiagnostics(
-      sourceDiagnostics,
-      program.getTypeChecker(),
-      (fn) => program.getSourceFile(fn),
-      { program },
-      (diagnostic, rule) => suppressed.push({ diagnostic, rule })
-    );
-  }
+  sourceDiagnostics = filterByRules(sourceDiagnostics, program, (diagnostic, rule) =>
+    suppressed.push({ diagnostic, rule })
+  );
 
   const derivedFiles = filesWithDerivedValues(program);
-  const expanded = expandProgramSources(program, transformerFactory);
-  const { diagnostics: asWritten, blindSpots } = checkSource({
+  const macroReferenced = new Map<string, ReferencedImports>();
+  const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
+    withoutUsedByMacros(ds, macroReferenced);
+  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const expanded = expandProgramSources(program, transformerFactory, { after });
+  const { written, fromExpansion } = checkAsWritten({
     program,
     host,
     rootNames: parsed.fileNames,
     expanded,
     derivedFiles,
-    reported: withoutUsedDirectives(sourceDiagnostics),
+    reported: tidy(sourceDiagnostics),
     suppressed,
-    tidy: withoutUsedDirectives,
+    tidy,
+    macroDiagnostics,
+    texts,
   });
-  const writtenTs = texts.diagnostics(asWritten);
-  const diagnostics = [...ofLabels(), ...writtenTs, ...texts.diagnostics(macroDiagnostics)];
-  if (blindSpots.files.size > 0) {
-    // As `check`: what the rules hid, and `@impl` instances, are checked in the expansion.
-    const checked = checkExpandedProgram({
-      program,
-      host,
-      rootNames: parsed.fileNames,
-      options: jsOptions,
-      expanded,
-      key,
-      written: (k) => texts.of(k),
-      ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
-    });
-    diagnostics.push(...notReportedAsWritten(writtenTs, checked.diagnostics));
-  }
+  const diagnostics = [
+    ...ofLabels(),
+    ...written,
+    ...texts.diagnostics(macroDiagnostics),
+    ...fromExpansion,
+  ];
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;
   const emitted = emitExpandedDeclarations({

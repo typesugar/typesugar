@@ -43,11 +43,16 @@ export function assignmentTargets(node: ts.Node): ts.Expression[] {
 
 /** Is `node`, an expression of the source, one of the {@link assignmentTargets} of what it is in? */
 export function isWriteTarget(node: ts.Expression): boolean {
+  return writeOf(node) !== undefined;
+}
+
+/** What `node`, an expression of the source, is one of the {@link assignmentTargets} of. */
+export function writeOf(node: ts.Expression): ts.Node | undefined {
   for (let by: ts.Node = node.parent; by && !ts.isFunctionLike(by); by = by.parent) {
     const targets = assignmentTargets(by);
-    if (targets.length > 0) return targets.includes(node);
+    if (targets.length > 0) return targets.includes(node) ? by : undefined;
   }
-  return false;
+  return undefined;
 }
 
 function collect(target: ts.Expression, out: ts.Expression[]): void {

@@ -210,9 +210,12 @@ describe("multiple @op tags per method", () => {
     `}`,
   ].join("\n");
 
-  function program(): { program: ts.Program; members: Map<string, ts.TypeElement> } {
+  function program(source = SOURCE): {
+    program: ts.Program;
+    members: Map<string, ts.TypeElement>;
+  } {
     const fileName = "/virtual/same.ts";
-    const sf = ts.createSourceFile(fileName, SOURCE, ts.ScriptTarget.ES2020, true);
+    const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true);
     const host = ts.createCompilerHost({});
     const getSourceFile = host.getSourceFile.bind(host);
     host.getSourceFile = (name, ...rest) => (name === fileName ? sf : getSourceFile(name, ...rest));
@@ -249,6 +252,17 @@ describe("multiple @op tags per method", () => {
     const same = info.def!.methods.find((m) => m.name === "same")!;
     expect(same.operatorSymbol).toBe("===");
     expect(same.operatorSymbols).toEqual(["===", "=="]);
+  });
+
+  it.each([
+    ["/** @typeclass */", true],
+    ["/** Equality. @typeclass */", true],
+    ["/** @see@typeclass */", true],
+    ["/**\n * ```Same<A>``` compares.\n * @typeclass\n */", true],
+    ["/** What a `@typeclass` has. */", false],
+  ])("the typeclass index reads the interface below %j: %s", (comment, isRead) => {
+    const { program: prog } = program(SOURCE.replace("/** @typeclass */", comment));
+    expect(getOpMapForTypeclass(prog, "Same")?.def !== undefined).toBe(isRead);
   });
 
   it("operator candidates resolve both spellings to the same method", () => {

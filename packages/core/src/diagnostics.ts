@@ -312,8 +312,10 @@ Possible causes:
    A note names it
 3. There is an instance for the container, but none for what is in it:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
-4. Auto-derivation failed (e.g., a field lacks a required instance)
-5. The type is opaque or from a library without typeclass support
+4. There is an instance only for a union that the type is a part of:
+   \`Eq<string | number>\` isn't an \`Eq<string>\`
+5. Auto-derivation failed (e.g., a field lacks a required instance)
+6. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
@@ -664,7 +666,7 @@ export const TS9054: DiagnosticDescriptor = {
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
   explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
-upgrade only, and goes in a later release. There are three reasons for it.
+upgrade only, and goes in a later release. There are four reasons for it.
 
 1. A value has no \`@impl\` tag. In 0.5 its type was enough. Now nothing uses it by
 itself, and the code gets another instance, or none:
@@ -700,6 +702,13 @@ instance, or declare another one in the file, as the help shows.
 
 With an instance of \`Json\`, the stored form changes too: JSON that an earlier
 version wrote may no longer be read back.
+
+4. A method call runs something else. \`x.m()\` and \`extend(x).m()\` now run the instance
+that \`summon\` gives. In 0.5, \`x.m()\` ran the first import with a long tag, such as
+\`/** @impl Show<P> */\`, also one for a wider type. If no instance fits now and the
+value has the method itself, as a \`Record<string, any>\` can, that is called. To call
+the value's own method where an instance has one too, write \`x["m"]()\`. An imported
+function \`m\` can also be what ran before, or what runs now: to call it, write \`m(x)\`.
 
 It doesn't warn where 0.5 found no instance and derived one in place, which was
 TS9009. If one in scope fits now, that one is used.`,
@@ -1794,8 +1803,9 @@ Reasons:
   instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
   reported outside a function, where it runs once.
-- The function is imported: only a function declared in the same file is
-  specialized, since its body could use helpers private to its own module.
+- The function is declared in another file: only a function of the file with
+  the call is specialized, since its body could use helpers private to its
+  own module.
 - The call is written as a method (xs.sortedBy(numberOrd), an extension). For a
   hot path, declare the function in the same file and call it:
   sortedBy(xs, numberOrd).

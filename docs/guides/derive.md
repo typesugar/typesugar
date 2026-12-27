@@ -459,7 +459,9 @@ interface User {
 - **An element** is looked up where a field of its type is. `Json`, `Debug`, `Ord`, `Hash` and `Show` don't use an instance for an object, so they don't use one for the elements of a `Money[]` either.
 - **`Json` changes what is stored.** With a `Json<string>` of your own in scope, a derived `Json` writes its strings with it.
 - **`Eq` and `Hash` have to agree.** With `caseless` and no matching `Hash<string>`, deriving both gives [TS9109](/errors/TS9109).
-- **Declare the instance above the type** if the file uses the derived instance while it loads. [TS9054](/errors/TS9054#an-instance-below-the-type) says so when it stands below.
+- **Declare the instance above the type** if the file uses the derived instance while it loads. [Below it](#an-instance-below-the-type), the use throws.
+
+<!-- remove-in 0.7.0: the next paragraph -->
 
 typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.
 
@@ -491,6 +493,28 @@ Methods and classes count too:
 - **A class** is itself only, also inside another type: it is served by an instance for that class, and not by one for another class with the same fields. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
 
 `Clone` looks up its fields in the same way, and [copies those that have no instance](#clone-—-field-wise-copy). `summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves).
+
+### An Instance Below the Type
+
+The derived code reads the instance when it is called. Called while the file loads, before the instance is declared, it throws `Cannot access 'caseless' before initialization`:
+
+```typescript
+import type { Eq } from "typesugar";
+
+/** @derive(Eq) */
+interface User {
+  name: string;
+}
+const same = User.Eq.equals({ name: "a" }, { name: "A" }); // runs while the file loads
+
+/** @impl */
+const caseless: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+```
+
+Declare `caseless` above the type.
 
 ## Types a Derive Refuses
 
@@ -665,7 +689,7 @@ export interface Cart {
 }
 ```
 
-`summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in one that imports `Shop`. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance.
+`summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in others. A file that gets a `Shop.Item` from a function doesn't have to import `Shop` for that. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance: the error says what to export.
 
 `import Item = Shop.Item;` gives the type and its companion a shorter name. Inside `Shop`, `Item` is the companion, so don't give a constant or function of the file the same name.
 
@@ -687,6 +711,47 @@ Money.Eq.equals({ cents: 1 }, { cents: 1 }); // true
 ```
 
 `export default Money;` on a line of its own does the same, and so does `export = Money` in CommonJS. In the output, the default export is a statement of its own, `export { Money as default };`, because TypeScript doesn't merge a namespace with a declaration that is the default export.
+
+## Values Made from a Derived One
+
+The macros run before a companion or a constructor has a type: give what you make from one a type before you use an operator or an extension on it:
+
+```typescript
+import type { Destructure, Semigroup } from "@typesugar/std";
+import "@typesugar/std/syntax/semigroup/ops";
+
+/** @derive(Semigroup, Destructure) */
+interface Point {
+  x: number;
+}
+
+const a: Point = Point(1);
+const b: Point = Point(2);
+a + b; // { x: 3 }
+
+Point(1) + Point(2); // an error, which says to write the two lines above
+```
+
+`typesugar check` and `build` report such a use, because it would throw or give a wrong value:
+
+| Without a type on the value                                         | Why it is an error                                     |
+| ------------------------------------------------------------------- | ------------------------------------------------------ |
+| `Point(1) < Point(2)`, `Point(1).norm()`                            | The operator or the extension stays as written         |
+| `pick(Size(1)) === pick(Size(2))`, where `pick` has overloads       | It gets the instance of the first overload's type      |
+| `a === points.find((p) => p.x > 5)`, where `points` is `[Point(1)]` | The operator has no test for the value that is missing |
+
+TypeScript takes a variable of a union type as the variant that was last assigned to it. So after `const shape: Shape = Circle("circle", 1)`, where only `Shape` derives `Eq`, `shape.equals(other)` is an error (TS2339). Write `extend(shape).equals(other)`, or `shape === other` with the operators.
+
+Some uses aren't found yet, so give these values a type too:
+
+- an operator on a name that a comprehension or a `match` arm gives such a value: `x === a` after `x << Promise.resolve(Point(1))`
+- arrays of two types for one `= implicit()` parameter: `isSame([a], [pick(Size(2))])`
+- a derived field whose type is taken from such a value: `interface Box { size: typeof x }` after `const x = pick(Size(1))`
+- a `match` on such a value that leaves out a variant, which throws at that variant
+
+The editor doesn't report an operator that stays as written, and has a warning for an extension that does.
+
+The companion is a value with the name of the type. Another value of that name beside it (`const Point = 1`, an imported `Point`) is an error. It also hides one from further out: with a derived `Map`, `new Map()` in that file is an error, and `new globalThis.Map()` is the global one.
 
 ## See Expanded Code
 

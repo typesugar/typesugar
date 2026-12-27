@@ -16,8 +16,10 @@ import {
   isInOptedOutScope,
   isProjectSource,
   isUnchecked,
+  notedFor,
   rewrittenArgumentCount,
   skipWrappers,
+  symbolsAtLocations,
 } from "@typesugar/core";
 import {
   findImportedExtensionMatches,
@@ -48,6 +50,7 @@ export interface LeftAsMethod extends ts.Diagnostic {
 }
 
 const TYPE_COMES_LATER = "the value's type is known only once the code before it has been expanded";
+const ANNOTATE_IT = "Give the value a type annotation, or put it in a variable that has one.";
 
 /** `d`, about a call of the extension `name` that is left as a method, with what to write. */
 export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
@@ -60,10 +63,12 @@ export function leftAsMethod(d: ts.Diagnostic, name: string): LeftAsMethod {
 type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
 
 /**
- * An error for each operator of `written.file` that the macros would have rewritten in another way
- * with the types of `derived`: the same file with what the derives make in it, which they don't have.
- * They left `V(1) + V(2)` and `V(1) < V(2)` as they are, and TypeScript says nothing of the second.
- * And `V(1)` is `any` to them: it fits as an operand of any type, and as an argument of any overload.
+ * An error for each operator of `written.file` that the macros left, and wouldn't have with the types
+ * of `derived`: the same file with what the derives make in it, which they don't have. `V(1)` is `any`
+ * to them, so `V(1) + V(2)` and `V(1) < V(2)` stay as they are, and TypeScript says nothing of the
+ * second.
+ *
+ * Whether one that they rewrote is right is told by TypeScript, which checks the call in the expansion.
  */
 export function leftOperators(
   written: { readonly program: ts.Program; readonly file: ts.SourceFile },
@@ -89,17 +94,13 @@ export function leftOperators(
   const left = operationsIn(file).flatMap((operation, i) => {
     const typeclass = typeclassOf(typed[i]);
     const asWritten = typeclassAsWritten?.(operation);
-    // Rewritten as it should be, or reported by the rewrite with the right type.
-    if (!typeclass || (asWritten && asWritten.calls === typeclass.calls)) return [];
+    if (!typeclass || (asWritten && (asWritten.isCall || !typeclass.isCall))) return [];
     return [{ operation, ...typeclass }];
   });
   const checker = derived.program.getTypeChecker();
   // As TypeScript does: `number`, not `5`.
   const nameOf = (type: ts.Type) => checker.typeToString(checker.getBaseTypeOfLiteralType(type));
-  const advice =
-    `typesugar couldn't call the right instance's method for this operator: ${TYPE_COMES_LATER}. Give ` +
-    `the value a type annotation, or put it in a variable that has one.`;
-  return left.flatMap(({ operation, operands, calls }) => {
+  return left.flatMap(({ operation, operands, isCall }) => {
     const isBinary = ts.isBinaryExpression(operation);
     // Of `a + b + c`, the inner one says it.
     const parts: ts.Node[] = isBinary
@@ -119,9 +120,25 @@ export function leftOperators(
         `Operator '${ts.tokenToString(operator)}' cannot be applied to ` +
         `type${isBinary ? "s" : ""} ${types}.`,
     };
-    // With an annotation too, `a + W(2)` would be an error.
-    return [calls ? withAdvice(error, advice) : error];
+    // With an annotation too, `W(1) + 5` would be an error.
+    return [isCall ? withOperatorAdvice(error) : error];
   });
+}
+
+/** `d`, about an operator that isn't rewritten as the types of its operands say, with what to write. */
+export function withOperatorAdvice(d: ts.Diagnostic): ts.Diagnostic {
+  return withAdvice(
+    d,
+    `typesugar couldn't call the right instance's method for this operator: ${TYPE_COMES_LATER}. ${ANNOTATE_IT}`
+  );
+}
+
+/** `d`, about a call for which the macros took the instance of another type, with what to write. */
+export function withInstanceAdvice(d: ts.Diagnostic): ts.Diagnostic {
+  return withAdvice(
+    d,
+    `typesugar took the instance of another type here: ${TYPE_COMES_LATER}. ${ANNOTATE_IT}`
+  );
 }
 
 function withAdvice(d: ts.Diagnostic, advice: string): ts.Diagnostic {
@@ -148,19 +165,38 @@ export function leftGlobalCalls(params: {
   const found: LeftAsMethod[] = [];
   for (const file of B.getSourceFiles()) {
     if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
+    // Whether it has a call to look at. What is reported about one can rest on other errors.
+    const hasNone = notedFor<true>(B)("no methods of a declare global", file.fileName);
+    if (hasNone.last) continue;
+    let hasCall = false;
+    const calls: { node: ts.CallExpression; callee: ts.PropertyAccessExpression }[] = [];
     const sourceFile = A.getSourceFile(file.fileName);
     if (!sourceFile || isUnchecked(sourceFile, A.getCompilerOptions())) continue;
     // The expansion asked the same, and says what failed.
     const warn = () => {};
     const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };
     const expanded = { checker, program: B, sourceFile: file, warn };
+    const named = new Map<string, boolean>();
+    /** Few names are an extension's. That is asked first, as each method is a question to the checker. */
+    const canBeLeft = (name: string): boolean => {
+      const known = named.get(name);
+      if (known !== undefined) return known;
+      const can = hasExtensionNamed(written, name);
+      named.set(name, can);
+      return can;
+    };
     forEachDescendant(file, (node) => {
       if (!ts.isCallExpression(node)) return;
       const callee = skipWrappers(node.expression);
       if (!ts.isPropertyAccessExpression(callee)) return;
+      if (canBeLeft(callee.name.text)) calls.push({ node, callee });
+    });
+    const names = calls.map(({ callee }) => callee.name);
+    symbolsAtLocations(checker, names).forEach((method, i) => {
+      const { node, callee } = calls[i];
       const { name, expression: value } = callee;
-      const method = checker.getSymbolAtLocation(name);
       if (!method || !isGlobalAugmentationStub(method)) return;
+      hasCall = true;
 
       const type = checker.getNonNullableType(checker.getTypeAtLocation(value));
       const isFor = (count?: number) =>
@@ -172,7 +208,6 @@ export function leftGlobalCalls(params: {
         return signatures.some((sig) => acceptsArgumentCount(sig, node.arguments.length));
       };
       if (!isFor(rewrittenArgumentCount(node)) && (isMethods() || !isFor())) return;
-      if (!hasExtensionNamed(written, name.text)) return;
       const { tracker } = operatorActivation(B, file);
       if (isInOptedOutScope(file, node, tracker, "extensions")) return;
       const isSaid = ({ file: at, start, length = 0, code }: ts.Diagnostic) =>
@@ -189,6 +224,7 @@ export function leftGlobalCalls(params: {
       const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
       found.push(leftAsMethod(error, name.text));
     });
+    if (!hasCall) hasNone.last = true;
   }
   return found;
 }

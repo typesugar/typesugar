@@ -10,7 +10,11 @@ import * as ts from "typescript";
 import { isProjectSource, type RawSourceMap } from "@typesugar/core";
 import { FunctionCalls, type WrittenFile } from "@typesugar/transformer-core";
 import type { PreprocessDiagnostic } from "./arrow-comprehension-preprocess.js";
-import { labelExpressionSyntaxOf, rewriteLabeledText } from "./label-expression-gate.js";
+import {
+  labelExpressionSyntaxOf,
+  mayHaveLabelExpression,
+  rewriteLabeledText,
+} from "./label-expression-gate.js";
 import type { LabelExpressionSyntax } from "./label-expression-gate.js";
 import { loadMacroPackages } from "./macro-loader.js";
 import { createPositionMapper, type PositionMapper } from "./position-mapper.js";
@@ -41,64 +45,96 @@ export interface RewrittenProgram {
   readonly rewrites: TextRewrites;
 }
 
-const isRewritten = ({ source, original }: TextRewrite): boolean => source !== original;
+/** The rewrite of a file's labels, and the labels that it is of. */
+interface LabelRewrite extends TextRewrite {
+  readonly syntax: LabelExpressionSyntax;
+}
 
-/** Both rewrites of `program`'s files: the last program, and what was done to each file. */
+type LabelRewrites = ReadonlyMap<string, LabelRewrite>;
+
+/**
+ * Both rewrites of `program`'s files: the last program, and what was done to each file.
+ * `labels` go to the next call as `known`, by `watch`, whose program then has their texts already.
+ */
 export function rewriteProgramTexts(
   program: ts.Program,
   resolve: (fileName: string) => string,
   rebuild: Rebuild,
-  verbose?: boolean
-): RewrittenProgram {
-  const labels = rewriteProgramLabelExpressions(program, resolve, rebuild, verbose);
+  verbose?: boolean,
+  known?: LabelRewrites
+): RewrittenProgram & { readonly labels: LabelRewrites } {
+  const labels = rewriteProgramLabelExpressions(program, resolve, rebuild, verbose, known);
   const calls = writeProgramCalls(labels.program, resolve, labels.rewrites, rebuild, verbose);
-  return { program: calls.program, rewrites: new Map([...labels.rewrites, ...calls.rewrites]) };
+  return {
+    program: calls.program,
+    rewrites: new Map([...labels.rewrites, ...calls.rewrites]),
+    labels: labels.rewrites,
+  };
 }
 
 /**
  * Rewrites every source file of `program` that uses a label it imports in expression
- * position. An import below a block in a template only shows in the program with the
- * rewritten text, so this goes on until none has a new file.
+ * position. An import or export below a block in a template only shows in the program with the
+ * rewritten text, and can give a file other labels, so this goes on until no text changes.
  */
 function rewriteProgramLabelExpressions(
   program: ts.Program,
   resolve: (fileName: string) => string,
   rebuild: Rebuild,
-  verbose?: boolean
-): RewrittenProgram {
-  const rewrites = new Map<string, TextRewrite>();
-  const seen = new Set<string>();
-  for (;;) {
-    const found = new Map<string, TextRewrite>();
+  verbose?: boolean,
+  known: LabelRewrites = new Map()
+): RewrittenProgram & { readonly rewrites: LabelRewrites } {
+  const given = new Set<string>();
+  for (let last = known; ; ) {
+    let isPrepared = false;
+    const rewrites = new Map<string, LabelRewrite>();
+    const found = new Map<string, LabelRewrite>();
     for (const sf of program.getSourceFiles()) {
       if (!isProjectSource(program, sf)) continue;
       const resolved = resolve(sf.fileName);
-      if (seen.has(resolved)) continue;
-      seen.add(resolved);
-      const syntax = labelExpressionSyntaxOf(sf, program, verbose);
-      const rw = rewriteLabelExpressions(sf.text, sf.fileName, syntax);
-      if (rw) found.set(resolved, rw);
+      let rewrite = last.get(resolved);
+      if (rewrite?.source !== sf.text) rewrite = undefined;
+      if (!rewrite && !mayHaveLabelExpression(program, sf)) continue;
+      // All of the program's: a label can come through a file that alone imports its package.
+      if (!isPrepared) loadMacroPackages(program, verbose);
+      isPrepared = true;
+      const text = rewrite?.original ?? sf.text;
+      const syntax = labelExpressionSyntaxOf(sf, program, verbose, text);
+      if (!rewrite || !isSameSyntax(syntax, rewrite.syntax)) {
+        const next = rewriteLabelExpressions(text, sf.fileName, syntax);
+        const id = `${resolved}\0${next.source}`;
+        // An import that only one of two texts shows could take the file back and forth for ever.
+        if (!rewrite || !given.has(id)) {
+          rewrite = next;
+          if (next.source !== sf.text) found.set(resolved, next);
+          given.add(id);
+        }
+      }
+      rewrites.set(resolved, rewrite);
     }
-    for (const [resolved, rw] of found) rewrites.set(resolved, rw);
-    if (![...found.values()].some(isRewritten)) return { program, rewrites };
+    if (found.size === 0) return { program, rewrites };
     program = rebuild(found, program);
+    // With those of files that this program lacked: the next can have them, with the texts served.
+    last = new Map([...last, ...rewrites]);
   }
 }
 
-/**
- * One file's rewrite for the labels of `syntax` (labelExpressionSyntaxOf),
- * or undefined when the rewrite changes nothing and reports nothing. `watch`
- * calls this per file read, as it serves the text.
- */
-export function rewriteLabelExpressions(
+const isSameSyntax = (a: LabelExpressionSyntax, b: LabelExpressionSyntax): boolean =>
+  a.size === b.size &&
+  [...a].every(([label, after]) => {
+    const others = b.get(label);
+    return others?.size === after.size && [...after].every((l) => others.has(l));
+  });
+
+/** One file's rewrite for the labels of `syntax` (labelExpressionSyntaxOf). */
+function rewriteLabelExpressions(
   text: string,
   fileName: string,
   syntax: LabelExpressionSyntax
-): TextRewrite | undefined {
-  const { changed, source, sourceMap, diagnostics } = rewriteLabeledText(text, fileName, syntax);
-  if (!changed && diagnostics.length === 0) return undefined;
+): LabelRewrite {
+  const { source, sourceMap, diagnostics } = rewriteLabeledText(text, fileName, syntax);
   const mapper = createPositionMapper(sourceMap ?? null, text, source);
-  return { original: text, source, mapper, map: sourceMap ?? null, diagnostics };
+  return { original: text, source, mapper, map: sourceMap ?? null, diagnostics, syntax };
 }
 
 /**
@@ -109,7 +145,7 @@ export function rewriteLabelExpressions(
 export function writeProgramCalls(
   program: ts.Program,
   resolve: (fileName: string) => string,
-  labels: Pick<TextRewrites, "get">,
+  labels: TextRewrites,
   rebuild: Rebuild,
   verbose?: boolean
 ): RewrittenProgram {
@@ -164,27 +200,26 @@ interface ReleasingHost extends ts.CompilerHost {
   onReleaseOldSourceFile?(file: ts.SourceFile, ...rest: unknown[]): void;
 }
 
-/** The files with the texts of `writeProgramCalls`, for the programs of `watch`. */
+/**
+ * The files with the texts of `rewriteProgramTexts`, for the programs of `watch`. The same text in
+ * place of the same file of the host's is the same file as a cycle before, by which the next one
+ * knows that nothing changed in it. The host makes its own anew when it is to be parsed otherwise.
+ */
 export class WrittenFiles {
-  /**
-   * The file of each text that was asked for since the last `releasing`, and those from before it.
-   * A chain of calls takes a round for each link, so a file has several texts in one go. The same
-   * text has to give the same file the next time: the builder keeps the errors of a file whose text
-   * hasn't changed, and they point to the file.
-   */
-  private files = new Map<string, ts.SourceFile>();
-  private before = new Map<string, ts.SourceFile>();
+  /** Of this cycle and the last, by `key`: a file can have a text with its labels and one with its calls too. */
+  private files = new Map<string, ts.SourceFile[]>();
+  private lastFiles = new Map<string, ts.SourceFile[]>();
   /** The host's own file, by the one that a program has in its place. */
   private readonly ownFiles = new WeakMap<ts.SourceFile, ts.SourceFile>();
 
   constructor(private readonly key: (fileName: string) => string) {}
 
   /**
-   * `host` for the first program of a cycle of `watch`, which stops watching a file of its own once
-   * a program has gone on without it.
+   * `host` for the first program of a cycle. It stops watching a file of its own once a program
+   * has gone on without it.
    */
-  releasing(host: ReleasingHost): ReleasingHost {
-    this.before = this.files;
+  begin(host: ReleasingHost): ReleasingHost {
+    this.lastFiles = this.files;
     this.files = new Map();
     return {
       ...host,
@@ -193,22 +228,27 @@ export class WrittenFiles {
     };
   }
 
-  /** `host`, with `texts` in place of those that it reads. */
-  serving(host: ts.CompilerHost, texts: ReadonlyMap<string, string>): ts.CompilerHost {
-    const { files, before } = this;
+  /** `host`, with the files of `rewrites` in place of those that it reads, where they are of the same text. */
+  serving(host: ts.CompilerHost, rewrites: TextRewrites): ts.CompilerHost {
     const written = (own: ts.SourceFile, options: Parameters<typeof host.getSourceFile>[1]) => {
       const key = this.key(own.fileName);
-      const text = texts.get(key);
-      if (text === undefined) return own;
-      const at = `${key}\0${text}`;
-      let file = files.get(at) ?? before.get(at);
+      const rewrite = rewrites.get(key);
+      if (!rewrite || rewrite.original !== own.text) return own;
+      const text = rewrite.source;
+      if (text === own.text) return own;
+      const isSame = (f: ts.SourceFile): boolean => f.text === text && this.ownFiles.get(f) === own;
+      const files = this.files.get(key) ?? [];
+      let file = files.find(isSame);
       if (!file) {
-        file = ts.createSourceFile(own.fileName, text, options, true);
-        // By which the builder knows a file that has changed.
-        Object.assign(file, { version: ts.sys.createHash?.(text) ?? text });
+        file = this.lastFiles.get(key)?.find(isSame);
+        if (!file) {
+          file = ts.createSourceFile(own.fileName, text, options, true);
+          // By which the builder knows a file that has changed.
+          Object.assign(file, { version: ts.sys.createHash?.(text) ?? text });
+          this.ownFiles.set(file, own);
+        }
+        this.files.set(key, [...files, file]);
       }
-      files.set(at, file);
-      this.ownFiles.set(file, own);
       return file;
     };
     const { getSourceFileByPath: byPath } = host;

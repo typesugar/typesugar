@@ -276,7 +276,7 @@ export const found: Id = at;
       expect(read(dir, "out/index.js")).toContain("export const one = 1;");
     });
 
-    it("what `validate<T>()` gives is a ValidatedNel, and not the object that is one at run time", () => {
+    it("what `validate<T>()` gives has its declared type, and not that of the code it becomes", () => {
       const dir = makeProject(
         { declaration: true, outDir: "out" },
         {
@@ -289,9 +289,7 @@ export const isUser = is<User>();
       );
       expect(runCli(["build"], dir)).toEqual({ status: 0, output: "" });
       const dts = read(dir, "out/index.d.ts");
-      expect(dts).toMatch(
-        /checkUser: \(value: unknown\) => .*ValidatedNel<.*ValidationError, User>;/
-      );
+      expect(dts).toContain('checkUser: import("@typesugar/validate").StandardValidator<User>;');
       expect(dts).toContain("isUser: (value: unknown) => value is User;");
     });
 
@@ -398,6 +396,29 @@ export const isUser = is<User>();
       expect(result.diagnostics.map((d) => d.code)).toEqual([2322]);
       expect(result.files).toEqual([]);
       expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
+    });
+
+    it("returns none for an import that only the expansion uses", () => {
+      const dir = makeProject(
+        { outDir: "out", noUnusedLocals: true },
+        {
+          "src/point.ts": `import type { Eq } from "typesugar";
+export interface Point { x: number }
+/** @impl Eq<Point> */
+export const eqPoint: Eq<Point> = {
+  equals: (a, b) => a.x === b.x,
+  notEquals: (a, b) => a.x !== b.x,
+};
+`,
+          "src/index.ts": `import { summon, type Eq } from "typesugar";
+import { eqPoint, type Point } from "./point.js";
+export const eq = summon<Eq<Point>>();
+`,
+        }
+      );
+      const { diagnostics, files } = emitDeclarations({ cwd: dir });
+      expect(diagnostics).toEqual([]);
+      expect(files).toHaveLength(2);
     });
 
     it("returns errors that only the expansion shows", () => {

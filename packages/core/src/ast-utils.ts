@@ -10,19 +10,51 @@ import type { MacroContext } from "./types.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
-// hasExportModifier — Check for `export` keyword on a node
+// hasModifier — Check for a keyword like `export` or `static` on a node
 // =============================================================================
+
+/** Does `node` have the modifier `kind`? */
+export function hasModifier(node: ts.Node, kind: ts.ModifierSyntaxKind): boolean {
+  return ts.canHaveModifiers(node) && !!node.modifiers?.some((m) => m.kind === kind);
+}
+
+/** Does `node` have an `export` modifier? */
+export function hasExportModifier(node: ts.Node): boolean {
+  return hasModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+// =============================================================================
+// Namespaces
+// =============================================================================
+
+/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
+export function namespaceStatements({ body }: ts.ModuleDeclaration): readonly ts.Statement[] {
+  if (!body) return [];
+  return ts.isModuleBlock(body) ? body.statements : [body as ts.NamespaceDeclaration];
+}
 
 /**
- * Check if a node has an `export` modifier.
+ * Is `namespace` in the JavaScript? One of types only isn't, and one of `const enum`s only if they
+ * are kept ({@link preservesConstEnums}).
  */
-export function hasExportModifier(node: ts.Node): boolean {
-  return (
-    ts.canHaveModifiers(node) &&
-    ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true
-  );
+export function isInstantiatedModule(
+  namespace: ts.ModuleDeclaration,
+  preserveConstEnums: boolean
+): boolean {
+  // TypeScript's own answer, which its types don't have.
+  const internal = ts as unknown as { isInstantiatedModule: typeof isInstantiatedModule };
+  return internal.isInstantiatedModule(namespace, preserveConstEnums);
+}
+
+/** Does TypeScript write a `const enum` into the JavaScript under these options? */
+export function preservesConstEnums(options: ts.CompilerOptions): boolean {
+  const internal = ts as unknown as {
+    shouldPreserveConstEnums(options: ts.CompilerOptions): boolean;
+  };
+  return internal.shouldPreserveConstEnums(options);
 }
 
 // =============================================================================
@@ -139,8 +171,7 @@ export function isSyntheticNode(node: ts.Node): boolean {
 export function isInDeclaration(node: ts.Node): boolean {
   if (ts.isSourceFile(node)) return node.isDeclarationFile;
   const isDeclared =
-    ts.isModuleDeclaration(node) &&
-    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+    ts.isModuleDeclaration(node) && hasModifier(node, ts.SyntaxKind.DeclareKeyword);
   return isDeclared || (node.parent !== undefined && isInDeclaration(node.parent));
 }
 
@@ -328,6 +359,15 @@ const freshNodeArrays = ((
 }) as ts.NodesVisitor;
 
 /**
+ * The `=` of `({ b = 1 } = o)`: `visitEachChild` doesn't visit it, and hands the original's on to the
+ * copy, where it would be stripped for both.
+ */
+function copyEqualsToken(clone: ts.Node, copy: <T extends ts.Node>(node: T) => T): void {
+  if (!ts.isShorthandPropertyAssignment(clone) || !clone.equalsToken) return;
+  (clone as { equalsToken?: ts.EqualsToken }).equalsToken = copy(clone.equalsToken);
+}
+
+/**
  * Deep-clone an AST subtree into fresh synthetic nodes (pos/end -1, comment
  * ranges cleared).
  *
@@ -353,6 +393,7 @@ export function cloneNodeDeep<T extends ts.Node>(node: T): T {
     // NodeFactory typings.
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneNodeDeep);
   ts.setTextRange(clone, { pos: -1, end: -1 });
   ts.setCommentRange(clone, { pos: -1, end: -1 });
   ts.setSyntheticLeadingComments(clone, undefined);
@@ -385,6 +426,7 @@ function cloneKeepingOriginal<T extends ts.Node>(node: T): T {
   if (clone === node) {
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneKeepingOriginal);
   ts.setOriginalNode(clone, node);
   return clone;
 }
@@ -807,6 +849,51 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   return jsDocTagPosition(tag) === "line start";
 }
 
+/** Asks about the text of a file, once for each `word`: programs share files, and all ask the same. */
+function askingText(
+  find: (text: string, word: string) => boolean
+): (file: ts.SourceFile, word: string) => boolean {
+  const byFile = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+  return (file, word) => {
+    const known = getOrCreateWeak(byFile, file, () => new Map<string, boolean>());
+    let answer = known.get(word);
+    if (answer === undefined) known.set(word, (answer = find(file.text, word)));
+    return answer;
+  };
+}
+
+/**
+ * Is `word` anywhere in the file's text? Ask it before `file.statements`, for which a declaration
+ * file may have to be parsed (PEP-072).
+ */
+export const mentions = askingText((text, word) => text.includes(word));
+
+/**
+ * Can `file` have `tag` ("@opaque") at a real tag position ({@link isJSDocTagAtLineStart})? Only
+ * its text is read, as for {@link mentions}. It can be true of a file without one: in a string, or in a fenced example.
+ */
+export const mayHaveTag: (file: ts.SourceFile, tag: `@${string}`) => boolean = askingText(findsTag);
+
+function findsTag(text: string, tag: string): boolean {
+  for (let at = text.indexOf(tag); at >= 0; at = text.indexOf(tag, at + 1)) {
+    const before = text.slice(text.lastIndexOf("\n", at) + 1, at);
+    if (/^[ \t]*\*?[ \t]*$/.test(before)) return true;
+    // On the line that opens the comment, which isn't itself in one. (After a `*` that is a
+    // product, TypeScript gives the comment to no declaration.)
+    if (/\/\*\*[ \t]*$/.test(before) && !isInCommentLine(before)) return true;
+  }
+  return false;
+}
+
+/**
+ * Is what comes after `before`, the start of its line, in a comment that the line starts in or goes
+ * on with? Of a declaration file only: in other code, a `*` there can be a product. (That of
+ * `import * as x` can start a line in both.)
+ */
+export function isInCommentLine(before: string): boolean {
+  return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
+}
+
 /**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text
@@ -840,7 +927,8 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
       .trimStart();
-    if (line.startsWith("```") || line.startsWith("~~~")) inFence = !inFence;
+    // Not a line such as "```x```", which is code of its own.
+    if (/^(?:`{3,}[^`]*$|~{3,})/.test(line)) inFence = !inFence;
   }
   // Not inside a fence: a real tag, even after an `@example` tag. In JSDoc an
   // `@example`'s content ends at the next line-start tag (TypeScript parses

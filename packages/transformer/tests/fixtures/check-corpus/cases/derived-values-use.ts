@@ -1,4 +1,4 @@
-// DerivedDeclarationReference: a derived constructor imported by name, from
+// A derived constructor imported by name, from
 // the file that derives it (derived-values.ts). A wrong argument to it is an error here too.
 import { Point, Circle } from "./derived-values.js";
 

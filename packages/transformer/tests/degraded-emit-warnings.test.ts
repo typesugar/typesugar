@@ -33,8 +33,11 @@ function makeProgram(files: Record<string, string>): ts.Program {
   const host = ts.createCompilerHost(options);
   const readFile = host.readFile.bind(host);
   const fileExists = host.fileExists.bind(host);
+  const directoryExists = host.directoryExists!.bind(host);
   host.readFile = (f) => abs.get(f) ?? readFile(f);
   host.fileExists = (f) => abs.has(f) || fileExists(f);
+  // TypeScript looks for no module in a folder that isn't there.
+  host.directoryExists = (d) => d === dir || directoryExists(d);
   return ts.createProgram([...abs.keys()], options, host);
 }
 

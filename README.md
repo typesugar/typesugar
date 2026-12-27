@@ -95,12 +95,13 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Data Structures & Algorithms
 
-| Package                              | Description                                     |
-| ------------------------------------ | ----------------------------------------------- |
-| [@typesugar/fp](packages/fp)         | Option, Either, IO, Result, List                |
-| [@typesugar/fusion](packages/fusion) | Iterator fusion, expression templates (Blitz++) |
-| [@typesugar/graph](packages/graph)   | GraphLike typeclass, algorithms, state machines |
-| [@typesugar/mapper](packages/mapper) | Zero-cost object mapping                        |
+| Package                                        | Description                                                |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| [@typesugar/fp](packages/fp)                   | Option, Either, IO, Result, List                           |
+| [@typesugar/fusion](packages/fusion)           | Iterator fusion, expression templates (Blitz++)            |
+| [@typesugar/collections](packages/collections) | Typeclasses for sets, maps and sequences, HashSet, HashMap |
+| [@typesugar/graph](packages/graph)             | GraphLike typeclass, algorithms, state machines            |
+| [@typesugar/mapper](packages/mapper)           | Zero-cost object mapping                                   |
 
 ### Ecosystem Integrations
 
@@ -125,14 +126,13 @@ Not under active development ([PEP-048](peps/PEP-048-package-triage.md)). These
 packages still build and are published, but they are not part of typesugar's
 actively maintained surface.
 
-| Package                                        | Description                                                         |
-| ---------------------------------------------- | ------------------------------------------------------------------- |
-| [@typesugar/math](packages/math)               | Math types and typeclasses                                          |
-| [@typesugar/units](packages/units)             | Type-safe physical units                                            |
-| [@typesugar/parser](packages/parser)           | PEG parser generation                                               |
-| [@typesugar/codec](packages/codec)             | Versioned codecs, schema evolution                                  |
-| [@typesugar/collections](packages/collections) | HashSet/HashMap (still released — `@typesugar/graph` depends on it) |
-| [@typesugar/strings](packages/strings)         | `regex`, `html`, `raw` tagged templates                             |
+| Package                                | Description                             |
+| -------------------------------------- | --------------------------------------- |
+| [@typesugar/math](packages/math)       | Math types and typeclasses              |
+| [@typesugar/units](packages/units)     | Type-safe physical units                |
+| [@typesugar/parser](packages/parser)   | PEG parser generation                   |
+| [@typesugar/codec](packages/codec)     | Versioned codecs, schema evolution      |
+| [@typesugar/strings](packages/strings) | `regex`, `html`, `raw` tagged templates |
 
 ## Getting Started
 

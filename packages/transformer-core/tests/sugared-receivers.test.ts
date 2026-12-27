@@ -15,6 +15,7 @@ import * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
+import { fileURLToPath } from "url";
 
 import "@typesugar/macros";
 
@@ -273,7 +274,19 @@ const OPT_RUNTIME = {
   firstOpt: (self: readonly unknown[]) => (self.length > 0 ? self[0] : null),
 };
 
+/** A typeclass and an instance in the companion of its type, which files that use the type don't import. */
+const POINTS = `
+/** @typeclass */
+export interface Copy<A> { copy(a: A): A; }
+export interface Point { x: number }
+export namespace Point {
+  /** @impl Copy<Point> */
+  export const Copy: import("./points").Copy<Point> = { copy: (p) => ({ x: p.x }) };
+}
+`;
+
 const FILES: Record<string, string> = {
+  "points.ts": POINTS,
   "ext.ts": EXT,
   "made.ts": MADE,
   "parts.ts": PARTS,
@@ -281,6 +294,8 @@ const FILES: Record<string, string> = {
   "node_modules/opt/package.json": JSON.stringify({ name: "opt", types: "index.d.ts" }),
   "node_modules/opt/index.d.ts": OPT,
 };
+
+const TYPESUGAR = fileURLToPath(new URL("../../../node_modules/typesugar", import.meta.url));
 
 function transform(main: string, options: ts.CompilerOptions = {}): TransformCodeResult {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sugared-receivers-")));
@@ -290,6 +305,7 @@ function transform(main: string, options: ts.CompilerOptions = {}): TransformCod
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
+    fs.symlinkSync(TYPESUGAR, path.join(dir, "node_modules/typesugar"), "dir");
     const fileName = path.join(dir, "main.ts");
     const program = ts.createProgram([fileName], {
       target: ts.ScriptTarget.ES2022,
@@ -1165,6 +1181,26 @@ ${NUMS}log([{ age: 1 }].sortBy((u) => u.age).total());`);
     const { diagnostics } = run(`export const f = () => "a".toTeam().name.twice();`);
     expect(diagnostics).toEqual([
       expect.stringMatching(/^error: 'twice' is not a method of 'string', the type typesugar/),
+    ]);
+  });
+
+  // Nothing in the file offers a method of any of these names.
+  it.each([
+    ["on the call", "extend(p).copy().nosuch()", "Point"],
+    ["on a name for its result", "s.nosuch()", "Point"],
+    ["on a property of its result", "extend(p).copy().x.nosuch()", "number"],
+  ])("a method that what extend(x).m() returns lacks is an error: %s", (_, call, type) => {
+    const { code, diagnostics } = transform(`
+import { extend } from "typesugar";
+import { type Point } from "./points";
+const p: Point = { x: 1 };
+const s = extend(p).copy();
+export const f = () => ${call};`);
+    expect(
+      diagnostics.map((d) => `${d.severity}: ${d.message}`),
+      code
+    ).toEqual([
+      expect.stringContaining(`error: 'nosuch' is not a method of '${type}', the type typesugar`),
     ]);
   });
 });

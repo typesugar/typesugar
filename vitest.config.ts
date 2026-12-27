@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [
     typesugar({
+      tsconfig: "tsconfig.vitest.json",
       verbose: false,
       // Globs, matched against the absolute module path (relative ones resolve
       // against the repo root). These used to be substring matches, so
@@ -30,6 +31,16 @@ export default defineConfig({
         "**/__tests__/**",
       ],
     }),
+    {
+      // The first source that the plugin expands takes several seconds. Here that doesn't
+      // count against the time limit of the test that asks for it. Only on CI: a local run
+      // of one test file may not need it.
+      name: "expand-before-tests",
+      async configureServer(server) {
+        if (process.env.CI)
+          await server.transformRequest("/packages/std/src/index.ts", { ssr: true });
+      },
+    },
   ],
   resolve: {
     alias: {
@@ -38,6 +49,14 @@ export default defineConfig({
     },
   },
   test: {
+    server: {
+      deps: {
+        // Node loads the workspace's built packages. Vitest only leaves files under
+        // node_modules to Node, and the links to these lead to packages/*/dist, so it
+        // would transform each bundle and run it in every test file's worker.
+        external: [/\/packages\/[^/]+\/dist\//],
+      },
+    },
     projects: [
       // Root-level tests (legacy — will gradually move into packages)
       {

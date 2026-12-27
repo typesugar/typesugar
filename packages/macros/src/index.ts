@@ -46,7 +46,12 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
 // remove-in 0.7.0: this, with TS9054
-export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
+export {
+  reportOtherInDo,
+  reportOtherNamed,
+  reportOtherUse,
+  type MethodNow,
+} from "./previous-answers.js";
 export { untaggedDoText } from "./instance-messages.js";
 export {
   comptimeMacro,
@@ -103,7 +108,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -129,6 +133,7 @@ export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   extractMethodsFromObjectLiteral,
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
@@ -163,6 +168,7 @@ export {
 // --- Source-based instance extraction for auto-specialization (PEP-053) ---
 export {
   tryExtractInstanceFromSource,
+  mayNameInstance,
   getInstanceName,
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
@@ -172,17 +178,21 @@ export {
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export {
+  activatedCandidates,
   activatedMethodTypeclasses,
   activatedOperatorTypeclasses,
   operatorActivation,
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export {
+  hasImplicitDefaults,
+  mayRunImplicit,
+  reportUnfilledDefaults,
+} from "./unfilled-implicits.js";
 export {
   summonAllMacro,
   hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -271,11 +281,15 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  isExportedAsType,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
+  isTypeDeclaration,
 } from "./instance-scanner.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
@@ -315,18 +329,27 @@ export {
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
   constantOf,
+  constantForMethod,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
+  instancesForMethod,
   isBuiltinMethodReceiver,
-  isOfferedInstance,
   methodInstanceReference,
-  nearestOf,
-  offeredInstance,
-  previousMethod,
+  receiverTypes,
+  reportAmbiguousMethod,
+  reportExtensionCall,
+  reportMethodChange,
+  reportOnlyForWhole,
+  typeclassesOfMethodFor,
+  writtenInstance,
   type MethodInstance,
+  type MethodUse,
+  type Receiver,
 } from "./method-instance.js";
+export { EXACT, typesToTry } from "./type-matching.js";
 export type { Place } from "./instance-lookup.js";
-export { askingContext } from "./instance-resolver.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,
@@ -334,6 +357,7 @@ export {
   findLocalExtensionMatches,
   localExtensionDeclarations,
   mayHaveLocalExtension,
+  mayHaveExtensionNamed,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
@@ -344,6 +368,9 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   hasOwnMethod,
+  entriesNamed,
+  mayHaveMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
@@ -359,9 +386,11 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  builtOn,
   extendedValue,
   isMadeWithSugar,
   isMethodCall,
+  untypedInitializer,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,
@@ -376,6 +405,7 @@ export {
   getInactiveOperatorCandidates,
   getMethodCandidates,
   getTypeclassesDeclaringMethod,
+  hasTypeclassTag,
   isHktTypeclass,
   isTypeclassDeclared,
   type TypeclassOpInfo,
@@ -479,17 +509,15 @@ export {
   createJSDocDeriveImportRule,
   createLabelImportRule,
   createExtensionImportRule,
-  generatedValueNames,
+  operatorTypeclassesIn,
+  comprehensionBindSource,
+} from "./diagnostic-suppression-rules.js";
+export {
   isDerivedValueExport,
   isDerivedValueName,
   isDerivedValueSymbol,
-  isInstantiatedModule,
-  namesOfDerivedValues,
-  operatorTypeclassesIn,
   usesDerivedValue,
-  statementsOf,
-  comprehensionBindSource,
-} from "./diagnostic-suppression-rules.js";
+} from "./derived-values.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {

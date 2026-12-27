@@ -24,14 +24,16 @@
 import * as ts from "typescript";
 import * as path from "path";
 import {
+  directiveAbove,
   filterDiagnostics,
   getDiagnosticSuppressionRules,
   getMemberRewrites,
   type RawSourceMap,
   TS9228,
+  UNUSED_EXPECT_ERROR,
 } from "@typesugar/core";
 import {
-  type CheckExpandedProgramParams,
+  checkExpandedProgram,
   checkWithDerivedCode,
   type CheckWithDerivedCodeResult,
   copyCompilerOptions,
@@ -47,18 +49,16 @@ import {
 import {
   hasExtensionNamed,
   hasOwnMethod,
+  implTagOf,
   registerAllDiagnosticSuppressionRules,
   usesDerivedValue,
 } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
+import type { WrittenTexts } from "./written-texts.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
-import {
-  deepestNodeAt,
-  isCallee,
-  isUntypedAsWritten,
-  statementAround,
-  widestNodeAt,
-} from "./untyped-as-written.js";
+import { deepestNodeAt, isCallee, statementAround, widestNodeAt } from "./tree-places.js";
+import { isUntypedAsWritten } from "./untyped-as-written.js";
+import { adviseOnWrongInstance, withArgumentType } from "./wrong-instance.js";
 import { NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /**
@@ -124,17 +124,9 @@ export function typecheckExpandedProgram(params: {
     diagnostics = [...ts.getPreEmitDiagnostics(program)];
   }
 
-  if (params.suppress === false || getDiagnosticSuppressionRules().length === 0) {
-    return diagnostics;
-  }
-  ensureTypeRewriteProviders();
+  if (params.suppress === false) return diagnostics;
   try {
-    return filterDiagnostics(
-      diagnostics,
-      program.getTypeChecker(),
-      (fn) => program.getSourceFile(fn),
-      { program }
-    );
+    return [...filterByRules(diagnostics, program)];
   } catch (e: unknown) {
     console.error(
       `🧊 Warning: diagnostic suppression filtering of the expanded program's diagnostics skipped — ${
@@ -645,9 +637,7 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
           continue;
         }
         if (!ts.isVariableStatement(st)) continue;
-        if (ts.getJSDocTags(st).some((t) => t.tagName.text === "impl")) {
-          spans.push([st.getStart(sf), st.end]);
-        }
+        if (implTagOf(st)) spans.push([st.getStart(sf), st.end]);
       }
     };
     visit(sf.statements);
@@ -667,22 +657,89 @@ export interface SourceErrors {
   readonly blindSpots: BlindSpots;
 }
 
+export interface CheckAsWrittenParams {
+  /** The program of the source, from which the expansion was made. */
+  readonly program: ts.Program;
+  readonly host: ts.CompilerHost;
+  /** Default: the program's. */
+  readonly rootNames?: readonly string[];
+  /** The expanded files, by their absolute paths. */
+  readonly expanded: ReadonlyMap<string, ExpandedCheckFile>;
+  /** Those that use a value which a derive makes (`filesWithDerivedValues`). */
+  readonly derivedFiles: ReadonlySet<string>;
+  /** What the rules left of the errors of `program`. */
+  readonly reported: readonly ts.Diagnostic[];
+  /** What the rules hid of them. */
+  readonly suppressed: readonly HiddenDiagnostic[];
+  /** What else the host did to those that are left. */
+  readonly tidy: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
+  /** What the macros said, which the caller reports. */
+  readonly macroDiagnostics: readonly ts.Diagnostic[];
+  readonly texts: WrittenTexts;
+}
+
+export interface CheckedAsWritten extends SourceErrors {
+  /** {@link SourceErrors.diagnostics}, at places in the text as written. */
+  readonly written: readonly ts.Diagnostic[];
+  /** What only the expansion shows of the blind spots, at places in the text as written. */
+  readonly fromExpansion: readonly ts.Diagnostic[];
+}
+
 /**
- * The errors of the source: those of `program`, and for `derivedFiles`
- * (`filesWithDerivedValues`) those of a program with what the derives made in it
- * (transformer-core's derived-check.ts). `reported` and `suppressed` are what the rules left and hid
- * of the errors of `program`; `tidy` does to the new ones what else the host did to those.
+ * What TypeScript says of the source, and of its expansion where the source can't say it: the names
+ * that a comprehension or a `match` arm binds, an `@impl` instance, a call that the macros left.
  */
-export function checkSource(params: {
-  program: ts.Program;
-  host: ts.CompilerHost;
-  rootNames?: readonly string[];
-  expanded: ReadonlyMap<string, ExpandedCheckFile>;
-  derivedFiles: ReadonlySet<string>;
-  reported: readonly ts.Diagnostic[];
-  suppressed: readonly HiddenDiagnostic[];
-  tidy: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
-}): SourceErrors {
+export function checkAsWritten(params: CheckAsWrittenParams): CheckedAsWritten {
+  const { program, host, rootNames, expanded, macroDiagnostics, texts } = params;
+  const source = checkSource(params);
+  const { blindSpots } = source;
+  const written = texts.diagnostics(source.diagnostics);
+  if (blindSpots.files.size === 0) return { ...source, written, fromExpansion: [] };
+  const { diagnostics, dropped } = checkExpandedProgram({
+    program,
+    host,
+    rootNames,
+    expanded,
+    key: (fileName) => path.resolve(fileName),
+    written: (key) => texts.of(key),
+    // Changed by the macros or not: a file that only uses a value another file's comprehension
+    // makes has a blind spot too.
+    files: blindSpots.files,
+    macroDiagnostics,
+    filterRaw: (ds, p) => filterExpandedDiagnostics(ds, p, program),
+    keepAtProgramPosition: (d, isGenerated) => blindSpots.reported(d, isGenerated),
+  });
+  const hidden = dropped.flatMap((d) => (d.reason === "directive" ? [d.diagnostic] : []));
+  return {
+    ...source,
+    written: withoutDirectivesOver(hidden, written),
+    fromExpansion: notReportedAsWritten(written, diagnostics),
+  };
+}
+
+/** `diagnostics` without "unused directive" errors about those that hide one of `hidden`. */
+function withoutDirectivesOver(
+  hidden: readonly ts.Diagnostic[],
+  diagnostics: readonly ts.Diagnostic[]
+): readonly ts.Diagnostic[] {
+  const placeOf = (file: ts.SourceFile, position: number) => `${file.fileName}\0${position}`;
+  const used = new Set<string>();
+  for (const { file, start } of hidden) {
+    if (!file || start === undefined) continue;
+    const directive = directiveAbove(file, start);
+    if (directive) used.add(placeOf(file, directive.range.pos));
+  }
+  return diagnostics.filter(
+    ({ code, file, start }) =>
+      !(code === UNUSED_EXPECT_ERROR && file && used.has(placeOf(file, start!)))
+  );
+}
+
+/**
+ * The errors of the source: those of `program`, and for `derivedFiles` those of a program with what
+ * the derives made in it (transformer-core's derived-check.ts).
+ */
+function checkSource(params: CheckAsWrittenParams): SourceErrors {
   const { program, derivedFiles: files, reported, suppressed } = params;
   if (files.size === 0) {
     const blindSpots = expandedCheckRegions(suppressed, program);
@@ -692,13 +749,7 @@ export function checkSource(params: {
     ...params,
     files,
     key: (fileName) => path.resolve(fileName),
-    filter: (ds, withDerived, onHidden) => {
-      if (getDiagnosticSuppressionRules().length === 0) return ds;
-      ensureTypeRewriteProviders();
-      const fileOf = (name: string) => withDerived.getSourceFile(name);
-      const checker = withDerived.getTypeChecker();
-      return filterDiagnostics(ds, checker, fileOf, { program: withDerived }, onHidden);
-    },
+    filter: filterByRules,
   });
   const isElsewhere = ({ file }: ts.Diagnostic): boolean =>
     !file || !files.has(path.resolve(file.fileName));
@@ -718,10 +769,10 @@ export interface BlindSpots {
   /** The files (absolute paths) with any. */
   readonly files: ReadonlySet<string>;
   /**
-   * Is `d` (positioned in its file's source text) in one? `isGenerated`: it is about code that only
-   * the expansion has.
+   * What to report of `d` (positioned in its file's source text): it, if it is in one. `isGenerated`:
+   * it is about code that only the expansion has.
    */
-  covers(d: ts.Diagnostic, isGenerated: boolean): boolean;
+  reported(d: ts.Diagnostic, isGenerated: boolean): ts.Diagnostic | undefined;
 }
 
 /**
@@ -738,13 +789,13 @@ export interface BlindSpots {
  * an `Either<string, number>`), so an error about the type can be one the user can't mend.
  *
  * And in a file of `derived`, where the macros had no type for some values, what they left as it was
- * (an extension called as a method, a member of an `@opaque` type), and an argument of what only the
- * macros know ({@link isGivenToAnother}), in a statement that has no error yet.
+ * (an extension called as a method, a member of an `@opaque` type), and what they gave to an instance
+ * or a method that isn't for it ({@link adviseOnWrongInstance}).
  */
 export function expandedCheckRegions(
   suppressed: readonly HiddenDiagnostic[],
   program: ts.Program,
-  derived?: Pick<CheckWithDerivedCodeResult, "placeOf"> & {
+  derived?: Pick<CheckWithDerivedCodeResult, "diagnostics" | "placeOf"> & {
     readonly files: ReadonlySet<string>;
   }
 ): BlindSpots {
@@ -761,22 +812,24 @@ export function expandedCheckRegions(
     if (rule === "ComprehensionBlock") withUntyped.add(file);
   }
   const checker = program.getTypeChecker();
-  /** Has the statement that `d` is in an error already? The rewrite moves one to another place in it. */
+  const isBlind = (d: ts.Diagnostic, place: PlaceWithDerivedCode | undefined): boolean => {
+    const file = path.resolve(d.file!.fileName);
+    const start = d.start!;
+    if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
+    if ("leftAsMethod" in d && derived?.files.has(file)) return true;
+    if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
+    if (!withMatch.has(file)) return false;
+    if (!place) return isUntypedAsWritten(d, checker);
+    const { program: derivedProgram, ...at } = place;
+    return isUntypedAsWritten({ ...d, ...at }, derivedProgram.getTypeChecker());
+  };
   return {
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
-    covers(d, isGenerated) {
-      if (!d.file || d.start === undefined) return false;
-      const { start } = d;
-      const file = path.resolve(d.file.fileName);
-      if (regions.get(file)?.some(([s, e]) => s <= start && start < e)) return true;
-      if ("leftAsMethod" in d && derived?.files.has(file)) return true;
-      if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
-      const place = derived?.placeOf(d.file, start);
-      if (place && isGivenToAnother(d, isGenerated, place)) return true;
-      if (!withMatch.has(file)) return false;
-      return place
-        ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
-        : isUntypedAsWritten(d, checker);
+    reported(d, isGenerated) {
+      if (!d.file || d.start === undefined) return undefined;
+      const advised = derived && adviseOnWrongInstance(d, isGenerated, checker, derived);
+      if (advised) return advised;
+      return isBlind(d, derived?.placeOf(d.file, d.start)) ? d : undefined;
     },
   };
 }
@@ -790,24 +843,36 @@ export function needsExpansion(
   return derivedFiles.size > 0 || expandedCheckRegions(suppressed, program).files.size > 0;
 }
 
-/**
- * Without those of `program` that the suppression rules explain, and those of a statement that uses
- * a value which a derive makes: for code a macro discarded (policy 8), which isn't in the expansion.
- */
+/** `diagnostics` of `program`, without those that the suppression rules explain. */
 export function filterByRules(
+  diagnostics: readonly ts.Diagnostic[],
+  program: ts.Program,
+  onHidden?: (diagnostic: ts.Diagnostic, rule: string) => void
+): readonly ts.Diagnostic[] {
+  if (getDiagnosticSuppressionRules().length === 0) return diagnostics;
+  // The rules ask which types are rewritten, and nothing need be expanded yet.
+  ensureTypeRewriteProviders();
+  const fileOf = (name: string) => program.getSourceFile(name);
+  return filterDiagnostics(diagnostics, program.getTypeChecker(), fileOf, { program }, onHidden);
+}
+
+/**
+ * What TypeScript says of code that a macro discarded, which isn't in the expansion (policy 8): the
+ * `diagnostics` of `program` without those that the suppression rules explain, and those of a
+ * statement that uses a value which a derive makes.
+ */
+export function errorsOfDiscardedCode(
   diagnostics: readonly ts.Diagnostic[],
   program: ts.Program
 ): readonly ts.Diagnostic[] {
   if (diagnostics.length === 0) return diagnostics;
+  // The expanded check registers none before.
   if (getDiagnosticSuppressionRules().length === 0) registerAllDiagnosticSuppressionRules();
-  ensureTypeRewriteProviders();
-  const checker = program.getTypeChecker();
-  const fileOf = (name: string) => program.getSourceFile(name);
   const isAboutOne = ({ file, start }: ts.Diagnostic): boolean =>
     !!file &&
     start !== undefined &&
-    usesDerivedValue(checker, statementAround(deepestNodeAt(file, start), file));
-  return filterDiagnostics(diagnostics, checker, fileOf, { program }).filter((d) => !isAboutOne(d));
+    usesDerivedValue(program, statementAround(deepestNodeAt(file, start), file));
+  return filterByRules(diagnostics, program).filter((d) => !isAboutOne(d));
 }
 
 /**
@@ -818,21 +883,15 @@ export function filterByRules(
  * would throw when run, so it is reported, with what to write. `source` is the
  * program as written, whose imports say what an extension is.
  */
-export function filterExpandedDiagnostics(
+function filterExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
   program: ts.Program,
   source: ts.Program
 ): readonly ts.Diagnostic[] {
   const unexpanded = new Set<ts.Diagnostic>();
-  const rest = filterDiagnostics(
-    diagnostics,
-    program.getTypeChecker(),
-    (fn) => program.getSourceFile(fn),
-    { program },
-    (d, rule) => {
-      if (rule === "ExtensionMethodCall") unexpanded.add(d);
-    }
-  );
+  const rest = filterByRules(diagnostics, program, (d, rule) => {
+    if (rule === "ExtensionMethodCall") unexpanded.add(d);
+  });
   const reported = [...rest, ...unexpanded];
   const callees = new Map<ts.PropertyAccessExpression, ts.Diagnostic>();
   // The error about the name says it, or else the one about the value.
@@ -894,94 +953,12 @@ function failsWhenRun(d: ts.Diagnostic): boolean {
   return "leftAsMethod" in d || d.code === TS9228.code;
 }
 
-/** TypeScript's "Argument of type '{0}' is not assignable to parameter of type '{1}'." */
-const NOT_ASSIGNABLE_TO_PARAMETER = 2345;
-
-/** An error about an argument in the expansion. */
-interface AboutArgument extends ts.Diagnostic {
-  /** The type that the argument has there. */
-  readonly argumentType: string;
-}
-
-/** As TypeScript writes it: a type of one program is never one of another. */
-function typeText(checker: ts.TypeChecker, node: ts.Node): string {
-  const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType;
-  return checker.typeToString(checker.getTypeAtLocation(node), undefined, flags);
-}
-
-function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.Diagnostic {
-  const { file, start, length = 0, code } = d;
-  if (code !== NOT_ASSIGNABLE_TO_PARAMETER || !file || start === undefined) return d;
-  // TypeScript places it in the parentheses.
-  let node = widestNodeAt(file, start, start + length);
-  while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent;
-  const { parent: call } = node;
-  if (!call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return d;
-  return { ...d, argumentType: typeText(checker, node) } as AboutArgument;
-}
-
-/**
- * Is `d` about an argument of a call that TypeScript didn't check at its `place` in the source with
- * the derived code: of a method that it doesn't know, or an instance, which isn't there?
- * `pick(V(1))` was that of the first overload to the macros, as `V(1)` was `any`, and so they called
- * `W`'s instance with it, or gave that to an `= implicit()` parameter after it.
- *
- * An argument has to have the type there that it has in the expansion, which can lose one: what a
- * comprehension gives is an `Either<unknown, number>` in it, for an `Either<string, number>`.
- */
-function isGivenToAnother(
-  d: ts.Diagnostic,
-  isGenerated: boolean,
-  { file, start, checker }: PlaceWithDerivedCode
-): boolean {
-  if (!("argumentType" in d)) return false;
-  for (let node = deepestNodeAt(file, start); !ts.isStatement(node); node = node.parent) {
-    const { parent } = node;
-    if (!parent) return false;
-    const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
-    const call = isReceiver && isCallee(parent) ? parent.parent : parent;
-    if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) continue;
-    if (call.expression === node) {
-      if (isGenerated) return true;
-      continue;
-    }
-    const isKnown = checker.getResolvedSignature(call)?.declaration !== undefined;
-    if (!isKnown && typeText(checker, node) === (d as AboutArgument).argumentType) return true;
-    // The `ops` of `ops.same(p, q)` isn't given.
-    if (!isReceiver) return false;
-  }
-  return false;
-}
-
-/**
- * For {@link checkExpandedProgram}: report only what lies in `blindSpots`.
- * `macroDiagnostics`: what the macros said, which the caller reports.
- */
-export function onlyBlindSpots(
-  blindSpots: BlindSpots,
-  program: ts.Program,
-  macroDiagnostics: readonly ts.Diagnostic[]
-): Partial<CheckExpandedProgramParams> {
-  return {
-    // Changed by the macros or not: a file that only uses a value another
-    // file's comprehension makes has a blind spot too.
-    files: blindSpots.files,
-    macroDiagnostics,
-    filterRaw: (ds, p) => {
-      if (getDiagnosticSuppressionRules().length === 0) return ds;
-      ensureTypeRewriteProviders();
-      return filterExpandedDiagnostics(ds, p, program);
-    },
-    keepAtProgramPosition: (d, isGenerated) => blindSpots.covers(d, isGenerated),
-  };
-}
-
 /**
  * The expanded check's diagnostics (at the positions as written) that the
  * source as written does not already report (`writtenTs`): an error is not
  * repeated at the same place, nor with the same message on the same line.
  */
-export function notReportedAsWritten(
+function notReportedAsWritten(
   writtenTs: readonly ts.Diagnostic[],
   expanded: readonly ts.Diagnostic[]
 ): ts.Diagnostic[] {

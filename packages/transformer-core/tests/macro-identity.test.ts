@@ -88,7 +88,7 @@ const tAssert = defineExpressionMacro({
 });
 
 const DECLS = {
-  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\n`,
+  "/proj/node_modules/@typesugar/validate/index.d.ts": `export declare function assert<T>(): (v: unknown) => T;\nexport declare function is<T>(): (v: unknown) => v is T;\nexport interface Checker { assert(v: unknown): boolean; readonly is: { assert: (v: unknown) => boolean } }\nexport declare const checks: { assert(v: unknown): boolean };\nexport declare class Suite { static assert(v: unknown): boolean }\nexport declare namespace Checks { function assert(v: unknown): boolean }\n`,
   "/proj/node_modules/@typesugar/testing/index.d.ts": `export declare function assert(c: boolean): void;\n`,
 };
 
@@ -213,6 +213,140 @@ for (const [label, order] of [
     });
   });
 }
+
+describe("only what a macro package exports is its macro, not all that has the name", () => {
+  beforeEach(() => {
+    globalRegistry.clear();
+    globalRegistry.register(vAssert);
+  });
+
+  it.each([
+    ["a method of an interface", "Checker", "Checker"],
+    ["a function in a property", "Checker", 'Checker["is"]'],
+    ["a method of an object", "checks", "typeof checks"],
+    ["a static method", "Suite", "typeof Suite"],
+    ["a function in a namespace", "Checks", "typeof Checks"],
+    ["a property of a mapped type", "Checker", '{ [K in "assert"]: (v: unknown) => boolean }'],
+    ["a property of a value without a type", "Checker", "any"],
+  ])("%s", (_what, name, type) => {
+    const src = (imports: string) =>
+      `import { ${imports} } from "@typesugar/validate";\ndeclare const x: ${type};\nx.assert(1);\n`;
+    expect(resolveAt(src(name), "x.assert", "assert")).toBeUndefined();
+    expect(resolveAt(src(`${name}, assert`), "x.assert", "assert")).toBeUndefined();
+  });
+
+  it("a member of a value that a macro made", () => {
+    const { program, checker } = buildProgram({
+      "/proj/main.ts": `import { assert } from "@typesugar/validate";\n`,
+      ...DECLS,
+    });
+    const sf = program.getSourceFile("/proj/main.ts")!;
+    const resolve = (node: ts.Expression) =>
+      resolveMacroFromSymbol(
+        checker,
+        sf,
+        new Map(),
+        node,
+        "assert",
+        "expression",
+        undefined,
+        program
+      );
+    const name = ts.factory.createIdentifier("assert");
+    expect(resolve(name)).toBe(vAssert);
+    const x = ts.factory.createIdentifier("x");
+    expect(resolve(ts.factory.createPropertyAccessExpression(x, name))).toBeUndefined();
+  });
+});
+
+describe("what a macro package exports, however it declares it", () => {
+  const macro = (name: string) =>
+    defineExpressionMacro({ name, module: "@typesugar/settings", description: name, expand });
+  const when = macro("settings.when");
+  const shout = macro("shout");
+  const settings = (declarations: string, main: string, calleeText: string) => {
+    const { program, checker } = buildProgram({
+      "/proj/node_modules/@typesugar/settings/index.d.ts": declarations,
+      "/proj/main.ts": main,
+    });
+    const node = callee(program.getSourceFile("/proj/main.ts")!, calleeText);
+    const name = ts.isPropertyAccessExpression(node) ? node.name.text : node.getText();
+    const file = node.getSourceFile();
+    const seen: string[] = [];
+    const found = resolveMacroFromSymbol(
+      checker,
+      file,
+      new Map(),
+      node,
+      name,
+      "expression",
+      (symbol) => seen.push(symbol.name),
+      program
+    );
+    return { found, seen };
+  };
+
+  beforeEach(() => {
+    globalRegistry.clear();
+    globalRegistry.register(when);
+    globalRegistry.register(shout);
+  });
+
+  const OBJECT = `export interface Settings { when(c: string): void }\nexport declare const settings: Settings;\n`;
+  const EXPORTED_AS = `export interface Settings { when(c: string): void }\ndeclare const s: Settings;\nexport { s as settings };\n`;
+
+  it.each([
+    ["by name", `import { settings } from "@typesugar/settings"; settings.when("a");`, when],
+    ["renamed", `import { settings as s } from "@typesugar/settings"; s.when("a");`, when],
+    ["not a namespace", `import * as n from "@typesugar/settings"; n.when("a");`, undefined],
+    [
+      "not another object of its type",
+      `import type { Settings } from "@typesugar/settings"; declare const settings: Settings; settings.when("a");`,
+      undefined,
+    ],
+  ])("a member of an exported object, registered by both names: %s", (_what, main, expected) => {
+    const calleeText = /(\w+\.when)\(/.exec(main)![1];
+    for (const declarations of [OBJECT, EXPORTED_AS]) {
+      const { found, seen } = settings(declarations, main, calleeText);
+      expect(found).toBe(expected);
+      if (found) expect(seen).toEqual([calleeText.split(".")[0]]);
+    }
+  });
+
+  it.each([
+    ["in its type", `export declare const settings: { when(c: string): void };`],
+    ["in its value", `export const settings = { when(c: string): void {} } as const;`],
+  ])("the member of an object that has another name here, written %s", (_what, declarations) => {
+    const main = (binding: string) =>
+      `import { settings } from "@typesugar/settings"; import * as n from "@typesugar/settings"; ${binding}; x.when("a");`;
+    for (const binding of [
+      "const x = settings",
+      "const { settings: x } = n",
+      "const x = { ...settings }",
+      "declare const x: typeof settings",
+    ]) {
+      expect(settings(declarations, main(binding), "x.when").found).toBe(when);
+    }
+    for (const other of [
+      "declare const x: { when(c: string): void }",
+      "const x = Date.now() ? settings : { when(c: number) {} }",
+      "const x = { ...settings, when(c: string) {} }",
+    ]) {
+      expect(settings(declarations, main(other), "x.when").found).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [
+      "a declare module",
+      `declare module "@typesugar/settings" { export function shout(x: string): string }`,
+    ],
+    ["a destructured export", `export declare const { shout }: { shout(x: string): string };`],
+  ])("%s, through a namespace import", (_what, declarations) => {
+    const main = `import * as n from "@typesugar/settings"; n.shout("a");`;
+    expect(settings(declarations, main, "n.shout").found).toBe(shout);
+  });
+});
 
 describe("lookupMacroByName (non-import name sites: derive names, JSDoc tags)", () => {
   beforeEach(() => globalRegistry.clear());

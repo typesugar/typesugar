@@ -21,7 +21,7 @@ import {
   type AttributeMacro,
   type MacroContextImpl,
 } from "@typesugar/core";
-import { withDeriveMembers, type DeriveMember } from "@typesugar/macros";
+import { isTypeDeclaration, withDeriveMembers, type DeriveMember } from "@typesugar/macros";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
 import { markDerived } from "./origin-tags.js";
@@ -87,11 +87,6 @@ export interface AttributeExpansion {
   /** Whether the macro of the contract block ran, as `block` or as a source. */
   ranBlock: boolean;
 }
-
-const isTypeDeclaration = (
-  node: ts.Node
-): node is ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration =>
-  ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node) || ts.isTypeAliasDeclaration(node);
 
 /**
  * Expand `sources` on `target`, in `expandAfter` order. `declaration` is the

@@ -289,7 +289,7 @@ export function extensionIfImported(
   return checker
     .getTypeOfSymbolAtLocation(extension, method)
     .getCallSignatures()
-    .find((sig) => takesExtensionCall(checker, sig, value, count, method));
+    .find((sig) => takesExtensionCall(checker, sig, value, count));
 }
 
 /** What the file calls `name` at `at`: an import, a parameter, a type. Nothing global. */

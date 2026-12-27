@@ -63,7 +63,7 @@ function moduleOfExtension(
     const signature = extensionIfImported(program, callee, module);
     if (!signature) continue;
     const object = checker.getNonPrimitiveType();
-    const takesAnything = receiverMatchesFirstParam(checker, object, signature, callee);
+    const takesAnything = receiverMatchesFirstParam(checker, object, signature);
     return { module, takesAnything };
   }
   return undefined;

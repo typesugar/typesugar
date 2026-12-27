@@ -59,7 +59,7 @@ export interface CheckWithDerivedCodeParams {
 export interface PlaceWithDerivedCode {
   readonly file: ts.SourceFile;
   readonly start: number;
-  readonly checker: ts.TypeChecker;
+  readonly program: ts.Program;
 }
 
 export interface CheckWithDerivedCodeResult {
@@ -177,7 +177,7 @@ export function checkWithDerivedCode(
       const file = program.getSourceFile(fileName);
       if (!file || !files.has(key(fileName))) return undefined;
       const text = texts.get(key(fileName));
-      return { file, start: text?.fromSource(start) ?? start, checker: program.getTypeChecker() };
+      return { file, start: text?.fromSource(start) ?? start, program };
     },
   };
 }
