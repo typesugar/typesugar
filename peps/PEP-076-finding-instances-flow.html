@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-076 finding instances: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-076: from a call to its instance, and back to its types</h1>
+      <p>
+        How <code>topoSort(links)</code> gets the type <code>number[]</code>, which only the
+        instance knows. Click a box to compare today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, or Wave 1</span
+        ><span style="background: var(--w2)">Wave 2</span
+        ><span style="background: var(--w3)">Wave 3</span
+        ><span style="background: var(--w4)">Wave 4</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 600"
+        role="img"
+        aria-label="Flow from a call, through choosing its instance and writing it into the text, to TypeScript's check and the output"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "call",
+          x: 250,
+          y: 20,
+          w: 320,
+          h: 54,
+          fill: "--today",
+          title: "A call: topoSort(links)",
+          tag: "its = implicit() parameter is left out",
+          wave: "Input",
+          today:
+            "Found when the source has <code>= implicit()</code>. A published function loses it, and <code>new</code> isn't looked at. Both fail when they run.",
+          prop: "A <code>.d.ts</code> has <code>/** @implicit */</code> on the parameter, and <code>new</code> counts (Wave 1).",
+          inputs: "Your source, as you wrote it.",
+          outputs: "Each call that leaves such a parameter out.",
+          decisions:
+            "Our builds write the tag. A package built without the transformer writes it by hand.",
+          checks:
+            "A package built by <code>typesugar build</code>, and one by tsup, used from another project.",
+        },
+        {
+          id: "open",
+          x: 250,
+          y: 120,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Does it leave a type open?",
+          tag: "N and E: no argument says them",
+          wave: "New in Wave 3 (L)",
+          today: "Nobody asks. TypeScript has <code>unknown</code> for them.",
+          prop: "Asked before the program is made, for typeclasses with several types.",
+          inputs: "The types that TypeScript has for the call so far.",
+          outputs: "The typeclass and its types: <code>GraphLike&lt;Links, ?, ?&gt;</code>.",
+          decisions: "A call whose arguments say everything is left as it is.",
+          checks: "A project without such calls is as fast as before.",
+        },
+        {
+          id: "pick",
+          x: 250,
+          y: 220,
+          w: 320,
+          h: 54,
+          fill: "--w2",
+          title: "Pick the instance",
+          tag: "best match, then nearest, else an error",
+          wave: "Changed in Wave 2 (M)",
+          today:
+            "Generic instances have one type, and a head with a name. Our own packages leave out some tags.",
+          prop: "Also <code>MapLike&lt;Map&lt;K, V&gt;, K, V&gt;</code>, and <code>S extends ZodType</code>. An open type matches anything. Our own instances have tags (Wave 4).",
+          inputs: "The file, its imports, and the typeclass's package.",
+          outputs:
+            "<code>linksGraph</code>, <code>mapLike</code> or the enclosing function's own parameter.",
+          decisions: "The rule is PEP-073's. An instance for a bound is the least specific.",
+          checks: "A named or generic instance wins over one for a bound, wherever it is.",
+        },
+        {
+          id: "write",
+          x: 250,
+          y: 320,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Write it into the call",
+          tag: "topoSort(links, linksGraph)",
+          wave: "New in Wave 3 (L)",
+          today:
+            "Only extension calls are written so: <code>p.same(q)</code> as <code>same(p, q)</code>.",
+          prop: "The same mechanism. A generic instance is <code>hashMapLike(undefined!)</code>: only its type matters here.",
+          inputs: "The instance, and what the file calls it.",
+          outputs: "The text that the final program is made from, with a source map.",
+          decisions: "If the file has no name for it, an import comes with it.",
+          checks: "Errors, hovers and source maps point at the source.",
+        },
+        {
+          id: "infer",
+          x: 250,
+          y: 420,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "TypeScript checks the program",
+          tag: "topoSort(links) is number[]",
+          wave: "Changed in Wave 3 (L)",
+          today: "<code>unknown[]</code>, in this file and in every file that imports the result.",
+          prop: "<code>number[]</code>. Callbacks have their types, and a wrong argument is an error that names the instance.",
+          inputs: "The texts of all files.",
+          outputs: "Types, and errors.",
+          decisions:
+            "A plain editor has <code>unknown</code> here until <code>typesugar lsp</code> (D1).",
+          checks: 'Each row of "found, but too late" in the PEP.',
+        },
+        {
+          id: "fill",
+          x: 250,
+          y: 520,
+          w: 320,
+          h: 54,
+          fill: "--today",
+          title: "Fill in the parameters",
+          tag: "with the types there are now",
+          wave: "Unchanged, but for the types",
+          today: "Finds each instance, and builds a generic one with those that it needs.",
+          prop: "The same. The written argument is dropped first. An <code>Eq&lt;N&gt;</code> after the graph is an <code>Eq&lt;number&gt;</code> now, and is found.",
+          inputs: "The call, checked.",
+          outputs: "The same JavaScript as today.",
+          decisions: "None.",
+          checks: "The output of every example is the same as before.",
+        },
+        {
+          id: "tell",
+          x: 640,
+          y: 220,
+          w: 210,
+          h: 60,
+          fill: "--w4",
+          title: "Say why there is none",
+          tag: "and offer the fix",
+          wave: "New in Wave 4 (M)",
+          today: '"No instance found", also where one was passed over.',
+          prop: "Names the instance, and says what is wrong: no tag, not imported, another type, another copy of the typeclass.",
+          inputs: "The search that failed.",
+          outputs: "TS9001 with a note for each, and a fix where there is one.",
+          decisions: "Runs only when there is an error.",
+          checks: "A test for each row of the PEP's table.",
+        },
+      ];
+      const E = [
+        ["call", "open"],
+        ["open", "pick", "yes"],
+        ["pick", "write"],
+        ["write", "infer"],
+        ["infer", "fill"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M570,250 H636");
+      label(576, 242, "none");
+      side("M250,147 H120 V547 H246");
+      label(128, 330, "no: as today");
+      side("M570,447 H610 V147 H574", true);
+      label(618, 380, "another round, if a type is new");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("write");
+    </script>
+  </body>
+</html>
