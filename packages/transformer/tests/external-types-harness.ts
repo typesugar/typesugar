@@ -153,8 +153,8 @@ export function transformErrors(t: Transformed): Record<string, string[]> {
 }
 
 /** Type-check the transformed files as one program: `file: message` per error. */
-export function typecheck(code: Files): string[] {
-  const program = createProgram(code);
+export function typecheck(code: Files, options: ts.CompilerOptions = {}): string[] {
+  const program = createProgram(code, { ...compilerOptions, ...options });
   const out: string[] = [];
   for (const f of Object.keys(code)) {
     const sf = program.getSourceFile(path.join(ROOT, f))!;

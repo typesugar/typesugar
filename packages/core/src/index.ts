@@ -309,6 +309,7 @@ export {
   isWrittenChain,
   recordSourceOfText,
   sourceRangeOf,
+  writtenImportsOf,
   sourceTextOf,
   type SourceOfText,
 } from "./source-text.js";

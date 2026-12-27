@@ -4,8 +4,9 @@
  */
 
 import type * as ts from "typescript";
-import type { MacroContext, OfferedMethod } from "@typesugar/core";
+import type { MacroContext } from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
+import type { CalledExtension } from "./extension-imports.js";
 import type { TryDerive } from "./instance-fixes.js";
 import { isOnlyMissing, type ForArguments, type NotFound } from "./instance-lookup.js";
 import {
@@ -16,6 +17,7 @@ import {
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
 // remove-in 0.7.0: this, with TS9054
 import { reportOtherInstance } from "./previous-answers.js";
+import type { MethodInstance, Receiver } from "./method-instance.js";
 import type { WantedArgument } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
@@ -50,16 +52,23 @@ export interface InstanceBefore {
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** What 0.5 did for a call of a method: `extend(x).show()` and `x.show()`. */
+/** What 0.5 went by for a call of a method: `extend(x).show()` and `x.show()`. */
 export interface MethodBefore {
-  /** `show()` */
-  readonly text: string;
-  /** The typeclasses that it looked for, in turn. */
+  /** `show` */
+  readonly method: string;
+  readonly receiver: Receiver;
+  /** The typeclasses whose nearest instance it took, and the types that it looked for, in turn. */
   readonly typeclasses: readonly TypeclassRef[];
-  /** The type that it looked for: of an `"a"`, `extend` looked for a `string` only. */
-  readonly type: ts.Type;
-  /** The import that it called without a lookup. */
-  readonly imported?: OfferedMethod["imported"];
+  readonly types: readonly ts.Type[];
+  /** `x.show()` was the value's own, whatever else there is. For `extend(x)` its instance came first. */
+  readonly isOwn: boolean;
+  /** The extension that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
+  readonly extension?: CalledExtension | "ambiguous";
+  readonly isExtend: boolean;
+  /** With the receiver. Undefined where that isn't known. */
+  readonly argumentCount?: number;
+  /** Asks again what the call gets now. */
+  readonly again: () => readonly MethodInstance[];
 }
 
 /** The code for the use at `at`, or what is missing if it `canDerive` that. Undefined after an error. */

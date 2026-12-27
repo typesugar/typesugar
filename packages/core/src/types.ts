@@ -954,12 +954,6 @@ export interface OfferedMethod {
   readonly typeclasses: readonly TypeclassRef[];
   /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
   readonly inheriting: readonly TypeclassRef[];
-  // remove-in 0.7.0: this, with TS9054
-  /** The import that 0.5 called. */
-  readonly imported?: {
-    readonly exportName: string;
-    readonly declaration: ts.VariableDeclaration;
-  };
 }
 
 // ============================================================================

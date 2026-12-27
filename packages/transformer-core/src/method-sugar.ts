@@ -17,17 +17,17 @@ import {
   firstForMethod,
   hasMethodInstance,
   instanceForMethod,
+  instancesForMethod,
   isBuiltinMethodReceiver,
   isExportedAsType,
-  mayHoldMethod,
+  mayHaveMethod,
   methodInstanceReference,
-  methodBefore,
   receiverTypes,
   reportNearInstance,
   reportAmbiguousMethod,
+  reportExtensionCall,
   reportMethodChange,
   reportOnlyForWhole,
-  reportOtherUse,
   isExtendFallbackCall,
   typeclassesOfMethodFor,
   writtenInstance,
@@ -36,10 +36,10 @@ import {
   derivedTypeclassesOf,
   type MethodCall,
   type MethodInstance,
+  type MethodNow,
   type MethodUse,
   type RewrittenCall,
   EXACT,
-  typesToTry,
 } from "@typesugar/macros";
 
 import {
@@ -50,6 +50,7 @@ import {
   isInOptedOutScope,
   isSyntheticNode,
   preserveSourceMap,
+  rewrittenArgumentCount,
   cloneWithoutComments,
   sameTypeclassRef,
   type MacroDefinition,
@@ -182,16 +183,29 @@ export function tryResolveTypeclassMethod(
   const imported = resolveExtensionFromImports(node, methodName, receiverType);
   const ext =
     ts.isIdentifier(receiver) && imported?.qualifier === receiver.text ? undefined : imported;
-  if (existingProp && !ext && !isExtend) return undefined;
+  const value = { type: receiverType, expression: receiver };
+  const asked = {
+    method: methodName,
+    receiver: value,
+    // remove-in 0.7.0: this, with TS9054
+    argumentCount: rewrittenArgumentCount(node),
+  };
+  if (existingProp && !ext && !isExtend) {
+    // remove-in 0.7.0: this, with TS9054. 0.5 went by `T | undefined`, which has no method.
+    if (activated.length > 0 && ts.isOptionalChain(propAccess)) {
+      reportMethodChange(ctx, { ...asked, at }, undefined);
+    }
+    return undefined;
+  }
   /** An import of an instance offers the method, whatever is activated. */
   const offers = ext?.offers;
 
   if (activated.length === 0 && !isExtend && !offers) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType, offers);
-  const value = { type: receiverType, expression: receiver };
-  const use = { method: methodName, receiver: value, at: node, offers, isExtend };
   const types = views.map((view) => view.type);
+  const isOfClass = views.some((view) => view.isStatic);
+  const use = { ...asked, at: node, offers, isExtend, types: isOfClass ? types : undefined };
   const typeclasses = typeclassesOfMethodFor(ctx, use, types);
   if (typeclasses.length === 0) return undefined;
   const candidates = typeclasses.map((typeclass) => ({ typeclass }));
@@ -210,37 +224,25 @@ export function tryResolveTypeclassMethod(
 
   const askedTypes = types.filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void => {
-    // `extend` has done it.
-    if (isExtend) return;
-    reportOtherUse(ctx, at, node, {
-      text: `${methodName}()`,
-      // An import that only offers the method did nothing in 0.5.
-      candidates: activated,
-      // A generic function's own instance is for operators only.
-      types: askedTypes
-        .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
-        .flatMap((t) => typesToTry(ctx.typeChecker, t)),
-      isLeft: !matched,
-    });
+  const reportChange = (now?: MethodNow): void => {
+    // `extend` has done it, but for a class.
+    if (!isExtend || isOfClass) reportMethodChange(ctx, { ...use, at }, now);
   };
   if (!chosen) {
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
     reportChange();
-    if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
-    if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
-      reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
-    }
+    if (mayHaveMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
+    if (reportOnlyForWhole(ctx, typeclasses, receiverType, at)) return undefined;
+    reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     return undefined;
   }
 
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    // remove-in 0.7.0: `methodBefore`, with TS9054
-    instance = methodInstanceReference(ctx, matched, node, methodBefore(ctx, use));
+    instance = methodInstanceReference(ctx, matched, use);
   } else {
-    reportChange();
+    reportChange({ companion: matched.match.identity, name: matched.reference });
     instance = companionExpression(ctx, node, methodName, matched);
   }
   if (!instance) return undefined;
@@ -274,17 +276,27 @@ export function tryResolveTypeclassMethod(
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** TS9054 for a method call that is written as the call of an instance's: `near.join(a, b)`, for `a.join(b)`. */
+/** TS9054 for a method call that is written as one of a function: `near.join(a, b)`, for `a.join(b)`. */
 export function reportWrittenMethod(ctx: MacroContextImpl, node: ts.CallExpression): void {
-  const { expression: callee, arguments: args } = node;
-  const { offered } = writtenCallsOf(ctx.sourceFile) ?? {};
-  if (!offered?.size || isSyntheticNode(node) || !ts.isPropertyAccessExpression(callee)) return;
-  const offers = offered.get(callee.name.getStart(ctx.sourceFile));
-  if (!offers) return;
+  const { arguments: args } = node;
+  const { methods } = writtenCallsOf(ctx.sourceFile) ?? {};
+  if (!methods?.size || isSyntheticNode(node)) return;
+  // After a `?.` the text has the start of the chain there too, which is out of `node` by now.
+  const { expression: written } = ts.getOriginalNode(node, ts.isCallExpression) ?? node;
+  const name = ts.isPropertyAccessExpression(written) ? written.name : written;
+  const { method, offers } = methods.get(name.getStart(ctx.sourceFile)) ?? {};
+  if (method === undefined) return;
   const [value] = args;
   const receiver = { type: ctx.typeChecker.getTypeAtLocation(value), expression: value };
   // The value is where the call starts in the source.
-  reportMethodChange(ctx, { method: callee.name.text, receiver, at: value, offers });
+  const argumentCount = args.some(ts.isSpreadElement) ? undefined : args.length;
+  const use = { method, receiver, at: value, offers, argumentCount };
+  if (!offers) {
+    reportExtensionCall(ctx, use);
+    return;
+  }
+  const [instance] = instancesForMethod(ctx, use);
+  if (instance) reportMethodChange(ctx, use, instance);
 }
 
 /** The code for the companion `matched`, or undefined after an error that says why there is none. */

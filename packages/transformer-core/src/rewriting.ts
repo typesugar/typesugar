@@ -43,7 +43,9 @@ import {
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
+  isGlobalAugmentationStub,
   mayHoldMethod,
+  reportExtensionCall,
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
@@ -425,6 +427,15 @@ export function tryRewriteExtensionMethod(
     );
   }
 
+  // remove-in 0.7.0: this, with TS9054
+  if (!isExtendFallbackCall(node)) {
+    const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+    const value = { type: receiverType, expression: receiver };
+    const argumentCount = rewrittenArgumentCount(node);
+    const use = { method: methodName, receiver: value, at, argumentCount };
+    reportExtensionCall(ctx, use);
+  }
+
   const { qualifier } = standaloneExt;
   const functionName = qualifier === undefined ? methodName : `${qualifier}.${methodName}`;
   reportUnfilledImplicit(ctx, node, functionName, () =>
@@ -697,7 +708,13 @@ export function reportNothingExtends(
     );
     return;
   }
-  if (type.getProperty(method) || mayHoldMethod(checker, type, method)) return;
+  // That something else is no function is an error of TypeScript's. A `declare global` stub is only
+  // there for the types, and `null` and `undefined`, which `mayHoldMethod` leaves out, have nothing.
+  const own = type.getProperty(method);
+  const isMaybe = checker.getNonNullableType(type) !== type;
+  if (own ? !isGlobalAugmentationStub(own) : !isMaybe && mayHoldMethod(checker, type, method)) {
+    return;
+  }
   const typeText = checker.typeToString(type);
   // Any file can declare a typeclass with this method, also one that no import leads to.
   recordProjectRead();
@@ -709,7 +726,6 @@ export function reportNothingExtends(
       ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
         `'${method}' that takes it`
       : `there is no extension '${method}' in scope that takes it`;
-  const isMaybe = checker.getNonNullableType(type) !== type;
   ctx.reportError(
     at,
     `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +
@@ -847,6 +863,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
+    // Not `mayHaveMethod`: that something else is no function is an error of TypeScript's.
     if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
@@ -906,7 +923,12 @@ function sugaredTypeHost(
 export function receiverTypeAt(ctx: MacroContextImpl, call: MethodCall): ts.Type {
   const { typeChecker: checker } = ctx;
   const { expression: access } = call;
-  return linkedType(checker, access, checker.getTypeAtLocation(access.expression));
+  let receiver: ts.Expression = access.expression;
+  // `extend(v as T).m()` is `(v as T).m()` by now, with parentheses that the program doesn't have.
+  while (ts.isParenthesizedExpression(receiver) && !isProgramNode(receiver)) {
+    receiver = receiver.expression;
+  }
+  return linkedType(checker, access, checker.getTypeAtLocation(receiver));
 }
 
 /** The type of an expression of the source, one that is made with sugar too. */

@@ -275,7 +275,7 @@ When the transformer encounters `value.method()`:
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
 3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
 4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
-5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. If several typeclasses have one, [the best match and then the nearest](#two-typeclasses-with-a-method-of-one-name) is called. Where no instance fits, an entry is the value's own method: `lib.load()` on a `Record<string, () => void>` stays as it is. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
+5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. If several typeclasses have one, [the best match and then the nearest](#two-typeclasses-with-a-method-of-one-name) is called. Where no instance fits, the value's own method is called, which can be an entry: `lib.load()` on a `Record<string, () => void>` stays as it is. An instance that is only for a union with the type, such as `Record<string, () => void> | undefined`, doesn't fit. For a value without such a method it is an error, as for `summon`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
 The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
 
@@ -323,7 +323,7 @@ date.format(pattern);
 // Error: Ambiguous extension method 'format' for type 'Date'. Multiple extensions match:
 //   - dateA.format (from "./date-utils-a")
 //   - dateB.format (from "./date-utils-b")
-// Use an explicit qualifier or rename one of the imports to disambiguate.
+// Call the one you mean by name (dateA.format(...)), or import only one of them.
 ```
 
 Fix by using qualified calls:
@@ -488,6 +488,8 @@ import { first, mapTo } from "./generic-ext";
 [1, 2, 3].mapTo("x"); // ["x", "x", "x"]
 ```
 
+The receiver only has to fit the first parameter by its members. With `contains<T>(self: Iterable<T>, value: T)`, `new Set([1]).contains(1)` works, and so does the call on a class of yours that has a `[Symbol.iterator]`. Write the function call for a parameter such as `Partial<T>` or `Record<K, V>`, whose members depend on a type parameter: typesugar can't tell what fits it.
+
 An extension can take a typeclass instance that is [filled in at each call](./typeclasses.md#generic-functions-implicit). The method call gets the instance that the function call gets:
 
 ```typescript
@@ -627,8 +629,8 @@ Another extension after a typeclass's method can be an error, as typesugar can't
 method returns. Call it as a function then: `shout(extend(point).show())`.
 
 Where `summon` gives an error, such as for two instances that fit equally well, `extend(value).method()` gives
-the same one. Where there is neither an instance nor an extension, it calls the value's own `method`. If the
-value has none, or typesugar can't tell its type (`any`), the call is an error that says what is missing.
+the same one. Where no instance and no extension fits, it calls the value's own `method`. If the value has none,
+or typesugar can't tell its type (`any`), the call is an error that says what is missing.
 
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a
