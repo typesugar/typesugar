@@ -302,6 +302,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["an example's code", `/**\n * @example\n * const a = 1; // @effect("io")\n */`],
     ["a reference", `/** @see @effect("io") */`],
     ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
+    ["a line of such a comment", `/**\n * /**\n *  * @cfgAttr("x")\n *  *\\/\n */`],
   ])("is no warning for %s", (_, comment) => {
     expect(warnings(`${SUGAR}${TYPES}${comment}\nexport function f() {}\n`)).toEqual([]);
   });
