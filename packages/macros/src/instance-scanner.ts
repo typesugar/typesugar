@@ -56,13 +56,23 @@ interface VariablePlace {
  */
 function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
   if (symbol.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.ValueModule)) return false;
-  const mayDerive = (file: ts.SourceFile) =>
-    !file.isDeclarationFile ||
-    mayHaveTag(file, "@derive") ||
-    mayHaveTag(file, "@deriving") ||
-    /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text); // A decorator, in one written by hand.
   return !declaringFiles(symbol).some(mayDerive);
 }
+
+/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
+const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+
+/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
+const mayDerive = (file: ts.SourceFile): boolean =>
+  !file.isDeclarationFile ||
+  getOrCreateWeak(
+    filesThatMayDerive,
+    file,
+    () =>
+      mayHaveTag(file, "@derive") ||
+      mayHaveTag(file, "@deriving") ||
+      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+  );
 
 function placeOfVariable(decl: ts.Node): VariablePlace | undefined {
   if (!ts.isVariableDeclaration(decl) || !ts.isVariableStatement(decl.parent.parent)) return;
