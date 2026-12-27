@@ -591,11 +591,16 @@ function expandLinkedSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   expandedSources: Map<string, ExpandedCheckFile>,
-  macroReferenced: Map<string, ReadonlySet<string>>
+  macroReferenced: Map<string, ReadonlySet<string>>,
+  declarations: boolean
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
-  const expanded = expandProgramSources(program, transformerFactory, { include, after });
+  const expanded = expandProgramSources(program, transformerFactory, {
+    include,
+    after,
+    declarations,
+  });
   for (const [f, file] of expanded) expandedSources.set(f, file);
 }
 
@@ -968,7 +973,7 @@ function build(options: CliOptions): void {
       expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
-    const expansion = { print, after, javaScript };
+    const expansion = { print, after, javaScript, declarations: emitDeclarations };
     for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
@@ -984,14 +989,20 @@ function build(options: CliOptions): void {
     const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
-        captureExpandedSource(program, expandedSources),
+        captureExpandedSource(program, expandedSources, { declarations: emitDeclarations }),
         captureMacroReferencedImports(program, macroReferenced),
         bareWriteTargets(),
         keepMacroReferencedImports(program),
         bindGeneratedNames(program),
       ],
     });
-    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
+    expandLinkedSources(
+      program,
+      transformerFactory,
+      expandedSources,
+      macroReferenced,
+      emitDeclarations
+    );
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -1540,6 +1551,7 @@ function watch(options: CliOptions): void {
       ...crossFileEmitter.around(transformerFactory),
       captureExpandedSource(program, expandedSources, {
         javaScript: !projectOptions.noEmit && kinds.javaScript,
+        declarations: kinds.declarations,
       }),
     ];
     crossFileEmitter.expand(

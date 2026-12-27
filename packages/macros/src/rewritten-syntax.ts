@@ -73,8 +73,8 @@ export function rewrittenSyntax(
         const callee = unfilledImplicitCallee(host, n);
         found =
           callee &&
-          `its body calls ${ts.isNewExpression(n) ? "new " : ""}${callee}() without its = implicit() argument, which the specialized ` +
-            `copy could not pass on`;
+          `its body calls ${callee} without its = implicit() argument, which the ` +
+            `specialized copy could not pass on`;
       }
     } catch (error) {
       onCheckerFailure?.(n, error);

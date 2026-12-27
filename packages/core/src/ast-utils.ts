@@ -221,7 +221,7 @@ function argumentType(
 }
 
 // =============================================================================
-// forEachDescendant — whole-tree walks without one stack frame per level
+// Whole-tree walks without one stack frame per level
 // =============================================================================
 
 /**
@@ -244,6 +244,33 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
     });
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
+}
+
+/**
+ * The nodes under `root` that pass `test`, and every node around one: all that a copy of `root`
+ * with those changed has to rebuild. A node that a macro used in two places counts in both.
+ */
+export function pathsTo(root: ts.Node, test: (node: ts.Node) => boolean): Set<ts.Node> {
+  const around = new Map<ts.Node, ts.Node[]>();
+  const found: ts.Node[] = [];
+  const stack: ts.Node[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (test(node)) found.push(node);
+    ts.forEachChild(node, (child) => {
+      const parents = around.get(child);
+      if (parents) return void parents.push(node);
+      around.set(child, [node]);
+      stack.push(child);
+    });
+  }
+  const paths = new Set<ts.Node>();
+  for (let node = found.pop(); node; node = found.pop()) {
+    if (paths.has(node)) continue;
+    paths.add(node);
+    found.push(...(around.get(node) ?? []));
+  }
+  return paths;
 }
 
 // =============================================================================
@@ -763,33 +790,6 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  */
 export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   return jsDocTagPosition(tag) === "line start";
-}
-
-/**
- * The text of the tag `@name` in the JSDoc before `node`, a declaration or a parameter of a
- * `.d.ts`; undefined without one. TypeScript may not parse the JSDoc of a program's files
- * (`jsDocParsingMode`), so the comment is parsed here, by the same parser the source's tags
- * are read with.
- */
-export function leadingTag(node: ts.Node, name: string): string | undefined {
-  const { text } = node.getSourceFile();
-  const start = node.getFullStart();
-  const ranges = [
-    // After a comma, on the same line.
-    ...((ts.isParameter(node) && ts.getTrailingCommentRanges(text, start)) || []),
-    ...(ts.getLeadingCommentRanges(text, start) ?? []),
-  ];
-  for (const range of ranges) {
-    const comment = text.slice(range.pos, range.end);
-    if (!comment.startsWith("/**") || !comment.includes(`@${name}`)) continue;
-    const file = `${comment}\nlet x;`;
-    const parsed = ts.createSourceFile("tag.ts", file, ts.ScriptTarget.Latest, true);
-    const tag = ts
-      .getJSDocTags(parsed.statements[0]!)
-      .find((t) => t.tagName.text === name && isJSDocTagAtLineStart(t));
-    if (tag) return ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
-  }
-  return undefined;
 }
 
 /**

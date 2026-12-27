@@ -73,8 +73,8 @@ PEP for migration):
   Only answers leave the module (does `value` read the representation or a
   member of it), never its types, nodes or text; it replaced code that worked
   out types by hand and got ordinary ones wrong. Not a migration target.
-- `core/src/ast-utils.ts` — `leadingTag` parses the JSDoc comment before a
-  declaration or a parameter of a `.d.ts` with `ts.createSourceFile`.
+- `transformer-core/src/type-rewrite-providers.ts` — `leadingTag` parses the
+  JSDoc comment before a declaration of a `.d.ts` with `ts.createSourceFile`.
   TypeScript may leave the JSDoc of a program's files unparsed
   (`jsDocParsingMode`), so there is no tag node to receive. It reads the tag
   and generates nothing.
@@ -296,9 +296,6 @@ JSDoc tags matched by bare name, for a stated reason:
 - Any tag that is the name of a registered attribute macro, on a function whose summary is
   read (`isOnlyOurs` in the same file), or on code whose calls are looked at
   (`mayBeRewritten`): it only ends summaries and leaves calls unknown, never gives a fact.
-- `@implicit` on an optional parameter in a `.d.ts` (`macros/src/implicit-params.ts`, `isImplicitParameter`): what
-  `= implicit()` leaves behind, for the reason above. Only at a real tag position. In a source file `= implicit()`
-  says it, and the tag says nothing.
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.

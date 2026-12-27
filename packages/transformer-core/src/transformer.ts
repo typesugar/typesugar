@@ -547,9 +547,7 @@ class MacroTransformer {
       // A call through `f.call(thisArg, ...)` keeps dictionary passing: the
       // specializer resolves the callee `f.call`, which has no body.
       const autoSpecResult =
-        ts.isCallExpression(result) &&
-        ts.isCallExpression(node) &&
-        !functionCallTarget(this.ctx, node)
+        ts.isCallExpression(result) && !functionCallTarget(this.ctx, node)
           ? tryAutoSpecializeFn(this.ctx, this.verbose, this.specCache, result)
           : undefined;
       if (autoSpecResult !== undefined) {

@@ -249,6 +249,22 @@ export function implicit<T>(): T {
   );
 }
 
+declare const implicitly: unique symbol;
+
+/**
+ * The type of a parameter that calls fill in, where there is no default to say so: in a
+ * published `.d.ts`, an overload, an interface or a function type.
+ *
+ * ```typescript
+ * type Sort = <T>(items: T[], ord?: Implicit<Ord<T>>) => T[];
+ * ```
+ *
+ * `typesugar build` declares `ord: Ord<T> = implicit()` as `ord?: Implicit<Ord<T>>`. A value of
+ * type `T` is one of `Implicit<T>`, and the reverse. The property is never there: TypeScript
+ * forgets a plain alias when it infers a type from one.
+ */
+export type Implicit<T> = T & { readonly [implicitly]?: never };
+
 // ============================================================================
 // Comptime Stubs
 // ============================================================================

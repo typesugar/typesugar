@@ -111,8 +111,12 @@ import {
   implicitCallTarget,
   isImplicitDefault,
   isImplicitParameter,
+  type NamedTypeNode,
   spreadWrittenOut,
+  typeclassNodeOf,
+  typeNameOf,
   valueParameters,
+  withoutImplicit,
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
@@ -182,9 +186,9 @@ export function hasImplicitParams(
   checker?: ts.TypeChecker
 ): boolean {
   return decl.parameters.some((param) =>
-    checker || !param.initializer
+    checker
       ? isImplicitParameter(param, checker)
-      : calledName(param.initializer) !== undefined
+      : param.initializer !== undefined && calledName(param.initializer) !== undefined
   );
 }
 
@@ -224,13 +228,13 @@ export function buildImplicitScopeFromDecl(
 
   for (const param of decl.parameters) {
     if (!isImplicitParameter(param, checker)) continue;
-    if (!param.type || !ts.isTypeReferenceNode(param.type)) continue;
-    if (!ts.isIdentifier(param.name)) continue;
+    const node = typeclassNodeOf(param, checker);
+    if (!node || !ts.isIdentifier(param.name)) continue;
 
     // A parameter another macro rebuilt is asked about as it was written.
-    const written = ts.getParseTreeNode(param.type, ts.isTypeReferenceNode);
+    const written = ts.getParseTreeNode(node) as NamedTypeNode | undefined;
     if (checker && written) {
-      const typeclass = typeclassRefFromTypeName(checker, written.typeName);
+      const typeclass = typeclassRefFromTypeName(checker, typeNameOf(written));
       const types = typeclassArguments(checker, checker.getTypeFromTypeNode(written), typeclass);
       const [type, ...rest] = declaredArguments(checker, written, types);
       if (!type) continue;
@@ -245,9 +249,9 @@ export function buildImplicitScopeFromDecl(
       continue;
     }
 
-    const arg = param.type.typeArguments?.[0];
+    const arg = node.typeArguments?.[0];
     if (!arg) continue;
-    const { typeName } = param.type;
+    const typeName = typeNameOf(node);
     entries.push({
       typeclass: { name: ts.isIdentifier(typeName) ? typeName.text : typeName.right.text },
       typeText: hasSourceText(arg) ? arg.getText() : "",
@@ -280,7 +284,7 @@ function typeOfArgument(checker: ts.TypeChecker, node: ts.TypeNode): ts.Type {
  */
 function declaredArguments(
   checker: ts.TypeChecker,
-  node: ts.TypeReferenceNode,
+  node: NamedTypeNode,
   types: readonly ts.Type[]
 ): ts.Type[] {
   const written = node.typeArguments ?? [];
@@ -473,10 +477,13 @@ function implicitRequests(
   const checker = ctx.typeChecker;
   const params = valueParameters(decl);
   const typeAt = (symbol: ts.Symbol) => checker.getTypeOfSymbolAtLocation(symbol, callExpr);
-  const { typeParameters } = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
-  const own = (typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  const owner = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+  const own = (owner.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  // `new Sub<string>(…)` with the constructor of a base class: they are `Sub`'s type arguments.
+  const isInherited =
+    owner !== decl && signature?.getReturnType().symbol !== checker.getTypeAtLocation(owner).symbol;
   const explicit = (parameter: ts.Type): ts.Type | undefined => {
-    const arg = signature && callExpr.typeArguments?.[own.indexOf(parameter)];
+    const arg = signature && !isInherited && callExpr.typeArguments?.[own.indexOf(parameter)];
     return arg && !isSyntheticNode(arg) ? typeOfArgument(checker, arg) : undefined;
   };
   /** The type parameters' types, read from the call's parameters. */
@@ -597,14 +604,14 @@ function implicitRequests(
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
-    const node = params[index].type;
-    if (!node || !ts.isTypeReferenceNode(node)) return undefined;
+    const node = typeclassNodeOf(params[index], checker);
+    if (!node) return undefined;
     // The typeclass by identity, not by its local spelling: a renamed import
     // (`Eq as Equal`) or a re-exported alias (`typesugar`'s `Eq`, which is
     // `@typesugar/std`'s) is the same typeclass (CLAUDE.md "by identity").
-    const typeclass = typeclassRefFromTypeName(checker, node.typeName);
+    const typeclass = typeclassRefFromTypeName(checker, typeNameOf(node));
     const inSignature = signature?.getParameters()[index];
-    const target = inSignature && typeAt(inSignature);
+    const target = inSignature && withoutImplicit(checker, typeAt(inSignature));
     const atCall = target ? typeclassArguments(checker, target, typeclass) : [];
     const annotated = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
     const declared = declaredArguments(checker, node, annotated);
@@ -696,7 +703,7 @@ function saysOfType(
 /** {@link implicitCallTarget}, or undefined with a warning when the checker fails. */
 export function functionCallTarget(
   ctx: MacroContext,
-  callExpr: ts.CallExpression
+  callExpr: FillableCall
 ): ts.SignatureDeclaration | undefined {
   try {
     return implicitCallTarget(ctx, callExpr);
@@ -803,7 +810,7 @@ export function transformImplicitsCall(
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
   let args: readonly ts.Expression[] = own;
   if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const target = ts.isCallExpression(callExpr) ? functionCallTarget(ctx, callExpr) : undefined;
+    const target = functionCallTarget(ctx, callExpr);
     const through = target ? own.slice(1) : args;
     reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
     if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;

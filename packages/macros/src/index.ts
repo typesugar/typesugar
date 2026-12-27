@@ -179,13 +179,16 @@ export {
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export {
   type FillableCall,
-  IMPLICIT_TAG,
   implicitLeft,
+  implicitPackage,
   isImplicitDefault,
   isImplicitParameter,
+  mayUseImplicit,
+  typeclassNodeOf,
   valueParameters,
 } from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export { isTypeReference } from "./type-arguments.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -546,6 +549,7 @@ export {
   // Extension registration stubs (deprecated, use @extension instead)
   // Implicit parameter resolution stub
   implicit,
+  type Implicit,
   // Comptime stub
   comptime,
   // Derive stub

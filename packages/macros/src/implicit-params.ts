@@ -7,7 +7,6 @@
 import * as ts from "typescript";
 import {
   isSyntheticNode,
-  leadingTag,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
   getOrCreateWeak,
@@ -23,43 +22,142 @@ export function isImplicitDefault(
   checker?: ts.TypeChecker
 ): boolean {
   const name = init && calledName(init);
-  return name !== undefined && isImplicitName(name, checker);
+  return name !== undefined && isExportName("implicit", name, checker);
 }
 
 /** A call whose `= implicit()` parameters are filled in. */
 export type FillableCall = ts.CallExpression | ts.NewExpression;
 
-/** What a parameter with `= implicit()` has in a `.d.ts`, which has no defaults. */
-export const IMPLICIT_TAG = "implicit";
-
 /**
- * Does a call that leaves `param` out get an instance for it? Its default says so, and in a
- * published `.d.ts` its tag: `use<A>(a: A, /** @implicit *\/ S?: Show<A>)`. The tag is matched
- * by name: a `.d.ts` can't import it. In a source file it says nothing.
+ * Does a call that leaves `param` out get an instance for it? Its default says so, or its type
+ * where it has no default (`S?: Implicit<Show<A>>`).
  */
 export function isImplicitParameter(
   param: ts.ParameterDeclaration,
   checker?: ts.TypeChecker
 ): boolean {
-  if (param.initializer) return isImplicitDefault(param.initializer, checker);
-  if (!param.questionToken || isSyntheticNode(param)) return false;
-  if (!param.getSourceFile().isDeclarationFile) return false;
-  let isTagged = tagged.get(param);
-  if (isTagged === undefined) {
-    tagged.set(param, (isTagged = leadingTag(param, IMPLICIT_TAG) !== undefined));
-  }
-  return isTagged;
+  return (
+    isImplicitDefault(param.initializer, checker) ||
+    insideImplicit(param.type, checker) !== undefined
+  );
 }
 
-const tagged = new WeakMap<ts.ParameterDeclaration, boolean>();
+/** A type by its name. A declaration has `import("./show").Show<A>` where its file doesn't import `Show`. */
+export type NamedTypeNode =
+  | ts.TypeReferenceNode
+  | (ts.ImportTypeNode & { readonly qualifier: ts.EntityName });
 
-function isImplicitName(name: ts.Identifier, checker?: ts.TypeChecker, depth = 0): boolean {
+/** `Show` in `Show<A>` and in `import("./show").Show<A>`. */
+export function typeNameOf(node: NamedTypeNode): ts.EntityName {
+  return ts.isTypeReferenceNode(node) ? node.typeName : node.qualifier;
+}
+
+function isNamedType(node: ts.TypeNode): node is NamedTypeNode {
+  return (
+    ts.isTypeReferenceNode(node) || (ts.isImportTypeNode(node) && node.qualifier !== undefined)
+  );
+}
+
+/** The typeclass that a filled in parameter is for: `Show<A>` in `S?: Implicit<Show<A>>`. */
+export function typeclassNodeOf(
+  { type }: ts.ParameterDeclaration,
+  checker?: ts.TypeChecker
+): NamedTypeNode | undefined {
+  const node = insideImplicit(type, checker) ?? type;
+  return node && isNamedType(node) ? node : undefined;
+}
+
+/** `Show<number>` for a parameter's type at a call, `Implicit<Show<number>> | undefined`. */
+export function withoutImplicit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
+  const given = checker.getNonNullableType(type);
+  const { aliasSymbol: alias } = given;
+  const inside = alias && isExportSymbol("Implicit", checker, alias);
+  return (inside && given.aliasTypeArguments?.[0]) || given;
+}
+
+/** By checker, whose answer it is: the nodes that {@link insideImplicit} was asked about. */
+const implicitTypes = new WeakMap<ts.TypeChecker, WeakMap<ts.TypeNode, boolean>>();
+
+/** `Show<A>` in the type `Implicit<Show<A>>`, or that `| undefined`; undefined for another type. */
+function insideImplicit(
+  type: ts.TypeNode | undefined,
+  checker?: ts.TypeChecker
+): ts.TypeNode | undefined {
+  // `S: Implicit<Show<A>> | undefined, a: A`: how a parameter before a required one is declared.
+  const node =
+    type && ts.isUnionTypeNode(type)
+      ? type.types.find((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword)
+      : type;
+  if (!node || !isNamedType(node) || node.typeArguments?.length !== 1) return undefined;
+  const ask = () => isImplicitType(node, checker);
+  const isImplicit = checker
+    ? getOrCreateWeak(
+        getOrCreateWeak(implicitTypes, checker, () => new WeakMap()),
+        node,
+        ask
+      )
+    : ask();
+  return isImplicit ? node.typeArguments[0] : undefined;
+}
+
+function isImplicitType(node: NamedTypeNode, checker?: ts.TypeChecker): boolean {
+  const written = typeNameOf(node);
+  const name = ts.isIdentifier(written) ? written : written.right;
+  if (!isExportName("Implicit", name, checker)) return false;
+  // One that doesn't resolve goes by its module, as an import that doesn't.
+  const { argument } = node as ts.ImportTypeNode;
+  const isUnresolved = argument && !checker?.getSymbolAtLocation(name);
+  return !isUnresolved || (ts.isLiteralTypeNode(argument) && isImplicitPackage(argument.literal));
+}
+
+/** May a function in `program` have a parameter to fill in? A cheap no for a program without one. */
+export function mayUseImplicit(program: ts.Program): boolean {
+  return getOrCreateWeak(implicitPrograms, program, () =>
+    program
+      .getSourceFiles()
+      .some(
+        (file) =>
+          file.text.includes(file.isDeclarationFile ? "Implicit" : "implicit") &&
+          !IMPLICIT_PACKAGES.has(packageNameOfSourceFile(file))
+      )
+  );
+}
+
+const implicitPrograms = new WeakMap<ts.Program, boolean>();
+
+/**
+ * The package that has the `implicit` of the default `init`, and its type `Implicit`. For one
+ * that comes from a file of the project (`export { implicit } from "typesugar"`), what that
+ * file has it from.
+ */
+export function implicitPackage(checker: ts.TypeChecker, init: ts.Expression): string {
+  const name = calledName(init);
+  let symbol = name && !isSyntheticNode(name) ? checker.getSymbolAtLocation(name) : undefined;
+  for (let depth = 0; symbol && depth < 20; depth++) {
+    const home = symbol.declarations?.[0] && declaringPackage(symbol.declarations[0]);
+    if (home && IMPLICIT_PACKAGES.has(home)) return home;
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return "typesugar";
+}
+
+/** Our function, and the type for a parameter without a default. */
+type ImplicitExport = "implicit" | "Implicit";
+
+/** Is `name` typesugar's `exported`, under whatever name? */
+function isExportName(
+  exported: ImplicitExport,
+  name: ts.Identifier,
+  checker?: ts.TypeChecker,
+  depth = 0
+): boolean {
   const symbol = checker && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
   // A name nothing declares: the file needs an import, which is reported.
-  return symbol ? isImplicitSymbol(checker, symbol, depth) : name.text === "implicit";
+  return symbol ? isExportSymbol(exported, checker, symbol, depth) : name.text === exported;
 }
 
-/** The packages that export `implicit`. */
+/** The packages that export both. */
 const IMPLICIT_PACKAGES: ReadonlySet<string | undefined> = new Set([
   "typesugar",
   "@typesugar/macros",
@@ -78,7 +176,7 @@ function declarationsOf(checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts
 }
 
 /** Does the module specifier `from` name a package that exports `implicit`? */
-function isImplicitPackage(from: ts.Expression | undefined): boolean {
+function isImplicitPackage(from: ts.Node | undefined): boolean {
   return (
     from !== undefined &&
     ts.isStringLiteral(from) &&
@@ -86,7 +184,12 @@ function isImplicitPackage(from: ts.Expression | undefined): boolean {
   );
 }
 
-function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0): boolean {
+function isExportSymbol(
+  exported: ImplicitExport,
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  depth = 0
+): boolean {
   const decls = declarationsOf(checker, symbol);
   const [decl] = decls;
   if (!decl) return false;
@@ -96,24 +199,22 @@ function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0)
     const from = statement.moduleSpecifier;
     // A file that exports what it can't find: `export * from "typesugar"`.
     const file = from && ts.isStringLiteral(from) && from.text.startsWith(".");
-    return (
-      (decl.propertyName ?? decl.name).text === "implicit" && (file || isImplicitPackage(from))
-    );
+    return (decl.propertyName ?? decl.name).text === exported && (file || isImplicitPackage(from));
   }
   if (decls.length === 1 && depth < 5) {
-    if (ts.isBindingElement(decl)) return isImplicitBinding(checker, decl, depth + 1);
+    if (ts.isBindingElement(decl)) return isExportBinding(exported, checker, decl, depth + 1);
     if (ts.isShorthandPropertyAssignment(decl)) {
       const value = checker.getShorthandAssignmentValueSymbol(decl);
-      return value !== undefined && isImplicitSymbol(checker, value, depth + 1);
+      return value !== undefined && isExportSymbol(exported, checker, value, depth + 1);
     }
     const forwarded = forwardedName(decl);
-    if (forwarded) return isImplicitName(forwarded, checker, depth + 1);
+    if (forwarded) return isExportName(exported, forwarded, checker, depth + 1);
   }
   const name = ts.getNameOfDeclaration(decl);
   return (
     name !== undefined &&
     ts.isIdentifier(name) &&
-    name.text === "implicit" &&
+    name.text === exported &&
     decls.every((d) => IMPLICIT_PACKAGES.has(declaringPackage(d)) || isAmbientStandIn(d))
   );
 }
@@ -127,7 +228,8 @@ function declaringPackage(decl: ts.Declaration): string | undefined {
 }
 
 /** Is `implicit` in `const { implicit } = sugar` typesugar's? */
-function isImplicitBinding(
+function isExportBinding(
+  exported: ImplicitExport,
   checker: ts.TypeChecker,
   element: ts.BindingElement,
   depth: number
@@ -136,11 +238,11 @@ function isImplicitBinding(
   const key = element.propertyName ?? element.name;
   if (!ts.isVariableDeclaration(from) || !from.initializer || !ts.isIdentifier(key)) return false;
   const property = checker.getTypeAtLocation(from.initializer).getProperty(key.text);
-  if (property) return isImplicitSymbol(checker, property, depth);
+  if (property) return isExportSymbol(exported, checker, property, depth);
   // `import * as sugar from "typesugar"`, which the host can't resolve.
   const namespace = checker.getSymbolAtLocation(from.initializer)?.declarations?.[0];
   return (
-    key.text === "implicit" &&
+    key.text === exported &&
     namespace !== undefined &&
     ts.isNamespaceImport(namespace) &&
     isImplicitPackage(namespace.parent.parent.moduleSpecifier)
@@ -303,10 +405,11 @@ export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.Para
  */
 export function implicitCallTarget(
   { typeChecker, program }: Pick<MacroContext, "typeChecker" | "program">,
-  callExpr: ts.CallExpression
+  callExpr: FillableCall
 ): ts.SignatureDeclaration | undefined {
   const callee = callExpr.expression;
-  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "call") return undefined;
+  if (!ts.isCallExpression(callExpr) || !ts.isPropertyAccessExpression(callee)) return undefined;
+  if (callee.name.text !== "call") return undefined;
   if (isSyntheticNode(callee) || callExpr.arguments.some(ts.isSpreadElement)) return undefined;
   const signatures = typeChecker.getTypeAtLocation(callee.expression).getCallSignatures();
   if (signatures.length !== 1) return undefined;
@@ -318,8 +421,8 @@ export function implicitCallTarget(
 }
 
 /**
- * The name `call` calls, when the call leaves an `= implicit()` parameter
- * unfilled (`sortWith(items)`): the transformer adds the argument at the call,
+ * What `call` calls (`sortWith()`, `new Sorter()`), when it leaves an `= implicit()` parameter
+ * unfilled: the transformer adds the argument at the call,
  * so a copy of the call would run `implicit()`.
  */
 export function unfilledImplicitCallee(
@@ -327,7 +430,7 @@ export function unfilledImplicitCallee(
   call: FillableCall
 ): string | undefined {
   const checker = host.typeChecker;
-  const through = ts.isCallExpression(call) ? implicitCallTarget(host, call) : undefined;
+  const through = implicitCallTarget(host, call);
   const decl =
     through ??
     (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
@@ -339,11 +442,8 @@ export function unfilledImplicitCallee(
   const callee = through
     ? (call.expression as ts.PropertyAccessExpression).expression
     : call.expression;
-  return ts.isIdentifier(callee)
-    ? callee.text
-    : ts.isPropertyAccessExpression(callee)
-      ? callee.name.text
-      : "a call";
+  const name = nameOf(callee);
+  return name ? `${ts.isNewExpression(call) ? "new " : ""}${name.text}()` : "a function";
 }
 
 /** Can `e` be written twice: a variable, `this`, or a property of one that isn't a getter? */

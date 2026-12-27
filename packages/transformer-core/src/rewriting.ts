@@ -38,6 +38,7 @@ import {
   extensionCallSite,
   implicitLeft,
   mayRunImplicit,
+  mayUseImplicit,
   reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
@@ -497,9 +498,6 @@ function signaturesOf(
   return type.getCallSignatures();
 }
 
-/** By program: may a function in it have an `= implicit()` parameter? One of a package has none. */
-const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
-
 /**
  * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
  * isn't an instance. Which instance goes
@@ -514,16 +512,7 @@ function reportUnfilledImplicit(
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
   const { program, typeChecker: checker } = ctx;
-  let isPossible = mayHaveImplicit.get(program);
-  if (isPossible === undefined) {
-    isPossible = program
-      .getSourceFiles()
-      .some(({ text, isDeclarationFile }) =>
-        text.includes(isDeclarationFile ? "@implicit" : "implicit")
-      );
-    mayHaveImplicit.set(program, isPossible);
-  }
-  if (!isPossible) return;
+  if (!mayUseImplicit(program)) return;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
@@ -538,7 +527,7 @@ function reportUnfilledImplicit(
   const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
   ctx.reportError(
     at,
-    `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
+    `'.${name.text}()' leaves '${left.getText()}' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
       `with what. ` +
       (isUnknown

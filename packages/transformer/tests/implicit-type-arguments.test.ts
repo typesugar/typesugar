@@ -1578,7 +1578,7 @@ export const r = [f(1), f(1, showNumber)];
 `,
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("The overload that is called doesn't have '= implicit()'");
+    expect(errors[0]).toContain("The overload that is called doesn't have it to fill in");
   });
 
   it.each([
