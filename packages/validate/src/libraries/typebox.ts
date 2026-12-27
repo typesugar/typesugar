@@ -1,7 +1,6 @@
 /** TypeBox 1 (`typebox`). @module */
 import { Valid } from "@typesugar/fp";
 import type { Static, TSchema } from "typebox";
-import type { TValidationError } from "typebox/error";
 import { Check, Errors } from "typebox/value";
 import { invalid } from "../invalid.js";
 import type { Schema } from "../schema.js";
@@ -21,22 +20,15 @@ export function typeboxSchema<S extends TSchema & Marked>(): Schema<S, Static<S>
       if (Check(schema, data)) return Valid(data as Static<S>);
       const errors = Errors(schema, data).flatMap((error) => {
         const at = pathOfPointer(error.instancePath, data);
-        const paths = keysOf(error)?.map((key) => [...at, key]) ?? [at];
+        // One error names all the properties that an object lacks. That of `unevaluatedProperties` stays
+        // at the object: when the value has another fault too, it also names properties that are right.
+        const paths =
+          error.keyword === "required"
+            ? error.params.requiredProperties.map((name) => [...at, name])
+            : [at];
         return paths.map((path) => ({ path, message: error.message }));
       });
       return invalid(errors);
     },
   };
-}
-
-/** The keys an error is about, where TypeBox gives one error for all of them, at the object or array. */
-function keysOf(error: TValidationError): PropertyKey[] | undefined {
-  switch (error.keyword) {
-    case "required":
-      return error.params.requiredProperties;
-    case "unevaluatedProperties":
-      return error.params.unevaluatedProperties;
-    case "unevaluatedItems":
-      return error.params.unevaluatedItems;
-  }
 }

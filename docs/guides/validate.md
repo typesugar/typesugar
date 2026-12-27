@@ -248,7 +248,7 @@ readBody(z.object({ x: z.number() }), body); // { x: number }
 readBody(is<User>(), body); // User
 ```
 
-`A` is what the instance gives. Its default, `Output<S>`, is read from the schema's own type. `NoInfer` makes `const n: number = readBody(z.string(), body)` an error.
+`A` is what the instance gives. Its default, `Output<S>`, is read from the schema's own type. Pass `how` on to `parse`, which can't find an instance for an unknown `S`. With `NoInfer`, an editor without typesugar's plugin also reports `const n: number = readBody(z.string(), body)`.
 
 ### A Library Without Standard Schema
 
