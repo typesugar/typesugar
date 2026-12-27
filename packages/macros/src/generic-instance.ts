@@ -9,6 +9,7 @@
 
 import * as ts from "typescript";
 import { isErrorType, type MacroContext } from "@typesugar/core";
+import { insideImplicit } from "./implicit-names.js";
 import type { Fitting } from "./instance-lookup.js";
 import { boundOf, constraintOf, hasParameter, type Fit } from "./type-matching.js";
 import { argumentsFor } from "./tag-agreement.js";
@@ -215,7 +216,10 @@ export function readGenericInstance(
   const needs: InstanceType[] = [];
   for (const param of decl.parameters) {
     if (ts.isIdentifier(param.name) && param.name.text === "this") continue;
-    const taken = checker.getTypeAtLocation(param);
+    const filledIn = insideImplicit(param.type, checker);
+    const taken = filledIn
+      ? checker.getTypeFromTypeNode(filledIn)
+      : checker.getTypeAtLocation(param);
     if (taken.flags & ts.TypeFlags.Any && param.type) return undefined;
     const need = instanceTypeOf(checker, taken);
     const name = param.name.getText();

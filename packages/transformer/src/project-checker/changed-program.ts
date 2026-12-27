@@ -33,7 +33,9 @@ export function programWithTexts(
     const isChanged = Object.keys(changed).length > 0 || more.length > 0;
     const snapshot = opened.snapshot.update({
       fileSystem,
-      ...(isChanged && { reconfigurePrograms: [{ id, ...opened.made, rootFiles, compilerOptions }] }),
+      ...(isChanged && {
+        reconfigurePrograms: [{ id, ...opened.made, rootFiles, compilerOptions }],
+      }),
       ensurePrograms: true,
     });
     opened.others.push(snapshot);
