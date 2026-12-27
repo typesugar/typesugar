@@ -342,6 +342,13 @@ export const theirs = onlyIn_nested();
 
     it("a version that is installed under another name", () => {
       installVersion("node_modules", "other", EXPORTS, { folder: `${pkg}-other` });
+      // Without `exports`: with one, Node lets the package find itself by its own name.
+      write(`node_modules/${pkg}-other/package.json`, {
+        name: pkg,
+        version: "1.0.0-other",
+        typesugar: { macros: "./macros.cjs" },
+        types: "./index.d.ts",
+      });
       const [mine] = both(nested, called(`${pkg}-other`));
       expect(mine).toContain('called = "own"');
     });
