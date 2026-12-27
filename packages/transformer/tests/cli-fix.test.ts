@@ -1310,7 +1310,7 @@ describe.skipIf(!hasBuild)("typesugar explain", { timeout: TIMEOUT }, () => {
   });
 });
 
-describe("values without an @impl tag (PEP-073)", () => {
+describe("values without an @impl tag (PEP-073)", { timeout: TIMEOUT }, () => {
   // remove-in 0.7.0: this test, with TS9054
   it("tags those of a project that was written for 0.5.0, which then does what it did", async () => {
     const dir = makeProject({

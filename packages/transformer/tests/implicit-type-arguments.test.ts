@@ -446,6 +446,18 @@ function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
     expect(t.messages).toContain("Annotate it: const items: Show<Item[");
   });
 
+  it("but not one that is derived, which has no tag", () => {
+    const main = `import { derived, implicit } from "typesugar";
+/** @typeclass */ interface Conv<A, B> { conv(a: A): B }
+export const c: Conv<number, string> = derived();
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+export const r: string = conv<number, string>(1);
+`;
+    const { messages } = transform({ "main.ts": main });
+    expect(messages).toContain("No instance found for `Conv<number, string>`");
+    expect(messages).not.toContain("its tag");
+  });
+
   it("two type parameters: a literal in a tag tells instances apart", () => {
     const r = results(`${HEAD}
 interface Unit<A, U> { to(n: A): string }

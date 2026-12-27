@@ -792,8 +792,10 @@ export function nearNotes(
 ): string[] {
   const isOpen = !type || !!(type.flags & ts.TypeFlags.TypeParameter);
   const near = isOpen ? [] : findNearInstances(ctx, typeclass, type, at, true);
+  // One that is derived has a type beside it, and its own error where it is.
+  const tagged = unread.filter(({ detectedVia }) => detectedVia === "impl-tag");
   return [
-    ...unread.map(({ exportName, forTypeString }) => {
+    ...tagged.map(({ exportName, forTypeString }) => {
       const own = `${typeclass.name}<${forTypeString}>`;
       return (
         `'${exportName}' may be for this type, but its tag, @impl ${own}, can't be compared ` +

@@ -246,7 +246,8 @@ In these places nothing says so, and a default that is left out throws when it r
 - what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
 - a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
 - a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
-- a function inside another value, or in an array that is spread (`[...[print]]`).
+- a function inside another value, or in an array that is spread (`[...[print]]`);
+- a default that TS9016 is about, in a package: only the package's own build reports it.
 
 ### Lists of Mixed Types {#mixed-lists}
 
