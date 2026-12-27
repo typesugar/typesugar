@@ -98,6 +98,7 @@ import {
   servesFor,
   typeclassArguments,
   typeParameterUses,
+  typesToTry,
   type WantedArgument,
 } from "./type-arguments.js";
 import { isSameType, isTypeReference } from "./same-type.js";
@@ -108,17 +109,19 @@ import { canBeDerived, tryDeriveForFix, tryDeriveViaGeneric } from "./auto-deriv
 import type { InstanceType } from "./generic-instance.js";
 import type { AskedIn } from "./instances-elsewhere.js";
 import { reportOtherInstance } from "./previous-answers.js";
-import { isRefusedCall, reportOtherArgument, reportUnknownResult } from "./deciding-messages.js";
+import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
+  isRequiredArgument,
   type NamedTypeNode,
   typeclassNodeOf,
   typeNameOf,
 } from "./implicit-names.js";
 import {
+  decidingArguments,
   type FillableCall,
   filledArguments,
   hasImplicitParams,
@@ -530,7 +533,7 @@ export function implicitRequests(
       for (const arg of passed) {
         const actual = checker.getTypeAtLocation(arg);
         const says = new Set<WantedArgument["by"]>();
-        const isOpen = hasOpenParameter(arg);
+        const isOpen = takesTypesFromCall(arg);
         matchTypeParameters(checker, declared, actual, (p, t, taken, whole) => {
           if (p !== parameter) return;
           // `null` for `a: A` itself is a value, which the instance gets.
@@ -678,13 +681,21 @@ function isEmptyNew(arg: ts.Expression): boolean {
   return ts.isNewExpression(arg) && !arg.typeArguments && !arg.arguments?.length;
 }
 
-/** Is there a callback in `arg` with a parameter that gets its type from the call, `(e) => e.hours`? */
-function hasOpenParameter(arg: ts.Expression): boolean {
-  const isOpen = (node: ts.Node): boolean =>
-    ts.isFunctionExpression(node) || ts.isArrowFunction(node)
-      ? node.parameters.some((p) => !p.type)
-      : ts.forEachChild(node, (child) => isOpen(child) || undefined) === true;
-  return isOpen(arg);
+/**
+ * Does `arg` have a parameter that gets its type from the call it is in, as `(e) => e.hours` and
+ * `{ by(e) {…} }` do? In an argument of another call, it gets it from that.
+ */
+function takesTypesFromCall(arg: ts.Node): boolean {
+  if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
+    return arg.parameters.some((p) => !p.type);
+  }
+  const isPassedOn =
+    ts.isObjectLiteralExpression(arg) ||
+    ts.isPropertyAssignment(arg) ||
+    ts.isArrayLiteralExpression(arg) ||
+    ts.isConditionalExpression(arg) ||
+    ts.isParenthesizedExpression(arg);
+  return isPassedOn && !!ts.forEachChild(arg, (part) => takesTypesFromCall(part) || undefined);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */
@@ -888,24 +899,15 @@ function instanceFor(
   let unread: readonly ScannedInstance[] = [];
   let failure: Failure | undefined;
   try {
-    // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
-    // which no instance is declared for: then its base type (`number`),
-    // widened by the checker (by the type's flags, not its text), as method
-    // syntax widens a literal receiver. One that is written is meant.
-    const types =
-      wanted[0].by === "written"
-        ? [concreteTsType]
-        : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
-    const isWritten = writtenArguments(callExpr).length < (callExpr.arguments ?? []).length;
-    const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+    const types = typesToTry(ctx.typeChecker, wanted[0]);
+    // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
+    const isRefused =
+      decidingArguments(callExpr).length > 0 ? isRefusedCall(ctx.typeChecker, callExpr) : undefined;
+    const find = isRefused === false ? findDeciding : findForArguments;
+    const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
-    if (isWritten && isRefusedCall(ctx.typeChecker, callExpr)) {
-      const { found } = findDeciding(ctx, typeclass, wanted, types, callExpr, { target });
-      if (found && reportOtherArgument(ctx, { call: callExpr, param, request, found })) {
-        return undefined;
-      }
-    }
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
     const { found } = result;
     if (found && rest.length > 0) {
       reportUnknownResult(ctx, { call: callExpr, param, request, found });
@@ -1180,6 +1182,7 @@ export function transformImplicitsCall(
   for (let i = providedArgs; i <= lastFilledIn; i++) {
     const given = written?.[i];
     if (!isFilledIn[i]) {
+      if (!written && isRequiredArgument(params[i], ctx.typeChecker)) return undefined;
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
@@ -1193,7 +1196,7 @@ export function transformImplicitsCall(
       inSource && ((there) => askedAt(there, inSource, i))
     );
     // Without the instance that typesugar wrote, TypeScript has no error of its own to add.
-    if (!instance) return own.length === callExpr.arguments?.length ? undefined : callWith(own);
+    if (!instance) return decidingArguments(callExpr).length > 0 ? callWith(own) : undefined;
     newArgs.push(given ? unlessUndefined(factory, given, instance) : instance);
   }
 

@@ -27,8 +27,8 @@ compiler.
 | [TS9011](./TS9011.md) | Error | `derived<{typeclass}<{type}>>(): instances for generic types are not supported yet` |
 | [TS9012](./TS9012.md) | Error | `This @impl tag can't work: {reason}` |
 | [TS9013](./TS9013.md) | Warning | `removeComments drops the @impl tags of {count} from the .d.ts files, {first} first` |
-| [TS9014](./TS9014.md) | Error | `` An argument of this call has `{said}` where `{instance}` has `{has}` `` |
-| [TS9015](./TS9015.md) | Warning | `` `{instance}` says a type of this call that TypeScript doesn't know, and has as `unknown` `` |
+| [TS9014](./TS9014.md) | Error | `` This call passes `{said}` where `{instance}` has `{has}` `` |
+| [TS9015](./TS9015.md) | Warning | ``The type of this call has `unknown` in it, as typesugar couldn't pass `{instance}` before TypeScript checked it`` |
 | [TS9016](./TS9016.md) | Error | ``No call can fill in `{name}`, so its default `implicit()` throws`` |
 | [TS9017](./TS9017.md) | Error | ``{value} is passed for `{name}`, and its default `implicit()` then throws`` |
 | [TS9018](./TS9018.md) | Error | `` `{function}` needs `{name}`, and is used here as a function without it `` |

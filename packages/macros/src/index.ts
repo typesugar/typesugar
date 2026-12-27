@@ -186,7 +186,6 @@ export {
 export {
   calledFunctionName,
   type FillableCall,
-  recordDecidingArguments,
   hasImplicitParams,
   implicitLeft,
   takesInstance,
@@ -197,6 +196,7 @@ export {
   reportUndefinedInstances,
   reportUnfillableDefaults,
 } from "./unfilled-implicits.js";
+export { recordAddedText } from "./added-text.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
