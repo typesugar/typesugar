@@ -10,7 +10,7 @@
 pnpm add @typesugar/collections @typesugar/std
 ```
 
-The short calls below need typesugar's transformer, which finds the instances: [set it up](https://typesugar.org/getting-started/). Without it, [pass them by hand](#instances-by-hand).
+The short calls below need typesugar's transformer, which finds the instances: [set it up](https://typesugar.org/getting-started/). Without it they compile, and throw when they run. Make `import "typesugar/required";` the file's first import to have the build fail instead, or [pass the instances by hand](#instances-by-hand).
 
 ## Quick Start
 
