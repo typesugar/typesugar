@@ -312,8 +312,10 @@ Possible causes:
    A note names it
 3. There is an instance for the container, but none for what is in it:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
-4. Auto-derivation failed (e.g., a field lacks a required instance)
-5. The type is opaque or from a library without typeclass support
+4. There is an instance only for a union that the type is a part of:
+   \`Eq<string | number>\` isn't an \`Eq<string>\`
+5. Auto-derivation failed (e.g., a field lacks a required instance)
+6. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition

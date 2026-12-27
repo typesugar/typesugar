@@ -302,7 +302,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 
 ## Which Instance Is Used {#which-instance}
 
-`summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule:
+`summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule. For a method it also holds [between typeclasses](./extension-methods.md#two-typeclasses-with-a-method-of-one-name) that both have one of that name.
 
 1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
 2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
@@ -1046,11 +1046,11 @@ or call `eqNote.equals(a, b)` yourself.
 Three kinds of value are served although their type has no instance of its own or of the same fields, because the instance reads all of them.
 They can also be inside another type: an `Eq<{ size: number }>` serves `{ size: Size }` when `Size` is an enum.
 
-| Value                                          | Served by                                                                         |
-| ---------------------------------------------- | --------------------------------------------------------------------------------- |
-| An object literal, `{ text: "a" }`             | An instance for a type whose other fields are all optional, such as an `Eq<Memo>` |
-| An operand narrowed to a member of a union     | The instance for the union                                                        |
-| An enum, or a primitive with an optional brand | The primitive's instance                                                          |
+| Value                                                    | Served by                                                                         |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| An object literal, `{ text: "a" }`                       | An instance for a type whose other fields are all optional, such as an `Eq<Memo>` |
+| An operand, or the `x` of `x.m()`, narrowed from a union | The instance for the union                                                        |
+| An enum, or a primitive with an optional brand           | The primitive's instance                                                          |
 
 A `Show<number>` serves a numeric enum, but a `Show<Color>` doesn't serve a `number`,
 which can be one that `Color` doesn't have. A value of an enum type, or one of its

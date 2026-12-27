@@ -399,7 +399,10 @@ When the transformer encounters `value.method(args)`, it resolves the method thr
    scoped to the activated typeclass set) or from that import. Which instance is
    called is the answer of `summon`: `instanceForMethod` in `method-instance.ts`
    asks `findForArguments`, for this rewrite, for the `extend` macro, for the type of
-   the call and for the rules that hide TypeScript's errors.
+   the call and for the rules that hide TypeScript's errors. If several typeclasses
+   have the method, `bestMethods` chooses between their instances with `bestOf`, the
+   rule for those of one typeclass. A narrowed receiver is also looked up by its declared
+   type (`receiverTypes`), as an operand is.
 
 ### Operator Overloading
 

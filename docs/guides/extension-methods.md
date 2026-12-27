@@ -275,7 +275,7 @@ When the transformer encounters `value.method()`:
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
 3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
 4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
-5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
+5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. If several typeclasses have one, [the best match and then the nearest](#two-typeclasses-with-a-method-of-one-name) is called. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
 The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
 
@@ -434,9 +434,31 @@ An instance is used only for the type it is declared for, or [one with exactly t
 `showColor` (an `@impl Show<Color>` for a numeric enum `Color`), `color.show()` becomes
 `showColor.show(color)`, but `n.show()` on a `number` is not rewritten to it, even though a
 `number` can be assigned to `Color`.
-An instance for a union type serves a value narrowed to its members too: with
-`@impl Describe<Shape>` and `type Shape = Circle | Square`, `t.describe()` inside
-`if (t.kind === "circle")` becomes `describeShape.describe(t)`.
+
+An instance for a union isn't one for its members. If the only instance is a `Describe<Shape>`, a method of
+`Describe` on a `Circle` is the error [TS9001](../errors/TS9001.md), as `summon<Describe<Circle>>()` is. A value that
+you narrowed from the union still has the method, because it was declared with that type:
+
+```typescript
+type Shape = Circle | Square;
+/** @impl */ const describeShape: Describe<Shape> = { describe: (s) => s.kind };
+
+function show(s: Shape, c: Circle) {
+  if (s.kind === "circle") s.describe(); // → describeShape.describe(s)
+  c.describe(); // error TS9001: there is no Describe<Circle>
+}
+```
+
+### Two typeclasses with a method of one name
+
+The instance is chosen as [among those of one typeclass](./typeclasses.md#which-instance): the best match for the type,
+then the nearest. Two that are equal in both are an error, which names the calls to choose from, such as
+`semigroupNumber.combine(5, 3)`. `x.m()` looks at the typeclasses whose methods the file has, and
+`extend(x).m()` at all in the program, so `extend(5).combine(3)` is that error: std has a `Semigroup`, a `Monoid` and
+a `Group` for numbers.
+
+A method that overrides an inherited one counts as the inherited one. `Monoid` extends `Semigroup`, so where a type has
+both, equally near, `p.combine(q)` runs the `Semigroup`'s, even if the `Monoid`'s `combine` does something else.
 
 ## Generic Extensions
 
