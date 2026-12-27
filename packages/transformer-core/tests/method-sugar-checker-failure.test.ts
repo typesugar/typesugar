@@ -14,7 +14,7 @@ vi.mock("@typesugar/macros", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@typesugar/macros")>();
   return {
     ...actual,
-    resolveInstance: () => {
+    instanceForMethod: () => {
       throw new Error("boom-resolve");
     },
   };
