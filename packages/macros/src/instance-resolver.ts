@@ -2078,7 +2078,7 @@ export function otherFit(
   read: readonly ts.Type[],
   uses: () => TypeParameterUses | undefined,
   wanted: WantedArgument
-): 1 | 2 | 3 | undefined {
+): Fit | undefined {
   const isFor = (asked: WantedArgument, exact: boolean): boolean =>
     instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
   const wide = widened(checker, wanted);
@@ -2092,7 +2092,7 @@ export function otherFit(
  * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
  * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
  */
-function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
+export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
   const isOpen = by === "nothing" || by === "written";
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };

@@ -135,9 +135,11 @@ export function sharedAlias(
 // One type, however it is written
 // ============================================================================
 
-/** An object type that is written out, `{ v: string }`. */
-function hasNoName(t: ts.Type): boolean {
-  return !t.aliasSymbol && !!t.symbol && (t.symbol.flags & ts.SymbolFlags.TypeLiteral) !== 0;
+/** An object or function type without a declared name: `{ v: string }`, or that of a literal or a function. */
+function hasNoName({ aliasSymbol, symbol }: ts.Type): boolean {
+  const { TypeLiteral, ObjectLiteral, Function, Method } = ts.SymbolFlags;
+  const nameless = TypeLiteral | ObjectLiteral | Function | Method;
+  return !aliasSymbol && ((symbol?.flags ?? 0) & nameless) !== 0;
 }
 
 /**

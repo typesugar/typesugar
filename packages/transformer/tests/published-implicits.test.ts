@@ -78,8 +78,8 @@ const project = cliProjects();
 const BUNDLED = { module: "ESNext", moduleResolution: "Bundler", declaration: true };
 let made = 0;
 /** The `.d.ts` that a build writes for each of `files`. */
-const declarationsOf = (files: Files, has7 = false): Files => {
-  const { dir } = project(`lib${made++}`, files, { options: BUNDLED });
+const declarationsOf = (files: Files, has7 = false, options = {}): Files => {
+  const { dir } = project(`lib${made++}`, files, { options: { ...BUNDLED, ...options } });
   if (has7) linkPackagesWith7(dir);
   const result = emitDeclarations({ project: path.join(dir, "tsconfig.json") });
   expect(result.diagnostics.map((d) => d.messageText)).toEqual([]);
@@ -157,6 +157,15 @@ export function shown<A>(a: A, S: Show<A> = ${init}): string { return S.show(a);
   it("keep the null of a type that has it", () => {
     expect(dts).toContain('S?: import("typesugar").Implicit<Show<number> | null> | null');
     expect(outOf("export const out = lib.maybe(null);")).toBe("null");
+  });
+  it("say null without strictNullChecks only where it is written", () => {
+    const source = `import { implicit } from "typesugar";
+/** @typeclass */ export interface Show<A> { show(a: A): string }
+export function shown<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export function maybe<A>(a: A, S: Show<A> | null = implicit()): string { return S ? S.show(a) : ""; }`;
+    const { "lib.d.ts": lib } = declarationsOf({ "lib.ts": source }, false, { strict: false });
+    expect(lib).toContain('shown<A>(a: A, S?: import("typesugar").Implicit<Show<A>>): string');
+    expect(lib).toContain(".Implicit<Show<A> | null> | null): string");
   });
   it("leave a parameter alone that has its type from where the function is", () => {
     const { "lib.d.ts": lib } = declarationsOf({

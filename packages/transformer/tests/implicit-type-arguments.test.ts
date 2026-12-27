@@ -1081,6 +1081,20 @@ export function outer(
     expect(errors).toEqual([]);
   });
 
+  it.each([
+    ["an object literal", "{ s: string }", '{ s: "x" }'],
+    ["a function", "(n: number) => string", "(n: number) => String(n)"],
+  ])("for the value of %s", (_what, own, value) => {
+    const { errors } = transform({
+      "main.ts": `${HEAD}
+const value = ${value};
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export function outer(S: Show<${own}> = implicit()): string { return f(value); }
+`,
+    });
+    expect(errors).toEqual([]);
+  });
+
   it("a value of type unknown isn't one of type any, whatever else the call passes", () => {
     const r = results(`${HEAD}
 /** @impl Show<unknown> */
