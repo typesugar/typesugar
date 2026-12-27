@@ -79,6 +79,7 @@ import {
 } from "./rewriting.js";
 import { encodeMappings, type SourceSegment } from "./source-map-utils.js";
 import { isDirective, isJavaScript } from "./transformer-utils.js";
+import { callsInLoops, callsWithUntyped, ignoredValues } from "./untyped-variables.js";
 import { recordWrittenCalls, type WrittenChain } from "./written-calls.js";
 
 /** The function that a call is written as one of. */
@@ -326,7 +327,8 @@ class CallsOfFile {
   /**
    * The calls that can say their own arguments, while TypeScript has to ignore that. For
    * `xs.push(next(xs[0]))` in a loop, `next` gives `unknown` without its instance, and so does `xs[0]`.
-   * As `next(xs[0]) as never` it adds nothing, and `xs[0]` has the type that the other values say.
+   * As `next(xs[0]) as never` it adds nothing, and `xs[0]` has the type that the other values say
+   * ({@link ignoredValues}).
    */
   private readonly ignored = new Set<FillableCall>();
   /** Those that were ever in {@link ignored}. Each is once. */
@@ -348,7 +350,7 @@ class CallsOfFile {
 
   private textWith(imports: readonly ts.ImportDeclaration[]): CallText {
     const { base, callees, starts, instances, ignored } = this;
-    return new CallText(base, callees, starts, instances, ignored, imports);
+    return new CallText(base, callees, starts, instances, ignoredValues(base, ignored), imports);
   }
 
   static in(
@@ -494,9 +496,6 @@ class CallsOfFile {
 
   private ignore(call: FillableCall): void {
     if (this.wereIgnored.has(call) || !callsInLoops(this.base).has(call)) return;
-    // What a statement starts with says nothing, and a `(` there can go with the line before.
-    const statement = ts.findAncestor(call, ts.isStatement);
-    if (statement?.getStart(this.base) === call.getStart(this.base)) return;
     this.wereIgnored.add(call);
     this.ignored.add(call);
     this.changed.add(call);
@@ -727,89 +726,6 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
  */
 function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
   for (const call of callsWithUntyped(file)) checker.getResolvedSignature(call);
-}
-
-const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
-
-/**
- * The calls in the statements that use such a variable. Not all calls around it: that took a build with
- * many files out of memory.
- */
-function callsWithUntyped(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
-  let calls = withUntyped.get(file);
-  if (!calls) {
-    const statements = usesOfUntyped(file).map(
-      ({ use, around }) => ts.findAncestor(use, ts.isStatement) ?? around
-    );
-    withUntyped.set(file, (calls = callsWithin(statements)));
-  }
-  return calls;
-}
-
-const inLoops = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
-
-/** The calls in the loops that use such a variable. What one gives can be in the variable at the next turn. */
-function callsInLoops(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
-  let calls = inLoops.get(file);
-  if (!calls) {
-    const loops = usesOfUntyped(file).flatMap(({ use, around }) => {
-      const found: ts.Node[] = [];
-      for (let node: ts.Node = use; node !== around; node = node.parent) {
-        if (ts.isIterationStatement(node, false)) found.push(node);
-      }
-      return found;
-    });
-    inLoops.set(file, (calls = callsWithin(loops)));
-  }
-  return calls;
-}
-
-/** Where the variables of `file` are named whose types are those of what is put in them, with the function around each. */
-function usesOfUntyped(file: ts.SourceFile): readonly { use: ts.Node; around: ts.Node }[] {
-  const names = new Map<ts.Node, Set<string>>();
-  forEachDescendant(file, (node) => {
-    if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
-    const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
-    names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
-  });
-  const uses: { use: ts.Node; around: ts.Node }[] = [];
-  for (const [around, own] of names) {
-    forEachWithin(around, (node) => {
-      if (ts.isIdentifier(node) && own.has(node.text)) uses.push({ use: node, around });
-    });
-  }
-  return uses;
-}
-
-function callsWithin(roots: readonly ts.Node[]): ReadonlySet<ts.CallLikeExpression> {
-  const found = new Set<ts.CallLikeExpression>();
-  for (const root of new Set(roots)) {
-    forEachWithin(root, (node) => {
-      if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
-    });
-  }
-  return found;
-}
-
-/** Calls `fn` for what is in `root`, but not in a function there: that doesn't change what a variable holds here. */
-function forEachWithin(root: ts.Node, fn: (node: ts.Node) => void): void {
-  forEachDescendant(root, (node) => {
-    if (node !== root && ts.isFunctionLike(node)) return false;
-    fn(node);
-  });
-}
-
-/** Does TypeScript give the variable the type of what is put in it, as for `const xs = []` and `let x`? */
-function isUntyped({ name, type, initializer, parent }: ts.VariableDeclaration): boolean {
-  if (type || !ts.isIdentifier(name) || !ts.isVariableDeclarationList(parent)) return false;
-  let value = initializer;
-  while (value && ts.isParenthesizedExpression(value)) value = value.expression;
-  if (!value) return !ts.isForInStatement(parent.parent) && !ts.isForOfStatement(parent.parent);
-  return (
-    value.kind === ts.SyntaxKind.NullKeyword ||
-    (ts.isIdentifier(value) && value.text === "undefined") ||
-    (ts.isArrayLiteralExpression(value) && value.elements.length === 0)
-  );
 }
 
 const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();
@@ -1090,15 +1006,15 @@ class CallText {
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
     instances: ReadonlyMap<FillableCall, CallInstances>,
-    ignored: ReadonlySet<FillableCall>,
+    ignored: ReadonlyMap<ts.Expression, string>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
     const { last } = this;
     const changes: Change[] = [
       ...(imports.length > 0 ? [this.importing(imports)] : []),
-      // Around the call, so before what is written for it.
-      ...[...ignored].map((call) => this.asNever(call)),
+      // Around a call, so before what is written for that.
+      ...[...ignored].map(([value, type]) => this.writtenAs(value, type)),
       ...[...callees].map(([call, callee]) => {
         const question = questionBefore(call, callees);
         const chain = question && last.get(question) === call ? question : undefined;
@@ -1282,13 +1198,13 @@ class CallText {
     return { start: at, end: at, write };
   }
 
-  /** `next(x)` as `(next(x) as never)`. */
-  private asNever(call: FillableCall): Change {
+  /** `next(x)` as `(next(x) as never)`, for the type `never`. */
+  private writtenAs(value: ts.Expression, type: string): Change {
     const [open, close] = isJavaScript(this.base)
-      ? ["/** @type {never} */ (", ")"]
-      : ["(", " as never)"];
-    const start = call.getStart(this.base);
-    const { end } = call;
+      ? [`/** @type {${type}} */ (`, ")"]
+      : ["(", ` as ${type})`];
+    const start = value.getStart(this.base);
+    const { end } = value;
     const change: Change = {
       start,
       end,

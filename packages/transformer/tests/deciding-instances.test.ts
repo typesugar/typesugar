@@ -922,6 +922,24 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
         "let x = null; for (const n of nums) x = x === null ? n : next(ctx, new Box(x)); return x === null ? 'num' : kind(new Box(x));",
         "let x; do { x = x === undefined ? 1 : next(ctx, new Box(x)); } while (x < 5); return kind(new Box(x));",
         "const xs = []\nfor (const n of nums) { xs.push(n)\nnext(ctx, new Box(xs[0]!)).toFixed()\nxs.push(next(ctx, new Box(xs[0]!))) }\nreturn kind(new Box(xs[1]!))",
+        // Or something that is read from it.
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(next(ctx, new Box(xs[0]!)).valueOf()); } return kind(new Box(xs[1]!));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(new Box(next(ctx, new Box(xs[0]!))).v); } return kind(new Box(xs[1]!));",
+        "class Later<A, R> { r: R; constructor(a: A, N: Next<A, R> = implicit()) { this.r = N.next(a); } } const xs = []; for (const n of nums) { xs.push(n); xs.push(new Later(new Box(xs[0]!)).r); } return kind(new Box(xs[1]!));",
+        "let x; x = nums[0]!; for (const n of nums) ({ v: x } = { v: n > 1 ? n : next(ctx, new Box(x)) }); return kind(new Box(x));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(...[next(ctx, new Box(xs[0]!))]); } return kind(new Box(xs[1]!));",
+        // By way of another variable.
+        "let x, y; x = nums[0]!; for (const n of nums) { y = next(ctx, new Box(x)); x = y === undefined ? n : y; } return kind(new Box(x));",
+        ...["next(ctx, new Box(xs[0]!))", "Number(next(ctx, new Box(xs[0]!)))"].flatMap((call) =>
+          [
+            "xs.push(ys[0]!);",
+            "for (const y of ys) xs.push(y);",
+            "xs.push(new Box(ys[0]!).v);",
+          ].map(
+            (use) =>
+              `const xs = [], ys = []; xs.push(nums[0]!); for (const n of nums) { if (n > 5) break; ys.push(${call}); ${use} } return kind(new Box(xs[1]!));`
+          )
+        ),
       ].map((code) => `looped(); function looped() { ${code} }`),
       // `unknown` without `null` and `undefined` is `{}`, and `object` where its `typeof` is.
       ...[
