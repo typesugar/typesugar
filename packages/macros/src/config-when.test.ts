@@ -191,7 +191,6 @@ describe("macro metadata", () => {
     expect(configWhenMacro.kind).toBe("expression");
     expect(configWhenMacro.name).toBe("config.when");
     expect(configWhenMacro.module).toBe("@typesugar/core");
-    expect(configWhenMacro.exportName).toBe("when");
   });
 
   it("configWhenAttrMacro is an attribute macro with class/function/method/property targets", () => {

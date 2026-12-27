@@ -10,10 +10,12 @@
  */
 
 import { sharedAcrossBuilds } from "./shared-state.js";
+import { fileOfModule } from "./checker-internals.js";
 import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isSyntheticNode, mentions } from "./ast-utils.js";
+import { writtenImportsOf } from "./source-text.js";
 import {
   TypeclassRefSet,
   isDeclaredOnlyInDefaultLib,
@@ -80,7 +82,7 @@ export interface FileResolutionScope {
   fileName: string;
   /** The resolution mode for this file */
   mode: ResolutionMode;
-  /** Typeclasses defined in this file (via @typeclass) — always in scope */
+  /** Typeclasses defined in this file (with `@typeclass`) — always in scope */
   definedTypeclasses: TypeclassRefSet;
   /** Whether this file has a "use no typesugar" directive */
   optedOut: boolean;
@@ -337,7 +339,7 @@ export function resolveMarkerTypeclass(
   at: ts.Node,
   name: string
 ): TypeclassRef | undefined {
-  const exported = checker.getExportsOfModule(moduleSymbol).find((e) => e.name === name);
+  const exported = checker.tryGetMemberInModuleExports(name, moduleSymbol);
   const sym =
     exported ?? checker.resolveName(name, at, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   const ref = typeclassRefOfSymbol(checker, sym);
@@ -353,9 +355,7 @@ function readSyntaxActivationMarkers(
   // Resolve the imported module via the checker (respects the program's module
   // resolution — works for on-disk and virtual/in-memory hosts alike).
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-    ts.isSourceFile(d)
-  );
+  const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return empty;
 
   let perChecker = markerCache.get(checker);
@@ -368,7 +368,8 @@ function readSyntaxActivationMarkers(
   // Scan every top-level statement so we don't depend on declaration ordering in
   // the generated declaration file.
   const result: SyntaxMarkers = { ...empty, moduleFile, operatorTCs: [], methodTCs: [] };
-  for (const stmt of moduleFile.statements) {
+  const hasMarkers = /@syntax-(operators|methods)/.test(moduleFile.text);
+  for (const stmt of hasMarkers ? moduleFile.statements : []) {
     for (const tag of ts.getJSDocTags(stmt)) {
       const tagName = tag.tagName.text;
       if (tagName !== "syntax-operators" && tagName !== "syntax-methods") continue;
@@ -419,44 +420,39 @@ export function scanImportsForScope(
   const importScanFile = programFile ?? sourceFile;
   const checker = programFile ? program!.getTypeChecker() : undefined;
 
-  // Scan imports
-  ts.forEachChild(importScanFile, (node) => {
-    if (ts.isImportDeclaration(node)) {
-      const moduleSpecifier = node.moduleSpecifier;
-      if (!ts.isStringLiteral(moduleSpecifier)) return;
+  // The imports that were written: one that typesugar added for a call activates nothing.
+  for (const node of writtenImportsOf(importScanFile)) {
+    const moduleSpecifier = node.moduleSpecifier;
+    if (!ts.isStringLiteral(moduleSpecifier)) continue;
 
-      const moduleName = moduleSpecifier.text;
+    const moduleName = moduleSpecifier.text;
 
-      // PEP-052: discover syntax-activation markers on the imported module.
-      // This runs for every import — including side-effect imports
-      // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
-      let resolved = false;
-      if (checker) {
-        const markers = readSyntaxActivationMarkers(checker, moduleSpecifier);
-        resolved = markers.moduleFile !== undefined;
-        for (const tc of markers.operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
-        for (const tc of markers.methodTCs) tracker.activateMethodSyntax(fileName, tc);
-        for (const u of markers.unresolved) {
-          tracker
-            .getScope(fileName)
-            .unresolvedSyntaxMarkers.push({ importDeclaration: node, ...u });
-        }
-      }
-      // PEP-052 Wave 6: resolution-free fallback for operator/method
-      // syntax markers, keyed by exact import specifier — see
-      // syntax-marker-fallback.ts. Only for an import the checker could not
-      // resolve (a host without module resolution, such as the playground):
-      // where the module resolves, its own tags decide, by declaration. Its
-      // typeclasses are named `(module, name)`, so they match only the
-      // built-in seeds and instances by name there (PEP-060 item 13).
-      const markerFallback = resolved ? undefined : getSyntaxMarkerFallback(moduleName);
-      if (markerFallback) {
-        for (const tc of markerFallback.operators ?? [])
-          tracker.activateOperatorSyntax(fileName, tc);
-        for (const tc of markerFallback.methods ?? []) tracker.activateMethodSyntax(fileName, tc);
+    // PEP-052: discover syntax-activation markers on the imported module.
+    // This runs for every import — including side-effect imports
+    // (`import "@typesugar/std/syntax/eq/ops"`), which have no import clause.
+    let resolved = false;
+    if (checker) {
+      const markers = readSyntaxActivationMarkers(checker, moduleSpecifier);
+      resolved = markers.moduleFile !== undefined;
+      for (const tc of markers.operatorTCs) tracker.activateOperatorSyntax(fileName, tc);
+      for (const tc of markers.methodTCs) tracker.activateMethodSyntax(fileName, tc);
+      for (const u of markers.unresolved) {
+        tracker.getScope(fileName).unresolvedSyntaxMarkers.push({ importDeclaration: node, ...u });
       }
     }
-  });
+    // PEP-052 Wave 6: resolution-free fallback for operator/method
+    // syntax markers, keyed by exact import specifier — see
+    // syntax-marker-fallback.ts. Only for an import the checker could not
+    // resolve (a host without module resolution, such as the playground):
+    // where the module resolves, its own tags decide, by declaration. Its
+    // typeclasses are named `(module, name)`, so they match only the
+    // built-in seeds and instances by name there (PEP-060 item 13).
+    const markerFallback = resolved ? undefined : getSyntaxMarkerFallback(moduleName);
+    if (markerFallback) {
+      for (const tc of markerFallback.operators ?? []) tracker.activateOperatorSyntax(fileName, tc);
+      for (const tc of markerFallback.methods ?? []) tracker.activateMethodSyntax(fileName, tc);
+    }
+  }
 
   // PEP-066 §6: the labels this file imports, and what each one means.
   tracker.setLabelScope(fileName, computeFileLabelScope(importScanFile, checker));
@@ -518,22 +514,13 @@ export function hasInlineOptOut(
   // Synthetic nodes have no source position — no comment to check
   if (isSyntheticNode(node)) return false;
 
-  const nodeStart = node.getStart(sourceFile);
+  if (!mentionsOptOut(sourceFile)) return false;
+
+  // The line this node is on
+  const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   const lineStarts = sourceFile.getLineStarts();
-
-  // Find the line this node is on
-  let lineIndex = 0;
-  for (let i = 0; i < lineStarts.length; i++) {
-    if (lineStarts[i] <= nodeStart) {
-      lineIndex = i;
-    } else {
-      break;
-    }
-  }
-
-  const lineStart = lineStarts[lineIndex];
-  const lineEnd =
-    lineIndex + 1 < lineStarts.length ? lineStarts[lineIndex + 1] : sourceFile.getEnd();
+  const lineStart = lineStarts[line];
+  const lineEnd = lineStarts[line + 1] ?? sourceFile.getEnd();
 
   // Only COMMENT text on the line counts: a marker inside a string literal
   // (`log("// @ts-no-typesugar")`) is not an opt-out.
@@ -554,6 +541,10 @@ export function hasInlineOptOut(
 
   return comments.some((c) => c.includes("@ts-no-typesugar"));
 }
+
+/** Asked of every node, and hardly any file has it. */
+const mentionsOptOut = (sourceFile: ts.SourceFile): boolean =>
+  mentions(sourceFile, "@ts-no-typesugar");
 
 /** `@ts-no-typesugar` not followed by `-all`/a word char or by a feature name. */
 const BARE_OPT_OUT = /@ts-no-typesugar(?![\w-]|[ \t]+\w)/;

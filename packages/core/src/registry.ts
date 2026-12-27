@@ -501,6 +501,10 @@ class MacroRegistryImpl implements MacroRegistry {
     return [...(this.byName.get(kind)?.get(name) ?? [])];
   }
 
+  hasKind(kind: MacroKind): boolean {
+    return (this.byName.get(kind)?.size ?? 0) > 0;
+  }
+
   /** The bare-name rule: the sole provider, or none (ambiguous). */
   private byBareName(name: string, kind: MacroKind): MacroDefinition | undefined {
     const candidates = this.byName.get(kind)?.get(name);

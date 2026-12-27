@@ -8,6 +8,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
   assignmentTargets,
   forEachDescendant,
   isSyntheticNode,
@@ -128,8 +129,8 @@ function isGlobalMethodCall(ctx: MacroContext, call: ts.CallExpression): boolean
   if (!ts.isPropertyAccessExpression(call.expression)) return false;
   const receiver = call.expression.expression;
   if (!ts.isIdentifier(receiver)) return false;
-  const declarations = symbolOf(ctx, receiver)?.declarations ?? [];
-  return declarations.some((d) => ctx.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  const symbol = symbolOf(ctx, receiver);
+  return !!symbol && declaringFiles(symbol).some((f) => ctx.program.isSourceFileDefaultLibrary(f));
 }
 
 function changesOf(ctx: MacroContext, d: ts.Declaration): readonly Change[] {

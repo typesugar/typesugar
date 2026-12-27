@@ -7,7 +7,7 @@
  */
 
 import * as ts from "typescript";
-import { assignmentTargets, isSyntheticNode } from "@typesugar/core";
+import { assignmentTargets, declaringFiles, isSyntheticNode } from "@typesugar/core";
 import type { ValueType } from "./type-facts.js";
 
 const PRIMITIVE =
@@ -101,7 +101,7 @@ export function fixedPropertyType(
   const isStored =
     isField(type, name) &&
     ((name === "length" && hasStoredLength(checker, type)) ||
-      !property.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile())));
+      !declaringFiles(property).some((f) => program.isSourceFileDefaultLibrary(f)));
   const held = checker.getTypeOfSymbolAtLocation(property, location);
   return isStored && isImmutablePrimitive(held) ? held : undefined;
 }

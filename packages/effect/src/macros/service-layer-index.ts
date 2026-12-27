@@ -36,6 +36,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
   isJSDocTagAtLineStart,
   isSyntheticNode,
   isProjectSource,
@@ -83,12 +84,9 @@ function isEffectPackageFile(fileName: string): boolean {
  */
 function isLayerSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean | undefined {
   const target = aliasTarget(checker, symbol);
-  const declarations = target.declarations ?? [];
-  if (declarations.length === 0) return undefined;
-  return (
-    target.name === "layer" &&
-    declarations.some((d) => isEffectPackageFile(d.getSourceFile().fileName))
-  );
+  const files = declaringFiles(target);
+  if (files.length === 0) return undefined;
+  return target.name === "layer" && files.some((f) => isEffectPackageFile(f.fileName));
 }
 
 /** What `localName` is bound to by this file's imports, if anything. */

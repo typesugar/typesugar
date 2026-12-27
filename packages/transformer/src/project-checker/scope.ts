@@ -73,7 +73,11 @@ export class Scope {
    */
   scriptFile(): ts.SourceFile | undefined {
     if (this.script) return this.script;
-    const scripts = this.program.getSourceFiles().filter((f) => !ts.isExternalModule(f));
+    // The smallest: 7 sends its syntax.
+    const scripts = this.program
+      .getSourceFiles()
+      .filter((f) => !ts.isExternalModule(f))
+      .sort((a, b) => a.text.length - b.text.length);
     // A JavaScript file can be a CommonJS module, which is one only for the checker.
     this.script =
       scripts.find((f) => this.program.isSourceFileDefaultLibrary(f)) ??

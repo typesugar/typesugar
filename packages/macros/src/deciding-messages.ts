@@ -72,17 +72,17 @@ export function reportRefusedCall(
 ): boolean {
   const { typeChecker: checker } = ctx;
   const { typeclass, wanted, target } = request;
-  const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, { target });
+  const result = findDeciding(ctx, typeclass, wanted, types, call, { target });
   const index = valueParameters(param.parent).indexOf(param);
   // If TypeScript refuses another argument, its error is about that one, where the source has it.
   const refused = refusedArgument(checker, call, index);
   const atCall = isFound && refused ? { at: call, ...refused } : undefined;
-  if (!found) {
-    if (!whole || !atCall) return false;
-    otherTypeError(ctx, whole.exportName, atCall).emit();
+  if (result.kind === "whole" && atCall) {
+    otherTypeError(ctx, result.resolved.exportName, atCall).emit();
     return true;
   }
-  const decided = { call, param, request, found };
+  if (result.kind !== "found") return false;
+  const decided = { call, param, request, found: result.found };
   const own = typesOf(ctx, decided);
   const other =
     findOther(checker, decided, own, argumentPlaces(checker, decided), isOther(checker)) ??

@@ -7,7 +7,7 @@
 import * as ts from "typescript";
 import { argumentType } from "@typesugar/core";
 import { isSameType, isTypeReference } from "./same-type.js";
-import type { Fit } from "./type-matching.js";
+import { COVERS, EXACT, type Fit, NEAR, typesToTry } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -344,7 +344,8 @@ export function typeParameterUses(
       ts.forEachChild(
         d,
         (n) =>
-          (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
+          (!ts.isTypeParameterDeclaration(n) && namesOne(checker, n, [parameters[i].symbol])) ||
+          undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
     const isPart = !all;
@@ -354,22 +355,31 @@ export function typeParameterUses(
   });
 }
 
-/** Is the type parameter `type` named anywhere in `node`, as it is written? */
-export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type): boolean {
-  if (ts.isIdentifier(node)) return checker.getSymbolAtLocation(node) === type.symbol;
-  return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
+/** Is `node`, or something in it, what `test` says? */
+export function holdsNode(node: ts.Node, test: (n: ts.Node) => boolean): boolean {
+  return test(node) || !!ts.forEachChild(node, (child) => holdsNode(child, test) || undefined);
+}
+
+/** Does `node` name one of the type parameters `params`? Asks the checker only for a name that could. */
+export function namesOne(
+  checker: ts.TypeChecker,
+  node: ts.Node,
+  params: readonly (ts.Symbol | undefined)[]
+): boolean {
+  const isParam = (n: ts.Identifier): boolean =>
+    params.some((own) => own?.name === n.text && checker.getSymbolAtLocation(n) === own);
+  return holdsNode(node, (n) => ts.isIdentifier(n) && isParam(n));
 }
 
 /**
- * The types to look for an instance for, the first first. Literal arguments infer a literal type
- * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for: then its base type. One that is
- * written is meant.
+ * {@link typesToTry} for the first type that a call asks for: literal arguments infer a literal type
+ * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for. One that is written is meant.
  */
-export function typesToTry(
+export function typesWanted(
   checker: ts.TypeChecker,
   { by, type }: WantedArgument & { readonly type: ts.Type }
 ): readonly ts.Type[] {
-  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+  return by === "written" ? [type] : typesToTry(checker, type);
 }
 
 /** A typeclass argument that a call asks for. */
@@ -527,9 +537,9 @@ export function otherFit(
   const isFor = (asked: WantedArgument, exact: boolean): boolean =>
     instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
   const wide = widened(checker, wanted);
-  if (isFor(wanted, true)) return 3;
-  if (isFor(wide, true)) return 2;
-  return isFor(wide, false) || isFor(wanted, false) ? 1 : undefined;
+  if (isFor(wanted, true)) return EXACT;
+  if (isFor(wide, true)) return NEAR;
+  return isFor(wide, false) || isFor(wanted, false) ? COVERS : undefined;
 }
 
 /**

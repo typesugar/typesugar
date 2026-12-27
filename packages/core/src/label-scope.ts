@@ -33,6 +33,7 @@
  */
 
 import * as ts from "typescript";
+import { declaringFiles, fileOfModule } from "./checker-internals.js";
 import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageNameOfSourceFile } from "./typeclass-ref.js";
@@ -106,7 +107,12 @@ function labelAlongAliasChain(
   let symbol: ts.Symbol | undefined = start;
   while (symbol && !seen.has(symbol)) {
     seen.add(symbol);
-    for (const decl of symbol.declarations ?? []) {
+    // A label is exported by a syntax module. Without this check any export
+    // of the package under a label's name would match: `match` from
+    // `@typesugar/std` (the expression macro) is not the `match:` label
+    // `@typesugar/std/syntax/match` exports.
+    const isFromSyntaxModule = declaringFiles(symbol).some(isSyntaxModule);
+    for (const decl of (isFromSyntaxModule && symbol.declarations) || []) {
       if (
         ts.isImportSpecifier(decl) ||
         ts.isImportClause(decl) ||
@@ -115,10 +121,6 @@ function labelAlongAliasChain(
       ) {
         continue;
       }
-      // A label is exported by a syntax module. Without this check any export
-      // of the package under a label's name would match: `match` from
-      // `@typesugar/std` (the expression macro) is not the `match:` label
-      // `@typesugar/std/syntax/match` exports.
       const declFile = decl.getSourceFile();
       if (!isSyntaxModule(declFile)) continue;
       const pkg = packageNameOfSourceFile(declFile);
@@ -143,19 +145,27 @@ const syntaxModuleCache = new WeakMap<ts.SourceFile, boolean>();
 function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
   let result = syntaxModuleCache.get(moduleFile);
   if (result === undefined) {
-    result = moduleFile.statements.some((stmt) =>
-      ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "syntax-labels")
-    );
+    result =
+      moduleFile.text.includes("@syntax-labels") &&
+      moduleFile.statements.some((stmt) =>
+        ts.getJSDocTags(stmt).some((tag) => tag.tagName.text === "syntax-labels")
+      );
     syntaxModuleCache.set(moduleFile, result);
   }
   return result;
 }
 
-/** Labels a syntax module exports, cached per module file and registry version. */
-const syntaxModuleLabelCache = new WeakMap<
-  ts.SourceFile,
-  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] | undefined }
->();
+interface ModuleLabels {
+  readonly registry: MacroRegistry;
+  readonly version: number | undefined;
+  readonly labels: FoundLabel[] | undefined;
+}
+
+/**
+ * Labels a syntax module exports, cached per checker, module file and registry version. Per
+ * checker, since they can come from other modules, by `export * from`.
+ */
+const syntaxModuleLabelCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, ModuleLabels>>();
 
 /**
  * The labels a side-effect import of `moduleSpecifier` brings in through the
@@ -170,13 +180,13 @@ function syntaxModuleLabels(
   registry: MacroRegistry
 ): FoundLabel[] | undefined {
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-    ts.isSourceFile(d)
-  );
+  const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return undefined;
 
   const version = (registry as { version?: number }).version;
-  const cached = syntaxModuleLabelCache.get(moduleFile);
+  let ofChecker = syntaxModuleLabelCache.get(checker);
+  if (!ofChecker) syntaxModuleLabelCache.set(checker, (ofChecker = new WeakMap()));
+  const cached = ofChecker.get(moduleFile);
   if (cached && cached.registry === registry && cached.version === version) return cached.labels;
 
   let labels: FoundLabel[] | undefined = [];
@@ -187,7 +197,7 @@ function syntaxModuleLabels(
     }
     if (labels.length === 0) labels = undefined;
   }
-  syntaxModuleLabelCache.set(moduleFile, { registry, version, labels });
+  ofChecker.set(moduleFile, { registry, version, labels });
   return labels;
 }
 

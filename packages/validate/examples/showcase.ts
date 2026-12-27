@@ -6,7 +6,7 @@
 import "@typesugar/core/required";
 import { assert } from "@typesugar/testing";
 import { type List, isInvalid, isValid } from "@typesugar/fp";
-import { type ValidationError, assertType, is, validate } from "@typesugar/validate";
+import { type ValidationError, assertType, formatPath, is, validate } from "@typesugar/validate";
 
 interface Address {
   city: string;
@@ -57,7 +57,7 @@ function problems(data: unknown): string[] {
   const out: string[] = [];
   if (isInvalid(result)) {
     for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) {
-      out.push(`${e.head.path}: ${e.head.message}`);
+      out.push(`${formatPath(e.head.path)}: ${e.head.message}`);
     }
   }
   return out;
@@ -74,7 +74,11 @@ console.log(found.join("\n"));
 assert(found.length === 3);
 assert(found[0] === "$.lines[0].quantity: expected number");
 assert(found[1] === "$.shipTo.postcode: expected string");
-assert(found[2] === '$.notes["door"]: expected string');
+assert(found[2] === "$.notes.door: expected string");
+
+// It is also a Standard Schema, so routers and form libraries take it
+const checked = checkOrder["~standard"].validate(order);
+assert(!(checked instanceof Promise) && !checked.issues && checked.value.id === "A-1");
 
 // 3. assertType<T>() returns the typed value or throws -----------------------
 

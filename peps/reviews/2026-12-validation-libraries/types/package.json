@@ -1,0 +1,21 @@
+{
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@sinclair/typebox": "0.34.52",
+    "@standard-schema/spec": "1.1.0",
+    "ajv": "8.21.0",
+    "arktype": "3.0.11",
+    "decoders": "2.13.1",
+    "effect": "4.2.2",
+    "io-ts": "2.2.22",
+    "joi": "18.3.2",
+    "superstruct": "2.0.2",
+    "typescript": "6.0.3",
+    "valibot": "1.6.0",
+    "yup": "1.7.1",
+    "zod": "4.6.7",
+    "zod3": "npm:zod@3.25.76",
+    "@typesugar/type-system": "0.3.0"
+  }
+}

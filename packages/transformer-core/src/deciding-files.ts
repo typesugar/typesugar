@@ -9,9 +9,8 @@
  */
 
 import * as ts from "typescript";
-import { declaresForOthers, forEachDescendant } from "@typesugar/core";
+import { collectedFrom, declaresForOthers, fileImported, forEachDescendant } from "@typesugar/core";
 import { takesDecidingInstance } from "@typesugar/macros";
-import { importedFile, importsOf } from "./module-imports.js";
 
 type FilesThatMayAsk = (file: ts.SourceFile) => boolean;
 
@@ -78,10 +77,8 @@ const isSame = (a: Files, b: Files): boolean =>
   a === b || (a.length === b.length && a.every((file, i) => file === b[i]));
 
 function importedFiles(program: ts.Program, file: ts.SourceFile): Files {
-  return importsOf(file).flatMap((specifier) => {
-    const name = importedFile(program, file, specifier);
-    return (name !== undefined && program.getSourceFile(name)) || [];
-  });
+  const { imports = [] } = collectedFrom(file);
+  return imports.flatMap((specifier) => fileImported(program, file, specifier) ?? []);
 }
 
 const functionsOf = new WeakMap<ts.SourceFile, readonly ts.SignatureDeclaration[]>();

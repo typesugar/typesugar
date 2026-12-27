@@ -1,4 +1,5 @@
 import * as ts from "typescript";
+import { collectedFrom, isAlsoGlobal } from "./program-internals.js";
 
 type Externals = Pick<ts.Program, "isSourceFileFromExternalLibrary">;
 
@@ -23,12 +24,20 @@ export function isLinkedSource(program: Externals, file: ts.SourceFile): boolean
 
 /** Does `file` declare something for files that don't import it: globals, or a part of another module? */
 export function declaresForOthers(file: ts.SourceFile): boolean {
+  // `declare global` and `declare module`: a program lists them, for the files it has.
+  const { moduleAugmentations = file.statements.filter(isAugmentation) } = collectedFrom(file);
+  // An empty file, as an editor makes a new one, is a script that declares nothing. Its text says so
+  // without parsing it.
+  const isDeclaring = isScript(file) && /\S/.test(file.text);
+  return isDeclaring || moduleAugmentations.length > 0 || isAlsoGlobal(file);
+}
+
+export function isScript(file: ts.SourceFile): boolean {
   // The types leave out the mark of a CommonJS file.
   const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node } & ts.SourceFile;
-  if (commonJsModuleIndicator || file.fileName.endsWith(".json")) return false;
-  const isPart = (s: ts.Statement): boolean =>
-    ts.isNamespaceExportDeclaration(s) || // `export as namespace Lib`
-    (ts.isModuleDeclaration(s) &&
-      (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0));
-  return !ts.isExternalModule(file) || file.statements.some(isPart);
+  return !ts.isExternalModule(file) && !commonJsModuleIndicator && !file.fileName.endsWith(".json");
 }
+
+const isAugmentation = (s: ts.Statement): boolean =>
+  ts.isModuleDeclaration(s) &&
+  (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);

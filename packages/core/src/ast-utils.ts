@@ -10,6 +10,7 @@ import type { MacroContext } from "./types.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
 // hasExportModifier — Check for `export` keyword on a node
@@ -794,6 +795,51 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   return jsDocTagPosition(tag) === "line start";
 }
 
+/** Asks about the text of a file, once for each `word`: programs share files, and all ask the same. */
+function askingText(
+  find: (text: string, word: string) => boolean
+): (file: ts.SourceFile, word: string) => boolean {
+  const byFile = new WeakMap<ts.SourceFile, Map<string, boolean>>();
+  return (file, word) => {
+    const known = getOrCreateWeak(byFile, file, () => new Map<string, boolean>());
+    let answer = known.get(word);
+    if (answer === undefined) known.set(word, (answer = find(file.text, word)));
+    return answer;
+  };
+}
+
+/**
+ * Is `word` anywhere in the file's text? Ask it before `file.statements`, for which a declaration
+ * file may have to be parsed (PEP-072).
+ */
+export const mentions = askingText((text, word) => text.includes(word));
+
+/**
+ * Can `file` have `tag` ("@opaque") at a real tag position ({@link isJSDocTagAtLineStart})? Only
+ * its text is read, as for {@link mentions}. It can be true of a file without one: in a string, or in a fenced example.
+ */
+export const mayHaveTag: (file: ts.SourceFile, tag: `@${string}`) => boolean = askingText(findsTag);
+
+function findsTag(text: string, tag: string): boolean {
+  for (let at = text.indexOf(tag); at >= 0; at = text.indexOf(tag, at + 1)) {
+    const before = text.slice(text.lastIndexOf("\n", at) + 1, at);
+    if (/^[ \t]*\*?[ \t]*$/.test(before)) return true;
+    // On the line that opens the comment, which isn't itself in one. (After a `*` that is a
+    // product, TypeScript gives the comment to no declaration.)
+    if (/\/\*\*[ \t]*$/.test(before) && !isInCommentLine(before)) return true;
+  }
+  return false;
+}
+
+/**
+ * Is what comes after `before`, the start of its line, in a comment that the line starts in or goes
+ * on with? Of a declaration file only: in other code, a `*` there can be a product. (That of
+ * `import * as x` can start a line in both.)
+ */
+export function isInCommentLine(before: string): boolean {
+  return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
+}
+
 /**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text
@@ -827,7 +873,8 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
       .trimStart();
-    if (line.startsWith("```") || line.startsWith("~~~")) inFence = !inFence;
+    // Not a line such as "```x```", which is code of its own.
+    if (/^(?:`{3,}[^`]*$|~{3,})/.test(line)) inFence = !inFence;
   }
   // Not inside a fence: a real tag, even after an `@example` tag. In JSDoc an
   // `@example`'s content ends at the next line-start tag (TypeScript parses
