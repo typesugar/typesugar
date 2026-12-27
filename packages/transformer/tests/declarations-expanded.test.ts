@@ -472,6 +472,25 @@ export const plain: Eq<number[]> = { equals: () => true, notEquals: () => false 
     expect(message.endsWith(NOTES)).toBe(true);
   });
 
+  it("counts the functions whose calls get an instance too", () => {
+    const shown = `import { implicit } from "typesugar";
+import type { Eq } from "@typesugar/std";
+export function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
+export class Same<A> { constructor(readonly E: Eq<A> = implicit()) {} }
+export function plain(sep = "implicit"): string { return sep; }
+`;
+    const dir = makeProject({ removeComments: true }, { "src/index.ts": shown });
+    const { diagnostics } = emitDeclarations({ cwd: dir, declarationDir: "dts" });
+    expect(diagnostics.map((d) => d.code)).toEqual([9013]);
+    const message = String(diagnostics[0].messageText);
+    expect(message).toContain("the @implicit tags of 2 exported functions from the .d.ts files");
+    const both = makeProject({ removeComments: true }, { ...INSTANCES, "src/same.ts": shown });
+    const [warning] = emitDeclarations({ cwd: both, declarationDir: "dts" }).diagnostics;
+    expect(String(warning.messageText)).toContain(
+      "the @impl and @implicit tags of 4 exported instances and 2 exported functions from"
+    );
+  });
+
   it("doesn't warn without removeComments, nor without an exported instance", () => {
     const kept = makeProject({}, INSTANCES);
     const { diagnostics } = emitDeclarations({ cwd: kept, declarationDir: "dts" });

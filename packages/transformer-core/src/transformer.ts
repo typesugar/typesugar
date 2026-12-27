@@ -18,6 +18,7 @@ import { removeRequiredGuard } from "./required-guard.js";
 import {
   hasImplicitParams,
   transformImplicitsCall,
+  type FillableCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   SpecializationCache,
@@ -524,7 +525,7 @@ class MacroTransformer {
     return (name) => isInIt(name) && !isReferenced(name);
   }
 
-  private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
+  private tryTransformImplicitsCall(node: FillableCall): ts.Expression | undefined {
     const currentScope = this.getCurrentImplicitScope();
     const result = transformImplicitsCall(this.ctx, node, currentScope);
     if (result) {
@@ -546,7 +547,9 @@ class MacroTransformer {
       // A call through `f.call(thisArg, ...)` keeps dictionary passing: the
       // specializer resolves the callee `f.call`, which has no body.
       const autoSpecResult =
-        ts.isCallExpression(result) && !functionCallTarget(this.ctx, node)
+        ts.isCallExpression(result) &&
+        ts.isCallExpression(node) &&
+        !functionCallTarget(this.ctx, node)
           ? tryAutoSpecializeFn(this.ctx, this.verbose, this.specCache, result)
           : undefined;
       if (autoSpecResult !== undefined) {
@@ -1614,6 +1617,11 @@ class MacroTransformer {
       if (chainResult !== undefined) {
         return chainResult;
       }
+    }
+
+    if (ts.isNewExpression(node)) {
+      const implicitsResult = this.tryTransformImplicitsCall(node);
+      if (implicitsResult !== undefined) return implicitsResult;
     }
 
     if (ts.isCallExpression(node)) {

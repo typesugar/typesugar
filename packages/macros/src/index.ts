@@ -177,7 +177,14 @@ export {
   operatorActivation,
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
-export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
+export {
+  type FillableCall,
+  IMPLICIT_TAG,
+  implicitLeft,
+  isImplicitDefault,
+  isImplicitParameter,
+  valueParameters,
+} from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
 export {
   summonAllMacro,

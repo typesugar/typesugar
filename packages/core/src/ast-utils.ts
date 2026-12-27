@@ -766,6 +766,33 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
 }
 
 /**
+ * The text of the tag `@name` in the JSDoc before `node`, a declaration or a parameter of a
+ * `.d.ts`; undefined without one. TypeScript may not parse the JSDoc of a program's files
+ * (`jsDocParsingMode`), so the comment is parsed here, by the same parser the source's tags
+ * are read with.
+ */
+export function leadingTag(node: ts.Node, name: string): string | undefined {
+  const { text } = node.getSourceFile();
+  const start = node.getFullStart();
+  const ranges = [
+    // After a comma, on the same line.
+    ...((ts.isParameter(node) && ts.getTrailingCommentRanges(text, start)) || []),
+    ...(ts.getLeadingCommentRanges(text, start) ?? []),
+  ];
+  for (const range of ranges) {
+    const comment = text.slice(range.pos, range.end);
+    if (!comment.startsWith("/**") || !comment.includes(`@${name}`)) continue;
+    const file = `${comment}\nlet x;`;
+    const parsed = ts.createSourceFile("tag.ts", file, ts.ScriptTarget.Latest, true);
+    const tag = ts
+      .getJSDocTags(parsed.statements[0]!)
+      .find((t) => t.tagName.text === name && isJSDocTagAtLineStart(t));
+    if (tag) return ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
+  }
+  return undefined;
+}
+
+/**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text
  * of an `@example` or `@see`). Only the first is a real tag

@@ -277,6 +277,14 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    resolve from the module that declares the constructor, as `@typesugar/fp` ships
    `destructureSome` next to `Some`; give each a `@destructure` tag so consumers'
    patterns are inlined ([Custom Extractors](./pattern-matching.md#custom-extractors)).
+6. **Keep the `@implicit` tags.** A `.d.ts` has no default values, so `S: Show<A> = implicit()`
+   is declared as `S?: Show<A>`, which doesn't say that a call gets its instance.
+   `typesugar build` and `withTypesugar({ dts: true })` declare it as
+   `/** @implicit */ S?: Show<A>`, which does. If something else makes your declarations (plain
+   `tsc`, a ts-patched `tsc`, tsup's own `dts`), write the tag before the parameter in the
+   source. Without it a user's call leaves the instance out, and `implicit()` throws.
+   A function that isn't declared itself, such as the one that `makeShow()` returns or a member
+   of `Object.assign(…)`, needs both by hand: write its type, with the tag, where you export it.
 
 ### What is erased
 

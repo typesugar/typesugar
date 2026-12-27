@@ -32,6 +32,7 @@ import {
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
+  leadingTag,
   onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
@@ -275,31 +276,6 @@ function isPascalCase(name: string): boolean {
   if (name[0] !== name[0].toUpperCase() || name[0] === name[0].toLowerCase()) return false;
   // Reject ALL_CAPS_SNAKE_CASE
   return !/^[A-Z][A-Z0-9_]*$/.test(name);
-}
-
-/**
- * The text of the tag `@name` in the JSDoc before `node`, a declaration in a
- * `.d.ts`; undefined without one. TypeScript may not parse the JSDoc of a
- * program's files (`jsDocParsingMode`), so the comment is parsed here, by the
- * same parser the source's tags are read with.
- */
-function leadingTag(node: ts.Node, name: string): string | undefined {
-  const { text } = node.getSourceFile();
-  for (const range of ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []) {
-    const comment = text.slice(range.pos, range.end);
-    if (!comment.startsWith("/**") || !comment.includes(`@${name}`)) continue;
-    const parsed = ts.createSourceFile(
-      "tag.ts",
-      `${comment}\nlet x;`,
-      ts.ScriptTarget.Latest,
-      true
-    );
-    const tag = ts
-      .getJSDocTags(parsed.statements[0]!)
-      .find((t) => t.tagName.text === name && isJSDocTagAtLineStart(t));
-    if (tag) return ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
-  }
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------

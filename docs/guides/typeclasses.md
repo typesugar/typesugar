@@ -185,7 +185,17 @@ const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
 
 Without the annotation, the instance's own members have to agree with the tag. For `@impl Show<Item[]>`, a `show` that takes an `Item[]`, `readonly Item[]` or `any` does. One that takes a `number` doesn't, and the instance isn't used.
 
-`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+A constructor's parameter is filled in at `new` and at `super(…)`: `new Walker(graph)`.
+
+In a library, `typesugar build` and tsup with `withTypesugar({ dts: true })` write `/** @implicit */` before such a parameter in the `.d.ts`, which has no defaults. That tells a project that uses the library to fill it in. Write the tag yourself if something else makes your declarations ([Authoring libraries](./authoring-libraries.md)):
+
+```typescript
+export function print<A>(value: A, /** @implicit */ S: Show<A> = implicit()): string {
+  return S.show(value);
+}
+```
+
+You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
 
 Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
 

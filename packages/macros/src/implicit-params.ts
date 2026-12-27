@@ -7,6 +7,7 @@
 import * as ts from "typescript";
 import {
   isSyntheticNode,
+  leadingTag,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
   getOrCreateWeak,
@@ -24,6 +25,33 @@ export function isImplicitDefault(
   const name = init && calledName(init);
   return name !== undefined && isImplicitName(name, checker);
 }
+
+/** A call whose `= implicit()` parameters are filled in. */
+export type FillableCall = ts.CallExpression | ts.NewExpression;
+
+/** What a parameter with `= implicit()` has in a `.d.ts`, which has no defaults. */
+export const IMPLICIT_TAG = "implicit";
+
+/**
+ * Does a call that leaves `param` out get an instance for it? Its default says so, and in a
+ * published `.d.ts` its tag: `use<A>(a: A, /** @implicit *\/ S?: Show<A>)`. The tag is matched
+ * by name: a `.d.ts` can't import it. In a source file it says nothing.
+ */
+export function isImplicitParameter(
+  param: ts.ParameterDeclaration,
+  checker?: ts.TypeChecker
+): boolean {
+  if (param.initializer) return isImplicitDefault(param.initializer, checker);
+  if (!param.questionToken || isSyntheticNode(param)) return false;
+  if (!param.getSourceFile().isDeclarationFile) return false;
+  let isTagged = tagged.get(param);
+  if (isTagged === undefined) {
+    tagged.set(param, (isTagged = leadingTag(param, IMPLICIT_TAG) !== undefined));
+  }
+  return isTagged;
+}
+
+const tagged = new WeakMap<ts.ParameterDeclaration, boolean>();
 
 function isImplicitName(name: ts.Identifier, checker?: ts.TypeChecker, depth = 0): boolean {
   const symbol = checker && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
@@ -296,18 +324,18 @@ export function implicitCallTarget(
  */
 export function unfilledImplicitCallee(
   host: Pick<MacroContext, "typeChecker" | "program">,
-  call: ts.CallExpression
+  call: FillableCall
 ): string | undefined {
   const checker = host.typeChecker;
-  const through = implicitCallTarget(host, call);
+  const through = ts.isCallExpression(call) ? implicitCallTarget(host, call) : undefined;
   const decl =
     through ??
     (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
-  const { count: filled } = filledArguments(checker, call.arguments);
+  const { count: filled } = filledArguments(checker, call.arguments ?? []);
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
   const missing = valueParameters(decl).slice(through ? Math.max(filled - 1, 0) : filled);
-  if (!missing.some((p) => isImplicitDefault(p.initializer, checker))) return undefined;
+  if (!missing.some((p) => isImplicitParameter(p, checker))) return undefined;
   const callee = through
     ? (call.expression as ts.PropertyAccessExpression).expression
     : call.expression;
@@ -376,7 +404,7 @@ export function implicitLeft(
   const filled = filledArguments(checker, call.arguments).count;
   return valueParameters(decl)
     .slice(before + filled)
-    .find((parameter) => isImplicitDefault(parameter.initializer, checker));
+    .find((parameter) => isImplicitParameter(parameter, checker));
 }
 
 /**

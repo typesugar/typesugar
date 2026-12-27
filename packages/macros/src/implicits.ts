@@ -107,8 +107,10 @@ import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instan
 import {
   calledName,
   filledArguments,
+  type FillableCall,
   implicitCallTarget,
   isImplicitDefault,
+  isImplicitParameter,
   spreadWrittenOut,
   valueParameters,
 } from "./implicit-params.js";
@@ -179,10 +181,10 @@ export function hasImplicitParams(
   decl: ts.SignatureDeclaration,
   checker?: ts.TypeChecker
 ): boolean {
-  return decl.parameters.some(({ initializer }) =>
-    checker
-      ? isImplicitDefault(initializer, checker)
-      : initializer !== undefined && calledName(initializer) !== undefined
+  return decl.parameters.some((param) =>
+    checker || !param.initializer
+      ? isImplicitParameter(param, checker)
+      : calledName(param.initializer) !== undefined
   );
 }
 
@@ -194,7 +196,7 @@ export function getImplicitParamIndices(decl: ts.SignatureDeclaration): number[]
   const indices: number[] = [];
   const params = valueParameters(decl);
   for (let i = 0; i < params.length; i++) {
-    if (isImplicitDefault(params[i].initializer)) {
+    if (isImplicitParameter(params[i])) {
       indices.push(i);
     }
   }
@@ -221,7 +223,7 @@ export function buildImplicitScopeFromDecl(
   const entries: ImplicitScopeEntry[] = [];
 
   for (const param of decl.parameters) {
-    if (!isImplicitDefault(param.initializer, checker)) continue;
+    if (!isImplicitParameter(param, checker)) continue;
     if (!param.type || !ts.isTypeReferenceNode(param.type)) continue;
     if (!ts.isIdentifier(param.name)) continue;
 
@@ -463,7 +465,7 @@ interface Evidence {
  */
 function implicitRequests(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   decl: ts.SignatureDeclaration,
   args: readonly ts.Expression[],
   signature: ts.Signature | undefined
@@ -471,7 +473,8 @@ function implicitRequests(
   const checker = ctx.typeChecker;
   const params = valueParameters(decl);
   const typeAt = (symbol: ts.Symbol) => checker.getTypeOfSymbolAtLocation(symbol, callExpr);
-  const own = (decl.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  const { typeParameters } = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+  const own = (typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
   const explicit = (parameter: ts.Type): ts.Type | undefined => {
     const arg = signature && callExpr.typeArguments?.[own.indexOf(parameter)];
     return arg && !isSyntheticNode(arg) ? typeOfArgument(checker, arg) : undefined;
@@ -481,7 +484,7 @@ function implicitRequests(
     const types = new Map<ts.Type, ts.Type>();
     const resolved = signature?.getParameters();
     params.forEach((param, i) => {
-      if (!param.type || isImplicitDefault(param.initializer, checker)) return;
+      if (!param.type || isImplicitParameter(param, checker)) return;
       const actual = resolved
         ? resolved[i] && typeAt(resolved[i])
         : args[i] && checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(args[i]));
@@ -509,7 +512,7 @@ function implicitRequests(
     let complete = true;
     let place = false;
     params.forEach((param, i) => {
-      if (!param.type || isImplicitDefault(param.initializer, checker)) return;
+      if (!param.type || isImplicitParameter(param, checker)) return;
       const spread = args.slice(0, i + 1).some(ts.isSpreadElement);
       const passed = param.dotDotDotToken ? args.slice(i) : args.slice(i, i + 1);
       const written = ts.getParseTreeNode(param.type);
@@ -738,7 +741,7 @@ function instanceNameInScope(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   wanted: readonly WantedArgument[],
-  at: ts.CallExpression
+  at: FillableCall
 ): string | undefined {
   const [{ type }] = wanted;
   const own =
@@ -778,7 +781,7 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
  */
 export function transformImplicitsCall(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   enclosingScope?: ImplicitScope
 ): ts.Expression | undefined {
   let decl: ts.SignatureDeclaration | undefined;
@@ -794,13 +797,14 @@ export function transformImplicitsCall(
   if (!decl || !decl.parameters) return undefined;
 
   const factory = ctx.factory;
-  let newArgs: ts.Expression[] = [...callExpr.arguments];
+  const own = callExpr.arguments ?? [];
+  let newArgs: ts.Expression[] = [...own];
   // The arguments that line up with `params`: all of them, except through
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
-  let args: readonly ts.Expression[] = callExpr.arguments;
+  let args: readonly ts.Expression[] = own;
   if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const target = functionCallTarget(ctx, callExpr);
-    const through = target ? callExpr.arguments.slice(1) : args;
+    const target = ts.isCallExpression(callExpr) ? functionCallTarget(ctx, callExpr) : undefined;
+    const through = target ? own.slice(1) : args;
     reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
     if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;
     decl = target;
@@ -809,7 +813,7 @@ export function transformImplicitsCall(
     // arguments themselves ({@link implicitRequests}).
     resolvedSig = undefined;
     args = through;
-    if (callExpr.arguments.length === 0) newArgs.push(factory.createIdentifier("undefined"));
+    if (own.length === 0) newArgs.push(factory.createIdentifier("undefined"));
   } else {
     reportUnfilledDefaults(ctx, callExpr, decl, args);
   }
@@ -819,9 +823,7 @@ export function transformImplicitsCall(
   let providedArgs = filled.count;
 
   // Quick check: any unprovided params with = implicit()?
-  const missing = params
-    .slice(providedArgs)
-    .find((p) => isImplicitDefault(p.initializer, ctx.typeChecker));
+  const missing = params.slice(providedArgs).find((p) => isImplicitParameter(p, ctx.typeChecker));
   if (!missing) return undefined;
   // `f(...args, S)`: when `args` turns out longer, it passes the last
   // parameter itself and the added argument is one too many, which is ignored.
@@ -845,7 +847,7 @@ export function transformImplicitsCall(
   // Fill in missing implicit parameters
   for (let i = providedArgs; i < params.length; i++) {
     const param = params[i];
-    if (!isImplicitDefault(param.initializer, ctx.typeChecker)) {
+    if (!isImplicitParameter(param, ctx.typeChecker)) {
       // Non-implicit default — leave it alone but keep scanning; implicit
       // params may appear later (e.g. `f(a, n = 0, eq = implicit())`).
       newArgs.push(factory.createIdentifier("undefined"));
@@ -1104,12 +1106,10 @@ export function transformImplicitsCall(
     }
   }
 
-  return factory.updateCallExpression(
-    callExpr,
-    callExpr.expression,
-    callExpr.typeArguments,
-    newArgs
-  );
+  const { expression, typeArguments } = callExpr;
+  return ts.isNewExpression(callExpr)
+    ? factory.updateNewExpression(callExpr, expression, typeArguments, newArgs)
+    : factory.updateCallExpression(callExpr, expression, typeArguments, newArgs);
 }
 
 // ============================================================================

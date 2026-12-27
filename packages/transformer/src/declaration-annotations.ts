@@ -19,6 +19,9 @@
  * where `Some(3)` is still a call (core's erased-expression.ts), so the
  * expanded program infers its type.
  *
+ * An object literal with a function that has an `= implicit()` parameter gets one too:
+ * TypeScript writes an inferred type without the tag of that parameter (implicit-tags.ts).
+ *
  * An annotation is only added when every name it uses can be written at the
  * declaration (`nameableAt`): a local class (`function loc() { class L {...}
  * return new L() }`) or a class expression's own `typeof Cls` would make the
@@ -29,6 +32,7 @@
 import * as ts from "typescript";
 import { isSyntheticNode, isTypeNodeNameableAt, typeToPortableTypeNode } from "@typesugar/core";
 import { hasInlinedCallSites, isInlinedCallSite } from "@typesugar/transformer-core";
+import { tagInferredType } from "./implicit-tags.js";
 import { ProjectCheckerError } from "./project-checker/failure.js";
 
 /**
@@ -42,7 +46,10 @@ export function annotateInlinedCallTypes(
   original: ts.SourceFile,
   expanded: ts.SourceFile
 ): ts.SourceFile {
-  if (original.isDeclarationFile || !hasInlinedCallSites(original)) return expanded;
+  const mayHaveImplicit = original.text.includes("implicit");
+  if (original.isDeclarationFile || (!hasInlinedCallSites(original) && !mayHaveImplicit)) {
+    return expanded;
+  }
   // JavaScript has no annotations, and TypeScript reports one (TS8010).
   if (/\.[cm]?jsx?$/.test(original.fileName)) return expanded;
   const checker = program.getTypeChecker();
@@ -68,11 +75,7 @@ export function annotateInlinedCallTypes(
         if (decl.type || !source || !exported.has(source) || !ts.isIdentifier(source.name)) {
           return decl;
         }
-        const type = annotator.typeFor(
-          () => checker.getTypeAtLocation(source.name),
-          source,
-          containsInlinedCall(source.initializer)
-        );
+        const type = annotator.valueTypeFor(source, source.initializer);
         if (!type) return decl;
         declChanged = true;
         return factory.updateVariableDeclaration(
@@ -131,11 +134,7 @@ export function annotateInlinedCallTypes(
     if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
       const source = sourceOf(stmt);
       if (!source) return stmt;
-      const type = annotator.typeFor(
-        () => checker.getTypeAtLocation(source.expression),
-        source,
-        containsInlinedCall(source.expression)
-      );
+      const type = annotator.valueTypeFor(source, source.expression);
       if (!type) return stmt;
       changed = true;
       // `export default <expr>` declares `_default` with the expression's type.
@@ -271,6 +270,22 @@ class Annotator {
       },
       source,
       inlined
+    );
+  }
+
+  /**
+   * The type of a variable or an `export default`, whose value is `value`: with an inlined
+   * call in it, or with functions whose implicit parameters need a tag (implicit-tags.ts).
+   */
+  valueTypeFor(
+    source: ts.VariableDeclaration | ts.ExportAssignment,
+    value: ts.Expression | undefined
+  ): ts.TypeNode | undefined {
+    const from = ts.isVariableDeclaration(source) ? source.name : source.expression;
+    const type = (isNeeded: boolean) =>
+      this.typeFor(() => this.checker.getTypeAtLocation(from), source, isNeeded);
+    return (
+      tagInferredType(this.checker, value, () => type(true)) ?? type(containsInlinedCall(value))
     );
   }
 

@@ -279,6 +279,7 @@ export {
   isRemoveExpression,
   getRemoveComment,
   isJSDocTagAtLineStart,
+  leadingTag,
   jsDocTagPosition,
   tagsOfEarlierComments,
   deriveTagNames,

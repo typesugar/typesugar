@@ -518,7 +518,9 @@ function reportUnfilledImplicit(
   if (isPossible === undefined) {
     isPossible = program
       .getSourceFiles()
-      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
+      .some(({ text, isDeclarationFile }) =>
+        text.includes(isDeclarationFile ? "@implicit" : "implicit")
+      );
     mayHaveImplicit.set(program, isPossible);
   }
   if (!isPossible) return;

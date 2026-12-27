@@ -17,7 +17,7 @@ The transformer recognizes several distinct trigger patterns:
 | HKT Syntax          | `TypeParameter`            | `F<A>`                    | Auto-detected                                   |
 | Extension Method    | `CallExpression`           | `x.show()`                | Auto via `@impl`                                |
 | Operator Overload   | `BinaryExpression`         | `a + b`                   | Via `@op` JSDoc on typeclass methods            |
-| Implicit Parameter  | `CallExpression`           | `fn(x, ord = implicit())` | `= implicit()` marker                           |
+| Implicit Parameter  | `CallExpression`, `new`    | `fn(x, ord = implicit())` | `= implicit()` marker                           |
 | Auto-Specialization | `CallExpression`           | `fn(optionMonad, x)`      | Auto via `@impl`                                |
 
 ---
@@ -472,7 +472,7 @@ mention it. `typesugar expand` and the editor say why
 The transformer processes each node in a single pass, checking for macro triggers in this order:
 
 1. **Statement containers** (SourceFile, Block) → scan for labeled block macros first
-2. **CallExpression** → expression macro → `= implicit()` resolution → extension method → auto-specialize
+2. **CallExpression** (and `new`, for `= implicit()`) → expression macro → `= implicit()` resolution → extension method → auto-specialize
 3. **TaggedTemplateExpression** → tagged template macro
 4. **TypeReferenceNode** → type macro
 5. **Decorated declarations** → attribute macros → derive macros

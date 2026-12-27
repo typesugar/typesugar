@@ -7,8 +7,10 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import {
+  type FillableCall,
   filledArguments,
   isImplicitDefault,
+  isImplicitParameter,
   unfilledDefault,
   valueParameters,
 } from "./implicit-params.js";
@@ -20,7 +22,7 @@ import {
  */
 export function reportUnfilledDefaults(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   decl: ts.SignatureDeclaration,
   args: readonly ts.Expression[]
 ): void {
@@ -30,7 +32,10 @@ export function reportUnfilledDefaults(
     if (!ts.isIdentifier(param.name)) reportUnfilledElements(ctx, callExpr, param, args, i);
     const overloaded = implementation && isImplicitDefault(param.initializer, checker);
     const problem = overloaded ? "overloaded" : unfilledDefault(param.initializer, checker);
-    if (runsImplicit(checker, param.initializer)) reportUndefined(ctx, callExpr, param, args, i);
+    const runsWhenLeftOut = param.initializer
+      ? runsImplicit(checker, param.initializer)
+      : isImplicitParameter(param, checker);
+    if (runsWhenLeftOut) reportUndefined(ctx, callExpr, param, args, i);
     if (!problem || i < filledArguments(checker, args).count) return;
     const what = `implicit(): '${param.name.getText()}' is not filled in here. `;
     if (problem === "overloaded") {
@@ -70,13 +75,15 @@ export function mayRunImplicit(checker: ts.TypeChecker, signature: ts.Signature)
     unfilledDefault(initializer, checker) !== undefined ||
     (!ts.isIdentifier(name) &&
       name.elements.some((element) => !ts.isOmittedExpression(element) && hasDefault(element)));
-  return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(hasDefault));
+  return [decl, implementationOf(checker, decl)].some((d) =>
+    d?.parameters.some((param) => isImplicitParameter(param, checker) || hasDefault(param))
+  );
 }
 
 /** Report the argument for `param` that is `undefined`, or may be: then the default runs. */
 function reportUndefined(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   param: ts.ParameterDeclaration,
   args: readonly ts.Expression[],
   index: number
@@ -129,7 +136,7 @@ interface Given {
  */
 function reportUnfilledElements(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   param: ts.ParameterDeclaration,
   args: readonly ts.Expression[],
   index: number
