@@ -1082,9 +1082,7 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
       "part` has `string | null",
     ],
   ])("isn't for another type that a callback takes%s", (_, line, has) => {
-    expect(inForms(line).said).toContain(
-      `[TS9014] An argument of this call has \`null\` where \`${has}\``
-    );
+    expect(inForms(line).said).toContain(`[TS9014] This call passes \`null\` where \`${has}\``);
   });
 
   it.each([

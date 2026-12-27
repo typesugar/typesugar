@@ -1,4 +1,4 @@
-import { implicit, type Eq } from "typesugar";
+import { implicit, type Eq, type Implicit } from "typesugar";
 
 /** @typeclass */
 export interface GraphLike<G, N, E> {
@@ -25,6 +25,13 @@ export function total<G, N, E>(
   return [...GL.edges(graph)].reduce((sum, edge) => sum + weigh(edge), 0);
 }
 
+/** An `Implicit` parameter after one that a call can't leave out. */
+export declare function tag<G, N, E>(
+  graph: G,
+  label: unknown,
+  GL?: Implicit<GraphLike<G, N, E>>
+): N[];
+
 interface Link {
   hours: number;
 }
@@ -47,3 +54,4 @@ export const /*!TS2322*/names: string[] = nodeList(links);
 export const other: boolean = has(links, /*!TS9014*/"one");
 export const missing: number = total(links, (link) => link./*!TS2339*/minutes);
 export const late: number = total(links, /*!TS9014*/(date: Date) => date.getTime());
+export const forgotten = () => /*!TS2554*/tag(links);

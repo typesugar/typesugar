@@ -810,7 +810,7 @@ export function othersOf(
     fitsOf: ({ instance: { resolved }, bound }, isWritten) => {
       const types = isWritten ? written : wanted;
       return resolved.generic && bound
-        ? genericOtherFits(ctx, tc, resolved.generic, bound, types.slice(1))
+        ? genericOtherFits(ctx.typeChecker, tc, resolved.generic, bound, types.slice(1))
         : otherFits(ctx, tc, resolved, types, target);
     },
   };

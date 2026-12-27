@@ -85,6 +85,20 @@ describe("the instance decides what a call gives", () => {
       1,
     ],
     "a callback before it": ["export const out = total(links, (e) => e.hours.getTime());", 1],
+    "a method without types before it": [
+      `function totalBy<G, N, E>(g: G, how: { by(e: E): number }, GL: GraphLike<G, N, E> = implicit()): number { return total(g, how.by, GL); }
+export const out = totalBy(links, { by(e) { return e.hours.getTime(); } });`,
+      1,
+    ],
+    "one of two, chosen by the type that another call gives a callback": [
+      `class Both { at = 5 }
+/** @impl */ const bothText: Runs<Both, string> = { run: (b) => "" + b.at };
+/** @impl */ const bothDate: Runs<Both, Date> = { run: (b) => new Date(b.at) };
+function done<C, R>(c: C, then: (r: R) => number, R: Runs<C, R> = implicit()): number { return then(R.run(c)); }
+const onDate = <T,>(f: (d: Date) => T) => f;
+export const out = done(new Both(), onDate((d) => d.getTime()));`,
+      5,
+    ],
     "a value for a type that it also has": ["export const out = has(links, 2);", true],
     "a value or a promise": [
       "export const out: number = runOn(new Sync()).length; void runOn(new Async()).then((r) => r.length);",
@@ -106,6 +120,10 @@ describe("the instance decides what a call gives", () => {
     "the enclosing function's instance": [
       "function first<G, N, E>(g: G, GL: GraphLike<G, N, E> = implicit()): N { return nodeList(g)[0]; } export const out: number = first(links) + 1;",
       2,
+    ],
+    "a function that isn't called by its name alone": [
+      'import * as gl from "./gl.js"; export const out: number[] = (gl.nodeList)(links);',
+      [1, 2],
     ],
     "a trailing comma and a comment": [
       "export const out = nodeList(\n  links, // the graph\n).map((n) => n + 1);",
@@ -200,9 +218,7 @@ describe("an argument of another type than the instance has", () => {
       () => {
         const errors = errorsOf(main);
         expect(errors).toHaveLength(1);
-        expect(errors[0]).toContain(
-          `An argument of this call has \`${said}\` where \`linksGraph\` has`
-        );
+        expect(errors[0]).toContain(`This call passes \`${said}\` where \`linksGraph\` has`);
       },
       CLI_TIMEOUT
     );
@@ -281,6 +297,63 @@ export const out = [exact, wide, parse(text, 1).length, parse(isNumber, 2).toFix
   });
 });
 
+describe("the call stays as it is written", () => {
+  const LIBRARY = `declare function tag<G, N, E>(g: G, label: unknown, GL?: Implicit<GraphLike<G, N, E>>): N[];
+declare function hasNode<G, N, E>(g: G, n: N, GL?: Implicit<GraphLike<G, N, E>>): boolean;
+declare function named<G, N, E>(g: G, name?: string, GL?: Implicit<GraphLike<G, N, E>>): N[];`;
+  const withLibrary = (main: string) =>
+    `import type { Implicit } from "typesugar";\n${LIBRARY}\n${main}`;
+  it.each(["tag(links);", "hasNode(links);"])(
+    "where it forgets an argument: %s",
+    (call) => {
+      const errors = errorsOf(withLibrary(call));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/Expected 2-3 arguments, but got 1/);
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "but not where the argument is one to leave out",
+    () => {
+      expect(errorsOf(withLibrary("export const out: number[] = named(links);"))).toEqual([]);
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "in a file that opted out",
+    () => {
+      const main = "export const n = nodeList(links);\n";
+      const sources = files(main);
+      sources["main.ts"] = `"use no typesugar";\n${sources["main.ts"]}`;
+      const { code } = transformAll(sources);
+      expect(code["main.ts"]).toContain(main.trim());
+      expect(code["main.ts"]).not.toContain("linksGraph");
+    },
+    CLI_TIMEOUT
+  );
+});
+
+describe("a copy of a function, made for one type", () => {
+  it(
+    "has the instances of the calls in it",
+    () => {
+      const main = `
+/** @typeclass */ interface Sized<A> { size(a: A): number }
+/** @typeclass */ interface Item<C, A> { item(c: C): A }
+class Dog { legs = 4 }
+class Box<A> { constructor(readonly held: A) {} }
+/** @impl */ const sizedDog: Sized<Dog> = { size: (d) => d.legs };
+/** @impl */ function boxItem<T>(S: Sized<T>): Item<Box<T>, T> { return { item: (b) => (S.size(b.held), b.held) }; }
+function sizeIn<C, A>(c: C, I: Item<C, A> = implicit(), S: Sized<A> = implicit()): number { return S.size(I.item(c)); }
+const box = new Box(new Dog());
+function withGeneric<K>(a: K, S: Sized<K> = implicit()): number { return S.size(a) + sizeIn(box); }
+export const out = withGeneric(new Dog());`;
+      expect(outOf(main)).toBe(8);
+    },
+    CLI_TIMEOUT
+  );
+});
+
 describe("the order in which the calls get their instances doesn't matter", () => {
   it(
     "a better match that only a later round can see",
@@ -309,7 +382,7 @@ describe("a type that stays unknown", () => {
         files("export function f(syncRuns: string) { void syncRuns; return runOn(new Sync()); }")
       );
       expect(transformed.diagnostics["main.ts"].join()).toContain(
-        "`syncRuns` says a type of this call"
+        "couldn't pass `syncRuns` before"
       );
     },
     CLI_TIMEOUT
@@ -322,7 +395,7 @@ describe("a type that stays unknown", () => {
       const fileName = path.join(ROOT, "main.ts");
       const { code, diagnostics } = transformCode(sources["main.ts"], { fileName, program });
       expect(diagnostics.map((d) => d.message).join()).toContain(
-        "`linksGraph` says a type of this call"
+        "couldn't pass `linksGraph` before"
       );
       expect(code).toContain("nodeList(links, linksGraph)");
     },
