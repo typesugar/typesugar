@@ -48,6 +48,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  declaresForOthers,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -122,7 +123,6 @@ import {
 } from "./result-record.js";
 import { ProjectFiles, type FileFacts } from "./project-files.js";
 import {
-  declaresForOthers,
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,

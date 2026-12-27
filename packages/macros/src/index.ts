@@ -188,6 +188,7 @@ export {
   type FillableCall,
   implicitLeft,
   valueParameters,
+  writtenArguments,
 } from "./implicit-params.js";
 export { recordAddedText } from "./added-text.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
@@ -203,7 +204,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
-export { decidingInstances, takesDecidingInstance } from "./deciding-instances.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
