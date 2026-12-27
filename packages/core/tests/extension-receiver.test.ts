@@ -58,7 +58,11 @@ interface Options<A> { fallback?: A }
 declare function orElse<A>(self: Options<A>): A;
 
 declare enum Color { red, blue }
+declare namespace Sizes { const small: number }
+declare class Job { id: number }
+declare namespace Job { const kinds: number }
 declare function byText<A>(self: Record<string, A>): A;
+declare function byWord<A extends string>(self: Record<string, A>): A;
 declare function box<A>(self: { value: A }): A;
 declare function keyed<A extends number>(self: { [key: string]: A; a: A; b: A }): A;
 declare class Listener { on(f: (g: (b: Kept, z: number) => void) => void): void; v: 1 }
@@ -143,6 +147,9 @@ describe("a value and the first parameter of an extension function", () => {
     ["merged", "{ value: string } & Id"],
     ["byName", "{ a: number; [Symbol.iterator]: string }"],
     ["byText", "typeof Color"],
+    ["byName", "typeof Sizes"],
+    ["byWord", "{ a?: string }"],
+    ["byWord", "{ a: string } & { b?: string }"],
     ["byName", "{ [key: string]: number } & { brand: 1 }"],
     ["head", "readonly number[] & { readonly brand: 1 }"],
     ["keyed", "{ a: number } & { b: 1 }"],
@@ -188,6 +195,10 @@ describe("a value and the first parameter of an extension function", () => {
     ["byName", "readonly number[] & { readonly brand: 1 }"],
     ["byName", "string"],
     ["byName", "() => number"],
+    ["byName", "Job"],
+    ["byWord", "{ a?: string | null }"],
+    ["byWord", "{ a: string | undefined }"],
+    ["byNumber", "{ 0?: string }"],
     ["byNumber", "() => string"],
     ["run", "(x: number, y: number) => string"],
     ["box", "{ value?: string }"],

@@ -228,20 +228,27 @@ function typesByKey(
       ? String(Number(name)) === name
       : isKeyOf(checker.getStringLiteralType(name), keyType);
   });
+  // An optional field that isn't there has no value by its key, except by a number: that asks like an array.
+  const typesOf = (field: ts.Symbol): readonly ts.Type[] => {
+    const type = checker.getTypeOfSymbol(field);
+    if (isNumber || !(field.flags & ts.SymbolFlags.Optional) || !type.isUnion()) return [type];
+    return type.types.filter((part) => !(part.flags & ts.TypeFlags.Undefined));
+  };
   return [
     ...infos.filter((info) => isKeyOf(info.keyType, keyType)).map((info) => info.type),
-    ...fields.map((field) => checker.getTypeOfSymbol(field)),
+    ...fields.flatMap(typesOf),
   ];
 }
 
 /** An interface or a class can get more fields elsewhere, and a function isn't a list of them. */
 function isListOfFields(type: ts.Type): boolean {
   if (type.isIntersection()) return type.types.every(isListOfFields);
-  const { TypeLiteral, ObjectLiteral, Enum, ValueModule } = ts.SymbolFlags;
-  const isClosed = (type.symbol?.flags ?? 0) & (TypeLiteral | ObjectLiteral | Enum | ValueModule);
-  return (
-    isClosed !== 0 && type.getCallSignatures().length + type.getConstructSignatures().length === 0
-  );
+  const { TypeLiteral, ObjectLiteral, Enum, ValueModule, Class } = ts.SymbolFlags;
+  const flags = type.symbol?.flags ?? 0;
+  const isClosed = (flags & (TypeLiteral | ObjectLiteral | Enum | ValueModule)) !== 0;
+  // An instance of a class with a namespace of its name has the symbol of both.
+  if (!isClosed || flags & Class) return false;
+  return type.getCallSignatures().length + type.getConstructSignatures().length === 0;
 }
 
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
@@ -300,7 +307,8 @@ function matchesByParts(matching: Matching, recv: ts.Type, param: ts.Type, depth
   }
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
   // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
-  // What it has by a key can be in the other parts, as for the array that `readonly A[] & { brand: 1 }` is.
+  // Nor for a type with an index signature: `{ brand: 1 }` fits a `Record<string, A>`, but the array beside
+  // it in `readonly A[] & { brand: 1 }` doesn't. An array fits by one part, and is faster to compare so.
   const isByKeys = !checker.isArrayType(param) && checker.getIndexInfosOfType(param).length > 0;
   if (recv.isIntersection() && !isByKeys && recv.types.some((t) => next(t, param))) return true;
 
