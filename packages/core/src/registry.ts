@@ -236,7 +236,7 @@ import {
   type LabelMacro,
   labelsOfMacro,
 } from "./types.js";
-import { packageOfSpecifier } from "./package-identity.js";
+import { packageFolderOfFile, packageOfSpecifier } from "./package-identity.js";
 
 type MacroKind = MacroDefinition["kind"];
 
@@ -259,6 +259,12 @@ function namesOf(macro: MacroDefinition): string[] {
   return macro.exportName && macro.exportName !== macro.name
     ? [macro.name, macro.exportName]
     : [macro.name];
+}
+
+function addTo<T>(lists: Map<string, T[]>, key: string, value: T): void {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
 }
 
 function labelsOf(macro: LabeledBlockMacro): string[] {
@@ -286,6 +292,12 @@ function labelPackageOf(macro: LabelMacro): string | undefined {
 /** Identity key of a label: the package exporting it + the label. */
 function labelKey(pkg: string, label: string): string {
   return `${pkg}::${label}`;
+}
+
+/** The package that a macro is one of: that of its `module`, or of a label's syntax module. */
+function packageOfMacro(macro: MacroDefinition): string | undefined {
+  const label = asLabelMacro(macro);
+  return macro.module ? packageOfSpecifier(macro.module) : label && labelPackageOf(label);
 }
 
 function describeMacro(macro: MacroDefinition): string {
@@ -337,6 +349,17 @@ export class MissingMacroModuleError extends Error {
  * and dist, of one package). The first registration is kept. Any other
  * definition under a taken identity throws, naming both.
  *
+ * ## Copies
+ *
+ * A project may have two versions of a macro package installed. The loader says
+ * which folder a macro comes from ({@link loadFrom}), and each folder's macro is
+ * kept. The import that the user wrote leads to one of the folders, which
+ * {@link copyFor} asks for. Every other lookup gives the copy that was registered
+ * first, which stands for its identity and says nothing of whose code to run.
+ *
+ * A macro that is registered outside the loader has no folder, and is the only one of its
+ * identity: typesugar's own are the transformer's, whichever `typesugar` a file imports.
+ *
  * ## Bare-name lookups
  *
  * `getExpression(name)` and friends serve call sites that have only a name
@@ -352,11 +375,20 @@ class MacroRegistryImpl implements MacroRegistry {
   /** Per kind: name (and exportName alias) → every macro registered under it, in order. */
   private byName = new Map<MacroKind, Map<string, MacroDefinition[]>>();
 
-  /** Identities: {@link moduleKey} → macro. */
-  private byModule = new Map<string, MacroDefinition>();
+  /** Identities: {@link moduleKey} → macro, one for each folder, in order. */
+  private byModule = new Map<string, MacroDefinition[]>();
 
-  /** Label identities: {@link labelKey} (package, label) → macro. */
-  private labelIdentities = new Map<string, LabelMacro>();
+  /** Label identities: {@link labelKey} (package, label) → macro, one for each folder, in order. */
+  private labelIdentities = new Map<string, LabelMacro[]>();
+
+  /** The package folder that a macro was loaded from, where the loader knows it. */
+  private folders = new Map<MacroDefinition, string>();
+
+  /** The folders that macros of a package were loaded from. */
+  private foldersOfPackage = new Map<string, Set<string>>();
+
+  /** Set while the loader loads a package. */
+  private folderNow: ((pkg: string) => string | undefined) | undefined;
 
   /** Label macros by exact `syntaxModule` specifier, for hosts that cannot resolve imports. */
   private bySyntaxModule = new Map<string, LabelMacro[]>();
@@ -367,6 +399,42 @@ class MacroRegistryImpl implements MacroRegistry {
    * copying it on every call (transformer-core `isMacroModuleSpecifier`).
    */
   version = 0;
+
+  loadFrom<T>(folderOf: (pkg: string) => string | undefined, load: () => T): T {
+    const outer = this.folderNow;
+    this.folderNow = folderOf;
+    try {
+      return load();
+    } finally {
+      this.folderNow = outer;
+    }
+  }
+
+  copyFor<M extends MacroDefinition>(
+    macro: M,
+    files: Iterable<string>,
+    label?: string
+  ): M | undefined {
+    const pkg = packageOfMacro(macro);
+    const folders = pkg === undefined ? undefined : this.foldersOfPackage.get(pkg);
+    if (!folders || folders.size < 2) return macro;
+    for (const file of files) {
+      const folder = packageFolderOfFile(file);
+      if (folder === undefined || !folders.has(folder)) continue;
+      const copies: readonly MacroDefinition[] | undefined =
+        label === undefined
+          ? this.byModule.get(moduleKey(macro.kind, macro.module!, macro.exportName ?? macro.name))
+          : this.labelIdentities.get(labelKey(labelPackageOf(macro as LabelMacro)!, label));
+      return copies?.find((copy) => this.isFrom(copy, folder)) as M | undefined;
+    }
+    return macro;
+  }
+
+  /** Is `macro` the one that `folder` has? One without a folder is every folder's. */
+  private isFrom(macro: MacroDefinition, folder: string | undefined): boolean {
+    const own = this.folders.get(macro);
+    return own === folder || own === undefined || folder === undefined;
+  }
 
   /**
    * Whether `incoming` is the same definition as `existing`, which already
@@ -430,6 +498,11 @@ class MacroRegistryImpl implements MacroRegistry {
       }
     }
 
+    const origin = packageOfMacro(macro);
+    const folder = origin === undefined ? undefined : this.folderNow?.(origin);
+    const held = <T extends MacroDefinition>(copies: readonly T[] | undefined): T | undefined =>
+      copies?.find((copy) => this.isFrom(copy, folder));
+
     // Label identities (package of the syntax module, label), for both kinds
     // that have labels. Checked before anything is recorded, so a conflict
     // leaves the registry unchanged.
@@ -448,7 +521,7 @@ class MacroRegistryImpl implements MacroRegistry {
       }
       labelKeys = labelsOfMacro(labelMacro).map((label) => labelKey(pkg, label));
       for (const key of labelKeys) {
-        const existing = this.labelIdentities.get(key);
+        const existing = held(this.labelIdentities.get(key));
         if (existing && !this.isSameMacro(existing, macro)) {
           throw this.conflict(
             `Label '${key.slice(pkg.length + 2)}' of package '${pkg}'`,
@@ -460,10 +533,14 @@ class MacroRegistryImpl implements MacroRegistry {
     }
 
     if (macro.kind === "labeled-block") {
-      const fresh = labelKeys.filter((key) => !this.labelIdentities.has(key));
+      const fresh = labelKeys.filter((key) => !held(this.labelIdentities.get(key)));
       if (fresh.length === 0) return;
-      for (const key of fresh) this.labelIdentities.set(key, macro);
-      for (const label of labelsOf(macro)) this.index("labeled-block", label, macro);
+      this.noteFolder(macro, origin, folder);
+      const added = labelsOf(macro).filter((_, i) => !this.labelIdentities.has(labelKeys[i]));
+      for (const key of fresh) addTo(this.labelIdentities, key, macro);
+      this.version++;
+      if (added.length === 0) return;
+      for (const label of added) this.index("labeled-block", label, macro);
       // Some labels were already held by this same macro (it gained labels
       // since it was registered): it is already in `macros` and indexed by
       // its syntax module — only the new labels needed adding.
@@ -471,7 +548,7 @@ class MacroRegistryImpl implements MacroRegistry {
     } else {
       const kindLabel = `${macro.kind[0].toUpperCase()}${macro.kind.slice(1)} macro`;
       const key = moduleKey(macro.kind, macro.module, macro.exportName ?? macro.name);
-      const existing = this.byModule.get(key);
+      const existing = held(this.byModule.get(key));
       if (existing) {
         if (this.isSameMacro(existing, macro)) return;
         throw this.conflict(
@@ -480,13 +557,16 @@ class MacroRegistryImpl implements MacroRegistry {
           macro
         );
       }
-      this.byModule.set(key, macro);
+      this.noteFolder(macro, origin, folder);
+      const isCopy = this.byModule.has(key);
+      addTo(this.byModule, key, macro);
+      if (labelMacro) for (const key of labelKeys) addTo(this.labelIdentities, key, labelMacro);
+      this.version++;
+      if (isCopy) return;
       for (const name of namesOf(macro)) this.index(macro.kind, name, macro);
-      if (labelMacro) for (const key of labelKeys) this.labelIdentities.set(key, labelMacro);
     }
 
     this.macros.push(macro);
-    this.version++;
 
     // The exact syntax-module specifier, for hosts that cannot resolve the
     // import to the module's exports (in-memory/playground hosts).
@@ -495,6 +575,18 @@ class MacroRegistryImpl implements MacroRegistry {
       if (list) list.push(labelMacro);
       else this.bySyntaxModule.set(labelMacro.syntaxModule, [labelMacro]);
     }
+  }
+
+  private noteFolder(
+    macro: MacroDefinition,
+    pkg: string | undefined,
+    folder: string | undefined
+  ): void {
+    if (pkg === undefined || folder === undefined) return;
+    this.folders.set(macro, folder);
+    const folders = this.foldersOfPackage.get(pkg);
+    if (folders) folders.add(folder);
+    else this.foldersOfPackage.set(pkg, new Set([folder]));
   }
 
   getCandidates(name: string, kind: MacroKind): readonly MacroDefinition[] {
@@ -532,7 +624,7 @@ class MacroRegistryImpl implements MacroRegistry {
   }
 
   getLabelMacro(pkg: string, exportName: string): LabelMacro | undefined {
-    return this.labelIdentities.get(labelKey(pkg, exportName));
+    return this.labelIdentities.get(labelKey(pkg, exportName))?.[0];
   }
 
   getLabelMacrosForSyntaxModule(specifier: string): readonly LabelMacro[] {
@@ -558,9 +650,9 @@ class MacroRegistryImpl implements MacroRegistry {
     exportName: string,
     kind?: MacroKind
   ): MacroDefinition | undefined {
-    if (kind) return this.byModule.get(moduleKey(kind, mod, exportName));
+    if (kind) return this.byModule.get(moduleKey(kind, mod, exportName))?.[0];
     for (const k of MACRO_KINDS) {
-      const macro = this.byModule.get(moduleKey(k, mod, exportName));
+      const macro = this.byModule.get(moduleKey(k, mod, exportName))?.[0];
       if (macro) return macro;
     }
     return undefined;
@@ -576,6 +668,8 @@ class MacroRegistryImpl implements MacroRegistry {
     this.byName.clear();
     this.byModule.clear();
     this.labelIdentities.clear();
+    this.folders.clear();
+    this.foldersOfPackage.clear();
     this.bySyntaxModule.clear();
     this.version++;
   }
@@ -594,6 +688,20 @@ const GLOBAL_REGISTRY_KEY = "__typesugar_globalRegistry__";
 export const globalRegistry: MacroRegistry =
   (globalThis as any)[GLOBAL_REGISTRY_KEY] ??
   ((globalThis as any)[GLOBAL_REGISTRY_KEY] = new MacroRegistryImpl());
+
+/**
+ * {@link MacroRegistry.copyFor}, also where an older `@typesugar/core` made the registry: an
+ * editor has one process for projects with several versions of typesugar.
+ */
+export function macroCopyFor<M extends MacroDefinition>(
+  macro: M,
+  files: Iterable<string>,
+  label?: string,
+  registry: MacroRegistry = globalRegistry
+): M | undefined {
+  const { copyFor } = registry as Partial<MacroRegistry>;
+  return copyFor ? (copyFor.call(registry, macro, files, label) as M | undefined) : macro;
+}
 
 /** Create a new isolated registry (for testing or scoped usage) */
 export function createRegistry(): MacroRegistry {

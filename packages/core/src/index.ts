@@ -227,6 +227,7 @@ export {
   hasRestParameter,
   declaredOnceAt,
   declaringFiles,
+  filesLeadingTo,
   declaresGlobals,
   hasUnknownKeys,
   isComputedReadonly,
@@ -410,6 +411,7 @@ export {
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,
+  packageFolderOfFile,
   packageOfSpecifier,
   clearPackageIdentityCache,
   declaredExportOf,

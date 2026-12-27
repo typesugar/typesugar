@@ -29,34 +29,61 @@ import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
 import { declaringFiles } from "./checker-internals.js";
 
-/** Directory → the package name found from it (`null`: none). */
-const packageNameByDir = new Map<string, string | null>();
+/** A package, and the folder that it is in, with `/` between names. */
+interface PackageAt {
+  readonly name: string;
+  readonly folder: string;
+}
+
+/** Directory → the package found from it (`null`: none). */
+const packageByDir = new Map<string, PackageAt | null>();
 
 /** Forget cached `package.json` lookups (tests that write fixtures to disk). */
 export function clearPackageIdentityCache(): void {
-  packageNameByDir.clear();
+  packageByDir.clear();
+  realFolders.clear();
 }
 
 /** The package `fileName` belongs to, or `undefined`. See the module comment. */
 export function packageNameOfFile(fileName: string): string | undefined {
+  return packageOfFile(fileName)?.name;
+}
+
+/** Folder → its real path. */
+const realFolders = new Map<string, string>();
+
+/** The real path of the folder of the package that `fileName` belongs to. */
+export function packageFolderOfFile(fileName: string): string | undefined {
+  const folder = packageOfFile(fileName)?.folder;
+  if (folder === undefined) return undefined;
+  let real = realFolders.get(folder);
+  if (real === undefined) {
+    const sys = ts.sys as ts.System | undefined;
+    real = (sys?.realpath?.(folder) ?? folder).replace(/\\/g, "/");
+    realFolders.set(folder, real);
+  }
+  return real;
+}
+
+function packageOfFile(fileName: string): PackageAt | undefined {
   const normalized = fileName.replace(/\\/g, "/");
 
   const nodeModules = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g)].filter(
     (m) => !m[1].startsWith(".")
   );
   const last = nodeModules[nodeModules.length - 1];
-  if (last) return last[1];
+  if (last) return { name: last[1], folder: normalized.slice(0, last.index + last[0].length) };
 
   const slash = normalized.lastIndexOf("/");
   if (slash < 0) return undefined;
-  return packageNameOfDir(normalized.slice(0, slash)) ?? undefined;
+  return packageOfDir(normalized.slice(0, slash)) ?? undefined;
 }
 
-function packageNameOfDir(dir: string): string | null {
-  const cached = packageNameByDir.get(dir);
+function packageOfDir(dir: string): PackageAt | null {
+  const cached = packageByDir.get(dir);
   if (cached !== undefined) return cached;
 
-  let found: string | null = null;
+  let found: PackageAt | null = null;
   const sys = ts.sys as ts.System | undefined;
   if (sys && dir !== "") {
     const pkgJson = `${dir}/package.json`;
@@ -69,14 +96,14 @@ function packageNameOfDir(dir: string): string | null {
       }
     }
     if (typeof name === "string" && name !== "") {
-      found = name;
+      found = { name, folder: dir };
     } else {
       const slash = dir.lastIndexOf("/");
       const parent = slash > 0 ? dir.slice(0, slash) : slash === 0 && dir !== "/" ? "/" : "";
-      found = parent && parent !== dir ? packageNameOfDir(parent) : null;
+      found = parent && parent !== dir ? packageOfDir(parent) : null;
     }
   }
-  packageNameByDir.set(dir, found);
+  packageByDir.set(dir, found);
   return found;
 }
 

@@ -5,8 +5,9 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { filesLeadingTo } from "./checker-internals.js";
 import { packageNameOfFile, packageOfSpecifier } from "./package-identity.js";
-import { globalRegistry } from "./registry.js";
+import { globalRegistry, macroCopyFor } from "./registry.js";
 import type { DeriveMacro, MacroDefinition, MacroKind } from "./types.js";
 
 /** The macro that a decorator names. */
@@ -114,6 +115,7 @@ export function deriveMacroAt(
     for (const step of importSteps(checker, file, name, symbol)) {
       for (const module of step.modules) macro ??= find(module, step.name);
     }
+    macro &&= macroCopyFor(macro, filesLeadingTo(checker, symbol));
   } else if (symbol?.getDeclarations()?.some((d) => !isAmbient(d))) {
     // A file of the macro's own package may declare what the macro is named for.
     const packageName = packageNameOfFile(file.fileName);

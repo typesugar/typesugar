@@ -34,7 +34,7 @@
 
 import * as ts from "typescript";
 import { declaringFiles, fileOfModule } from "./checker-internals.js";
-import { globalRegistry } from "./registry.js";
+import { globalRegistry, macroCopyFor } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageNameOfSourceFile } from "./typeclass-ref.js";
 
@@ -125,7 +125,8 @@ function labelAlongAliasChain(
       if (!isSyntaxModule(declFile)) continue;
       const pkg = packageNameOfSourceFile(declFile);
       if (!pkg) continue;
-      const macro = registry.getLabelMacro(pkg, symbol.name);
+      const any = registry.getLabelMacro(pkg, symbol.name);
+      const macro = any && macroCopyFor(any, [declFile.fileName], symbol.name, registry);
       if (macro) return { macro, exportName: symbol.name };
     }
     if (!(symbol.flags & ts.SymbolFlags.Alias)) break;

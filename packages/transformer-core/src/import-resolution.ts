@@ -11,6 +11,7 @@ import * as ts from "typescript";
 import {
   MacroContextImpl,
   globalRegistry,
+  macroCopyFor,
   type MacroDefinition,
   type MacroRegistry,
   isDeclaredHere,
@@ -23,6 +24,7 @@ import {
   packageOfSpecifier,
   cloneNodeDeep,
   declaringFiles,
+  filesLeadingTo,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -702,6 +704,9 @@ export function moduleMatchesMacro(importedModule: string, macroModule: string):
 // that starts from a name picks among `candidatesFor(name, kind)` using the
 // file's imports, never registration order.
 //
+// Where two versions of a macro's package are installed, a name gives the one that the loader
+// found from the file (`noteMacroFiles`), and a symbol the one that its import leads through.
+//
 // The registry and the imports these read are populated before the visitor
 // pass (macro packages register at load time; a file's import declarations
 // are never synthesized mid-pass), so there is no same-pass-visibility concern
@@ -743,6 +748,23 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
       // it means (PEP-066 §6, `globalResolutionScope.getLabelBinding`).
       return undefined;
   }
+}
+
+/** File → the files that the loader ran for its imports. */
+const macroFilesOf = new Map<string, readonly string[]>();
+
+/** Tells which files the imports of `fileName` got their macros from. */
+export function noteMacroFiles(fileName: string, macroFiles: readonly string[]): void {
+  macroFilesOf.set(fileName, macroFiles);
+}
+
+/** The version of `macro` that `sourceFile` sees, by {@link noteMacroFiles}. */
+function copySeenBy(
+  sourceFile: ts.SourceFile | undefined,
+  macro: MacroDefinition | undefined
+): MacroDefinition | undefined {
+  const files = sourceFile && macroFilesOf.get(sourceFile.fileName);
+  return macro && files ? macroCopyFor(macro, files) : macro;
 }
 
 const warnedAmbiguous = new Set<string>();
@@ -797,16 +819,9 @@ export function fallbackNameLookupWithImports(
     ...candidatesFor(importedName, kind),
     ...(importedName === "default" ? candidatesFor(name, kind) : []),
   ];
-  return (
-    macroImportedFrom(
-      sourceFile,
-      name,
-      kind,
-      { module: imp.module, name: importedName },
-      candidates,
-      declaringModules
-    ) ?? undefined
-  );
+  const from = { module: imp.module, name: importedName };
+  const macro = macroImportedFrom(sourceFile, name, kind, from, candidates, declaringModules);
+  return copySeenBy(sourceFile, macro ?? undefined);
 }
 
 /**
@@ -949,8 +964,9 @@ function macroOfExportedObject(
     globalRegistry.getByModuleExport(module, `${name}.${text}`, kind);
   const named = typeChecker.getSymbolAtLocation(access.expression);
   for (const object of [named, objectWritingMember(typeChecker, member)]) {
-    const [found] = object ? exportsOf(typeChecker, object, (from) => !!macroOf(from)) : [];
-    if (found) return macroOf(found);
+    if (!object) continue;
+    const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
+    if (found) return macroCopyFor(macroOf(found)!, filesLeadingTo(typeChecker, object));
   }
   return undefined;
 }
@@ -1002,12 +1018,12 @@ export function lookupMacroByName(
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
   const candidates = candidatesFor(name, kind);
-  if (candidates.length <= 1) return candidates[0];
+  if (candidates.length <= 1) return copySeenBy(sourceFile, candidates[0]);
   const scoped = candidates.filter((m) => m.module !== undefined);
   if (sourceFile) {
     for (const wildcard of [false, true]) {
       const imported = scoped.filter((m) => fileImports(sourceFile, m.module!, wildcard));
-      if (imported.length === 1) return imported[0];
+      if (imported.length === 1) return copySeenBy(sourceFile, imported[0]);
       if (imported.length > 1) {
         warnAmbiguous(sourceFile, name, kind, imported, "this file imports more than one of them");
         return undefined;
@@ -1096,9 +1112,21 @@ export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
 
 /**
  * Core symbol resolution: follow aliases to find the original declaration,
- * then check if it comes from a known macro module.
+ * then check if it comes from a known macro module, and which version of it.
  */
 export function resolveSymbolToMacro(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  macroName: string,
+  kind: MacroDefinition["kind"]
+): MacroDefinition | undefined {
+  const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
+  return macro && macroCopyFor(macro, filesLeadingTo(typeChecker, symbol));
+}
+
+/** {@link resolveSymbolToMacro}, whichever version of the macro. */
+function macroOfSymbol(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   symbol: ts.Symbol,

@@ -201,3 +201,68 @@ describe("module-qualified macro identity", () => {
     expect(registry.getLabelMacro("@test/multi", "m2")).toBe(multi);
   });
 });
+
+describe("two installed versions of a package", () => {
+  const macroOf = (description: string) =>
+    defineExpressionMacro({ name: "go", module: "pkg", description, expand: id });
+  const labelOf = (description: string, label: string[]) =>
+    defineLabeledBlockMacro({
+      name: "steps",
+      label,
+      syntaxModule: "pkg/syntax",
+      description,
+      expand: () => [],
+    });
+  const [one, two] = ["/app/node_modules/pkg", "/app/node_modules/lib/node_modules/pkg"];
+
+  it("each keeps its macro, and a file of the package says which", () => {
+    const registry = createRegistry();
+    const [first, second] = [macroOf("1"), macroOf("2")];
+    registry.loadFrom(
+      () => one,
+      () => registry.register(first)
+    );
+    registry.loadFrom(
+      () => two,
+      () => registry.register(second)
+    );
+    expect(registry.getAll()).toEqual([first]);
+    expect(registry.getExpression("go")).toBe(first);
+    expect(registry.copyFor(first, [`${two}/index.d.ts`])).toBe(second);
+    expect(registry.copyFor(second, ["/app/src/a.ts", `${one}/index.d.ts`])).toBe(first);
+    expect(registry.copyFor(second, ["/app/src/a.ts"])).toBe(second);
+  });
+
+  it("a macro or a label that only the other version has isn't there", () => {
+    const registry = createRegistry();
+    const [first, second] = [labelOf("1", ["a"]), labelOf("2", ["a", "b"])];
+    registry.loadFrom(
+      () => one,
+      () => registry.register(first)
+    );
+    registry.loadFrom(
+      () => two,
+      () => registry.register(second)
+    );
+    expect(registry.copyFor(first, [`${two}/syntax.d.ts`], "a")).toBe(second);
+    expect(registry.getLabelMacro("pkg", "b")).toBe(second);
+    expect(registry.copyFor(second, [`${one}/syntax.d.ts`], "b")).toBeUndefined();
+  });
+
+  it("a macro that no loader brought is the only one, and another definition is a conflict", () => {
+    const registry = createRegistry();
+    const own = macroOf("1");
+    registry.register(own);
+    const again = () =>
+      registry.loadFrom(
+        () => two,
+        () => registry.register(macroOf("2"))
+      );
+    expect(again).toThrow(/already registered/);
+    registry.loadFrom(
+      () => two,
+      () => registry.register(macroOf("1"))
+    );
+    expect(registry.copyFor(own, [`${two}/index.d.ts`])).toBe(own);
+  });
+});

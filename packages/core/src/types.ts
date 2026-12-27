@@ -845,6 +845,24 @@ export interface MacroRegistry {
   ): MacroDefinition | undefined;
 
   /**
+   * Runs `load`, which loads a macro package. `folderOf` tells the folder of the package `pkg`
+   * whose code is running, for each macro that is registered meanwhile.
+   */
+  loadFrom<T>(folderOf: (pkg: string) => string | undefined, load: () => T): T;
+
+  /**
+   * Where two versions of `macro`'s package are installed: the version of it that `files` lead
+   * to. Those are files that an import leads through to the macro, nearest first. Undefined when that
+   * version has no such macro, and `macro` itself when no file is one of the package's. With
+   * `label`, the macro that has that label.
+   */
+  copyFor<M extends MacroDefinition>(
+    macro: M,
+    files: Iterable<string>,
+    label?: string
+  ): M | undefined;
+
+  /**
    * Every macro of `kind` registered under `name` (its `name`, its
    * `exportName`, or — for labeled blocks — one of its labels), in
    * registration order. More than one means several modules provide the

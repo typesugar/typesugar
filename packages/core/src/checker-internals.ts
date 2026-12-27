@@ -84,6 +84,21 @@ export function declaringFiles(symbol: ts.Symbol): readonly ts.SourceFile[] {
 }
 
 /**
+ * The names of the files that the import `symbol` leads through, to where it is declared. Of what is
+ * no import: where it is declared.
+ */
+export function* filesLeadingTo(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<string> {
+  const seen = new Set<ts.Symbol>();
+  const next = (s: ts.Symbol): ts.Symbol | undefined =>
+    s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
+  let at: ts.Symbol | undefined = next(symbol) ?? symbol;
+  for (; at && !seen.has(at); at = next(at)) {
+    seen.add(at);
+    for (const { fileName } of declaringFiles(at)) yield fileName;
+  }
+}
+
+/**
  * The file that `symbol` is declared in and the place there, if it has one declaration. Like
  * {@link declaringFiles}, it doesn't need the file to be parsed.
  */
