@@ -1729,6 +1729,38 @@ export const is = [() => ("ab" as string).first(), () => new Set([1]).first()];`
       ]);
     });
 
+    it.each([
+      ["import { nameP as other }", "export const nameP"],
+      ["import other", "const nameP"],
+    ])("%s, by the name that the file has for it", (how, declared) => {
+      const files = (tag: string, type: string): Files => ({
+        "names.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export interface P { x: number }`,
+        "i.ts": `import type { Name, P } from "./names.js";
+${tag} ${declared}: Name<${type}> = { who: () => "nameP" };
+${how.includes("{") ? "" : "export default nameP;"}`,
+        "main.ts": `import { extend } from "typesugar";
+import type { Name, P } from "./names.js";
+${how} from "./i.js";
+void other;
+const mine: Name<P> = { who: () => "mine" };
+void mine;
+const p = { x: 1 } as P;
+export const is = [() => p.who(), () => extend(p).who()];`,
+      });
+      const tag = "/** @impl Name<P> */";
+      const { is, says } = both(files(tag, "P"));
+      expect(is).toEqual(["nameP", "nameP"]);
+      expect(says).toEqual([expect.stringContaining("now uses other. typesugar 0.5 used mine")]);
+      // The error says why the import isn't used, and that is all.
+      const partly = files("/** @impl Name<P | undefined> */", "P | undefined");
+      partly["main.ts"] = partly["main.ts"].replace(/const mine.*\nvoid mine;\n/, "");
+      const error = expect.stringMatching(
+        /TS9001.*\n.*other \("\.\/i\.js"\) is for P \| undefined/
+      );
+      expect(transformAll(partly).diagnostics["main.ts"]).toEqual([error, error]);
+    });
+
     it("nothing where the value has the method, after a `?.` that TypeScript doesn't need", () => {
       const main = `import "@typesugar/std/syntax/eq";
 import type { Eq } from "@typesugar/std";

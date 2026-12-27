@@ -36,6 +36,7 @@ import {
   fitsBetter,
   fittingFor,
   foundText,
+  instanceDeclaredAt,
   isNearest,
   isReadable,
   nameOf,
@@ -436,8 +437,8 @@ function nowNamed(
   if ("companion" in now) return { text: `uses ${now.name}`, identity: now.companion };
   const { name, instance } = now.extension;
   if (!instance) return { text: `calls the function ${name}`, called: name };
-  const { identity } = placedConstant(ctx, instance.typeclass, instance, type);
-  return { text: `uses ${instance.exportName}`, identity };
+  const placed = placedConstant(ctx, instance.typeclass, instance, type);
+  return { text: `uses ${nameOf(placed)}`, identity: placed.identity };
 }
 
 /**
@@ -739,6 +740,9 @@ function placedConstant(
   { exportName, declaration }: NamedInstance,
   forType: ts.Type
 ): PlacedInstance {
+  // The file can import it under another name.
+  const own = instanceDeclaredAt(ctx, typeclass, declaration);
+  if (own) return own;
   const file = declaration.getSourceFile();
   return placedAs(ctx, typeclass, {
     kind: "resolved",
