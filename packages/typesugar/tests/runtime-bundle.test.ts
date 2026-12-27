@@ -41,7 +41,7 @@ describe("typesugar root entry is runtime-safe", () => {
   // Every published function with an `= implicit()` parameter imports it.
   it("a program with `implicit` doesn't get the primitive instances", async () => {
     const { text, size } = await bundle(
-      `import { implicit } from "@typesugar/typeclass";\nexport const f = (x = implicit()) => x;\n`
+      `import { implicit } from "@typesugar/macros/runtime";\nexport const f = (x = implicit()) => x;\n`
     );
     expect(text).not.toContain("notEquals");
     expect(size).toBeLessThan(1_000);
