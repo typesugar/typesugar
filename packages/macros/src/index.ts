@@ -346,6 +346,7 @@ export {
   type MethodInstance,
   type MethodUse,
   type Receiver,
+  type ReceiverView,
 } from "./method-instance.js";
 export { EXACT, typesToTry } from "./type-matching.js";
 export type { Place } from "./instance-lookup.js";
