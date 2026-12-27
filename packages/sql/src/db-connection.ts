@@ -81,7 +81,6 @@ export function dbConnectionSessions(
       commit: () => conn.commit(),
       rollback: () => conn.rollback(),
       ...(savepoint && { savepoint: (name: string) => savepoint.call(conn, name) }),
-      broken: false,
       own: conn,
       release: () => release(conn),
     };

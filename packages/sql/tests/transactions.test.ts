@@ -6,6 +6,7 @@ import {
   QueryableCompanion,
   mysql,
   postgres,
+  sql,
   sqlite,
   type Connection,
   type ConnectionPool,
@@ -248,15 +249,14 @@ describe("a Transactor on a driver's own client", () => {
   it("gives the connection back when the instance itself is wrong", async () => {
     const client = new Client();
     const wrong = { ...onClient, dialect: "oracle" as never };
-    await expect(Transactor.fromConnection(client, wrong).run(ConnectionIO.unit)).rejects.toThrow(
-      /oracle/
-    );
+    const query = ConnectionIO.execute(sql`x`.toUpdate());
+    await expect(Transactor.fromConnection(client, wrong).run(query)).rejects.toThrow(/oracle/);
     await Transactor.fromConnection(client, onClient).run(ConnectionIO.raw("next"));
     const pool = new ClientPool(client);
     const wrongPool: ConnectionPool<ClientPool> = {
       acquire: async (p) => ({ ...(await onPool.acquire(p)), instance: wrong }),
     };
-    await expect(Transactor.fromPool(pool, wrongPool).run(ConnectionIO.unit)).rejects.toThrow();
+    await expect(Transactor.fromPool(pool, wrongPool).run(query)).rejects.toThrow(/oracle/);
     expect(pool.log).toEqual(["given back"]);
   });
 
