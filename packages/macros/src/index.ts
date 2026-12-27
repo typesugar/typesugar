@@ -178,15 +178,12 @@ export {
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export {
-  type FillableCall,
-  implicitLeft,
   implicitPackage,
   isImplicitDefault,
   isImplicitParameter,
-  mayUseImplicit,
-  typeclassNodeOf,
-  valueParameters,
-} from "./implicit-params.js";
+  lacksImplicitType,
+} from "./implicit-names.js";
+export { type FillableCall, implicitLeft, valueParameters } from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
 export { isTypeReference } from "./type-arguments.js";
 export {

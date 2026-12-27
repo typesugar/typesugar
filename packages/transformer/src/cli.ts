@@ -25,6 +25,7 @@ import * as os from "os";
 import { rewriteHKTTypeReferences, hasHKTPatterns } from "./hkt-rewriter.js";
 import {
   captureExpandedSource,
+  type ExpandedTextOptions,
   droppedTags,
   emitExpandedDeclarations,
   expandProgramSources,
@@ -592,14 +593,14 @@ function expandLinkedSources(
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   expandedSources: Map<string, ExpandedCheckFile>,
   macroReferenced: Map<string, ReadonlySet<string>>,
-  declarations: boolean
+  options: ExpandedTextOptions
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
   const expanded = expandProgramSources(program, transformerFactory, {
+    ...options,
     include,
     after,
-    declarations,
   });
   for (const [f, file] of expanded) expandedSources.set(f, file);
 }
@@ -808,6 +809,7 @@ function build(options: CliOptions): void {
   const emitDeclarations =
     !noEmit &&
     (declarationOnly || (wantsDeclarations(projectOptions) && projectOptions.noEmit !== true));
+  const textFor: ExpandedTextOptions = { declarations: emitDeclarations };
   if (declarationOnly && !projectOptions.declarationDir && !projectOptions.outDir) {
     console.error(
       `🧊 --emitDeclarationOnly needs somewhere to write: set "declarationDir" or "outDir" in ${options.project}, or pass --declarationDir <dir>.`
@@ -973,7 +975,7 @@ function build(options: CliOptions): void {
       expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
-    const expansion = { print, after, javaScript, declarations: emitDeclarations };
+    const expansion = { print, after, javaScript, ...textFor };
     for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
@@ -989,20 +991,14 @@ function build(options: CliOptions): void {
     const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
-        captureExpandedSource(program, expandedSources, { declarations: emitDeclarations }),
+        captureExpandedSource(program, expandedSources, textFor),
         captureMacroReferencedImports(program, macroReferenced),
         bareWriteTargets(),
         keepMacroReferencedImports(program),
         bindGeneratedNames(program),
       ],
     });
-    expandLinkedSources(
-      program,
-      transformerFactory,
-      expandedSources,
-      macroReferenced,
-      emitDeclarations
-    );
+    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced, textFor);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];

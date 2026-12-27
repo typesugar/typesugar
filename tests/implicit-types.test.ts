@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { forEachDescendant } from "@typesugar/core";
-import { isImplicitDefault, typeclassNodeOf } from "@typesugar/macros";
+import { lacksImplicitType } from "@typesugar/macros";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -18,8 +18,7 @@ function withoutType(file: string, text: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
   forEachDescendant(source, (node) => {
-    if (!ts.isParameter(node) || !isImplicitDefault(node.initializer)) return;
-    if (typeclassNodeOf(node) !== node.type) return;
+    if (!ts.isParameter(node) || !lacksImplicitType(node)) return;
     const { line } = source.getLineAndCharacterOfPosition(node.getStart());
     found.push(`${file}:${line + 1} ${node.name.getText()}`);
   });
