@@ -434,6 +434,8 @@ export interface ImplicitRequest {
    * `a: A`. `"inside"`: a value has it in it (`o: { v: A }`).
    */
   readonly passed: "itself" | "inside" | undefined;
+  /** Do the arguments alone say the first of `wanted`, whatever instances are in the call? */
+  isOwn(): boolean;
   /**
    * Whether the call's arguments are for `types` in the place of `wanted`,
    * also those that use a `seq:` block's bindings. `isFor` says so of a type
@@ -609,12 +611,12 @@ export function implicitRequests(
    * The type that the arguments themselves have for `parameter`, where `actual` is another one because
    * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
    * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
-   * `Round`). That matters for the first type, which finds the instance, also where it is a `T[]`.
+   * `Round`). That matters for the first type, which finds the instance.
    */
-  const ownType = (wanted: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
-    if (decidingArguments(callExpr).length === 0 || callExpr.typeArguments) return undefined;
-    if (!isFirst && !own.includes(wanted)) return undefined;
-    const types = own.includes(wanted) ? typesFor(wanted) : typesOfWhole(wanted, actual);
+  const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
+    if (callExpr.typeArguments) return undefined;
+    const types = typesFor(parameter);
     if (types.includes(actual)) return undefined;
     return (
       sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
@@ -630,17 +632,22 @@ export function implicitRequests(
     }
     return types;
   };
-  /** The types of the arguments for `wanted` itself, such as `T[]`, that are an array as `actual` is. */
-  const typesOfWhole = (wanted: ts.Type, actual: ts.Type): ts.Type[] => {
-    const args = new Set<ts.Expression>();
-    matchTypeParameters(checker, wanted, undefined, (p) => {
-      if (!own.includes(p)) return;
-      evidence(p).from.forEach(({ declared, arg }) => declared === wanted && args.add(arg));
+  /**
+   * Have all the arguments that say something of `wanted`, such as `C` or `T[]`, just the type `actual`?
+   * Then no instance in the call has made another one of it.
+   */
+  const isOnlyFromArguments = (wanted: ts.Type, actual: ts.Type): boolean => {
+    if (callExpr.typeArguments || !mentionsTypeParameter(checker, wanted)) return true;
+    const types = new Set<ts.Type | undefined>();
+    matchTypeParameters(checker, wanted, undefined, (parameter) => {
+      const { from, complete } = evidence(parameter);
+      if (!complete || from.length === 0) types.add(undefined);
+      for (const { declared, arg } of from) {
+        const type = declared === wanted ? checker.getTypeAtLocation(arg) : undefined;
+        types.add(type && checker.getBaseTypeOfLiteralType(type));
+      }
     });
-    const targetOf = (type: ts.Type) => (isTypeReference(type) ? type.target : undefined);
-    const target = targetOf(actual);
-    const types = [...args].map((arg) => checker.getTypeAtLocation(arg));
-    return target ? types.filter((type) => targetOf(type) === target) : [];
+    return types.size === 1 && types.has(actual);
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
@@ -711,9 +718,10 @@ export function implicitRequests(
       });
       return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
     };
-    return (
-      type && { typeclass, wanted: [{ ...first, type }, ...rest], declared, target, passed, given }
-    );
+    if (!type) return undefined;
+    const isOwn = () => isOnlyFromArguments(declared[0], type);
+    const wanted: ImplicitRequest["wanted"] = [{ ...first, type }, ...rest];
+    return { typeclass, wanted, declared, target, passed, isOwn, given };
   };
 }
 
@@ -739,8 +747,7 @@ function narrower(
   if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
   const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
   const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
-  // Where they don't go together, TypeScript takes the first, and refuses the others.
-  const widest = bases.find((type) => bases.every((other) => goes(other, type))) ?? bases[0];
+  const widest = bases.find((type) => bases.every((other) => goes(other, type)));
   return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 

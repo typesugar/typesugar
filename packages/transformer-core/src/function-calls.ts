@@ -43,8 +43,10 @@ import {
   askingContext,
   assignedType,
   calledFunctionName,
+  type Deciding,
   decidingInstances,
   type FillableCall,
+  madeTypes,
   recordAddedText,
   type ResolvedInstance,
   takesDecidingInstance,
@@ -60,6 +62,7 @@ import {
   isMethodCall,
   localExtensionDeclarations,
   mayRunImplicit,
+  writtenArguments,
   type MethodCall,
   operatorActivation,
   type Receiver,
@@ -194,9 +197,23 @@ interface Start {
 /** An instance as a call has it in the text: `near(undefined!)`, by the `name` `near`. */
 interface WrittenInstance {
   readonly name: string;
-  readonly text: string;
-  /** For a generic one: are its type arguments in the text? */
+  /** For one that a function makes: what it is called with, and the types that the call asks for. */
+  readonly made?: { readonly args: string; readonly types: string | undefined };
+  /** Are its types in the text? */
   readonly hasTypes?: boolean;
+}
+
+/** The instances that a call has, and the arguments that they were found for. */
+interface CallInstances {
+  readonly all: readonly WrittenInstance[];
+  readonly foundFor: string;
+}
+
+/** The place of a parameter whose instance isn't decided this way. */
+const NO_INSTANCE: WrittenInstance = { name: "undefined" };
+
+function textOf({ name, made, hasTypes }: WrittenInstance): string {
+  return made ? `${name}${hasTypes ? `<${made.types}>` : ""}${made.args}` : name;
 }
 
 /** The calls of a file that are written in another way, by the text that they were found in. */
@@ -206,7 +223,7 @@ class CallsOfFile {
   private readonly starts = new Map<ChainLink, Start>();
   private readonly changes = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
-  private readonly instances = new Map<FillableCall, readonly WrittenInstance[]>();
+  private readonly instances = new Map<FillableCall, CallInstances>();
   private text: CallText;
 
   private constructor(
@@ -242,7 +259,7 @@ class CallsOfFile {
     const { imports } = this.text;
     if (this.instances.size > 0 || imports) {
       const counts = [...this.instances].map(
-        ([call, instances]) => [this.text.nameOf(call), instances.length] as const
+        ([call, { all }]) => [this.text.nameOf(call), all.length] as const
       );
       recordAddedText(search.file, { instances: new Map(counts), imports });
     }
@@ -276,7 +293,7 @@ class CallsOfFile {
   /** Is `name` in a call that is written? An earlier round can have added an import for another one. */
   private isUsed(name: string): boolean {
     const functions = [...this.callees.values()].map(({ root }) => root);
-    const instances = [...this.instances.values()].flat().map((written) => written.name);
+    const instances = [...this.instances.values()].flatMap(({ all }) => all.map((one) => one.name));
     // `Money.Join` is in the import of `Money`.
     return [...functions, ...instances].some((written) => written.split(".")[0] === name);
   }
@@ -318,12 +335,16 @@ class CallsOfFile {
       if (!node || !this.canChange(call) || !search.mayAsk(node)) continue;
       const before = this.instances.get(call);
       const after = search.instancesFor(node, before);
-      const textOf = (all?: readonly WrittenInstance[]) => all?.map(({ text }) => text).join();
-      if (textOf(after) === textOf(before)) continue;
+      const textOfAll = (written?: CallInstances) => written?.all.map(textOf).join();
+      if (textOfAll(after) === textOfAll(before)) {
+        if (after) this.instances.set(call, after);
+        continue;
+      }
       // Adding its types to an instance comes once after such a change: the rounds end without counting it.
-      const addsTypes = after?.every(({ name, text, hasTypes }, i) => {
-        const old = before?.[i];
-        return text === old?.text || (name === old?.name && hasTypes && !old.hasTypes);
+      const addsTypes = after?.all.every((one, i) => {
+        const old = before?.all[i];
+        if (!old) return false;
+        return textOf(one) === textOf(old) || (one.name === old.name && !old.hasTypes);
       });
       if (!addsTypes) this.count(call);
       if (after && this.canChange(call)) this.instances.set(call, after);
@@ -516,6 +537,7 @@ class CallSearch {
   private readonly macros = new Map<string, MacroDefinition | null>();
   private asking: MacroContext | undefined;
   readonly mayAsk: (call: FillableCall) => boolean;
+  private readonly canHaveTypes: boolean;
 
   constructor(
     readonly program: ts.Program,
@@ -525,6 +547,7 @@ class CallSearch {
   ) {
     this.checker = program.getTypeChecker();
     this.mayAsk = asker(program);
+    this.canHaveTypes = !isJavaScript(file);
     // The transformer asks the same again, and says what failed.
     const warn = (): void => {};
     this.calls = extensionCallsOf({ checker: this.checker, program, sourceFile: file, warn });
@@ -634,31 +657,65 @@ class CallSearch {
     return (this.asking ??= askingContext(this.program, this.file));
   }
 
-  /** The instances that `call` needs for its types, as the text has them. */
-  instancesFor(
-    call: FillableCall,
-    before: readonly WrittenInstance[] = []
-  ): readonly WrittenInstance[] | undefined {
+  /**
+   * The instances that `call` needs for its types. Those from `before` stay while its arguments are the
+   * same. Undefined if it needs none, or if they have to be out of the call to be found.
+   */
+  instancesFor(call: FillableCall, before?: CallInstances): CallInstances | undefined {
+    const ctx = this.askingAs();
+    const foundFor = this.argumentsOf(call);
+    const isKept = before?.foundFor === foundFor;
+    const instances = decidingInstances(ctx, call, (i) => {
+      const old = before?.all[i] ?? NO_INSTANCE;
+      return old === NO_INSTANCE ? undefined : isKept ? "kept" : "old";
+    });
+    if (!instances?.length) return undefined;
+    const all: WrittenInstance[] = [];
+    for (const [i, one] of instances.entries()) {
+      const old = before?.all[i];
+      const found = one === "kept" ? old! : this.writtenAs(one, call);
+      if (!found) return undefined;
+      const types = found.name === old?.name && this.canHaveTypes ? found.made?.types : undefined;
+      // Once they are written they stay.
+      const hasTypes = types !== undefined && (old!.hasTypes || madeTypes(ctx, call, i) !== types);
+      all.push({ ...found, hasTypes });
+    }
+    return { all, foundFor };
+  }
+
+  /** An instance as the text has it. Undefined for one that the file can't name. */
+  private writtenAs(one: Deciding, call: FillableCall): WrittenInstance | undefined {
+    if (!one) return NO_INSTANCE;
+    if ("parameter" in one) return { name: one.parameter };
+    const name = this.nameOfInstance(one.instance, call);
+    if (name === undefined || !one.generic) return name === undefined ? undefined : { name };
+    const { needs, types } = one.generic;
     // An instance that isn't known yet, for TypeScript to infer nothing from.
     const open = isJavaScript(this.file) ? "/** @type {never} */ (undefined)" : "undefined!";
-    const instances = decidingInstances(this.askingAs(), call);
-    const written = instances.flatMap((one, i): readonly WrittenInstance[] => {
-      if (!one) return [{ name: "undefined", text: "undefined" }];
-      if ("parameter" in one) return [{ name: one.parameter, text: one.parameter }];
-      const name = this.nameOfInstance(one.instance, call);
-      if (name === undefined) return [];
-      if (!one.generic) return [{ name, text: name }];
-      const { needs, types, made } = one.generic;
-      const args = `(${Array(needs).fill(open).join(", ")})`;
-      // TypeScript has made one for other types than the call asks for. Once they are written they
-      // stay, for the types that it asks for by then.
-      const isIn = before[i]?.name === name;
-      const hasTypes = isIn && types !== undefined && (before[i].hasTypes || made !== types);
-      return hasTypes && !isJavaScript(this.file)
-        ? [{ name, text: `${name}<${types}>${args}`, hasTypes }]
-        : [{ name, text: name + args }];
-    });
-    return written.length > 0 && written.length === instances.length ? written : undefined;
+    return { name, made: { args: `(${Array(needs).fill(open).join(", ")})`, types } };
+  }
+
+  /**
+   * The arguments of `call` that aren't instances: their text, and the types of the names in it. As text,
+   * because it is compared with that of an earlier program, whose types aren't those of this one.
+   */
+  private argumentsOf(call: FillableCall): string {
+    const { checker, file } = this;
+    const args = writtenArguments(call);
+    const parts = args.map((arg) => arg.getText(file));
+    const isInside = (d: ts.Declaration) => d.pos >= call.pos && d.end <= call.end;
+    for (const arg of args) {
+      forEachDescendant(arg, (node) => {
+        if (!ts.isIdentifier(node)) return;
+        const isShort = ts.isShorthandPropertyAssignment(node.parent);
+        // The type of a callback's parameter is from the call.
+        const symbol = isShort ? undefined : checker.getSymbolAtLocation(node);
+        if (symbol?.declarations?.some(isInside)) return;
+        const type = checker.getTypeAtLocation(node);
+        parts.push(checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation));
+      });
+    }
+    return parts.join("\n");
   }
 
   /** What the file calls an instance `at` a place, with an import where it has no name for it. */
@@ -728,7 +785,7 @@ class CallText {
     private readonly base: ts.SourceFile,
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
-    instances: ReadonlyMap<FillableCall, readonly WrittenInstance[]>,
+    instances: ReadonlyMap<FillableCall, CallInstances>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
@@ -745,10 +802,7 @@ class CallText {
       // The inner call's first, where two end at one place: `f(new Foo)`.
       ...[...instances]
         .sort(([a], [b]) => b.pos - a.pos)
-        .map(([call, written]) => {
-          const texts = written.map(({ text }) => text);
-          return this.argumentsAfter(call, texts, callees);
-        }),
+        .map(([call, { all }]) => this.argumentsAfter(call, all.map(textOf), callees)),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
     const end = base.text.length;
     this.writeRange(0, end);

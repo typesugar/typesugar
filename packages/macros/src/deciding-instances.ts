@@ -4,18 +4,15 @@
  * written into the text that the program is made from (transformer-core's function-calls.ts), and
  * taken out again when the call is transformed.
  *
- * A call is asked about again after each change. The answer rests on its arguments and its place, not
- * on what is written there already: the order of the changes doesn't matter.
- *
- * A generic instance is written without its types, `setSink()`, and TypeScript infers them, also from
- * the other arguments: `put(numbers, "a", setSink())` makes one for a set of numbers and strings. It is
- * the one for `numbers` though. So `types` says which one the call asks for, `made` which one is in it,
- * and where the two differ the types are written too: `setSink<number>()`.
+ * Which one a call gets is asked while it has none: TypeScript knows its types from the arguments then.
+ * An instance in the call says something of them too. `put(numbers, "a", setSink())` is one of a set of
+ * numbers and strings, because TypeScript infers the `A` of `setSink<A>()` also from the `"a"`. The call
+ * asks for the one for `numbers` though. So the types are written where TypeScript makes another one of
+ * it ({@link madeTypes}): `setSink<number>()`.
  */
 
 import * as ts from "typescript";
 import { createCodePrinter, type MacroContext } from "@typesugar/core";
-import type { GenericInstance } from "./generic-instance.js";
 import {
   buildImplicitScopeFromDecl,
   findInImplicitScope,
@@ -47,8 +44,7 @@ import {
   typesToTry,
   type WantedArgument,
 } from "./type-arguments.js";
-import { type Bindings, matchHead } from "./type-matching.js";
-import { typeclassRefFromTypeName, type TypeclassRef } from "./typeclass-identity.js";
+import { typeclassRefFromTypeName } from "./typeclass-identity.js";
 
 /** What goes into a call for a parameter; undefined for one that isn't decided this way. */
 export type Deciding =
@@ -66,8 +62,6 @@ export interface GenericDeciding {
   readonly needs: number;
   /** Its type arguments, as the call can write them. Undefined if it can't, as for a type that isn't exported. */
   readonly types: string | undefined;
-  /** Those of the one that is in the call already, as TypeScript has inferred them. */
-  readonly made: string | undefined;
 }
 
 /** Has one of these functions an implicit parameter whose typeclass has several types? */
@@ -85,8 +79,19 @@ export function takesDecidingInstance(
   );
 }
 
-/** One for each parameter after the arguments of `call`, up to the last that has one. */
-export function decidingInstances(ctx: MacroContext, call: FillableCall): readonly Deciding[] {
+/** An instance that is in the call: is it still the one for its arguments, or have these changed since? */
+export type InCall = "kept" | "old" | undefined;
+
+/**
+ * One for each parameter after the arguments of `call`, up to the last that has one. Undefined if an
+ * `old` one has to be out of the call to be asked for again: what TypeScript has for its first type may
+ * be from the instance itself.
+ */
+export function decidingInstances(
+  ctx: MacroContext,
+  call: FillableCall,
+  inCall: (index: number) => InCall
+): readonly (Deciding | "kept")[] | undefined {
   const checker = ctx.typeChecker;
   const signature = checker.getResolvedSignature(call);
   const decl = signature?.getDeclaration() as ts.SignatureDeclaration | undefined;
@@ -96,11 +101,15 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
   if (!exact) return [];
   const requestFor = implicitRequests(ctx, call, decl, args, signature);
   const rest = valueParameters(decl).slice(count);
-  const added = decidingArguments(call);
-  const found = rest.map((param, i) => {
+  let isSure = true;
+  const found = rest.map((param, i): Deciding | "kept" => {
+    if (inCall(i) === "kept") return "kept";
     const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
-    return request && decidingInstance(ctx, call, decl, request, added[i]);
+    if (!request) return undefined;
+    if (inCall(i) === "old" && !request.isOwn()) isSure = false;
+    return decidingInstance(ctx, call, decl, request);
   });
+  if (!isSure) return undefined;
   while (found.length > 0 && !found[found.length - 1]) found.pop();
   const symbols = signature!.getParameters().slice(count);
   const forgets = found.some((_, i) => isRequiredArgument(checker, call, rest[i], symbols[i]));
@@ -111,8 +120,7 @@ function decidingInstance(
   ctx: MacroContext,
   call: FillableCall,
   decl: ts.SignatureDeclaration,
-  request: ImplicitRequest,
-  added: ts.Expression | undefined
+  request: ImplicitRequest
 ): Deciding {
   const { typeclass, target } = request;
   const wanted = knownWithout(ctx.typeChecker, call, decl, request);
@@ -134,39 +142,48 @@ function decidingInstance(
   if (!found) return whole && { instance: whole };
   const { resolved } = found.instance;
   const { generic } = resolved;
+  const { bound, needs } = found;
   if (!generic) return { instance: resolved };
-  const textOf = (bound: Bindings | undefined) => bound && typeArguments(ctx, generic, bound, call);
   return {
     instance: resolved,
     generic: {
-      needs: found.needs.length,
-      types: textOf(found.bound),
-      made: textOf(added && madeFor(checker, generic, typeclass, added)),
+      needs: needs.length,
+      types: typeArguments(ctx, generic.params, (parameter) => bound?.get(parameter), call),
     },
   };
 }
 
-/** What the type parameters of `generic` stand for in the instance that `added` is. */
-function madeFor(
-  checker: ts.TypeChecker,
-  { head, params }: GenericInstance,
-  typeclass: TypeclassRef,
-  added: ts.Expression
-): Bindings | undefined {
-  const [first] = typeclassArguments(checker, checker.getTypeAtLocation(added), typeclass);
-  const bound: Bindings = new Map();
-  return first && matchHead(checker, head.type, first, params, bound) ? bound : undefined;
+/** The type arguments that TypeScript has inferred for `setSink()`, the instance at `index` in `call`. */
+export function madeTypes(
+  ctx: MacroContext,
+  call: FillableCall,
+  index: number
+): string | undefined {
+  const { typeChecker: checker } = ctx;
+  const added = decidingArguments(call)[index];
+  if (!added || !ts.isCallExpression(added)) return undefined;
+  const decl = checker.getResolvedSignature(added)?.getDeclaration() as
+    | ts.SignatureDeclaration
+    | undefined;
+  const declared = decl && checker.getSignatureFromDeclaration(decl);
+  if (!declared?.typeParameters) return undefined;
+  const bound = new Map<ts.Type, ts.Type>();
+  const made = checker.getTypeAtLocation(added);
+  matchTypeParameters(checker, declared.getReturnType(), made, (parameter, type) => {
+    if (type && !bound.has(parameter)) bound.set(parameter, type);
+  });
+  return typeArguments(ctx, declared.typeParameters, (p) => bound.get(p), call);
 }
 
 function typeArguments(
   ctx: MacroContext,
-  { params }: GenericInstance,
-  bound: Bindings,
+  params: readonly ts.Type[],
+  typeFor: (parameter: ts.Type) => ts.Type | undefined,
   at: ts.Node
 ): string | undefined {
   const printer = createCodePrinter({ removeComments: true });
   const texts = params.map((parameter) => {
-    const type = bound.get(parameter);
+    const type = typeFor(parameter);
     const node = type && writtenType(ctx, type, at);
     return node && printer.printNode(ts.EmitHint.Unspecified, node, ctx.sourceFile);
   });

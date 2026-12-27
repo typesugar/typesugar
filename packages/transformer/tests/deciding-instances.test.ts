@@ -400,6 +400,50 @@ const e: number[][][][][] = new Box(d).opened(); e;`,
     });
   });
 
+  // What a call asks for is what TypeScript says of it without the instance.
+  describe("and more than one argument says something of its type", () => {
+    const PICKS = `${SINKS}
+/** @typeclass */ interface First<C, R> { first(c: C): R }
+/** @impl */ function arrFirst<A>(): First<A[], A> { return { first: (c) => c[0] }; }
+/** @impl */ function roSink<A>(): Sink<readonly A[], A> { return { add: () => {} }; }
+function pick<T, R>(c: T[], x: T, F: First<T[], R> = implicit()): R { return F.first([x, ...c]); }
+function firstTwo<T, R>(c: T[], d: T[], F: First<T[], R> = implicit()): R { return F.first([...d, ...c]); }
+function first<C, R>(c: C, F: First<C, R> = implicit()): R { return F.first(c); }
+function headOf<T, R>(c: T[], F: First<T[], R> = implicit()): R { return F.first(c); }
+function pushR<T, A>(c: readonly T[], a: A, S: Sink<readonly T[], A> = implicit()): void { S.add(c, a); }
+class My<T> extends Array<T> { z = 1 }
+declare const wide: string | number, animal: Animal, dog: Dog, pair: [Set<number>, string];
+export const usedToo = [arrFirst, roSink, pick, firstTwo, first, headOf, pushR, My, wide, animal, dog, pair];
+`;
+    it.each([
+      ["const n: number = pick([1], null); n;", "Type 'number | null' is not assignable"],
+      ["const n: number = pick([1], wide); n;", "Type 'string | number' is not assignable"],
+      ["const n: number = firstTwo([1], [null]); n;", "Type 'number | null' is not assignable"],
+      ["const n: null = firstTwo([null], [1]); n;", "Type 'number | null' is not assignable"],
+      ["pick([dog], animal).bark;", "Property 'bark' does not exist on type 'Animal'"],
+      [`pushR([1], "t");`, "`string` where `roSink()` has `number`"],
+      [
+        `push([1, "t"] as [number, string], true);`,
+        "'boolean' is not assignable to parameter of type 'string | number'",
+      ],
+      [`push(new My<number>(), "t");`, "'string' is not assignable to parameter of type 'number'"],
+      ["put(...pair);", "No instance found for `Sink<Set<number>, string>`"],
+    ])("is an error: %s", (code, message) => {
+      const errors = errorsOf(PICKS + code);
+      expect(errors, errors.join("\n")).toHaveLength(1);
+      expect(errors[0]).toContain(message);
+    });
+    it.each([
+      "firstTwo([null], [1])?.toFixed();",
+      "pick([1], 2).toFixed(); pick([animal], dog).name;",
+      "const r: { a: number } = first([{ a: 1, b: 2 }]); r;",
+      "const r: { a: number } = headOf([{ a: 1, b: 2 }]); r;",
+      "const r: { a: number } | string = first([{ a: 1, b: 2 }]); r;",
+    ])("isn't one: %s", (code) => {
+      expect(errorsOf(PICKS + code)).toEqual([]);
+    });
+  });
+
   it("is TypeScript's own error where it has one", () => {
     for (const [code, message] of [
       [

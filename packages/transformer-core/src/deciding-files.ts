@@ -30,10 +30,13 @@ interface Answer {
   readonly declares: boolean;
   readonly imports: Files;
   readonly globals: Files;
+  /** When it was made. One that rests on a later answer is out of date: its file wasn't there for that. */
+  readonly round: number;
 }
 
 /** Kept from program to program: a dev server makes one for each file that it loads. */
 const answers = new WeakMap<ts.SourceFile, Answer>();
+let rounds = 0;
 
 function findFiles(program: ts.Program): FilesThatMayAsk {
   const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
@@ -55,13 +58,17 @@ function findFiles(program: ts.Program): FilesThatMayAsk {
   const changed = files.filter((file) => {
     const answer = answers.get(file);
     return (
-      !answer || !isSame(answer.imports, imports.get(file)!) || !isSame(answer.globals, globals)
+      !answer ||
+      !isSame(answer.imports, imports.get(file)!) ||
+      !isSame(answer.globals, globals) ||
+      [...answer.imports, ...globals].some((seen) => (answers.get(seen)?.round ?? 0) > answer.round)
     );
   });
+  const round = ++rounds;
   const checker = program.getTypeChecker();
   for (const file of whoSee(changed)) {
     const declares = takesDecidingInstance(checker, functionsToAsk(file));
-    answers.set(file, { declares, imports: imports.get(file)!, globals });
+    answers.set(file, { declares, imports: imports.get(file)!, globals, round });
   }
   const found = whoSee(files.filter((file) => answers.get(file)!.declares));
   return (file) => found.has(file);
