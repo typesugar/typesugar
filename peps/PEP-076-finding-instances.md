@@ -135,7 +135,7 @@ nodeList(links, linksGraph);
 2. For each it picks the instance, by PEP-073's rule: best match, then nearest, else an error. The first type finds the instances. The others choose between them: if some agree with what the call says (an argument, `const n: number = convert(date)`, a type parameter's default), only those count. **If none does, that is no reason to refuse one.** It goes in, and TypeScript says what is wrong.
 3. It writes the instance's name into the call, in the text that the final program is made from. If the file has no name for it, an import comes with it.
 4. TypeScript infers and checks. The types of `const nodes = …` are right here and in every file that imports `nodes`. A call that only gets its type now (`nodeList(load())`, `const a = nodeList(g); has(h, a[0])`) is looked at in another round. Each round chooses again from the arguments as they are then, so the order of the rounds doesn't matter.
-5. The transformer builds the instance that the last round chose, and fills in the other implicit parameters as before, now with the right types. **The output is what it is today.**
+5. The transformer looks for the instance once more, with the types that TypeScript now has, and builds it. It fills in the other implicit parameters as before, now with the right types. **The output is what it is today.**
 
 Positions in errors and source maps still point at your code. In that text only, `undefined` stands in for a parameter that isn't decided this way: `late(g, undefined, linksGraph)` has one for an `Eq<N>` that comes first and is found in step 5.
 
@@ -181,7 +181,7 @@ export declare function query<C>(c: C, sql: string, on?: Implicit<Connection<C>>
 - a default inside a pattern or an expression: `{ S = implicit() }`, `x ?? implicit()`;
 - a function in a JavaScript file that is typed by JSDoc.
 
-Wave 4 reports each where it is declared.
+Wave 4 reports each where it is declared (TS9016). It also gives two more places a code of their own: `undefined` passed for such a parameter (TS9017), and the function used as a value of a type without it (TS9018).
 
 **Why a type and not a tag.** A tag before the parameter, as `@impl` is one, would need no import. But TypeScript drops comments from every type that it infers: a method of an object literal, a class expression, a list of functions and what a function returns would lose theirs without a word. It keeps the type in all of them (tried with 6.0.3 and 7.1.2), and `removeComments` doesn't touch it. The price is a longer hover, and a `.d.ts` that names a typesugar package, which the library depends on already for `implicit`.
 
@@ -234,18 +234,18 @@ A second test imports each published package as a user does, from its `.d.ts`, a
 
 TS9001 says that no instance was found. It gets a note, with a fix where there is one, for each instance that would have fitted:
 
-| The instance                                                                 | The note                                                                                        |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Has no tag                                                                   | On #332 already: "`linksGraph` has no @impl tag, so nothing uses it by itself"                  |
-| Is in a file of the project, or a module that an import of this file imports | "`linksGraph` is in ./roads-graph.js, which this file doesn't import", with the import as a fix |
-| Is of another copy of the typeclass                                          | "It is a `GraphLike` of @typesugar/graph 0.5.0 in …, and the function's is 0.6.0's"             |
-| Is for a base class                                                          | On #332 already                                                                                 |
-| Would fit if the enclosing function had it                                   | "`G` can be any type here. Give `size` a parameter: GL: GraphLike<G, N, E> = implicit()"        |
-| Is in another entry of the typeclass's package                               | "`pgPool` is in @typesugar/sql/pg, which this file doesn't import", with the import as a fix    |
+| The instance                                                                 | The note                                                                                                                                                             |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Has no tag                                                                   | On #332 already: "`linksGraph` has no @impl tag, so nothing uses it by itself"                                                                                       |
+| Is in a file of the project, or a module that an import of this file imports | "./roads-graph.js has an instance for GraphLike<Links, …, …>: import { linksGraph } from "./roads-graph.js"", with the import as a fix                               |
+| Is of another copy of the typeclass                                          | "`linksGraph` ("links") is for the GraphLike of @typesugar/graph 0.5.0, and the GraphLike asked for is that of 0.6.0", and to install one copy                       |
+| Is for a base class                                                          | On #332 already                                                                                                                                                      |
+| Would fit if the enclosing function had it                                   | "`G` can be any type here, so only the caller can have the instance", and "Give `twice` a parameter that its callers fill in: `GL: GraphLike<G, N, E> = implicit()`" |
+| Is in another entry of the typeclass's package                               | "@typesugar/sql/pg has an instance for Connection<Pool>: import { pgPool } from "@typesugar/sql/pg"", with the import as a fix                                       |
 
 The search for these notes runs only when there is an error. TS9001 no longer advises to derive an instance of a typeclass that has no derivation, such as `Connection<Pool>`.
 
-For an `@impl` in the middle of a sentence (`/** The nodes of a Links. @impl */`), which isn't a tag, the first note adds that it has to start a line. There is no warning for it by itself, as there is none for a misspelt tag.
+For an `@impl` in the middle of a sentence (`/** The nodes of a Links. @impl */`), which isn't a tag, the first note says so: "its @impl comes after other text on the line, which makes it no tag". The fix moves it to a line of its own. There is no warning for it by itself, as there is none for a misspelt tag.
 
 ## Plan
 
