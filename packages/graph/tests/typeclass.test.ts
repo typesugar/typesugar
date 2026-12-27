@@ -165,6 +165,20 @@ describe("Generic algorithms with CUSTOM graph type", () => {
     expect(cycleScc!.sort()).toEqual([1, 2, 3]);
   });
 
+  it("a node may be NaN, which eqNumber calls unequal to itself", () => {
+    const g: AdjGraph = {
+      adj: new Map([
+        [1, [NaN]],
+        [NaN, [1]],
+        [2, [NaN]],
+      ]),
+    };
+    expect(stronglyConnectedComponents(g, adjGraphLike, eqNumber, hashNumber)).toEqual([
+      [NaN, 1],
+      [2],
+    ]);
+  });
+
   it("hasCycles on custom graph", () => {
     const acyclic = mkGraph({ 1: [2], 2: [3], 3: [] });
     const cyclic = mkGraph({ 1: [2], 2: [1] });

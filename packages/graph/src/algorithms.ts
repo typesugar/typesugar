@@ -458,13 +458,14 @@ function components<N>(
   // Iterative Tarjan (explicit call stack) so long paths don't overflow the
   // JS stack. Each frame holds the node and its pending successor iterator.
   function strongconnect(root: N): void {
-    const enter = (v: N): { v: N; it: Iterator<N> } => {
+    const enter = (v: N) => {
+      const bottom = stack.length;
       nodeIndex.set(v, index);
       lowlink.set(v, index);
       index++;
       stack.push(v);
       onStack.add(v);
-      return { v, it: successors(v)[Symbol.iterator]() };
+      return { v, bottom, it: successors(v)[Symbol.iterator]() };
     };
     const callStack = [enter(root)];
     while (callStack.length > 0) {
@@ -483,13 +484,8 @@ function components<N>(
       callStack.pop();
       const v = frame.v;
       if (lowlink.get(v) === nodeIndex.get(v)) {
-        const scc: N[] = [];
-        let w: N;
-        do {
-          w = stack.pop()!;
-          onStack.delete(w);
-          scc.push(w);
-        } while (!eq.equals(w, v));
+        const scc = stack.splice(frame.bottom).reverse();
+        for (const w of scc) onStack.delete(w);
         sccs.push(scc);
       }
       const parent = callStack[callStack.length - 1];
