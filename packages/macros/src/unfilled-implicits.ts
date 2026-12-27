@@ -98,20 +98,24 @@ function reportInPattern(ctx: MacroContext, name: ts.BindingName, report: Report
 }
 
 /**
- * TS9018, for a function that is used as a value of a type without the parameter that calls of it
- * fill in: `const make: (p: Pool) => Transactor = fromPool`. A call of `make` leaves it out.
+ * TS9018, for a function or class that is used as a value of a type without the parameter that calls
+ * of it fill in: `const make: (p: Pool) => Transactor = fromPool`, `make(HashSet<number>)`. What
+ * calls that value leaves it out.
  */
 export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): void {
   if (!isPassedOn(value) || isSyntheticNode(value)) return;
   const { typeChecker: checker } = ctx;
-  const signature = checker
-    .getTypeAtLocation(value)
-    .getCallSignatures()
-    .find((s) => takesInstance(checker, s));
+  const own = checker.getTypeAtLocation(value);
+  const signature = [...own.getCallSignatures(), ...own.getConstructSignatures()].find((s) =>
+    takesInstance(checker, s)
+  );
   if (!signature) return;
+  const isClass = !own.getCallSignatures().includes(signature);
   const place = checker.getContextualType(value);
-  const calls = place && checker.getNonNullableType(place).getCallSignatures();
-  if (!calls?.length) return;
+  if (!place) return;
+  const type = checker.getNonNullableType(place);
+  const calls = isClass ? type.getConstructSignatures() : type.getCallSignatures();
+  if (calls.length === 0) return;
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
   const isGiven = ({ parameters }: ts.Signature): boolean =>
@@ -124,9 +128,13 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
     .at(value)
     .withArgs({ function: text, name: params[index].name.getText() })
     .note(
-      `It is used as \`${checker.typeToString(place!)}\`, and nothing fills it in for a call of that`
+      `It is used as \`${checker.typeToString(type)}\`, and nothing fills it in for a call of that`
     )
-    .help(`Write a function that calls it: (${args}) => ${text}(${args})`)
+    .help(
+      isClass
+        ? `Pass a class that extends it: class extends ${text} { constructor(${args}) { super(${args}); } }`
+        : `Write a function that calls it: (${args}) => ${text}(${args})`
+    )
     .emit();
 }
 

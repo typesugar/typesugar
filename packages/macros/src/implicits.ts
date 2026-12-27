@@ -811,6 +811,15 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
   return type.symbol && type.symbol.flags & named ? type.symbol : undefined;
 }
 
+/** `new HashSet<…>()`, for a call that has to say its type arguments. */
+function withTypeArguments(call: FillableCall, param: ts.ParameterDeclaration): string {
+  const { parent: decl } = param;
+  const owner = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+  const types = (owner.typeParameters ?? []).map(() => "…").join(", ");
+  const args = call.arguments?.length ? "…" : "";
+  return `${ts.isNewExpression(call) ? "new " : ""}${call.expression.getText()}<${types}>(${args})`;
+}
+
 /**
  * The instance for `param` at this call. Undefined when there is none, or an argument doesn't go
  * with it, which is reported.
@@ -955,6 +964,17 @@ function instanceFor(
     return instanceExpr;
   }
   const forParameter = `implicit parameter: ${parameterName(param)}`;
+  if (wanted[0].by === "nothing" && concreteTsType.flags & ts.TypeFlags.Unknown) {
+    ctx
+      .diagnostic(TS9001)
+      .at(callExpr)
+      .withArgs({ typeclass: typeclassName, type: askedType })
+      .note(forParameter)
+      .note(`Nothing here says what \`${request.declared[0].symbol.name}\` is`)
+      .help(`Write it: ${withTypeArguments(callExpr, param)}`)
+      .emit();
+    return undefined;
+  }
   /** What to say of the instances that nearly are for it. */
   const nearby = (): string[] => [
     ...unread.map(({ exportName, forTypeString }) => {

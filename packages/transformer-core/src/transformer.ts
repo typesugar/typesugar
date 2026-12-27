@@ -804,7 +804,11 @@ class MacroTransformer {
       }
     }
 
-    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+    if (
+      ts.isIdentifier(node) ||
+      ts.isPropertyAccessExpression(node) ||
+      ts.isExpressionWithTypeArguments(node)
+    ) {
       reportHiddenInstance(this.ctx, node);
     }
 

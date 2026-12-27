@@ -503,12 +503,13 @@ function fromCallerText(
     return types.some((t) => t && hasParameter(checker, t, param));
   };
   const written = ts.getOriginalNode(at);
-  let around: ts.SignatureDeclaration | undefined;
+  let around: ts.SignatureDeclaration | ts.ClassLikeDeclaration | undefined;
   const taken = new Set<string>();
   const free: string[] = [];
   for (let node: ts.Node = written; node && !ts.isSourceFile(node); node = node.parent) {
     if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) continue;
-    if (free.length === 0 && ts.isFunctionLike(node)) around = node;
+    // The field of a class has its type parameters, and no function around it: the constructor's.
+    if (free.length === 0 && (ts.isFunctionLike(node) || !around)) around = node;
     for (const p of node.typeParameters ?? []) {
       taken.add(p.name.text);
       if (isAny(p)) free.push(p.name.text);
@@ -516,7 +517,12 @@ function fromCallerText(
   }
   if (free.length === 0 || !around || ts.isAccessor(around)) return undefined;
   const notes = [`\`${free[0]}\` can be any type here, so only the caller can have the instance`];
-  if (ts.isParameter(written.parent) && written.parent.initializer === written) {
+  const { parent: holder } = written;
+  const isDefault =
+    ts.isParameter(holder) &&
+    holder.initializer === written &&
+    checker.getTypeAtLocation(holder).symbol === typeclass.symbol;
+  if (isDefault) {
     return { notes, help: "Write `= implicit()` in place of this default" };
   }
   const added: string[] = [];
@@ -528,15 +534,15 @@ function fromCallerText(
     return added[added.length - 1];
   });
   const { parent } = around;
+  const isConstructor = ts.isClassLike(around) || ts.isConstructorDeclaration(around);
   const name = around.name ?? (ts.isVariableDeclaration(parent) ? parent.name : undefined);
+  const whom = isConstructor ? "the constructor" : name ? `\`${name.getText()}\`` : "the function";
   const initials = typeclass.name.replace(/[^A-Z]/g, "") || typeclass.name[0];
   const parameter = `${initials}: ${wanted} = implicit()`;
   const also = added.length > 0 ? `, and the type parameter${added.length > 1 ? "s" : ""} ` : "";
   return {
     notes,
-    help:
-      `Give ${name ? `\`${name.getText()}\`` : "the function"} a parameter that its callers ` +
-      `fill in: \`${parameter}\`${also}${added.length > 0 ? listed(added) : ""}`,
+    help: `Give ${whom} a parameter that its callers fill in: \`${parameter}\`${also}${added.length > 0 ? listed(added) : ""}`,
   };
 }
 

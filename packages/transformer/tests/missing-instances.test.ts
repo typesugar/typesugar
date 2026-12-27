@@ -53,6 +53,19 @@ size(new Links([]));`;
     ]);
   });
 
+  it("not for a type that nothing says: that has to be written", () => {
+    const main = `import { implicit } from "typesugar";
+import type { Named } from "./graph.js";
+class Names<A> { constructor(readonly N: Named<A> = implicit()) {} }
+export const names = new Names();`;
+    expect(linesOf(main)).toEqual([
+      "[TS9001] No instance found for `Named<unknown>`",
+      "= note: implicit parameter: N",
+      "= note: Nothing here says what `A` is",
+      "= help: Write it: new Names<…>()",
+    ]);
+  });
+
   it("in a file of the project that this one doesn't import", () => {
     const others = { "links-graph.ts": LINKS_GRAPH };
     const help = 'import { linksGraph } from "./links-graph.js"';
@@ -185,6 +198,22 @@ export class Twice<G> { of(g: G): string { return summon<Named<G>>().nameOf(g); 
       give("`of`", "N: Named<G>"),
     ],
     [
+      "for the constructor, in a field",
+      `import { implicit } from "typesugar";
+import type { Named } from "./graph.js";
+class Names<A> { constructor(readonly N: Named<A> = implicit()) {} }
+export class Twice<G> { names = new Names<G>(); }`,
+      give("the constructor", "N: Named<G>"),
+    ],
+    [
+      "for the constructor, in a default",
+      `import { implicit } from "typesugar";
+import type { Named } from "./graph.js";
+class Names<A> { constructor(readonly N: Named<A> = implicit()) {} }
+export class Twice<G> { constructor(readonly names = new Names<G>()) {} }`,
+      give("the constructor", "N: Named<G>"),
+    ],
+    [
       "in a callback, for the function around it",
       `${NAMED}void Links; export function all<G>(gs: G[]): string[] { return gs.map((g) => named(g)); }`,
       give("`all`", "N: Named<G>"),
@@ -214,9 +243,40 @@ declare function each(all: string[], f: (a: string) => number): number;
     expect(more).toEqual([]);
     expect(error.text).toBe(text);
     expect(error.message).toContain(
-      `[TS9018] \`${text}\` needs \`N\`, and is used here as a function without it`
+      `[TS9018] \`${text}\` needs \`N\`, and is used here without it`
     );
     expect(error.message).toContain(`= help: Write a function that calls it: (a) => ${text}(a)`);
+  });
+  it.each([
+    [
+      "with a type argument",
+      "function pass<A>(g: (a: A) => string): void {} pass(show<string>);",
+      "show<string>",
+    ],
+    ["in a promise's then", 'export const p = Promise.resolve("a").then(show);', "show"],
+  ])("a generic function, %s", (_, use, text) => {
+    const [error, ...more] = said(
+      `${MAKE}function show<A>(a: A, N: Named<A> = implicit()): string { return N.nameOf(a); }\n${use}`
+    );
+    expect(more).toEqual([]);
+    expect(error.text).toBe(text);
+    expect(error.message).toContain("[TS9018]");
+  });
+  it("a class", () => {
+    const main = `import { implicit } from "typesugar";
+import type { Named } from "./graph.js";
+class Names<A> { constructor(readonly N: Named<A> = implicit()) {} }
+function make<T>(C: new () => T): T { return new C(); }
+make(Names<string>);`;
+    const [error, ...more] = said(main);
+    expect(more).toEqual([]);
+    expect(error.text).toBe("Names<string>");
+    expect(error.message).toContain(
+      "[TS9018] `Names<string>` needs `N`, and is used here without it"
+    );
+    expect(error.message).toContain(
+      "= help: Pass a class that extends it: class extends Names<string> { constructor() { super(); } }"
+    );
   });
   it.each([
     ["a variable of its own type", "const f = make; void f;"],
