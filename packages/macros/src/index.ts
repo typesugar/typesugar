@@ -368,6 +368,7 @@ export {
   hasOwnMethod,
   entriesNamed,
   mayHaveMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,

@@ -581,12 +581,15 @@ export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: strin
 }
 
 /**
- * May a value of `type` have a method `name` itself: one that the type declares, or an entry,
- * `lib.equals(1)` for a `Record<string, any>`? Then the call is of that where no instance and no
- * extension fits, which is no error.
+ * May a value of `type` have a method `name` itself: one that the type declares, or an entry? Then
+ * the call is of that where no instance and no extension fits, which is no error.
  */
 export function mayHaveMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  if (hasOwnMethod(checker, type, name)) return true;
+  return hasOwnMethod(checker, type, name) || mayHoldMethod(checker, type, name);
+}
+
+/** May `name` be an entry of a `type` that can be called: `lib.equals(1)` for a `Record<string, any>`? */
+export function mayHoldMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const entries = entriesNamed(checker, type, name);
   if (entries.length === 0) return false;
   // As TypeScript decides it: an `any`, a function, a union of functions or a `Function`.
