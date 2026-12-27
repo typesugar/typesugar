@@ -11,7 +11,9 @@ Do-notation whose binds hold different types passes `typesugar check` and `types
 - In a parallel group inside `seq:`, each name had the type of all of them together, such as `string | number`.
 - `seq:` over an `Iterable` or `AsyncIterable` gave each name the type `unknown`.
 
-A name that an enclosing block binds is no longer taken for an outer variable of that name. In `seq: { t << load(); u << (seq: { v << t.inner; } yield: v); }`, the inner block called the instance for the type of the outer `t.inner`, when there was one. It now goes by what `t` is bound with, so `v << t` works too. Where that can't be told, the output is as it was, with a warning.
+A name that an enclosing block binds is no longer taken for an outer variable of that name. In `seq: { t << load(); u << (seq: { v << t.inner; } yield: v); }`, the inner block called the instance for the type of the outer `t.inner`, when there was one. It now goes by what `t` is bound with, so `v << t` works too. Where that can't be told, the output is as it was, with a warning. Where the inner value's own type has no instance, such as a subclass of `Promise`, the block is now the error TS9225, as it already was without the outer variable: declare the value as the type that has one.
+
+A `readonly T[]` is an array in `seq:` and `par:`. It was an error, unless an outer variable of the same name was a plain array.
 
 Of a type with two type arguments, such as `Result<A, E>`, a bound name now has the type that the value's own `map` passes. In a function with a `Show<A>` and a `Show<E>` parameter, `= implicit()` takes `Show<A>` for it, where it took neither.
 

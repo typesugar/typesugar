@@ -151,8 +151,10 @@ console.log(r.value);`,
     `${DO}const r = par: { a << [1, 2]; b << ["x", "yy"]; k = 1; _ << [true, false]; } yield: { a * 10 + b.length + k };
 const nested = seq: { values << [[7, 7, 7]]; par: { a << [1]; b << ["z"]; } } yield: { a + b + values.length };
 const inside = seq: { values << [[7, 7]]; r << (par: { a << [1]; b << ["z"]; } yield: { a + b + values.length }); } yield: { r };
-console.log(r.join(), nested.join(), inside.join());`,
-    "12,12,13,13,22,22,23,23 1z3 1z2",
+const rows: readonly { readonly xs: readonly number[] }[] = [{ xs: [2, 3] }];
+const fixed = seq: { row << rows; u << (seq: { v << row.xs; } yield: { v + 1 }); } yield: { u };
+console.log(r.join(), nested.join(), inside.join(), fixed.join());`,
+    "12,12,13,13,22,22,23,23 1z3 1z2 3,4",
   ],
   iterables: [
     `${DO}const n: Iterable<number> = new Set([1, 2]);
@@ -204,6 +206,17 @@ const r = par: { a << Box.of(1); b << Box.of(w); } yield: { a + b.x };`,
   ],
   "result-of-negation": [
     `${VEC}const r = par: { a << Box.of(1); b << Box.of(-v); } yield: { a + b.x };`,
+    "error TS7006: Parameter 'b' implicitly has an 'any' type",
+  ],
+  // `ap` takes a `Lazy<string | undefined>`, though `map` passes a string.
+  "map-passes-less": [
+    `${DO}class Lazy<A> {
+  constructor(readonly value: A) {}
+  map<B>(f: (a: NonNullable<A>) => B): Lazy<B> { return new Lazy(f(this.value!)); }
+  ap<X, B>(this: Lazy<(x: X) => B>, x: Lazy<X>): Lazy<B> { return new Lazy(this.value(x.value)); }
+}
+const t = new Lazy<string | undefined>("x");
+const r = par: { a << new Lazy(1); b << t; } yield: { a + String(b) };`,
     "error TS7006: Parameter 'b' implicitly has an 'any' type",
   ],
   "rest-callback": [

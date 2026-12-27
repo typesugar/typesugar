@@ -342,7 +342,7 @@ export function kindOfBind(
     ctx.reportWarning(
       bind.effect,
       `The type of this bind is not known: it is taken to be what it would be with the outer '${hiding.text}', ` +
-        `which an enclosing comprehension hides. Rename one of the two, or state the type of the bind with \`as\`.`
+        `which an enclosing comprehension hides. Rename one of the two.`
     );
   }
   brand ??= inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
@@ -379,8 +379,12 @@ function brandWithoutChecker(
 function brandOfType(type: ts.Type, checker: ts.TypeChecker): string | undefined {
   const typeString = checker.typeToString(type);
 
-  // Handle Array<T> or T[]
-  if (type.symbol?.name === "Array" || /^[A-Za-z_]\w*\[\]$/.test(typeString)) {
+  // Handle Array<T>, T[] and readonly T[]
+  if (
+    checker.isArrayType(type) ||
+    type.symbol?.name === "Array" ||
+    /^[A-Za-z_]\w*\[\]$/.test(typeString)
+  ) {
     return "Array";
   }
 

@@ -22,6 +22,7 @@ import "@typesugar/std/syntax/do";
 import type { FlatMap } from "@typesugar/std";
 
 declare class Ok<T, E> {
+  constructor(value: unknown);
   readonly value: T;
   andThen<U, F>(f: (t: T) => Result<U, F>): Result<U, E | F>;
   map<U>(f: (t: T) => U): Result<U, E>;
@@ -471,11 +472,14 @@ const r = seq: { box << some ?? [[1]]; b << (seq: { c << ${bind}; } yield: c); }
   // `ok(t)` is an `Ok`, whatever `t` is. What `pick` gives could be made of `t`.
   it.each([
     ["ok(t)", []],
+    ["new Ok<number, never>(t)", []],
     ["pick(t, ok(1))", ["warning"]],
+    ["tagged(t, r)", ["warning"]],
   ])("%s: the instance is still found by the type", (bind, severities) => {
     const { diagnostics, code } = transformShared(
       `${RESULT}declare const t: string;
 declare function pick<A>(a: unknown, b: A): A;
+declare function tagged<A>(a: unknown, b: A): A & { tag?: 1 };
 declare const r: Result<number, string>;
 const a = seq: { t << r; u << (seq: { v << ${bind}; } yield: v); } yield: u;`,
       { fileName: "a.ts" }

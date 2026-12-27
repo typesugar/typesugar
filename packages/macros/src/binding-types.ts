@@ -16,6 +16,13 @@ type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: bool
 
 const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
 
+type CallOrNew = ts.CallExpression | ts.NewExpression;
+const isCallOrNew = (e: ts.Node): e is CallOrNew => ts.isCallExpression(e) || ts.isNewExpression(e);
+
+/** The signatures of `callee`, the type of what `e` calls or makes. */
+const signaturesFor = (e: CallOrNew, callee: ts.Type | undefined): readonly ts.Signature[] =>
+  (ts.isNewExpression(e) ? callee?.getConstructSignatures() : callee?.getCallSignatures()) ?? [];
+
 /** Reads the types of a call's arguments, or of a comprehension's binds. */
 export class BindingTypes {
   private readonly checker: ts.TypeChecker;
@@ -63,7 +70,10 @@ export class BindingTypes {
       }
       return;
     }
-    matchTypeParameters(checker, declared, this.typeOf(value), report);
+    // Where the type can't be told, that of an outer variable is still the best evidence.
+    const type =
+      this.typeOf(value) ?? (this.hidingNameIn(value) && checker.getTypeAtLocation(value));
+    matchTypeParameters(checker, declared, type, report);
   }
 
   /** The type of a comprehension's bind, or undefined when it can't be told, or is `any`. */
@@ -74,14 +84,18 @@ export class BindingTypes {
 
   /**
    * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
-   * method's own declaration. Undefined when that can't be told, or when the
-   * value is made with an operator that is rewritten to a typeclass's method.
+   * method's own declaration. Undefined when that can't be told, when the
+   * value is made with an operator that is rewritten to a typeclass's method,
+   * or when it isn't what the value holds: `map` may pass a `NonNullable<A>`.
    */
   mappedFrom(value: ts.Expression): ts.Type | undefined {
     if (isSyntheticNode(value) || this.usesRewrittenOperator(value)) return undefined;
-    const type = this.passedByMap(this.typeHere(value));
+    const type = this.typeHere(value);
+    const passed = this.passedByMap(type);
     // `Valid<A> | Invalid`, whose one `map` never calls back.
-    return type && type.flags & ts.TypeFlags.Never ? undefined : type;
+    if (!type || !passed || passed.flags & ts.TypeFlags.Never) return undefined;
+    const held = this.typeArgumentsOf(type);
+    return held.length === 0 || held.includes(passed) ? passed : undefined;
   }
 
   /** The first name in `value` that makes the checker's type for it that of an outer variable. */
@@ -110,11 +124,11 @@ export class BindingTypes {
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+    if (isCallOrNew(node)) {
       const inCallee = search(node.expression);
       if (inCallee || node.typeArguments) return inCallee;
       const callee = this.checker.getTypeAtLocation(node.expression);
-      if (this.fromSignatures(callee, returned)) return undefined;
+      if (this.fromSignatures(signaturesFor(node, callee), returned)) return undefined;
       for (const argument of node.arguments ?? []) {
         const name = search(argument);
         if (name) return name;
@@ -162,9 +176,9 @@ export class BindingTypes {
 
   private isKnown(type: ts.Type): boolean {
     if (!this.constructorOnly) return !mentions(this.checker, type, ts.TypeFlags.Any);
-    // `A`, or `Fields[K]`, of a method's own type parameter.
+    // `A`, `A & Tagged` or `Fields[K]`, of a method's own type parameter.
     const { Any, InstantiableNonPrimitive } = ts.TypeFlags;
-    const parts = type.isUnion() ? type.types : [type];
+    const parts = type.isUnionOrIntersection() ? type.types : [type];
     return !parts.some((part) => part.flags & (Any | InstantiableNonPrimitive));
   }
 
@@ -177,9 +191,13 @@ export class BindingTypes {
     }
     if (ts.isPropertyAccessExpression(e))
       return e.questionDotToken ? undefined : this.typeOfMember(e);
-    if (ts.isCallExpression(e)) {
-      const method = this.typeOf(e.expression);
-      return this.fromSignatures(method, returned, { allowOwn: this.constructorOnly });
+    if (isCallOrNew(e)) {
+      const signatures = signaturesFor(e, this.typeOf(e.expression));
+      return this.fromSignatures(signatures, returned, { allowOwn: this.constructorOnly });
+    }
+    // An array, whatever is in it.
+    if (this.constructorOnly && ts.isArrayLiteralExpression(e)) {
+      return this.checker.getTypeAtLocation(e);
     }
     return undefined;
   }
@@ -194,16 +212,15 @@ export class BindingTypes {
   }
 
   /**
-   * What `read` gives for each signature of a method, if that is one type. The
+   * What `read` gives for each of a method's signatures, if that is one type. The
    * method's own type parameters, which are up to the call, may only be in it
    * with `allowOwn`: `Box<A>`.
    */
   private fromSignatures(
-    method: ts.Type | undefined,
+    signatures: readonly ts.Signature[],
     read: (signature: ts.Signature) => ts.Type | undefined,
     { allowOwn = false } = {}
   ): ts.Type | undefined {
-    const signatures = method?.getCallSignatures() ?? [];
     const [type, ...others] = signatures.map((signature) => {
       const own = signature.getTypeParameters() ?? [];
       const type = read(signature);
@@ -241,12 +258,13 @@ export class BindingTypes {
     const passed = this.passedByMap(type) ?? type.getNumberIndexType();
     if (passed) return passed;
     // Without a `map`, which of two type arguments a value holds (`Either<E, A>`) isn't known here.
-    const args = isTypeReference(type)
-      ? this.checker.getTypeArguments(type)
-      : isOwnAlias(type.aliasSymbol)
-        ? type.aliasTypeArguments
-        : undefined;
-    return args?.length === 1 ? args[0] : undefined;
+    const args = this.typeArgumentsOf(type);
+    return args.length === 1 ? args[0] : undefined;
+  }
+
+  private typeArgumentsOf(type: ts.Type): readonly ts.Type[] {
+    if (isTypeReference(type)) return this.checker.getTypeArguments(type);
+    return (isOwnAlias(type.aliasSymbol) && type.aliasTypeArguments) || [];
   }
 
   /** `x` in `b.map((x) => f(x))`. */
@@ -264,7 +282,7 @@ export class BindingTypes {
   /** What `method` passes as argument `index` to the callback that it takes as argument `at`. */
   private passedToCallback(method: ts.Type | undefined, at: number, index: number) {
     const { checker } = this;
-    return this.fromSignatures(method, (signature) => {
+    return this.fromSignatures(method?.getCallSignatures() ?? [], (signature) => {
       const callback = signature.getParameters()[at];
       const [taken] = callback
         ? checker.getNonNullableType(checker.getTypeOfSymbol(callback)).getCallSignatures()

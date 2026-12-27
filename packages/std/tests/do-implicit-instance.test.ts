@@ -133,6 +133,17 @@ function outer<A, E>(r: Two<A, E>, S: Show<A> = implicit(), T: Show<E> = implici
     expect(code).toContain("one(b, S)");
   });
 
+  it("a call whose type isn't known, with a binding that hides an outer variable", () => {
+    const { code } = transformShared(`${NO_ANY}
+declare function same<X>(x: X): X;
+function outer<A, B>(a: A, b: B, SA: Show<A> = implicit(), SB: Show<B> = implicit()) {
+  const t = b;
+  return seq: { t << [b]; } yield: { one(same(t)) };
+}
+`);
+    expect(code).toContain("one(same(t), SB)");
+  });
+
   it("a variable of type any beside a binding, inside an object", () => {
     const outer = outerOf("A[]", "item({ v: other, w: b })");
     expect(errorsOf(HEAD + outer)).toEqual([
