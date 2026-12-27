@@ -441,7 +441,9 @@ is<T>(); // type guard
 assert<T>(); // assertion (also exported as assertType<T>())
 validate<T>(); // validation with error accumulation; also a Standard Schema
 formatPath(error.path); // "$.tags[1]"
-nativeSchema; // Schema instance for the native validators
+parse(schema, data); // a schema of Zod, Valibot, …, or a type guard: the value, or throws
+safeParse(schema, data); // the value, or every problem; also parseAsync and safeParseAsync
+type How = Schema<S, A>; // typeclass: how to check with a schema of type S
 ```
 
 **Inspired by:** Zod, io-ts

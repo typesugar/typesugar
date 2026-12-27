@@ -1,7 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { List, ValidatedNel } from "@typesugar/fp";
-// Not from the package's main entry: that reaches `node:readline`, which a browser bundle can't have.
-import { isValid } from "@typesugar/fp/data";
+import { isInvalid, type ValidatedNel } from "@typesugar/fp";
+import { errorsOf } from "./errors.js";
 import type { ValidationError } from "./types.js";
 
 /**
@@ -18,10 +17,7 @@ export function asStandard<A>(
 ): StandardValidator<A> {
   const validate = (value: unknown): StandardSchemaV1.Result<A> => {
     const result = check(value);
-    if (isValid(result)) return { value: result.value };
-    const issues: ValidationError[] = [];
-    for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) issues.push(e.head);
-    return { issues };
+    return isInvalid(result) ? { issues: errorsOf(result) } : { value: result.value };
   };
   return Object.assign(check, {
     "~standard": { version: 1, vendor: "typesugar", validate } as const,

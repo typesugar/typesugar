@@ -1,5 +1,6 @@
 /** Expands sources with the REAL transformer, and runs and type-checks what it makes of them. */
 import * as path from "path";
+import { buildSync } from "esbuild";
 import * as ts from "typescript";
 import "../macros.js";
 import * as runtime from "../index.js";
@@ -62,6 +63,19 @@ export function run(
   const req = (id: string) => (id === "@typesugar/validate" ? runtime : load(id));
   new Function("require", "module", "exports", js)(req, mod, mod.exports);
   return mod.exports;
+}
+
+/** What a browser gets of `source`: its expansion, bundled with what it imports. */
+export function bundled(source: string): string {
+  const { outputFiles } = buildSync({
+    stdin: { contents: program({ source })("source").code, resolveDir: DIR, loader: "ts" },
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    write: false,
+    logLevel: "silent",
+  });
+  return outputFiles[0].text;
 }
 
 /** Type errors of modules (name -> text), checked together in one program. */

@@ -218,7 +218,6 @@
   "packages/unplugin-typesugar/src/__tests__/review-fixes.test.ts": 14,
   "packages/unplugin-typesugar/src/__tests__/tsup-dts.test.ts": 7,
   "packages/validate/src/__tests__/macros-e2e.test.ts": 25,
-  "packages/validate/src/__tests__/schema-specialize.test.ts": 3,
   "packages/validate/src/__tests__/with-testing.test.ts": 10,
   "tests/adt-cross-file.test.ts": 3,
   "tests/adt-null-variant-consumer.test.ts": 1,
