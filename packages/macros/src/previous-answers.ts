@@ -30,7 +30,7 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
-import { mayHaveMethod, type CalledExtension } from "./extension-imports.js";
+import { hasOwnMethod, mayHaveMethod, type CalledExtension } from "./extension-imports.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   fitsBetter,
@@ -392,8 +392,13 @@ export function reportOtherMethod(
   // The error says why an instance that has its tag isn't used.
   if (now === "error" && isAutomatic(resolved)) return;
   const wanted = [{ type, by: "written" as const }];
-  // An extension comes before each instance, or is an error beside it. `extend(x)` asks for one first.
-  const isFixed = typeof now === "object" && "extension" in now && !asked.isExtend;
+  // An extension comes before each instance, or is an error beside it, and so does a method that the
+  // value declares: no tag or import changes that. `extend(x)` asks for an instance first.
+  const isFixed =
+    !asked.isExtend &&
+    (now === "own"
+      ? hasOwnMethod(ctx.typeChecker, receiver.type, method)
+      : typeof now === "object" && "extension" in now);
   const use: Use = {
     typeclass,
     types: [type],
@@ -467,9 +472,10 @@ function callText(
 function methodThen(
   ctx: MacroContext,
   at: ts.Node,
-  { method, receiver, typeclasses, types, extension, isExtend }: MethodBefore,
+  { method, receiver, typeclasses, types, extension, isExtend, isOwn }: MethodBefore,
   now: Found | undefined
 ): MethodThen {
+  if (isOwn) return "own";
   const isThis = (tc: TypeclassRef, t: ts.Type): boolean =>
     !!now && sameTypeclassRef(tc, now.sought.typeclass) && t === now.sought.type;
   const nearestFor = (asked: readonly ts.Type[]) =>
@@ -513,11 +519,11 @@ function methodThen(
   }
   const mayHave = (t: ts.Type): boolean => mayHaveMethod(ctx.typeChecker, t, method);
   // `extend(x).m()` was `x.m()`, whatever the type said.
-  const isOwn =
+  const isPlain =
     isExtend && receiver.type.isUnion()
       ? receiver.type.types.some(mayHave)
       : mayHave(receiver.type);
-  return isOwn ? "own" : undefined;
+  return isPlain ? "own" : undefined;
 }
 
 function report(

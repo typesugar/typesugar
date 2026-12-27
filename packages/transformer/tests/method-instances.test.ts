@@ -1715,6 +1715,18 @@ export const is = [() => User.show(x), () => extend(User).show(x)];`;
       expect(says).toEqual([now, now]);
     });
 
+    it("nothing where the value has the method, after a `?.` that TypeScript doesn't need", () => {
+      const main = `import "@typesugar/std/syntax/eq";
+import type { Eq } from "@typesugar/std";
+class Money { equals(other: Money): string { return "own"; } }
+/** @impl */ const eqMoney: Eq<Money> = { equals: () => false, notEquals: () => false };
+void eqMoney;
+const x = new Money();
+const list = [x], byName: Record<string, Money> = { x };
+export const is = [() => list[0]?.equals(x), () => byName.x?.equals(x), () => x.equals(x)];`;
+      expect(both({ "main.ts": main })).toEqual({ is: ["own", "own", "own"], says: [] });
+    });
+
     it("nothing where it is the same", () => {
       const named = 'import { label } from "./labels.js";';
       const tagged = '/** @extension */ import { either } from "./labels.js";';

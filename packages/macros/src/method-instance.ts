@@ -20,7 +20,12 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
-import { calledExtension, mayHaveMethod, type ExtensionImportEnv } from "./extension-imports.js";
+import {
+  calledExtension,
+  hasOwnMethod,
+  mayHaveMethod,
+  type ExtensionImportEnv,
+} from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -473,6 +478,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .flatMap((t) => (isMaybe ? (orUndefined(checker, t) ?? []) : t)),
+    isOwn: !isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method),
     extension: asked && calledExtension(before, use.at, method, asked, argumentCount),
     again: () => instancesForMethod(ctx, use),
   };
