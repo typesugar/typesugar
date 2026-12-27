@@ -407,7 +407,7 @@ export const out = (5).tag();`,
       expect(both(hex, `import { Hex } from "./formats"; const b = Hex.tag;`)).toEqual([]);
     });
 
-    it("two imported instances with a method of one typeclass are not ambiguous", () => {
+    it("of two imported instances with one method, the one for its typeclass has the call", () => {
       const { code, errors } = transform({
         "/order.ts": `/** @typeclass */
 export interface Same<A> { same(a: A, b: A): boolean }
@@ -421,7 +421,7 @@ export const orderNumber: Order<number> = { same: (a, b) => a - b === 0, order: 
 export const out = [(1).same(2), (1).order(2)];`,
       });
       expect(errors).toEqual([]);
-      expect(code).toContain("[orderNumber.same((1), 2), orderNumber.order((1), 2)]");
+      expect(code).toContain("[sameNumber.same((1), 2), orderNumber.order((1), 2)]");
     });
 
     it.each([

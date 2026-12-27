@@ -111,6 +111,8 @@ import { EQ_ORD, LT, GT } from "../typeclasses/index.js";
 /**
  * Eq instance for Pair.
  * Compares both elements using the provided Eq instances.
+ *
+ * @impl
  */
 export function eqPair<A, B>(eqA: Eq<A>, eqB: Eq<B>): Eq<Pair<A, B>> {
   return {
@@ -120,8 +122,19 @@ export function eqPair<A, B>(eqA: Eq<A>, eqB: Eq<B>): Eq<Pair<A, B>> {
 }
 
 /**
+ * {@link eqPair} for a pair that isn't `readonly`.
+ *
+ * @impl
+ */
+export function eqTuple<A, B>(eqA: Eq<A>, eqB: Eq<B>): Eq<[A, B]> {
+  return eqPair(eqA, eqB);
+}
+
+/**
  * Ord instance for Pair.
  * Compares lexicographically: first by first element, then by second.
+ *
+ * @impl
  */
 export function ordPair<A, B>(ordA: Ord<A>, ordB: Ord<B>): Ord<Pair<A, B>> {
   const compare = (a: Pair<A, B>, b: Pair<A, B>): Ordering => {
@@ -142,8 +155,19 @@ export function ordPair<A, B>(ordA: Ord<A>, ordB: Ord<B>): Ord<Pair<A, B>> {
 }
 
 /**
+ * {@link ordPair} for a pair that isn't `readonly`.
+ *
+ * @impl
+ */
+export function ordTuple<A, B>(ordA: Ord<A>, ordB: Ord<B>): Ord<[A, B]> {
+  return ordPair(ordA, ordB);
+}
+
+/**
  * Eq instance for Triple.
  * Compares all three elements using the provided Eq instances.
+ *
+ * @impl
  */
 export function eqTriple<A, B, C>(eqA: Eq<A>, eqB: Eq<B>, eqC: Eq<C>): Eq<Triple<A, B, C>> {
   return {
@@ -156,6 +180,8 @@ export function eqTriple<A, B, C>(eqA: Eq<A>, eqB: Eq<B>, eqC: Eq<C>): Eq<Triple
 /**
  * Ord instance for Triple.
  * Compares lexicographically: first, then second, then third.
+ *
+ * @impl
  */
 export function ordTriple<A, B, C>(ordA: Ord<A>, ordB: Ord<B>, ordC: Ord<C>): Ord<Triple<A, B, C>> {
   const compare = (a: Triple<A, B, C>, b: Triple<A, B, C>): Ordering => {

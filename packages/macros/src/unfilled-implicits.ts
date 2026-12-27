@@ -7,8 +7,10 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import {
+  type FillableCall,
   filledArguments,
   isImplicitDefault,
+  isImplicitParameter,
   unfilledDefault,
   valueParameters,
 } from "./implicit-params.js";
@@ -20,7 +22,7 @@ import {
  */
 export function reportUnfilledDefaults(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   decl: ts.SignatureDeclaration,
   args: readonly ts.Expression[]
 ): void {
@@ -28,16 +30,22 @@ export function reportUnfilledDefaults(
   const implementation = implementationOf(checker, decl);
   valueParameters(implementation ?? decl).forEach((param, i) => {
     if (!ts.isIdentifier(param.name)) reportUnfilledElements(ctx, callExpr, param, args, i);
-    const overloaded = implementation && isImplicitDefault(param.initializer, checker);
+    const overload = implementation && valueParameters(decl)[i];
+    const overloaded =
+      implementation &&
+      isImplicitDefault(param.initializer, checker) &&
+      !(overload && isImplicitParameter(overload, checker));
     const problem = overloaded ? "overloaded" : unfilledDefault(param.initializer, checker);
-    if (runsImplicit(checker, param.initializer)) reportUndefined(ctx, callExpr, param, args, i);
+    if (runsImplicit(checker, param)) reportUndefined(ctx, callExpr, param, args, i);
     if (!problem || i < filledArguments(checker, args).count) return;
     const what = `implicit(): '${param.name.getText()}' is not filled in here. `;
     if (problem === "overloaded") {
       ctx.reportError(
         callExpr,
-        `${what}The overload that is called doesn't have '= implicit()', only the function's ` +
-          `implementation does, where it throws. Pass the instance explicitly.`
+        `${what}The overload that is called doesn't have it to fill in, only the implementation ` +
+          `has '= implicit()', where it throws. Write ` +
+          `'${param.name.getText()}?: Implicit<${param.type?.getText() ?? "…"}>' in the overload, ` +
+          `or pass the instance explicitly.`
       );
     } else if (problem === "throws") {
       ctx.reportError(
@@ -62,21 +70,18 @@ export function reportUnfilledDefaults(
 export function mayRunImplicit(checker: ts.TypeChecker, signature: ts.Signature): boolean {
   const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
   if (!decl?.parameters) return false;
-  const hasDefault = ({
-    name,
-    initializer,
-  }: ts.ParameterDeclaration | ts.BindingElement): boolean =>
-    isImplicitDefault(initializer, checker) ||
-    unfilledDefault(initializer, checker) !== undefined ||
-    (!ts.isIdentifier(name) &&
-      name.elements.some((element) => !ts.isOmittedExpression(element) && hasDefault(element)));
-  return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(hasDefault));
+  const mayRun = (node: ts.ParameterDeclaration | ts.BindingElement): boolean =>
+    runsImplicit(checker, node) ||
+    unfilledDefault(node.initializer, checker) !== undefined ||
+    (!ts.isIdentifier(node.name) &&
+      node.name.elements.some((element) => !ts.isOmittedExpression(element) && mayRun(element)));
+  return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(mayRun));
 }
 
 /** Report the argument for `param` that is `undefined`, or may be: then the default runs. */
 function reportUndefined(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   param: ts.ParameterDeclaration,
   args: readonly ts.Expression[],
   index: number
@@ -107,8 +112,14 @@ function implementationOf(
   checker: ts.TypeChecker,
   decl: ts.SignatureDeclaration
 ): ts.SignatureDeclaration | undefined {
+  if (isSyntheticNode(decl)) return undefined;
+  if (ts.isConstructorDeclaration(decl) && !decl.body) {
+    return decl.parent.members.find(
+      (m) => ts.isConstructorDeclaration(m) && m.body !== undefined
+    ) as ts.ConstructorDeclaration | undefined;
+  }
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
-  if (decl.body || !decl.name || isSyntheticNode(decl)) return undefined;
+  if (decl.body || !decl.name) return undefined;
   return checker
     .getSymbolAtLocation(decl.name)
     ?.declarations?.find(
@@ -129,7 +140,7 @@ interface Given {
  */
 function reportUnfilledElements(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   param: ts.ParameterDeclaration,
   args: readonly ts.Expression[],
   index: number
@@ -176,7 +187,7 @@ function findUnfilled(
   const { name, initializer: init } = node;
   const problem = unsure || maybe ? "maybe" : "throws";
   if (!type || maybe) {
-    if (ts.isBindingElement(node) && runsImplicit(checker, init)) {
+    if (ts.isBindingElement(node) && runsImplicit(checker, node)) {
       if (found.get(node) !== "throws") found.set(node, problem);
       return;
     }
@@ -238,6 +249,13 @@ function elementOf(
     : { type: undefined, maybe: false };
 }
 
-function runsImplicit(checker: ts.TypeChecker, init: ts.Expression | undefined): boolean {
-  return isImplicitDefault(init, checker) || unfilledDefault(init, checker) === "throws";
+/** Does `implicit()` run where a call gives nothing for `node`, and nothing is filled in? */
+function runsImplicit(
+  checker: ts.TypeChecker,
+  node: ts.ParameterDeclaration | ts.BindingElement
+): boolean {
+  const isFilledIn = ts.isParameter(node)
+    ? isImplicitParameter(node, checker)
+    : isImplicitDefault(node.initializer, checker);
+  return isFilledIn || unfilledDefault(node.initializer, checker) === "throws";
 }

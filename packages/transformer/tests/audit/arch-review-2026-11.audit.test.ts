@@ -258,7 +258,9 @@ declare const p: Point; declare const q: Point;
 export const r = p.equals(q);
 `;
     const r = transformOne(src);
-    const ambiguous = r.diagnostics.find((d) => d.message.includes("Ambiguous Eq instance"));
+    const ambiguous = r.diagnostics.find((d) =>
+      d.message.includes("Two instances fit Eq<Point> equally well")
+    );
     expect(ambiguous).toBeDefined();
     expect(ambiguous!.start).toBe(src.indexOf("p.equals(q)"));
   });

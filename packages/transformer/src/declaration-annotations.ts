@@ -19,6 +19,10 @@
  * where `Some(3)` is still a call (core's erased-expression.ts), so the
  * expanded program infers its type.
  *
+ * A type with a function in it that has an `= implicit()` parameter isn't written either: the
+ * source's doesn't have the `Implicit<…>` that says so (implicit-types.ts). The functions
+ * in the value get their return types instead.
+ *
  * An annotation is only added when every name it uses can be written at the
  * declaration (`nameableAt`): a local class (`function loc() { class L {...}
  * return new L() }`) or a class expression's own `typeof Cls` would make the
@@ -28,6 +32,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode, isTypeNodeNameableAt, typeToPortableTypeNode } from "@typesugar/core";
+import { isImplicitParameter, isTypeReference } from "@typesugar/macros";
 import { hasInlinedCallSites, isInlinedCallSite } from "@typesugar/transformer-core";
 import { ProjectCheckerError } from "./project-checker/failure.js";
 
@@ -59,6 +64,23 @@ export function annotateInlinedCallTypes(
       : undefined;
   };
 
+  /** `value` with the return types of the functions in it that have an inlined call. */
+  const annotateFunctions = <T extends ts.Expression | undefined>(value: T): T => {
+    const visit = (node: ts.Node): ts.Node => {
+      const source = sourceOf(node);
+      if (!source || !containsInlinedCall(source)) return node;
+      if (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)) {
+        return annotateMember(node, source as typeof node, annotator, checker);
+      }
+      if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) {
+        return ts.visitEachChild(node, visit, undefined);
+      }
+      const type = node.type ? undefined : annotator.returnTypeFor(source as typeof node, true);
+      return type ? withReturnType(node, type) : node;
+    };
+    return value && (visit(value) as T);
+  };
+
   let changed = false;
   const statements = expanded.statements.map((stmt): ts.Statement => {
     if (ts.isVariableStatement(stmt)) {
@@ -73,14 +95,15 @@ export function annotateInlinedCallTypes(
           source,
           containsInlinedCall(source.initializer)
         );
-        if (!type) return decl;
+        const value = type ? decl.initializer : annotateFunctions(decl.initializer);
+        if (!type && value === decl.initializer) return decl;
         declChanged = true;
         return factory.updateVariableDeclaration(
           decl,
           decl.name,
           decl.exclamationToken,
           type,
-          decl.initializer
+          value
         );
       });
       if (!declChanged) return stmt;
@@ -136,18 +159,76 @@ export function annotateInlinedCallTypes(
         source,
         containsInlinedCall(source.expression)
       );
-      if (!type) return stmt;
-      changed = true;
       // `export default <expr>` declares `_default` with the expression's type.
-      return factory.updateExportAssignment(
-        stmt,
-        stmt.modifiers,
-        factory.createAsExpression(factory.createParenthesizedExpression(stmt.expression), type)
-      );
+      const value = type
+        ? factory.createAsExpression(factory.createParenthesizedExpression(stmt.expression), type)
+        : annotateFunctions(stmt.expression);
+      if (value === stmt.expression) return stmt;
+      changed = true;
+      return factory.updateExportAssignment(stmt, stmt.modifiers, value);
     }
     return stmt;
   });
   return changed ? factory.updateSourceFile(expanded, statements) : expanded;
+}
+
+/**
+ * Is there a function with a parameter that calls fill in, in what is written of `type`? Not in
+ * a type that has a name: that is written by it.
+ */
+function writesImplicit(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  seen = new Set<ts.Type>()
+): boolean {
+  if (seen.has(type) || seen.size > 1000) return false;
+  seen.add(type);
+  const inside = (types: readonly ts.Type[] | undefined): boolean =>
+    types?.some((t) => writesImplicit(checker, t, seen)) ?? false;
+  if (type.aliasSymbol) return inside(type.aliasTypeArguments);
+  if (type.isUnionOrIntersection()) return inside(type.types);
+  if (isTypeReference(type) && inside(checker.getTypeArguments(type))) return true;
+  const { ClassExpression, TypeLiteral } = ts.SyntaxKind;
+  const { Class, Interface } = ts.SymbolFlags;
+  const [declaration] = type.symbol?.declarations ?? [];
+  const isUnnamed = declaration?.kind === ClassExpression || declaration?.kind === TypeLiteral;
+  if (!type.symbol || (type.symbol.flags & (Class | Interface) && !isUnnamed)) return false;
+  const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];
+  return (
+    signatures.some(
+      (signature) =>
+        signature.getDeclaration()?.parameters.some((p) => isImplicitParameter(p, checker)) ||
+        inside([signature.getReturnType()])
+    ) || inside(type.getProperties().map((property) => checker.getTypeOfSymbol(property)))
+  );
+}
+
+function withReturnType(
+  node: ts.ArrowFunction | ts.FunctionExpression,
+  type: ts.TypeNode
+): ts.ArrowFunction | ts.FunctionExpression {
+  const { factory } = ts;
+  const { modifiers, typeParameters, parameters } = node;
+  return ts.isArrowFunction(node)
+    ? factory.updateArrowFunction(
+        node,
+        modifiers,
+        typeParameters,
+        parameters,
+        type,
+        node.equalsGreaterThanToken,
+        node.body
+      )
+    : factory.updateFunctionExpression(
+        node,
+        modifiers,
+        node.asteriskToken,
+        node.name,
+        typeParameters,
+        parameters,
+        type,
+        node.body
+      );
 }
 
 /** A public class member with an inferred type, annotated. */
@@ -287,7 +368,9 @@ class Annotator {
     if (!inlined) return undefined;
     try {
       const type = getType();
-      if (!type || type.flags & ts.TypeFlags.Any) return undefined;
+      if (!type || type.flags & ts.TypeFlags.Any || writesImplicit(this.checker, type)) {
+        return undefined;
+      }
       // Written as this file can name it (core's portable-type-node.ts).
       const node = typeToPortableTypeNode(this.program, this.checker, this.file, type, enclosing);
       return node && nameableAt(this.checker, node, enclosing) ? node : undefined;

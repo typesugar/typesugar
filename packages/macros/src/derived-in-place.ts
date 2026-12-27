@@ -46,6 +46,7 @@ export function freeInstanceName(
  *   top-level const (`export const cloneFeature = summon<Clone<Feature>>()`),
  *   which `derived<...>()` replaces in place.
  * @param fix - the fix to offer, made only when the warning is emitted.
+ * @param untagged - what to say of the values that lack only a tag, if any.
  */
 export function warnDerivedInPlace(
   ctx: MacroContext,
@@ -53,7 +54,12 @@ export function warnDerivedInPlace(
   typeclassName: string,
   typeName: string,
   isInstanceInitializer: boolean,
-  fix?: () => DiagnosticFix | undefined
+  fix?: () => DiagnosticFix | undefined,
+  untagged: () => {
+    readonly notes: readonly string[];
+    readonly help?: string;
+    readonly fix?: DiagnosticFix;
+  } = () => ({ notes: [] })
 ): void {
   let warned = derivedInPlaceWarned.get(ctx);
   if (!warned) {
@@ -64,10 +70,18 @@ export function warnDerivedInPlace(
   if (warned.has(key)) return;
   warned.add(key);
   const call = `derived<${typeclassName}<${typeName}>>()`;
-  ctx
+  const builder = ctx
     .diagnostic(TS9009)
     .at(node)
-    .withArgs({ typeclass: typeclassName, type: typeName })
+    .withArgs({ typeclass: typeclassName, type: typeName });
+  const { notes, help, fix: tag } = untagged();
+  for (const note of notes) builder.note(note);
+  if (help) {
+    // One that lacks a tag was probably meant, and is to be used, not a copy.
+    builder.help(help).fix(tag).emit();
+    return;
+  }
+  builder
     .help(
       isInstanceInitializer
         ? `Write \`${call}\` here instead of summon: summon will stop deriving instances in a future release.`

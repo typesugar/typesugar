@@ -22,6 +22,7 @@ export type MacroKind =
 // ============================================================================
 
 import type { HygieneContext } from "./hygiene.js";
+import type { TypeclassRef } from "./typeclass-ref.js";
 
 export interface MacroContext {
   /** The TypeScript Program instance */
@@ -231,6 +232,20 @@ export interface MacroContext {
    * same-file declaration and must name it at a call site.
    */
   referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined;
+
+  /**
+   * The name of something declared once at the start of `container`, a block
+   * of this file or the file itself: a variable that several expansions share,
+   * or a function. `declare` makes it the first time that `key` is asked for
+   * in that container. The name is `label`, with a number if the file uses it
+   * for something else. Left out of the output if nothing there uses it.
+   */
+  declareOnce(
+    container: ts.Node,
+    key: string,
+    label: string,
+    declare: (name: string) => ts.Statement
+  ): ts.Identifier;
 
   /**
    * What `label` means in this file: the label macro the file's imports bind
@@ -922,6 +937,25 @@ export interface StandaloneExtensionInfo {
    * If not: `methodName(receiver, args)`
    */
   qualifier?: string;
+  /**
+   * For an imported typeclass instance without `@extension` on its import: the import only says
+   * that there is such a method. Which instance the call runs is for the lookup of `summon` to say,
+   * and `qualifier` is only the import that offers it.
+   */
+  offers?: OfferedMethod;
+}
+
+/** See {@link StandaloneExtensionInfo.offers}. */
+export interface OfferedMethod {
+  /** The typeclasses that declare the method, of the instances of all such imports. */
+  readonly typeclasses: readonly TypeclassRef[];
+  /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
+  readonly inheriting: readonly TypeclassRef[];
+  /** The import that 0.5 called. */
+  readonly imported?: {
+    readonly exportName: string;
+    readonly declaration: ts.VariableDeclaration;
+  };
 }
 
 // ============================================================================

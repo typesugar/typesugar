@@ -7,13 +7,20 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant, recordSourceOfText, type SourceOfText } from "@typesugar/core";
+import {
+  forEachDescendant,
+  type OfferedMethod,
+  recordSourceOfText,
+  type SourceOfText,
+} from "@typesugar/core";
 import { type CheckedStart, isChainLink, readChainLink } from "./chain-start.js";
 
 export interface WrittenCalls {
   /** What the functions are members of: `ops` for a `p.same(q)` that is `ops.same(p, q)`. */
   readonly qualifiers: ReadonlySet<string>;
   readonly chains: readonly WrittenChain[];
+  /** What offers the method, for a call of an instance's (`near.join(a, b)`), by where `join` starts. */
+  readonly offered: ReadonlyMap<number, OfferedMethod>;
 }
 
 /** A call after a `?.`, by positions in the text that has it: `same(it!, q)` for `it?.same(q)`. */

@@ -407,6 +407,9 @@ export function runsReexportingFile(
  * type-only one is left, since no JavaScript emit keeps it; so is one from the
  * user's own module, whose import may be there for its side effects.
  *
+ * `added` are the declarations that the transform adds to the file, and that aren't among
+ * `statements` yet. They use an import as a type: where nothing else does, `Eq` becomes `type Eq`.
+ *
  * When `stillRuns` says that the file of a trimmed import still runs, `import
  * "./file"` stays, also beside an import of types, which TypeScript drops.
  *
@@ -423,7 +426,8 @@ export function cleanupMacroImports(
   verbose: boolean,
   appliedTagNames: ReadonlySet<string> = new Set(),
   stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false,
-  keepsCalls = false
+  keepsCalls = false,
+  added: readonly ts.Statement[] = []
 ): ts.Statement[] {
   const leave = (written: ts.ImportDeclaration, left: ts.Statement): ts.Statement =>
     keepsCalls && left !== written ? eraseStatement(written, left) : left;
@@ -446,6 +450,9 @@ export function cleanupMacroImports(
     return before.has(name) && unusedAfter(name);
   };
   const consumedByTag = (name: string): boolean => appliedTagNames.has(name) && unusedAfter(name);
+  let usedByAdded: Set<string> | undefined;
+  const isNowType = (name: string): boolean =>
+    added.length > 0 && (usedByAdded ??= collectAllReferences(added)).has(name);
   const noMacroSpecifiers: ReadonlySet<ts.ImportSpecifier | "namespace" | "default"> = new Set();
   const result: ts.Statement[] = [];
 
@@ -491,14 +498,22 @@ export function cleanupMacroImports(
           newNamedBindings = namedBindings;
         }
       } else if (ts.isNamedImports(namedBindings)) {
-        const remainingSpecifiers = namedBindings.elements.filter((spec) =>
+        const isKept = (spec: ts.ImportSpecifier): boolean =>
           tracked.has(spec)
             ? stillReferenced.has(spec.name.text)
             : !(macroSpecifiers && consumedByExpansion(stmt, spec.name.text)) &&
-              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
+              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text));
+        const remainingSpecifiers = namedBindings.elements.flatMap((spec) =>
+          isKept(spec)
+            ? spec
+            : isNowType(spec.name.text)
+              ? factory.updateImportSpecifier(spec, true, spec.propertyName, spec.name)
+              : []
         );
 
-        const trimmed = remainingSpecifiers.length < namedBindings.elements.length;
+        const trimmed =
+          remainingSpecifiers.some((spec, i) => spec !== namedBindings.elements[i]) ||
+          remainingSpecifiers.length < namedBindings.elements.length;
         // `import { type A }` still runs the module under `verbatimModuleSyntax`,
         // which only the removed names asked for. `import type { A }` does not.
         onlyTypesLeft =

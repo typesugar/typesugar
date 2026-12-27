@@ -52,6 +52,16 @@
         "default": "./dist/core.cjs"
       }
     },
+    "./instances": {
+      "import": {
+        "types": "./dist/instances.d.ts",
+        "default": "./dist/instances.js"
+      },
+      "require": {
+        "types": "./dist/instances.d.cts",
+        "default": "./dist/instances.cjs"
+      }
+    },
     "./transformer": {
       "import": {
         "types": "./dist/transformer.d.ts",
@@ -137,7 +147,7 @@
     "macros": "@typesugar/macros"
   },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/mention-instances.mjs",
     "build:watch": "tsup --watch",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",

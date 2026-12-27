@@ -90,7 +90,9 @@ describe("a hand-written @impl Clone<Feature> in instances.ts", () => {
     // failed noImplicitAny in the expanded TypeScript).
     expect(out).toMatch(/function __typesugar___dup_\w+\(a: Feature\): Feature \{/);
     expect(out).toContain("export const viaSummon = cloneFeature.clone(sample)");
-    expect(out).toContain("export const viaMethod = cloneFeature.clone(sample)");
+    // `cloneFeature` is imported and has a tag, so the call is `cloneFeature.clone(sample)`,
+    // which is inlined.
+    expect(out).toMatch(/export const viaMethod = \(\{ \.\.\.sample, .*label: "hand" \}/);
     for (const k of ["viaSummon", "viaImplicit", "viaMethod"]) expect(m[k].label).toBe("hand");
   });
 

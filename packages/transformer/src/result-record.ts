@@ -128,8 +128,9 @@ export function apartFromDependencies(record: ResultRecord): {
  * include the files that macros read. "7": entries say what `erasableSyntaxOnly`
  * rejects in the source. "8": a diagnostic can be information (TS9602), which was
  * a warning. "9": entries carry one record of everything they rest on (PEP-075).
+ * "10": generic instances are used, and built once per block or file (PEP-073).
  */
-const FORMAT_VERSION = "9";
+const FORMAT_VERSION = "10";
 
 let cachedTypesugarVersion: string | undefined;
 
