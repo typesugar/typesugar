@@ -128,9 +128,12 @@ class Comparison {
       const limit = checker.getBaseConstraintOfType(type);
       return !!limit && limit !== type && isServed(limit, needed);
     }
-    if (given.isIntersection() && given.types.some((t) => isServed(t, needed))) return true;
+    // One that serves is enough, but the index signature that properties make is that of them all.
+    const isByPart = given.isIntersection() && !needed.getStringIndexType();
+    if (isByPart && given.types.some((t) => isServed(t, needed))) return true;
     if (needed.flags & NonPrimitive) return true;
-    const value = checker.getApparentType(given);
+    // `A & { tag: 1 }` would be only the `{ tag: 1 }`.
+    const value = given.isIntersection() ? given : checker.getApparentType(given);
     const isObject = (t: ts.Type): boolean =>
       (t.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0;
     return isObject(value) && isObject(needed) && this.objectServes(value, needed, isOwnNeeded);
@@ -172,12 +175,12 @@ class Comparison {
 
   private membersServe(given: ts.Type, needed: ts.Type, isOwnNeeded: boolean): boolean {
     const { checker } = this;
-    const [ofGiven, ofNeeded] = [given.getProperties(), needed.getProperties()];
-    const pairs = ofNeeded.map((n) => [sameProperty(given, n), n] as const);
+    const pairs = needed.getProperties().map((n) => [sameProperty(given, n), n] as const);
     const isThere = ([g, n]: (typeof pairs)[number]): boolean =>
       g ? (isOptional(n) || !isOptional(g)) && isSameSecret(g, n) : isOptional(n);
     if (!pairs.every(isThere)) return false;
-    if (isWeak(needed) && ofGiven.length > 0 && !pairs.some(([g]) => g)) return false;
+    const isEmpty = given.getProperties().length === 0 && !hasSignatures(given);
+    if (isWeak(needed) && !isEmpty && !pairs.some(([g]) => g)) return false;
 
     const isList = (t: ts.Type): boolean => checker.isArrayType(t) || checker.isTupleType(t);
     // The methods of two lists agree when their elements do.
@@ -205,11 +208,7 @@ class Comparison {
     if (!entry || (byName && byName.flags & ts.TypeFlags.Any)) return true;
     const own = byName ? given.getStringIndexType() : elementOf(given);
     if (own) return this.serves(own, entry, isOwnNeeded);
-    // An object type that is written out has the index signature that its properties make. A class or
-    // an interface doesn't: another declaration could add to it.
-    const { ObjectLiteral, TypeLiteral } = ts.SymbolFlags;
-    if (!((given.symbol?.flags ?? 0) & (ObjectLiteral | TypeLiteral))) return false;
-    if (given.getCallSignatures().length > 0) return false;
+    if (!isWrittenOut(given)) return false;
     return given
       .getProperties()
       .filter(({ name }) => byName || /^\d+$/.test(name))
@@ -255,6 +254,10 @@ class Comparison {
         ? this.signatureServes(ofN, ofG, !isOwnNeeded, isMethod ? "method" : "function")
         : isMethod && this.serves(g, n, isOwnNeeded);
     });
+    const tells = (): boolean => {
+      const [g, n] = [given, needed].map((s) => checker.getTypePredicateOfSignature(s));
+      return !n || (!!g && (!g.type || !n.type || this.serves(g.type, n.type, isOwnNeeded)));
+    };
     const gives = (): boolean => {
       const [g, n] = [given, needed].map((s) => checker.getReturnTypeOfSignature(s));
       return (
@@ -263,7 +266,7 @@ class Comparison {
         (callbackOf === "method" && this.serves(n, g, !isOwnNeeded))
       );
     };
-    const isServed = takes && gives();
+    const isServed = takes && tells() && gives();
     added.forEach((p) => this.free.delete(p));
     return isServed;
   }
@@ -287,14 +290,26 @@ function isSameSecret(a: ts.Symbol, b: ts.Symbol): boolean {
   return a.valueDeclaration === b.valueDeclaration || (!isSecret(a) && !isSecret(b));
 }
 
+const hasSignatures = (type: ts.Type): boolean =>
+  type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0;
+
+/**
+ * An object type that is written out has the index signature that its properties make. A class or an
+ * interface doesn't: another declaration could add to it.
+ */
+function isWrittenOut(type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every(isWrittenOut);
+  const { ObjectLiteral, TypeLiteral } = ts.SymbolFlags;
+  return ((type.symbol?.flags ?? 0) & (ObjectLiteral | TypeLiteral)) !== 0 && !hasSignatures(type);
+}
+
 /** Are all its members optional? Only a type with one of them serves then. */
 function isWeak(type: ts.Type): boolean {
   const properties = type.getProperties();
   return (
     properties.length > 0 &&
     properties.every(isOptional) &&
-    type.getCallSignatures().length === 0 &&
-    type.getConstructSignatures().length === 0 &&
+    !hasSignatures(type) &&
     !type.getStringIndexType() &&
     !type.getNumberIndexType()
   );
