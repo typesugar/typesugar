@@ -648,7 +648,7 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
   it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
     const main = (imports: string): string =>
       `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
-    const errors = said({ "main.ts": main("") });
+    const errors = said({ "main.ts": main('import "@typesugar/std";') });
     expect(errors).toHaveLength(2);
     expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
     expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
@@ -657,6 +657,10 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
 void [fractionalNumber, semigroupNumber];`;
     const { code } = transformAll({ "main.ts": main(named) });
     expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
+    // `typesugar` exports the Semigroup and the Monoid, not the Group, and none that has a div.
+    const own = transformAll({ "main.ts": main("") });
+    expect(own.code["main.ts"]).toContain("semigroupNumber.combine(5, 3)");
+    expect(own.diagnostics["main.ts"]).toEqual([expect.stringContaining("method 'div'")]);
   });
 
   it("two that a type derives are two", () => {

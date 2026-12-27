@@ -167,7 +167,7 @@ export function quiet(self: string): string { return self; }
 import { loud, point, quiet, show } from "./lib.js";
 extend(point).show().loud();
 `;
-  expect(usedIn(lib, main)).toEqual(["show", "loud"]);
+  expect(usedIn(lib, main)).toEqual(["loud", "show"]);
 });
 
 it("a generic instance is used by a method that it offers, by the source alone", () => {
