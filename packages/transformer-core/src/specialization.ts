@@ -12,6 +12,7 @@ import { keptConstructorsOf } from "./rewriting.js";
 
 import {
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
@@ -26,6 +27,7 @@ import {
   getInstanceName,
   rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
+  mayNameInstance,
   collectMethodFreeNames,
   collectMethodLocalBindings,
   forEachMethodFreeReference,
@@ -58,9 +60,13 @@ import {
   resolveModuleInProgram,
   TS9602,
   type MacroDefinition,
+  declarationsWithCode,
+  declaringFiles,
+  isDeclaredOnlyInDefaultLib,
   eraseStatement,
   eraseTo,
   recordJavaScriptOnly,
+  mentions,
 } from "@typesugar/core";
 import {
   isDeclaredInside,
@@ -844,6 +850,9 @@ function methodsForResolvedDeclaration(
       return undefined;
     }
   }
+  if (!declaringFiles(target).some((file) => mayHaveInstanceMethods(ctx.program, file))) {
+    return undefined;
+  }
   for (const decl of target.declarations ?? []) {
     const entry = ownMethods(ctx, getInstanceMethodsForDeclaration(ctx.program, decl), decl);
     if (entry) return entry;
@@ -862,6 +871,7 @@ function resolveDictForIdentifier(
   let extractFrom: ts.Expression | undefined;
 
   if (!isSyntheticNode(ident) && ident.parent) {
+    if (!mayNameInstance(ident)) return undefined;
     try {
       symbol = ctx.typeChecker.getSymbolAtLocation(ident);
     } catch (error) {
@@ -908,16 +918,15 @@ function resolveDictForIdentifier(
       if (r === "error") return undefined;
       if (r) symbol = r;
     }
-    const decl = symbol?.declarations?.[0];
-    if (decl) {
-      const declName = (decl as { name?: ts.Node }).name;
-      if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) {
-        extractFrom = declName;
-      }
-    }
   }
 
-  if (symbol && (symbol.declarations?.length ?? 0) > 0) {
+  // `console`, `document`: no instance, whatever it is called.
+  if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
+  if (!extractFrom && location) {
+    const declName = (symbol?.declarations?.[0] as { name?: ts.Node } | undefined)?.name;
+    if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) extractFrom = declName;
+  }
+  if (symbol && declaringFiles(symbol).length > 0) {
     const primitive = allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
     if (primitive && isTypesugarPrimitive(ctx, symbol, extractFrom ?? location ?? ctx.sourceFile)) {
       return primitive;
@@ -970,11 +979,9 @@ function resolveBodyFromSymbol(
   try {
     const symbol = typeChecker.getSymbolAtLocation(node);
     if (!symbol) return undefined;
-    const declarations = symbol.getDeclarations();
-    if (!declarations || declarations.length === 0) return undefined;
 
     const file = ts.getOriginalNode(node).getSourceFile();
-    for (const decl of declarations) {
+    for (const decl of declarationsWithCode(symbol)) {
       if (decl.getSourceFile() !== file) continue;
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
@@ -1525,23 +1532,23 @@ function outOfReachInstance(
       ? callLocation && resolveGeneratedReference(ctx, e, callLocation)
       : checker.getSymbolAtLocation(e);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const decls = sym?.declarations ?? [];
-    if (decls.length === 0) return undefined;
-    const files = decls.map((d) => d.getSourceFile());
+    const files = sym ? declaringFiles(sym) : [];
+    if (files.length === 0 || isDeclaredOnlyInDefaultLib(sym!)) return undefined;
     const where = files.every((f) => f.isDeclarationFile)
       ? "declaration"
       : files.every((f) => isOtherPackage(ctx, f))
         ? "package"
         : undefined;
     if (!where) return undefined;
-    // Marked as an instance in its declaration (`/** @impl Schema<...> */`
-    // survives into the emitted .d.ts) ...
-    if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
-      return where;
-    }
-    // ... or typed as a known typeclass (`Functor<OptionF>`).
+    // Typed as a known typeclass (`Functor<OptionF>`) ...
     const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
-    return isTypeclassType(ctx, type) ? where : undefined;
+    if (isTypeclassType(ctx, type)) return where;
+    // ... or marked as an instance in its declaration (`/** @impl Schema<...> */`
+    // survives into the emitted .d.ts).
+    const isMarked = (d: ts.Declaration) =>
+      ts.getJSDocTags(d).some((t) => t.tagName.text === "impl");
+    const mayBeMarked = files.some((f) => mentions(f, "@impl"));
+    return mayBeMarked && sym!.declarations!.some(isMarked) ? where : undefined;
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (where an instance is declared)", error);
     return undefined;
@@ -1600,7 +1607,7 @@ function moduleExport(
     moduleSymbol = file && ctx.typeChecker.getSymbolAtLocation(file);
   }
   if (!moduleSymbol) return undefined;
-  return ctx.typeChecker.getExportsOfModule(moduleSymbol).find((s) => s.name === name);
+  return ctx.typeChecker.tryGetMemberInModuleExports(name, moduleSymbol);
 }
 
 const symbolIds = new WeakMap<ts.Symbol, number>();
@@ -1917,7 +1924,7 @@ export function tryAutoSpecialize(
     // and the spread may pass the caller's own.
     if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
-    if (!argName) continue;
+    if (!argName || (ts.isIdentifier(arg) && !mayNameInstance(arg))) continue;
 
     let methods = tryExtractInstanceFromSource(ctx, arg);
 

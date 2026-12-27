@@ -57,10 +57,12 @@ import {
   isOwnSourceFile,
   isSyntheticNode,
   isUnchecked,
+  type Keep,
   lineCoveredBy,
   parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
+  keepFor,
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
@@ -751,7 +753,7 @@ export function checkExpandedProgram(
   const discarded =
     params.checkDiscarded === false
       ? new Map<string, DiscardedSpan[]>()
-      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
+      : discardedSpans(A, params, key, fileMapOf, writtenIdentifier, keepFor(B));
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   /**
    * Policy 4 for discarded code: A applied its own directives there, so a
@@ -1629,7 +1631,8 @@ function discardedSpans(
   params: CheckExpandedProgramParams,
   key: (f: string) => string,
   fileMapOf: (k: string, targetText: string) => FileMap | null,
-  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
+  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean,
+  keep: Keep
 ): Map<string, DiscardedSpan[]> {
   const out = new Map<string, DiscardedSpan[]>();
   for (const sf of A.getSourceFiles()) {
@@ -1638,8 +1641,14 @@ function discardedSpans(
     const entry = params.expanded.get(k);
     if (!entry || entry.mapsTo === "written") continue;
     if (params.files && !params.files.has(k)) continue;
+    const found = keep("discarded code", sf.fileName, () => spansIn(sf, k, entry));
+    if (found.length > 0) out.set(k, found);
+  }
+  return out;
+
+  function spansIn(sf: ts.SourceFile, k: string, entry: ExpandedCheckFile): DiscardedSpan[] {
     const fm = fileMapOf(k, sf.text);
-    if (!fm) continue;
+    if (!fm) return [];
     const origins = entry.origins?.() ?? [];
     const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
     const invocationStarts = new Set(origins.map(spanOf));
@@ -1710,7 +1719,6 @@ function discardedSpans(
       n.forEachChild(visit);
     };
     visit(sf);
-    if (spans.length > 0) out.set(k, spans);
+    return spans;
   }
-  return out;
 }

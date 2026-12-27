@@ -226,6 +226,13 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const { a: c } = { a: Object.assign({}, i, { hi: -5 }) };",
     "export const [c] = raw.lo ? [i] : [...[structuredClone(i)]];",
     "export const { f } = { f: () => structuredClone(i) };",
+    // by another name
+    "const copy = structuredClone; export const c = copy(i);",
+    "const kit = { copy: structuredClone }; export const c = kit.copy(i);",
+    "const { assign: put } = Object; export const c = put({}, i, { hi: -5 });",
+    "declare const either: typeof structuredClone & { x: 1 }; export const c = either(i);",
+    "const clone = structuredClone<Interval>; export const c = clone(i);",
+    "type Fn = typeof structuredClone; interface Cloner extends Fn {} declare const f: Cloner; export const c = f(i);",
     // `satisfies` compares the types, and leaves the copy's as it is
     "export const c = { f: () => structuredClone(i) } satisfies { f: () => Bounds };",
     "export const c = { f() { return structuredClone(i); } } satisfies { f(): Bounds };",
@@ -262,6 +269,7 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const c: Interval = { ...anyv, lo: 0, hi: -5 };",
     "export const c = { ...anyv } as Interval;",
     "export const c: Frozen<number[]> = freeze(anyv);",
+    "export const f = <T extends object>(x: T) => { const cool = freeze<T>; return cool(x); };",
   ];
   const RIGHT = [
     "export const c = Interval.refine(structuredClone(i));",
