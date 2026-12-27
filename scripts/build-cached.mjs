@@ -171,7 +171,7 @@ function buildWithStamp() {
   const stamp = sourceStamp(packageDir);
   removeStamp(packageDir);
   const status = build();
-  if (status === 0) writeStamp(packageDir, stamp);
+  if (status === 0 && stamp) writeStamp(packageDir, stamp);
   return status;
 }
 

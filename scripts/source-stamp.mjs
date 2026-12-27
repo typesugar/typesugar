@@ -15,15 +15,18 @@ const stampFile = (packageDir) => path.join(packageDir, "dist/.source-stamp");
 /** Tests are beside the sources in some packages, and no build reads them. */
 const isTest = (file) => /(^|[\\/])__tests__[\\/]|\.test\.ts$/.test(file);
 
+/** The hash of a package's sources, or undefined for a package that has no `src`. */
 export function sourceStamp(packageDir) {
   const src = path.join(packageDir, "src");
+  if (!fs.existsSync(src)) return undefined;
   const files = fs
     .readdirSync(src, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => path.relative(packageDir, path.join(entry.parentPath, entry.name)))
     .filter((file) => !isTest(file));
   const hash = createHash("sha256");
-  for (const file of ["tsup.config.ts", ...files.sort()]) {
+  if (fs.existsSync(path.join(packageDir, "tsup.config.ts"))) files.push("tsup.config.ts");
+  for (const file of files.sort()) {
     const text = fs.readFileSync(path.join(packageDir, file));
     hash.update(`${file}:${text.length}:`).update(text);
   }
