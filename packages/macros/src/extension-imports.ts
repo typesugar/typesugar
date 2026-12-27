@@ -153,15 +153,13 @@ function providersOf(
         // Without an opt-in, its members only count if it is an instance.
         if (!symbol || (!optedIn && !isVariable(symbol) && !mayMakeInstances(symbol))) return false;
         const hasMember = (): boolean => {
-          const type = checker.getTypeOfSymbol(symbol);
           const isIn = (t: ts.Type): boolean => {
             const member = t.getProperty(methodName);
             return !!member && !isDefaultLibMember(member, program);
           };
-          if ((optedIn || isVariable(symbol)) && isIn(type)) return true;
+          if ((optedIn || isVariable(symbol)) && isIn(checker.getTypeOfSymbol(symbol))) return true;
           // A generic instance offers the methods of what it makes.
-          const makes = mayMakeInstances(symbol) ? type.getCallSignatures() : [];
-          return makes.some((made) => isIn(made.getReturnType())) && makesInstance(symbol);
+          return madeBy(checker, symbol).some(isIn) && makesInstance(symbol);
         };
         const declared = declaredOnceAt(symbol);
         if (!declared) return hasMember();
@@ -199,9 +197,35 @@ const isVariable = (symbol: ts.Symbol | undefined): boolean =>
 const makesInstance = (symbol: ts.Symbol): boolean =>
   !!symbol.declarations?.some((d) => ts.isFunctionDeclaration(d) && implTagOf(d));
 
+const importedSymbols = new WeakMap<
+  ts.TypeChecker,
+  WeakMap<ts.Identifier, ts.Symbol | undefined>
+>();
+
+/** What `ident`, a name that an import gives, stands for. Asked for each method name, so found once. */
 function importedSymbol(checker: ts.TypeChecker, ident: ts.Identifier): ts.Symbol | undefined {
-  return aliased(checker, checker.getSymbolAtLocation(ident));
+  const known = getOrCreateWeak(importedSymbols, checker, () => new WeakMap());
+  if (known.has(ident)) return known.get(ident);
+  const symbol = aliased(checker, checker.getSymbolAtLocation(ident));
+  known.set(ident, symbol);
+  return symbol;
 }
+
+const madeTypes = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, readonly ts.Type[]>>();
+
+/** What the function `symbol` returns, if it may be a generic instance. Found once, as above. */
+const madeBy = (checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts.Type[] =>
+  getOrCreateWeak(
+    getOrCreateWeak(madeTypes, checker, () => new WeakMap()),
+    symbol,
+    () =>
+      mayMakeInstances(symbol)
+        ? checker
+            .getTypeOfSymbol(symbol)
+            .getCallSignatures()
+            .map((made) => made.getReturnType())
+        : []
+  );
 
 /** An import that can provide extensions. */
 interface ExtensionProvider {
@@ -293,7 +317,7 @@ function importedMaker(
       ident,
       `typesugar skipped ${what} while checking the import '${ident.text}': ${error}.`
     );
-  const [made] = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
+  const made = instanceScanner.scanFunction(checker, decl, ident.text, program, warn);
   return made?.generic && { ...made, generic: made.generic };
 }
 
