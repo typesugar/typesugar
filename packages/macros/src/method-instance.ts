@@ -413,21 +413,27 @@ export function constantForMethod(
 /**
  * TS9054 for the call of a method that gets `now`, or no instance, if 0.5 called something else.
  * Without an instance it is a call of an extension, of the value's own method, or an error.
- * {@link methodInstanceReference} reports it itself.
+ * `left` is what `extend(x)?.m()` goes on as if nothing is for the whole of `x`: `x?.m()`, which looks
+ * for an instance again. {@link methodInstanceReference} reports it itself.
  */
 export function reportMethodChange(
   ctx: MacroContext,
   use: MethodUse,
-  now: MethodNow | undefined
+  now: MethodNow | undefined,
+  left?: MethodUse
 ): void {
-  const { method, receiver, at, argumentCount } = use;
   const instead = (): MethodNow => {
+    const { method, receiver, at, argumentCount } = left ?? use;
+    // What `extend(x)` is for has to be known.
+    if (use.isExtend && receiver.type.flags & ts.TypeFlags.Any) return "error";
     const extension = calledExtension(importsOf(ctx), at, method, receiver.type, argumentCount);
     if (extension === "ambiguous") return "error";
     if (extension) return { extension };
+    const [instance] = left ? instancesForMethod(ctx, left) : [];
+    if (instance) return instance;
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
-  reportOtherMethod(ctx, at, methodBefore(ctx, use), now ?? instead());
+  reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
 }
 
 // remove-in 0.7.0: this, with TS9054

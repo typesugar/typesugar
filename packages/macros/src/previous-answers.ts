@@ -30,7 +30,12 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
-import { hasOwnMethod, mayHaveMethod, type CalledExtension } from "./extension-imports.js";
+import {
+  entriesNamed,
+  hasOwnMethod,
+  mayHaveMethod,
+  type CalledExtension,
+} from "./extension-imports.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   fitsBetter,
@@ -577,11 +582,13 @@ function methodThen(
     if (first) return another ? undefined : first;
   }
   const mayHave = (t: ts.Type): boolean => mayHaveMethod(ctx.typeChecker, t, method);
+  const { typeChecker: checker } = ctx;
+  const holdsUnknown = (t: ts.Type): boolean =>
+    entriesNamed(checker, t, method).some((entry) => entry.flags & ts.TypeFlags.Unknown);
   // `extend(x).m()` was `x.m()`, whatever the type said.
-  const isPlain =
-    isExtend && receiver.type.isUnion()
-      ? receiver.type.types.some(mayHave)
-      : mayHave(receiver.type);
+  const isPlain = isExtend
+    ? partsOf(receiver.type).some((t) => mayHave(t) || holdsUnknown(t))
+    : mayHave(receiver.type);
   return isPlain ? "own" : undefined;
 }
 

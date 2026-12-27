@@ -1808,6 +1808,71 @@ export const is = [
       expect(says).toEqual([expect.stringContaining(now), expect.stringContaining(now)]);
     });
 
+    it("the entry of `extend(x)`, though its type doesn't say that it can be called", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+type Entries = Record<string, unknown>;
+export const nameAll: Name<Entries | undefined> = { who: () => "nameAll" };`;
+      const main = `import { extend } from "typesugar";
+/** @extension */ import { nameAll } from "./names.js";
+void nameAll;
+type Mine = Record<string, unknown>;
+const x = ((): Mine => ({ who: () => "own" }))();
+export const is = [() => extend(x).who()];`;
+      const { is, says } = both({ "names.ts": names, "main.ts": main });
+      expect(is).toEqual(["nameAll"]);
+      expect(says).toEqual([
+        "[TS9054] This who() now uses nameAll. typesugar 0.5 called the value's own",
+      ]);
+    });
+
+    it("the instance for the whole type, with a `?.` after `extend`", () => {
+      const p = `import type { Clone } from "typesugar";
+/** @derive(Clone) */ export interface P { x: number }
+/** @impl Clone<P | null | undefined> */
+export const cloneAny: Clone<P | null | undefined> = { clone: () => ({ x: 0 }) };`;
+      const main = `import { extend } from "typesugar";
+import { cloneAny, type P } from "./p.js";
+void cloneAny;
+const p = { x: 1 } as P | null;
+export const is = [() => (extend(p)?.clone() as P).x];`;
+      const { is, says } = both({ "p.ts": p, "main.ts": main });
+      expect(is).toEqual(["1"]);
+      expect(says).toEqual([expect.stringContaining("typesugar 0.5 used cloneAny")]);
+    });
+
+    it("nothing for a function that `extend(x)?.m()` called and calls, with an instance beside it", () => {
+      const p = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export interface P { n: number }
+export const who = (p: P | null): string => (void p, "who");`;
+      const main = `import { extend } from "typesugar";
+import type { Name, P } from "./p.js";
+import { who } from "./p.js";
+void who;
+/** @impl */ const mine: Name<P> = { who: () => "mine" };
+const p = { n: 1 } as P | null;
+export const is = [() => extend(p)?.who() as string];`;
+      const { is, says } = both({ "p.ts": p, "main.ts": main });
+      expect(is).toEqual(["who"]);
+      expect(says).toEqual([]);
+    });
+
+    it("nothing beside the error for an `any`, where 0.5 called the value's own", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export const nameP: Name<{ n: number }> = { who: () => "nameP" };
+export const who = (p: { n: number }): string => (void p, "who");`;
+      const main = `import { extend } from "typesugar";
+/** @extension */ import { nameP } from "./names.js";
+import { who } from "./names.js";
+void [nameP, who];
+const p: any = { n: 1, who: () => "own" };
+export const is = [() => extend(p).who()];`;
+      const { says } = both({ "names.ts": names, "main.ts": main });
+      expect(says).toEqual([
+        expect.stringContaining("error: extend(p).who(): typesugar can't tell the type"),
+        expect.stringContaining("This @extension tag has no effect"),
+      ]);
+    });
+
     it("nothing where 0.5 called the same function, on a chain that starts with a call or an entry", () => {
       const main = `import { label, find, type Entries } from "./entries.js";
 void label;
