@@ -60,7 +60,7 @@ function moduleOfExtension(
   }
   const checker = program.getTypeChecker();
   for (const module of modulesExporting(program, file, callee.name.text)) {
-    const { signature } = extensionIfImported(program, callee, module) ?? {};
+    const signature = extensionIfImported(program, callee, module);
     if (!signature) continue;
     const object = checker.getNonPrimitiveType();
     const takesAnything = receiverMatchesFirstParam(checker, object, signature, callee);

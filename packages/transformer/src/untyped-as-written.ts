@@ -95,8 +95,8 @@ function holdsAny(node: ts.Node, checker: ts.TypeChecker): boolean {
   return ts.forEachChild(node, (child) => holdsAny(child, checker) || undefined) ?? false;
 }
 
-/** The call or `new` whose function is `node`, in parentheses too: `(value.name)(1)`. */
-export function callOf(node: ts.Node): ts.CallExpression | ts.NewExpression | undefined {
+/** Is `node` the function of a call? In parentheses too: `(value.name)(1)`. */
+export function isCallee(node: ts.Node): boolean {
   let of = node;
   while (
     of.parent &&
@@ -105,11 +105,8 @@ export function callOf(node: ts.Node): ts.CallExpression | ts.NewExpression | un
     of = of.parent;
   }
   const p = of.parent;
-  const isCall = p && (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === of;
-  return isCall ? p : undefined;
+  return !!p && (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === of;
 }
-
-export const isCallee = (node: ts.Node): boolean => callOf(node) !== undefined;
 
 /** `any`, or a type inferred with `any` in it: `{ url: any }`, `any[]`, `() => any`. */
 function isMadeWithAny(type: ts.Type, checker: ts.TypeChecker, depth = 3): boolean {

@@ -262,14 +262,14 @@ export function addImportFixes(
 }
 
 /**
- * Would the call of `method` be one of `module`'s function, if the file imported that? By which of its
- * signatures; none is known of a module that the program doesn't have.
+ * The signature of `module`'s function that the call of `method` would have, if the file imported it.
+ * None if it would stay a method call, or if the program doesn't have the module to tell.
  */
 export function extensionIfImported(
   program: ts.Program,
   method: ts.PropertyAccessExpression | ts.ElementAccessExpression,
   module: string
-): { signature?: ts.Signature } | undefined {
+): ts.Signature | undefined {
   // The rewrite takes `x.f()` only, not `x["f"]()`, `(x.f)()` or `super.f()`.
   if (!ts.isPropertyAccessExpression(method)) return undefined;
   const { parent: call, expression: receiver, name } = method;
@@ -282,16 +282,14 @@ export function extensionIfImported(
   // As written, `any` has no type yet. Each of these would fit any function.
   if (value.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Void)) return undefined;
   const from = resolveModuleInProgram(program, module, method.getSourceFile());
-  if (!from) return {};
-  const exports = checker.getSymbolAtLocation(from);
+  const exports = from && checker.getSymbolAtLocation(from);
   const extension = exports && checker.tryGetMemberInModuleExports(name.text, exports);
   if (!extension) return undefined;
   const count = rewrittenArgumentCount(call);
-  const signature = checker
+  return checker
     .getTypeOfSymbolAtLocation(extension, method)
     .getCallSignatures()
     .find((sig) => takesExtensionCall(checker, sig, value, count, method));
-  return signature && { signature };
 }
 
 /** What the file calls `name` at `at`: an import, a parameter, a type. Nothing global. */

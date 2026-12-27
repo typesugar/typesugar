@@ -117,14 +117,16 @@ export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
       `(n: number) => n.isEven!()`,
       `(b: string | boolean) => b.toInt()`,
       `(n: number) => n.isOdd`,
+      `(n: number) => n.isZero()`,
     ];
     const own = lines.map((line, i) => `export const f${i} = ${line};\n`).join("");
     const { cli } = project(
       `no-help-${code}`,
       {
-        "a.ts": `import { clamp } from "@typesugar/std";
+        "a.ts": `import { clamp, type isZero } from "@typesugar/std";
 ${own}export class Few extends Array<number> {
   first = () => super.head();
+  rest = () => this.tail();
   last() { return this.last(); }
   all = () => clamp(this.length, 0, 3);
 }
@@ -133,7 +135,8 @@ ${own}export class Few extends Array<number> {
       { options }
     );
     const { output } = await cli("check");
-    expect(found(output).filter((error) => error.endsWith(code)).length, output).toBe(6);
+    expect(found(output).filter((error) => error.endsWith(code)).length, output).toBe(8);
+    expect(output).toMatch(/does not exist on type ['`]Few/);
     expect(output).not.toContain("Add `import");
     expect((await cli("fix")).output).toContain("Nothing to fix");
   });
@@ -159,11 +162,10 @@ export const all = (form: Form, xs: number[]) => [form.valid(), xs.valid()];
       for (const name of CALLED) {
         expect(output).toContain(`Add \`import { ${name} } from "@typesugar/std"\``);
       }
-      for (const name of ["isOdd", "clamp"]) {
-        expect(output).toContain(
-          `Call the function of "@typesugar/std" instead: \`${name}(value)\`.`
-        );
-      }
+      expect(output).toContain(
+        `Import 'isOdd' from "@typesugar/std" and call the function instead: \`isOdd(value)\`.`
+      );
+      expect(output).toContain("Call the function instead: `clamp(value)`.");
     }
     expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
   });
@@ -178,8 +180,9 @@ export const all = (form: Form, xs: number[]) => [form.valid(), xs.valid()];
     expect(found(output), output).toEqual(
       ["(1,26)", "(1,45)", "(1,62)"].map((at) => `a.ts${at} TS9062`)
     );
-    expect(output).toContain('Add `import { clamp } from "@typesugar/std"`');
-    expect(output).toContain("instead: `isEven(value)`");
+    // Nothing says whether std's function takes the value.
+    const instead = [...output.matchAll(/Import '(\w+)' from "@typesugar\/std" and call/g)];
+    expect(instead.map(([, name]) => name)).toEqual(["clamp", "isEven", "isOdd"]);
   });
 
   it("are errors in a file that opts out, without the advice to add an import", async () => {

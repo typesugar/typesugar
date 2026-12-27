@@ -59,7 +59,7 @@ export function reportOnlyDeclared(
   }
   const method = name.text;
   const value = checker.getNonNullableType(checker.getTypeAtLocation(access.expression));
-  const type = checker.typeToString(value);
+  const type = checker.typeToString(checker.getBaseConstraintOfType(value) ?? value);
   const error = ctx.diagnostic(TS9062).at(name).withArgs({ method, type });
   error.note(
     "It is only declared, for a ts-patched tsc: the value has no such method when it runs."
@@ -71,17 +71,21 @@ export function reportOnlyDeclared(
     for (const fix of addImportFixes(program, file, [{ name: method, module: STD }]))
       error.fix(fix);
   } else {
-    const here = nameInFile(checker, method, name);
-    const target =
-      here && here.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(here) : here;
-    const isTaken = target && !target.declarations?.some(isOfStd);
-    error.help(
-      isTaken
-        ? `'${method}' is something else here. Call the function through \`import * as std from "${STD}"\`: \`std.${method}(value)\`.`
-        : `Call the function of "${STD}" instead: \`${method}(value)\`.`
-    );
+    error.help(callInstead(checker, method, name));
   }
   error.emit();
+}
+
+/** The advice to call std's function `method` itself, by what the file calls that at `at`. */
+function callInstead(checker: ts.TypeChecker, method: string, at: ts.Node): string {
+  const here = nameInFile(checker, method, at);
+  const target = here && here.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(here) : here;
+  if (target && !target.declarations?.some(isOfStd)) {
+    return `'${method}' is something else here. Call the function through \`import * as std from "${STD}"\`: \`std.${method}(value)\`.`;
+  }
+  const isImported = here && !here.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration);
+  const first = isImported ? "Call" : `Import '${method}' from "${STD}" and call`;
+  return `${first} the function instead: \`${method}(value)\`.`;
 }
 
 /** The same for all of a file that opts out as a whole, so that no macro looks at it. */
