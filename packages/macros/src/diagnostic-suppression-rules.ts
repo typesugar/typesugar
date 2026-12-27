@@ -53,6 +53,7 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { type FillableCall, writtenArguments } from "./implicit-params.js";
 import { askingContext } from "./instance-resolver.js";
 import {
   instanceForMethod,
@@ -1464,6 +1465,30 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       return reported.every(
         (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b)
       );
+    },
+  };
+}
+
+/**
+ * Create the DecidingInstance diagnostic suppression rule (PEP-076): TypeScript's error about an
+ * instance that typesugar wrote into a call for its types (deciding-instances.ts), which the source
+ * doesn't have. The transformer says which argument has another type (TS9014), and the expanded
+ * check has the call too (strict-check.ts `blindSpotRegions`), should there be more.
+ */
+export function createDecidingInstanceRule(): DiagnosticSuppressionRule {
+  return {
+    name: "DecidingInstance",
+    errorCodes: [2345, 2769],
+
+    shouldSuppress({ start, length = 1 }, _checker, sourceFile): boolean {
+      if (start === undefined) return false;
+      const node = findNodeAtPosition(sourceFile, start, length);
+      const call = ts.findAncestor(
+        node?.parent,
+        (n): n is FillableCall => ts.isCallExpression(n) || ts.isNewExpression(n)
+      );
+      const added = call?.arguments?.slice(writtenArguments(call).length) ?? [];
+      return added.some((arg) => arg.pos <= start && start < arg.end);
     },
   };
 }

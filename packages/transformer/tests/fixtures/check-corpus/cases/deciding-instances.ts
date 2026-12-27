@@ -43,6 +43,7 @@ export const next: number[] = nodeList(links).map((n) => n + 1);
 export const found: boolean = has(links, 1);
 export const hours: number = total(links, (link) => link.hours);
 
-export const /*!TS2322*/ names: string[] = nodeList(links);
-export const other: boolean = has(links, /*!TS9014*/ "one");
-export const missing: number = total(links, (link) => link./*!TS2339*/ minutes);
+export const /*!TS2322*/names: string[] = nodeList(links);
+export const other: boolean = has(links, /*!TS9014*/"one");
+export const missing: number = total(links, (link) => link./*!TS2339*/minutes);
+export const late: number = total(links, /*!TS9014*/(date: Date) => date.getTime());

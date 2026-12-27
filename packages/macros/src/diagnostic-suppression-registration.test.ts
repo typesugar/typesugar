@@ -44,6 +44,7 @@ describe("registerAllDiagnosticSuppressionRules", () => {
       "JSDocDeriveImport",
       "ExtensionImport",
       "LabelImport",
+      "DecidingInstance",
     ]);
     expect(ruleNames).toEqual(registered);
   });

@@ -344,7 +344,7 @@ export function mapExpandedDiagnostics(
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
  * use of those names is unchecked as written; and RewrittenOperatorResult,
  * which hides the one error TypeScript gives for a literal or a call
- * (rewrittenValueRegion). Matched by rule name, the registry's key.
+ * (rewrittenValueRegion); and DecidingInstance, the same for a call. Matched by rule name, the registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -357,6 +357,7 @@ const BLIND_SPOT_RULES = new Set([
   "ContractBlock",
   "MacroCallChain",
   "RewrittenOperatorResult",
+  "DecidingInstance",
 ]);
 
 /** The chain methods of a fluent `match()` (std's match.ts parseArms). */
@@ -521,7 +522,7 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
  * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
- * statement around it (rewrittenValueRegion). The
+ * statement around it (rewrittenValueRegion); for DecidingInstance, the call. The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -537,6 +538,12 @@ export function blindSpotRegions(
       const key = path.resolve(sf.fileName);
       const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
       regions.set(key, [...(regions.get(key) ?? []), region]);
+      continue;
+    }
+    if (rule === "DecidingInstance") {
+      const key = path.resolve(sf.fileName);
+      const call = enclosingCallChain(deepestNodeAt(sf, d.start));
+      if (call) regions.set(key, [...(regions.get(key) ?? []), [call.getStart(sf), call.end]]);
       continue;
     }
     if (rule === "MacroCallChain") {

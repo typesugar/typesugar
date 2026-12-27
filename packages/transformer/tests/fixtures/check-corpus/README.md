@@ -69,7 +69,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
 | `extension-methods.ts`   | none; TypeScript is given the function calls (helper module `logger.ts`) | `check-build-agreement.test.ts` |
 | `extension-objects.ts`   | none; the same                                             | new (PEP-070)                           |
-| `deciding-instances.ts`  | none; types that only an instance says (TS9014)            | new (PEP-076)                           |
+| `deciding-instances.ts`  | DecidingInstance; types that only an instance says         | new (PEP-076)                           |
 | `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
@@ -81,7 +81,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
-Every one of the thirteen rules hides something in today's check, and the runner checks that it
+Every one of the fourteen rules hides something in today's check, and the runner checks that it
 does. The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
 `strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
 by case, as each runs against the new checker. Rule tests that build their input by hand

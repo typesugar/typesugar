@@ -261,6 +261,7 @@ describe("diagnostic suppression rule completeness (Wave 3B)", () => {
       "JSDocDeriveImport", // from @typesugar/macros
       "ExtensionImport", // from @typesugar/macros
       "LabelImport", // from @typesugar/macros
+      "DecidingInstance", // from @typesugar/macros
     ]);
 
     const actualNames = new Set(ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES);
@@ -274,9 +275,9 @@ describe("diagnostic suppression rule completeness (Wave 3B)", () => {
     expect(new Set(registered)).toEqual(new Set(ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES));
   });
 
-  it("registerAllDiagnosticSuppressionRules without positionMapFn registers exactly 13 rules", () => {
+  it("registerAllDiagnosticSuppressionRules without positionMapFn registers exactly 14 rules", () => {
     const registered = registerAllDiagnosticSuppressionRules();
-    expect(registered).toHaveLength(13);
+    expect(registered).toHaveLength(14);
     expect(registered).not.toContain("MacroGenerated");
   });
 });
