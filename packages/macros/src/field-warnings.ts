@@ -11,12 +11,8 @@ import type { MacroContext } from "@typesugar/core";
 import { TS9053, TS9109 } from "@typesugar/core";
 import { adviceFor, alone, isSameTarget, type Target, type Use } from "./advice.js";
 import { reportFieldChanges } from "./field-changes.js";
-import {
-  typeOfGoal,
-  type AmbiguousField,
-  type FieldChange,
-  type FieldUse,
-} from "./field-instances.js";
+import type { DerivationResult } from "./auto-derive.js";
+import { typeOfGoal, type FieldChange, type FieldUse } from "./field-instances.js";
 import {
   foundText,
   isTakenApart,
@@ -104,9 +100,11 @@ export function fieldsGet(
     const { fieldUses: uses = [] } = then;
     return fields.every(({ field }) => {
       const own = uses.filter((u) => u.field === field);
-      const had = new Set(before.flatMap((u) => (u.field === field ? u.instance.identity : [])));
+      const had = new Set(
+        before.flatMap((u) => (u.field === field ? u.found.instance.identity : []))
+      );
       const isInPlace = own.every(
-        ({ instance: { identity } }) => identity !== now && had.has(identity)
+        ({ found: { instance } }) => instance.identity !== now && had.has(instance.identity)
       );
       const has =
         (!!target && own.some((u) => isSameTarget(u.found, target))) ||
@@ -123,7 +121,8 @@ const isBroughtIn = (
   target: Target | undefined
 ): boolean =>
   fieldUses.some(
-    (u) => u.field === field && !!u.instead && u.instance.identity === target?.instance.identity
+    (u) =>
+      u.field === field && !!u.instead && u.found.instance.identity === target?.instance.identity
   );
 
 /**
@@ -148,19 +147,25 @@ export function declareShipped(
 
 const fieldIs = (field: string): string => `The field is \`${field}\``;
 
-/** TS9052, for a derive that stopped at `e`. */
-export function reportAmbiguousField(ctx: MacroContext, at: ts.Node, e: AmbiguousField): void {
-  reportAmbiguous(ctx, at, e.typeclass, e.type, e.candidates, {
-    notes: [fieldIs(e.field), ...stepNotes(ctx, e.steps)],
-    covers: e.covers,
-  });
+/** TS9052, if the derivation stopped at two instances that fit a field equally well. */
+export function reportAmbiguousField(
+  ctx: MacroContext,
+  at: ts.Node,
+  { failedFields = [] }: DerivationResult
+): boolean {
+  for (const { field, failure } of failedFields) {
+    if (failure?.why !== "ambiguous") continue;
+    reportAmbiguous(ctx, at, failure, [fieldIs(field), ...stepNotes(ctx, failure.steps)]);
+    return true;
+  }
+  return false;
 }
 
 /** `uses` in groups of one instance, in their order. */
 export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
   const groups = new Map<PlacedInstance["identity"], FieldUse[]>();
   for (const use of uses) {
-    const { identity } = use.instance;
+    const { identity } = use.found.instance;
     groups.set(identity, [...(groups.get(identity) ?? []), use]);
   }
   return [...groups.values()];
@@ -211,7 +216,7 @@ export function reportFieldUses(
   if (!isFirstReport(ctx, typeclass, type)) return;
   const broughtIn = uses.filter((u) => u.instead);
   for (const group of byInstance(broughtIn)) reportBroughtIn(ctx, at, typeclass, group, report);
-  const parts = new Set(broughtIn.map((u) => u.instance.identity));
+  const parts = new Set(broughtIn.map((u) => u.found.instance.identity));
   for (const { field, parts: all } of uses) {
     for (const part of all) {
       const { identity } = part.found.instance;
@@ -251,7 +256,8 @@ function insteadOf(
   use: FieldUse,
   report: FieldReport
 ): { not: string; help?: string } {
-  const { instance, instead } = use;
+  const { instead } = use;
+  const { instance } = use.found;
   const isEq = typeclass.name === "Eq";
   const gets = fieldsGet(report, [use], instance.identity, isBroughtIn);
   if (instead === undefined || instead === "in place") {
@@ -265,10 +271,10 @@ function insteadOf(
           ?.help,
     };
   }
-  const words = { to: `To use ${foundText(instead.found)}`, now: instance };
+  const words = { to: `To use ${foundText(instead)}`, now: instance };
   return {
     not: `${isEq ? "with" : "by"} ${nameOf(instead.instance)}`,
-    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead.found, words)?.help,
+    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead, words)?.help,
   };
 }
 
@@ -291,7 +297,8 @@ function reportBroughtIn(
   report: FieldReport
 ): void {
   const [first] = uses;
-  const { found, instance, instead } = first;
+  const { found, instead } = first;
+  const { instance } = found;
   const gets = fieldsGet(report, uses, undefined, isBroughtIn);
   const keep = keepBroughtIn(ctx, useOf(ctx, typeclass, first, gets), found);
   const { names, isOne } = fieldNames(uses);
@@ -315,7 +322,7 @@ function reportBroughtIn(
     const same = all.filter((a) => a.not === other).map((a) => a.use);
     if (other !== not) builder.note(`For ${fieldNames(same).names}, it is not ${other}`);
   }
-  const isBetter = typeof instead === "object" && isBetterMatch(found, instead.found);
+  const isBetter = typeof instead === "object" && isBetterMatch(found, instead);
   builder
     .note(
       isBetter
@@ -352,7 +359,7 @@ function reportHashApart(
   const pair = { ...pairs.get(type), [name]: uses };
   pairs.set(type, pair);
   if (!pair.Eq || !pair.Hash) return;
-  const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.instance.isStd);
+  const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.found.instance.isStd);
   const hashed = new Set(own(pair.Hash).map((u) => u.field));
   for (const group of byInstance(own(pair.Eq).filter((u) => !hashed.has(u.field)))) {
     const types = new Set(group.map((u) => `a Hash<${fieldTypeText(ctx, u)}>`));
@@ -360,7 +367,7 @@ function reportHashApart(
     ctx
       .diagnostic(TS9109)
       .at(at)
-      .withArgs({ fields: fieldsAre(group), instance: nameOf(group[0].instance) })
+      .withArgs({ fields: fieldsAre(group), instance: nameOf(group[0].found.instance) })
       .note(
         "Two equal values can then have different hashes, and a HashMap doesn't find one by the other"
       )

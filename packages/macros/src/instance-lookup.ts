@@ -582,6 +582,9 @@ type Reason =
 /** Why there is no instance: what is sought is at the end of `steps`. */
 export type Failure = Reason & { readonly sought: InstanceType; readonly steps: readonly Step[] };
 
+/** The {@link Failure} for instances that fit equally well: TS9052. */
+export type Ambiguity = Extract<Failure, { readonly why: "ambiguous" }>;
+
 export function isFound(result: Found | Failure): result is Found {
   return "needs" in result;
 }
@@ -591,7 +594,7 @@ export function isOnlyMissing({ why, steps }: Failure): boolean {
   return why === "missing" && steps.length === 0;
 }
 
-function isFailure(result: Part | Failure): result is Failure {
+export function isFailure(result: Fitting | Part | Failure): result is Failure {
   return "why" in result;
 }
 
@@ -609,6 +612,8 @@ export interface Search {
   readonly without?: Without;
   /** What the instance is used in: see {@link isReadable}. */
   readonly at?: ts.Node;
+  /** How many steps led to this lookup, besides those that it is told of. */
+  readonly levels?: number;
   /**
    * What a derive does with a requirement that nothing fits: writes the
    * instance itself, or says why it can't. Undefined if it has nothing to say.
@@ -720,15 +725,27 @@ function lookUpNew(
   search: Search,
   steps: readonly Step[]
 ): Found | Failure {
-  const { typeclass, type, others } = sought;
-  const unending = unendingFailure(ctx, sought, steps);
-  if (unending) return unending;
-  const { without, at } = search;
-  const fitting = fittingInstances(ctx, typeclass, goalOf(type), { without, others, at });
+  const best = bestFor(ctx, sought, goalOf(sought.type), search, steps);
+  return isFailure(best) ? best : withNeeds(ctx, sought, best, search, steps);
+}
+
+/**
+ * The best of the instances that fit `goal`, or why there is none. `goal` is all that is asked for
+ * of `sought`'s type, which can be some of its members.
+ */
+export function bestFor(
+  ctx: MacroContext,
+  sought: InstanceType,
+  goal: Goal,
+  { without, at, levels }: Search,
+  steps: readonly Step[] = []
+): Fitting | Failure {
+  const { typeclass, others } = sought;
+  const fitting = fittingInstances(ctx, typeclass, goal, { without, others, at });
   if (fitting.length === 0) return nothingFits(ctx, sought, steps, at);
   const { best, tie } = choose(ctx, fitting);
   if (tie) return { why: "ambiguous", candidates: tie, covers: !isExactFit(best), sought, steps };
-  return withNeeds(ctx, sought, best, search, steps);
+  return (best.instance.resolved.generic && unendingFailure(ctx, sought, steps, levels)) || best;
 }
 
 /** `steps` came by `sought` before, or go on without an end. */
@@ -941,9 +958,7 @@ export interface BroughtIn {
 /**
  * The parts of `found` that would be others without the exports that came with
  * an import made for something else. None for one that nothing would replace:
- * without the import, the code wouldn't compile. An instance that comes with
- * its own type (`eqColor` with `Color`) is expected: only another for that
- * very type counts then.
+ * without the import, the code wouldn't compile.
  */
 export function broughtIn(
   ctx: MacroContext,
@@ -957,19 +972,36 @@ export function broughtIn(
   const { sought, instance, needs } = found;
   const rest = needs.flatMap((need) => broughtIn(ctx, need, searchWithout, found, seen));
   if (instance.place !== 3) return rest;
-  const goal = goalOf(sought.type);
+  const instead = insteadOf(found, goalOf(sought.type), (without) =>
+    lookUpPart(ctx, sought, searchWithout(without))
+  );
+  return instead ? [{ found, instead, parent }, ...rest] : rest;
+}
+
+/**
+ * What `lookUp` finds in place of `found`, the winner for `goal`, without what came with an import
+ * made for something else. Undefined if that is no other. An instance that comes with its own type
+ * (`eqColor` with `Color`) is expected: only another for that very type counts then.
+ */
+export function insteadOf<T extends Part | "in place">(
+  { sought, instance }: Found,
+  goal: Goal,
+  lookUp: (without: Without) => T | Failure | undefined
+): T | undefined {
+  if (instance.place !== 3) return undefined;
   const isExpected = comesWithItsType(instance, goal);
-  const instead = lookUpPart(ctx, sought, searchWithout(withoutBroughtIn(instance, goal)));
+  const instead = lookUp(withoutBroughtIn(instance, goal));
+  if (!instead || (instead !== "in place" && isFailure(instead))) return undefined;
   const isOther =
-    !isFailure(instead) &&
-    (isTakenApart(instead)
+    instead === "in place" || isTakenApart(instead)
       ? !isExpected
-      : instead.instance.identity !== instance.identity && (!isExpected || isExactFit(instead)));
-  return isOther ? [{ found, instead, parent }, ...rest] : rest;
+      : instead.instance.identity !== instance.identity &&
+        (!isExpected || (isExactFit(instead) && instead.sought.type === sought.type));
+  return isOther ? instead : undefined;
 }
 
 /** Leaves out what came with an import made for something else, as `instance` did for `goal`. */
-export function withoutBroughtIn(instance: PlacedInstance, goal: Goal): Without {
+function withoutBroughtIn(instance: PlacedInstance, goal: Goal): Without {
   const isExpected = comesWithItsType(instance, goal);
   const isSame = (other: Goal): boolean =>
     isExpected && (other === goal || (!!goal.type && other.type === goal.type));
@@ -977,7 +1009,7 @@ export function withoutBroughtIn(instance: PlacedInstance, goal: Goal): Without 
 }
 
 /** Does the file that declares the instance declare the type it is for as well? */
-export function comesWithItsType({ resolved }: PlacedInstance, { members, type }: Goal): boolean {
+function comesWithItsType({ resolved }: PlacedInstance, { members, type }: Goal): boolean {
   const { origin, forType } = resolved;
   if (!origin) return false;
   const file = origin.getSourceFile();

@@ -953,10 +953,7 @@ export function transformImplicitsCall(
       declaredTypeSymbol(ctx.typeChecker, concreteTsType),
       callExpr
     );
-    if (derivationResult.ambiguous) {
-      reportAmbiguousField(ctx, callExpr, derivationResult.ambiguous);
-      return undefined;
-    }
+    if (reportAmbiguousField(ctx, callExpr, derivationResult)) return undefined;
     if (derivationResult.expression) {
       reportFieldUses(ctx, callExpr, typeclass, concreteTsType, derivationResult);
       const derived = derivationResult.expression;

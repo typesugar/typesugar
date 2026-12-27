@@ -50,6 +50,7 @@ import {
   placed,
   untaggedInstances,
   type BroughtIn,
+  type Ambiguity,
   type Failure,
   type Without,
   type Fitting,
@@ -63,8 +64,7 @@ import {
   nearInstanceAdvice,
 } from "./instance-resolver.js";
 import type { ScannedInstance } from "./instance-scanner.js";
-import type { DerivationResult } from "./auto-derive.js";
-import type { FieldFailure } from "./field-instances.js";
+import type { DerivationResult, FailedField } from "./auto-derive.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -76,11 +76,10 @@ export function soughtText(ctx: MacroContext, sought: InstanceType): string {
 /** All that the typeclass is applied to: `Metres, string`. */
 export function typesText(
   { typeChecker }: MacroContext,
-  { type, others }: Pick<InstanceType, "type" | "others">
+  { type, text, others }: Pick<InstanceType, "type" | "text" | "others">
 ): string {
-  return [type, ...(others?.types ?? [])]
-    .map((t) => (t ? typeChecker.typeToString(t) : "unknown"))
-    .join(", ");
+  const rest = others?.types.map((t) => (t ? typeChecker.typeToString(t) : "unknown")) ?? [];
+  return [text ?? typeChecker.typeToString(type), ...rest].join(", ");
 }
 
 // ============================================================================
@@ -121,22 +120,15 @@ export function stepNotes(ctx: MacroContext, steps: readonly Step[]): string[] {
 
 const COUNTS = ["No", "One", "Two", "Three", "Four"];
 
-/** TS9052: several instances fit `type` equally well, and are equally near. */
+/** TS9052: several instances fit what is sought equally well, and are equally near. */
 export function reportAmbiguous(
   ctx: MacroContext,
   at: ts.Node,
-  typeclass: TypeclassRef,
-  type: string,
-  candidates: readonly PlacedInstance[],
-  {
-    notes,
-    covers,
-  }: {
-    readonly notes: readonly string[];
-    /** None of them is for exactly what was asked for. */
-    readonly covers: boolean;
-  }
+  { sought, candidates, covers }: Ambiguity,
+  notes: readonly string[]
 ): void {
+  const { typeclass } = sought;
+  const type = typesText(ctx, sought);
   const all = candidates.length === 2 ? "both" : "all";
   const names = listed(candidates.map((c) => `${nameOf(c)} (${placeOf(c)})`));
   const types = candidates.map((c) => ownTypes(ctx, typeclass, c));
@@ -496,33 +488,27 @@ function lacksTagText(
   return { notes, help, fix: isTagMissing ? addTagFix(only) : undefined };
 }
 
-/** What to say of a derivation that lacks instances for `types`: first those that lack only a tag. */
+/** What to say of a derivation that lacks instances for `fields`: first those that lack only a tag. */
 function fieldsRemedy(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  types: readonly (ts.Type | undefined)[],
-  derive: (typeclass: TypeclassRef) => TryDerive | undefined,
-  failures: readonly FieldFailure[] = []
+  fields: readonly Partial<FailedField>[],
+  derive: (typeclass: TypeclassRef) => TryDerive | undefined
 ): FailureText {
+  const failures = fields.flatMap((f) => f.failure ?? []);
   // A generic instance can need one of another typeclass.
-  const other = failures.find(({ failure: f }) => !sameTypeclassRef(f.sought.typeclass, typeclass));
-  if (other) {
-    const { sought } = other.failure;
-    return fieldsRemedy(ctx, sought.typeclass, [sought.type], derive);
-  }
-  const ends = fieldFailuresText(
-    ctx,
-    failures.filter(({ failure: f }) => f.why !== "missing" || f.outOfReach)
-  );
-  if (ends.help) return { notes: [], help: ends.help };
-  const texts = types.map((type) => {
-    const way = failures.find(({ failure }) => failure.sought.type === type)?.failure;
-    if (way) return untaggedOnTheWay(ctx, way);
+  const other = failures.find((f) => !sameTypeclassRef(f.sought.typeclass, typeclass))?.sought;
+  if (other) return fieldsRemedy(ctx, other.typeclass, [{ lacking: other.type }], derive);
+  const isEnd = (f: Failure): boolean => f.why !== "missing" || !!f.outOfReach;
+  const ends = helpsOf(failures.filter(isEnd).map((f) => failureText(ctx, f, true)));
+  if (ends) return { notes: [], help: ends };
+  const texts = fields.map(({ lacking: type, failure }) => {
+    if (failure) return untaggedOnTheWay(ctx, failure);
     return type && untaggedText(ctx, { typeclass, type });
   });
   const notes = [...new Set(texts.flatMap((t) => t?.notes ?? []))];
   const helps = [...new Set(texts.flatMap((t) => t?.help ?? []))];
-  const rest = types.filter((_, i) => !texts[i]?.help);
+  const rest = fields.flatMap((f, i) => (texts[i]?.help ? [] : [f.lacking]));
   const tryDerive = derive(typeclass);
   const { help = declareHelp(ctx, typeclass, rest, tryDerive), fix } = missingInstancesFix(
     ctx,
@@ -542,11 +528,12 @@ function fieldsRemedy(
 export function derivationRemedy(
   ctx: MacroContext,
   typeclass: TypeclassRef,
-  { failedFieldTypes = [], failures }: DerivationResult,
+  { failedFields = [] }: DerivationResult,
   derive: (typeclass: TypeclassRef) => TryDerive | undefined
 ): FailureText {
-  if (failedFieldTypes.length === 0) return { notes: [] };
-  return fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
+  return failedFields.length > 0
+    ? fieldsRemedy(ctx, typeclass, failedFields, derive)
+    : { notes: [] };
 }
 
 /** `fixes` of one kind as one. */
@@ -560,18 +547,9 @@ export function allOf(fixes: readonly DiagnosticFix[]): DiagnosticFix | undefine
   };
 }
 
-/** What a derivation says of the fields that have no instance: for each, the way to what is missing. */
-export function fieldFailuresText(
-  ctx: MacroContext,
-  failures: readonly FieldFailure[]
-): FailureText {
-  const texts = failures.map(({ field, failure }) => {
-    const { notes, help } = failureText(ctx, failure, true);
-    const [first, ...rest] = notes;
-    return { notes: [`field \`${field}\`: ${first}`, ...rest.map((n) => `  ${n}`)], help };
-  });
-  const helps = [...new Set(texts.flatMap((t) => t.help ?? []))];
-  return { notes: texts.flatMap((t) => t.notes), help: helps.join("\n    ") || undefined };
+/** The help of `texts` as one, each line once. */
+function helpsOf(texts: readonly FailureText[]): string | undefined {
+  return [...new Set(texts.flatMap((t) => t.help ?? []))].join("\n    ") || undefined;
 }
 
 /**
@@ -580,16 +558,20 @@ export function fieldFailuresText(
  */
 export function derivationNotes(
   ctx: MacroContext,
-  { failures = [], failedFieldTypes = [], trace }: DerivationResult,
+  { failedFields = [], trace }: DerivationResult,
   sought: string,
   attempts: ResolutionAttempt[] = trace
 ): string[] {
-  if (failures.length === 0 || failures.length < failedFieldTypes.length) {
+  if (failedFields.length === 0 || failedFields.some((f) => !f.failure)) {
     return formatResolutionTrace({ sought, attempts, finalResult: "failed" });
   }
+  const ways = failedFields.flatMap(({ field, failure }) => {
+    const [first, ...rest] = failure ? failureText(ctx, failure, true).notes : [];
+    return [`field \`${field}\`: ${first}`, ...rest.map((n) => `  ${n}`)];
+  });
   // Those that were found for a type that is only close to a field's.
   const near = trace.filter((a) => a.step === "explicit-instance").flatMap((a) => a.reason ?? []);
-  return [...fieldFailuresText(ctx, failures).notes, ...near];
+  return [...ways, ...near];
 }
 
 /** What to add for each of `types`. */
@@ -641,11 +623,7 @@ export function reportFailure(
 ): void {
   const { sought, steps } = failure;
   if (failure.why === "ambiguous") {
-    const all = [...stepNotes(ctx, steps), ...notes];
-    reportAmbiguous(ctx, at, sought.typeclass, typesText(ctx, sought), failure.candidates, {
-      notes: all,
-      covers: failure.covers,
-    });
+    reportAmbiguous(ctx, at, failure, [...stepNotes(ctx, steps), ...notes]);
     return;
   }
   const text = failureText(ctx, failure);

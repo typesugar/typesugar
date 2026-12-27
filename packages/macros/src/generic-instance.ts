@@ -23,6 +23,8 @@ import {
 export interface InstanceType {
   readonly typeclass: TypeclassRef;
   readonly type: ts.Type;
+  /** `type` as a message writes it, where only some of its members were asked for. */
+  readonly text?: string;
   /** For a use of a typeclass that is applied to several types. */
   readonly others?: OtherTypes;
 }

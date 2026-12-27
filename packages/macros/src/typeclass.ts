@@ -105,7 +105,6 @@ import {
 import { warnDerivedInPlace, suggestedInstanceName } from "./derived-in-place.js";
 import { formatResolutionTrace, type ResolutionAttempt } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
-import type { AmbiguousField } from "./field-instances.js";
 import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
 import { useInstance } from "./instance-use.js";
@@ -2729,10 +2728,7 @@ export function summonInstanceExpression(
     });
   }
 
-  if (derivationResult.ambiguous) {
-    reportAmbiguousField(ctx, errorNode, derivationResult.ambiguous);
-    return undefined;
-  }
+  if (reportAmbiguousField(ctx, errorNode, derivationResult)) return undefined;
   if (derivationResult.expression) {
     if (!isSyntheticNode(innerType)) {
       const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
@@ -3106,10 +3102,7 @@ function derivedInstanceExpression(
     subject.symbol,
     callExpr
   );
-  if (result.ambiguous) {
-    reportAmbiguousField(ctx, callExpr, result.ambiguous);
-    return undefined;
-  }
+  if (reportAmbiguousField(ctx, callExpr, result)) return undefined;
   if (result.expression) {
     const type = aliased?.concrete ?? ctx.typeChecker.getTypeFromTypeNode(innerType);
     reportFieldUses(ctx, callExpr, typeclass, type, result);
@@ -3124,26 +3117,11 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  const [failure] = result.failures ?? [];
-  const failedField =
-    result.failedField ??
-    (failure && {
-      name: failure.field,
-      type: ctx.typeChecker.typeToString(
-        (failure.failure.steps[0]?.sought ?? failure.failure.sought).type
-      ),
-      variant: undefined,
-    });
-  if (failedField) {
-    const f = failedField;
-    const builder = ctx
-      .diagnostic(TS9107)
-      .at(callExpr)
-      .withArgs({
-        ...withArgs,
-        field: f.variant ? `${f.variant}.${f.name}` : f.name,
-        fieldType: f.type,
-      });
+  const [failed] = result.failedFields ?? [];
+  if (failed) {
+    const { field, type: fieldType } = failed;
+    const builder = ctx.diagnostic(TS9107).at(callExpr);
+    builder.withArgs({ ...withArgs, field, fieldType });
     for (const n of derivationNotes(ctx, result, `${tcName}<${typeText}>`)) builder.note(n);
     const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
     for (const note of remedy.notes) builder.note(note);
@@ -3151,7 +3129,7 @@ function derivedInstanceExpression(
       .fix(remedy.fix)
       .help(
         remedy.help ??
-          `Declare an instance of ${tcName}<${f.type}> here, or export const … = derived<${tcName}<${f.type}>>() if it can be derived`,
+          `Declare an instance of ${tcName}<${fieldType}> here, or export const … = derived<${tcName}<${fieldType}>>() if it can be derived`,
         `Or write the instance of ${tcName}<${typeText}> by hand, with /** @impl */ above it`
       )
       .emit();
@@ -3529,17 +3507,13 @@ export function reportUnionProblem(
  */
 export class GenericDeriveError extends Error {
   constructor(
+    /** As the derive names it. */
     readonly typeclass: string,
     readonly typeName: string,
+    readonly result: DerivationResult,
     readonly traceNotes: string[],
     /** How to supply the instances its fields lack, when that is known. */
-    readonly remedy: FailureText = { notes: [] },
-    /** The fields that hold a function, when they are why (TS9101). */
-    readonly functionFields?: DerivationResult["functionFields"],
-    /** Why nothing tells the union's members apart, when that is why (TS9103). */
-    readonly unionProblem?: string,
-    /** The field that two instances fit equally well, when that is why (TS9052). */
-    readonly ambiguous?: AmbiguousField
+    readonly remedy: FailureText = { notes: [] }
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3561,25 +3535,20 @@ export function reportGenericDeriveFailure(
   error: unknown
 ): void {
   if (error instanceof GenericDeriveError) {
-    if (error.functionFields) {
-      reportFunctionFields(ctx, node, error.typeclass, error.typeName, error.functionFields);
+    const { typeclass, typeName, result, traceNotes, remedy } = error;
+    if (result.functionFields) {
+      reportFunctionFields(ctx, node, typeclass, typeName, result.functionFields);
       return;
     }
-    if (error.unionProblem) {
-      reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
+    if (result.unionProblem) {
+      reportUnionProblem(ctx, node, typeclass, typeName, result.unionProblem);
       return;
     }
-    if (error.ambiguous) {
-      reportAmbiguousField(ctx, node, error.ambiguous);
-      return;
-    }
-    const builder = ctx
-      .diagnostic(TS9106)
-      .at(node)
-      .withArgs({ typeclass: error.typeclass, type: error.typeName });
-    for (const note of [...error.traceNotes, ...error.remedy.notes]) builder.note(note);
-    if (error.remedy.help) builder.help(error.remedy.help);
-    builder.fix(error.remedy.fix).emit();
+    if (reportAmbiguousField(ctx, node, result)) return;
+    const builder = ctx.diagnostic(TS9106).at(node).withArgs({ typeclass, type: typeName });
+    for (const note of [...traceNotes, ...remedy.notes]) builder.note(note);
+    if (remedy.help) builder.help(remedy.help);
+    builder.fix(remedy.fix).emit();
     return;
   }
   ctx.reportError(node, `GenericDerivation failed for ${deriveName}: ${error}`);
@@ -3720,15 +3689,7 @@ export function tryExpandGenericDerive(
     // "GenericDerivation failed for <TC>: ..." and stops trying other paths.
     const notes = derivationNotes(ctx, result, `${deriveName}<${typeName}>`);
     const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
-    throw new GenericDeriveError(
-      deriveName,
-      typeName,
-      notes,
-      remedy,
-      result.functionFields,
-      result.unionProblem,
-      result.ambiguous
-    );
+    throw new GenericDeriveError(deriveName, typeName, result, notes, remedy);
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);
