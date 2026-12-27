@@ -1,5 +1,6 @@
 /**
- * Unused-import diagnostics for bindings only the expansion uses.
+ * "Unused" diagnostics for bindings only the expansion uses: imports, and the
+ * instances that a file declares.
  *
  * Under `noUnusedLocals`, TypeScript reports an import as unused (TS6133,
  * TS6196, or TS6192 for a whole declaration) when the source as written
@@ -8,12 +9,13 @@
  * `users.chunk(25)`, rewritten to `chunk(users, 25)` (remeda case study F7).
  * The diagnostic suppression rules run before the expansion in `typesugar
  * check`, so they can't know this; this filter runs after it, on what the
- * expansion really references, in both `check` and `build`.
+ * expansion really references, in both `check` and `build`. An instance whose
+ * methods were inlined is used too, though the expansion doesn't name it.
  */
 
 import * as ts from "typescript";
 import * as path from "path";
-import { namespaceStatements, withoutUsedDirectives } from "@typesugar/core";
+import { namespaceStatements, usedBindingsIn, withoutUsedDirectives } from "@typesugar/core";
 import { macroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 
 /** "'X' is declared but its value is never read." */
@@ -25,8 +27,8 @@ const DECLARED_NEVER_USED = 6196;
 
 /**
  * A `before` transformer, placed after the macro transformer: records, for
- * each file, the import bindings the expansion references that the source did
- * not, as far as TypeScript sees.
+ * each file, the bindings the macros use that the source did not, as far as
+ * TypeScript sees.
  */
 export function captureMacroReferencedImports(
   program: ts.Program,
@@ -38,9 +40,12 @@ export function captureMacroReferencedImports(
     // replaces what it recorded last time.
     referenced.delete(key);
     // `import Item = Shop.Item` with `Item.Eq` needs no change: the derive is in another file.
-    const isChanged = sourceFile !== program.getSourceFile(sourceFile.fileName);
-    if (isChanged || program.getCompilerOptions().noUnusedLocals) {
-      const names = macroReferencedImports(sourceFile, program.getTypeChecker());
+    const written = program.getSourceFile(sourceFile.fileName);
+    if (sourceFile !== written || program.getCompilerOptions().noUnusedLocals) {
+      const names = new Set([
+        ...macroReferencedImports(sourceFile, program.getTypeChecker()),
+        ...(written ? usedBindingsIn(written) : []),
+      ]);
       if (names.size > 0) referenced.set(key, names);
     }
     return sourceFile;
@@ -48,7 +53,7 @@ export function captureMacroReferencedImports(
 }
 
 /**
- * `diagnostics` without the "unused" errors about what the macros use: the import bindings in
+ * `diagnostics` without the "unused" errors about what the macros use: the bindings in
  * `referenced`, and a `@ts-expect-error` that is there for a macro's error.
  */
 export function withoutUsedByMacros(
@@ -89,7 +94,8 @@ function withoutMacroReferencedImports(
       d.code === ALL_IMPORTS_UNUSED
     );
     if (!bindings) {
-      out.push(d);
+      const declared = declaredNameAt(d.file!, d.start);
+      if (!declared || !names.has(declared)) out.push(d);
       continue;
     }
     const unused = bindings.filter((b) => !names.has(b.text) && !names.has(b));
@@ -139,6 +145,15 @@ function importBindingsAt(
     return hit ? [hit] : undefined;
   }
   return undefined;
+}
+
+/** The name of the variable at `start`, if `file` declares it at its top level. */
+function declaredNameAt(file: ts.SourceFile, start: number): string | undefined {
+  const variables = file.statements
+    .filter(ts.isVariableStatement)
+    .flatMap(({ declarationList }) => [...declarationList.declarations]);
+  const { name } = variables.find((v) => v.name.getStart(file) === start) ?? {};
+  return name && ts.isIdentifier(name) ? name.text : undefined;
 }
 
 function declaredNeverRead(from: ts.Diagnostic, name: ts.Identifier): ts.Diagnostic {

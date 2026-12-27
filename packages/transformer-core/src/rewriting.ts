@@ -26,7 +26,9 @@ import {
   sameTypeclassRef,
   type ResolvedInstance,
   rewrittenOperandType,
-  isPrimitiveTypedBinary,
+  isPrimitiveTypedOperator,
+  getPrefixUnaryOperatorString,
+  unaryOperandType,
   isPrimitiveByFlags,
   declaredDispatchTypes,
   admitsNullish,
@@ -1341,7 +1343,7 @@ export function tryRewriteTypeclassOperator(
   // maps this operator (imported `@syntax-operators` marker or in-file `@typeclass`).
   const activatedForOps = activatedOperatorTypeclasses(sfn);
   let chainType: ts.Type | undefined;
-  if (isPrimitiveTypedBinary(node.left)) {
+  if (isPrimitiveTypedOperator(node.left)) {
     if (activatedForOps.size === 0) return undefined;
     chainType = rewrittenOperandType(ctx, node.left, activatedForOps, chainHooks(ctx));
     if (!chainType) return undefined;
@@ -1865,22 +1867,6 @@ function buildNullSafeComparison(
   return f.createCallExpression(f.createParenthesizedExpression(arrow), undefined, [left, right]);
 }
 
-/** Prefix-unary operator tokens that `@op` on a one-parameter method can map. */
-function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
-  switch (kind) {
-    case ts.SyntaxKind.MinusToken:
-      return "-";
-    case ts.SyntaxKind.PlusToken:
-      return "+";
-    case ts.SyntaxKind.ExclamationToken:
-      return "!";
-    case ts.SyntaxKind.TildeToken:
-      return "~";
-    default:
-      return undefined;
-  }
-}
-
 /**
  * A literal whose type is primitive by the language's own rules (a number,
  * bigint, string or template literal, `true`/`false`), parentheses looked
@@ -1928,13 +1914,12 @@ export function tryRewriteTypeclassUnaryOperator(
   // TS9804 pre-check (index only, no checker call) — see the binary form.
   const mayHint = mayNeedOperatorActivationHint(ctx, node, opString, "unary", activatedForOps);
   if (candidates.length === 0 && !mayHint) return undefined;
-  if (isNullOrUndefinedExpr(node.operand)) return undefined;
   // A literal operand (`-1`, `!true`) is primitive: no checker call (see the binary form).
   if (isPrimitiveLiteralExpr(node.operand)) return undefined;
 
-  let operandType: ts.Type;
+  let operandType: ts.Type | undefined;
   try {
-    operandType = ctx.typeChecker.getTypeAtLocation(node.operand);
+    operandType = unaryOperandType(ctx, node, activatedForOps, chainHooks(ctx));
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -1946,11 +1931,7 @@ export function tryRewriteTypeclassUnaryOperator(
     );
     return undefined;
   }
-  if ((operandType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-  // By flags, as for the binary form: a literal operand (`-1`, `!true`) is
-  // primitive too, which the printed name of its base type only matched
-  // for some primitives.
-  if (isPrimitiveByFlags(operandType)) return undefined;
+  if (!operandType) return undefined;
   let typeName: string;
   try {
     typeName = ctx.typeChecker.typeToString(operandType);
