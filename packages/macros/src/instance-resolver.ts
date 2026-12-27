@@ -2485,8 +2485,8 @@ function isTaken(part: ts.Type, takes: readonly ts.Type[]): boolean {
  * {@link resolveDoNotationInstance} gave none:
  *
  * - one that covers the type, passed over for the alias's own `FlatMap`;
- * - one for a tag, when the type that the tag is named after covers it, or, if there is no such
- *   type to compare, when the tag is named after `brand`.
+ * - one for a tag, when the type that the tag is named after covers it;
+ * - one that can't be compared with the type, when it goes by the name `brand`.
  *
  * Not one for a built-in type: `Promise.all` keeps the first failure, as the chain does. What
  * any other `all` does isn't known here, a library's such as `Effect.all` included.
@@ -2500,6 +2500,12 @@ export function parCombinePassedOver(
 ): { instance: string; namedType?: string } | undefined {
   const { typeChecker: checker, program } = ctx;
   const covers = (inst: ScannedInstance) => instanceCoversType(checker, inst, valueType, brand);
+  // `M.Result` counts by its last name only if its type isn't known: else it is another `Result`.
+  const goesByName = ({ forType, forTypeString }: ScannedInstance) => {
+    if (brandMatchesForType(forTypeString, brand)) return true;
+    const last = baseTypeName(forTypeString);
+    return nameInTag(last) === brand || (!forType && last === brand);
+  };
   const found = findScannedInScope(ctx, (inst) => {
     if (!isSameTypeclass(inst, STD_PAR_COMBINE)) return false;
     if (!inst.doMeta?.all || !inst.doMeta.receiver) return false;
@@ -2508,7 +2514,7 @@ export function parCombinePassedOver(
       const forType = typeNamedByTag(checker, inst)?.type;
       return forType && covers({ ...inst, forType });
     };
-    return covers(inst) ?? named() ?? nameInTag(baseTypeName(inst.forTypeString)) === brand;
+    return covers(inst) ?? named() ?? goesByName(inst);
   });
   if (!found) return undefined;
   const { instance } = isAmbiguous(found) ? found.ambiguous[0] : found;

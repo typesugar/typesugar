@@ -1075,6 +1075,25 @@ const p = par: { a << api.parse(); b << api.parse(); } yield: { a + b };`
     expect(warnings).toEqual(unused);
   });
 
+  // The binds have an alias's type, which can't be compared with the instance's.
+  it.each(["Validation", "Validation<any>", "ValidationF", "M.Validation<any>"])(
+    "one that goes by the name that the binds call: ParCombine<%s>",
+    (type) => {
+      const { errors, warnings, code } = expandWith(
+        {},
+        `type Validation<A> = { readonly value?: A; readonly errors: readonly string[] };
+declare namespace M { type Validation<A> = { readonly value?: A; readonly errors: readonly string[] } }
+interface ValidationF { readonly _tag: "Validation" }
+type Checked = Validation<number> & { readonly checked?: true };
+declare const Validation: { parse(): Checked };${staticInstance("FlatMap<Checked>", "first")}${staticInstance(`ParCombine<${type}>`, "every")}
+const g = seq: { par: { a << Validation.parse(); b << Validation.parse(); } } yield: { a + b };`
+      );
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual(unused);
+      expect(code).not.toContain("every.all(");
+    }
+  );
+
   it("not for std's own that another module exports", () => {
     const { errors, warnings } = expandSource(
       `import "./barrel.js";
@@ -1157,7 +1176,8 @@ const g = seq: { par: { a << Result.parse(); b << Result.parse(); } } yield: { a
       {},
       `declare namespace M { type Array<A> = { run(): A } }${staticInstance("ParCombine<M.Array>", "every")}
 interface Array2<A> { map: any; ap: any; a: A }
-declare const Array: { of(): Array2<number> };
+type Two = Array2<number> | Array2<string>;
+declare const Array: { of(): Two };
 const g = par: { a << Array.of(); b << Array.of(); } yield: { a };`
     );
     expect(errors).toEqual([]);
