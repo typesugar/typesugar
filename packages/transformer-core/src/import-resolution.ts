@@ -1261,6 +1261,7 @@ export function resolveMacroFromSymbol(
   program?: ts.Program
 ): MacroDefinition | undefined {
   // An import brings in a name, never a member: `x.assert` is not the `assert` a file imports.
+  // (`extend(x).assert()` asks with the `x.assert` it becomes, which the checker doesn't know.)
   const byImport = () =>
     ts.isPropertyAccessExpression(node)
       ? undefined
