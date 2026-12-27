@@ -22,6 +22,7 @@ import {
 import {
   adviceFor,
   declarationOf,
+  importedName,
   isOfProject,
   isSameTarget,
   type Advice,
@@ -66,6 +67,7 @@ import {
 } from "./instance-resolver.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import type { DerivationResult, FailedField } from "./auto-derive.js";
+import type { ImportedName } from "./supposed.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -198,20 +200,15 @@ function ownTypes(
 
 /** How to keep `target`, which came with an import made for something else. */
 export function keepBroughtIn(ctx: MacroContext, use: Use, target: Target): Advice | undefined {
-  const { instance } = target;
   const advice = adviceFor(ctx, use, target, { to: "To keep it" }, ["import", "declare"]);
-  const { exportName, importSpecifier } = instance.resolved;
-  if (advice?.way !== "import" || !importSpecifier) return advice;
-  const isDefault = isDefaultExport(instance.resolved);
-  const name = isDefault ? nameOf(instance) : exportName.split(".")[0];
-  return { ...advice, fix: importByName(ctx, name, importSpecifier, isDefault) };
+  const from = importedName(target.instance);
+  if (advice?.way !== "import" || !from) return advice;
+  return { ...advice, fix: importByName(ctx, from) };
 }
 
 function importByName(
   ctx: MacroContext,
-  name: string,
-  module: string,
-  isDefault: boolean
+  { name, module, isDefault }: ImportedName
 ): DiagnosticFix | undefined {
   if (topLevelNames(ctx.sourceFile).has(name)) return undefined;
   const edit: FixEdit | undefined = importEdit(ctx.sourceFile, module, [{ name, isDefault }]);

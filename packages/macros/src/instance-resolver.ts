@@ -1550,6 +1550,16 @@ export function originKey({
   return origin ?? `${sourceModule}\0${exportName}`;
 }
 
+/** The first of `all` for each key: an instance that is reached twice counts once. */
+export function firstOfEach<T>(all: readonly T[], keyOf: (one: T) => unknown): T[] {
+  const byKey = new Map<unknown, T>();
+  for (const one of all) {
+    const key = keyOf(one);
+    if (!byKey.has(key)) byKey.set(key, one);
+  }
+  return [...byKey.values()];
+}
+
 /** `scanned` as the lookups give one. */
 function resolvedFrom(
   { typeChecker }: Pick<MacroContext, "typeChecker">,
@@ -1818,7 +1828,7 @@ export function findShippedInstance(
 ): ShippedInstance | undefined {
   const ref = typeclassRefOf(tc);
   const checker = ctx.typeChecker;
-  const found = new Map<ts.Node | string, ShippedInstance>();
+  const found: ShippedInstance[] = [];
   for (const { specifier: module, module: symbol, resolvedPath } of shippingPackages(ctx, ref)) {
     const matches = filterMatches(
       checker,
@@ -1836,11 +1846,11 @@ export function findShippedInstance(
     if (picked?.kind === "ambiguous") return undefined;
     // `Point.Eq` is a companion: the type is what the file imports, not this.
     if (!picked || picked.exportName.includes(".")) continue;
-    // One instance a second package re-exports is still one.
-    const key = originKey(picked);
-    if (!found.has(key)) found.set(key, { name: picked.exportName, module, resolved: picked });
+    found.push({ name: picked.exportName, module, resolved: picked });
   }
-  return found.size === 1 ? found.values().next().value : undefined;
+  // One instance a second package re-exports is still one.
+  const [shipped, ...others] = firstOfEach(found, ({ resolved }) => originKey(resolved));
+  return others.length === 0 ? shipped : undefined;
 }
 
 // ============================================================================
@@ -2274,8 +2284,8 @@ function findScannedInScope(
     tc
   );
   const synthesized = scanner.getSynthesized(ctx.program, ctx.sourceFile.fileName);
-  const localHits = distinctHits(
-    [...live(local), ...live(synthesized)].map((instance) => ({ instance }))
+  const localHits = firstOfEach([...live(local), ...live(synthesized)], originKey).map(
+    (instance) => ({ instance })
   );
   if (localHits.length > 0) return oneOrAmbiguous(localHits);
 
@@ -2311,7 +2321,7 @@ function findScannedInScope(
     }
   }
   for (const tier of [exportedHits, privateHits]) {
-    const hits = distinctHits(tier);
+    const hits = firstOfEach(tier, ({ instance }) => originKey(instance));
     if (hits.length > 0) return oneOrAmbiguous(hits);
   }
   return undefined;
@@ -2324,17 +2334,6 @@ export interface ScopeHit {
   specifier?: string;
   /** The instance is an export of `specifier` (not a non-exported local of that module). */
   exported?: boolean;
-}
-
-/** The same instance reached twice ({@link originKey}) is one hit: the first, in import order. */
-function distinctHits(hits: readonly ScopeHit[]): ScopeHit[] {
-  const seen = new Set<unknown>();
-  return hits.filter(({ instance }) => {
-    const key = originKey(instance);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }
 
 function oneOrAmbiguous(hits: ScopeHit[]): ScopeHit | { ambiguous: ScopeHit[] } {
@@ -2605,20 +2604,19 @@ function pickResult(
 
   // The same instance reached through different paths is one instance (`import { Vec }` from one
   // module and `import { Vec as V2 }` from another are both vec.ts's `Vec.Eq`).
-  const seen = new Map<unknown, ResolvedInstance>();
-  for (const m of matches) if (!seen.has(originKey(m))) seen.set(originKey(m), m);
-  if (seen.size === 1) return seen.values().next().value;
+  const distinct = firstOfEach(matches, originKey);
+  if (distinct.length === 1) return distinct[0];
 
   // Several instances match structurally, but exactly one is declared for the
   // requested type itself (`UserId.Eq` for a `UserId`, beside an `Email.Eq`
   // for a class of the same shape): that one is meant.
-  const exact = [...seen.values()].filter((m) => m.sameTypeIdentity);
+  const exact = distinct.filter((m) => m.sameTypeIdentity);
   if (exact.length === 1) return exact[0];
 
   return {
     kind: "ambiguous",
     typeclassName: tcName,
     forType,
-    candidates: [...seen.values()],
+    candidates: distinct,
   };
 }

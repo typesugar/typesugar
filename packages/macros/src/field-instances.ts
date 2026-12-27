@@ -674,9 +674,11 @@ export function fieldFailure(failure: Failure): FieldFailure {
 // Lookups of other types by the derives that use no generic instances yet
 // ============================================================================
 
-/** Is an instance for `own` one for `t` itself, not only for a type with the same fields? */
-function isFor(ctx: MacroContext, t: ts.Type, own: ts.Type): boolean {
-  return isSameType(ctx.typeChecker, t, own) || isSameReference(ctx.typeChecker, t, own);
+/** Is `resolved` for `t` itself, or only for a type with the same fields? */
+function fitOf(ctx: MacroContext, t: ts.Type, resolved: ResolvedInstance): Fit {
+  const { typeChecker: checker } = ctx;
+  const own = resolved.declaredFor ?? resolved.forType;
+  return isSameType(checker, t, own) || isSameReference(checker, t, own) ? EXACT : COVERS;
 }
 
 /**
@@ -694,10 +696,7 @@ export function settleTie(
   fallback: boolean
 ): ResolvedInstance | undefined {
   const all = candidates.map(
-    (c): Fitting => ({
-      instance: placedAs(ctx, tc, c),
-      fit: isFor(ctx, t, c.declaredFor ?? c.forType) ? 3 : 1,
-    })
+    (c): Fitting => ({ instance: placedAs(ctx, tc, c), fit: fitOf(ctx, t, c) })
   );
   const near = all.filter((f) => f.instance.place !== 4);
   if (fallback && near.length === 0) return undefined;
@@ -720,7 +719,7 @@ export function recordFound(
   inPlace: boolean
 ): Found {
   const instance = placedAs(ctx, tc, resolved);
-  const fit: Fit = isFor(ctx, t, resolved.declaredFor ?? resolved.forType) ? EXACT : COVERS;
+  const fit = fitOf(ctx, t, resolved);
   const found: Found = { sought: { typeclass: tc, type: t }, instance, fit, needs: [] };
   recordUse(ctx, tc, t, found, goalOf(t), {
     isNew: false,

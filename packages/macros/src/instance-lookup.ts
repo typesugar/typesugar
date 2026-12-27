@@ -36,6 +36,7 @@ import {
   isWorkingInstance,
   originKey,
   otherFits,
+  firstOfEach,
   homeExports,
   homeNamespaces,
   scanWarnings,
@@ -525,9 +526,7 @@ export function bestOf<T>(
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
   // One declaration that comes through two imports is one instance.
-  const apart = new Map<ts.Node | string, T>();
-  for (const { identity, one } of nearest) if (!apart.has(identity)) apart.set(identity, one);
-  return [...apart.values()];
+  return firstOfEach(nearest, (m) => m.identity).map((m) => m.one);
 }
 
 /** {@link bestOf} the instances of one typeclass. With a `tie`, `best` is only the first. */
@@ -902,7 +901,7 @@ export function instancesForWhole(
       parts.some((part) => isPartOfUnion(checker, part, resolved.forType)) &&
       isReadable(ctx, resolved, at)
   );
-  return [...new Map(all.map((i) => [i.identity, i])).values()];
+  return firstOfEach(all, (i) => i.identity);
 }
 
 /**
@@ -935,13 +934,8 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }
-  const found = new Map<ts.Node | string, PlacedInstance>();
-  for (const instance of all.map((i) => placed(ctx, tc, i))) {
-    if (!fittingFor(ctx, sought, instance)) continue;
-    const key = originKey(instance.resolved);
-    if (!found.has(key)) found.set(key, instance);
-  }
-  return [...found.values()];
+  const found = all.map((i) => placed(ctx, tc, i)).filter((i) => !!fittingFor(ctx, sought, i));
+  return firstOfEach(found, (i) => originKey(i.resolved));
 }
 
 // ============================================================================
