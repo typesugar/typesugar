@@ -1,9 +1,9 @@
 /**
- * Instances for [Immutable.js](https://immutable-js.com)'s collections. Import
- * this module, `import "@typesugar/collections/immutable";`, to have them used.
+ * Instances for [Immutable.js](https://immutable-js.com)'s collections.
  */
 
 import { List, Map as ImmutableMap, OrderedMap, OrderedSet, Set as ImmutableSet } from "immutable";
+import type { MapOf } from "immutable";
 import type { PersistentMapLike, PersistentSetLike, MapLike, Seq, SetLike } from "./typeclasses.js";
 
 const listSeqOf: Seq<List<unknown>, unknown> = {
@@ -17,10 +17,13 @@ export function listSeq<A>(): Seq<List<A>, A> {
   return listSeqOf as Seq<List<A>, A>;
 }
 
+// The constructors are given an array: they take a string, and anything with a
+// `length`, by its indexes.
+
 const set: PersistentSetLike<ImmutableSet<unknown>, unknown> = {
   has: (s, k) => s.has(k),
   size: (s) => s.size,
-  withItems: (_s, items) => ImmutableSet(items),
+  withItems: (_s, items) => ImmutableSet([...items]),
   add: (s, k) => s.add(k),
   remove: (s, k) => s.remove(k),
 };
@@ -38,7 +41,7 @@ export function immutablePersistentSetLike<K>(): PersistentSetLike<ImmutableSet<
 const orderedSet: PersistentSetLike<OrderedSet<unknown>, unknown> = {
   has: (s, k) => s.has(k),
   size: (s) => s.size,
-  withItems: (_s, items) => OrderedSet(items),
+  withItems: (_s, items) => OrderedSet([...items]),
   add: (s, k) => s.add(k),
   remove: (s, k) => s.remove(k),
 };
@@ -57,7 +60,7 @@ const map: PersistentMapLike<ImmutableMap<unknown, unknown>, unknown, unknown> =
   get: (m, k) => m.get(k),
   has: (m, k) => m.has(k),
   size: (m) => m.size,
-  withEntries: (_m, entries) => ImmutableMap(entries as Iterable<[unknown, unknown]>),
+  withEntries: (_m, entries) => ImmutableMap([...entries] as [unknown, unknown][]),
   set: (m, k, v) => m.set(k, v),
   remove: (m, k) => m.remove(k),
 };
@@ -72,11 +75,27 @@ export function immutablePersistentMapLike<K, V>(): PersistentMapLike<ImmutableM
   return map as unknown as PersistentMapLike<ImmutableMap<K, V>, K, V>;
 }
 
+/** For the type of `Map({ ann: 3 })`, a map made from an object. @impl */
+export function immutableMapOfLike<R extends { [key in PropertyKey]: unknown }>(): MapLike<
+  MapOf<R>,
+  keyof R,
+  R[keyof R]
+> {
+  return map as unknown as MapLike<MapOf<R>, keyof R, R[keyof R]>;
+}
+
+/** For the type of `Map({ ann: 3 })`, a map made from an object. @impl */
+export function immutablePersistentMapOfLike<
+  R extends { [key in PropertyKey]: unknown },
+>(): PersistentMapLike<MapOf<R>, keyof R, R[keyof R]> {
+  return map as unknown as PersistentMapLike<MapOf<R>, keyof R, R[keyof R]>;
+}
+
 const orderedMap: PersistentMapLike<OrderedMap<unknown, unknown>, unknown, unknown> = {
   get: (m, k) => m.get(k),
   has: (m, k) => m.has(k),
   size: (m) => m.size,
-  withEntries: (_m, entries) => OrderedMap(entries as Iterable<[unknown, unknown]>),
+  withEntries: (_m, entries) => OrderedMap([...entries] as [unknown, unknown][]),
   set: (m, k, v) => m.set(k, v),
   remove: (m, k) => m.remove(k),
 };

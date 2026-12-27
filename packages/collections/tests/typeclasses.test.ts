@@ -207,6 +207,9 @@ function seqLaws<S extends Iterable<string>>(of: (items: string[]) => S, SQ: Seq
       expect(take(s, n, SQ)).toEqual(xs.slice(0, n));
       expect(drop(s, n, SQ)).toEqual(xs.slice(n));
     }
+    expect(take(s, 1.5, SQ)).toEqual(xs.slice(0, 1.5));
+    expect(drop(s, 1.5, SQ)).toEqual(xs.slice(1.5));
+    expect(drop(s, Infinity, SQ)).toEqual([]);
     expect(take(s, -1, SQ)).toEqual([]);
     expect(drop(s, -1, SQ)).toEqual(xs);
   }
@@ -240,6 +243,28 @@ describe("SetLike", () => {
     const all = union(tags, newHashSet().add("typescript").add("Rust"), hashSetLike<string>());
     same(all, ["TypeScript", "Rust"]);
     expect(all.has("RUST")).toBe(true);
+  });
+
+  it("asks each HashSet by its own Eq what is in it", () => {
+    const eqCi = makeEq<string>((a, b) => a.toLowerCase() === b.toLowerCase());
+    const ci = new HashSet(
+      eqCi,
+      hashBy((s: string) => s.toLowerCase(), hashString)
+    ).add("A");
+    const cs = newHashSet().add("a");
+    same(intersection(cs, ci, hashSetLike<string>()), ["a"]);
+    same(intersection(ci, cs, hashSetLike<string>()), []);
+    same(difference(ci, cs, hashSetLike<string>()), ["A"]);
+  });
+
+  it("Immutable.js's sets and maps take what the iterable gives", () => {
+    const mutable = Immutable.Set(["a"]).asMutable();
+    for (const SL of [immutableSetLike<string>(), orderedSetLike<string>()]) {
+      expect(SL.size(SL.withItems(Immutable.OrderedSet() as never, "💩"))).toBe(1);
+    }
+    const copy = immutableSetLike<string>().withItems(Immutable.Set(), mutable);
+    mutable.add("b");
+    same(copy, ["a"]);
   });
 
   it("keeps the order of an OrderedSet", () => {

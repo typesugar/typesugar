@@ -44,7 +44,7 @@ export function drop<S, A>(s: S & Iterable<A>, n: number, SQ: Seq<S, A>): A[] {
 
 function slice<S, A>(s: S, from: number, to: number, SQ: Seq<S, A>): A[] {
   const result: A[] = [];
-  for (let i = from; i < to; i++) result.push(SQ.nth(s, i) as A);
+  for (let i = Math.trunc(from); i < Math.trunc(to); i++) result.push(SQ.nth(s, i) as A);
   return result;
 }
 
@@ -52,7 +52,8 @@ function slice<S, A>(s: S, from: number, to: number, SQ: Seq<S, A>): A[] {
 // Sets
 // ============================================================================
 
-// The results are of `a`'s kind: with two `HashSet`s, `a`'s `Eq` and `Hash` decide.
+// The results are of `a`'s kind: a `HashSet` with `a`'s `Eq` and `Hash`. Whether an
+// element is in `b` is `b`'s answer, by its own.
 
 /** What is in `a`, in `b` or in both. */
 export function union<S, K>(a: S & Iterable<K>, b: NoInfer<S> & Iterable<K>, SL: SetLike<S, K>): S {
