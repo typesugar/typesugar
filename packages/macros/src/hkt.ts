@@ -284,6 +284,19 @@ function resolveTypeConstructorViaTypeCheckerUncached(
   };
 }
 
+/**
+ * Whether `name` means a type-level function without parameters in this file:
+ * `interface LookupF { __kind__: unknown; _: Option<this["__kind__"]> }`.
+ * Decided by the declaration the file's scope gives, and its `__kind__` member.
+ */
+export function namesTypeFunction(ctx: MacroContext, name: string): boolean {
+  const checker = ctx.typeChecker;
+  let symbol = checker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Type, false);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  if (!symbol) return false;
+  return checker.getDeclaredTypeOfSymbol(symbol).getProperty("__kind__") !== undefined;
+}
+
 // ============================================================================
 // Detection Utilities
 // ============================================================================

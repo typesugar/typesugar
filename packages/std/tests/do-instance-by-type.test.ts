@@ -8,6 +8,7 @@
  * alias of `Result` printed as `Ok`, `Err` or the alias's name, and the
  * comprehension failed with TS9225 "No FlatMap instance for 'Ok'".
  */
+import * as path from "node:path";
 import { describe, it, expect } from "vitest";
 
 import "@typesugar/macros";
@@ -87,5 +88,75 @@ declare const o: Other<number>;
 const e = seq: { x << o; } yield: x;`
     );
     expect(errors.join("\n")).toContain("No FlatMap instance for 'Other'");
+  });
+});
+
+/** A library whose `Option` is a union of two interfaces, with an instance for its type function. */
+const library = (name: string): string => `
+import type { FlatMap } from "@typesugar/std";
+export interface Some${name}<A> { readonly value: A }
+export interface None${name}<A> { readonly none: "${name}"; readonly of?: A }
+export type Option<A> = Some${name}<A> | None${name}<A>;
+export declare function some<A>(a: A): Option<A>;
+export declare function none(): None${name}<never>;
+
+export interface ${name}LookupF { readonly __kind__: unknown; readonly _: Option<this["__kind__"]> }
+/**
+ * @impl FlatMap<${name}LookupF>
+ * @do-methods bind=flatMap map=map style=static receiver=flatMap${name}
+ */
+export declare const flatMap${name}: { flatMap: Function; map: Function };
+`;
+
+function expandWithLibraries(body: string) {
+  const result = transformShared(`import "@typesugar/std/syntax/do";\n${body}`, {
+    files: {
+      [path.resolve("__lib_a.ts")]: library("A"),
+      [path.resolve("__lib_b.ts")]: library("B"),
+    },
+  });
+  return {
+    errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
+    code: result.code,
+  };
+}
+
+describe("an instance for a type function", () => {
+  it("serves the type it makes, and each member of it, whatever the function is called", () => {
+    const { errors, code } = expandWithLibraries(
+      `import { some, none } from "./__lib_a";
+const a = seq: { x << some(1); y << some(x + 1); } yield: x + y;
+const b = seq: { x << none(); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapA.flatMap(some(1)");
+    expect(code).toContain("flatMapA.map(none()");
+  });
+
+  it("tells two libraries' types of one name apart", () => {
+    const { errors, code } = expandWithLibraries(
+      `import * as a from "./__lib_a";
+import * as b from "./__lib_b";
+const x = seq: { v << a.some(1); } yield: v;
+const y = seq: { v << b.some(1); } yield: v;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMapA.map(a.some(1)");
+    expect(code).toContain("flatMapB.map(b.some(1)");
+  });
+
+  it("goes after this file's own instance", () => {
+    const { errors, code } = expandWithLibraries(
+      `import type { FlatMap } from "@typesugar/std";
+import { some } from "./__lib_a";
+/**
+ * @impl FlatMap<Option>
+ * @do-methods bind=flatMap map=map style=static receiver=mine
+ */
+const mine = { flatMap: (fa: any, f: any) => f(fa), map: (fa: any, f: any) => f(fa) };
+const a = seq: { x << some(1); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("mine.map(some(1)");
   });
 });

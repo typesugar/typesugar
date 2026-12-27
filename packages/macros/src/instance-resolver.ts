@@ -2206,10 +2206,10 @@ export interface ResolvedDoNotationInstance {
  * `@impl` declaration or an export of any imported module
  * (side-effect imports and re-exports included).
  *
- * This is the "HKT-aware" variant PEP-052 calls for: brand-keyed by NAME,
- * deliberately not `resolveInstance`'s `ts.Type`-assignability matching —
- * `FlatMap<F>`'s type parameter is a phantom tag (`_ArrayTag`), so
- * type-based matching is impossible for these instances.
+ * This is the "HKT-aware" variant PEP-052 calls for: by the declarations of
+ * the bind's type where the instance names a type or a type function, and by
+ * the brand's NAME otherwise. Not `resolveInstance`'s `ts.Type`-assignability
+ * matching: `FlatMap<F>`'s type parameter can be a phantom tag (`_ArrayTag`).
  */
 // Memoized per (program, file, typeclass, brand): a do-notation-heavy file
 // resolves the same brand once per comprehension (and once per nested
@@ -2236,9 +2236,9 @@ export function resolveDoNotationInstance(
    */
   at?: ts.Node,
   /**
-   * The bind's type. When no instance is declared under the inferred brand,
-   * an instance whose declared type is made of the same declarations serves
-   * it (see {@link instanceCoversType}).
+   * The bind's type: an instance whose declared type is made of the same
+   * declarations serves it (see {@link instanceCoversType}), before one of the
+   * inferred brand's name that is for another type.
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
@@ -2305,6 +2305,9 @@ function resolveDoNotationInstanceUncached(
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
 ): ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | undefined {
+  const valueParts = valueType && declarationsOf(ctx.typeChecker, valueType);
+  const covers = (inst: ScannedInstance): boolean | undefined =>
+    valueParts && instanceCoversType(ctx.typeChecker, inst, valueParts);
   // Exact brand spelling wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
@@ -2316,25 +2319,28 @@ function resolveDoNotationInstanceUncached(
   const byName =
     findScannedInScope(ctx, exactMatch, scanner) ??
     findScannedInScope(ctx, conventionMatch, scanner);
-  // Last, by type: the brand is the bind's printed name, which is not the
-  // instance's type when the bind is typed as one member of a union
-  // (`Ok<…>` for `Result = Ok | Err`) or through an alias (PEP-062 "match by
-  // type, not by name"; neverthrow case study F7). Only when no instance
-  // carries the brand's name, so the name conventions above keep precedence.
-  const valueParts = !byName && valueType ? declarationsOf(ctx.typeChecker, valueType) : undefined;
-  const typeMatch = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, tc) &&
-    valueParts !== undefined &&
-    instanceCoversType(ctx.typeChecker, inst, valueParts);
-  const hit = byName ?? (valueParts ? findScannedInScope(ctx, typeMatch, scanner) : undefined);
+  // The brand is only the bind's printed name (CLAUDE.md "Deciding what a type
+  // is"): a bind typed `Ok<…>` is served by the instance for `Result = Ok |
+  // Err`, and two libraries' `Option` print the same. So an instance found by
+  // the declarations of the bind's type goes first, unless one with the
+  // brand's name can't be compared (`FlatMap<Effect>`, where `Effect` is a
+  // namespace): what that one is for, only its name says.
+  const byType =
+    valueParts &&
+    findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && covers(inst) === true, scanner);
+  const named = !byName ? [] : isAmbiguous(byName) ? byName.ambiguous : [byName];
+  const typeDecides =
+    byType && !isAmbiguous(byType) && named.every((h) => covers(h.instance) !== undefined);
+  const hit = typeDecides ? byType : (byName ?? byType);
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
+  const forTypeName = baseTypeName(hit.instance.forTypeString);
   return {
     exportName: hit.instance.exportName,
     modulePath: hit.modulePath,
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,
-    brand: byName ? undefined : baseTypeName(hit.instance.forTypeString),
+    brand: brandMatchesForType(forTypeName, brand) ? undefined : forTypeName,
   };
 }
 
@@ -2364,16 +2370,22 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> 
  * resolved in the instance's own scope) is made of every declaration the
  * bind's type is made of: `Ok<…>`, `Err<…>`, `Result<…>` and an alias of it
  * are all served by an instance for `Result = Ok | Err`; an unrelated class
- * that happens to share a member's name is not.
+ * that happens to share a member's name is not. A type function stands for the
+ * type it makes: `OptionF { _: Option<this["__kind__"]> }` for `Option`.
+ * Undefined when the two can't be compared: the tag names no type, or a phantom
+ * tag (`_ArrayTag`).
  */
 function instanceCoversType(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
   valueParts: Set<ts.Symbol>
-): boolean {
-  if (!inst.forType) return false;
-  const instParts = declarationsOf(checker, inst.forType);
-  if (!instParts) return false;
+): boolean | undefined {
+  if (!inst.forType || /^_\w+Tag$/.test(baseTypeName(inst.forTypeString))) return undefined;
+  const made = inst.forType.getProperty("__kind__") && inst.forType.getProperty("_");
+  const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
+  const instParts = declarationsOf(checker, type);
+  // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
+  if (!instParts) return made && type.isUnion() ? false : undefined;
   for (const part of valueParts) if (!instParts.has(part)) return false;
   return true;
 }

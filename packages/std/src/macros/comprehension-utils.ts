@@ -6,7 +6,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, recordUndo, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, recordUndo, typeclassModuleOf, type MacroContext } from "@typesugar/core";
 import {
   getDoInstanceModule,
   type DoNotationMeta,
@@ -721,6 +721,21 @@ export const KNOWN_DO_INSTANCE_MODULES: Record<string, string> = {
 };
 
 /**
+ * The module to import for a do-notation instance for a bind of `type`. The
+ * package that declares the type goes first: Effect's `Option` and fp's have
+ * one name and an instance each.
+ */
+export function doInstanceModuleFor(
+  ctx: MacroContext,
+  brand: string,
+  type: ts.Type | undefined
+): string | undefined {
+  const symbol = type && (type.aliasSymbol ?? type.getSymbol());
+  if (symbol && typeclassModuleOf(symbol) === "effect") return KNOWN_DO_INSTANCE_MODULES.Effect;
+  return getDoInstanceModule(ctx.program, brand) ?? KNOWN_DO_INSTANCE_MODULES[brand];
+}
+
+/**
  * std instances whose `@do-methods` name THEMSELVES as the static receiver
  * (`style=static receiver=flatMapIterable`): plain Iterables/AsyncIterables
  * have no `.flatMap`/`.map` methods, so the comprehension calls the instance
@@ -755,10 +770,7 @@ export function importSelfReceiver(
   const isStd = STD_SELF_RECEIVER_INSTANCES.has(scoped.exportName);
   if (!scoped.modulePath && !isStd) return doMeta;
   const from =
-    scoped.specifier ??
-    (isStd
-      ? STD_DO_MODULE
-      : (getDoInstanceModule(ctx.program, brand) ?? KNOWN_DO_INSTANCE_MODULES[brand]));
+    scoped.specifier ?? (isStd ? STD_DO_MODULE : doInstanceModuleFor(ctx, brand, undefined));
   if (!from) return doMeta;
   const receiverId = ctx.ensureImport(scoped.exportName, from);
   return { ...doMeta, receiver: receiverId.text };

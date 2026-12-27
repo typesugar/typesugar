@@ -130,7 +130,11 @@ import {
 import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
-import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
+import {
+  namesTypeFunction,
+  resolveTypeConstructorViaTypeChecker,
+  parseTypeConstructor,
+} from "./hkt.js";
 import {
   resolveInstance,
   resolveFromTypeclassHome,
@@ -1685,8 +1689,11 @@ export const implAttribute = defineAttributeMacro({
           expandable = false;
         }
       }
-      if (!resolution && isTypeFunction) expandable = false;
-      else if (!resolution && !registered) {
+      // A type function that isn't named after its data type (`LookupF` for
+      // `Option<A>`) is as valid; there is no data type to expand it into.
+      if (!resolution && (isTypeFunction || namesTypeFunction(ctx, resolvedBase))) {
+        expandable = false;
+      } else if (!resolution && !registered) {
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
       }
 

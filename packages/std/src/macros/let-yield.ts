@@ -87,7 +87,6 @@ import {
   STD_FLATMAP,
   STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
-  getDoInstanceModule,
   DEFAULT_DO_METHODS,
   type DoNotationMeta,
 } from "@typesugar/macros";
@@ -103,7 +102,7 @@ import {
   createMethodCall,
   createIIFE,
   resolveStdDoFallback,
-  KNOWN_DO_INSTANCE_MODULES,
+  doInstanceModuleFor,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -226,13 +225,14 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // builtins come in through the `@typesugar/std/syntax/do` marker every
     // do-notation file already imports). No global registry. The static
     // fallback serves the std builtins in hosts that cannot resolve modules.
+    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_FLATMAP,
       typeConstructorName,
       undefined,
       firstBind.effect,
-      bindTypeOf(bindSource, typeChecker)
+      bindType
     );
     // Two instances in scope: reported there; no fallback, no TS9225.
     if (isAmbiguousDoNotationInstance(found)) return undefined;
@@ -244,9 +244,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       // Provider-declared activation module (program-wide @do-instance-module
       // index) first; the static table is the fallback for providers whose
       // declaration files are unreachable in this program.
-      const knownModule =
-        getDoInstanceModule(ctx.program, typeConstructorName) ??
-        KNOWN_DO_INSTANCE_MODULES[typeConstructorName];
+      const knownModule = doInstanceModuleFor(ctx, typeConstructorName, bindType);
       ctx
         .diagnostic(TS9225)
         .at(firstBind.effect)
