@@ -1090,6 +1090,9 @@ with `DbConnectionPool`, `TransactorOptions` and `new Transactor(...)`. Until th
 If a call reports one as TS9001, declare the value as `DbConnection` or `DbConnectionPool`; that also
 shows what a wrong adapter is missing.
 
+Until then, a pool of your own class whose methods return `any` is also taken for a `DbConnectionPool`, even if
+its `ConnectionPool` instance is in scope. Pass the instance: `Transactor.fromPool(pool, myPool)`.
+
 | Before                                               | Now                                                                  |
 | ---------------------------------------------------- | -------------------------------------------------------------------- |
 | `Transactor.fromPool(adapter)`                       | `Transactor.fromPool(pool)`, with `import "@typesugar/sql/pg"`       |
