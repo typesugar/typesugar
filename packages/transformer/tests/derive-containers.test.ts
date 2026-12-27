@@ -4,8 +4,7 @@
  * is compiled, and the first one is run.
  */
 import { describe, expect, it } from "vitest";
-import * as std from "@typesugar/std";
-import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
+import { ran, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const field = (type: string) => `/** @derive(Eq) */\nexport interface S { a: ${type} }\n`;
 
@@ -20,7 +19,7 @@ export interface Tagged { colors: Set<Color> }
 
 describe("a derived Eq of a type that holds containers", () => {
   it("compares what they hold", () => {
-    const t = transformAll({
+    const { same } = ran({
       "main.ts": `import { Eq } from "typesugar";
 /** @derive(Eq) */
 export interface Size { width: number }
@@ -43,14 +42,12 @@ export const same = [product(1, "c", "b"), product(2, "b", "c"), product(1, "b")
 );
 `,
     });
-    expect(t.diagnostics["main.ts"]).toEqual([]);
-    expect(typecheck(t.code)).toEqual([]);
-    expect(run(t.code, "main.ts", { "@typesugar/std": std }).same).toEqual([true, false, false]);
+    expect(same).toEqual([true, false, false]);
   });
 
   // The elements of a tuple of different types are read as `any`, so nothing types a callback there.
   it("type-checks an array in a tuple in an array", () => {
-    const t = transformAll({
+    const { same } = ran({
       "main.ts": `import { Eq } from "typesugar";
 /** @derive(Eq) */
 export interface S { a: [string[], Date]; b: [string, number[][]][]; c: Set<[string[], Date][]> }
@@ -58,9 +55,7 @@ const s = (n: number, at = 0): S => ({ a: [["a"], new Date(at)], b: [["b", [[1],
 export const same = [S.Eq.equals(s(1), s(1)), S.Eq.equals(s(1), s(2)), S.Eq.equals(s(1), s(1, 1))];
 `,
     });
-    expect(t.diagnostics["main.ts"]).toEqual([]);
-    expect(typecheck(t.code)).toEqual([]);
-    expect(run(t.code, "main.ts", { "@typesugar/std": std }).same).toEqual([true, false, false]);
+    expect(same).toEqual([true, false, false]);
   });
 
   it.each<[name: string, source: string, instance: string]>([

@@ -196,7 +196,8 @@ Common fields on every definition:
   placeholder from that package (or from a barrel that re-exports it). For a project's own
   macros it is the `name` in the project's `package.json`. A macro without a `module` can't be
   registered ([TS9707](../errors/TS9707.md)). A labeled-block macro has a `syntaxModule`
-  instead, which exports its labels.
+  instead, which exports its labels. For a macro that is a member of an object you export,
+  `name` is both names: `config.when`.
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 

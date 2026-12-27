@@ -53,6 +53,8 @@ import {
   // Derivation from column configs
   deriveWrite,
   type SqlParam,
+  type Connection,
+  postgres,
 } from "@typesugar/sql";
 
 // ============================================================================
@@ -440,33 +442,25 @@ function buildUserQuery(filters: {
 // ============================================================================
 
 async function main() {
-  // Create a mock transactor
-  const mockConnection = {
-    query: async (sql: string, params: unknown[]) => {
-      console.log("Query:", sql);
-      console.log("Params:", params);
-      return [
-        {
-          id: 1,
-          name: "Alice",
-          email: "alice@example.com",
-          is_active: true,
-          created_at: new Date().toISOString(),
-          updated_at: null,
-        },
-      ];
+  // Stands in for a driver: it prints each statement and answers with one row.
+  // With a real one: Transactor.fromPool(new pg.Pool(), pgPool), pgPool from "@typesugar/sql/pg".
+  const printed: Connection<typeof console> = {
+    dialect: postgres,
+    run: (out, text, params) => {
+      out.log("SQL:", text, "Params:", params);
+      const row = {
+        id: 1,
+        name: "Alice",
+        email: "alice@example.com",
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: null,
+      };
+      return { rows: [row], rowCount: 1 };
     },
-    execute: async (sql: string, params: unknown[]) => {
-      console.log("Execute:", sql);
-      console.log("Params:", params);
-      return 1;
-    },
-    begin: async () => console.log("BEGIN"),
-    commit: async () => console.log("COMMIT"),
-    rollback: async () => console.log("ROLLBACK"),
   };
 
-  const transactor = Transactor.fromConnection(mockConnection);
+  const transactor = Transactor.fromConnection(console, printed);
 
   // 1. Simple query
   console.log("\n--- Find User by ID ---");

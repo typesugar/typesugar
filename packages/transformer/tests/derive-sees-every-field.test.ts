@@ -522,10 +522,17 @@ export const yes = same({ f: { n: 1 } });`,
       errorsOf(`type Callback = <T>(v: T) => void;
 ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: <T>(v: T) => void }`)[0]
     ).toMatch(/^TS9101 [^]*`eqCallback` is for Callback, which is another type/);
+    // One for a union, where only a part of it is asked for.
+    expect(
+      errorsOf(
+        `${noteAndMemo}${eq("Memo | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Doc { m: Map<string, Memo> }`
+      )[0]
+    ).toMatch(/eqNone \(.*\) is for Memo \| null, not for Memo alone/);
     // An instance that the error isn't about isn't in it.
     expect(
-      errorsOf(`${noteAndMemo}${eq("Memo | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Memo2 { n: number; by?: string; no?: 1 }
-/** @derive(Eq) */ interface Doc { ok: Memo2 | null; m: Map<string, Memo> }`)[0]
+      errorsOf(`${noteAndMemo}interface Tag { text: string }
+${eq("Tag | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Label { text: string; no?: 1 }
+/** @derive(Eq) */ interface Doc { ok: Label | null; m: Map<string, Memo> }`)[0]
     ).not.toContain("eqNone");
   });
 
@@ -721,6 +728,7 @@ const key: unique symbol = Symbol("key");
 /** @derive(Clone) */ interface Bag { id: string; [name: string]: string }
 /** @derive(Clone) */ type U = { kind: "a"; [key]: number } | { kind: "b" };
 interface Job { args: number[]; run: () => void }
+/** @impl */ const shareRun: Clone<() => void> = { clone: (run) => run };
 export const cloneJob = derived<Clone<Job>>();
 const job: Job = { args: [1], run: () => {} };
 const a: U = { kind: "a", [key]: 2 };
@@ -732,7 +740,7 @@ const result = [
 ];`
       )
     ).toEqual([1, { id: "1", x: "2" }, 2, true]);
-    // `@derive` refuses a function by how the field's type is written.
+    // Without an instance, nothing says what a copy of a function is.
     expect(errorsOf(`/** @derive(Clone) */ interface Job { id: number; run: () => void }`)).toEqual(
       [
         expect.stringMatching(

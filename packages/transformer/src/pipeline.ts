@@ -48,6 +48,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -126,7 +127,6 @@ import {
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,
-  modulesInComments,
 } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
@@ -1725,9 +1725,8 @@ export class TransformationPipeline {
 
     const reads = crossFileReadsOf(this.program, sourceFile);
     // A package's module that another file's import brought into the Program, or may bring.
-    const isBroughtIn = [...(reads?.packages ?? [])].some(
-      (file) => !this.isLedTo(file, [normalizedFileName, ...dependencies])
-    );
+    const ledTo = this.leadsFrom([normalizedFileName, ...dependencies]);
+    const isBroughtIn = [...(reads?.packages ?? [])].some((file) => !ledTo(file));
     if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
 
     // Expanded with what other files say: their types, or what a function there
@@ -2474,7 +2473,9 @@ export class TransformationPipeline {
     );
     // Typeclass identity reads package.json through this host (PEP-060 item 13).
     registerProgramHost(program, this.host);
-    if (this.options.projectChecker) this.withProjectConfig(() => useProjectChecker(program));
+    if (this.options.projectChecker) {
+      this.withProjectConfig(() => useProjectChecker(program, { last: old ?? undefined }));
+    }
     return program;
   }
 
@@ -3202,16 +3203,18 @@ export class TransformationPipeline {
       );
   }
 
-  /** Do the imports of `files` lead to `target` of the Program, directly or not? */
-  private isLedTo(target: string, files: readonly string[]): boolean {
-    if (!this.program?.getSourceFile(target)) return false;
-    const wanted = path.normalize(target);
-    const reached = new Set(files);
-    for (const file of reached) {
-      if (file === wanted) return true;
-      for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
-    }
-    return false;
+  /** Do the imports of `files` lead to a file of the Program, directly or not? */
+  private leadsFrom(files: readonly string[]): (target: string) => boolean {
+    let reached: Set<string> | undefined;
+    const all = (): ReadonlySet<string> => {
+      if (reached) return reached;
+      reached = new Set(files);
+      for (const file of reached) {
+        for (const [, , to] of this.importsOf(file)) if (to !== null) reached.add(to);
+      }
+      return reached;
+    };
+    return (target) => !!this.program?.getSourceFile(target) && all().has(path.normalize(target));
   }
 
   /**
@@ -3325,7 +3328,7 @@ export class TransformationPipeline {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const mode = sf.impliedNodeFormat;
-      for (const text of modulesInComments(sf)) {
+      for (const text of modulesNamedIn(sf)) {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const jsx = jsxRuntimeOf(sf, this.compilerOptions);

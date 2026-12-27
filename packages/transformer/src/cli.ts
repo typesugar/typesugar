@@ -33,6 +33,7 @@ import {
   withoutDeclarations,
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
+import { listingFoldersAgain } from "./watched-folders.js";
 import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
@@ -86,6 +87,7 @@ import {
   projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
+  withLazyFiles,
 } from "./project-checker/index.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { WrittenTexts } from "./written-texts.js";
@@ -656,20 +658,27 @@ interface ResumedBuilder {
   getProgramOrUndefined(): ts.Program | undefined;
 }
 
-/** Makes programs whose macros ask the checker that the project's config names, each added to `made`. */
-const createPrograms =
-  (
-    files: readonly string[],
-    options: ts.CompilerOptions,
-    host: ts.CompilerHost,
-    made: ts.Program[]
-  ) =>
-  (old?: ts.Program): ts.Program => {
-    const program = ts.createProgram(files, options, host, old);
-    useProjectChecker(program);
+/**
+ * What makes the programs of a command, whose macros ask the checker that the project's config
+ * names. Each is added to `made`. After the first, one is made of the last one and the full names of
+ * the files that `host` has another text for.
+ */
+function createPrograms(
+  files: readonly string[],
+  options: ts.CompilerOptions,
+  host: ts.CompilerHost,
+  made: ts.Program[]
+): (last?: ts.Program, changed?: Iterable<string>) => ts.Program {
+  const lazy = withLazyFiles(host, options);
+  const forget = keepParsedFiles(lazy, (f) => path.resolve(f));
+  return (last, changed = []) => {
+    forget(changed);
+    const program = ts.createProgram(files, options, lazy, last);
+    useProjectChecker(program, { last });
     made.push(program);
     return program;
   };
+}
 
 /**
  * Ends the command with TS9706 if the project's checker couldn't answer a macro. What the
@@ -822,7 +831,6 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  const forgetParsed = keepParsedFiles(host, (f) => path.resolve(f));
   const programs: ts.Program[] = [];
   const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
   const programAsRead = createProgram();
@@ -843,8 +851,7 @@ function build(options: CliOptions): void {
     (f) => path.resolve(f),
     (found, old) => {
       for (const [resolved, rw] of found) preprocessedFiles.set(resolved, rw.source);
-      forgetParsed(found.keys());
-      return createProgram(old);
+      return createProgram(old, found.keys());
     },
     options.verbose
   );
@@ -1424,13 +1431,14 @@ function watch(options: CliOptions): void {
     }
   };
 
+  const listing = listingFoldersAgain(ts.sys, canonical);
   // Serve HKT-preprocessed text to the watch program, exactly as `build`
   // does — with the raw ts.sys, `F<A>` on a type parameter is TS2315 in watch.
   const watchSystem: ts.System = {
-    ...ts.sys,
+    ...listing,
     watchFile: (fileName, callback, pollingInterval, options) => {
       sourceWatchers.set(canonical(fileName), callback);
-      const watcher = ts.sys.watchFile!(fileName, callback, pollingInterval, options);
+      const watcher = listing.watchFile!(fileName, callback, pollingInterval, options);
       return {
         close: () => {
           // The source left the program: its reads no longer count.
@@ -1490,10 +1498,11 @@ function watch(options: CliOptions): void {
       }),
     ];
     crossFileEmitter.expand(
-      builder,
+      program,
       (file) => ts.transform(file, transformers, projectOptions).dispose(),
       ({ fileName }) => expandedSources.has(path.resolve(fileName))
     );
+    stopIfUnanswered(program);
     let program7: ProgramOf7 | undefined;
     const startedAt = performance.now();
     const expandedHost = hostOf(program);
@@ -1520,6 +1529,7 @@ function watch(options: CliOptions): void {
         ...result.diagnostics,
       ])
     );
+    stopIfUnanswered(program);
     const hasErrors = found.some((d) => d.category === ts.DiagnosticCategory.Error);
     if (projectOptions.noEmit || (holdsOutput && hasErrors)) return found;
     const changed = outputsOf(program7!, kinds, expanded, texts).filter(
@@ -1538,6 +1548,8 @@ function watch(options: CliOptions): void {
       errors = reportDiagnostics(checkWith7(...given), given[0].getProgram());
     } catch (error) {
       if (!(error instanceof ProjectCheckerError)) throw error;
+      // What its files were expanded to isn't known to be right, whichever the next edit changes.
+      crossFileEmitter.forget();
       errors = reportDiagnostics([unanswered(error)]);
     }
     saySummary(errors);
@@ -1545,11 +1557,14 @@ function watch(options: CliOptions): void {
   const saySummary = (errors: number): void =>
     console.log(`🧊 Found ${errors} error${errors === 1 ? "" : "s"}. Watching for file changes.`);
 
-  const host = ts.createWatchCompilerHost(
+  const makeBuilder = makeProgram
+    ? createPlainBuilder
+    : (ts.createEmitAndSemanticDiagnosticsBuilderProgram as MakeBuilder);
+  const host = ts.createWatchCompilerHost<ts.BuilderProgram>(
     configPath,
     {},
     watchSystem,
-    ts.createEmitAndSemanticDiagnosticsBuilderProgram,
+    makeBuilder,
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
@@ -1620,18 +1635,26 @@ function watch(options: CliOptions): void {
     if (!rootNames || !programOptions || !hostObj) {
       return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
     }
-    const create = (programHost: ts.CompilerHost, old?: ts.Program): ts.Program =>
-      ts.createProgram({
+    const create = (
+      programHost: ts.CompilerHost,
+      old?: ts.Program,
+      // Not always `old`: one read from a .tsbuildinfo is no program of a cycle before.
+      last = old
+    ): ts.Program => {
+      const program = ts.createProgram({
         rootNames,
         options: programOptions,
         host: programHost,
         oldProgram: old,
         configFileParsingDiagnostics: errors,
       });
+      useProjectChecker(program, { last });
+      return program;
+    };
     const served = new Map<string, string>();
     const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
     const written = writeProgramCalls(
-      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined()),
+      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
       canonical,
       comprehensionRewrites,
       (found, old) => {
@@ -1641,12 +1664,7 @@ function watch(options: CliOptions): void {
       options.verbose
     );
     callRewrites = written.rewrites;
-    return ts.createEmitAndSemanticDiagnosticsBuilderProgram(
-      written.program,
-      hostObj,
-      oldProgram,
-      errors
-    );
+    return makeBuilder(written.program, hostObj, oldProgram, errors);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;
@@ -1716,7 +1734,7 @@ function watch(options: CliOptions): void {
       const result = targetSourceFile
         ? emit(targetSourceFile)
         : crossFileEmitter.emit(
-            builderProgram,
+            program,
             emit,
             !!(incremental || composite),
             // --check=expanded expands every file itself.
@@ -1745,6 +1763,25 @@ function watch(options: CliOptions): void {
   console.log("🧊 Starting watch mode...");
   ts.createWatchProgram(host);
 }
+
+/**
+ * TypeScript's builder that keeps nothing between programs. The other ones ask the checker
+ * where each import of each file leads, after every edit.
+ */
+const createPlainBuilder: MakeBuilder = (...args: unknown[]) => {
+  const builder = ts.createAbstractBuilder(
+    ...(args as Parameters<typeof ts.createAbstractBuilder>)
+  );
+  // The watcher takes it for a program, and asks whether an output beside its source is a file of it.
+  const getSourceFileByPath = (path: ts.Path) =>
+    (builder.getProgram() as InternalProgram).getSourceFileByPath(path);
+  return Object.assign(builder, { getSourceFileByPath });
+};
+/** Makes a builder, and its program where it isn't given one. */
+type MakeBuilder = typeof ts.createAbstractBuilder;
+type InternalProgram = ts.Program & {
+  getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
+};
 
 /**
  * A syntax tree as plain JSON for `expand --ast`: each node's kind (and its
@@ -1855,7 +1892,7 @@ function expand(options: CliOptions): void {
           const rw = found.get(path.resolve(sf.fileName));
           if (rw) host.setContentOverride(sf.fileName, rw.source);
         }
-        return createProgram(old);
+        return createProgram(old, found.keys());
       },
       options.verbose
     );

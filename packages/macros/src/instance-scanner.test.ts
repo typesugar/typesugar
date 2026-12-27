@@ -567,6 +567,37 @@ export declare namespace Point {
     expect(results.map((r) => r.exportName)).toEqual(["Point.Eq"]);
   });
 
+  it("in a .d.ts: reads a type's declaration only where its file has a derive tag", () => {
+    const scan = (doc: string) => {
+      const mod = createTestModule(
+        `/** ${doc} */
+export interface Point { x: number }
+export declare namespace Point {
+  interface Eq { of: Point }
+}
+`,
+        "types.d.ts"
+      );
+      const read: string[] = [];
+      const symbol = mod.typeChecker.getExportsOfModule(mod.moduleSymbol)[0];
+      const { declarations } = symbol;
+      Object.defineProperty(symbol, "declaringFiles", {
+        value: declarations!.map((d) => d.getSourceFile()),
+      });
+      Object.defineProperty(symbol, "declarations", {
+        get: () => (read.push(symbol.name), declarations),
+      });
+      const found = new InstanceScanner().scanModule(
+        mod.typeChecker,
+        mod.moduleSymbol,
+        mod.resolvedPath
+      );
+      return { found: found.length, read: read.length > 0 };
+    };
+    expect(scan("What a `@derive(Eq)` would be on.")).toEqual({ found: 0, read: false });
+    expect(scan("@deriving(Eq)")).toEqual({ found: 0, read: true });
+  });
+
   it("in source: the companion a GenericDerivation will generate (it doesn't exist yet)", () => {
     const mod = createTestModule(`
 import type { Eq } from "typesugar";

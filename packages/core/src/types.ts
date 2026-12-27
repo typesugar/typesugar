@@ -867,6 +867,9 @@ export interface MacroRegistry {
    */
   getCandidates(name: string, kind: MacroDefinition["kind"]): readonly MacroDefinition[];
 
+  /** Is any macro of `kind` registered? */
+  hasKind(kind: MacroDefinition["kind"]): boolean;
+
   /** Get all registered macros */
   getAll(): MacroDefinition[];
 }
@@ -947,10 +950,10 @@ export interface StandaloneExtensionInfo {
 
 /** See {@link StandaloneExtensionInfo.offers}. */
 export interface OfferedMethod {
-  /** The typeclasses of the instance. */
+  /** The typeclasses that declare the method, of the instances of all such imports. */
   readonly typeclasses: readonly TypeclassRef[];
-  /** The union that the instance is for, where the value is narrowed to a part of it. */
-  readonly union?: ts.Type;
+  /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
+  readonly inheriting: readonly TypeclassRef[];
   /** The import that 0.5 called. */
   readonly imported?: {
     readonly exportName: string;

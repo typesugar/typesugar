@@ -49,6 +49,7 @@ import {
 import {
   hasExtensionNamed,
   hasOwnMethod,
+  implTagOf,
   registerAllDiagnosticSuppressionRules,
   usesDerivedValue,
 } from "@typesugar/macros";
@@ -635,9 +636,7 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
           continue;
         }
         if (!ts.isVariableStatement(st)) continue;
-        if (ts.getJSDocTags(st).some((t) => t.tagName.text === "impl")) {
-          spans.push([st.getStart(sf), st.end]);
-        }
+        if (implTagOf(st)) spans.push([st.getStart(sf), st.end]);
       }
     };
     visit(sf.statements);

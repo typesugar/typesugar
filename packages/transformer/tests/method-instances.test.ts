@@ -3,11 +3,21 @@
  * `summon<Show<T>>().show(x)` run the same one, or give the same error. The tables run what
  * the build writes: each instance shows its own name.
  */
+import { execFileSync } from "node:child_process";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
 import * as syntax from "@typesugar/std/syntax/show";
-import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
-import { run, transformAll, type Files } from "./external-types-harness.js";
+import { CLI_TIMEOUT, cliProjects, foundLines, hasBuild } from "./cli-project.js";
+import {
+  ALWAYS_EQUAL,
+  ran,
+  run,
+  saidIn,
+  transformAll,
+  typecheck,
+  type Files,
+} from "./external-types-harness.js";
 
 const PACKAGES = { "@typesugar/std": std, "@typesugar/std/syntax/show": syntax };
 
@@ -277,7 +287,7 @@ describe.skipIf(!hasBuild)("typesugar check", () => {
         const [file, line] = e.split(/[: ]/);
         return texts[file].split("\n")[+line - 1].startsWith("export let r");
       };
-      const said = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+      const said = foundLines(output);
       // TS9054 has tests of its own, below.
       expect(said.filter((e) => isUse(e) && !e.endsWith("TS9054"))).toEqual(errors.sort());
     }
@@ -296,7 +306,7 @@ export interface Box<A> { a: A }
 import type { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 import { showBox, type Box } from "./box.js";
-/** @impl */ const same: Eq<Set<string>> = { equals: () => true, notEquals: () => false };
+/** @impl */ const same: Eq<Set<string>> = ${ALWAYS_EQUAL};
 // showBox has no method for a number, though std has a Show<number>.
 const n: Box<number> = { a: 1 }, s: Box<string> = { a: "" };
 export const is = n.show();
@@ -305,10 +315,10 @@ export const number = n.a.show();
 export const set = new Set(["a"]).equals(new Set(["a"]));
 void same;`;
       const { output } = await project("nothing", { "box.ts": box, "main.ts": main }).cli("check");
-      expect(found(output).map((e) => e.replace(/,\d+\)/, ")"))).toEqual([
-        "main.ts(10) TS2339",
-        "main.ts(11) TS2339",
-        "main.ts(9) TS2339",
+      expect(foundLines(output)).toEqual([
+        "main.ts:10 TS2339",
+        "main.ts:11 TS2339",
+        "main.ts:9 TS2339",
       ]);
     }
   );
@@ -319,7 +329,7 @@ import { type Eq, type Show, derived, extend, implicit, summon } from "typesugar
 
 /** The messages of main.ts, without their notes. */
 function said(files: Files): string[] {
-  return transformAll(files).diagnostics["main.ts"].map((d) =>
+  return saidIn(files).map((d) =>
     d
       .split("\n")
       .filter((l) => !/^\s*= note/.test(l))
@@ -327,11 +337,7 @@ function said(files: Files): string[] {
   );
 }
 
-const shows = (files: Files): unknown => {
-  const { code, diagnostics } = transformAll(files);
-  expect(diagnostics["main.ts"].filter((d) => !d.startsWith("info"))).toEqual([]);
-  return run(code, "main.ts", PACKAGES).is;
-};
+const shows = (files: Files): unknown => ran(files, PACKAGES).is;
 
 describe("extend(x).m() with a generic instance", () => {
   it("of std, for a Set, a Map and an array", () => {
@@ -373,7 +379,11 @@ export const is = [
   extend(at).show().length, loud(extend(at).show()), [at].map((b) => extend(b).show()).join(),
   other(at), other({ x: 1 } as P), new Held(at).show(),
 ];`;
-    expect(shows({ "main.ts": main })).toEqual([
+    const { code, diagnostics } = transformAll({ "main.ts": main });
+    // `other` isn't copied for its calls, as it has an extend().
+    expect(diagnostics["main.ts"]).toEqual([expect.stringContaining("info: [TS9602]")]);
+    expect(typecheck(code)).toEqual([]);
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([
       9,
       "BOX(MINE)!",
       "box(mine)",
@@ -479,7 +489,7 @@ export const is = ({ cents: 1 } as Money).show();`,
   it("TS9054: 0.5 called the import with a long tag, and the file's own is nearer", () => {
     expect(said(money("/** @impl Show<Money> */ "))).toEqual([
       "warning: [TS9054] This show() now uses mine. typesugar 0.5 used far\n" +
-        "  = help: To use it, remove the @impl tag from mine. Other uses of mine change too",
+        "  = help: To use far, remove the @impl tag from mine. Other uses of mine change too",
     ]);
   });
 
@@ -503,16 +513,195 @@ const x: number = 3, ps: P[] = [];
     const both = `import "@typesugar/std/syntax/show";\n${main}`;
     expect(shows({ "main.ts": both })).toEqual(["#3", "#3", "ps"]);
   });
+});
+
+describe("several typeclasses with a method of one name: the best match, then the nearest", () => {
+  const JOIN = `import "typesugar/required";
+export interface P { a: string }
+export interface Box<A> { value: A }
+/** @typeclass */ export interface Join<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinEmpty<A> extends Join<A> { join(a: A, b: A): string; none(): A }
+/** @typeclass */ export interface JoinBack<A> extends JoinEmpty<A> { join(a: A, b: A): string; back(a: A): A }
+/** @typeclass */ export interface JoinWhole<A> extends JoinEmpty<A> { whole(a: A): A }
+/** @typeclass */ export interface Glue<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinLists<A> extends Join<A[]> { join(a: A[], b: A[]): string }
+/** @typeclass */ export interface Named<A> { nameOf(a: A): string }
+/** @typeclass */ export interface JoinNamed<A> extends Named<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinMore<A> extends JoinNamed<A> { join(a: A, b: A): string }
+export const by = (name: string): any => ({ join: () => name });`;
+  const ACTIVE = `const on = true;
+/** @syntax-methods Join */ export const __typesugar_syntax_methods_Join = on;
+/** @syntax-methods JoinEmpty */ export const __typesugar_syntax_methods_JoinEmpty = on;
+/** @syntax-methods JoinBack */ export const __typesugar_syntax_methods_JoinBack = on;
+/** @syntax-methods JoinWhole */ export const __typesugar_syntax_methods_JoinWhole = on;
+/** @syntax-methods Glue */ export const __typesugar_syntax_methods_Glue = on;
+/** @syntax-methods JoinLists */ export const __typesugar_syntax_methods_JoinLists = on;
+/** @syntax-methods JoinNamed */ export const __typesugar_syntax_methods_JoinNamed = on;
+/** @syntax-methods JoinMore */ export const __typesugar_syntax_methods_JoinMore = on;
+export type { Glue, Join, JoinBack, JoinEmpty, JoinWhole } from "./join.js";
+export type { JoinLists, JoinMore, JoinNamed } from "./join.js";`;
+  const TYPES =
+    "type Box, type Glue, type Join, type JoinBack, type JoinEmpty, type JoinLists, " +
+    "type JoinMore, type JoinNamed, type JoinWhole, type P";
+  const instance = (name: string, type: string): string =>
+    `/** @impl */ export const ${name}: ${type} = by("${name}");\n`;
+  const LIB =
+    instance("far", "Join<P>") +
+    instance("farGlue", "Glue<P>") +
+    instance("farEmpty", "JoinEmpty<P>");
+  /** `own` in the file, and `imports` of `LIB`; what `p.join(p)` and `extend(p).join(p)` run. */
+  const files = (own: string, imports = "", p = `{ a: "" } as P`): Files => ({
+    "join.ts": JOIN,
+    "syntax.ts": ACTIVE,
+    "lib.ts": `import { by, ${TYPES} } from "./join.js";\n${LIB}`,
+    "main.ts": `${HEAD}import { by, ${TYPES} } from "./join.js";
+${imports ? `import { ${imports} } from "./lib.js";\nvoid [${imports}];` : `import "./syntax.js";`}
+void by;
+${own}
+const p = ${p};
+export const is = [
+  p.join(p),
+  extend(p).join(p),
+];`,
+  });
+  const ambiguous = (typeclasses: string, calls: string): string[] =>
+    [", or import only one of them", ""].map(
+      (last) =>
+        `error: Ambiguous method 'join' for type 'P': the instances of ${typeclasses} fit equally ` +
+        `well. Call the one that you mean: ${calls}${last}.`
+    );
+  const near = instance("near", "Join<P>");
+  const glue = instance("glue", "Glue<P>");
+
+  it("two that are as good and as near are an error, which says what to call", () => {
+    expect(said(files(near + glue))).toEqual(
+      ambiguous("Join and Glue", "near.join(...) or glue.join(...)")
+    );
+    // Two imports, without the syntax.
+    const [method, extended] = said(files("", "farGlue, far"));
+    expect(method).toContain("Call the one that you mean: farGlue.join(...) or far.join(...), or");
+    expect(extended).toContain("Call the one that you mean: far.join(...) or farGlue.join(...).");
+  });
+
+  it("the nearest: the file's own before an import, of whichever typeclass", () => {
+    const own = instance("own", "JoinEmpty<P>");
+    for (const [text, name] of [
+      [glue, "glue"],
+      [own, "own"],
+    ]) {
+      const texts = files(`import "./syntax.js";\n${text}`, "far");
+      const { code, diagnostics } = transformAll(texts);
+      expect(run(code, "main.ts", PACKAGES).is).toEqual([name, name]);
+      // In 0.5, `extend` took the first typeclass that had one.
+      const changed = `This join\\(\\) now uses ${name}. typesugar 0.5 used far`;
+      expect(diagnostics["main.ts"]).toEqual(Array(2).fill(expect.stringMatching(changed)));
+    }
+  });
+
+  it("the best match first: a constant for the type before a generic instance", () => {
+    const generic = `/** @impl */ function box<A>(): Join<Box<A>> { return by("box"); }\n`;
+    const own = generic + instance("boxNumber", "Glue<Box<number>>");
+    const box = (value: string, type: string): Files =>
+      files(own, "", `{ value: ${value} } as Box<${type}>`);
+    expect(shows(box("1", "number"))).toEqual(["boxNumber", "boxNumber"]);
+    expect(shows(box(`""`, "string"))).toEqual(["box", "box"]);
+  });
+
+  it("a method that overrides an inherited one is that one: the first typeclass's instance runs", () => {
+    const empty = instance("empty", "JoinEmpty<P>");
+    const back = instance("back", "JoinBack<P>");
+    expect(shows(files(back + empty + near))).toEqual(["near", "near"]);
+    expect(shows(files("", "farEmpty, far"))).toEqual(["far", "far"]);
+    // By the declarations, not by a name.
+    const renamed = files(back + instance("mine", "J<P>"));
+    renamed["main.ts"] = renamed["main.ts"].replace("type Join,", "type Join as J,");
+    expect(shows(renamed)).toEqual(["mine", "mine"]);
+    // Only where that instance is one of them.
+    expect(said(files(back + empty))).toEqual(
+      ambiguous("JoinEmpty and JoinBack", "empty.join(...) or back.join(...)")
+    );
+    // Another typeclass that has nothing to do with it.
+    expect(said(files(empty + near + glue))).toEqual(
+      ambiguous("Join, JoinEmpty and Glue", "near.join(...) or empty.join(...) or glue.join(...)")
+    );
+    // One that has the method for a list of the type.
+    expect(said(files(near + instance("lists", "JoinLists<P>")))).toEqual(
+      ambiguous("Join and JoinLists", "near.join(...) or lists.join(...)")
+    );
+    // What it extends itself doesn't count, if that has no such method.
+    const named = instance("named", "JoinNamed<P>");
+    expect(shows(files(instance("more", "JoinMore<P>") + named))).toEqual(["named", "named"]);
+  });
+
+  it("the combine of a type with a Semigroup and a Monoid that differ is the Semigroup's", () => {
+    const main = `${HEAD.replace("type Show, ", "type Monoid, type Semigroup, type Show, ")}
+import "@typesugar/std/syntax/semigroup";
+import "@typesugar/std/syntax/monoid";
+interface P { a: number }
+/** @impl */ const monoidP: Monoid<P> = { combine: () => ({ a: 0 }), empty: () => ({ a: 0 }) };
+/** @impl */ const semigroupP: Semigroup<P> = { combine: (x, y) => ({ a: x.a + y.a }) };
+const p: P = { a: 1 };
+export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
+    expect(shows({ "main.ts": main })).toEqual([{ a: 2 }, { a: 2 }, { a: 0 }]);
+  });
+
+  it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
+    const main = (imports: string): string =>
+      `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
+    const errors = said({ "main.ts": main("") });
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
+    expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
+    expect(errors[1]).toContain("numericNumber.div(...) or integralNumber.div(...)");
+    const named = `import { fractionalNumber, semigroupNumber } from "@typesugar/std";
+void [fractionalNumber, semigroupNumber];`;
+    const { code } = transformAll({ "main.ts": main(named) });
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
+  });
+
+  it("two that a type derives are two", () => {
+    const { diagnostics } = transformAll({
+      "main.ts": `${HEAD}import "@typesugar/std/syntax/semigroup";
+/** @typeclass */ interface Comb<A> { combine(a: A, b: A): A }
+/** @derive(Semigroup) */ interface P { a: number }
+import type { Semigroup } from "typesugar";
+/** @impl */ const combP: Comb<P> = { combine: (a) => a };
+const p: P = { a: 1 };
+void combP;
+export const is = p.combine(p);`,
+    });
+    expect(diagnostics["main.ts"].filter((d) => d.startsWith("error"))).toEqual([
+      expect.stringContaining("Call the one that you mean: P.Semigroup.combine(...) or combP"),
+    ]);
+    // The one that extends the other comes first, and doesn't stand for both.
+    const { code } = transformAll({
+      "main.ts": `${HEAD}import "@typesugar/std/syntax/monoid";
+import "@typesugar/std/syntax/semigroup";
+import type { Monoid, Semigroup } from "typesugar";
+/** @derive(Monoid, Semigroup) */ interface P { a: string }
+const p: P = { a: "x" };
+export const is = [
+  p.combine(p),
+  extend(p).combine(p),
+];`,
+    });
+    expect(code["main.ts"].match(/P\.\w+\.combine/g)).toEqual(Array(2).fill("P.Semigroup.combine"));
+  });
+
+  it("an import with another method of the name doesn't hide what is active, nor the other way", () => {
+    const own = `import "./syntax.js";\n${near}`;
+    expect(shows(files(own, "farGlue"))).toEqual(["near", "near"]);
+  });
 
   it("an Eq has the call of equals, where the import is an Ord", () => {
     const files: Files = {
       "p.ts": `import "typesugar/required";
 import type { Ord } from "typesugar";
 export interface P { x: number }
-/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 };`,
+/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 } as never;`,
       "main.ts": `${HEAD}import { ordP, type P } from "./p.js";
 void ordP;
-/** @impl */ const eqP: Eq<P> = { equals: () => true, notEquals: () => false };
+/** @impl */ const eqP: Eq<P> = ${ALWAYS_EQUAL};
 const p: P = { x: 1 };
 export const is = [p.equals(p), extend(p).equals(p), p.compare(p)];`,
     };
@@ -520,23 +709,261 @@ export const is = [p.equals(p), extend(p).equals(p), p.compare(p)];`,
   });
 });
 
-describe("a value narrowed to a part of a union", () => {
-  it("has the methods of the instance that is imported for the union", () => {
-    const files: Files = {
-      "shape.ts": `import "typesugar/required";
-import type { Clone } from "typesugar";
+describe("an instance for a union", () => {
+  const project = cliProjects();
+  const LIB = `import "typesugar/required";
+/** @typeclass */ export interface Name<A> { who(a: A): string }
 export type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
-/** @impl */ export const cloneShape: Clone<Shape> = { clone: (s) => ({ ...s }) };`,
-      "main.ts": `${HEAD}import { cloneShape, type Shape } from "./shape.js";
-void cloneShape;
-const radius = (s: Shape): unknown => {
-  if (s.kind !== "circle") return 0;
-  const copy = s.clone();
-  return copy.kind === "circle" ? [copy.r, extend(s).clone()] : 0;
-};
-export const is = radius({ kind: "circle", r: 2 });`,
+export interface Dog { bark: string }
+export interface Puppy extends Dog { age: number }
+/** @impl */ export const either: Name<string | number> = { who: () => "either" };
+/** @impl */ export const shape: Name<Shape> = { who: (s) => "shape " + s.kind };
+/** @impl */ export const digit: Name<1n | 2n> = { who: () => "digit" };
+/** @impl */ export const dogs: Name<Dog | null> = { who: () => "dogs" };`;
+  const SYNTAX = `/** @syntax-methods Name */ export const __typesugar_syntax_methods_Name = true;
+export type { Name } from "./lib.js";`;
+  const USES = "digit, dogs, either, shape";
+  const files = (text: string, isActive: boolean): Files => ({
+    "lib.ts": LIB,
+    "syntax.ts": SYNTAX,
+    "main.ts": `${HEAD}import { ${USES}, type Dog, type Name, type Puppy, type Shape } from "./lib.js";
+${isActive ? `import "./syntax.js";` : ""}
+void [${USES}];
+${text}`,
+  });
+
+  const PARTS: [string, string, string][] = [
+    ["a literal", `"x".who()`, "Name<string>"],
+    ["a const", `CONST.who()`, "Name<string>"],
+    ["a let", `LET.who()`, "Name<string>"],
+    ["a parameter", `((s: string) => s.who())("x")`, "Name<string>"],
+    ["a number", `(5).who()`, "Name<number>"],
+    ["a member", `CIRCLE.who()`, 'Name<{ kind: "circle"; r: number; }>'],
+    ["a value that isn't null", `DOG.who()`, "Name<Dog>"],
+    ["a literal of a union of literals", `ONE.who()`, "Name<1n>"],
+  ];
+  const parts = (isActive: boolean): Files => {
+    const uses = PARTS.flatMap(([, use]) => [
+      use,
+      use.replace(/([\w".()]+)\.who/, "extend($1).who"),
+    ]);
+    return files(
+      `type Circle = Extract<Shape, { kind: "circle" }>;
+const CONST = "x", CIRCLE: Circle = { kind: "circle", r: 1 }, DOG: Dog = { bark: "" }, ONE = 1n as const;
+let LET = "x";
+${uses.map((use) => `void (() => ${use});`).join("\n")}`,
+      isActive
+    );
+  };
+
+  it.each([true, false])("isn't for one of its types: syntax %s", (isActive) => {
+    const { located } = transformAll(parts(isActive));
+    const errors = located["main.ts"].filter((d) => d.severity === "error");
+    expect(errors.map((d) => /`Name<.*>`/.exec(d.message)?.[0])).toEqual(
+      PARTS.flatMap(([, , type]) => Array(2).fill("`" + type + "`"))
+    );
+  });
+
+  it("says which instance there is, and what to do", () => {
+    const [error] = said(files(`export const is = "x".who();`, false));
+    expect(error).toMatch(/^error: \[TS9001\] No instance found for `Name<string>`/);
+    expect(error).toContain("or give the value the type string | number");
+    for (const use of [`"x".who()`, `extend("x").who()`, `summon<Name<string>>()`]) {
+      const { diagnostics } = transformAll(files(`export const is = ${use};`, false));
+      expect(diagnostics["main.ts"][0]).toContain(
+        'either ("./lib.js") is for string | number, not for string alone'
+      );
+    }
+  });
+
+  const NARROWED = `const isPuppy = (d: Dog | null): d is Puppy => d !== null && "age" in d;
+export const f = (u: string | number, s: Shape, d: Dog | null): string[] => [
+  typeof u === "string" ? u.who() + extend(u).who() : "",
+  s.kind === "circle" ? s.who() + extend(s).who() : "",
+  d !== null ? d.who() + extend(d).who() : "",
+  isPuppy(d) ? d.who() + extend(d).who() : "",
+];
+const c: Shape = { kind: "circle", r: 1 };
+const box: { s: Shape; u: string | number } = { s: c, u: 1 };
+export const g = (): string[] => [
+  c.who() + extend(c).who(),
+  box.s.kind === "circle" && typeof box.u === "number" ? box.s.who() + extend(box.u).who() : "",
+];
+export const h = (a: 1n | 2n): string => a.who() + extend(a).who();
+const puppy: Puppy = { bark: "", age: 1 };
+export const is = [...f("x", c, puppy), ...g(), h(2n)];`;
+  const NAMES = [
+    "eithereither",
+    "shape circleshape circle",
+    "dogsdogs",
+    "dogsdogs",
+    "shape circleshape circle",
+    "shape circleeither",
+    "digitdigit",
+  ];
+
+  it.each([true, false])(
+    "is for a value that is narrowed from it: a parameter, a const, a property, by a type guard; syntax %s",
+    (isActive) => {
+      expect(shows(files(NARROWED, isActive))).toEqual(NAMES);
+    }
+  );
+
+  it.each([true, false])(
+    "one for the narrowed type itself comes before it: syntax %s",
+    (isActive) => {
+      const text = `type Circle = Extract<Shape, { kind: "circle" }>;
+/** @impl */ const circle: Name<Circle> = { who: () => "circle" };
+void circle;
+const f = (s: Shape): string => (s.kind === "circle" ? s.who() + extend(s).who() : s.who());
+export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
+      expect(shows(files(text, isActive))).toEqual(["circlecircle", "shape square"]);
+    }
+  );
+
+  it.skipIf(!hasBuild)("the same in typesugar check", { timeout: CLI_TIMEOUT }, async () => {
+    const texts: Files = {};
+    const expected: string[] = [];
+    for (const isActive of [true, false]) {
+      const prefix = isActive ? "a-" : "b-";
+      const rename = (t: string): string => t.replaceAll('from "./', `from "./${prefix}`);
+      const narrowed = files(NARROWED, isActive);
+      const main = parts(isActive)["main.ts"];
+      for (const f of ["lib.ts", "syntax.ts"]) texts[prefix + f] = rename(narrowed[f]);
+      const load = (t: string): string =>
+        rename(t).replace('"./syntax.js"', `"./${prefix}syntax.js"`);
+      texts[prefix + "narrowed.ts"] = load(narrowed["main.ts"]);
+      texts[prefix + "parts.ts"] = load(main);
+      const first = main.split("\n").findIndex((l) => l.startsWith("void (()")) + 1;
+      for (let i = 0; i < 2 * PARTS.length; i++)
+        expected.push(`${prefix}parts.ts:${first + i} TS9001`);
+    }
+    const { output } = await project("union", texts).cli("check");
+    const errors = foundLines(output);
+    expect(errors).toEqual(expected.sort());
+  });
+});
+
+describe.skipIf(!hasBuild)("TypeScript knows what a method of the instance that runs gives", () => {
+  const project = cliProjects();
+  const TAGS = [
+    ["bare", "/** @impl */ "],
+    ["long", "/** @impl Join<Money> */ "],
+  ];
+  const join = (tag: string, name: string, sign: string): string =>
+    `${tag}export const ${name}: Join<Money> = {
+  join2: (a, b) => ({ cents: ${sign}(a.cents + b.cents) }),
+  size: (a) => ${sign}a.cents,
+};\n`;
+  const texts: Files = {
+    "tc.ts": `import "typesugar/required";
+/** @typeclass */ export interface Join<A> { join2(a: A, b: A): A; size(a: A): number }
+export interface Money { cents: number }`,
+  };
+  for (const [kind, tag] of TAGS) {
+    texts[`${kind}.ts`] = `import type { Join, Money } from "./tc.js";\n${join(tag, "far", "-")}`;
+    for (const isNear of [true, false]) {
+      const head = `import "typesugar/required";
+import { far } from "./${kind}.js";
+import type { Join, Money } from "./tc.js";
+void far;
+${isNear ? join("/** @impl */ ", "near", "") : ""}const a: Money = { cents: 5 };\n`;
+      const name = `${isNear ? "near" : "alone"}-${kind}`;
+      texts[`good-${name}.ts`] = `${head}const out: number[] = [];
+for (const x of [a, a.join2(a)]) out.push(x.size());
+out.push(...[1, 2].map(() => a.join2(a)).map((m) => m.size()));
+const sum = a.join2(a);
+const f = () => sum;
+export const is = [...out, f().size()];\n`;
+      texts[`bad-${name}.ts`] = `${head}export const s: string = a.size();\na.join2("x");\n`;
+    }
+  }
+  const NAMES = TAGS.flatMap(([kind]) => [`near-${kind}`, `alone-${kind}`]);
+  const lineOf = (file: string, part: string): number =>
+    texts[file].split("\n").findIndex((l) => l.includes(part)) + 1;
+
+  it(
+    "a wrong use is an error, also where a nearer instance runs",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { output } = await project("types", texts).cli("check");
+      const errors = foundLines(output).filter((e) => !e.endsWith("TS9054"));
+      expect(errors).toEqual(
+        NAMES.flatMap((name) => {
+          const file = `bad-${name}.ts`;
+          return [
+            `${file}:${lineOf(file, "= a.size()")} TS2322`,
+            `${file}:${lineOf(file, `"x"`)} TS2345`,
+          ];
+        }).sort()
+      );
+    }
+  );
+
+  it("what follows the call has its methods too, and runs", { timeout: CLI_TIMEOUT }, async () => {
+    const good = Object.fromEntries(Object.entries(texts).filter(([f]) => !f.startsWith("bad-")));
+    good["all.ts"] =
+      NAMES.map((name, i) => `import { is as r${i} } from "./good-${name}.js";\n`).join("") +
+      `console.log(JSON.stringify([${NAMES.map((_, i) => `r${i}`)}]));`;
+    const { cli, dir } = project("follow", good);
+    const { failed, output } = await cli("build");
+    expect(failed, output).toBe(false);
+    const ran = execFileSync(process.execPath, [path.join(dir, "out", "all.js")], {
+      encoding: "utf-8",
+    });
+    const near = [5, 10, 10, 10, 10];
+    const alone = [-5, 10, 10, 10, 10];
+    expect(JSON.parse(ran)).toEqual([near, alone, near, alone]);
+  });
+});
+
+describe("where an error about a method is reported", () => {
+  it("at the call, and not at the comment or the line before it", () => {
+    const files: Files = {
+      "lib.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export interface Dog { bark: string }
+export interface Cat { lives: number }
+export interface Cow { moo: string }
+/** @impl */ export const dog: Name<Dog> = { who: () => "1" };
+/** @impl */ export const some: Name<string | number> = { who: () => "some" };
+/** @impl Name<Cow> */ export const cow: Name<Cow> = { who: () => "far" };`,
+      "two.ts": `import type { Name, Dog } from "./lib.js";
+/** @impl */ export const other: Name<Dog> = { who: () => "2" };`,
+      "main.ts": `${HEAD}import { cow, dog, some, type Cat, type Cow, type Dog, type Name } from "./lib.js";
+import { other } from "./two.js";
+void [cow, dog, other, some];
+/** @impl */ const near: Name<Cow> = { who: () => "near" };
+const d: Dog = { bark: "" }, c: Cat = { lives: 1 }, w: Cow = { moo: "" };
+export const all = [
+  // ambiguous
+  d.who(),
+  // ambiguous
+  extend(d)
+    .who(),
+  // there is none
+  extend(c).who(),
+  // only for a union
+  "x".who(),
+  // only for a union
+  extend("x")
+    .who(),
+  // TS9054
+  w
+    .who(),
+];`,
     };
-    expect(shows(files)).toEqual([2, { kind: "circle", r: 2 }]);
+    const lines = files["main.ts"].split("\n");
+    const after = (comment: string): number[] =>
+      lines.flatMap((l, i) => (l.trim() === `// ${comment}` ? [i + 2] : []));
+    const { located } = transformAll(files);
+    const places = located["main.ts"].map(({ line, message }) => ({ line, message }));
+    const about = (part: string): number[] =>
+      places.filter((p) => p.message.includes(part)).map((p) => p.line);
+    expect(about("TS9052")).toEqual(after("ambiguous"));
+    expect(about("there is no Name instance")).toEqual(after("there is none"));
+    expect(about("Name<string>`")).toEqual(after("only for a union"));
+    expect(about("TS9054")).toEqual(after("TS9054"));
+    expect(places).toHaveLength(6);
   });
 });
 
@@ -598,6 +1025,31 @@ export const is = [
     expect(shows(files(FAR))).toBe("far");
   });
 
+  it("TS9054 beside the error that an instance is only for a part, as for extend", () => {
+    const files: Files = {
+      "name.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export enum Color { Red, Blue }
+export const nameNumber: Name<number> = { who: () => "number" };`,
+      "syntax.ts": `/** @syntax-methods Name */ export const __typesugar_syntax_methods_Name = true;
+export type { Name } from "./name.js";`,
+      "color.ts": `import type { Color, Name } from "./name.js";
+/** @impl */ export const nameColor: Name<Color> = { who: () => "color" };`,
+      "main.ts": `${HEAD}import { nameColor } from "./color.js";
+import type { Name } from "./name.js";
+import "./syntax.js";
+void nameColor;
+export type N = Name<number>;
+const n: number = 1;
+export const is = [
+  n.who(),
+  extend(n).who(),
+];`,
+    };
+    const { located } = transformAll(files);
+    const codes = located["main.ts"].map((d) => `${d.line} ${/TS9\d+/.exec(d.message)?.[0]}`);
+    expect(codes).toEqual(["10 TS9054", "10 TS9001", "11 TS9054", "11 TS9001"]);
+  });
+
   it("the equals of an Ord, for a type that has no Eq", () => {
     const ord = `/** @impl */ export const ordM: Ord<M> = { equals: () => "ord" } as never;`;
     const text = main(`import { ordM, type M } from "./far.js";`, "", "m.equals(m)");
@@ -633,40 +1085,16 @@ export const is = b.show(2);`;
   });
 });
 
-describe("the companion of a type that no import gives a value for", () => {
-  const POINT = (type: string): string => `${HEAD}/** @derive(Show) */
-${type} Point { x: number }
-export const mk = (x: number): Point => ({ x });`;
-  const USES = `const p = mk(1);
-export const is = [summon<Show<typeof p>>().show(p), extend(p).show(), p.show()];`;
-  const main = (imports: string): string =>
-    `${HEAD}import "@typesugar/std/syntax/show";\n${imports}\n${USES}`;
-
-  it.each<[string, Files]>([
-    [
-      "a module that exports only the type",
-      {
-        "point.ts": POINT("export interface"),
-        "index.ts": `export type { Point } from "./point.js";\nexport { mk } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-    [
-      "an interface that is a default export",
-      {
-        "point.ts": POINT("export default interface"),
-        "main.ts": main(`import type P from "./point.js";\nimport { mk } from "./point.js";`),
-      },
-    ],
-    [
-      "that, exported again by another module",
-      {
-        "point.ts": POINT("export default interface"),
-        "index.ts": `export { mk, type default as P } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-  ])("is found for %s", (_name, files) => {
-    expect(shows(files)).toEqual(Array(3).fill("Point(x = 1)"));
+it("the import of a constant without a tag offers no method", () => {
+  const { code } = transformAll({
+    "money.ts": `import type { Show } from "@typesugar/std";
+export interface Money { cents: number }
+export const showMoney: Show<Money> = { show: (m) => "$" + m.cents / 100 };
+`,
+    "main.ts": `import { showMoney, type Money } from "./money.js";
+const price: Money = { cents: 250 };
+export const text = price.show();
+`,
   });
+  expect(code["main.ts"]).toContain("price.show()");
 });

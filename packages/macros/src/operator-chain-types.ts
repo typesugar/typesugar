@@ -17,12 +17,8 @@
  */
 
 import * as ts from "typescript";
-import {
-  isSyntheticNode,
-  type MacroContext,
-  sourceTextOf,
-  type TypeclassRefSet,
-} from "@typesugar/core";
+import type { AskingContext } from "./instance-resolver.js";
+import { isSyntheticNode, sourceTextOf, type TypeclassRefSet } from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { resolveOperatorInstance, type ResolvedInstance } from "./instance-resolver.js";
@@ -156,7 +152,7 @@ function cacheFor(checker: ts.TypeChecker): WeakMap<ts.Node, ts.Type | null> {
  * expression (whose type TypeScript doesn't cache).
  */
 export function rewrittenChainType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -192,7 +188,7 @@ export function rewrittenChainType(
  * for anything else -- the checker's type is the right one there.
  */
 export function rewrittenOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -209,7 +205,7 @@ export function rewrittenOperandType(
  * initializer (following const-to-const aliases a few steps). By symbol.
  */
 function rewrittenConstInitializer(
-  ctx: MacroContext,
+  ctx: AskingContext,
   expr: ts.Expression
 ): ts.Expression | undefined {
   let e = expr;
@@ -240,7 +236,7 @@ function rewrittenConstInitializer(
 
 /** An operand's type in a chain: computed (and cached) for an operator, else {@link chainLeafType}. */
 function chainOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   e: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -257,7 +253,7 @@ function chainOperandType(
  * (`const p = a * b`), that operator's rewritten type.
  */
 function chainLeafType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   leaf: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -281,7 +277,7 @@ function chainLeafType(
 
 /** `node`'s type once rewritten, given its left operand's type `left`; null if it isn't rewritten to one. */
 function chainStepType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   left: ts.Type,
   activated: TypeclassRefSet,
@@ -298,7 +294,7 @@ function chainStepType(
  * contract, CLAUDE.md).
  */
 function rightOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -317,12 +313,22 @@ function rightOperandType(
  * synthetic node is outside the checker's contract (CLAUDE.md): undefined.
  */
 export function declaredOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   operand: ts.Expression,
-  hooks: OperatorChainHooks
+  hooks: Pick<OperatorChainHooks, "warn">
+): ts.Type | undefined {
+  const declared = declaredTypeOf(ctx, operand, hooks);
+  return declared && ctx.typeChecker.getNonNullableType(declared);
+}
+
+/** {@link declaredOperandType}, with null and undefined where it has them. */
+function declaredTypeOf(
+  ctx: AskingContext,
+  operand: ts.Expression,
+  hooks: Pick<OperatorChainHooks, "warn">
 ): ts.Type | undefined {
   let e = operand;
-  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
   const named = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : undefined;
   if (!named || isSyntheticNode(named)) return undefined;
   const checker = ctx.typeChecker;
@@ -332,13 +338,12 @@ export function declaredOperandType(
     if (!sym || !(sym.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) {
       return undefined;
     }
-    const declared = checker.getTypeOfSymbol(sym);
-    return checker.getNonNullableType(declared);
+    return checker.getTypeOfSymbol(sym);
   } catch (error) {
     hooks.warn(
       operand,
-      `typesugar could not read the declared type of '${sourceTextOf(e)}' for an operator ` +
-        `rewrite (${error}); its narrowed type is used.`
+      `typesugar could not read the declared type of '${sourceTextOf(e)}' (${error}); ` +
+        `its narrowed type is used.`
     );
     return undefined;
   }
@@ -357,7 +362,7 @@ export function declaredOperandType(
  * rewrite and the diagnostic filter, so both try the same types.
  */
 export function declaredDispatchTypes(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   leftType: ts.Type,
   rightType: ts.Type,
@@ -374,21 +379,49 @@ export function declaredDispatchTypes(
     ) {
       continue;
     }
-    let bothFit = false;
-    try {
-      bothFit =
-        ctx.typeChecker.isTypeAssignableTo(leftType, declared) &&
-        ctx.typeChecker.isTypeAssignableTo(rightType, declared);
-    } catch (error) {
-      hooks.warn(
-        node,
-        `typesugar could not check whether the operands of '${node.operatorToken.getText()}' fit ` +
-          `'${ctx.typeChecker.typeToString(declared)}' (${error}); its instance was not tried.`
-      );
-    }
-    if (bothFit) types.push(declared);
+    if (allFit(ctx, [leftType, rightType], declared, node, hooks)) types.push(declared);
   }
   return types;
+}
+
+/** Can a value of each of the `types` be one of the type `declared`? */
+function allFit(
+  ctx: AskingContext,
+  types: readonly ts.Type[],
+  declared: ts.Type,
+  at: ts.Node,
+  hooks: Pick<OperatorChainHooks, "warn">
+): boolean {
+  const { typeChecker: checker } = ctx;
+  try {
+    return types.every((type) => checker.isTypeAssignableTo(type, declared));
+  } catch (error) {
+    hooks.warn(
+      at,
+      `typesugar could not check whether '${sourceTextOf(at)}' fits ` +
+        `'${checker.typeToString(declared)}' (${error}); its instance was not tried.`
+    );
+    return false;
+  }
+}
+
+/**
+ * The declared types to try for a method of `receiver`, whose type here is `type`, when that has
+ * no instance: as {@link declaredDispatchTypes} for an operand. There is no second operand that a
+ * primitive could be wrong for, so a `string | number` counts too. One that can be null or
+ * undefined is tried without those first, and then as it is declared.
+ */
+export function declaredReceiverTypes(
+  ctx: AskingContext,
+  receiver: ts.Expression,
+  type: ts.Type,
+  hooks: Pick<OperatorChainHooks, "warn">
+): ts.Type[] {
+  const whole = declaredTypeOf(ctx, receiver, hooks);
+  if (!whole || whole.flags & ts.TypeFlags.Any) return [];
+  const types = new Set([ctx.typeChecker.getNonNullableType(whole), whole]);
+  types.delete(type);
+  return [...types].filter((declared) => allFit(ctx, [type], declared, receiver, hooks));
 }
 
 /**
@@ -402,7 +435,7 @@ export function declaredDispatchTypes(
  * decision, without its diagnostics.
  */
 function operatorRewriteStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   left: ts.Type,
   activated: TypeclassRefSet,
@@ -497,7 +530,7 @@ interface OperatorRewriteStep {
  * else `true`; `undefined` when the operator stays native.
  */
 export function operatorRewriteResult(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -521,7 +554,7 @@ export function operatorRewriteResult(
  * type parameter's dictionary for an activated one-parameter `@op`).
  */
 export function dictionaryOperatorDispatch(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -557,7 +590,7 @@ export function dictionaryOperatorDispatch(
  * concrete one.
  */
 export function operatorRewriteKind(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -583,7 +616,7 @@ export interface TypeclassOperator {
  * can't. It says nothing of an operator that no typeclass has.
  */
 export function operandsOfTypeclass(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -626,7 +659,7 @@ export function operandsOfTypeclass(
 
 /** Does `type`, by its declaration, derive a typeclass of `candidates`? By identity (PEP-060 item 13). */
 export function isDerivedFor(
-  { typeChecker, program }: Pick<MacroContext, "typeChecker" | "program">,
+  { typeChecker, program }: Pick<AskingContext, "typeChecker" | "program">,
   type: ts.Type,
   candidates: readonly { readonly typeclass: TypeclassRef }[],
   onFailure: (error: unknown) => void
@@ -641,7 +674,7 @@ export function isDerivedFor(
 
 /** {@link binaryOperatorStep} for `-v`: as `tryRewriteTypeclassUnaryOperator` decides. */
 function unaryOperatorStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -689,7 +722,7 @@ function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
 
 /** {@link operatorRewriteResult}'s decision, with the method and instance. */
 function binaryOperatorStep(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -700,7 +733,7 @@ function binaryOperatorStep(
 
 /** The type that the binary operator `node` dispatches on, if it can: the left operand's, as rewritten. */
 function leftOperandType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks

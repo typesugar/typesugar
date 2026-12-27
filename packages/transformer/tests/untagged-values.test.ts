@@ -3,9 +3,8 @@
  * the way out (PEP-073, "Moving to the tag").
  */
 import { describe, expect, it } from "vitest";
-import { transformAll, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL as EQ, saidIn, type Files } from "./external-types-harness.js";
 
-const EQ = "{ equals: () => true, notEquals: () => false }";
 const HEAD = `import { derive, derived, implicit, summon } from "typesugar";
 import type { Eq } from "@typesugar/std";
 interface Item { name: string; run: () => void }
@@ -14,7 +13,7 @@ export { derive, derived, implicit, summon };
 
 /** What is said of `code` in `main.ts`. */
 function said(code: string, others: Files = {}): string[] {
-  return transformAll({ ...others, "main.ts": HEAD + code }, ["main.ts"]).diagnostics["main.ts"];
+  return saidIn({ ...others, "main.ts": HEAD + code }, ["main.ts"]);
 }
 
 const pack = (name: string, version: string, text: string): Files => ({

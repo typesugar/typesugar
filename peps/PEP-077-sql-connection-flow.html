@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-077 sql connection: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-077: from a query to the driver's own client</h1>
+      <p>
+        What a program passes through when it runs. Click a box to compare today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, unchanged</span
+        ><span style="background: var(--w3)">Wave 1</span
+        ><span style="background: var(--w1)">Wave 2</span
+        ><span style="background: var(--w4)">Wave 3</span
+        ><span style="background: var(--w2)">Wave 4</span
+        ><span style="background: var(--w5)">Deprecated in Wave 1</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 640"
+        role="img"
+        aria-label="Flow from a query and a driver's client, through ConnectionIO and Transactor, to the Connection instance that runs each statement, and back through Get to a typed value"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "write",
+          x: 20,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w2",
+          title: "sql`…` with values",
+          tag: "Put turns a Money into a column value",
+          wave: "Wave 4 (M)",
+          today:
+            "<code>Put</code>'s documented instances aren't found by <code>summon</code>, and <code>@derive(Write)</code> refuses a field such as <code>Money</code>.",
+          prop: "The instances have a tag, and the derives take a field of any type with an instance.",
+          inputs: "SQL text and values.",
+          outputs: "A fragment: text and parameters apart.",
+          decisions:
+            "Dean's: delete the older copy of the typeclasses and the <code>Simple*</code> API?",
+          checks: "<code>summon&lt;Put&lt;string&gt;&gt;()</code> gives <code>Put.string</code>.",
+        },
+        {
+          id: "queryable",
+          x: 310,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w1",
+          title: "A Kysely or Drizzle query",
+          tag: "Queryable gives its SQL",
+          wave: "Wave 2 (S)",
+          today:
+            "<code>Queryable.execute(query, conn)</code> runs the query itself, so an instance has to know the driver too.",
+          prop: "<code>Queryable.toSql(query)</code> gives the SQL and the parameters. The connection runs them.",
+          inputs: "A compiled query.",
+          outputs: "SQL and parameters.",
+          decisions:
+            "For the compiled query, not the builder, whose types can't have a generic instance.",
+          checks: "Kysely and Drizzle queries, run on SQLite.",
+        },
+        {
+          id: "program",
+          x: 165,
+          y: 130,
+          w: 250,
+          h: 54,
+          fill: "--today",
+          title: "ConnectionIO",
+          tag: "a program: nothing has run yet",
+          wave: "Unchanged",
+          today: "Queries and updates chained with <code>flatMap</code> or <code>seq:</code>.",
+          prop: "The same.",
+          inputs: "Queries, updates, nested <code>transact()</code>.",
+          outputs: "A description of what to do.",
+          decisions: "None.",
+          checks: "The existing tests.",
+        },
+        {
+          id: "client",
+          x: 600,
+          y: 130,
+          w: 250,
+          h: 54,
+          fill: "--w4",
+          title: "Transactor.fromPool(pool)",
+          tag: "or fromConnection(client)",
+          wave: "Wave 3 (S); with the instance by hand in Wave 1",
+          today: "Takes an adapter that each project writes, and the dialect as an option.",
+          prop: "Takes the driver's own pool or client. The instance is found through the import of <code>@typesugar/sql/pg</code>.",
+          inputs: "A <code>pg.Pool</code>, a <code>Database</code>, and so on.",
+          outputs: "A <code>Transactor</code>.",
+          decisions:
+            "A pool and a connection have a typeclass each, so mixing them up doesn't build.",
+          checks:
+            "Needs PEP-076: a published function's <code>= implicit()</code> parameter isn't filled in today.",
+        },
+        {
+          id: "take",
+          x: 310,
+          y: 245,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "Take one connection",
+          tag: "lent by the pool, or wait for a turn",
+          wave: "Wave 1 (M)",
+          today:
+            "A pool lends one. On a single connection, programs that run at once share a transaction, and one can undo what the other wrote.",
+          prop: "A pool lends one. On a single connection, programs run one after the other.",
+          inputs: "The program, the pool or client.",
+          outputs: "A connection that no other program uses until the end.",
+          decisions: "A program that waits for another one on the same connection waits forever.",
+          checks: "Three programs at once on every driver: only the failed one's rows are gone.",
+        },
+        {
+          id: "render",
+          x: 310,
+          y: 350,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "Write the SQL",
+          tag: "$1 or ?, by the instance's dialect",
+          wave: "Wave 1 (M)",
+          today: "By the <code>dialect</code> option; Postgres if it is forgotten.",
+          prop: "By <code>Connection.dialect</code>. <code>dialect.ts</code> is unchanged.",
+          inputs: "A fragment.",
+          outputs: "SQL text and a list of values.",
+          decisions: "None.",
+          checks: "The same program on Postgres and SQLite.",
+        },
+        {
+          id: "run",
+          x: 310,
+          y: 455,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "Connection.run",
+          tag: "each statement, BEGIN and COMMIT too",
+          wave: "Wave 1 (M)",
+          today:
+            "Six methods, written by hand: <code>query</code>, <code>execute</code>, <code>begin</code>, <code>commit</code>, <code>rollback</code>, <code>savepoint</code>.",
+          prop: "One method. It hands the SQL to the driver, converts values the driver refuses, and gives rows and a count.",
+          inputs: "The client, SQL, values.",
+          outputs: "<code>{ rows, rowCount }</code>, or a promise of it.",
+          decisions:
+            "Written for <code>Promise</code>. Any other effect would cost <code>pg</code>'s users written-out type arguments.",
+          checks:
+            "pg on PGlite, PGlite, better-sqlite3, node:sqlite. mysql2 only against a stand-in.",
+        },
+        {
+          id: "old",
+          x: 600,
+          y: 350,
+          w: 250,
+          h: 54,
+          fill: "--w5",
+          title: "DbConnection",
+          tag: "the hand-written adapter",
+          wave: "Deprecated in Wave 1, gone in 0.7.0",
+          today: "About 15 lines in every project.",
+          prop: "Still runs, with a deprecation that says what to write.",
+          inputs: "None.",
+          outputs: "None.",
+          decisions: "No automatic fix: the client is hidden in the adapter's body.",
+          checks: "The tests of today's API pass unchanged.",
+        },
+        {
+          id: "read",
+          x: 20,
+          y: 560,
+          w: 250,
+          h: 54,
+          fill: "--w2",
+          title: "A typed value",
+          tag: "Read and Get decode each row",
+          wave: "Wave 4 (M)",
+          today: "<code>Read</code> decodes a row, with <code>Get</code> for each column.",
+          prop: "The same, and <code>@derive(Read)</code> takes a field of any type that has a <code>Get</code>.",
+          inputs: "Rows by column name.",
+          outputs: "A <code>User</code>.",
+          decisions: "None.",
+          checks:
+            "<code>1</code> from SQLite and <code>true</code> from Postgres both read as <code>true</code>.",
+        },
+        {
+          id: "back",
+          x: 600,
+          y: 560,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "Give the connection back",
+          tag: "or close it, if ROLLBACK failed",
+          wave: "Wave 1 (M)",
+          today: "Given back even if its transaction is still open.",
+          prop: "<code>release(broken)</code> tells the pool to close it.",
+          inputs: "How the program ended.",
+          outputs: "A connection for the next program.",
+          decisions: "None.",
+          checks:
+            "A pool of one goes on after a failed program, and closes a connection whose <code>ROLLBACK</code> was refused.",
+        },
+      ];
+      const E = [
+        ["write", "program"],
+        ["queryable", "program"],
+        ["program", "take"],
+        ["take", "render"],
+        ["render", "run"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M725,184 V272 H564");
+      side("M600,377 H580 V482 H564", true);
+      label(608, 425, "until 0.7.0");
+      side("M400,509 V587 H274");
+      label(290, 580, "rows");
+      side("M470,509 V587 H596");
+      label(480, 580, "at the end");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("run");
+    </script>
+  </body>
+</html>

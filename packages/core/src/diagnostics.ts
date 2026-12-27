@@ -312,8 +312,10 @@ Possible causes:
    A note names it
 3. There is an instance for the container, but none for what is in it:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
-4. Auto-derivation failed (e.g., a field lacks a required instance)
-5. The type is opaque or from a library without typeclass support
+4. There is an instance only for a union that the type is a part of:
+   \`Eq<string | number>\` isn't an \`Eq<string>\`
+5. Auto-derivation failed (e.g., a field lacks a required instance)
+6. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
@@ -1801,8 +1803,9 @@ Reasons:
   instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
   reported outside a function, where it runs once.
-- The function is imported: only a function declared in the same file is
-  specialized, since its body could use helpers private to its own module.
+- The function is declared in another file: only a function of the file with
+  the call is specialized, since its body could use helpers private to its
+  own module.
 - The call is written as a method (xs.sortedBy(numberOrd), an extension). For a
   hot path, declare the function in the same file and call it:
   sortedBy(xs, numberOrd).

@@ -30,27 +30,29 @@ import {
   linkedType,
   type ChainLink,
   type MacroDefinition,
-  type MacroContext,
+  type OfferedMethod,
   type RawSourceMap,
   skipNonNull,
-  type StandaloneExtensionInfo,
+  aliased,
+  notedFor,
+  type Noted,
 } from "@typesugar/core";
 import {
-  activatedMethodTypeclasses,
+  type AskingContext,
   askingContext,
   assignedType,
   chooseExtensionMatch,
+  constantForMethod,
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
   extensionCallsOf,
-  importClauseBindings,
   isMethodCall,
-  isOfferedInstance,
-  localExtensionDeclarations,
+  mayHaveExtensionNamed,
   mayRunImplicit,
   type MethodCall,
   operatorActivation,
+  type Receiver,
 } from "@typesugar/macros";
 import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
@@ -69,6 +71,8 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
+  /** For an instance, whose method an import offers. */
+  readonly offers?: OfferedMethod;
 }
 
 type Answer =
@@ -128,7 +132,11 @@ export class FunctionCalls {
     const found = new Map<ts.SourceFile, WrittenFile>();
     for (const { known, calls, search } of this.searchesIn(program)) {
       const written = calls.next(search);
-      if (!written) continue;
+      if (!written) {
+        const hasNone = calls.hasNone && !search.lacksImport;
+        if (hasNone) noCallsIn(program, search.file).last = true;
+        continue;
+      }
       known.before = known.text;
       known.text = written.source;
       found.set(search.file, written);
@@ -155,6 +163,8 @@ export class FunctionCalls {
     const searches: { known: KnownFile; calls: CallsOfFile; search: CallSearch }[] = [];
     for (const file of program.getSourceFiles()) {
       if (!this.isProjectFile(file)) continue;
+      const kept = noCallsIn(program, file);
+      if (kept.last) continue;
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -168,10 +178,19 @@ export class FunctionCalls {
       }
       const { calls } = known;
       if (calls) searches.push({ known, calls, search: calls.searchIn(program, file) });
+      else kept.last = true;
     }
     return searches;
   }
 }
+
+/**
+ * Has `file` no call of an extension? What its calls are comes from the types that it can see, so
+ * that is so after an edit that it can't see too. Which module exports the function of an `@opaque`
+ * type does not: that isn't kept ({@link CallSearch.lacksImport}).
+ */
+const noCallsIn = (program: ts.Program, file: ts.SourceFile): Noted<true> =>
+  notedFor<true>(program)("no calls of extensions", file.fileName);
 
 /** The start of a chain, and what tells it from another. */
 interface Start {
@@ -208,6 +227,10 @@ class CallsOfFile {
     return new CallSearch(program, file, this.bindings);
   }
 
+  get hasNone(): boolean {
+    return this.callees.size === 0;
+  }
+
   next(search: CallSearch): WrittenFile | undefined {
     const isChanged = [this.findCallees(search), this.findStarts(search)].includes(true);
     if (isChanged) {
@@ -220,6 +243,11 @@ class CallsOfFile {
       recordWrittenCalls(search.file, {
         qualifiers: new Set(qualifiers),
         chains: this.text.chains,
+        offered: new Map(
+          [...this.callees].flatMap(([call, { offers }]) =>
+            offers ? [[this.text.nameOf(call), offers]] : []
+          )
+        ),
         source: this.base.text,
         rangeOf: (start, end) => this.text.rangeOf(start, end),
       });
@@ -238,8 +266,14 @@ class CallsOfFile {
         ? search.calleeOfWritten(node, call.expression.name.text)
         : search.calleeOf(node as MethodCall);
       if (answer === "unknown") continue;
-      const after = answer === "none" ? undefined : answer;
-      if (after?.root === before?.root && after?.member === before?.member) continue;
+      // `{ Money.Join }` can't be handed along in the start of a chain (chain-start.ts).
+      const isLeft = answer !== "none" && answer.root.includes(".") && isOptionalLink(call);
+      const after = answer === "none" || isLeft ? undefined : answer;
+      if (after?.root === before?.root && after?.member === before?.member) {
+        // What it says of the instance is of this program.
+        if (after) this.callees.set(call, after);
+        continue;
+      }
       this.count(call);
       // One that goes on changing is left as it is, and the transformer says what is wrong with it.
       if (after && this.canChange(call)) this.callees.set(call, after);
@@ -368,29 +402,15 @@ function extensionNames(
   file: ts.SourceFile,
   named: ReadonlyMap<string, unknown>
 ): ReadonlySet<string> {
-  const checker = program.getTypeChecker();
-  const names = new Set<string>();
-  const add = (name: string, type: ts.Type | undefined): void => {
-    if (type && type.getCallSignatures().length > 0) names.add(name);
-  };
-  const addValue = (name: ts.Identifier): void => {
-    const symbol = checker.getSymbolAtLocation(name);
-    if (!symbol) return;
-    const type = checker.getTypeOfSymbolAtLocation(symbol, name);
-    if (named.has(name.text)) add(name.text, type);
-    for (const method of named.keys()) {
-      const member = type.getProperty(method);
-      if (member) add(method, checker.getTypeOfSymbolAtLocation(member, name));
-    }
-  };
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    if (statement.importClause) importClauseBindings(statement.importClause).forEach(addValue);
-  }
-  for (const { name } of localExtensionDeclarations(file)) addValue(name);
+  const env = { checker: program.getTypeChecker(), program };
+  const names = new Set(
+    [...named.keys()].filter((method) => mayHaveExtensionNamed(file, method, env))
+  );
   for (const entry of programTypeRewrites({ program })) {
     for (const [method, companion] of entry.methods ?? []) {
-      if (named.has(method)) add(method, companionType(program, entry, companion));
+      if (!named.has(method) || names.has(method)) continue;
+      const type = companionType(program, entry, companion);
+      if (type && type.getCallSignatures().length > 0) names.add(method);
     }
   }
   return names;
@@ -401,7 +421,9 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
-  private asking: MacroContext | undefined;
+  private asking: AskingContext | undefined;
+  /** Was there a method of an `@opaque` type whose function no module was found to import from? */
+  lacksImport = false;
 
   constructor(
     readonly program: ts.Program,
@@ -487,18 +509,48 @@ class CallSearch {
     // An import's member called on that import itself.
     if (!own.match && ts.isIdentifier(receiver) && receiver.text === ext.qualifier)
       return undefined;
-    // Another instance than the import that offers the method: the transformer calls that one.
-    if (ext.offers && !this.isOffered(ext, type, call.at)) return undefined;
-    const { qualifier } = ext;
+    const { qualifier, offers } = ext;
+    if (offers) {
+      const root = this.nameOffered(offers, { type, expression: receiver }, call);
+      return root === undefined ? undefined : { root, member: call.method, offers };
+    }
     return qualifier === undefined
       ? { root: call.method }
       : { root: qualifier, member: call.method };
   }
 
-  private isOffered(ext: StandaloneExtensionInfo, type: ts.Type, at: ts.Node): boolean {
+  /**
+   * How to write the instance whose method is called where an import offers it: that import, or
+   * another constant that is nearer. TypeScript then knows what the call gives. One that a function
+   * makes, or that a `@derive` of the program does, is for the transformer to write.
+   */
+  private nameOffered(
+    offers: OfferedMethod,
+    receiver: Receiver,
+    { method, at }: ExtensionCallSite
+  ): string | undefined {
     const { program, file } = this;
-    this.asking ??= askingContext(program, file);
-    return isOfferedInstance(this.asking, ext, type, at, activatedMethodTypeclasses(program, file));
+    const ctx = (this.asking ??= askingContext(program, file));
+    const constant = constantForMethod(ctx, { method, receiver, at, offers });
+    if (!constant) return undefined;
+    const { source, localName, exportName, importSpecifier, typeOnlyImport } = constant;
+    const isImport = source === "explicit-import" && localName && !typeOnlyImport;
+    const name = isImport ? localName : source === "local-scope" ? exportName : undefined;
+    if (name !== undefined && this.isValueAt(name, constant.origin, at)) return name;
+    if (source === "local-scope" || !importSpecifier || exportName === "default") return undefined;
+    const [base, ...rest] = exportName.split(".");
+    return [this.bindings().ensureImport(base, importSpecifier).text, ...rest].join(".");
+  }
+
+  /** Is `name` (`near`, `Money.Join`) the value that `origin` declares, where it is used `at`? */
+  private isValueAt(name: string, origin: ts.Node | undefined, at: ts.Node): boolean {
+    const { checker } = this;
+    const [base, ...rest] = name.split(".");
+    let symbol = aliased(checker, checker.resolveName(base, at, ts.SymbolFlags.Value, false));
+    for (const part of rest) {
+      symbol = symbol && checker.getTypeOfSymbol(symbol).getProperty(part);
+    }
+    return !!symbol?.declarations?.some((d) => d === origin);
   }
 
   /** "none" for a method of an `@opaque` type that the transformer makes the call of itself. */
@@ -512,7 +564,9 @@ class CallSearch {
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
     if (!signatures.some((signature) => mayRunImplicit(checker, signature))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
-    return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
+    if (module) return { root: this.bindings().ensureImport(name, module).text };
+    this.lacksImport = true;
+    return "none";
   }
 }
 

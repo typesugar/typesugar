@@ -45,7 +45,7 @@ import {
   isLinkedSource,
   isProjectSource,
 } from "@typesugar/core";
-import { declaresForOthers, filesForAll, namedInComments } from "./module-graph.js";
+import { declaresForOthers, filesForAll, moduleGraphOf } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -149,7 +149,7 @@ export class CrossFileEmitter {
    *   anything.
    */
   emit(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     emit: EmitFile,
     mayBeRestored: boolean,
     expand?: (file: ts.SourceFile) => void
@@ -161,14 +161,13 @@ export class CrossFileEmitter {
       return result;
     };
     const first = emitAndNote();
-    const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const writesNoCode = options.noEmit === true || options.emitDeclarationOnly === true;
     const isUnknown = mayBeRestored && !this.last;
     const onlyExpanded = (file: ts.SourceFile): boolean =>
       expand !== undefined && (writesNoCode || isLinkedSource(program, file));
     const results = [first];
-    this.renew(builder, { isAlone: onlyExpanded, isUnknown }, (file) => {
+    this.renew(program, { isAlone: onlyExpanded, isUnknown }, (file) => {
       if (onlyExpanded(file)) expand!(file);
       else results.push(emit(file));
     });
@@ -185,24 +184,29 @@ export class CrossFileEmitter {
    *   made can hold a copy of a function's body, so it rests on any text that the file imports.
    */
   expand(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     expand: (file: ts.SourceFile) => void,
     isExpanded: (file: ts.SourceFile) => boolean
   ): void {
     this.emitted.clear();
-    this.renew(builder, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+    this.renew(program, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+  }
+
+  /** After a round that didn't finish: the next one has every file again. */
+  forget(): void {
+    this.last = undefined;
+    this.inferred.clear();
   }
 
   /** Has `again` expand each file that wasn't in this round, and may be out of date. */
   private renew(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     how: Staleness & { readonly isUnknown: boolean },
     again: (file: ts.SourceFile) => void
   ): void {
-    const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
-    const isStale = this.staleness(builder, files, options, how);
+    const isStale = this.staleness(program, files, options, how);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
@@ -222,13 +226,12 @@ export class CrossFileEmitter {
    * The builder doesn't pick a file for which `isAlone`, so an edit makes that one stale too.
    */
   private staleness(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     files: ReadonlyMap<string, ts.SourceFile>,
     options: ts.CompilerOptions,
     { isAlone, isExpanded }: Staleness
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
-    const program = builder.getProgram();
     const before = this.last.files;
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, stated } = changes;
@@ -241,19 +244,15 @@ export class CrossFileEmitter {
       ) ||
       (typed.size > 0 && [...filesForAll(program)].some((f) => typed.has(f.fileName)));
 
+    const graph = moduleGraphOf(program);
     const behind = new Map<string, ReadonlySet<string>>();
     /** Everything `name` imports or names in a comment, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
-      const known = behind.get(name);
-      if (known) return known;
-      const found = new Set(builder.getAllDependencies(files.get(name)!));
-      for (const from of found) {
-        const file = files.get(from);
-        for (const to of file ? namedInComments(program, file) : []) {
-          builder.getAllDependencies(to).forEach((f) => found.add(f));
-        }
+      let found = behind.get(name);
+      if (!found) {
+        const seen = [...graph.behind(files.get(name)!)];
+        behind.set(name, (found = new Set(seen.map((f) => f.fileName))));
       }
-      behind.set(name, found);
       return found;
     };
     const erased = new Set(
@@ -273,7 +272,7 @@ export class CrossFileEmitter {
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.
       const isNew = (name: string): boolean => !before.has(name) && (!name || files.has(name));
-      if (some(reads.packages, { has: isNew })) return true;
+      if ([...reads.packages].some(isNew)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (
@@ -306,7 +305,7 @@ export class CrossFileEmitter {
   }
 }
 
-function some(names: ReadonlySet<string>, within: Pick<ReadonlySet<string>, "has">): boolean {
+function some(names: ReadonlySet<string>, within: ReadonlySet<string>): boolean {
   for (const name of names) if (within.has(name)) return true;
   return false;
 }

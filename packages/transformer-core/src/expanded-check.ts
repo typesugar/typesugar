@@ -27,8 +27,9 @@
  *    is computed on the text as written. A directive that accepted a macro's
  *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
- *    source as written uses (resolved through A's checker), and for one
- *    that the source doesn't have: a macro declares it.
+ *    source as written uses (resolved through A's checker), and for one that
+ *    the source doesn't have, a macro's own: B can have the macro's call where
+ *    the JavaScript has its expansion (core's `checkAsWritten`).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics. Where
  *    the project's own TypeScript makes B, a file the macros left alone has its
  *    syntax errors from there: it can know syntax that TypeScript 6 doesn't.
@@ -59,6 +60,7 @@ import {
   isOwnSourceFile,
   isSyntheticNode,
   isUnchecked,
+  type Keep,
   lineCoveredBy,
   parseAsWritten,
   preservesConstEnums,
@@ -66,6 +68,7 @@ import {
   usedDirectivesIn,
   writeOf,
   type RawSourceMap,
+  keepFor,
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
@@ -92,7 +95,8 @@ export interface ExpandedCheckFile {
   /**
    * `"written"`: `map` goes straight to the text as written (the unplugin
    * pipeline's composed map), not to A's text; the policies that read A at
-   * a position (2's invocation spans, 3, 5, 8) are skipped for this file.
+   * a position (2's invocation spans, 3, 8, and 5 but for added imports) are
+   * skipped for this file.
    */
   readonly mapsTo?: "program" | "written";
 }
@@ -774,7 +778,7 @@ export function checkExpandedProgram(
   };
   const discarded = isPartial
     ? new Map<string, DiscardedSpan[]>()
-    : discardedSpans(A, params, key, fileMapOf, writtenIdentifier);
+    : discardedSpans(A, params, key, fileMapOf, writtenIdentifier, keepFor(B));
   const discardedDiagnostics: Array<{ d: ts.Diagnostic; k: string; span: DiscardedSpan }> = [];
   /**
    * Policy 4 for discarded code: A applied its own directives there, so a
@@ -951,18 +955,13 @@ export function checkExpandedProgram(
       continue;
     }
 
-    // Policy 5: a binding that the source doesn't have, `destructurePoint`.
-    if (UNUSED_BINDING_CODES.has(d.code)) {
-      const id = nodesAt(d.file, d.start).at(-1);
-      if (
-        id &&
-        ts.isIdentifier(id) &&
-        nameAt(targetText, placed.start) !== id.text &&
-        !namesBoundIn(aFile).has(id.text)
-      ) {
-        dropped.push({ diagnostic: d, reason: "unused-binding-of-a-macro" });
-        continue;
-      }
+    // Policy 5: a binding that the source doesn't have, `destructurePoint` or an added import.
+    if (
+      UNUSED_BINDING_CODES.has(d.code) &&
+      isBoundByMacro(d.file, d.start, aFile, nameAt(targetText, placed.start))
+    ) {
+      dropped.push({ diagnostic: d, reason: "unused-binding-of-a-macro" });
+      continue;
     }
 
     let aDiag: ts.Diagnostic;
@@ -1454,6 +1453,22 @@ function importDeclarationStartingAt(
   return st && ts.isImportDeclaration(st) ? st : undefined;
 }
 
+/**
+ * Is what B says is unused at `pos` of its text a macro's? The source as written binds no such name
+ * then, and doesn't have it in that place either (`written`: a pattern of `match` makes bindings).
+ */
+function isBoundByMacro(
+  bFile: ts.SourceFile,
+  pos: number,
+  aFile: ts.SourceFile,
+  written: string | undefined
+): boolean {
+  const added = importDeclarationStartingAt(bFile, pos);
+  const names = added ? importBindingNames(added) : nodesAt(bFile, pos).slice(-1);
+  const isOwn = ({ text }: ts.Identifier) => text === written || namesBoundIn(aFile).has(text);
+  return names.length > 0 && names.every((n) => ts.isIdentifier(n) && !isOwn(n));
+}
+
 /** The names an import declaration binds. */
 function importBindingNames(decl: ts.ImportDeclaration): ts.Identifier[] {
   const clause = decl.importClause;
@@ -1732,7 +1747,8 @@ function discardedSpans(
   params: CheckExpandedProgramParams,
   key: (f: string) => string,
   fileMapOf: (k: string, targetText: string) => FileMap | null,
-  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean
+  writtenIdentifier: (aFile: ts.SourceFile, id: ts.Identifier) => boolean,
+  keep: Keep
 ): Map<string, DiscardedSpan[]> {
   const out = new Map<string, DiscardedSpan[]>();
   for (const sf of A.getSourceFiles()) {
@@ -1741,8 +1757,14 @@ function discardedSpans(
     const entry = params.expanded.get(k);
     if (!entry || entry.mapsTo === "written") continue;
     if (params.files && !params.files.has(k)) continue;
+    const found = keep("discarded code", sf.fileName, () => spansIn(sf, k, entry));
+    if (found.length > 0) out.set(k, found);
+  }
+  return out;
+
+  function spansIn(sf: ts.SourceFile, k: string, entry: ExpandedCheckFile): DiscardedSpan[] {
     const fm = fileMapOf(k, sf.text);
-    if (!fm) continue;
+    if (!fm) return [];
     const origins = entry.origins?.() ?? [];
     const spanOf = (o: { start: number; end: number }): string => `${o.start}:${o.end}`;
     const invocationStarts = new Set(origins.map(spanOf));
@@ -1813,7 +1835,6 @@ function discardedSpans(
       n.forEachChild(visit);
     };
     visit(sf);
-    if (spans.length > 0) out.set(k, spans);
+    return spans;
   }
-  return out;
 }

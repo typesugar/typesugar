@@ -17,6 +17,7 @@ import { removeRequiredGuard } from "./required-guard.js";
 
 import {
   hasImplicitParams,
+  implTagOf,
   transformImplicitsCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
@@ -68,7 +69,8 @@ import {
 } from "./label-activation.js";
 
 import {
-  isDirective,
+  endOfImports,
+  prologueLength,
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
@@ -149,7 +151,10 @@ import {
 import { chainsOf } from "./optional-chain.js";
 import { writtenCallsOf } from "./written-calls.js";
 
-import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import {
+  reportWrittenMethod,
+  tryResolveTypeclassMethod as tryResolveTypeclassMethodFn,
+} from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
@@ -1460,26 +1465,7 @@ class MacroTransformer {
         : [];
 
       if (pendingImports.length > 0 || hoistedDecls.length > 0) {
-        // Insert after the leading directive prologue ("use client", "use strict":
-        // a directive that is no longer first is ignored) and the leading imports.
-        let insertIndex = 0;
-        while (
-          insertIndex < cleanedStatements.length &&
-          isDirective(cleanedStatements[insertIndex])
-        ) {
-          insertIndex++;
-        }
-        for (let i = insertIndex; i < cleanedStatements.length; i++) {
-          if (
-            ts.isImportDeclaration(cleanedStatements[i]) ||
-            // placeholder carrying a removed macro import's comments
-            cleanedStatements[i].kind === ts.SyntaxKind.NotEmittedStatement
-          ) {
-            insertIndex = i + 1;
-          } else {
-            break;
-          }
-        }
+        const insertIndex = endOfImports(cleanedStatements);
 
         const leading = cleanedStatements.slice(0, insertIndex);
         // A package can't import this project's files, so it is loaded in full before any of
@@ -1518,13 +1504,7 @@ class MacroTransformer {
       cleanedStatements = this.insertModuleAliases(cleanedStatements, isReferenced);
     } else if (onceDeclared.length > 0) {
       // Keep a function body's own "use strict" prologue first.
-      let prologueEnd = 0;
-      while (
-        prologueEnd < cleanedStatements.length &&
-        isDirective(cleanedStatements[prologueEnd])
-      ) {
-        prologueEnd++;
-      }
+      const prologueEnd = prologueLength(cleanedStatements);
       cleanedStatements = [
         ...cleanedStatements.slice(0, prologueEnd),
         ...onceDeclared,
@@ -1620,6 +1600,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node)) {
+      reportWrittenMethod(this.ctx, node);
       const result = this.tryExpandExpressionMacro(node);
       if (result !== undefined) {
         return result;
@@ -2120,9 +2101,7 @@ class MacroTransformer {
         isExpanded(init, visited.declarationList.declarations[i]?.initializer)
       );
     });
-    const hasTag = () =>
-      ts.getJSDocTags(node).some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
-    if (!isDerived || visited === node || hasTag()) return;
+    if (!isDerived || visited === node || implTagOf(node)) return;
     const { text } = this.ctx.sourceFile;
     const comments = ts.getLeadingCommentRanges(text, node.pos) ?? [];
     const last = comments.at(-1);
@@ -2167,7 +2146,6 @@ class MacroTransformer {
           macroName = node.expression.name.text;
           identNode = node.expression.name;
         } else {
-          if (this.isMissingMemberOfValue(node.expression)) return undefined;
           macroName = node.expression.name.text;
           identNode = node.expression;
         }
@@ -2474,35 +2452,6 @@ class MacroTransformer {
     }
   }
 
-  /**
-   * `value.name(...)` where `value` is a value (not a namespace or module
-   * import) whose type has no member `name`: never a macro call. The checker
-   * has no symbol for a missing member, and macro resolution then falls back
-   * to the NAME, so with `match` imported, `shape.match({...})` was expanded
-   * as the `match` macro with `shape.match(...)` as its call (neverthrow case
-   * study F12). Left alone, the call is an extension call or the checker's
-   * "property does not exist". A namespace receiver (`std.match(x)`) and a
-   * receiver the checker can't see keep the name-based resolution.
-   */
-  private isMissingMemberOfValue(access: ts.PropertyAccessExpression): boolean {
-    if (isSyntheticNode(access) || !isNodeInProgram(this.ctx.program, access)) return false;
-    const checker = this.ctx.typeChecker;
-    try {
-      if (checker.getSymbolAtLocation(access)) return false;
-      let receiver = checker.getSymbolAtLocation(access.expression);
-      if (!receiver) return false;
-      if (receiver.flags & ts.SymbolFlags.Alias) receiver = checker.getAliasedSymbol(receiver);
-      return (receiver.flags & ts.SymbolFlags.Module) === 0;
-    } catch (error) {
-      this.ctx.reportWarning(
-        access,
-        `typesugar could not check whether '.${access.name.text}' is a member of its receiver ` +
-          `(${error}); resolving it as a macro by name.`
-      );
-      return false;
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // Chain macro expansion (fluent API support, e.g. match(x).case().then().else())
   // ---------------------------------------------------------------------------
@@ -2552,10 +2501,6 @@ class MacroTransformer {
       ts.isPropertyAccessExpression(rootCallee) &&
       ts.isIdentifier(rootCallee.expression)
     ) {
-      // `value.match(...)` on a value without that member is an extension
-      // call, never a chain root resolved by name (as in
-      // tryExpandExpressionMacro).
-      if (this.isMissingMemberOfValue(rootCallee)) return undefined;
       macroName = rootCallee.name.text;
     } else {
       return undefined;

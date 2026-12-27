@@ -107,7 +107,7 @@ packages/
 ├── fp/                 # @typesugar/fp — functional programming (Option, Result, IO)
 ├── fusion/             # @typesugar/fusion — iterator fusion, expression templates (Blitz++)
 ├── parser/             # @typesugar/parser — PEG parser generation (Boost.Spirit) (frozen, PEP-048)
-├── collections/        # @typesugar/collections — collection typeclasses, HashSet, HashMap (frozen, PEP-048)
+├── collections/        # @typesugar/collections — collection typeclasses, HashSet, HashMap
 ├── graph/              # @typesugar/graph — GraphLike typeclass, graph algorithms, state machines (Boost.Graph)
 ├── codec/              # @typesugar/codec — versioned codecs, schema evolution (serde) (frozen, PEP-048)
 ├── math/               # @typesugar/math — math types and typeclasses (frozen, PEP-048)
@@ -131,7 +131,7 @@ packages/
 | `@typesugar/typeclass`        | Machinery: `@typeclass`, `@impl`, `@derive`, `summon`, `derived`, `extend`                                                                                | Typeclass definitions                     |
 | `@typesugar/std`              | Standard typeclasses (Eq, Ord, Debug, Hash, Semigroup, FlatMap), built-in extensions, `seq:` and `par:` do-notation, `match`                              | FP data types                             |
 | `@typesugar/fp`               | FP data types (Option, Either, IO, List, etc.), the `Show` typeclass and the HKT typeclasses (Functor, Monad, ...), and their instances                   | General-purpose utilities                 |
-| `@typesugar/collections`      | Collection typeclass hierarchy (IterableOnce, Iterable, Seq, MapLike, SetLike), HashSet, HashMap                                                          | Typeclass definitions (those live in std) |
+| `@typesugar/collections`      | Collection typeclasses (SetLike, MapLike, Seq), their instances (Immutable.js's too), HashSet, HashMap                                                    | Typeclass definitions (those live in std) |
 | `@typesugar/parser`           | PEG grammar DSL, parser combinators, tagged template macro                                                                                                | Compile-time code gen                     |
 | `@typesugar/fusion`           | Single-pass lazy iterator pipelines, element-wise vec operations                                                                                          | Matrix operations                         |
 | `@typesugar/graph`            | GraphLike<G,N,E> typeclass, graph algorithms (topo sort, SCC, Dijkstra), state machines                                                                   | Visual rendering                          |
@@ -293,3 +293,8 @@ For detailed documentation beyond this overview:
 - **Code quality**: `.cursor/rules/code-quality-checklist.mdc`
 - **HKT conventions**: `.cursor/rules/hkt-conventions.mdc`
 - **Zero-cost guidelines**: `.cursor/rules/zero-cost-guidelines.mdc`
+
+## Builds are cached across checkouts
+
+`pnpm build` in a package takes its `dist` from a cache in your home folder when any checkout on the machine has built the
+same inputs (`scripts/build-cached.mjs`). `TYPESUGAR_BUILD_CACHE=0` builds it afresh. CI never uses the cache.

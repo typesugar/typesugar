@@ -13,27 +13,37 @@
 import * as ts from "typescript";
 
 import {
+  activatedCandidates,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
+  getMethodCandidates,
   isBuiltinMethodReceiver,
+  isExportedAsType,
   methodInstanceReference,
-  nearestOf,
-  offeredInstance,
   previousMethod,
+  receiverTypes,
   reportNearInstance,
+  reportAmbiguousMethod,
+  reportMethodChange,
+  reportOnlyForWhole,
   reportOtherUse,
   isExtendFallbackCall,
+  typeclassesOfMethodFor,
+  writtenInstance,
   getTypeclassesDeclaringMethod,
-  getMethodCandidates,
   getOpMapForTypeclass,
   derivedTypeclassesOf,
   type MethodCall,
   type MethodInstance,
-  type Place,
+  type MethodUse,
   type RewrittenCall,
+  EXACT,
+  typesToTry,
 } from "@typesugar/macros";
 
 import {
+  aliased,
   KNOWN_GLOBALS,
   MacroContextImpl,
   globalResolutionScope,
@@ -41,7 +51,6 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   cloneMoved,
-  TypeclassRefSet,
   sameTypeclassRef,
   type MacroDefinition,
   type OfferedMethod,
@@ -51,6 +60,7 @@ import {
 import { startsMacroChain } from "./import-resolution.js";
 import { chainsOf } from "./optional-chain.js";
 import {
+  mayHaveExtension,
   receiverTypeAt,
   sugaredReceiverTypeOf,
   typeOfExpression,
@@ -58,6 +68,7 @@ import {
   type ResolveExtensionFn,
 } from "./rewriting.js";
 import type { VisitFn } from "./transformer-utils.js";
+import { writtenCallsOf } from "./written-calls.js";
 
 /** A `@derive` companion to emit as the method-sugar rewrite target. */
 interface CompanionPath {
@@ -77,6 +88,7 @@ interface CompanionPath {
 
 interface MethodSugarInstance extends CompanionPath {
   typeclass: TypeclassRef;
+  match: NonNullable<MethodInstance["match"]>;
 }
 
 /**
@@ -84,9 +96,8 @@ interface MethodSugarInstance extends CompanionPath {
  * to the companion call `Companion.method(receiver, ...args)`.
  *
  * Maps the method name to the typeclass(es) declaring it, then looks up an
- * instance for the receiver's type. Ambiguity (two typeclasses with the same
- * method, both with an instance for the type) is an error -- the user should
- * call the companion form to disambiguate.
+ * instance for the receiver's type. Of several, the best match and then the
+ * nearest is called; two that tie are an error, which says how to choose.
  *
  * Gated on activation, mirroring `tryRewriteTypeclassOperator`: method sugar
  * only rewrites if the using file activated the declaring typeclass's method
@@ -131,6 +142,16 @@ export function tryResolveTypeclassMethod(
   const propAccess = node.expression as ts.PropertyAccessExpression;
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
+  // For errors: the call as written. A new one starts before its comments and line breaks.
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+
+  // `extend(x).m()` with no instance above it and no extension. It asks for an
+  // instance, whatever is activated and whatever members `x` has.
+  const isExtend = isExtendFallbackCall(node);
+
+  const activated = activatedCandidates(ctx, methodName);
+  // Nothing in the file can give the method, so the type of `x` needn't be asked.
+  if (activated.length === 0 && !isExtend && !mayHaveExtension(ctx, methodName)) return undefined;
 
   // The call of a macro that takes the whole chain (`match(x).case(p)`) is never
   // typeclass method sugar.
@@ -151,10 +172,6 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
-  // `extend(x).m()` with no instance above it and no extension. It asks for an
-  // instance, whatever is activated and whatever members `x` has.
-  const isExtend = isExtendFallbackCall(node);
-
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
   // augmented to satisfy the type checker but has no real implementation).
@@ -169,81 +186,49 @@ export function tryResolveTypeclassMethod(
   /** An import of an instance offers the method, whatever is activated. */
   const offers = ext?.offers;
 
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForMethods =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activatedForMethods.size === 0 && !isExtend && !offers) return undefined;
+  if (activated.length === 0 && !isExtend && !offers) return undefined;
 
-  const candidates: readonly { readonly typeclass: TypeclassRef }[] = isExtend
-    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
-    : (offers?.typeclasses.map((typeclass) => ({ typeclass })) ??
-      getMethodCandidates(ctx.program, activatedForMethods, methodName));
-  if (candidates.length === 0) return undefined;
+  const views = receiverViews(ctx, receiver, receiverType, offers);
+  const value = { type: receiverType, expression: receiver };
+  const use = { method: methodName, receiver: value, at: node, offers, isExtend };
+  const types = views.map((view) => view.type);
+  const typeclasses = typeclassesOfMethodFor(ctx, use, types);
+  if (typeclasses.length === 0) return undefined;
+  const candidates = typeclasses.map((typeclass) => ({ typeclass }));
 
-  const views = receiverViews(ctx, receiver, receiverType);
   const typeName = ctx.typeChecker.typeToString(views[0].type);
-
-  const found: { inst: MethodSugarInstance | MethodInstance; place: Place; view: ReceiverView }[] =
-    [];
-  const offered = offers && findMethodInstance(ctx, offers, receiverType, node);
-  if (offered) {
-    found.push({
-      inst: offered,
-      place: offered.place,
-      view: { type: receiverType, isStatic: false },
-    });
-  }
-  for (const { typeclass } of offered ? [] : candidates) {
-    // Resolve the instance purely from scope (PEP-052): what `summon` finds, or a
-    // `@derive(TC)` companion on the receiver's type. No process-global
-    // instance registry.
-    for (const view of views) {
-      if (!offers && isBuiltinMethodReceiver(view.type)) continue;
-      const summoned = offers ? undefined : findMethodInstance(ctx, typeclass, view.type, node);
-      const inst = summoned ?? derivedMethodInstance(ctx, node, view.type, typeclass);
-      if (inst) {
-        found.push({ inst, place: summoned?.place ?? 1, view });
-        break;
-      }
-    }
-  }
-  const [chosen, another] = nearestOf(found);
-  if (another) {
-    const [one, two] = [chosen, another].map(({ inst }) => inst.typeclass.name);
-    ctx.reportError(
-      node,
-      `Ambiguous method '${methodName}' for type '${typeName}': both ${one} and ${two} provide it. ` +
-        `Use the companion form (e.g. ${typeName}.${two}.${methodName}(...)) to disambiguate.`
-    );
+  const chosen = chosenInstances(ctx, node, use, views);
+  const [matched, ...tied] = chosen?.instances ?? [];
+  if (chosen && tied.length > 0) {
+    const named = [matched, ...tied].map((one) => ({
+      typeclass: one.typeclass,
+      name: "result" in one ? writtenInstance(one) : one.unreachable ? undefined : one.reference,
+    }));
+    reportAmbiguousMethod(ctx, at, methodName, chosen.view.type, named, isExtend);
     return undefined;
   }
-  const matched = chosen?.inst;
 
-  const types = views
-    .map((v) => v.type)
-    .filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
+  const askedTypes = types.filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
   // remove-in 0.7.0: this and its calls, with TS9054
   const reportChange = (): void => {
-    // `extend` has done it. An import that only offers the method did nothing in 0.5.
-    if (isExtend || offers) return;
-    reportOtherUse(ctx, node, node, {
+    // `extend` has done it.
+    if (isExtend) return;
+    reportOtherUse(ctx, at, node, {
       text: `${methodName}()`,
-      candidates,
+      // An import that only offers the method did nothing in 0.5.
+      candidates: activated,
       // A generic function's own instance is for operators only.
-      types: types
+      types: askedTypes
         .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
-        .flatMap((t) => [...new Set([t, widenLiteralType(ctx.typeChecker, t)])]),
+        .flatMap((t) => typesToTry(ctx.typeChecker, t)),
       isLeft: !matched,
     });
   };
-  if (!matched) {
-    const use = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
-    if (!reportNearInstance(ctx, node, `${use} on '${typeName}'`, candidates, types)) {
-      reportChange();
+  if (!chosen) {
+    const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
+    reportChange();
+    if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
+      reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     }
     return undefined;
   }
@@ -251,8 +236,7 @@ export function tryResolveTypeclassMethod(
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    const previous = previousMethod(ctx, methodName, matched.type, offers, activatedForMethods);
-    instance = methodInstanceReference(ctx, matched, node, previous);
+    instance = methodInstanceReference(ctx, matched, node, previousMethod(ctx, use));
   } else {
     reportChange();
     instance = companionExpression(ctx, node, methodName, matched);
@@ -287,6 +271,20 @@ export function tryResolveTypeclassMethod(
   return preserveSourceMap(rewritten, node);
 }
 
+// remove-in 0.7.0: this, with TS9054
+/** TS9054 for a method call that is written as the call of an instance's: `near.join(a, b)`, for `a.join(b)`. */
+export function reportWrittenMethod(ctx: MacroContextImpl, node: ts.CallExpression): void {
+  const { expression: callee, arguments: args } = node;
+  const { offered } = writtenCallsOf(ctx.sourceFile) ?? {};
+  if (!offered?.size || isSyntheticNode(node) || !ts.isPropertyAccessExpression(callee)) return;
+  const offers = offered.get(callee.name.getStart(ctx.sourceFile));
+  if (!offers) return;
+  const [value] = args;
+  const receiver = { type: ctx.typeChecker.getTypeAtLocation(value), expression: value };
+  // The value is where the call starts in the source.
+  reportMethodChange(ctx, { method: callee.name.text, receiver, at: value, offers });
+}
+
 /** The code for the companion `matched`, or undefined after an error that says why there is none. */
 function companionExpression(
   ctx: MacroContextImpl,
@@ -294,10 +292,11 @@ function companionExpression(
   methodName: string,
   { reference, sourceModule, declaringFile, unreachable }: CompanionPath
 ): ts.Expression | undefined {
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
   const [importName, ...path] = reference.split(".");
   if (unreachable) {
     ctx.reportError(
-      node,
+      at,
       `typesugar cannot rewrite '.${methodName}()' to '${reference}.${methodName}(...)': ` +
         unreachable
     );
@@ -312,7 +311,7 @@ function companionExpression(
   if (sourceModule && KNOWN_GLOBALS.has(importName)) {
     if (!fileBindsName(ctx, node, importName, declaringFile)) {
       ctx.reportError(
-        node,
+        at,
         `typesugar cannot rewrite '.${methodName}()' to '${reference}.${methodName}(...)': ` +
           `'${importName}' would resolve to the global '${importName}', not the one from ` +
           `'${sourceModule}'. Import '${importName}' from '${sourceModule}' explicitly.`
@@ -357,29 +356,15 @@ export function rewrittenSugarCall(
   const receiver = call.expression.expression;
   if (receiverType.getProperty(methodName)) return undefined;
 
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activated =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activated.size === 0) return undefined;
+  if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
-  const views = receiverViews(ctx, receiver, receiverType).filter(
-    (view) => !isBuiltinMethodReceiver(view.type)
-  );
-  const candidates = getMethodCandidates(ctx.program, activated, methodName);
-  const found = candidates.flatMap(({ typeclass }) => {
-    for (const { type } of views) {
-      const place = placeOfInstance(ctx, type, typeclass, call);
-      if (place) return [{ typeclass, type, place }];
-    }
-    return [];
-  });
-  const [nearest, another] = nearestOf(found);
-  if (!nearest || another) return undefined; // two: reported by the call's own rewrite
-  return { type: returnedByMethod(ctx, nearest.typeclass, methodName, nearest.type) };
+  const views = receiverViews(ctx, receiver, receiverType);
+  const chosen = chosenInstances(ctx, call, { method: methodName }, views);
+  if (!chosen) return undefined;
+  const [instance, another] = chosen.instances;
+  // An error, which the call's own rewrite reports.
+  if (another || ("result" in instance && !hasMethodInstance(instance))) return undefined;
+  return { type: returnedByMethod(ctx, instance.typeclass, methodName, chosen.view.type) };
 }
 
 /** What a method of `typeclass` returns, for the type of its instance: known where it is that type (`clone(a: A): A`). */
@@ -394,35 +379,6 @@ export function returnedByMethod(
   return def && method?.returnType === def.typeParam ? type : undefined;
 }
 
-/** How near the instance of `typeclass` for `type` is, if the call would have one. Reports nothing. */
-function placeOfInstance(
-  ctx: MacroContextImpl,
-  type: ts.Type,
-  typeclass: TypeclassRef,
-  call: ts.CallExpression
-): Place | undefined {
-  try {
-    const instance = instanceForMethod(ctx, typeclass, type, call);
-    if (instance) return hasMethodInstance(instance) ? instance.place : undefined;
-  } catch {
-    // Quiet: the call's own rewrite reports a failure.
-  }
-  const isValue = isTypeValue(ctx.typeChecker, type);
-  return !isValue && typeDerivesTypeclass(ctx, type, typeclass) ? 1 : undefined;
-}
-
-/**
- * The base type of a literal type (`7` -> `number`, `"s"` -> `string`,
- * `true` -> `boolean`, an enum member -> its enum), or of a union of literals;
- * any other type is returned unchanged. Decided by the checker
- * (`getBaseTypeOfLiteralType`, keyed on type flags), not by printed text.
- */
-function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
-  const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
-  if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
-  return checker.getBaseTypeOfLiteralType(t);
-}
-
 /** A type to resolve the method's instance for. */
 interface ReceiverView {
   type: ts.Type;
@@ -432,16 +388,18 @@ interface ReceiverView {
 
 /**
  * What `receiver.method()` can be a call on, in order. An ordinary value: its
- * own type. A class, or the companion namespace of an interface or type alias
+ * own type, then the one that it is narrowed from. A class, or the companion namespace of an interface or type alias
  * (`User.fromJson(json)`): the instance type, whose instance the call goes to
  * without the receiver. The same value under another name (`const U = User`, a
  * parameter): an instance declared for the value's own type
- * (`@impl Members<typeof User>`), then the instance type.
+ * (`@impl Members<typeof User>`), then the instance type. An import that `offers`
+ * the method does so for the value.
  */
 function receiverViews(
   ctx: MacroContextImpl,
   receiver: ts.Expression,
-  receiverType: ts.Type
+  receiverType: ts.Type,
+  offers?: OfferedMethod
 ): ReceiverView[] {
   const checker = ctx.typeChecker;
   let named: ts.Symbol | undefined;
@@ -453,10 +411,13 @@ function receiverViews(
     if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
   }
   if (named && hasInstanceSide(named)) {
-    return [{ type: checker.getDeclaredTypeOfSymbol(named), isStatic: true }];
+    const instance = { type: checker.getDeclaredTypeOfSymbol(named), isStatic: true };
+    return offers ? [{ type: receiverType, isStatic: false }, instance] : [instance];
   }
 
-  const own: ReceiverView = { type: receiverType, isStatic: false };
+  const [own, ...declared] = receiverTypes(ctx, { type: receiverType, expression: receiver }).map(
+    (type): ReceiverView => ({ type, isStatic: false })
+  );
   const sym = receiverType.getSymbol();
   // Dropping the receiver must not drop work it does (`load().fromJson(json)`).
   return sym &&
@@ -464,7 +425,7 @@ function receiverViews(
     isTypeValue(checker, receiverType) &&
     isPlainReference(receiver)
     ? [own, { type: checker.getDeclaredTypeOfSymbol(sym), isStatic: true }]
-    : [own];
+    : [own, ...declared];
 }
 
 /** Does `sym` declare a class, or an interface or type alias merged with a companion namespace? */
@@ -499,24 +460,37 @@ function isPlainReference(e: ts.Expression): boolean {
   );
 }
 
+/** The instances that the call is of, a `@derive`'s too that `summon` doesn't find: several if they tie. */
+function chosenInstances(
+  ctx: MacroContextImpl,
+  call: ts.CallExpression,
+  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  views: readonly ReceiverView[]
+) {
+  return firstForMethod(
+    ctx,
+    use,
+    views,
+    (typeclass, type): MethodInstance | MethodSugarInstance | undefined =>
+      findMethodInstance(ctx, typeclass, type, call) ??
+      derivedMethodInstance(ctx, call, type, typeclass)
+  );
+}
+
 /** The instance that `summon` gives for the type, or undefined with a warning if the lookup fails. */
 function findMethodInstance(
   ctx: MacroContextImpl,
-  /** What an import offers, or a typeclass whose syntax is active. */
-  of: OfferedMethod | TypeclassRef,
+  typeclass: TypeclassRef,
   type: ts.Type,
   call: ts.CallExpression
 ): MethodInstance | undefined {
   try {
-    return "typeclasses" in of
-      ? offeredInstance(ctx, of, type, call)
-      : instanceForMethod(ctx, of, type, call);
+    return instanceForMethod(ctx, typeclass, type, call);
   } catch (error) {
-    const { name } = "typeclasses" in of ? of.typeclasses[0] : of;
     ctx.reportWarning(
       call,
-      `typesugar could not resolve a ${name} instance for '${ctx.typeChecker.typeToString(type)}' ` +
-        `(${error}); only a @derive(${name}) companion will be considered for method sugar.`
+      `typesugar could not resolve a ${typeclass.name} instance for '${ctx.typeChecker.typeToString(type)}' ` +
+        `(${error}); only a @derive(${typeclass.name}) companion will be considered for method sugar.`
     );
     return undefined;
   }
@@ -538,7 +512,10 @@ function derivedMethodInstance(
   if (isTypeValue(ctx.typeChecker, type)) return undefined;
   const companion = typeDerivesTypeclass(ctx, type, typeclass);
   const path = companion && companionReference(ctx, call, companion);
-  return path && { typeclass, ...path };
+  if (!path) return undefined;
+  const head = { type, params: [] };
+  const identity = companion.decl;
+  return { typeclass, match: { fit: EXACT, head, isGeneric: false, place: 1, identity }, ...path };
 }
 
 /** A `@derive` companion: the member (`Eq`) of the companion of the type `decl` declares. */
@@ -600,8 +577,15 @@ function companionReference(
   const declFile = decl.getSourceFile();
   if (declFile.fileName === ctx.sourceFile.fileName) return { reference: path.join(".") };
 
-  const { imported, importsDeclaringModule } = importableNameOf(ctx, root);
+  const { imported, importsDeclaringModule, isTypeOnly } = importableNameOf(ctx, root);
   if (!imported) {
+    if (isTypeOnly) {
+      return unreachable(
+        `the modules that this file imports export '${path[0]}' as a type only, so its companion ` +
+          `can't be imported.`,
+        `Export it with 'export { ${path[0]} }', not 'export type'`
+      );
+    }
     return importsDeclaringModule
       ? unreachable(
           `'${path[0]}' is declared in '${declFile.fileName}', which does not export it.`,
@@ -623,6 +607,8 @@ interface ImportableName {
   /** An import that names the value: the exported name and the module. */
   imported?: { name: string; specifier: string };
   importsDeclaringModule: boolean;
+  /** An import exports the type, and not its value. */
+  isTypeOnly: boolean;
 }
 
 /** One answer per declaration and pass: it depends on the file's imports alone. */
@@ -635,7 +621,7 @@ function importableNameOf(ctx: MacroContextImpl, declaration: ts.Node): Importab
   const cached = known.get(declaration);
   if (cached) return cached;
 
-  const result: ImportableName = { importsDeclaringModule: false };
+  const result: ImportableName = { importsDeclaringModule: false, isTypeOnly: false };
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const moduleSymbol = ctx.typeChecker.getSymbolAtLocation(stmt.moduleSpecifier);
@@ -645,6 +631,11 @@ function importableNameOf(ctx: MacroContextImpl, declaration: ts.Node): Importab
     if (result.imported && !declaresIt) continue;
     const name = exportedNameOf(ctx.typeChecker, moduleSymbol, declaration);
     if (name !== undefined) result.imported = { name, specifier: stmt.moduleSpecifier.text };
+    else {
+      result.isTypeOnly ||= exportsOf(ctx.typeChecker, moduleSymbol, declaration).some((e) =>
+        isExportedAsType(ctx.typeChecker, e)
+      );
+    }
   }
   known.set(declaration, result);
   return result;
@@ -660,23 +651,22 @@ function exportedNameOf(
   declaration: ts.Node
 ): string | undefined {
   if (!container) return undefined;
-  const names = checker
-    .getExportsOfModule(container)
-    .filter((e) => {
-      // In a declaration file `export { type Point }` says what declaration
-      // emit saw, before the companion existed; the JavaScript may export it.
-      if (
-        e.declarations?.some(
-          (d) => ts.isTypeOnlyExportDeclaration(d) && !d.getSourceFile().isDeclarationFile
-        )
-      ) {
-        return false;
-      }
-      const target = e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e;
-      return target.declarations?.some((d) => d === declaration);
-    })
+  const names = exportsOf(checker, container, declaration)
+    .filter((e) => !isExportedAsType(checker, e))
     .map((e) => e.name);
   return names.find((n) => n !== "default") ?? names[0];
+}
+
+/** What `container` exports that `declaration` declares. */
+function exportsOf(
+  checker: ts.TypeChecker,
+  container: ts.Symbol | undefined,
+  declaration: ts.Node
+): ts.Symbol[] {
+  if (!container) return [];
+  return checker
+    .getExportsOfModule(container)
+    .filter((e) => aliased(checker, e).declarations?.some((d) => d === declaration));
 }
 
 /**
@@ -731,9 +721,7 @@ function fileBindsName(
   const checker = ctx.typeChecker;
   try {
     const at = isSyntheticNode(location) ? ctx.sourceFile : location;
-    const sym = checker
-      .getSymbolsInScope(at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === name);
+    const sym = checker.resolveName(name, at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!sym) return false;
     const boundHere = (sym.getDeclarations() ?? []).some(
       (d) => d.getSourceFile().fileName === ctx.sourceFile.fileName
