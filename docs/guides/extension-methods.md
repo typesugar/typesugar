@@ -442,6 +442,8 @@ import { first, mapTo } from "./generic-ext";
 [1, 2, 3].mapTo("x"); // ["x", "x", "x"]
 ```
 
+The receiver is any value that can be the first argument. With `contains<T>(self: Iterable<T>, value: T)`, `new Set([1]).contains(1)` works, and so does the call on a class of yours that has a `[Symbol.iterator]`.
+
 An extension can take a typeclass instance that is [filled in at each call](./typeclasses.md#generic-functions-implicit). The method call gets the instance that the function call gets:
 
 ```typescript

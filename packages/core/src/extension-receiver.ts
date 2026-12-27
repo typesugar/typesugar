@@ -50,14 +50,13 @@ export function receiverMatchesFirstParam(
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
   const typeParams = sig.getTypeParameters() ?? [];
   if (typeParams.length === 0 && !standsFor) return false;
-  return matchesErased(
+  const matching: Matching = {
     checker,
-    receiverType,
-    paramType,
-    new Set<ts.Type>(typeParams),
+    typeParams: new Set<ts.Type>(typeParams),
     standsFor,
-    0
-  );
+    compared: new ComparedTypes(),
+  };
+  return matchesErased(matching, receiverType, paramType);
 }
 
 /** What type parameters stand for; one that isn't in it can be anything. */
@@ -171,33 +170,61 @@ export function inferredFrom(
     given.flatMap((other) =>
       next(sig && checker.getReturnTypeOfSignature(sig), checker.getReturnTypeOfSignature(other))
     );
-  // `Record<string, T>` or `ArrayLike<T>`: what `arg` has by such a key shows a `T`. The fields of an object
-  // literal count, as they do for TypeScript.
-  const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
-  const fields = (arg.symbol?.flags ?? 0) & literal ? arg.getProperties() : [];
-  const held = [
-    ...checker.getIndexInfosOfType(arg).map(({ keyType, type }) => ({ keyType, type })),
-    ...fields.map((field) => ({
-      keyType: checker.getStringLiteralType(field.name),
-      type: checker.getTypeOfSymbol(field),
-    })),
-  ];
-  const isKeyOf = (key: ts.Type, all: ts.Type): boolean =>
-    checker.isTypeAssignableTo(key, all) || (all.flags & ts.TypeFlags.String) !== 0;
   return [
     ...checker
       .getIndexInfosOfType(param)
       .flatMap(({ keyType, type }) =>
-        held.flatMap((own) => (isKeyOf(own.keyType, keyType) ? next(type, own.type) : []))
+        (typesByKey(checker, arg, keyType) ?? []).flatMap((own) => next(type, own))
       ),
     ...nextReturned(param.getCallSignatures(), arg.getCallSignatures()),
     // `make: new (n: number) => T`, given a class.
     ...nextReturned(param.getConstructSignatures(), arg.getConstructSignatures()),
     ...param.getProperties().flatMap((property) => {
-      const own = checker.getPropertyOfType(arg, property.name);
+      const own = propertyLike(checker, arg, property);
       return own ? next(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own)) : [];
     }),
   ];
+}
+
+/** The property of `type` with the name of `property`. The checker doesn't find a `[Symbol.iterator]` by its name. */
+function propertyLike(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  property: ts.Symbol
+): ts.Symbol | undefined {
+  const { name, escapedName } = property;
+  if (!name.startsWith("__")) return checker.getPropertyOfType(type, name);
+  return checker.getPropertiesOfType(type).find((own) => own.escapedName === escapedName);
+}
+
+/**
+ * What `type` has by the keys of an index signature for `keyType` (`Record<string, T>`, `ArrayLike<T>`).
+ * Undefined if it has no such keys. The fields of an object literal count, as they do for TypeScript.
+ */
+function typesByKey(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  keyType: ts.Type
+): ts.Type[] | undefined {
+  const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
+  const isLiteral = ((type.symbol?.flags ?? 0) & literal) !== 0;
+  const fields = isLiteral ? type.getProperties() : [];
+  const held = [
+    ...checker.getIndexInfosOfType(type),
+    ...fields.map((field) => ({
+      keyType: checker.getStringLiteralType(field.name),
+      type: checker.getTypeOfSymbol(field),
+    })),
+  ];
+  const isString = ({ flags }: ts.Type): boolean => (flags & ts.TypeFlags.String) !== 0;
+  // A `Record<string, T>` has a `T` by every number too, and by every `id${number}`.
+  const isKey = (key: ts.Type): boolean =>
+    isString(keyType) ||
+    isString(key) ||
+    checker.isTypeAssignableTo(key, keyType) ||
+    checker.isTypeAssignableTo(keyType, key);
+  const types = held.filter((own) => isKey(own.keyType)).map((own) => own.type);
+  return types.length > 0 || isLiteral ? types : undefined;
 }
 
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
@@ -210,30 +237,31 @@ function isReferenceType(type: ts.Type): type is ts.TypeReference {
 /** `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`). */
 const OPEN = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
 
-/** Structural match of `recv` against `param`, treating `typeParams` as wildcards bounded by their constraints. */
-function matchesErased(
-  checker: ts.TypeChecker,
-  recv: ts.Type,
-  param: ts.Type,
-  typeParams: Pick<ReadonlySet<ts.Type>, "has">,
-  /** For the ones left in `recv`; without it, they are only what they extend. */
-  standsFor: TypeArguments | undefined,
-  depth: number
-): boolean {
+/** What stays the same while a receiver is matched against a parameter's type. */
+interface Matching {
+  checker: ts.TypeChecker;
+  /** The wildcards: each stands for anything that its constraint allows. */
+  typeParams: Pick<ReadonlySet<ts.Type>, "has">;
+  /** For the type parameters left in the receiver; without it, they are only what they extend. */
+  standsFor: TypeArguments | undefined;
+  compared: ComparedTypes;
+}
+
+/** Could `recv` be passed as `param`, if the wildcards in it were known? */
+function matchesErased(matching: Matching, recv: ts.Type, param: ts.Type, depth = 0): boolean {
   if (depth > 8) return false;
+  const { checker, typeParams } = matching;
   // What can be passed as `A` can be as what `A` extends, which is asked below.
   const isAskedBelow = typeParams.has(param) && (recv.flags & OPEN) === 0;
   if (!isAskedBelow && checker.isTypeAssignableTo(recv, param)) return true;
-  return matchesByParts(checker, recv, param, typeParams, standsFor, depth);
+  return matchesByParts(matching, recv, param, depth);
 }
 
 /** {@link matchesErased}, where `recv` can't be passed as `param` as they are. */
-function matchesByParts(
-  ...[checker, recv, param, typeParams, standsFor, depth]: Parameters<typeof matchesErased>
-): boolean {
+function matchesByParts(matching: Matching, recv: ts.Type, param: ts.Type, depth: number): boolean {
   if (depth > 8) return false;
-  const next = (r: ts.Type, p: ts.Type) =>
-    matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
+  const { checker, typeParams, standsFor } = matching;
+  const next = (r: ts.Type, p: ts.Type) => matchesErased(matching, r, p, depth + 1);
   if (standsFor && recv.flags & OPEN) {
     return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
   }
@@ -249,18 +277,17 @@ function matchesByParts(
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   // A type that could be passed as one of them could be passed as `param`.
   if (param.isUnion()) {
-    return param.types.some((t) =>
-      matchesByParts(checker, recv, t, typeParams, standsFor, depth + 1)
-    );
+    return param.types.some((t) => matchesByParts(matching, recv, t, depth + 1));
   }
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
   // `param` can take a part that it refuses the whole for: `{ a?: A }` takes `{}`, but not `{} & { b: B }`.
-  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
+  if (recv.isIntersection() && recv.types.some((t) => next(t, param))) return true;
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);
     const recvIsTuple = checker.isTupleType(recv);
-    if (!recvIsArray && !recvIsTuple) return false;
+    // A class that extends `Array` has its members.
+    if (!recvIsArray && !recvIsTuple) return matchesMembers(matching, recv, param);
     const paramReadonly = param.getSymbol()?.getName() === "ReadonlyArray";
     const recvReadonly = recvIsTuple
       ? ((recv as ts.TypeReference).target as ts.TupleType).readonly
@@ -280,5 +307,135 @@ function matchesByParts(
     return pArgs.every((p, i) => next(rArgs[i], p));
   }
 
-  return false;
+  return matchesMembers(matching, recv, param);
 }
+
+/** The pairs of types whose members are compared for one receiver, which end a comparison that goes round. */
+class ComparedTypes {
+  private readonly answers = new Map<ts.Type, Map<ts.Type, boolean>>();
+  private readonly open: ts.Type[] = [];
+
+  /** `compare()`, once for a pair. It is true for a pair that is being compared, as it is for TypeScript. */
+  answer(recv: ts.Type, param: ts.Type, compare: () => boolean): boolean {
+    const forParam = this.answers.get(param) ?? new Map<ts.Type, boolean>();
+    this.answers.set(param, forParam);
+    const known = forParam.get(recv);
+    if (known !== undefined) return known;
+    // `interface Nested<A> { inner: Nested<A[]> }` goes on with new types without end.
+    if (this.open.filter((type) => type.symbol === param.symbol).length > 2) return true;
+    forParam.set(recv, true);
+    this.open.push(param);
+    const fits = compare();
+    this.open.pop();
+    forParam.set(recv, fits);
+    return fits;
+  }
+}
+
+/**
+ * Has `recv` the members of `param`, an object type of another declaration (`Iterable<A>`, given a class with a
+ * `[Symbol.iterator]`)? Assignability would say it, but `param` can't be instantiated with what its type
+ * parameters stand for, so its members are matched one by one.
+ */
+function matchesMembers(matching: Matching, recv: ts.Type, param: ts.Type): boolean {
+  const { checker, compared } = matching;
+  if (!(param.flags & ts.TypeFlags.Object)) return false;
+  // A string has the members of `String`.
+  const own = checker.getApparentType(recv);
+  if (!(own.flags & ts.TypeFlags.Object)) return false;
+  const next = (r: ts.Type, p: ts.Type) => matchesErased(matching, r, p);
+
+  const wanted = param.getProperties().map((property) => ({
+    property,
+    given: propertyLike(checker, own, property),
+  }));
+  const indexInfos = checker.getIndexInfosOfType(param);
+  const kinds = [ts.SignatureKind.Call, ts.SignatureKind.Construct];
+  const signatures = kinds.flatMap((kind) =>
+    checker.getSignaturesOfType(param, kind).map((sig) => ({ sig, kind }))
+  );
+  // Of a type with optional members only, a value has to have one. One without members that show (`Partial<T>`)
+  // says nothing here.
+  if (indexInfos.length + signatures.length === 0 && !wanted.some(({ given }) => given))
+    return false;
+  const isClass = [own, param].some((type) => (type.symbol?.flags ?? 0) & ts.SymbolFlags.Class);
+  if (!wanted.every(({ property, given }) => canBeProperty(property, given, isClass))) return false;
+
+  return compared.answer(own, param, () => {
+    const hasProperties = wanted.every(
+      ({ property, given }) =>
+        !given || next(checker.getTypeOfSymbol(given), checker.getTypeOfSymbol(property))
+    );
+    if (!hasProperties) return false;
+    const hasSignatures = signatures.every(({ sig, kind }) =>
+      checker.getSignaturesOfType(own, kind).some((given) => matchesSignature(matching, given, sig))
+    );
+    if (!hasSignatures) return false;
+    return indexInfos.every(({ keyType, type }) => {
+      const held = typesByKey(checker, own, keyType);
+      return held !== undefined && held.every((each) => next(each, type));
+    });
+  });
+}
+
+/** Can `given`, what a value has by the name of `property`, be that property, whatever its type? */
+function canBeProperty(
+  property: ts.Symbol,
+  given: ts.Symbol | undefined,
+  /** Is one of them a class's? Else no declaration has to be read (PEP-072). */
+  isOfClass: boolean
+): boolean {
+  const isOptional = (symbol: ts.Symbol) => (symbol.flags & ts.SymbolFlags.Optional) !== 0;
+  if (!given) return isOptional(property);
+  if (isOptional(given) && !isOptional(property)) return false;
+  if (!isOfClass) return true;
+  // A private or protected member is only itself, in the class or one that extends it.
+  const isHidden = (symbol: ts.Symbol) =>
+    symbol.declarations?.some(
+      (decl) =>
+        ts.getCombinedModifierFlags(decl) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)
+    ) ?? false;
+  if (!isHidden(property) && !isHidden(given)) return true;
+  return property.declarations?.[0] === given.declarations?.[0];
+}
+
+/** Could the function `given` be passed for one with the signature `sig`? Each can have type parameters of its own. */
+function matchesSignature(matching: Matching, given: ts.Signature, sig: ts.Signature): boolean {
+  const { checker, typeParams, standsFor } = matching;
+  const wanted = sig.getParameters();
+  const isRest = (of: ts.Signature, i: number) =>
+    i === of.getParameters().length - 1 && hasRestParameter(of);
+  const takesMore = given.getParameters().length > wanted.length && !hasRestParameter(sig);
+  if (takesMore && !acceptsArgumentCount(given, wanted.length)) return false;
+  const own = new Set<ts.Type>(sig.getTypeParameters());
+  const isWildcard = (type: ts.Type) => own.has(type) || typeParams.has(type);
+  const forBoth: Matching = {
+    ...matching,
+    typeParams: { has: isWildcard },
+    standsFor: given.getTypeParameters() ? (standsFor ?? ANYTHING) : standsFor,
+  };
+  // The other way around, the wildcards are in what is passed.
+  const turned: Matching = {
+    ...matching,
+    typeParams: new Set(),
+    standsFor: {
+      get: (type) => {
+        if (!isWildcard(type)) return forBoth.standsFor?.get(type);
+        const constraint = checker.getBaseConstraintOfType(type);
+        return constraint && !(constraint.flags & ts.TypeFlags.Unknown) ? [constraint] : undefined;
+      },
+    },
+  };
+  const takesMatch = given.getParameters().every((param, i) => {
+    if (!wanted[i] || isRest(given, i) !== isRest(sig, i)) return true;
+    const [taken, passed] = [param, wanted[i]].map((p) => checker.getTypeOfSymbol(p));
+    // TypeScript compares the parameters of methods both ways.
+    return matchesErased(forBoth, taken, passed) || matchesErased(turned, passed, taken);
+  });
+  if (!takesMatch) return false;
+  const returned = checker.getReturnTypeOfSignature(sig);
+  if (returned.flags & ts.TypeFlags.Void) return true;
+  return matchesErased(forBoth, checker.getReturnTypeOfSignature(given), returned);
+}
+
+const ANYTHING: TypeArguments = { get: () => undefined };

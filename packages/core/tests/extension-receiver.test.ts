@@ -13,25 +13,65 @@ declare function labelled<A>(self: Labels & Box<A>): A;
 declare function either<A>(self: Box<A> | readonly A[]): A;
 declare function withId<A extends Id>(self: A): A;
 declare function each<A extends Id>(self: readonly A[]): A;
+
+declare function first<A>(self: Iterable<A>): A;
+declare function shortest<A extends string>(self: Iterable<A>): A;
+declare function flat<A extends string>(self: Iterable<Iterable<A>>): A;
+declare function both<S, A>(self: S & Iterable<A>): A;
+declare function lookUp<K extends string, V>(self: ReadonlyMap<K, V>): V;
+declare function head<A>(self: readonly A[]): A;
+declare function byName<A extends number>(self: Record<string, A>): A;
+declare function byNumber<A extends string>(self: { [n: number]: A }): A;
+declare function byId<A extends string>(self: { [id: \`id\${number}\`]: A }): A;
+declare function run<A extends string>(self: (n: number) => A): A;
+declare function make<A extends Id>(self: new () => A): A;
+declare function awaited<A extends string>(self: PromiseLike<A>): A;
+
+declare class Bag<T> { #n: number; [Symbol.iterator](): IterableIterator<T> }
+declare class Words extends Bag<string> { count: number }
+interface Keyed<K, V> extends Iterable<[K, V]> { size: number }
+interface Names extends Iterable<string> { size: number }
+declare class Stack<T> extends Array<T> { top(): T }
+declare class Table<V> implements ReadonlyMap<string, V> {
+  forEach(f: (value: V, key: string, map: ReadonlyMap<string, V>) => void): void;
+  get(key: string): V | undefined; has(key: string): boolean; readonly size: number;
+  entries(): MapIterator<[string, V]>; keys(): MapIterator<string>; values(): MapIterator<V>;
+  [Symbol.iterator](): MapIterator<[string, V]>;
+}
+
+interface Functor<A> { map<B>(f: (a: A) => B): Functor<B>; extract(): A }
+declare class Identity<T> { map<U>(f: (a: T) => U): Identity<U>; extract(): T }
+declare class Constant<T> { map<U>(f: (a: T) => U): string; extract(): T }
+declare function extracted<A extends string>(self: Functor<A>): A;
+
+interface Nested<A> { value: A; inner: Nested<A[]> }
+declare class Nest<T> { value: T; inner: Nest<T[]> }
+declare function unnested<A extends string>(self: Nested<A>): A;
+
+declare class Secret<T> { private key: T; value: T }
+declare class OpenSecret { key: string; value: string }
+declare class OwnSecret extends Secret<string> { more: number }
+declare function reveal<A>(self: Secret<A>): A;
+interface Options<A> { fallback?: A }
+declare function orElse<A>(self: Options<A>): A;
 `;
+
+const LIB_FILES = new Map<string, ts.SourceFile | undefined>();
 
 /** Whether `value` fits the first parameter of `name`, and whether TypeScript accepts the call. */
 function fits(name: string, value: string): { fits: boolean; compiles: boolean } {
-  const file = ts.createSourceFile(
-    "/a.ts",
-    `${DECLARED}declare const value: ${value}; ${name}(value);`,
-    ts.ScriptTarget.ES2022,
-    true
-  );
-  const lib = `interface Array<T> { [n: number]: T; length: number } interface ReadonlyArray<T> { readonly [n: number]: T; readonly length: number }
-interface Boolean {} interface CallableFunction {} interface Function {} interface IArguments {} interface NewableFunction {} interface Number {} interface Object {} interface RegExp {} interface String {}`;
-  const libFile = ts.createSourceFile("/lib.d.ts", lib, ts.ScriptTarget.ES2022, true);
-  const options = { strict: true, types: [] };
+  const text = `${DECLARED}declare const value: ${value}; ${name}(value);`;
+  const file = ts.createSourceFile("/a.ts", text, ts.ScriptTarget.ES2022, true);
+  const options: ts.CompilerOptions = { strict: true, types: [], target: ts.ScriptTarget.ES2022 };
+  options.lib = ["lib.es2022.d.ts"];
+  const host = ts.createCompilerHost(options);
   const program = ts.createProgram(["/a.ts"], options, {
-    ...ts.createCompilerHost(options),
-    getDefaultLibFileName: () => "/lib.d.ts",
-    getDefaultLibLocation: () => "/",
-    getSourceFile: (at) => [file, libFile].find((f) => f.fileName === at),
+    ...host,
+    getSourceFile: (at, target) => {
+      if (at === file.fileName) return file;
+      if (!LIB_FILES.has(at)) LIB_FILES.set(at, host.getSourceFile(at, target));
+      return LIB_FILES.get(at);
+    },
   });
   const checker = program.getTypeChecker();
   const { expression } = file.statements.at(-1) as ts.ExpressionStatement;
@@ -54,6 +94,34 @@ describe("a value and the first parameter of an extension function", () => {
     ["withId", "Id & Marker"],
     ["withId", "{ id: number; name: string }"],
     ["each", "readonly (Id & Marker)[]"],
+    ["first", "Bag<number>"],
+    ["first", "Words"],
+    ["first", "Keyed<string, number>"],
+    ["first", "number[]"],
+    ["first", "readonly [1, 2]"],
+    ["first", "string"],
+    ["first", "Bag<number> | Set<number>"],
+    ["shortest", "Words"],
+    ["shortest", "Names"],
+    ["flat", "Bag<Names>"],
+    ["both", "Bag<number>"],
+    ["both", "Map<string, number>"],
+    ["lookUp", "Map<string, number>"],
+    ["lookUp", "Table<number>"],
+    ["head", "Stack<number>"],
+    ["byName", "{ [key: string]: 1 | 2 }"],
+    ["byName", "{ a: number; b: 1 }"],
+    ["byNumber", "Record<string, string>"],
+    ["byId", "Record<string, string>"],
+    ["run", '(n: number) => "a"'],
+    ["run", "() => string"],
+    ["make", "new () => { id: number; name: string }"],
+    ["awaited", "Promise<string>"],
+    ["extracted", "Identity<string>"],
+    ["unnested", "Nest<string>"],
+    ["reveal", "OwnSecret"],
+    ["orElse", "{ fallback: number; more: string }"],
+    ["orElse", "{ fallback: number } & Id"],
   ])("fit: %s(%s)", (name, value) => {
     expect(fits(name, value)).toEqual({ fits: true, compiles: true });
   });
@@ -64,6 +132,32 @@ describe("a value and the first parameter of an extension function", () => {
     ["withId", "Marker"],
     ["withId", "{ id: string }"],
     ["each", "readonly Marker[]"],
+    ["first", "Box<number>"],
+    ["first", "number"],
+    ["first", "Bag<number> | number"],
+    ["first", "Bag<number> | undefined"],
+    ["shortest", "Bag<number>"],
+    ["shortest", "Keyed<string, string>"],
+    ["flat", "Bag<Bag<number>>"],
+    ["both", "Box<number>"],
+    ["lookUp", "Map<number, string>"],
+    ["lookUp", "Set<string>"],
+    ["head", "Bag<number>"],
+    ["head", "string"],
+    ["head", "Uint8Array"],
+    ["byName", "{ a: number; b: string }"],
+    ["byName", "Bag<number>"],
+    ["byNumber", "Record<string, number>"],
+    ["byId", "Record<string, number>"],
+    ["run", "(n: number) => number"],
+    ["run", "Bag<string>"],
+    ["make", "new () => Marker"],
+    ["awaited", "Promise<number>"],
+    ["extracted", "Identity<number>"],
+    ["extracted", "Constant<string>"],
+    ["unnested", "Nest<number>"],
+    ["reveal", "OpenSecret"],
+    ["orElse", "Id"],
   ])("don't fit: %s(%s)", (name, value) => {
     expect(fits(name, value)).toEqual({ fits: false, compiles: false });
   });
