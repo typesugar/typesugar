@@ -1887,6 +1887,49 @@ export const is = [() => n.who()];`;
       expect(says).toEqual([]);
     });
 
+    it("nothing where 0.5 refused the call, though it would have found something after that", () => {
+      const rows = `import type { Show } from "@typesugar/std";
+export class Row { of = 1; }
+export const show = (row: Row): string => (void row, "function");
+export const format = { shout: (self: string) => (void self, "format") };
+export const shout = (self: string): string => (void self, "function");
+/** @typeclass */ export interface Shout<A> { shout(a: A): string }
+/** @impl Show<Row | number> */
+export const either: Show<Row | number> = { show: () => "either" };
+/** @impl */ export const shoutA: Shout<"a"> = { shout: () => "shoutA" };`;
+      const main = `import { extend } from "typesugar";
+import type { Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+import { either, Row, shout, shoutA, show, type Shout } from "./rows.js";
+/** @extension */ import { format } from "./rows.js";
+/** @impl */ const own: Show<Row> = { show: () => "own" };
+const untagged: Shout<"a"> = { shout: () => "untagged" };
+void [either, format, own, shout, shoutA, show, untagged];
+const x = new Row();
+export const is = [() => x.show(), () => extend("a" as const).shout()];`;
+      const { is, says } = both({ "rows.ts": rows, "main.ts": main });
+      expect(is).toEqual(["function", "shoutA"]);
+      expect(says).toEqual([expect.stringContaining("This @extension tag has no effect")]);
+    });
+
+    it("the value's own, which only a part of it has: there is no way to call that now", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export class P { who(): string { return "own"; } }
+export class Q { q = 1; }
+export const any: Name<object | null> = { who: () => "any" };`;
+      const main = `import { extend } from "typesugar";
+import { P, Q } from "./names.js";
+/** @extension */ import { any } from "./names.js";
+void any;
+const x = (() => new P())() as P | Q;
+export const is = [() => extend(x).who()];`;
+      const { is, says } = both({ "names.ts": names, "main.ts": main });
+      expect(is).toEqual(["any"]);
+      expect(says).toEqual([
+        "[TS9054] This who() now uses any. typesugar 0.5 called the value's own",
+      ]);
+    });
+
     it("nothing where 0.5 called the same function, on a chain that starts with a call or an entry", () => {
       const main = `import { label, find, type Entries } from "./entries.js";
 void label;
@@ -1927,6 +1970,19 @@ const box = { of: new P() } as { of: P } | undefined;
 export const is = [() => box?.of.who()];`;
       const files = { "names.ts": names, "main.ts": main };
       expect(both(files)).toEqual({ is: ["own"], says: [] });
+    });
+
+    it("nothing for an import that 0.5 had no use for there, where another has the method now", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export class P { p = 1; }
+/** @impl Name<P | undefined> */
+export const maybeP: Name<P | undefined> = { who: () => "maybeP" };
+/** @impl Name<P> */ export const nameP: Name<P> = { who: () => "nameP" };`;
+      const main = `import { maybeP, nameP, P } from "./names.js";
+void [maybeP, nameP];
+const box = { of: new P() } as { of: P } | undefined;
+export const is = [() => box?.of.who()];`;
+      expect(both({ "names.ts": names, "main.ts": main })).toEqual({ is: ["nameP"], says: [] });
     });
 
     it.each(["Record<string, any>", "Map<string, any>"])(
@@ -1977,6 +2033,23 @@ export const is = [() => ${use}];`,
         expect.stringContaining("Ambiguous extension method 'label'"),
       ]);
     });
+
+    it("nothing but the error where two functions take the value, and in 0.5 one did", () => {
+      const names = `export class P { p = 1; }
+export const show = (p: P | undefined): string => (void p, "function");
+export const format = { show: (p: P) => (void p, "format") };`;
+      const main = `import { extend } from "typesugar";
+import "@typesugar/std/syntax/show";
+import { P, show } from "./names.js";
+/** @extension */ import { format } from "./names.js";
+void [format, show];
+const maybe = new P() as P | undefined;
+export const is = [() => maybe?.show(), () => extend(maybe)?.show()];`;
+      expect(both({ "names.ts": names, "main.ts": main }).says).toEqual([
+        expect.stringContaining("error: Ambiguous extension method 'show'"),
+        expect.stringContaining("This @extension tag has no effect"),
+      ]);
+    });
   });
 
   it("`extend(x as T).label()` calls what `extend(x).label()` does", () => {
@@ -1992,17 +2065,20 @@ export const is = [() => extend(x).label(), () => extend(x as Row).label()];`,
   });
 
   it("a method that is only declared by `declare global` isn't the value's own", () => {
-    const files = {
+    const files = (imported: string): Files => ({
       "names.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
 /** @impl Name<Date | undefined> */ export const maybe: Name<Date | undefined> = { who: () => "maybe" };`,
       "main.ts": `import { extend } from "typesugar";
-import { maybe } from "./names.js";
-void maybe;
+${imported}
 declare global { interface Date { who(): string } }
 export const is = [() => extend(new Date(0)).who()];`,
-    };
-    expect(transformAll(files).diagnostics["main.ts"]).toEqual([
+    });
+    const errors = (imported: string) => transformAll(files(imported)).diagnostics["main.ts"];
+    expect(errors('import { maybe } from "./names.js"; void maybe;')).toEqual([
       expect.stringContaining("[TS9001] No instance found for `Name<Date>`"),
+    ]);
+    expect(errors("")).toEqual([
+      expect.stringContaining("extend(new Date(0)).who(): 'Date' has no method 'who'"),
     ]);
   });
 });

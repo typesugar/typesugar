@@ -51,6 +51,26 @@ void labelNote;`;
   );
 
   it(
+    "gives TypeScript's for a callback of the value's own method, where an instance is for a union",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const lib = `import "typesugar/required";
+/** @typeclass */ export interface Each<A> { each(a: A, f: (n: number) => number): string }
+export interface Row { [k: string]: any; name: string }
+export interface Other { other: number }
+/** @impl */ export const eachEither: Each<Row | Other> = { each: () => "either" };`;
+      const main = `import "typesugar/required";
+import { eachEither, type Other, type Row } from "./lib.js";
+void eachEither;
+export const own = (x: Row) => x.each((n) => n);
+export const either = (x: Row | Other) => x.each((n) => n);`;
+      expect(await errorsIn("callback", { "lib.ts": lib, "main.ts": main })).toEqual([
+        "main.ts(4) TS7006",
+      ]);
+    }
+  );
+
+  it(
     "gives none for `super`, but where only a function has the method",
     { timeout: CLI_TIMEOUT },
     async () => {
