@@ -158,7 +158,7 @@ error TS9014: This call has `string` where `linksGraph` has `number`
 
 That is the one message for such a call: TS9001 is only for a call that no instance is there for.
 
-**For a generic instance, TypeScript's yes isn't enough.** With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, it takes `put(numbers, "text", setSink())`: it makes `A` a `string | number`. It refuses `put(numbers, "text", setSink<number>())`. The first type says that `A` is `number`, so typesugar compares the call's other types with that, and reports TS9014 where neither fits the other.
+**A generic instance is the one for your value, not one that TypeScript makes up.** With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, TypeScript takes `put(numbers, "text", setSink())`: it makes `A` a `string | number`. So typesugar looks at what TypeScript made. If that isn't the instance it had found, it writes the types too, `setSink<number>()`, and TypeScript refuses the call, as it does for a constant. It can't do that for a type that the file can't name (one that its module doesn't export), and in a JavaScript file: there TypeScript's own answer stands.
 
 **Where nothing can be written, typesugar says so.** A call that still changes after four rounds, one where another variable has the instance's name, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a warning (TS9015) names the instance and says to pass it by hand.
 
