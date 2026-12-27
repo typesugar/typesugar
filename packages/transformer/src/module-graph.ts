@@ -83,7 +83,10 @@ export function jsxRuntimeOf(file: ts.SourceFile, options: ts.CompilerOptions): 
 export function declaresForOthers(file: ts.SourceFile): boolean {
   // `declare global` and `declare module`: a program lists them, for the files it has.
   const { moduleAugmentations = file.statements.filter(isAugmentation) } = collectedFrom(file);
-  return isScript(file) || moduleAugmentations.length > 0 || isAlsoGlobal(file);
+  // An empty file, as an editor makes a new one, is a script that declares nothing. Its text says so
+  // without parsing it.
+  const isDeclaring = isScript(file) && /\S/.test(file.text);
+  return isDeclaring || moduleAugmentations.length > 0 || isAlsoGlobal(file);
 }
 
 function isScript(file: ts.SourceFile): boolean {

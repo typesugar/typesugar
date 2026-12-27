@@ -47,6 +47,17 @@ const CONTAINS = `function contains<A>(xs: A[], x: A, E: Eq<A>): boolean {
 }
 `;
 
+it("a function that uses the macro of an exported object isn't copied", () => {
+  const r = expand(`import { config } from "typesugar";
+function same<A>(a: A, b: A, E: Eq<A>): string {
+  return E.equals(a, b) + config.when("no.such.setting", " on", " off");
+}
+export const r = same("a", "A", eqName);`);
+  expect(r.hints).toContain("it uses the macro 'config.when'");
+  expect(copies(r.code)).toEqual([]);
+  expect(r.exports.r).toBe("true off");
+});
+
 describe("a function that can change isn't copied", () => {
   it.each([
     ["a let", `let has = <A>(xs: A[], x: A, E: Eq<A>): boolean => xs.some((y) => E.equals(y, x));`],
