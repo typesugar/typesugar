@@ -1505,6 +1505,18 @@ export const is = [() => extend(x).label(), () => extend(y).label()];`,
     });
   });
 
+  it("`extend(x as T).label()` calls what `extend(x).label()` does", () => {
+    const files = {
+      "rows.ts": `export interface Row { [k: string]: any; name: string }
+export const label = (self: Row): string => "function";`,
+      "main.ts": `import { extend } from "typesugar";
+import { label, type Row } from "./rows.js";
+const x: Row = { name: "n", label: () => "own" };
+export const is = [() => extend(x).label(), () => extend(x as Row).label()];`,
+    };
+    expect(both(files)).toEqual({ is: ["function", "function"], says: [] });
+  });
+
   it("a method that is only declared by `declare global` isn't the value's own", () => {
     const files = {
       "names.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }

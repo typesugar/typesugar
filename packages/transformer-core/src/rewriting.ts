@@ -906,7 +906,12 @@ function sugaredTypeHost(
 export function receiverTypeAt(ctx: MacroContextImpl, call: MethodCall): ts.Type {
   const { typeChecker: checker } = ctx;
   const { expression: access } = call;
-  return linkedType(checker, access, checker.getTypeAtLocation(access.expression));
+  let receiver: ts.Expression = access.expression;
+  // `extend(v as T).m()` is `(v as T).m()` by now, with parentheses that the program doesn't have.
+  while (ts.isParenthesizedExpression(receiver) && !isProgramNode(receiver)) {
+    receiver = receiver.expression;
+  }
+  return linkedType(checker, access, checker.getTypeAtLocation(receiver));
 }
 
 /** The type of an expression of the source, one that is made with sugar too. */
