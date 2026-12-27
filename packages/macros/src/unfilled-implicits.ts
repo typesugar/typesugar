@@ -82,8 +82,7 @@ function canBeLeftOut(checker: ts.TypeChecker, param: ts.ParameterDeclaration): 
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
   if (!ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return undefined;
-  if (keepsOwnType(checker, decl)) return undefined;
-  const type = checker.getContextualType(decl);
+  const type = placeTypeOf(checker, decl);
   const signatures = type && checker.getNonNullableType(type).getCallSignatures();
   return type && { type, signatures: signatures!.flatMap((s) => s.getDeclaration() ?? []) };
 }
@@ -119,8 +118,8 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
     ) ?? [];
   if (!signature) return;
   const isClass = !own.getCallSignatures().includes(signature);
-  const place = checker.getContextualType(value);
-  if (!place || keepsOwnType(checker, value)) return;
+  const place = placeTypeOf(checker, value);
+  if (!place) return;
   const type = checker.getNonNullableType(place);
   const calls = (type.isUnion() ? type.types : [type]).flatMap((t) =>
     isClass ? t.getConstructSignatures() : t.getCallSignatures()
@@ -152,22 +151,65 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
 }
 
 /**
- * Does `value` keep its own type for all that use it? It does in a `satisfies` that has no other place around it:
- * `const f = { g: make } satisfies Api`.
+ * The type by which others use `value`, where its place says one. A `satisfies` isn't such a place, as it
+ * only checks: `{ g: make } satisfies Api` keeps the type of `make`. The one around it can be, as in
+ * `const api: Api = { g: make } satisfies Api`.
  */
-function keepsOwnType(checker: ts.TypeChecker, value: ts.Expression): boolean {
-  let whole: ts.Node = value;
-  let isChecked = false;
-  for (let next = holderOf(whole); next; next = holderOf(whole)) {
-    whole = next;
-    isChecked ||= ts.isSatisfiesExpression(whole);
+function placeTypeOf(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
+  const holders: ts.Node[] = [value];
+  for (let next = holderOf(value); next; next = holderOf(next)) holders.push(next);
+  if (!holders.some(ts.isSatisfiesExpression)) return checker.getContextualType(value);
+  let type = checker.getContextualType(holders.at(-1) as ts.Expression);
+  for (let i = holders.length - 1; type && i > 0; i--) {
+    type = partOf(checker, checker.getNonNullableType(type), holders[i], holders[i - 1]);
   }
-  return isChecked && !checker.getContextualType(whole as ts.Expression);
+  return type;
 }
 
-/** Does the operator give one of its two values, as `||` and `??` do? */
-function isEither(operator: ts.SyntaxKind): boolean {
-  return operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken;
+/** What `type`, that of `holder`, says of `part` in it ({@link holderOf}). Nothing where that isn't plain. */
+function partOf(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  holder: ts.Node,
+  part: ts.Node
+): ts.Type | undefined {
+  const member = (name: string, kind: ts.IndexKind): ts.Type | undefined => {
+    const symbol = checker.getPropertyOfType(type, name);
+    return symbol
+      ? checker.getTypeOfSymbolAtLocation(symbol, holder)
+      : checker.getIndexTypeOfType(type, kind);
+  };
+  if (ts.isObjectLiteralExpression(holder) && !ts.isSpreadAssignment(part)) {
+    const { name } = part as ts.ObjectLiteralElementLike;
+    const symbol = name && checker.getSymbolAtLocation(name);
+    return symbol && member(symbol.name, ts.IndexKind.String);
+  }
+  if (ts.isArrayLiteralExpression(holder)) {
+    const index = holder.elements.indexOf(part as ts.Expression);
+    const isAfterSpread = holder.elements.slice(0, index + 1).some(ts.isSpreadElement);
+    return isAfterSpread ? undefined : member(String(index), ts.IndexKind.Number);
+  }
+  if (!ts.isFunctionLike(holder) || ts.isAccessor(holder)) return type;
+  const [signature, ...others] = type.getCallSignatures();
+  // An async function or a generator gives something else than it returns.
+  const isPlain =
+    !(ts.getCombinedModifierFlags(holder) & ts.ModifierFlags.Async) &&
+    !(holder as ts.FunctionLikeDeclaration).asteriskToken;
+  return isPlain && others.length === 0 ? signature?.getReturnType() : undefined;
+}
+
+/** Can `operation` give the value `side` of its two? `||` and `??` can give both, `&&` and a comma the last. */
+function canGive({ operatorToken, right }: ts.BinaryExpression, side: ts.Node): boolean {
+  switch (operatorToken.kind) {
+    case ts.SyntaxKind.BarBarToken:
+    case ts.SyntaxKind.QuestionQuestionToken:
+      return true;
+    case ts.SyntaxKind.AmpersandAmpersandToken:
+    case ts.SyntaxKind.CommaToken:
+      return side === right;
+    default:
+      return false;
+  }
 }
 
 /** What has the type of `node` in its own, if that is all it is: `{ a: node }`, `c ? node : b`, `() => node`. */
@@ -182,7 +224,7 @@ function holderOf(node: ts.Node): ts.Node | undefined {
     ts.isNonNullExpression(parent) ||
     ts.isSatisfiesExpression(parent) ||
     ts.isConditionalExpression(parent) ||
-    (ts.isBinaryExpression(parent) && isEither(parent.operatorToken.kind)) ||
+    (ts.isBinaryExpression(parent) && canGive(parent, node)) ||
     ts.isArrayLiteralExpression(parent) ||
     ts.isSpreadElement(parent) ||
     ts.isObjectLiteralExpression(parent) ||

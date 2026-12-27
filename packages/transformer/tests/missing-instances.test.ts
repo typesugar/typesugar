@@ -309,6 +309,12 @@ declare function each(all: string[], f: (a: string) => number): number;
       "make",
     ],
     [
+      "a satisfies in an argument that has the type",
+      `declare function use(all: { list: Api[]; get(): Api }): void; type Api = { g(a: string): number };
+use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) => a.length }) } satisfies { list: Api[]; get(): Api });`,
+      "make",
+    ],
+    [
       "a satisfies in a place that has the type",
       "const f: { g(a: string): number } = { g: make } satisfies { g(a: string): number };",
       "make",
@@ -335,6 +341,15 @@ declare function each(all: string[], f: (a: string) => number): number;
     );
     expect(more).toEqual([]);
     expect(error.text).toBe(text);
+    expect(error.message).toContain("[TS9018]");
+  });
+  it("an attribute in JSX", () => {
+    const main = `${MAKE}declare global { namespace JSX { interface IntrinsicElements { row: { size(a: string): number } } } }
+export const row = <row size={make} />;`;
+    const { located } = transformAll({ "graph.ts": GRAPH, "main.tsx": main }, ["main.tsx"]);
+    const [error, ...more] = located["main.tsx"];
+    expect(more).toEqual([]);
+    expect(error.text).toBe("make");
     expect(error.message).toContain("[TS9018]");
   });
   it("a place whose parameter has no name", () => {
@@ -387,6 +402,11 @@ make(Names<string>);`;
       ["as const", "{ g: make } as const satisfies { g(a: string): number }"],
       ["one of two values", "{ g: c ? make : make } satisfies { g(a: string): number }"],
       ["one of two that are there", "{ g: make ?? make } satisfies { g(a: string): number }"],
+      [
+        "the last of two values",
+        "{ g: c && make } satisfies { g: false | ((a: string) => number) }",
+      ],
+      ["what follows a comma", "{ g: (void c, make) } satisfies { g(a: string): number }"],
       ["what a function gives", "{ g: () => make } satisfies { g(): (a: string) => number }"],
       [
         "what a function returns",
@@ -394,13 +414,18 @@ make(Names<string>);`;
       ],
       ["a class", "{ G: Names } satisfies { G: new () => object }"],
       [
+        "an argument that decides the type of its place",
+        "[Object.freeze({ g: make } satisfies Api), of(() => ({ g: make }) satisfies Api), of([{ g: make }] satisfies Api[])]",
+      ],
+      [
         "a function written there",
         "{ g: (a: string, N: Named<string> = implicit()) => N.nameOf(a).length } satisfies { g(a: string): number }",
       ],
     ].map(([name, value]) => [
       `satisfies, of ${name}`,
       `class Names { constructor(readonly N: Named<string> = implicit()) {} }
-declare const c: boolean; const f = ${value}; void [f, c, Names];`,
+type Api = { g(a: string): number }; declare function of<T>(t: T): T;
+declare const c: boolean; const f = ${value}; void [f, c, Names, of];`,
     ]),
     [
       "an overload that needs no instance",
