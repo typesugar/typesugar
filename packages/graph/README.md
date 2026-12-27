@@ -33,11 +33,11 @@ on a graph type of your own, with one instance of `GraphLike`.
 
 ## Setup: the Transformer
 
-`topoSort(g)` and the other algorithms need [typesugar's transformer](https://typesugar.org/getting-started/), which fills in how to read the graph and compare
+`topoSort(g)` and the other algorithms, except `transitiveClosure` and `reverseGraph`, need [typesugar's transformer](https://typesugar.org/getting-started/), which fills in how to read the graph and compare
 its nodes. Without it the call compiles, and throws when it runs: `implicit() requires the typesugar transformer`.
 
-- **To have the build fail instead**, make `import "typesugar/required";` the file's first import.
-- **To do without the transformer**, pass the instances: `topoSort(g, graphLike(), eqString, hashString)`. The guide [lists them](https://typesugar.org/guides/graph#instances-by-hand).
+- **To have it fail when the file is bundled or loaded instead**, make `import "typesugar/required";` the file's first import. A plain `tsc` still passes.
+- **To do without the transformer**, pass the instances: `topoSort(g, graphLike(), eqString, hashString)`, the last two from `@typesugar/std`. The guide [lists them](https://typesugar.org/guides/graph#instances-by-hand).
 
 ## Documentation
 
