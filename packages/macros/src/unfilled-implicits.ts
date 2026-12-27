@@ -123,7 +123,7 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const isGiven = ({ parameters }: ts.Signature): boolean =>
     parameters.length > index || parameters.some((p) => isRest(p));
   if (calls.some(isGiven)) return;
-  const args = calls[0].parameters.map((p) => p.name).join(", ");
+  const args = calls[0].parameters.map(argumentName).join(", ");
   const text = value.getText();
   ctx
     .diagnostic(TS9018)
@@ -156,27 +156,28 @@ function keepsOwnType(checker: ts.TypeChecker, value: ts.Expression): boolean {
   return ts.isSatisfiesExpression(parent) && !checker.getContextualType(parent);
 }
 
-/** Is `value`, a name, more than the function of a call, or a name of something? */
+/** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */
 function isPassedOn(value: ts.Expression): boolean {
   const { parent } = value;
-  if (!parent) return false;
-  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== value;
-  return (
-    ((ts.isVariableDeclaration(parent) ||
-      ts.isPropertyDeclaration(parent) ||
-      ts.isPropertyAssignment(parent) ||
-      ts.isParameter(parent)) &&
-      parent.initializer === value) ||
-    (ts.isShorthandPropertyAssignment(parent) && parent.name === value) ||
-    (ts.isBinaryExpression(parent) && parent.right === value) ||
-    (ts.isArrowFunction(parent) && parent.body === value) ||
-    (ts.isConditionalExpression(parent) && parent.condition !== value) ||
-    ts.isReturnStatement(parent) ||
-    ts.isArrayLiteralExpression(parent) ||
-    ts.isAsExpression(parent) ||
-    ts.isSatisfiesExpression(parent) ||
-    ts.isParenthesizedExpression(parent)
-  );
+  // `extends Names<string>` makes a class, and doesn't pass that one on.
+  if (!parent || ts.isTypeNode(parent) || ts.isHeritageClause(parent)) return false;
+  if (ts.isShorthandPropertyAssignment(parent)) return parent.name === value;
+  const { name, propertyName, tagName, tag } = parent as Partial<
+    Record<"name" | "propertyName" | "tagName" | "tag", ts.Node>
+  >;
+  if ([name, propertyName, tagName, tag].includes(value)) return false;
+  const isUsedHere =
+    ts.isCallExpression(parent) ||
+    ts.isNewExpression(parent) ||
+    ts.isPropertyAccessExpression(parent) ||
+    ts.isElementAccessExpression(parent);
+  return !isUsedHere || parent.expression !== value;
+}
+
+/** What the help calls the parameter `p` of the place: it can be `{ a }` there. */
+function argumentName(p: ts.Symbol, i: number): string {
+  const { valueDeclaration: d } = p;
+  return d && ts.isParameter(d) && !ts.isIdentifier(d.name) ? `arg${i + 1}` : p.name;
 }
 
 const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>

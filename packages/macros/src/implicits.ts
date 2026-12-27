@@ -66,7 +66,6 @@ import {
   findInstance,
   foundText,
   isFound,
-  isOnlyMissing,
   nameOf,
   othersOf,
 } from "./instance-lookup.js";
@@ -75,7 +74,7 @@ import {
   derivationNotes,
   reportBroughtInParts,
   fieldsRemedy,
-  reportFailure,
+  reportUnlessDerivable,
   forWholeNotes,
   untaggedText,
   elsewhereText,
@@ -1023,13 +1022,12 @@ function instanceFor(
       (why) => `${why}. Pass it explicitly if it is meant`
     ),
   ];
-  const isMissing = !failure || isOnlyMissing(failure);
-  if (failure && !(isMissing && canBeDerived(typeclass))) {
-    const derive = (tc: TypeclassRef): TryDerive | undefined => tryDeriveForFix(ctx, tc);
+  const derive = (tc: TypeclassRef): TryDerive | undefined => tryDeriveForFix(ctx, tc);
+  if (failure) {
     const sought = { typeclass, type: concreteTsType, rest: rest.map((t) => t.type) };
-    const notes = [forParameter, ...(isMissing ? nearby() : [])];
-    reportFailure(ctx, callExpr, sought, failure, derive, { notes, askedIn });
-    return undefined;
+    const canDerive = canBeDerived(typeclass);
+    const more = { canDerive, notes: [forParameter], nearby, askedIn };
+    if (reportUnlessDerivable(ctx, callExpr, sought, failure, derive, more)) return undefined;
   }
   const untagged = (): FailureText => untaggedText(ctx, { typeclass, type: concreteTsType });
 
@@ -1101,7 +1099,6 @@ function instanceFor(
 
   const traceNotes = derivationNotes(ctx, derivationResult, asked, attempts);
   const { failedFieldTypes = [], failures } = derivationResult;
-  const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
   const remedy = fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
   const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
 

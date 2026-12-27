@@ -1,6 +1,7 @@
 /**
  * What an error says where an instance is missing: which one would do and how to get it (TS9001),
- * and that no call can fill in a parameter (TS9018).
+ * and that no call can fill in a parameter (TS9018). For TS9016 and TS9017, see
+ * implicit-type-arguments.test.ts, and cli-fix.test.ts for the fixes.
  */
 import * as path from "node:path";
 import * as ts from "typescript";
@@ -36,6 +37,30 @@ function linesOf(main: string, others: Files = {}): string[] {
   const all = said(main, others);
   expect(all).toHaveLength(1);
   return all[0].message.split("\n").map((line) => line.trim());
+}
+
+/** The one TS9001 of `main.ts`, in a project with packages. */
+function missingOnDisk(files: Files): string {
+  const disk = new Map(Object.entries(files).map(([name, text]) => [path.join(ROOT, name), text]));
+  const main = path.join(ROOT, "main.ts");
+  const { diagnostics } = new TransformationPipeline(
+    {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      skipLibCheck: true,
+      types: [],
+    },
+    [main],
+    {
+      readFile: (name: string) => disk.get(name) ?? ts.sys.readFile(name),
+      fileExists: (name: string) => disk.has(name) || ts.sys.fileExists(name),
+    }
+  ).transform(main);
+  const missing = diagnostics.filter((d) => d.message.includes("TS9001"));
+  expect(missing).toHaveLength(1);
+  return missing[0].message;
 }
 
 describe("TS9001 says where an instance is", () => {
@@ -112,30 +137,44 @@ summon<GraphLike<Links, number, Link>>();`;
 import { Links } from "links";
 size(new Links([]));`,
     };
-    const disk = new Map(Object.entries(all).map(([name, text]) => [path.join(ROOT, name), text]));
-    const main = path.join(ROOT, "main.ts");
-    const { diagnostics } = new TransformationPipeline(
-      {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        strict: true,
-        skipLibCheck: true,
-        types: [],
-      },
-      [main],
-      {
-        readFile: (name: string) => disk.get(name) ?? ts.sys.readFile(name),
-        fileExists: (name: string) => disk.has(name) || ts.sys.fileExists(name),
-      }
-    ).transform(main);
-    const [error] = diagnostics.filter((d) => d.message.includes("TS9001"));
-    expect(error.message).toContain(
-      `= note: linksGraph ("links") is for the GraphLike of ${which}\n`
-    );
-    expect(error.message).toContain(
+    const error = missingOnDisk(all);
+    expect(error).toContain(`= note: linksGraph ("links") is for the GraphLike of ${which}\n`);
+    expect(error).toContain(
       "= help: Install one copy of graph, so that both have the same GraphLike"
     );
+  });
+
+  it.each<[string, Files]>([
+    ["", {}],
+    [
+      ", whose files have a package.json of their own",
+      { "node_modules/graph/dist/package.json": '{ "type": "module" }' },
+    ],
+  ])("in an entry of the typeclass's package that no file imports%s", (_, more) => {
+    const published = emitDeclarations({
+      "graph.ts": GRAPH,
+      "links.ts": LINKS,
+      "links-graph.ts": LINKS_GRAPH,
+    });
+    const entry = (name: string) => ({
+      types: `./dist/${name}.d.ts`,
+      default: `./dist/${name}.js`,
+    });
+    const error = missingOnDisk({
+      "node_modules/graph/package.json": JSON.stringify({
+        name: "graph",
+        version: "1.0.0",
+        exports: { ".": entry("graph"), "./links": entry("links"), "./all": entry("links-graph") },
+      }),
+      "node_modules/graph/dist/graph.d.ts": published["graph.d.ts"],
+      "node_modules/graph/dist/links.d.ts": published["links.d.ts"],
+      "node_modules/graph/dist/links-graph.d.ts": published["links-graph.d.ts"],
+      ...more,
+      "main.ts": `import { size } from "graph";
+import { Links } from "graph/links";
+size(new Links([]));`,
+    });
+    expect(error).toContain('import { linksGraph } from "graph/all"');
   });
 
   it("here, with an @impl that ends a sentence", () => {
@@ -184,6 +223,11 @@ export function twice<G>(g: G): number { return 2 * size(g); }`,
       `import { size } from "./graph.js";
 export function twice<G, N>(g: G, n: N): [number, N] { return [size(g), n]; }`,
       `${give("`twice`", "GL: GraphLike<G, N2, E>")}, and the type parameters N2 and E`,
+    ],
+    [
+      "under another name than the function's own parameter",
+      `${NAMED}void Links; export function twice<G>(g: G, N: number): string { return named(g) + N; }`,
+      give("`twice`", "N2: Named<G>"),
     ],
     [
       "for a type with it inside",
@@ -239,6 +283,17 @@ declare function each(all: string[], f: (a: string) => number): number;
     ["a property", "const f: { g(a: string): number } = { g: make };", "make"],
     ["what a function gives", "const f = (): ((a: string) => number) => make;", "make"],
     [
+      "what a generator gives",
+      "function* f(): Generator<(a: string) => number> { yield make; }",
+      "make",
+    ],
+    ["a value that is there", "const f: (a: string) => number = make!;", "make"],
+    [
+      "the first of two",
+      "declare const g: (a: string) => number; const f: (a: string) => number = make || g;",
+      "make",
+    ],
+    [
       "a satisfies in a place that has the type",
       "const f: { g(a: string): number } = { g: make } satisfies { g(a: string): number };",
       "make",
@@ -267,6 +322,13 @@ declare function each(all: string[], f: (a: string) => number): number;
     expect(error.text).toBe(text);
     expect(error.message).toContain("[TS9018]");
   });
+  it("a place whose parameter has no name", () => {
+    const [error] = said(
+      `${MAKE}function first({ length }: string[], N: Named<string> = implicit()): number { return N.nameOf("") ? length : 0; }
+const f: ({ length }: string[]) => number = first;`
+    );
+    expect(error.message).toContain("Write a function that calls it: (arg1) => first(arg1)");
+  });
   it("a class", () => {
     const main = `import { implicit } from "typesugar";
 import type { Named } from "./graph.js";
@@ -289,6 +351,10 @@ make(Names<string>);`;
     ["a call", 'declare const n: Named<string>; make("a", n);'],
     ["a name in a type", "type T = typeof make;"],
     ["a comparison", "const same = make === undefined;"],
+    [
+      "the name of a property",
+      "const o: { make: (a: string) => number } = { make: (a) => a.length }; void o.make;",
+    ],
     // The value keeps its own type, with the parameter.
     [
       "satisfies",

@@ -679,6 +679,42 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
   });
 
+  it.each([
+    ["a named export", "export const eqBag", "", `import { eqBag } from "./eq-bag.js";`],
+    [
+      "a default export",
+      "const eqBag",
+      "export default eqBag;\n",
+      `import eqBag from "./eq-bag.js";`,
+    ],
+  ])("imports the instance that the file lacks: %s (TS9001)", async (_, declared, more, added) => {
+    const dir = makeProject({
+      "src/bag.ts": `export class Bag { constructor(readonly run: () => number) {} }\n`,
+      "src/eq-bag.ts":
+        `import type { Eq } from "@typesugar/std";\nimport type { Bag } from "./bag.js";\n` +
+        `/** @impl */ ${declared}: Eq<Bag> = {\n` +
+        `  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n${more}`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { Bag } from "./bag.js";\n` +
+        `console.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`,
+    });
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true\n");
+    expect(read(dir, "src/main.ts")).toContain(added);
+  });
+
+  it("puts an @impl after other text on a line of its own (TS9001)", async () => {
+    const source = (tagged: string) =>
+      `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\n` +
+      `class Bag { constructor(readonly run: () => number) {} }\n${tagged}\n` +
+      `const eqBag: Eq<Bag> = {\n  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n` +
+      `console.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`;
+    const dir = makeProject({ "src/main.ts": source("/** What two bags run. @impl */") });
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true\n");
+    expect(read(dir, "src/main.ts")).toBe(source("/** What two bags run.\n * @impl */"));
+  });
+
   it("removes the options that are gone, and only typesugar's (TS2353)", async () => {
     const dir = makeProject({
       "src/macro.ts": `import { defineExpressionMacro } from "@typesugar/core";

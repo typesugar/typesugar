@@ -101,7 +101,7 @@ import {
   reportBroughtInParts,
   derivationNotes,
   fieldsRemedy,
-  reportFailure,
+  reportUnlessDerivable,
   forWholeNotes,
   untaggedText,
   elsewhereText,
@@ -2714,14 +2714,11 @@ export function summonInstanceExpression(
       };
       const { tryDeriveForFix, canBeDerived } =
         require("./auto-derive.js") as typeof import("./auto-derive.js");
-      const isMissing = !failure || isOnlyMissing(failure);
-      if (isAliased || !isMissing || !(failure && canBeDerived(typeclass))) {
-        const why = failure ?? { why: "missing", sought: asked, steps: [] };
-        const notes = isMissing ? nearby(forType) : [];
-        const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
-        reportFailure(ctx, errorNode, asked, why, derive, { notes, askedIn });
-        return undefined;
-      }
+      const why = failure ?? { why: "missing", sought: asked, steps: [] };
+      const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
+      const canDerive = !isAliased && !!failure && canBeDerived(typeclass);
+      const more = { canDerive, nearby: () => nearby(forType), askedIn };
+      if (reportUnlessDerivable(ctx, errorNode, asked, why, derive, more)) return undefined;
       untagged = () => untaggedText(ctx, failure?.sought ?? asked);
       elsewhere = () => elsewhereText(ctx, failure?.sought ?? asked, errorNode, askedIn);
     } catch (e) {

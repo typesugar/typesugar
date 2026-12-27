@@ -7,6 +7,7 @@
 import * as ts from "typescript";
 import type { DiagnosticFix, FixEdit, MacroContext, ResolutionAttempt } from "@typesugar/core";
 import {
+  forEachDescendant,
   formatResolutionTrace,
   importEdit,
   packageNameOfSourceFile,
@@ -44,6 +45,7 @@ import {
   instancesForWhole,
   isDefaultExport,
   isFound,
+  isOnlyMissing,
   lookUp,
   nameOf,
   newSearch,
@@ -392,10 +394,10 @@ export function failureText(
   notes.push(...forWholeNotes(ctx, sought));
   if (isField) return { notes };
   const untagged = untaggedOnTheWay(ctx, failure);
+  // `askedIn` says what is asked for at `at`, not what an instance for that needs.
+  const askedElsewhere = steps.length === 0 ? askedIn : undefined;
   const unused =
-    failure.why === "missing"
-      ? withRemedy(ctx, untagged, sought, at, steps.length === 0 ? askedIn : undefined)
-      : untagged;
+    failure.why === "missing" ? withRemedy(ctx, untagged, sought, at, askedElsewhere) : untagged;
   const type = whole && ctx.typeChecker.typeToString(whole.resolved.forType);
   const orElse = type && steps.length === 0 ? `give the value the type ${type}` : undefined;
   return { ...unused, orElse, notes: [...notes, ...unused.notes] };
@@ -500,6 +502,24 @@ function appliedText(
   return `${sought.typeclass.name}<${[forText(ctx, sought), ...later].join(", ")}>`;
 }
 
+/** The function around `at` whose caller chooses a type parameter that `isSought`. For a field, the class. */
+function callerOf(
+  at: ts.Node,
+  isSought: (param: ts.TypeParameterDeclaration) => boolean
+):
+  | { readonly around: ts.SignatureDeclaration | ts.ClassLikeDeclaration; readonly free: string }
+  | undefined {
+  let around: ts.SignatureDeclaration | ts.ClassLikeDeclaration | undefined;
+  for (let node = at; node && !ts.isSourceFile(node); node = node.parent) {
+    if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) continue;
+    // A method, for a type parameter of its class.
+    if (ts.isFunctionLike(node) || !around) around = node;
+    const free = node.typeParameters?.find(isSought);
+    if (free) return ts.isAccessor(around) ? undefined : { around, free: free.name.text };
+  }
+  return undefined;
+}
+
 /** For a type that the caller of the function around `at` chooses: that function needs a parameter. */
 function fromCallerText(
   ctx: MacroContext,
@@ -509,52 +529,62 @@ function fromCallerText(
   const { typeChecker: checker } = ctx;
   const { typeclass, type, others } = sought;
   const types = [type, ...(others?.types ?? [])];
-  const isAny = (p: ts.TypeParameterDeclaration): boolean => {
+  const written = ts.getOriginalNode(at);
+  const caller = callerOf(written, (p) => {
     const param = checker.getTypeAtLocation(p);
     return types.some((t) => t && hasParameter(checker, t, param));
-  };
-  const written = ts.getOriginalNode(at);
-  let around: ts.SignatureDeclaration | ts.ClassLikeDeclaration | undefined;
-  const taken = new Set<string>();
-  const free: string[] = [];
-  for (let node: ts.Node = written; node && !ts.isSourceFile(node); node = node.parent) {
-    if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) continue;
-    // The field of a class has its type parameters, and no function around it: the constructor's.
-    if (free.length === 0 && (ts.isFunctionLike(node) || !around)) around = node;
-    for (const p of node.typeParameters ?? []) {
-      taken.add(p.name.text);
-      if (isAny(p)) free.push(p.name.text);
-    }
-  }
-  if (free.length === 0 || !around || ts.isAccessor(around)) return undefined;
-  const notes = [`\`${free[0]}\` can be any type here, so only the caller can have the instance`];
+  });
+  if (!caller) return undefined;
+  const notes = [
+    `\`${caller.free}\` can be any type here, so only the caller can have the instance`,
+  ];
   const { parent: holder } = written;
   const isDefault =
     ts.isParameter(holder) &&
     holder.initializer === written &&
     checker.getTypeAtLocation(holder).symbol === typeclass.symbol;
-  if (isDefault) {
-    return { notes, help: "Write `= implicit()` in place of this default" };
-  }
-  const added: string[] = [];
-  const [first] = typeclass.symbol?.declarations ?? [];
-  const wanted = appliedText(ctx, sought, (i) => {
-    const own = first && ts.isInterfaceDeclaration(first) ? first.typeParameters?.[i] : undefined;
-    const name = own?.name.text ?? "T";
-    added.push(taken.has(name) ? `${name}${i + 1}` : name);
-    return added[added.length - 1];
-  });
-  const { parent } = around;
-  const isConstructor = ts.isClassLike(around) || ts.isConstructorDeclaration(around);
-  const name = around.name ?? (ts.isVariableDeclaration(parent) ? parent.name : undefined);
-  const whom = isConstructor ? "the constructor" : name ? `\`${name.getText()}\`` : "the function";
-  const initials = typeclass.name.replace(/[^A-Z]/g, "") || typeclass.name[0];
-  const parameter = `${initials}: ${wanted} = implicit()`;
-  const also = added.length > 0 ? `, and the type parameter${added.length > 1 ? "s" : ""} ` : "";
   return {
     notes,
-    help: `Give ${whom} a parameter that its callers fill in: \`${parameter}\`${also}${added.length > 0 ? listed(added) : ""}`,
+    help: isDefault
+      ? "Write `= implicit()` in place of this default"
+      : addedParameterText(ctx, sought, caller.around),
   };
+}
+
+/** The parameter for `sought` that `around` can have, under names that aren't used in it. */
+function addedParameterText(
+  ctx: MacroContext,
+  sought: InstanceType,
+  around: ts.SignatureDeclaration | ts.ClassLikeDeclaration
+): string {
+  const { typeclass } = sought;
+  const used = new Set<string>();
+  forEachDescendant(around, (node) => {
+    if (ts.isIdentifier(node)) used.add(node.text);
+  });
+  const unused = (name: string): string => {
+    let free = name;
+    for (let i = 2; used.has(free); i++) free = `${name}${i}`;
+    used.add(free);
+    return free;
+  };
+  const initials = typeclass.name.replace(/[^A-Z]/g, "") || typeclass.name[0];
+  const name = unused(initials);
+  const [first] = typeclass.symbol?.declarations ?? [];
+  const added: string[] = [];
+  const wanted = appliedText(ctx, sought, (i) => {
+    const own = first && ts.isInterfaceDeclaration(first) ? first.typeParameters?.[i] : undefined;
+    added.push(unused(own?.name.text ?? "T"));
+    return added[added.length - 1];
+  });
+  const isConstructor = ts.isClassLike(around) || ts.isConstructorDeclaration(around);
+  const { parent } = around;
+  const own = around.name ?? (ts.isVariableDeclaration(parent) ? parent.name : undefined);
+  const whom = isConstructor ? "the constructor" : own ? `\`${own.getText()}\`` : "the function";
+  const parameter = `${name}: ${wanted} = implicit()`;
+  const give = `Give ${whom} a parameter that its callers fill in: \`${parameter}\``;
+  if (added.length === 0) return give;
+  return `${give}, and the type parameter${added.length > 1 ? "s" : ""} ${listed(added)}`;
 }
 
 /** The values that would be the instance if they had a tag. */
@@ -591,15 +621,15 @@ function lacksTagText(
   if (all.length === 0) return { notes: [] };
   const old = all.map((i) => oldPackageOf(ctx, i));
   const outdated = old.find((o) => o !== undefined);
+  const misplaced = all.map(({ resolved: { origin } }) => origin && misplacedImplOf(origin));
   const notes = all.map((i, at) => {
     const isFunction = !!i.resolved.generic;
     const from = old[at];
     const { origin } = i.resolved;
     const place = origin && isOfProject(ctx, origin) ? lineOf(origin) : placeOf(i);
-    const has =
-      origin && misplacedImplOf(origin)
-        ? "its @impl comes after other text on the line, which makes it no tag"
-        : "has no @impl tag, so nothing uses it by itself";
+    const has = misplaced[at]
+      ? "its @impl comes after other text on the line, which makes it no tag"
+      : "has no @impl tag, so nothing uses it by itself";
     return from
       ? `${nameOf(i)} in ${from.name} ${from.version} has no @impl tag. This version of typesugar needs one`
       : `${nameOf(i)} (${place}) ${isFunction ? "makes" : "is"} ${article(what)} ${what}, but ${has}`;
@@ -607,10 +637,7 @@ function lacksTagText(
   const [only, ...more] = all;
   const { origin } = only.resolved;
   const isTagMissing = !outdated && more.length === 0 && !!origin && isOfProject(ctx, origin);
-  const tag =
-    origin && misplacedImplOf(origin)
-      ? "Put the @impl on a line of its own"
-      : "Add /** @impl */ above it";
+  const tag = misplaced[0] ? "Put the @impl on a line of its own" : "Add /** @impl */ above it";
   const help = outdated
     ? `Update ${outdated.name} to its latest version`
     : more.length > 0
@@ -784,6 +811,36 @@ export function reportFailure(
     .help(text.orElse ? `${help}, or ${text.orElse}` : help)
     .fix(fix)
     .emit();
+}
+
+/**
+ * {@link reportFailure}, unless there only is no instance and `canDerive`: a derivation says more of
+ * what is missing. Was it reported?
+ */
+export function reportUnlessDerivable(
+  ctx: MacroContext,
+  at: ts.Node,
+  asked: InstanceType & { readonly rest?: readonly (ts.Type | undefined)[] },
+  failure: Failure,
+  derive: (typeclass: TypeclassRef) => TryDerive | undefined,
+  {
+    canDerive,
+    notes = [],
+    nearby,
+    askedIn,
+  }: {
+    readonly canDerive: boolean;
+    readonly notes?: readonly string[];
+    /** What to say of the instances that nearly are the one. */
+    readonly nearby: () => readonly string[];
+    readonly askedIn?: AskedIn;
+  }
+): boolean {
+  const isMissing = isOnlyMissing(failure);
+  if (isMissing && canDerive) return false;
+  const all = [...notes, ...(isMissing ? nearby() : [])];
+  reportFailure(ctx, at, asked, failure, derive, { notes: all, askedIn });
+  return true;
 }
 
 /** What to add for a type that has no instance: a `@derive`, or an instance written by hand. */
