@@ -597,7 +597,10 @@ export interface User { id: Id; name: string }
 
   it("doesn't keep the programs from before an edit, nor their expanded ones", async () => {
     const text = (n: number) => `export const n = [${n}];\n`;
-    const dir = makeProject({ "main.ts": text(0) });
+    // What is known of a file is kept until that file is edited.
+    const unedited = ["other.ts", "script.js"];
+    const others = Object.fromEntries(unedited.map((name) => [name, "export const one = 1;\n"]));
+    const dir = makeProject({ "main.ts": text(0), ...others }, { allowJs: true });
     const configFile = path.join(dir, "tsconfig.json");
     const main = path.join(dir, "src/main.ts");
     const before: WeakRef<ts.Program>[] = [];
@@ -606,7 +609,9 @@ export interface User { id: Id; name: string }
     const edit = (n: number): void => {
       fs.writeFileSync(main, text(n));
       const { program, host, checker, sourceFile } = next();
-      checker.getTypeAtLocation(sourceFile("main.ts").statements[0]);
+      for (const name of ["main.ts", ...unedited]) {
+        checker.getTypeAtLocation(sourceFile(name).statements[0]);
+      }
       const { program: expanded } = inProject(configFile, () =>
         makeExpanded({
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
@@ -1132,6 +1137,24 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(() => checker.getTypeAtLocation(own.statements[0])).toThrow(
       /a tree that isn't the prog/
     );
+  });
+
+  it("finds a declaration inside a cast of a JavaScript file that nothing was asked about", () => {
+    const { program, checker, failures, file } = open(
+      {
+        "lib.js": `export const { box } = { box: /** @satisfies {Record<string, () => number>} */ ({ inner() { return 1; } }) };
+`,
+        "main.ts": `import { box } from "./lib.js";\nexport const n = box.inner();\n`,
+      },
+      JAVASCRIPT
+    );
+    const [, statement] = file.statements;
+    const call = (statement as ts.VariableStatement).declarationList.declarations[0].initializer;
+    const method = ((call as ts.CallExpression).expression as ts.PropertyAccessExpression).name;
+    const declared = checker.getSymbolAtLocation(method)?.valueDeclaration;
+    expect(failures.first).toBeUndefined();
+    expect(declared?.getText()).toBe("inner() { return 1; }");
+    expect(declared).toBe(program.getTypeChecker().getSymbolAtLocation(method)?.valueDeclaration);
   });
 
   it("knows what JavaScript declares in its comments, where TypeScript 6 has it", () => {

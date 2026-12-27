@@ -82,7 +82,7 @@ export class Nodes {
       kinds7: this.kinds7,
       heritage: this.heritage,
     } = getOrCreateWeak(kindsOf, ast, () => numbersOfKinds(ast)));
-    this.docs = new JSDocNodes(ast, (node) => this.kindOf(node));
+    this.docs = new JSDocNodes(ast, this.kinds6);
     // As TypeScript 6 does when it makes a checker: a macro can read a `parent` before it asks
     // anything, and the parser sets only a few. A file that isn't parsed yet is bound when it is.
     program

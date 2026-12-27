@@ -12,12 +12,7 @@ const { SyntaxKind } = ts;
 
 /** What each kind of reparsed node is made from, where that has another kind in TypeScript 6. */
 const MADE_FROM: Partial<Record<string, readonly ts.SyntaxKind[]>> = {
-  JSTypeAliasDeclaration: [
-    SyntaxKind.JSDocTypedefTag,
-    SyntaxKind.JSDocCallbackTag,
-    SyntaxKind.JSDocEnumTag,
-  ],
-  JSImportDeclaration: [SyntaxKind.JSDocImportTag],
+  JSTypeAliasDeclaration: [SyntaxKind.JSDocTypedefTag, SyntaxKind.JSDocCallbackTag],
   PropertySignature: [SyntaxKind.JSDocPropertyTag, SyntaxKind.JSDocParameterTag],
   Parameter: [SyntaxKind.JSDocParameterTag, SyntaxKind.JSDocThisTag],
   TypeLiteral: [SyntaxKind.JSDocTypeLiteral],
@@ -38,9 +33,10 @@ export class JSDocNodes {
   private readonly sources = new Map<number, readonly ts.SyntaxKind[]>();
   private readonly reparsed: number;
 
+  /** `kinds6` has TypeScript 6's number for each of 7's kinds. */
   constructor(
     ast: Api["ast"],
-    private readonly kindOf: (node: Node7) => ts.SyntaxKind | undefined
+    private readonly kinds6: ReadonlyMap<number, ts.SyntaxKind>
   ) {
     for (const [name, kinds] of Object.entries(MADE_FROM)) {
       if (kinds) this.sources.set((ast.SyntaxKind as never)[name], kinds);
@@ -55,12 +51,15 @@ export class JSDocNodes {
   /** Is it reparsed, or the `x as T` that 7 makes of `/** @type {T} *\/ (x)`, whose `x` is in both? */
   isOnlyIn7(node: Node7): boolean {
     if (this.isReparsed(node)) return true;
-    const kind = this.kindOf(node);
+    const kind = this.kinds6.get(node.kind);
     if (kind !== SyntaxKind.AsExpression && kind !== SyntaxKind.SatisfiesExpression) return false;
     return this.isReparsed((node as unknown as { type: Node7 }).type);
   }
 
-  /** The nodes in the comments of a file, with those that 7 made from them. */
+  /**
+   * The nodes in the comments of a file, with those that 7 made from them. It is kept as long as
+   * the file, over edits of others, so nothing here may lead to a program.
+   */
   ofFile(file: ts.SourceFile, file7: Node7): CommentNodes {
     const nodes = new Map<number, ts.Node[]>();
     const visit = (node: ts.Node, isInComment: boolean): void => {
@@ -92,7 +91,7 @@ export class JSDocNodes {
   /** Was `node7` made from `node`, or is it the same node inside one that was? They end alike. */
   private isMadeFrom(node: ts.Node, node7: Node7): boolean {
     const isAtSamePlace = placeIn7(node).pos === node7.pos;
-    if (isAtSamePlace && node.kind === this.kindOf(node7)) return true;
+    if (isAtSamePlace && node.kind === this.kinds6.get(node7.kind)) return true;
     return (
       (isAtSamePlace || STARTS_AT_TAG.has(node.kind)) &&
       this.isReparsed(node7) &&
