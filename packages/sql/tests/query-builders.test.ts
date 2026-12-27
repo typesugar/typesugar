@@ -151,6 +151,13 @@ it("refuses a Drizzle placeholder without a value, rather than send the placehol
   await expect(
     onPgXa.run(ConnectionIO.fromQueryable(insert.toSQL(), drizzleQuery))
   ).rejects.toThrow('No value for placeholder "name"');
+  // Drizzle looks the name up with `in`, which an object literal's prototype would answer.
+  const inherited = pgDb
+    .insert(onPg)
+    .values({ id: 9, fullName: drizzleSql.placeholder("constructor") });
+  await expect(
+    onPgXa.run(ConnectionIO.fromQueryable(inherited.toSQL(), drizzleQuery))
+  ).rejects.toThrow('No value for placeholder "constructor"');
 });
 
 // remove-in 0.7.0: with `make`

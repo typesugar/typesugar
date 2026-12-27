@@ -9,5 +9,5 @@ import type { Queryable } from "../queryable.js";
  * @impl
  */
 export const drizzleQuery: Queryable<Query> = {
-  toSql: ({ sql, params }) => ({ sql, params: fillPlaceholders(params, {}) }),
+  toSql: ({ sql, params }) => ({ sql, params: fillPlaceholders(params, Object.create(null)) }),
 };
