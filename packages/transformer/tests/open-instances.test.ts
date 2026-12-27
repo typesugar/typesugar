@@ -110,6 +110,11 @@ export const used = [readonlyOf, stringOf];`);
   });
   it("and only for the type itself in summon, as nothing compares what that gives", () => {
     expect(errorsOf("summon<Convert<Set<number>, readonly number[]>>();")).toContain("TS9001");
+    const runs =
+      "/** @impl */ function runs<A>(): Convert<Set<A>, { run(): A }> { return { convert: (s) => ({ run: () => [...s][0] }) }; }";
+    expect(errorsOf(`${runs}\nsummon<Convert<Set<number>, { run(): string }>>();`)).toContain(
+      "TS9001"
+    );
   });
   it("is less specific than one for the types themselves", () => {
     const { out } =
@@ -279,9 +284,8 @@ export const from = Box;`;
       expect(code["main.ts"]).toContain(`= ${used}())`);
     });
     it("or an error that names both, where only a function's type tells them apart", () => {
-      expect(errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"))).toContain(
-        "TS9052"
-      );
+      const errors = errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"));
+      expect(errors).toMatch(/TS9052.*one.*two/s);
     });
     it("and a null argument chooses none", () => {
       const main = `${SEVERAL}

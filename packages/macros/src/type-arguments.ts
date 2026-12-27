@@ -271,8 +271,6 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
 
-const isWritten = (by: WantedArgument["by"]): boolean => by === "written" || by === "summon";
-
 /**
  * The types to look for an instance for, the first first. Literal arguments infer a literal type
  * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for: then its base type. One that is
@@ -282,7 +280,7 @@ export function typesToTry(
   checker: ts.TypeChecker,
   { by, type }: WantedArgument & { readonly type: ts.Type }
 ): readonly ts.Type[] {
-  return isWritten(by) ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
 }
 
 /** A typeclass argument that a call asks for. */
@@ -294,9 +292,13 @@ export interface WantedArgument {
    * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    * `"written"`: someone wrote it, as a type argument or in the type of the parameter to fill.
-   * `"summon"`: the same, in `summon<Conv<Date, "a">>()`. Nothing compares what that gives with it.
    */
-  readonly by: "call" | "any" | "nothing" | "written" | "summon";
+  readonly by: "call" | "any" | "nothing" | "written";
+  /**
+   * TypeScript won't compare the instance with the type, as it does for an argument, so it has to be
+   * this type: in `summon<Conv<Date, "a">>()`, and in a line that a message suggests.
+   */
+  readonly unchecked?: boolean;
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
   /**
@@ -448,7 +450,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || isWritten(by);
+  const isOpen = by === "nothing" || by === "written";
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 

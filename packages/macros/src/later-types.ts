@@ -18,7 +18,14 @@ import {
   type TypeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
-import { hasParameter, isComparable, matchHead, type Bindings, type Fit } from "./type-matching.js";
+import {
+  hasParameter,
+  hasWorkedOutPart,
+  isComparable,
+  matchHead,
+  type Bindings,
+  type Fit,
+} from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -55,13 +62,14 @@ export function genericOtherFits(
     if (!own) return 1;
     const known = knownType(checker, own, params, bound);
     if (known) return otherFit(checker, [known], usesOf(i), asked);
-    const { type, by, fromEmpty } = asked;
+    const { type, unchecked, fromEmpty } = asked;
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
-    if (by === "summon" && isComparable(checker, own, params)) return undefined;
+    // Of what is worked out from the first type, such as `keyof R`, the writer has to know what it is.
+    if (unchecked && !hasWorkedOutPart(checker, own, params)) return undefined;
     // A `null` that is passed says nothing of the type that it may stand for.
     const said = fromEmpty ? checker.getNonNullableType(type) : type;
-    return mayGoWith(checker, own, said, bound, 1) ? 1 : undefined;
+    return mayGoWith(checker, own, said, bound, true) ? 1 : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
@@ -72,26 +80,25 @@ function mayGoWith(
   a: ts.Type,
   b: ts.Type,
   bound: Bindings,
-  depth: number
+  withTypes: boolean
 ): boolean {
-  return mayBe(checker, a, b, bound, depth) || mayBe(checker, b, a, bound, depth);
+  return mayBe(checker, a, b, bound, withTypes) || mayBe(checker, b, a, bound, withTypes);
 }
 
 /**
- * Could a value of the type `given` be one of `needed`? By which members the two have, and for a
- * `depth` of 1 by the types of those members. `bound` says what a type parameter stands for. What
- * a function takes and gives only TypeScript can say, and anything can stand for `void`.
+ * Could a value of the type `given` be one of `needed`? `bound` says what a type parameter stands
+ * for, and anything can stand for `void`. `withTypes` as for {@link hasMembers}.
  */
 function mayBe(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
   bound: Bindings,
-  depth: number
+  withTypes: boolean
 ): boolean {
   const known = (t: ts.Type): ts.Type => bound.get(t) ?? t;
   const [given, needed] = [known(a), known(b)];
-  const again = (g: ts.Type, n: ts.Type): boolean => mayBe(checker, g, n, bound, depth);
+  const again = (g: ts.Type, n: ts.Type): boolean => mayBe(checker, g, n, bound, withTypes);
   const { Any, Unknown, Never, Void, Instantiable } = ts.TypeFlags;
   const isOpen = (t: ts.Type): boolean =>
     (t.flags & (Any | Unknown | Never | Void | Instantiable)) !== 0 || hasUnknownKeys(checker, t);
@@ -106,24 +113,42 @@ function mayBe(
   // `string` or `object`: it has no type parameter in it.
   if (!isObject(needed)) return checker.isTypeAssignableTo(given, needed);
   if (isFunction(needed) && !parts.some(isFunction)) return false;
+  return hasMembers(checker, given, parts, needed, bound, withTypes);
+}
+
+/**
+ * Has `given`, an intersection of `parts` or the one that there is, the members of `needed`? With
+ * `withTypes`, they have to go together by their types too, as far as those show it without the types
+ * of their own members: a type can go on without end, and one level tells an `A[]` from an `A`.
+ */
+function hasMembers(
+  checker: ts.TypeChecker,
+  given: ts.Type,
+  parts: readonly ts.Type[],
+  needed: ts.Type,
+  bound: Bindings,
+  withTypes: boolean
+): boolean {
   // By its escaped name, a member can be `[Symbol.iterator]` too.
   const own = new Map(
     parts.flatMap((part) => part.getApparentProperties().map((p) => [p.escapedName, p]))
   );
-  const isSame = (g: ts.Type | undefined, n: ts.Type | undefined): boolean =>
-    depth === 0 ||
+  // A member that several parts have is of all their types, and `own` has one of them. What a
+  // function takes and gives only TypeScript can say.
+  const mayMatch = (g: ts.Type | undefined, n: ts.Type | undefined): boolean =>
+    !withTypes ||
     parts.length > 1 ||
     !g ||
     !n ||
     isFunction(g) ||
     isFunction(n) ||
-    mayGoWith(checker, g, n, bound, depth - 1);
+    mayGoWith(checker, g, n, bound, false);
   return (
-    isSame(given.getNumberIndexType(), needed.getNumberIndexType()) &&
+    mayMatch(given.getNumberIndexType(), needed.getNumberIndexType()) &&
     needed.getProperties().every((n) => {
       // `getPropertyOfType` has what every object has too, such as `toString`.
       const g = own.get(n.escapedName) ?? checker.getPropertyOfType(given, n.name);
-      return g ? isSame(checker.getTypeOfSymbol(g), checker.getTypeOfSymbol(n)) : isOptional(n);
+      return g ? mayMatch(checker.getTypeOfSymbol(g), checker.getTypeOfSymbol(n)) : isOptional(n);
     })
   );
 }

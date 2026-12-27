@@ -257,6 +257,27 @@ export function isComparable(
   return isKnown(t);
 }
 
+/**
+ * Has `t` a part that is worked out from a type parameter, such as `keyof R` or `Partial<R>`? What
+ * it is can't be told here.
+ */
+export function hasWorkedOutPart(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  params: readonly ts.Type[]
+): boolean {
+  const seen = new Set<ts.Type>(params);
+  const isWorkedOut = (part: ts.Type): boolean => {
+    if (seen.has(part) || seen.size > MOST_PARTS) return false;
+    seen.add(part);
+    const parts = partsOf(checker, part);
+    if (parts) return parts.some(isWorkedOut);
+    const isMapped = ((part as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0;
+    return isMapped || (part.flags & ts.TypeFlags.Instantiable) !== 0;
+  };
+  return isWorkedOut(t);
+}
+
 /** A reference's type arguments, without the `this` that a class or interface can carry as one more. */
 function argumentsOf(checker: ts.TypeChecker, t: ts.TypeReference): readonly ts.Type[] {
   // TypeScript 7 gives a tuple's target no type parameters.

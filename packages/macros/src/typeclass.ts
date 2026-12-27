@@ -2680,7 +2680,9 @@ export function summonInstanceExpression(
       const { type: forType, rest, isAliased } = appliedTo(ctx, typeArg, typeclass);
       if (!isAliased)
         allTypes = [typeName, ...rest.map((t) => ctx.typeChecker.typeToString(t))].join(", ");
-      const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "summon" }));
+      const wanted = [forType, ...rest].map(
+        (type): WantedArgument => ({ type, by: "written", unchecked: true })
+      );
       const exclude = initializedDeclarationName(errorNode);
       const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
       const options = { exclude, target };
