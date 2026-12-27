@@ -22,8 +22,6 @@ import * as path from "path";
 import {
   createCodePrinter,
   config,
-  filterDiagnostics,
-  getDiagnosticSuppressionRules,
   withoutUsedDirectives,
   withKeptForms,
   isProjectSource,
@@ -42,18 +40,16 @@ import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
 import {
-  checkSource,
+  checkAsWritten,
+  errorsOfDiscardedCode,
   filterByRules,
   mapDeclarationErrors,
-  notReportedAsWritten,
-  onlyBlindSpots,
 } from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
   checkExpandedProgram,
   type DerivedCode,
   derivedCodeIn,
-  ensureTypeRewriteProviders,
   type ExpandedCheckFile,
   type HiddenDiagnostic,
   type OriginSpan,
@@ -469,7 +465,7 @@ function emitProjectDeclarations(
       key,
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => filterByRules(ds, program),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
       makeProgram: (request) => (program7 = makeProgram(request)),
     });
     const diagnostics = [...ofLabels(), ...checked.diagnostics];
@@ -490,21 +486,13 @@ function emitProjectDeclarations(
     sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
   }
   const suppressed: HiddenDiagnostic[] = [];
-  if (getDiagnosticSuppressionRules().length > 0) {
-    // Filtered before the expansion below: register the @opaque types first.
-    ensureTypeRewriteProviders();
-    sourceDiagnostics = filterDiagnostics(
-      sourceDiagnostics,
-      program.getTypeChecker(),
-      (fn) => program.getSourceFile(fn),
-      { program },
-      (diagnostic, rule) => suppressed.push({ diagnostic, rule })
-    );
-  }
+  sourceDiagnostics = filterByRules(sourceDiagnostics, program, (diagnostic, rule) =>
+    suppressed.push({ diagnostic, rule })
+  );
 
   const derivedFiles = filesWithDerivedValues(program);
   const expanded = expandProgramSources(program, transformerFactory);
-  const { diagnostics: asWritten, blindSpots } = checkSource({
+  const { written, fromExpansion } = checkAsWritten({
     program,
     host,
     rootNames: parsed.fileNames,
@@ -513,23 +501,15 @@ function emitProjectDeclarations(
     reported: withoutUsedDirectives(sourceDiagnostics),
     suppressed,
     tidy: withoutUsedDirectives,
+    macroDiagnostics,
+    texts,
   });
-  const writtenTs = texts.diagnostics(asWritten);
-  const diagnostics = [...ofLabels(), ...writtenTs, ...texts.diagnostics(macroDiagnostics)];
-  if (blindSpots.files.size > 0) {
-    // As `check`: what the rules hid, and `@impl` instances, are checked in the expansion.
-    const checked = checkExpandedProgram({
-      program,
-      host,
-      rootNames: parsed.fileNames,
-      options: jsOptions,
-      expanded,
-      key,
-      written: (k) => texts.of(k),
-      ...onlyBlindSpots(blindSpots, program, macroDiagnostics),
-    });
-    diagnostics.push(...notReportedAsWritten(writtenTs, checked.diagnostics));
-  }
+  const diagnostics = [
+    ...ofLabels(),
+    ...written,
+    ...texts.diagnostics(macroDiagnostics),
+    ...fromExpansion,
+  ];
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;
   const emitted = emitExpandedDeclarations({
