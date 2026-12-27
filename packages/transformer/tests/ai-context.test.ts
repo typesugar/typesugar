@@ -165,3 +165,12 @@ describe("the SHIPPED ai/ assets", () => {
     expect(skill).toMatch(/TS9xxx|didn't expand/);
   });
 });
+
+it("the example project has the files as `typesugar init` writes them", () => {
+  const example = path.resolve(__dirname, "../../../examples/standalone/hello-world");
+  const read = (...file: string[]) => fs.readFileSync(path.join(...file), "utf-8");
+  const dir = findAiDir()!;
+  expect(read(example, "AGENTS.md")).toContain(readAgentsBlock(dir));
+  const skill = "skills/typesugar/SKILL.md";
+  expect(read(example, ".claude", skill)).toBe(read(dir, skill));
+});

@@ -138,6 +138,56 @@ export const g = (xs: number[]) => seq: { x << xs } yield: { x + n };
     expect(hint.fixes[0].edits[0].start).toMatchObject({ line: 4, column: 28 });
   });
 
+  it("names the line of an instance below calls written as methods, and tags it there", async () => {
+    const before = `import "typesugar/required";
+import type { Eq } from "typesugar";
+import { same } from "./ops.js";
+export class Item {
+  #n = 1;
+  has(o: Item): boolean {
+    return this.#n === o.#n;
+  }
+}
+export const early = (1)
+
+  .same(
+    2
+  );
+declare const maybe: { n: number } | undefined;
+export const late = maybe
+  ?.n
+  .same(3);
+`;
+    const eqItem = `export const eqItem: Eq<Item> = { equals: (a, b) => a.has(b), notEquals: (a, b) => !a.has(b) };
+`;
+    const call = "export const here = new Item().same(new Item());\n";
+    const files = {
+      "ops.ts": `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+/** @extension */
+export function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean {
+  return E.equals(a, b);
+}
+`,
+      "item.ts": before + eqItem + call,
+      "main.ts": `import "typesugar/required";
+import { same } from "./ops.js";
+import { Item, eqItem } from "./item.js";
+void eqItem;
+${call}`,
+    };
+    const { cli, dir } = project("tags", files);
+    const { output } = await cli("check");
+    expect(found(output)).toEqual(["item.ts(20,32) TS9001", "main.ts(5,32) TS9001"]);
+    expect(output.match(/eqItem \(\S+?\) is an/g)).toEqual(
+      Array(2).fill("eqItem (item.ts:19) is an")
+    );
+    expect((await cli("fix")).output).toContain("0 errors");
+    expect(fs.readFileSync(path.join(dir, "item.ts"), "utf-8")).toBe(
+      `${before}/** @impl */\n${eqItem}${call}`
+    );
+  });
+
   it("reports the errors of declaration files where they are", async () => {
     const text = `export interface Shelf<F> { add<A>(fa: F<A>): F<A> }
 export const f = () => class { private x = 1 };

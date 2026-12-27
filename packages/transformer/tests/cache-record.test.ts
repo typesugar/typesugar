@@ -4,26 +4,19 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
 import { VirtualCompilerHost } from "../src/virtual-host.js";
 import { stableStringify } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder, tempFolder } from "./cli-project.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
+const root = projectFolder("record");
 /** Where no package manager's list is above a project, nor any package: for tests that expand nothing. */
-const unlisted = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-unlisted-")));
-afterAll(() => {
-  for (const dir of [root, unlisted]) fs.rmSync(dir, { recursive: true, force: true });
-});
+const unlisted = tempFolder("unlisted");
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();

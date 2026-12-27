@@ -36,7 +36,10 @@ export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
-  standsFor?: TypeArguments
+  standsFor?: TypeArguments,
+  // remove-in 0.7.0: this, with TS9054
+  /** As in 0.5, which didn't compare the members of two types: a `Set` was no `Iterable<A>`. */
+  isBefore = false
 ): boolean {
   const params = sig.getParameters();
   if (params.length === 0) return false;
@@ -54,6 +57,7 @@ export function receiverMatchesFirstParam(
     checker,
     typeParams: new Set<ts.Type>(typeParams),
     standsFor,
+    isBefore,
     compared: new ComparedTypes(),
   };
   return matchesErased(matching, receiverType, paramType);
@@ -270,6 +274,8 @@ interface Matching {
   inReceiver?: Pick<ReadonlySet<ts.Type>, "has">;
   /** For the type parameters left in the receiver; without it, they are only what they extend. */
   standsFor: TypeArguments | undefined;
+  /** Without {@link matchesMembers}. */
+  isBefore: boolean;
   compared: ComparedTypes;
 }
 
@@ -375,8 +381,8 @@ class ComparedTypes {
  * parameters stand for, so its members are matched one by one.
  */
 function matchesMembers(matching: Matching, recv: ts.Type, param: ts.Type): boolean {
-  const { checker, compared } = matching;
-  if (!(param.flags & ts.TypeFlags.Object)) return false;
+  const { checker, compared, isBefore } = matching;
+  if (isBefore || !(param.flags & ts.TypeFlags.Object)) return false;
   // A string has the members of `String`.
   const own = checker.getApparentType(recv);
   // The parts of `{ value: string } & { id: number }` can have the members between them.
