@@ -300,21 +300,3 @@ export const flatMapEffectSTM = {
     f: (e: E) => STM.STM<B, E2, R2>
   ): STM.STM<A | B, E2, R | R2> => STM.catchAll(fa, f),
 };
-
-/** Every instance of fp's typeclasses, by name. */
-export const effectInstances = {
-  effectFunctor,
-  effectApply,
-  effectApplicative,
-  effectMonad,
-  effectMonadError,
-  chunkFunctor,
-  chunkFoldable,
-  chunkTraverse,
-  effectOptionFunctor,
-  effectOptionMonad,
-  effectOptionMonadError,
-  effectEitherFunctor,
-  effectEitherMonad,
-  effectEitherMonadError,
-};

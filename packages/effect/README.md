@@ -10,6 +10,13 @@ Zero-boilerplate services, automatic layer wiring, and compile-time optimization
 npm install @typesugar/effect effect
 ```
 
+It needs Effect 3.11 or a later Effect 3. The instances for `DateTime` need Effect 3.6, and turning a number
+into a `BigDecimal` needs 3.11. With an older Effect:
+
+- npm stops the install with `ERESOLVE`. pnpm only warns about the peer dependency.
+- Before 3.6, importing the package fails: `'effect' does not provide an export named 'DateTime'`.
+- From 3.6 to 3.10, `BigDecimal.unsafeFromNumber is not a function` when a number is turned into a `BigDecimal`.
+
 ## Quick Start
 
 ```typescript

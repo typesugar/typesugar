@@ -11,4 +11,4 @@
 
 The methods of `effectFunctor()`, `effectMonad()`, `chunkFunctor`, `effectOptionMonad` and the other instances have the types they compute, such as `Option<B>`, where they had `Kind<EffectOptionF, B>`.
 
-**The oldest supported Effect is 3.11**, where it was 3.0: `DateTime` came in 3.6, and `BigDecimal.unsafeFromNumber` in 3.11.
+**The oldest supported Effect is 3.11**, where it was 3.0. The instances for `DateTime` need Effect 3.6, and turning a number into a `BigDecimal` needs `BigDecimal.unsafeFromNumber`, from 3.11. With an older Effect, npm stops the install with `ERESOLVE`, and pnpm warns. If it is installed all the same, importing the package fails before 3.6 (`'effect' does not provide an export named 'DateTime'`), and from 3.6 to 3.10 the number conversion throws. Upgrade `effect` to 3.11 or later.
