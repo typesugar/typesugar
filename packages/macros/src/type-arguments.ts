@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { isSameType, isTypeReference } from "./same-type.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -24,90 +25,6 @@ export function typeclassArguments(
   return typeclass.symbol && type.symbol === typeclass.symbol && isTypeReference(type)
     ? checker.getTypeArguments(type).slice(0, type.target.typeParameters?.length)
     : [];
-}
-
-/** Is `type` an instantiation of a generic interface, class, array or tuple? */
-export function isTypeReference(type: ts.Type): type is ts.TypeReference {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-  );
-}
-
-/**
- * Whether two typeclass arguments are the same type.
- * By identity, not assignability: the checker interns primitives, unions and
- * instantiations of one generic, so the same type is the same object. Type
- * references (`Array<T>`) and unions are compared member by member, in case
- * the checker built an equal one twice. Assignability both ways would equate
- * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
- * passing one type's instance where another's was asked for. Two types written
- * out (`{ s: string }`, `(n: number) => string`) have no declaration in common:
- * they are the same when all their members are. An instance for `{ n: number }`
- * would ignore the `by` of `{ n: number; by?: string }`, though either type can
- * be assigned to the other.
- */
-export function sameTypeArgument(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  depth = 0
-): boolean {
-  if (a === b) return true;
-  if (depth > 8) return false;
-  if (a.isUnion() && b.isUnion()) {
-    return (
-      a.types.length === b.types.length &&
-      a.types.every((m) => b.types.some((n) => sameTypeArgument(checker, m, n, depth + 1)))
-    );
-  }
-  if (isTypeReference(a) && isTypeReference(b)) {
-    if (a.target !== b.target) return false;
-    const xa = checker.getTypeArguments(a);
-    const xb = checker.getTypeArguments(b);
-    return (
-      xa.length === xb.length && xa.every((t, i) => sameTypeArgument(checker, t, xb[i], depth + 1))
-    );
-  }
-  if (!isWrittenOut(a) || !isWrittenOut(b)) return false;
-  if (a.aliasSymbol && b.aliasSymbol && a.aliasSymbol !== b.aliasSymbol) return false;
-  // Also decides what isn't compared below: type parameters and construct signatures.
-  if (!checker.isTypeAssignableTo(a, b) || !checker.isTypeAssignableTo(b, a)) return false;
-  const same = (x: ts.Type | undefined, y: ts.Type | undefined) =>
-    x === y || (!!x && !!y && sameTypeArgument(checker, x, y, depth + 1));
-  const members = (t: ts.Type) => ({
-    properties: t.getProperties(),
-    indexes: checker.getIndexInfosOfType(t),
-    parameters: t.getCallSignatures().map((s) => s.getParameters()),
-    returned: t.getCallSignatures().map((s) => s.getReturnType()),
-  });
-  const [ma, mb] = [members(a), members(b)];
-  const sameSymbols = (xs: readonly ts.Symbol[], ys: readonly ts.Symbol[]) =>
-    xs.length === ys.length &&
-    xs.every(
-      (x, i) =>
-        (x.flags & ts.SymbolFlags.Optional) === (ys[i].flags & ts.SymbolFlags.Optional) &&
-        same(checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(ys[i]))
-    );
-  const inOrderOf = ma.properties.map(({ name }) => b.getProperty(name));
-  return (
-    ma.properties.length === mb.properties.length &&
-    inOrderOf.every((p) => p !== undefined) &&
-    sameSymbols(ma.properties, inOrderOf) &&
-    ma.indexes.length === mb.indexes.length &&
-    ma.indexes.every((x) =>
-      mb.indexes.some((y) => same(x.keyType, y.keyType) && same(x.type, y.type))
-    ) &&
-    ma.parameters.length === mb.parameters.length &&
-    ma.parameters.every((x, i) => sameSymbols(x, mb.parameters[i])) &&
-    ma.returned.every((x, i) => same(x, mb.returned[i]))
-  );
-}
-
-/** An object or function type with no declared name. */
-function isWrittenOut({ symbol }: ts.Type): boolean {
-  const { TypeLiteral, ObjectLiteral, Function, Method } = ts.SymbolFlags;
-  return ((symbol?.flags ?? 0) & (TypeLiteral | ObjectLiteral | Function | Method)) !== 0;
 }
 
 /** Does `type` have a type with one of `flags` in it (`any` in `any[]`)? */
@@ -470,7 +387,7 @@ export function instanceArgumentFits(
 ): boolean {
   const { type, by, fromEmpty } = wanted;
   if (!type) return !exact;
-  const same = (t: ts.Type) => sameTypeArgument(checker, t, type);
+  const same = (t: ts.Type) => isSameType(checker, t, type);
   if (read.some(same)) return true;
   const known = read.filter((t) => !(t.flags & ts.TypeFlags.Any));
   if (known.length > 0) {

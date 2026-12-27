@@ -26,7 +26,7 @@ import {
   sameTypeclassRef,
   typeclassCacheKey,
 } from "./typeclass-identity.js";
-import { isSameType } from "./type-matching.js";
+import { isSameType } from "./same-type.js";
 
 /** Starts a scope for names, and has statements that always run in order. */
 type Container = ts.SourceFile | ts.Block | ts.ModuleBlock;

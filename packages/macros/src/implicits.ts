@@ -85,19 +85,18 @@ import {
   findNearInstances,
 } from "./instance-resolver.js";
 import {
-  isTypeReference,
   matchTypeParameters,
   mentions,
   mentionsTypeParameter,
   namesType,
   isEmptyValue,
   holdsUnknown,
-  sameTypeArgument,
   servesFor,
   typeclassArguments,
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { isSameType, isTypeReference } from "./same-type.js";
 import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
@@ -318,7 +317,7 @@ function findInImplicitScope(
     .reverse()
     .filter((entry) => sameTypeclassRef(entry.typeclass, typeclass));
   const same = (own: ts.Type, wanted: ts.Type | undefined) =>
-    wanted !== undefined && sameTypeArgument(checker, own, wanted);
+    wanted !== undefined && isSameType(checker, own, wanted);
   const exact = entries.find(
     (entry) =>
       (entry.type ? same(entry.type, type) : entry.typeText === checker.typeToString(type)) &&

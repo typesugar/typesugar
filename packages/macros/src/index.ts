@@ -188,7 +188,7 @@ export {
   valueParameters,
 } from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
-export { isTypeReference } from "./type-arguments.js";
+export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -345,7 +345,6 @@ export {
   type Receiver,
 } from "./method-instance.js";
 export type { Match, Place } from "./instance-lookup.js";
-export { isSameType } from "./type-matching.js";
 export { askingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {

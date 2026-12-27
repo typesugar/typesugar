@@ -48,13 +48,12 @@ import { isPartOfUnion } from "./extension-imports.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { keptBy } from "./supposed.js";
 import {
-  isTypeReference,
   typeParameterUses,
   type TypeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { aliasUsesOf, isSameType, isTypeReference, membersOf } from "./same-type.js";
 import {
-  aliasUsesOf,
   bindingsFor,
   coverOf,
   goalOf,
@@ -62,9 +61,7 @@ import {
   constraintOf,
   isForBound,
   isForType,
-  isSameType,
   matchHead,
-  membersOf,
   type Fit,
   type Goal,
   type InstanceHead,

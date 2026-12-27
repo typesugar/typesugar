@@ -54,15 +54,14 @@ import { isSameReference } from "./one-type.js";
 import { previousAnswer } from "./previous-answers.js";
 import {
   goalOf,
-  isSameType,
   KINDS,
   kindOf,
-  membersOf,
   oneKind,
   type Fit,
   type Goal,
   type PrimitiveKind,
 } from "./type-matching.js";
+import { isSameType, membersOf } from "./same-type.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================

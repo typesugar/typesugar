@@ -97,7 +97,7 @@ import {
   resolveInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
-import { isTypeReference } from "./type-arguments.js";
+import { isTypeReference } from "./same-type.js";
 import {
   fieldInstance,
   fieldTypeText,

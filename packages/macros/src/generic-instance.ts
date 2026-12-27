@@ -9,9 +9,10 @@
 
 import * as ts from "typescript";
 import type { ScopeInstance } from "./instance-resolver.js";
-import { constraintOf, hasParameter, membersOf, type Fit } from "./type-matching.js";
+import { constraintOf, hasParameter, type Fit } from "./type-matching.js";
 import { argumentsFor } from "./tag-agreement.js";
-import { isTypeReference, typeclassArguments } from "./type-arguments.js";
+import { typeclassArguments } from "./type-arguments.js";
+import { isTypeReference, membersOf } from "./same-type.js";
 import {
   followTypeclassSymbol,
   sameTypeclassRef,
