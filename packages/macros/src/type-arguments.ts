@@ -56,18 +56,55 @@ export function holds(
   if (type.flags & flags || seen.size > 100) return true;
   if (seen.has(type) || hasNoTypeParameters(type)) return false;
   seen.add(type);
+  return partsOf(checker, type).some((part) => holds(checker, part, flags, seen));
+}
+
+/** The types that `type` is made of: type arguments, or the types of its members and signatures. */
+function partsOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  if (type.isUnionOrIntersection()) return type.types;
+  return isTypeReference(type) ? checker.getTypeArguments(type) : typesOfMembers(checker, type);
+}
+
+function typesOfMembers(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
   const signatures = type.getCallSignatures();
-  const parts = type.isUnionOrIntersection()
-    ? [...type.types]
-    : isTypeReference(type)
-      ? [...checker.getTypeArguments(type)]
-      : [
-          ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
-          ...checker.getIndexInfosOfType(type).map((index) => index.type),
-          ...signatures.map((s) => s.getReturnType()),
-          ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
-        ];
-  return parts.some((part) => holds(checker, part, flags, seen));
+  return [
+    ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
+    ...checker.getIndexInfosOfType(type).map((index) => index.type),
+    ...signatures.map((s) => s.getReturnType()),
+    ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
+  ];
+}
+
+const fullTexts = new WeakMap<ts.Type, string>();
+
+/**
+ * `type` as text, to compare it with one of another program. The name of a class or interface
+ * doesn't say what its members are, so the types of those are in it too, where the source can
+ * change them: not for one of a `.d.ts`.
+ */
+export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
+  let text = fullTexts.get(type);
+  if (text !== undefined) return text;
+  const named = ts.SymbolFlags.Class | ts.SymbolFlags.Interface;
+  const texts = [checker.typeToString(type)];
+  const seen = new Set([type]);
+  const add = (parts: readonly ts.Type[]): void => parts.forEach((part) => seen.add(part));
+  // A set also gives what is added while it is gone through.
+  for (const one of seen) {
+    if (seen.size > 100) break;
+    const declarations = one.symbol?.flags & named ? (one.symbol.declarations ?? []) : undefined;
+    if (one.isUnionOrIntersection() || isTypeReference(one)) add(partsOf(checker, one));
+    if (declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+      const members = typesOfMembers(checker, one);
+      add(members);
+      texts.push(...members.map((member) => checker.typeToString(member)));
+    } else if (!declarations && one.flags & ts.TypeFlags.Object) {
+      add(partsOf(checker, one));
+    }
+  }
+  text = texts.join("; ");
+  fullTexts.set(type, text);
+  return text;
 }
 
 /** Does `type` depend on a type parameter? No instance is declared for such a type. */

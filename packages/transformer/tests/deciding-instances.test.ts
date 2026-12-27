@@ -464,6 +464,12 @@ export const usedAlso = [roFirst, mapR, pickR, ofNumber, ofAny];
       "function row() { return { v: first([1]) }; } const r: 'number' = first(new Held(row())); r;",
       "const o = first([{ pick, first }]); o.pick([1], 2).toFixed(); pick([o.first([1])], 1).toFixed();",
       "let late; late = first([1]); pick([late], late).toFixed(); late = pick([late], late); late.toFixed(); const all = []; all.push(first([1])); pick(all, 1).toFixed();",
+      // A union is narrowed to what is assigned.
+      "const got = first([1]); const a: string | number = got; pick([a], 2).toFixed(); let b: string | number | undefined; b = got; pick([b], 2).toFixed();",
+      "const got = first([1]); const o: { v: string | number } = { v: 1 }; o.v = got; pick([o.v], 2).toFixed(); o['v'] = first([o.v]); pick([o['v']], 2).toFixed();",
+      "const got = first([1]); let f = 'a' as string | number; f = got; pick([f], 2).toFixed(); let d; [d] = [got]; pick([d], 2).toFixed();",
+      "let e; for (e of [first([1])]) pick([e], 2).toFixed(); { var x; } x = first([1]); pick([x], 2).toFixed(); let y; y ??= first([1]); pick([y], 2).toFixed();",
+      "class Made { it; constructor() { this.it = first([1]); } } pick([new Made().it], 2).toFixed();",
       "const back = (n: number): number => pick([n], first([forth(n)])), forth = (n: number) => n > 3 ? first([n]) : back(n + 1); back(1).toFixed();",
       "for (const v of [first([1])]) { const { w } = { w: { v } }; const r: 'number' = first(new Held(w)); r; }",
       "const got = first([1]); pickMap([got], got, (r) => r.toFixed() + got.toFixed()).length;",
@@ -815,6 +821,58 @@ function pick<N>(n: N): N extends Round ? Round : Shape { return n as never; }
 const picked = pick(runOn(new Node1(new Round())));
 export const out: number = runOn(picked);`;
     expect(outOf(main)).toBe(42);
+  });
+
+  describe("where one that is asked for too early gets the instance for any type", () => {
+    const KINDS = `
+class Box<A> { constructor(readonly v: A) {} }
+/** @typeclass */ interface Kind<A, R> { kind(a: A): R }
+/** @impl */ const kindNum: Kind<Box<number>, "num"> = { kind: () => "num" };
+/** @impl */ function kindAny<A>(): Kind<Box<A>, "any"> { return { kind: () => "any" }; }
+function kind<A, R>(a: A, K: Kind<A, R> = implicit()): R { return K.kind(a); }
+/** @typeclass */ interface First<C, R> { first(c: C): R }
+/** @impl */ function arrFirst<A>(): First<A[], A> { return { first: (c) => c[0]! }; }
+function first<C, R>(c: C, F: First<C, R> = implicit()): R { return F.first(c); }
+function mapKind<T, A, R>(xs: T[], f: (t: T) => A, K: Kind<A, R> = implicit()): R { return K.kind(f(xs[0]!)); }
+function mapFirst<T, C, R>(xs: T[], f: (t: T) => C, F: First<C, R> = implicit()): R { return F.first(f(xs[0]!)); }
+function viaFirst<C, N, A, R>(c: C, f: (n: N) => A, F: First<C, N> = implicit(), K: Kind<A, R> = implicit()): R { return K.kind(f(F.first(c))); }
+function pipe<A, B, C>(a: A, f: (a: A) => B, g: (b: B) => C): C { return g(f(a)); }
+function using<A, B>(o: { value: A; on: (a: A) => B }): B { return o.on(o.value); }
+class Kinds { kind<A, R>(a: A, K: Kind<A, R> = implicit()): R { return K.kind(a); } }
+const nums: number[] = [1];
+export const used = [kindNum, kindAny, arrFirst];
+`;
+    it.each([
+      // What the callback of a call returns decides its instance, and rests on another call.
+      "mapKind(nums, (x) => new Box(first([x])))",
+      "[nums].map((xs) => mapKind(xs, (x) => new Box(first([x]))))[0]!",
+      "mapKind(nums, (x) => new Box(mapFirst([x], (y) => [y])))",
+      "mapKind([mapFirst(nums, (x) => [first([x])])], (x) => new Box(x))",
+      // Or on an instance of the call itself.
+      "viaFirst(nums, (n) => new Box(n))",
+      "viaFirst(nums, (n) => new Box(first([n])))",
+      // What another function gives its callback.
+      "pipe(nums, (x) => first(x), (y) => kind(new Box(y)))",
+      "using({ value: first(nums), on: (y) => kind(new Box(y)) })",
+      // A class or object whose methods rest on each other.
+      "new Tree().kind(); class Tree { kids: Tree[] = []; v = 1; head() { return first(this.kids); } kind() { return kind(new Box(this.head().v)); } }",
+      "app.kind(); const app = { items: nums, kind: () => kind(new Box(head)) }; const head = first(app.items);",
+      "new Own().kind(); class Own { #v = first(nums); kind() { return kind(new Box(this.#v)); } }",
+      "own.kind(); const own = { v: first(nums), kind() { const { v } = this; return kind(new Box(v)); } };",
+      "guarded(1); const one = first(nums); function isOne(u: unknown): u is typeof one { return u === one; } function guarded(u: unknown) { return isOne(u) ? kind(new Box(u)) : 'num'; }",
+      "assigned(); function assigned() { let x; ({ x } = { x: first(nums) }); return kind(new Box(x)); }",
+      "narrowed(''); function narrowed(x: string | number) { x = first(nums); return kind(new Box(x)); }",
+      // The function is what another call gives.
+      "o.pick(new Box(1)); const o = { pick: first([kind]) };",
+      "destructured(new Box(first(nums))); const { kind: destructured } = first([{ kind }]);",
+      "first([new Kinds()]).kind(new Box(first(nums)))",
+      "kind(new Box(new Made(1).v)); const Made = first([class { constructor(readonly v: number) {} }]);",
+    ])("%s", (code) => {
+      const [call, rest = ""] = code.split(/; (.*)/s);
+      expect(
+        errorsOf(`${KINDS}${rest}\nexport const r_ = ${call}; export const r: "num" = r_;`)
+      ).toEqual([]);
+    });
   });
 });
 

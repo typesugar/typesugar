@@ -205,8 +205,10 @@ export {
   type ImplicitScopeEntry,
 } from "./implicits.js";
 export {
+  argumentTexts,
   type Deciding,
   decidingInstances,
+  knowsArguments,
   madeTypes,
   takesDecidingInstance,
 } from "./deciding-instances.js";
