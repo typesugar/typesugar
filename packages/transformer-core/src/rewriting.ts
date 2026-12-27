@@ -58,6 +58,7 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
+  hasImplicitDefaults,
   untypedInitializer,
   builtOn,
   isMethodCall,
@@ -493,9 +494,6 @@ function signaturesOf(
   return type.getCallSignatures();
 }
 
-/** By program: may a function in it have an `= implicit()` parameter? One of a package has none. */
-const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
-
 /**
  * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
  * isn't an instance. Which instance goes
@@ -509,15 +507,8 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  const { program, typeChecker: checker } = ctx;
-  let isPossible = mayHaveImplicit.get(program);
-  if (isPossible === undefined) {
-    isPossible = program
-      .getSourceFiles()
-      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
-    mayHaveImplicit.set(program, isPossible);
-  }
-  if (!isPossible) return;
+  if (!hasImplicitDefaults(ctx)) return;
+  const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
