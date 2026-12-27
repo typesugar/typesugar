@@ -159,7 +159,6 @@ import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
   type TypeclassRef,
-  type ResolutionResult,
   buildInstanceReference,
 } from "./instance-resolver.js";
 import type { WantedArgument } from "./type-arguments.js";

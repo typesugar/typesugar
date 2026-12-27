@@ -17,7 +17,6 @@ import {
   firstForMethod,
   hasMethodInstance,
   instanceForMethod,
-  getMethodCandidates,
   isBuiltinMethodReceiver,
   isExportedAsType,
   methodInstanceReference,

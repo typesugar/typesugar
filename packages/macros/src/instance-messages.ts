@@ -44,7 +44,6 @@ import {
   fitsBetter,
   foundText,
   instancesForWhole,
-  isDefaultExport,
   isFound,
   lookUp,
   nameOf,

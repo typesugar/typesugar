@@ -42,7 +42,7 @@ import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activa
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
-import { getMethodCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
+import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
 export interface MethodInstance {

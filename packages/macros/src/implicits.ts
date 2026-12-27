@@ -86,7 +86,7 @@ import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicit
 import type { ScannedInstance } from "./instance-scanner.js";
 import { derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { useInstance } from "./instance-use.js";
-import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
+import { declareInstanceFix, instanceTypeNodeAt } from "./instance-fixes.js";
 import {
   calledName,
   filledArguments,

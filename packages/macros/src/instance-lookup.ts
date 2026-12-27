@@ -965,7 +965,7 @@ export function broughtIn(
 ): BroughtIn[] {
   if (isTakenApart(found) || seen.has(found)) return [];
   seen.add(found);
-  const { sought, instance, needs } = found;
+  const { sought, needs } = found;
   const rest = needs.flatMap((need) => broughtIn(ctx, need, searchWithout, found, seen));
   const instead = insteadOf(found, goalOf(sought.type), (without) =>
     lookUpPart(ctx, sought, searchWithout(without))
