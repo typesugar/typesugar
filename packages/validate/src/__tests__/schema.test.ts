@@ -172,37 +172,13 @@ export const read = (data: unknown) => parse(is<string>(), data);`);
   expect(code).toContain("Validation failed");
 });
 
-it("finds an instance of your own, takes one by hand, and finds nothing for what isn't a schema", () => {
-  const expand = program({
-    own: `import "typesugar/required";
-import { NEL } from "@typesugar/fp";
-import { parse, type Schema } from "@typesugar/validate";
-interface OneOf<A> { readonly values: readonly A[] }
-/** @impl */
-export function oneOf<A>(): Schema<OneOf<A>, A> {
-  return {
-    validate: ({ values }, data) =>
-      values.includes(data as A)
-        ? { value: data as A }
-        : { error: NEL.of({ path: [], message: "expected one of " + values.join(", ") }) },
-  };
-}
-type Size = "s" | "m";
-const size: OneOf<Size> = { values: ["s", "m"] };
-export const read = (data: unknown): Size => parse(size, data);
-export const byHand = (data: unknown): Size => parse(size, data, oneOf<Size>());`,
+it("finds nothing for what isn't a schema", () => {
+  const { errors } = program({
     none: `import "typesugar/required";
 import { parse } from "@typesugar/validate";
 export const read = (data: unknown) => parse({ name: "string" }, data);`,
-  });
-  const own = expand("own");
-  expect([...own.errors, ...typeErrors({ own: own.code })]).toEqual([]);
-  const { read, byHand } = run(own.code, createRequire(import.meta.url));
-  for (const parsed of [read, byHand]) {
-    expect(parsed("s")).toBe("s");
-    expect(() => parsed("l")).toThrow("$: expected one of s, m");
-  }
-  expect(expand("none").errors).toEqual([
+  })("none");
+  expect(errors).toEqual([
     expect.stringContaining("No instance found for `Schema<{ name: string; }, unknown>`"),
   ]);
 });

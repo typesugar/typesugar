@@ -40,6 +40,26 @@
         "types": "./dist/macros.d.cts",
         "default": "./dist/macros.cjs"
       }
+    },
+    "./typebox": {
+      "import": {
+        "types": "./dist/typebox.d.ts",
+        "default": "./dist/typebox.js"
+      },
+      "require": {
+        "types": "./dist/typebox.d.cts",
+        "default": "./dist/typebox.cjs"
+      }
+    },
+    "./sinclair-typebox": {
+      "import": {
+        "types": "./dist/sinclair-typebox.d.ts",
+        "default": "./dist/sinclair-typebox.js"
+      },
+      "require": {
+        "types": "./dist/sinclair-typebox.d.cts",
+        "default": "./dist/sinclair-typebox.cjs"
+      }
     }
   },
   "typesugar": {
@@ -68,8 +88,21 @@
     "@typesugar/typeclass": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
+  "peerDependencies": {
+    "@sinclair/typebox": ">=0.34.0",
+    "typebox": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@sinclair/typebox": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@hono/standard-validator": "^0.4.3",
+    "@sinclair/typebox": "^0.34.52",
     "@tanstack/form-core": "^1.33.6",
     "@typesugar/testing": "workspace:*",
     "@typesugar/transformer": "workspace:*",
@@ -78,7 +111,9 @@
     "esbuild": "^0.20.0",
     "hono": "^4",
     "joi": "^18.3.2",
+    "superstruct": "^2.0.2",
     "tsup": "^8.0.0",
+    "typebox": "^1.4.13",
     "unplugin-typesugar": "workspace:*",
     "valibot": "^1.6.0",
     "vitest": "^3.0.0",

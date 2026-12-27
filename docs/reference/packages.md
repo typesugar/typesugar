@@ -446,6 +446,8 @@ safeParse(schema, data); // the value, or every problem; also parseAsync and saf
 type How = Schema<S, A>; // typeclass: how to check with a schema of type S
 ```
 
+Instances for TypeBox: `@typesugar/validate/typebox` (`typebox`), `/sinclair-typebox` (`@sinclair/typebox`).
+
 **Inspired by:** Zod, io-ts
 
 [Guide](/guides/validate)
