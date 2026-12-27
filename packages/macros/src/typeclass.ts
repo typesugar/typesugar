@@ -2769,8 +2769,13 @@ export function summonInstanceExpression(
               typeName,
               derived
             );
-    const untagged = () => untaggedText(ctx, sought);
-    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, fix, untagged);
+    warnDerivedInPlace(ctx, errorNode, {
+      typeclass: tcName,
+      type: typeName,
+      isInitializer,
+      fix,
+      untagged: () => untaggedText(ctx, sought),
+    });
     return derived;
   }
 

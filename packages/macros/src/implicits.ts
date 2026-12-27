@@ -969,8 +969,13 @@ export function transformImplicitsCall(
           )
         );
       };
-      const untagged = () => untaggedText(ctx, sought);
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, fix, untagged);
+      warnDerivedInPlace(ctx, callExpr, {
+        typeclass: typeclassName,
+        type: concreteType,
+        isInitializer: false,
+        fix,
+        untagged: () => untaggedText(ctx, sought),
+      });
       newArgs.push(derived);
       continue;
     }
