@@ -152,6 +152,7 @@ import { writtenCallsOf } from "./written-calls.js";
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
+import { reportOnlyDeclared } from "./std-globals.js";
 
 /**
  * A short name for the macro invocation `node`, for messages about errors in
@@ -1961,6 +1962,7 @@ class MacroTransformer {
         }
         return accessorResult;
       }
+      reportOnlyDeclared(this.ctx, node);
     }
 
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {

@@ -1,0 +1,152 @@
+/**
+ * std's functions as methods of the built-in types: with nothing but the import in `check` and
+ * `build`, and declared by `@typesugar/std/globals` for a ts-patched tsc, which checks the source
+ * before typesugar runs.
+ *
+ * Build first: `pnpm --filter @typesugar/transformer build`.
+ */
+
+import { execFile, execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const tspc = path.resolve(here, "../../../node_modules/ts-patch/bin/tspc.js");
+
+const TEXTS = {
+  "imported.ts": `import { capitalize, clamp, head, isEven } from "@typesugar/std";
+console.log(JSON.stringify([(50).clamp(0, 3), (4).isEven(), "ab".capitalize(), [7].head()]));
+`,
+  "forgotten.ts": `import { clamp } from "@typesugar/std";
+export const right = (n: number) => n.clamp(0, 3);
+export const call = (n: number) => n.isEven();
+export const onlyRead = (n: number) => n.isOdd;
+export const maybe = (n?: number) => n?.isPrime();
+export const inChain = (n: number) => n.clamp(0, 3).isZero();
+`,
+  "imported-not-called.ts": `import { clamp } from "@typesugar/std";
+export const read = (n: number) => n.clamp;
+export const inside = (n: number) => clamp(n, 0, 3).toFixed(2).trim();
+`,
+  // The runtime has it, whoever else declares it.
+  "polyfill.ts": `declare global { interface Number { isNegative(): boolean } }
+Number.prototype.isNegative = function () { return Number(this) < 0; };
+export const own = (-3).isNegative();
+`,
+};
+
+/** What the emitted `file` prints. */
+const run = (dir: string, file: string) =>
+  execFileSync(process.execPath, [path.join(dir, "out", file)], { encoding: "utf-8" }).trim();
+
+/** Where `TEXTS` has a method that no import makes a function call. */
+const places = (code: string) => [
+  `forgotten.ts(3,38) ${code}`,
+  `forgotten.ts(4,42) ${code}`,
+  `forgotten.ts(5,41) ${code}`,
+  `forgotten.ts(6,53) ${code}`,
+  `imported-not-called.ts(2,38) ${code}`,
+];
+/** Where typesugar is off, no import makes a method a function call. */
+const OPTED_OUT = {
+  "file.ts": `"use no typesugar";
+import { clamp } from "@typesugar/std";
+export const both = (n: number) => clamp(n, 0, 3) + n.clamp(0, 3) + Number(n.isEven());
+`,
+  "extensions.ts": `"use no typesugar extensions";
+import { clamp } from "@typesugar/std";
+export const both = (n: number) => clamp(n, 0, 3) + n.clamp(0, 3) + Number(n.isEven());
+`,
+};
+
+const NAMES = ["isEven", "isOdd", "isPrime", "isZero"];
+
+describe.skipIf(!hasBuild)("std's functions as methods", { timeout: CLI_TIMEOUT }, () => {
+  const project = cliProjects();
+  const globals = { types: ["node", "@typesugar/std/globals"] };
+
+  it("are not declared: without its import, one is TypeScript's error, with the import to add", async () => {
+    const { cli } = project("without", TEXTS);
+    const { output } = await cli("check");
+    expect(found(output), output).toEqual(places("TS2339"));
+    // A property that isn't called gets no hint: an import wouldn't help.
+    const hints = [...output.matchAll(/^ {2}Add `import { (\w+) } from "([^"]+)"`/gm)];
+    expect(hints.map(([, name, from]) => `${name} of ${from}`)).toEqual(
+      ["isEven", "isPrime", "isZero"].map((name) => `${name} of @typesugar/std`)
+    );
+  });
+
+  it("gets no hint for a name that no function has, or that takes something else", async () => {
+    const { cli } = project("no-hint", {
+      "a.ts": `import { clamp } from "@typesugar/std";
+export const none = (n: number) => n.clamp(0, 1).nothingLikeIt();
+export const ofStrings = (n: number) => n.capitalize();
+export const tooMany = (n: number) => n.isEven(1, 2);
+`,
+    });
+    const { output } = await cli("check");
+    expect(found(output).length, output).toBe(3);
+    expect(output).not.toContain("Add `import");
+  });
+
+  it("declared for ts-patch, are errors where nothing makes them function calls", async () => {
+    const { cli, dir } = project("with", TEXTS, { options: globals });
+    for (const command of ["check", "build"]) {
+      const { output } = await cli(command);
+      expect(found(output), output).toEqual(places("TS9999"));
+      for (const name of NAMES) {
+        expect(output).toContain(`Add \`import { ${name} } from "@typesugar/std"\``);
+      }
+      expect(output).toContain('Call the function of "@typesugar/std" instead: clamp(n, ...).');
+    }
+    expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
+  });
+
+  it("are errors in a file that opts out, without the advice to add an import", async () => {
+    for (const [name, code, options] of [
+      ["out-without", "TS2339", {}],
+      ["out-with", "TS9999", globals],
+    ] as const) {
+      const { cli } = project(name, OPTED_OUT, { options });
+      const { output } = await cli("check");
+      expect(found(output), output).toEqual(
+        ["extensions.ts(3,55)", "extensions.ts(3,78)", "file.ts(3,55)", "file.ts(3,78)"].map(
+          (at) => `${at} ${code}`
+        )
+      );
+      expect(output).not.toContain("Add `import");
+      const instead = [...output.matchAll(/instead: (.+)\.$/gm)].map(([, call]) => call).sort();
+      const ofBoth = ["clamp(n, ...)", "clamp(n, ...)", "isEven(n)", "isEven(n)"];
+      expect(instead).toEqual(options === globals ? ofBoth : []);
+    }
+  });
+
+  it("gets the hint on a value that has a type only after the expansion", async () => {
+    const { cli } = project("bound", {
+      "a.ts": `import "typesugar/required";
+import { clamp, match } from "@typesugar/std";
+export const inRange = (n: number) => n.clamp(0, 3);
+type S = { kind: "a"; n: number } | { kind: "b" };
+export const f = (s: S) => match(s).case({ kind: "a", n: _n }).then(_n.isEven()).else(false);
+`,
+    });
+    const { output } = await cli("check");
+    expect(found(output), output).toEqual(["a.ts(5,72) TS2339"]);
+    expect(output).toContain('Add `import { isEven } from "@typesugar/std"`');
+  });
+
+  it.skipIf(!fs.existsSync(tspc))("the same with a ts-patched tsc", async () => {
+    const plugins = [{ transform: "@typesugar/transformer", type: "program" }];
+    const { dir } = project("patched", TEXTS, { options: { ...globals, plugins } });
+    const output = await new Promise<string>((resolve) =>
+      execFile(process.execPath, [tspc, "-p", dir, "--pretty", "false"], { cwd: dir }, (_, out) =>
+        resolve(out)
+      )
+    );
+    expect(found(output), output).toEqual(places("TS9999"));
+    expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
+  });
+});

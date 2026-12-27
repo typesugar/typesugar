@@ -1183,10 +1183,8 @@ export function checkImportedSymbolForExtension(
   // candidates for `fn.bind(x)`.
   if (isDefaultLibMember(prop, program)) return undefined;
   // Nor is a `declare global` stub seen through the value's apparent type:
-  // std's `LT` (a number) has `clamp` only because std augments
-  // `interface Number { clamp(...) }` so that `(150).clamp(0, 100)`
-  // type-checks, and `LT.clamp` made that call ambiguous with the real
-  // `clamp` import.
+  // with `@typesugar/std/globals`, std's `LT` (a number) has `clamp`, and
+  // `LT.clamp` made `(150).clamp(0, 100)` ambiguous with the `clamp` import.
   if (isGlobalAugmentationStub(prop)) return undefined;
 
   const propType = typeChecker.getTypeOfSymbolAtLocation(prop, ident);
@@ -1202,10 +1200,10 @@ export function checkImportedSymbolForExtension(
 /**
  * Is every declaration of `prop` inside a `declare global { ... }` block?
  *
- * Libraries like @typesugar/std declare their extension methods on the
- * built-in interfaces (`interface Number { clamp(...) }`) purely so
- * `(42).clamp(0, 100)` type-checks; those stubs never exist at runtime, so
- * they must not count as the receiver's "own" method.
+ * A program can declare extension methods on the built-in interfaces
+ * (`interface Number { clamp(...) }`, as `@typesugar/std/globals` does) purely
+ * so that a plain tsc accepts `(42).clamp(0, 100)`; those stubs never exist at
+ * runtime, so they must not count as the receiver's "own" method.
  */
 export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
   const decls = prop.getDeclarations();

@@ -40,7 +40,6 @@ import {
   type ExpandedCheckFile,
   type HiddenDiagnostic,
   leftAsMethod,
-  NO_SURE_VALUE,
   type PlaceWithDerivedCode,
   reusableSourceFile,
 } from "@typesugar/transformer-core";
@@ -51,11 +50,13 @@ import {
   usesDerivedValue,
 } from "@typesugar/macros";
 import { createExpandedHost } from "./declarations.js";
+import { withExtensionImport } from "./extension-import-hint.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import {
   deepestNodeAt,
   isCallee,
   isUntypedAsWritten,
+  methodCallAt,
   statementAround,
   widestNodeAt,
 } from "./untyped-as-written.js";
@@ -683,9 +684,10 @@ export function checkSource(params: {
   tidy: (diagnostics: readonly ts.Diagnostic[]) => readonly ts.Diagnostic[];
 }): SourceErrors {
   const { program, derivedFiles: files, reported, suppressed } = params;
+  const told = (ds: readonly ts.Diagnostic[]) => ds.map((d) => withExtensionImport(d, program));
   if (files.size === 0) {
     const blindSpots = expandedCheckRegions(suppressed, program);
-    return { diagnostics: reported, suppressed, blindSpots };
+    return { diagnostics: told(reported), suppressed, blindSpots };
   }
   const checked = checkWithDerivedCode({
     ...params,
@@ -706,7 +708,7 @@ export function checkSource(params: {
     ...checked.suppressed,
   ];
   return {
-    diagnostics: [...reported.filter(isElsewhere), ...params.tidy(checked.diagnostics)],
+    diagnostics: told([...reported.filter(isElsewhere), ...params.tidy(checked.diagnostics)]),
     suppressed: hidden,
     blindSpots: expandedCheckRegions(hidden, program, { ...checked, files }),
   };
@@ -845,25 +847,10 @@ export function filterExpandedDiagnostics(
   const names = new Map([...callees].map(([{ name }, d]) => [d, name.text]));
   const checker = program.getTypeChecker();
   return reported.map((d) =>
-    names.has(d) ? leftAsMethod(d, names.get(d)!) : withArgumentType(d, checker)
+    names.has(d)
+      ? leftAsMethod(d, names.get(d)!)
+      : withExtensionImport(withArgumentType(d, checker), program)
   );
-}
-
-/** TypeScript's errors about a member that isn't there, and about a value that may have none. */
-const LEFT_CALL_CODES = {
-  name: new Set([2339, 2551]),
-  expression: NO_SURE_VALUE,
-};
-
-/** The `list.pop().plus` of a call that `d` is about: about its name, or the value it is called on. */
-function methodCallAt(
-  { file, start, length = 0, code }: ts.Diagnostic,
-  part: "name" | "expression"
-): ts.PropertyAccessExpression | undefined {
-  if (!file || start === undefined || !LEFT_CALL_CODES[part].has(code)) return undefined;
-  const { parent: callee } = widestNodeAt(file, start, start + length);
-  if (!callee || !ts.isPropertyAccessExpression(callee) || !isCallee(callee)) return undefined;
-  return callee[part].getStart(file) === start ? callee : undefined;
 }
 
 /** Is `callee`, of a call that has an error, a method that the value lacks when run? */

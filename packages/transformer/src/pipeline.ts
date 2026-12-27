@@ -52,6 +52,7 @@ import {
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
+  onlyDeclaredIn,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
   labelImportFixes,
@@ -521,6 +522,12 @@ export function macroTransformerFactory(
       if (fileScope.optedOut) {
         if (verbose) {
           console.log(`[typesugar] Skipping: ${sourceFile.fileName} (opted out)`);
+        }
+        for (const error of onlyDeclaredIn(program, sourceFile)) {
+          (
+            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
+          ).addDiagnostic?.(error);
+          reportDiagnostic(error);
         }
         return sourceFile;
       }

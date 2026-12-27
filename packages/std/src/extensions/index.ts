@@ -12,16 +12,12 @@
  *   arr.head();           // → head(arr)
  *   s.capitalize();       // → capitalize(s)
  *
- * Global augmentations are imported below so that extension methods
- * type-check on built-in types (Number, String, Array, etc.) without
- * TS2339 errors. The transformer rewrites these calls to function calls.
+ * Nothing here declares them as methods of the built-in types. For a ts-patched
+ * tsc, which checks the source before typesugar runs, ../globals.ts does.
  *
  * The NumberExt, StringExt, etc. namespaces hold the members of one type; import one
  * with a JSDoc `@extension` tag to use its members as methods (PEP-064).
  */
-
-// Global type augmentations for built-in interfaces (PEP-012 Wave 8)
-import "./global-augmentations";
 
 // The methods of one type as an object, for `/** @extension */ import { NumberExt }` (PEP-064)
 export { NumberExt } from "./number";
@@ -40,7 +36,7 @@ export * from "./date";
 export * from "./promise";
 export * from "./function";
 
-// Every method that global-augmentations.ts declares is exported under its own
+// Every method that ../globals.ts declares is exported under its own
 // name: the transformer pairs `xs.take(2)` with an import named `take`.
 // augmentation-consistency.test.ts checks this. Names that two types share
 // (`last`, `toInt`) are the dispatching functions at the end of this file.
