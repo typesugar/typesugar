@@ -41,6 +41,17 @@ export function writePluginProbe(root: string): string {
   return probeDir;
 }
 
+/** The settings of a project that has only what its files import. */
+export const COMPILER_OPTIONS = {
+  target: "ES2022",
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  strict: true,
+  skipLibCheck: true,
+  noEmit: true,
+  types: [],
+};
+
 /**
  * Write an installed package `name` with one expression macro, `macro`, and let the project at
  * `root` run it. `types` declares it; `expand` is the source of its method, which may use `fs`

@@ -580,6 +580,8 @@ function init(modules: { typescript: typeof ts }) {
           readFile: (fileName: string): string | undefined => {
             return readOriginalFile(fileName) ?? tsModule.sys?.readFile(fileName);
           },
+          // `transformCache` holds every result anyway.
+          maxCacheSize: Infinity,
           fileExists: (fileName: string): boolean => {
             return originalHost.fileExists?.(fileName) ?? tsModule.sys.fileExists(fileName);
           },
@@ -587,6 +589,19 @@ function init(modules: { typescript: typeof ts }) {
         pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
       }
       return pipeline;
+    }
+
+    /** The version of each file that the pipeline has been told of. */
+    const reported = new Map<string, string>();
+    /**
+     * Tell the pipeline that a file changed, once for each version: it makes a new program each
+     * time, and every file that rests on this one finds the change.
+     */
+    function reportEdit(fileName: string): void {
+      const version = boundGetScriptVersion(fileName) ?? "";
+      if (reported.get(fileName) === version) return;
+      reported.set(fileName, version);
+      getPipeline().invalidate(fileName);
     }
 
     /**
@@ -721,7 +736,9 @@ function init(modules: { typescript: typeof ts }) {
       if (cached && isCurrent) {
         for (const [dep, version] of cached.depVersions) {
           if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
-            p.invalidate(dep);
+            // A file on disk can change without a sign of it (`stampAfterRead`).
+            if (version.startsWith("file:")) p.invalidate(dep);
+            else reportEdit(dep);
             isCurrent = false;
           }
         }
@@ -736,7 +753,7 @@ function init(modules: { typescript: typeof ts }) {
 
       // Invalidate stale cache entry and clear associated diagnostic caches
       if (!isCurrent) {
-        if (cached) p.invalidate(normalizedFileName);
+        if (cached && cached.version !== currentVersion) reportEdit(normalizedFileName);
         rawMacroDiagnosticCache.delete(normalizedFileName);
         suggestionCache.delete(normalizedFileName);
       }

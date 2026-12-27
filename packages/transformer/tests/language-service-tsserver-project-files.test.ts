@@ -1,7 +1,7 @@
 /**
  * Which files the editor's expansion knows of, in a REAL tsserver with the BUILT plugin. A
- * stand-in host can't show this: tsserver asks for a project's files while it makes the first
- * program, before its project can list them.
+ * stand-in host only repeats what a test tells it about when tsserver can list a project's
+ * files: here it makes the first program while it is asked.
  *
  * Build first: `pnpm --filter @typesugar/transformer build`.
  */
@@ -11,21 +11,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+  COMPILER_OPTIONS,
   hasPluginBuild,
   TsServer,
   writeMacroPackage,
   writePluginProbe,
 } from "./tsserver-harness.js";
 
-const COMPILER_OPTIONS = {
-  target: "ES2022",
-  module: "ESNext",
-  moduleResolution: "Bundler",
-  strict: true,
-  skipLibCheck: true,
-  types: [],
-};
-const tsconfig = (rest: object, options: object = { noEmit: true }) =>
+const tsconfig = (rest: object, options: object = {}) =>
   JSON.stringify({ compilerOptions: { ...COMPILER_OPTIONS, ...options }, ...rest });
 
 /** `typeText(x)` becomes the text of the type of `x`, as a literal type. */
@@ -93,7 +86,7 @@ describe.skipIf(!hasPluginBuild)("tsserver: the files of a project", () => {
         "app/main.ts": `import { made } from "../lib/made";\nexport const a: "1" = made;\n`,
         "lib/made.ts": `${IMPORT}export const made: "1" = typeText(1 as const);\n`,
         "app/tsconfig.json": tsconfig({ references: [{ path: "../lib" }] }),
-        "lib/tsconfig.json": tsconfig({}, { composite: true, outDir: "out" }),
+        "lib/tsconfig.json": tsconfig({}, { composite: true, noEmit: false, outDir: "out" }),
       },
     ],
   ])(

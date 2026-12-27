@@ -17,12 +17,14 @@ export { computeCacheConfigKey, getTypesugarVersion } from "./result-record.js";
 
 /** xxhash API - initialized lazily */
 let xxhashApi: XXHashAPI | null = null;
+/** The function of the first hash: one of another function would make a text look changed. */
+let hashText: ((content: string) => string) | undefined;
 let xxhashInitPromise: Promise<XXHashAPI> | null = null;
 
 /**
  * Initialize xxhash for fast content hashing.
  * Call this early in build startup for best performance.
- * hashContent() will use fallback if not initialized.
+ * hashContent() will use fallback, for the whole process, if not initialized by its first call.
  */
 export async function initHasher(): Promise<void> {
   if (xxhashApi) return;
@@ -34,18 +36,18 @@ export async function initHasher(): Promise<void> {
 
 /**
  * Fast 64-bit content hash for cache invalidation.
- * Uses xxhash64 if initialized, falls back to DJB2 otherwise.
+ * Uses xxhash64 if initialized before its first call, falls back to DJB2 otherwise.
  *
  * @param content - String content to hash
  * @returns Hex string hash (16 chars for xxhash64, shorter for fallback)
  */
 export function hashContent(content: string): string {
-  if (xxhashApi) {
-    // xxhash64 returns bigint, convert to hex string
-    return xxhashApi.h64ToString(content);
-  }
+  hashText ??= xxhashApi?.h64ToString ?? djb2;
+  return hashText(content);
+}
 
-  // Fallback: DJB2 hash (32-bit, higher collision risk)
+/** 32-bit, so with a higher collision risk. */
+function djb2(content: string): string {
   let hash = 0;
   for (let i = 0; i < content.length; i++) {
     const char = content.charCodeAt(i);

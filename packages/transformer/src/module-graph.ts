@@ -93,7 +93,8 @@ export function declaresForOthers(file: ts.SourceFile): boolean {
     ts.isNamespaceExportDeclaration(s) || // `export as namespace Lib`
     (ts.isModuleDeclaration(s) &&
       (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0));
-  return !ts.isExternalModule(file) || file.statements.some(isPart);
+  // Every statement of a file that isn't a module; an empty one, as an editor makes it, has none.
+  return file.statements.some(ts.isExternalModule(file) ? isPart : () => true);
 }
 
 const isInstalled = (file: ts.SourceFile): boolean => file.fileName.includes("node_modules");

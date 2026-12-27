@@ -1554,14 +1554,13 @@ export class TransformationPipeline {
     }
 
     // The Program was made when what every file rests on was something else.
-    if (this.program && this.held) {
-      const isOtherKey = this.held.key !== now.key;
+    if (this.held) {
       const { forAll, installed } = now.project();
-      const { project } = this.held;
-      if (isOtherKey || project.forAll !== forAll || project.installed !== installed) {
-        this.resetProgram();
-      }
-      if (isOtherKey) this.oldProgram = null;
+      const { key, project } = this.held;
+      const isOtherSetup = key !== now.key || project.installed !== installed;
+      if (isOtherSetup || project.forAll !== forAll) this.resetProgram();
+      // TypeScript would take over where a package's import led.
+      if (isOtherSetup) this.oldProgram = null;
     }
 
     // Ensure program exists (lazy creation)
@@ -2806,18 +2805,16 @@ export class TransformationPipeline {
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
     if (!this.cache.holds(fileName, contentHash, now)) {
-      // A stale entry means something this file's output depends on
-      // changed; the Program still holds the old ASTs/types for it.
-      this.resetProgram();
+      // Something this file's output depends on changed. The Program may have been made since,
+      // for another file that depends on it. What else it was made with, transformFile compares.
+      const { dependencies } = old.record;
+      const isUpgraded = Object.entries(dependencies).some(
+        ([dep, hash]) =>
+          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
+      );
+      const files = [fileName, ...Object.keys(dependencies)];
+      if (isUpgraded || files.some((file) => this.isOldInProgram(file))) this.resetProgram();
       // TypeScript would take over where the package's import led.
-      const isUpgraded =
-        old.record.key !== now.key ||
-        old.record.installed !== now.project().installed ||
-        Object.entries(old.record.dependencies).some(
-          ([dep, hash]) =>
-            (isManifest(dep) || isInstallList(dep)) &&
-            this.currentDependencyHash(dep, hash) !== hash
-        );
       if (isUpgraded) this.oldProgram = null;
       return null;
     }

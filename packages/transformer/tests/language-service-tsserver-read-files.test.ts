@@ -13,24 +13,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+  COMPILER_OPTIONS,
   hasPluginBuild,
   TsServer,
   writeMacroPackage,
   writePluginProbe,
 } from "./tsserver-harness.js";
 
-const TSCONFIG = {
-  compilerOptions: {
-    target: "ES2022",
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
-    types: [],
-  },
-  include: ["src"],
-};
+const TSCONFIG = { compilerOptions: COMPILER_OPTIONS, include: ["src"] };
 
 describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
   let root: string;
