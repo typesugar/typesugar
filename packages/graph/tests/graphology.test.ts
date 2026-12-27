@@ -1,6 +1,6 @@
 /**
- * graphology's graphs, through the instances. Its own algorithms, or a search
- * written with its methods, say what the answers are.
+ * graphology's graphs, through the instances: the answers are those that the same
+ * graph gives as our own `Graph`, which `oracle.test.ts` checks by brute force.
  */
 import { describe, it, expect } from "vitest";
 import Graph, { DirectedGraph, MultiDirectedGraph, UndirectedGraph } from "graphology";

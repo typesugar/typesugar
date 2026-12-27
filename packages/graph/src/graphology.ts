@@ -12,7 +12,7 @@ import type { GraphLike, WeightedGraphLike } from "./typeclass.js";
 /** `Graph`, `DirectedGraph` and graphology's other classes, whatever their attributes. */
 type AnyGraph = AbstractGraph<any, any, any>;
 
-const keys: WeightedGraphLike<AnyGraph, string, string, number> = {
+const anyGraph: WeightedGraphLike<AnyGraph, string, string, number> = {
   nodes: (g) => g.nodes(),
   edges: (g) => g.edges(),
   successors: (g) => (node) => (g.hasNode(node) ? g.outboundNeighbors(node) : []),
@@ -33,9 +33,12 @@ const keys: WeightedGraphLike<AnyGraph, string, string, number> = {
   },
 };
 
+// Two that give one object: an instance isn't found for the typeclass that its own one
+// extends (PEP-073's Wave 5 changes that).
+
 /** @impl */
 export function graphologyLike<G extends AnyGraph>(): GraphLike<G, string, string> {
-  return keys;
+  return anyGraph;
 }
 
 /** @impl */
@@ -45,5 +48,5 @@ export function graphologyWeighted<G extends AnyGraph>(): WeightedGraphLike<
   string,
   number
 > {
-  return keys;
+  return anyGraph;
 }

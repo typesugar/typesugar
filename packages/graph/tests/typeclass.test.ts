@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createDigraph, createGraph } from "../src/graph.js";
-import { graphLike, weightedGraphLike } from "../src/typeclass.js";
+import { graphLike } from "../src/typeclass.js";
 import {
   topoSort,
   hasCycles,
@@ -9,20 +9,10 @@ import {
   reachable,
   hasPath,
   shortestPath,
-  dijkstra,
   stronglyConnectedComponents,
 } from "../src/algorithms.js";
 import type { GraphLike } from "../src/typeclass.js";
-import {
-  eqString,
-  hashString,
-  eqNumber,
-  hashNumber,
-  type Eq,
-  type Hash,
-  type Monoid,
-  type Ord,
-} from "@typesugar/std";
+import { eqString, hashString, eqNumber, hashNumber } from "@typesugar/std";
 
 // ============================================================================
 // Test: concrete Graph instance
@@ -64,152 +54,6 @@ describe("graphLike instance", () => {
     expect(graphLike().isDirected(g)).toBe(true);
     const ug = createGraph(["A", "B"], [["A", "B"]]);
     expect(graphLike().isDirected(ug)).toBe(false);
-  });
-});
-
-// ============================================================================
-// Test: generic algorithms with concrete Graph
-// ============================================================================
-
-describe("Generic algorithms with Graph", () => {
-  it("topoSort", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-      ]
-    );
-    const result = topoSort(g, graphLike(), eqString, hashString);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.order.indexOf("A")).toBeLessThan(result.order.indexOf("B"));
-      expect(result.order.indexOf("B")).toBeLessThan(result.order.indexOf("C"));
-    }
-  });
-
-  it("topoSort detects cycles", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-        ["C", "A"],
-      ]
-    );
-    const result = topoSort(g, graphLike(), eqString, hashString);
-    expect(result.ok).toBe(false);
-  });
-
-  it("hasCycles", () => {
-    const acyclic = createDigraph(["A", "B"], [["A", "B"]]);
-    const cyclic = createDigraph(
-      ["A", "B"],
-      [
-        ["A", "B"],
-        ["B", "A"],
-      ]
-    );
-    expect(hasCycles(acyclic, graphLike(), eqString, hashString)).toBe(false);
-    expect(hasCycles(cyclic, graphLike(), eqString, hashString)).toBe(true);
-  });
-
-  it("bfs", () => {
-    const g = createDigraph(
-      ["A", "B", "C", "D"],
-      [
-        ["A", "B"],
-        ["A", "C"],
-        ["B", "D"],
-      ]
-    );
-    const order = bfs(g, "A", graphLike(), eqString, hashString);
-    expect(order[0]).toBe("A");
-    expect(order.indexOf("B")).toBeLessThan(order.indexOf("D"));
-  });
-
-  it("dfs", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-      ]
-    );
-    const order = dfs(g, "A", graphLike(), eqString, hashString);
-    expect(order).toEqual(["A", "B", "C"]);
-  });
-
-  it("hasPath", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-      ]
-    );
-    expect(hasPath(g, "A", "C", graphLike(), eqString, hashString)).toBe(true);
-    expect(hasPath(g, "C", "A", graphLike(), eqString, hashString)).toBe(false);
-  });
-
-  it("shortestPath", () => {
-    const g = createDigraph(
-      ["A", "B", "C", "D"],
-      [
-        ["A", "B"],
-        ["B", "D"],
-        ["A", "C"],
-        ["C", "D"],
-      ]
-    );
-    const path = shortestPath(g, "A", "D", graphLike(), eqString, hashString);
-    expect(path).not.toBeNull();
-    expect(path![0]).toBe("A");
-    expect(path![path!.length - 1]).toBe("D");
-    expect(path!.length).toBe(3);
-  });
-
-  it("stronglyConnectedComponents", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-        ["C", "A"],
-      ]
-    );
-    const sccs = stronglyConnectedComponents(g, graphLike(), eqString, hashString);
-    expect(sccs.length).toBe(1);
-    expect(sccs[0].sort()).toEqual(["A", "B", "C"]);
-  });
-
-  it("dijkstra", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B", ""],
-        ["B", "C", ""],
-      ]
-    );
-    g.edges.forEach((e: any) => {
-      e.weight = 1;
-    });
-
-    const monoid: Monoid<number> = { combine: (a, b) => a + b, empty: () => 0 };
-    const ord: Ord<number> = {
-      equals: (a, b) => a === b,
-      notEquals: (a, b) => a !== b,
-      compare: (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-      lessThan: (a, b) => a < b,
-      lessThanOrEqual: (a, b) => a <= b,
-      greaterThan: (a, b) => a > b,
-      greaterThanOrEqual: (a, b) => a >= b,
-    } as Ord<number>;
-
-    const result = dijkstra(g, "A", "C", weightedGraphLike(), eqString, hashString, monoid, ord);
-    expect(result).not.toBeNull();
-    expect(result!.path).toEqual(["A", "B", "C"]);
-    expect(result!.weight).toBe(2);
   });
 });
 

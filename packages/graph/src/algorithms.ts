@@ -29,6 +29,17 @@ function requireDirected<G, N, E>(g: G, GL: GraphLike<G, N, E>, what: string): v
 }
 
 /**
+ * The nodes, with those that only an edge names: an adjacency map keyed by source
+ * has no entry for a node without outgoing edges.
+ */
+function allNodes<G, N, E>(g: G, GL: GraphLike<G, N, E>, eq: Eq<N>, hash: Hash<N>): HashSet<N> {
+  const nodes = new HashSet<N>(eq, hash);
+  for (const n of GL.nodes(g)) nodes.add(n);
+  for (const e of GL.edges(g)) nodes.add(GL.edgeSource(g, e)).add(GL.edgeTarget(g, e));
+  return nodes;
+}
+
+/**
  * Topological sort (Kahn's algorithm): the nodes in order, or the cycle that
  * prevents one.
  *
@@ -42,28 +53,16 @@ export function topoSort<G, N, E>(
 ): { ok: true; order: N[] } | { ok: false; cycle: N[] } {
   requireDirected(g, GL, "topoSort");
   const successors = GL.successors(g);
-  const inDeg = new HashMap<N, number>(eq, hash);
-  // An edge may name a node that `nodes()` leaves out (an adjacency map keyed by
-  // source has no entry for a sink), so edge endpoints count as nodes too.
-  const allNodes: N[] = [];
-  const declare = (n: N): void => {
-    if (inDeg.has(n)) return;
-    inDeg.set(n, 0);
-    allNodes.push(n);
-  };
-  for (const n of GL.nodes(g)) declare(n);
-  for (const e of GL.edges(g)) {
-    declare(GL.edgeSource(g, e));
-    declare(GL.edgeTarget(g, e));
-  }
+  const nodes = allNodes(g, GL, eq, hash);
   // Counted by the same walk that counts down below: with parallel edges,
   // `successors` may give a node once and `edges` gives each edge.
-  for (const n of allNodes) {
+  const inDeg = new HashMap<N, number>(eq, hash);
+  for (const n of nodes) {
     for (const target of successors(n)) inDeg.set(target, inDeg.getOrElse(target, 0) + 1);
   }
 
   // `order` is also the work queue: iteration reaches the nodes pushed below.
-  const order = allNodes.filter((n) => inDeg.get(n) === 0);
+  const order = [...nodes].filter((n) => !inDeg.has(n));
   for (const node of order) {
     for (const neighbor of successors(node)) {
       const nd = inDeg.getOrElse(neighbor, 1) - 1;
@@ -72,15 +71,15 @@ export function topoSort<G, N, E>(
     }
   }
 
-  if (order.length !== allNodes.length) {
-    const cycle = findOneCycle(allNodes, successors, eq, hash);
+  if (order.length !== nodes.size) {
+    const cycle = findOneCycle(nodes, successors, eq, hash);
     return { ok: false, cycle: cycle ?? [] };
   }
   return { ok: true, order };
 }
 
 function findOneCycle<N>(
-  allNodes: readonly N[],
+  nodes: Iterable<N>,
   successors: (node: N) => Iterable<N>,
   eq: Eq<N>,
   hash: Hash<N>
@@ -90,7 +89,7 @@ function findOneCycle<N>(
     BLACK = 2;
   const color = new HashMap<N, number>(eq, hash);
 
-  for (const startNode of allNodes) {
+  for (const startNode of nodes) {
     if (color.getOrElse(startNode, WHITE) !== WHITE) continue;
     const stack: Array<{ node: N; neighbors: N[]; idx: number }> = [];
     const succs = [...successors(startNode)];
@@ -160,14 +159,10 @@ export function hasCycles<G, N, E>(
       }
       return root;
     };
-    for (const n of GL.nodes(g)) parent.set(n, n);
+    for (const n of allNodes(g, GL, eq, hash)) parent.set(n, n);
     for (const e of GL.edges(g)) {
-      const a = GL.edgeSource(g, e);
-      const b = GL.edgeTarget(g, e);
-      if (!parent.has(a)) parent.set(a, a);
-      if (!parent.has(b)) parent.set(b, b);
-      const ra = find(a);
-      const rb = find(b);
+      const ra = find(GL.edgeSource(g, e));
+      const rb = find(GL.edgeTarget(g, e));
       if (eq.equals(ra, rb)) return true;
       parent.set(ra, rb);
     }
@@ -188,21 +183,7 @@ export function bfs<G, N, E>(
   eq: Implicit<Eq<N>> = implicit(),
   hash: Implicit<Hash<N>> = implicit()
 ): N[] {
-  const successors = GL.successors(g);
-  const visited = new HashSet<N>(eq, hash);
-  visited.add(start);
-
-  // `order` is also the work queue: iteration reaches the nodes pushed below.
-  const order: N[] = [start];
-  for (const node of order) {
-    for (const neighbor of successors(node)) {
-      if (!visited.has(neighbor)) {
-        visited.add(neighbor);
-        order.push(neighbor);
-      }
-    }
-  }
-  return order;
+  return [...reachable(g, start, GL, eq, hash)];
 }
 
 // ============================================================================
@@ -245,7 +226,7 @@ export function dfs<G, N, E>(
 // Reachability
 // ============================================================================
 
-/** All nodes reachable from `start` (inclusive). */
+/** All nodes reachable from `start`, itself included. */
 export function reachable<G, N, E>(
   g: G,
   start: N,
@@ -253,9 +234,22 @@ export function reachable<G, N, E>(
   eq: Implicit<Eq<N>> = implicit(),
   hash: Implicit<Hash<N>> = implicit()
 ): HashSet<N> {
-  const result = new HashSet<N>(eq, hash);
-  for (const n of bfs(g, start, GL, eq, hash)) result.add(n);
-  return result;
+  return reach(start, GL.successors(g), eq, hash);
+}
+
+/** The nodes that `successors` leads to from `start`, itself first, breadth first. */
+function reach<N>(
+  start: N,
+  successors: (node: N) => Iterable<N>,
+  eq: Eq<N>,
+  hash: Hash<N>
+): HashSet<N> {
+  const found = new HashSet<N>(eq, hash).add(start);
+  // Iteration reaches the nodes added below.
+  for (const node of found) {
+    for (const neighbor of successors(node)) found.add(neighbor);
+  }
+  return found;
 }
 
 /** Check if there is a path from `from` to `to`. */
@@ -319,7 +313,7 @@ function reconstructPath<N>(parent: HashMap<N, N>, from: N, to: N, eq: Eq<N>): N
 }
 
 // ============================================================================
-// Dijkstra (generic weights + generic graph)
+// Dijkstra
 // ============================================================================
 
 /**
@@ -445,7 +439,15 @@ export function stronglyConnectedComponents<G, N, E>(
   eq: Implicit<Eq<N>> = implicit(),
   hash: Implicit<Hash<N>> = implicit()
 ): N[][] {
-  const successors = GL.successors(g);
+  return components(allNodes(g, GL, eq, hash), GL.successors(g), eq, hash);
+}
+
+function components<N>(
+  nodes: Iterable<N>,
+  successors: (node: N) => Iterable<N>,
+  eq: Eq<N>,
+  hash: Hash<N>
+): N[][] {
   let index = 0;
   const nodeIndex = new HashMap<N, number>(eq, hash);
   const lowlink = new HashMap<N, number>(eq, hash);
@@ -497,14 +499,8 @@ export function stronglyConnectedComponents<G, N, E>(
     }
   }
 
-  const start = (n: N): void => {
+  for (const n of nodes) {
     if (!nodeIndex.has(n)) strongconnect(n);
-  };
-  for (const n of GL.nodes(g)) start(n);
-  // `nodes()` may leave out a node that only an edge names.
-  for (const e of GL.edges(g)) {
-    start(GL.edgeSource(g, e));
-    start(GL.edgeTarget(g, e));
   }
 
   return sccs;
@@ -530,18 +526,9 @@ export function detectCycles<G, N, E>(
 ): N[][] {
   requireDirected(g, GL, "detectCycles");
   // The search works on each node's position in `nodes`.
-  const nodes: N[] = [];
+  const nodes = [...allNodes(g, GL, eq, hash)];
   const position = new HashMap<N, number>(eq, hash);
-  const declare = (n: N): void => {
-    if (position.has(n)) return;
-    position.set(n, nodes.length);
-    nodes.push(n);
-  };
-  for (const n of GL.nodes(g)) declare(n);
-  for (const e of GL.edges(g)) {
-    declare(GL.edgeSource(g, e));
-    declare(GL.edgeTarget(g, e));
-  }
+  nodes.forEach((n, i) => position.set(n, i));
   const successors = GL.successors(g);
   const adj = nodes.map((n) => [...new Set([...successors(n)].map((s) => position.get(s)!))]);
   return elementaryCycles(adj).map((cycle) => cycle.map((i) => nodes[i]));
@@ -613,17 +600,10 @@ function elementaryCycles(adj: readonly number[][]): number[][] {
   // Nodes that cannot be on a cycle are never walked, which keeps long acyclic
   // stretches linear instead of quadratic.
   for (let s = 0; s < adj.length; s++) {
-    const lo = s;
-    const sub: GraphLike<null, number, never> = {
-      nodes: () => Array.from({ length: adj.length - lo }, (_, i) => lo + i),
-      edges: () => [],
-      successors: () => (v) => adj[v].filter((w) => w >= lo),
-      edgeSource: (_g, e) => e,
-      edgeTarget: (_g, e) => e,
-      isDirected: () => true,
-    };
+    const from = Array.from({ length: adj.length - s }, (_, i) => s + i);
+    const within = (v: number) => adj[v].filter((w) => w >= s);
     let best: { least: number; members: number[] } | undefined;
-    for (const members of stronglyConnectedComponents(null, sub, eqNumber, hashNumber)) {
+    for (const members of components(from, within, eqNumber, hashNumber)) {
       if (members.length === 1 && !adj[members[0]].includes(members[0])) continue;
       let least = Infinity;
       for (const m of members) least = Math.min(least, m);
@@ -670,10 +650,9 @@ export function transitiveClosure(graph: Graph): Graph {
 
   // One index for all the searches.
   const successors = graphLike().successors(graph);
-  const closure = { ...graphLike(), successors: () => successors };
   const done = new Set<string>();
   for (const nodeId of nodeIds) {
-    const reached = new Set(bfs(graph, nodeId, closure, eqString, hashString));
+    const reached = reach(nodeId, successors, eqString, hashString);
     // `reachable` includes the start node itself (the empty path). Keep it only
     // if a non-empty path returns to it: a directed edge p -> u from some p
     // reachable from u (p === u is a self-loop). For an undirected graph only

@@ -4,7 +4,7 @@
  */
 import { eqString, hashString, monoidNumber, ordNumber } from "@typesugar/std";
 import * as lib from "../index.js";
-import { graphLike, weightedGraphLike, type Graph, type GraphEdge } from "../index.js";
+import { graphLike, weightedGraphLike, type Graph } from "../index.js";
 
 export * from "../index.js";
 /** The algorithms as they are, for other graphs. */
@@ -26,11 +26,5 @@ export const shortestPath = (g: Graph, from: string, to: string) =>
   lib.shortestPath(g, from, to, graphLike(), ...strings);
 export const dijkstra = (g: Graph, from: string, to: string) =>
   lib.dijkstra(g, from, to, weightedGraphLike(), ...strings, monoidNumber, ordNumber);
-export const dijkstraWith = (
-  g: Graph,
-  from: string,
-  to: string,
-  weight: (e: GraphEdge) => number
-) => lib.dijkstraWith(g, from, to, weight, graphLike(), ...strings, monoidNumber, ordNumber);
 export const stronglyConnectedComponents = (g: Graph) =>
   lib.stronglyConnectedComponents(g, graphLike(), ...strings);
