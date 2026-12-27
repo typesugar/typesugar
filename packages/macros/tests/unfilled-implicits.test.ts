@@ -1,7 +1,7 @@
 import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { unfilledImplicitCallee } from "../src/implicit-params.js";
-import { hasImplicitParameters } from "../src/unfilled-implicits.js";
+import { programHasImplicits } from "../src/unfilled-implicits.js";
 
 function programOf(files: Record<string, string>): ts.Program {
   const options: ts.CompilerOptions = {
@@ -25,7 +25,7 @@ function programOf(files: Record<string, string>): ts.Program {
 
 function has(files: Record<string, string>): boolean {
   const program = programOf(files);
-  return hasImplicitParameters({ program, typeChecker: program.getTypeChecker() });
+  return programHasImplicits({ program, typeChecker: program.getTypeChecker() });
 }
 
 const SUGAR = `declare module "typesugar" {
@@ -33,7 +33,7 @@ const SUGAR = `declare module "typesugar" {
   export type Implicit<S> = S;
 }`;
 
-describe("hasImplicitParameters", () => {
+describe("programHasImplicits", () => {
   it.each([
     ["a default", `import { implicit } from "typesugar"; function f(x = implicit()) {}`],
     ["under another name", `import { implicit as i } from "typesugar"; const f = (x = i()) => x;`],
@@ -75,6 +75,28 @@ describe("hasImplicitParameters", () => {
   ])("by its type in a declaration file: %s", (_what, code) =>
     expect(has({ "sugar.d.ts": SUGAR, "lib.d.ts": `${code} export {};` })).toBe(true)
   );
+
+  it("by a name that another package gives the type", () => {
+    const files = {
+      "sugar.d.ts": SUGAR,
+      "given.d.ts": `export type { Implicit as Given } from "typesugar";`,
+      "again.d.ts": `export * from "./given";`,
+      "lib.d.ts": `import type { Given } from "./again"; export declare function f(S?: Given<{}>): 1;`,
+    };
+    expect(has(files)).toBe(true);
+  });
+
+  it("asks nothing about a declaration file that can't have one", () => {
+    const program = programOf({
+      "sugar.d.ts": SUGAR,
+      "other.d.ts": `export interface Other<A> { a: A } export declare function f(o: Other<1>): 1;`,
+      "a.ts": `import { f } from "./other"; f({ a: 1 });`,
+    });
+    const typeChecker = program.getTypeChecker();
+    const asked = vi.spyOn(typeChecker, "getSymbolAtLocation");
+    expect(programHasImplicits({ program, typeChecker })).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["another type of the name", `interface Implicit<S> {} function f(S?: Implicit<{}>) {}`],
