@@ -1863,6 +1863,11 @@ export class TransformationPipeline {
     return results;
   }
 
+  /** Another text once another set of files declares something for files that don't import them. */
+  get filesForAll(): string {
+    return this.withProjectConfig(() => this.project().forAll);
+  }
+
   /**
    * Invalidate cache for a file and its dependents
    */
@@ -2825,12 +2830,14 @@ export class TransformationPipeline {
   /** How things are now, for a record to be compared with. Its key is taken once. */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
+    let hasLookedAgain = false;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
       project: (lookAgain) => {
-        if (lookAgain) this.projectFiles?.forget();
+        if (lookAgain && !hasLookedAgain) this.projectFiles?.forget();
+        hasLookedAgain ||= !!lookAgain;
         return this.project();
       },
       answer: (question, name) => {
