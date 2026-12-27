@@ -949,8 +949,6 @@ export interface StandaloneExtensionInfo {
 export interface OfferedMethod {
   /** The typeclasses of the instance. */
   readonly typeclasses: readonly TypeclassRef[];
-  /** The union that the instance is for, where the value is narrowed to a part of it. */
-  readonly union?: ts.Type;
   /** The import that 0.5 called. */
   readonly imported?: {
     readonly exportName: string;

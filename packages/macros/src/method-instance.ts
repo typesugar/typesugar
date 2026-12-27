@@ -14,6 +14,7 @@ import type { MacroContext, OfferedMethod, StandaloneExtensionInfo } from "@type
 import { buildFound } from "./instance-emission.js";
 import {
   findForArguments,
+  instancesForWhole,
   isOnlyMissing,
   type Failure,
   type ForArguments,
@@ -21,6 +22,7 @@ import {
 } from "./instance-lookup.js";
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
+import { declaredReceiverTypes } from "./operator-chain-types.js";
 import { isOtherInstance, reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
 import type { WantedArgument } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -86,20 +88,74 @@ export function firstInstanceForMethod(
   )[0];
 }
 
+/** The value whose method is called. */
+export interface Receiver {
+  readonly type: ts.Type;
+  /** Undefined where only its type is known. */
+  readonly expression?: ts.Expression;
+}
+
 /**
- * What `x.m()` calls where an import offers the method: the instance for the type of `x`, or for
- * the union that `x` is narrowed to a part of (`Shape`, in `if (shape.kind === "circle")`).
+ * The types that a method of the receiver is looked up for, in this order: its type at the call,
+ * then the type that it is narrowed from (`Shape`, for `shape` in `if (shape.kind === "circle")`).
+ * An operand has the same two.
  */
-export function offeredInstance(
+export function receiverTypes(
   ctx: MacroContext,
-  { typeclasses, union }: OfferedMethod,
+  { type, expression }: Receiver
+): readonly ts.Type[] {
+  if (!expression) return [type];
+  const warn = (node: ts.Node, message: string): void => ctx.reportWarning(node, message);
+  return [type, ...declaredReceiverTypes(ctx, expression, type, { warn })];
+}
+
+/**
+ * The error that `summon` gives for the receiver, where none of the `typeclasses` has an instance
+ * for it and there is something to say: one is for a union that the receiver's type is only a part
+ * of. TypeScript would only say that there is no such method. False if it isn't reported.
+ */
+export function reportOnlyForWhole(
+  ctx: MacroContext,
+  typeclasses: readonly TypeclassRef[],
+  { type }: Receiver,
+  at: ts.Node
+): boolean {
+  for (const typeclass of typeclasses) {
+    const { failure } = lookUpFor(ctx, typeclass, type, at, true);
+    if (!failure || !isOnlyForWhole(ctx, typeclass, type, at)) continue;
+    reportMissing(ctx, at, { typeclass, type: failure.sought.type }, failure);
+    return true;
+  }
+  return false;
+}
+
+/** Is there no instance for `type`, but one for a union that it is a part of? */
+export function isOnlyForWhole(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
   type: ts.Type,
   at: ts.Node
-): MethodInstance | undefined {
+): boolean {
+  const { failure } = lookUpFor(ctx, typeclass, type, at, true);
   return (
-    firstInstanceForMethod(ctx, typeclasses, type, at) ??
-    (union && firstInstanceForMethod(ctx, typeclasses, union, at))
+    !!failure &&
+    isOnlyMissing(failure) &&
+    instancesForWhole(ctx, failure.sought, at).length > 0
   );
+}
+
+/** What `x.m()` calls where an import offers the method. */
+export function offeredInstance(
+  ctx: MacroContext,
+  { typeclasses }: OfferedMethod,
+  receiver: Receiver,
+  at: ts.Node
+): MethodInstance | undefined {
+  for (const type of receiverTypes(ctx, receiver)) {
+    const found = firstInstanceForMethod(ctx, typeclasses, type, at);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 function lookUpFor(
@@ -134,13 +190,13 @@ export function hasMethodInstance({ result }: MethodInstance): boolean {
 export function isOfferedInstance(
   ctx: MacroContext,
   { qualifier, offers, methodName }: StandaloneExtensionInfo,
-  type: ts.Type,
+  receiver: Receiver,
   at: ts.Node,
   /** The typeclasses whose methods the file has without an import of an instance. */
   active: { has(typeclass: TypeclassRef): boolean }
 ): boolean {
   if (!offers) return false;
-  const instance = offeredInstance(ctx, offers, type, at);
+  const instance = offeredInstance(ctx, offers, receiver, at);
   const constant = instance && constantOf(instance);
   if (!constant || constant.source !== "explicit-import" || constant.localName !== qualifier) {
     return false;
@@ -148,7 +204,7 @@ export function isOfferedInstance(
   // remove-in 0.7.0: the rest, with TS9054, which the expansion reports for one that isn't written
   const { typeclass, result } = instance;
   const { wanted } = askedFor(ctx, instance.type);
-  const method = previousMethod(ctx, methodName, instance.type, offers, active);
+  const method = previousMethod(ctx, methodName, receiver.type, offers, active);
   return !isOtherInstance(ctx, at, { typeclass, wanted, isWidened: true, method }, result);
 }
 
@@ -178,13 +234,29 @@ export function methodInstanceReference(
   /** What it was in 0.5. */
   previous: PreviousMethod
 ): ts.Expression | undefined {
-  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at, true);
   const result = asked.ambiguous ? lookUpFor(ctx, typeclass, type, at, false) : asked;
   if (result.ambiguous) return undefined;
   const { found, failure } = result;
   const known = found ? reportBroughtInParts(ctx, at, found, result.without) : [];
   // remove-in 0.7.0: this call, with TS9054
+  reportChange(ctx, { typeclass, type }, at, result, known, previous);
+  if (result.reference) return result.reference();
+  if (found) return buildFound(ctx, found, { at, within: at });
+  reportMissing(ctx, at, { typeclass, type }, failure!);
+  return undefined;
+}
+
+// remove-in 0.7.0: this, with TS9054
+function reportChange(
+  ctx: MacroContext,
+  { typeclass, type }: Pick<MethodInstance, "typeclass" | "type">,
+  at: ts.Node,
+  result: ForArguments,
+  known: ReturnType<typeof reportBroughtInParts>,
+  method: PreviousMethod
+): void {
   const { wanted } = askedFor(ctx, type);
+  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at, true);
   reportOtherInstance(ctx, at, {
     typeclass,
     wanted,
@@ -192,14 +264,19 @@ export function methodInstanceReference(
     known,
     again,
     isWidened: true,
-    method: previous,
+    method,
   });
-  if (result.reference) return result.reference();
-  if (found) return buildFound(ctx, found, { at, within: at });
+}
+
+function reportMissing(
+  ctx: MacroContext,
+  at: ts.Node,
+  asked: { readonly typeclass: TypeclassRef; readonly type: ts.Type },
+  failure: Failure
+): void {
   // Not an import: auto-derive.ts imports typeclass.ts, which imports this file.
   const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  reportFailure(ctx, at, { typeclass, type }, failure!, (tc) => tryDeriveForFix(ctx, tc));
-  return undefined;
+  reportFailure(ctx, at, asked, failure, (tc) => tryDeriveForFix(ctx, tc));
 }
 
 // Built-in container/global types whose native methods (map/filter/then/...) must

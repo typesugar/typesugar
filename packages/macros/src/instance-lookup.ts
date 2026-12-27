@@ -43,6 +43,7 @@ import {
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
+import { isPartOfUnion } from "./extension-imports.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -938,8 +939,28 @@ export function foundText(part: Pick<Found, "instance" | "needs"> | TakenApart):
 }
 
 // ============================================================================
-// Values without a tag
+// Instances that don't serve, for a message
 // ============================================================================
+
+/** The instances for a union that the sought type is only a part of: `Eq<string | number>`, for a `string`. */
+export function instancesForWhole(
+  ctx: MacroContext,
+  { typeclass: tc, type }: InstanceType,
+  at?: ts.Node
+): PlacedInstance[] {
+  const { typeChecker: checker } = ctx;
+  const { near, home } = poolsOf(ctx, tc);
+  const part = checker.getBaseTypeOfLiteralType(type);
+  if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return [];
+  const all = [...near.all, ...home().all].filter(
+    ({ resolved }) =>
+      !resolved.generic &&
+      !resolved.namesOnly &&
+      isPartOfUnion(checker, part, resolved.forType) &&
+      isReadable(ctx, resolved, at)
+  );
+  return [...new Map(all.map((i) => [i.identity, i])).values()];
+}
 
 /**
  * What would be an instance for `sought`, and lacks only the tag: in the file,

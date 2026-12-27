@@ -73,6 +73,7 @@ import {
   reportBroughtInParts,
   fieldsRemedy,
   reportFailure,
+  forWholeNotes,
   untaggedText,
   type FailureText,
 } from "./instance-messages.js";
@@ -1067,7 +1068,9 @@ export function transformImplicitsCall(
         .withArgs({ typeclass: typeclassName, type: askedType });
 
       const lacksTag = untagged();
-      for (const note of [...traceNotes, forParameter, ...lacksTag.notes, ...remedy.notes]) {
+      const forWhole = forWholeNotes(ctx, { typeclass, type: concreteTsType });
+      const reasons = [...forWhole, ...lacksTag.notes, ...remedy.notes];
+      for (const note of [...traceNotes, forParameter, ...reasons]) {
         builder.note(note);
       }
       for (const { exportName, forTypeString } of unread) {

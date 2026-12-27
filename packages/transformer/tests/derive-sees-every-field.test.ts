@@ -522,10 +522,17 @@ export const yes = same({ f: { n: 1 } });`,
       errorsOf(`type Callback = <T>(v: T) => void;
 ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: <T>(v: T) => void }`)[0]
     ).toMatch(/^TS9101 [^]*`eqCallback` is for Callback, which is another type/);
+    // One for a union, where only a part of it is asked for.
+    expect(
+      errorsOf(
+        `${noteAndMemo}${eq("Memo | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Doc { m: Map<string, Memo> }`
+      )[0]
+    ).toMatch(/eqNone \(.*\) is for Memo \| null, not for Memo alone/);
     // An instance that the error isn't about isn't in it.
     expect(
-      errorsOf(`${noteAndMemo}${eq("Memo | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Memo2 { n: number; by?: string; no?: 1 }
-/** @derive(Eq) */ interface Doc { ok: Memo2 | null; m: Map<string, Memo> }`)[0]
+      errorsOf(`${noteAndMemo}interface Tag { text: string }
+${eq("Tag | null", "a === b", "eqNone")}/** @derive(Eq) */ interface Label { text: string; no?: 1 }
+/** @derive(Eq) */ interface Doc { ok: Label | null; m: Map<string, Memo> }`)[0]
     ).not.toContain("eqNone");
   });
 

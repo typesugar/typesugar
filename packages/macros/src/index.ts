@@ -323,7 +323,10 @@ export {
   nearestOf,
   offeredInstance,
   previousMethod,
+  receiverTypes,
+  reportOnlyForWhole,
   type MethodInstance,
+  type Receiver,
 } from "./method-instance.js";
 export type { Place } from "./instance-lookup.js";
 export { askingContext } from "./instance-resolver.js";

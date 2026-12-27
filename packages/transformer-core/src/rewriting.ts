@@ -929,9 +929,9 @@ function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): Rewritten
   const { expression: extended, name } = call.expression;
   const value = extendedValue(checker, extended);
   if (!value) return undefined;
-  const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(value));
-  const found = instanceExtended(ctx, checker.getTypeAtLocation(value), name.text, call);
-  return found && callOfInstance(ctx, call, found, type);
+  const receiver = { type: checker.getTypeAtLocation(value), expression: value };
+  const found = instanceExtended(ctx, receiver, name.text, call);
+  return found && callOfInstance(ctx, call, found, checker.getBaseTypeOfLiteralType(found.type));
 }
 
 /** What a call of a method of `instance` is, for a value of type `type`. */
@@ -996,13 +996,13 @@ function rewrittenExtensionCall(
   const ext = match?.ext ?? resolveExtensionFromImports(call, methodName, receiverType);
   if (!ext) return undefined;
   if (ext.offers) {
-    const instance = offeredInstance(ctx, ext.offers, receiverType, call);
+    const receiver = { type: receiverType, expression: call.expression.expression };
+    const instance = offeredInstance(ctx, ext.offers, receiver, call);
     if (!instance) return undefined;
     // The import's own signatures say as much, if the instance is for the same type.
     const constant = constantOf(instance);
     if (constant?.localName !== ext.qualifier) {
-      const type = instance.type === ext.offers.union ? instance.type : receiverType;
-      return callOfInstance(ctx, call, instance, type);
+      return callOfInstance(ctx, call, instance, instance.type);
     }
   }
   const sym = extensionSymbol(checker, ext, call);

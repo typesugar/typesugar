@@ -24,7 +24,7 @@
  *   `log.info(user)`, and the shared suppression rule hid the error;
  * - a member of an imported value declared as a typeclass instance, by an
  *   `@impl` tag or `derived<TC<T>>()` (an instance is meant to supply its
- *   methods), for receivers of its own type ({@link instancesServeReceiver}).
+ *   methods), for receivers of its own type ({@link partServed}).
  *
  * A match is used only at a call where its name is still the import binding
  * ({@link isImportExtensionInScopeAt}, applied per call by each consumer).
@@ -140,8 +140,7 @@ function offersOf(
   env: ExtensionImportEnv,
   ident: ts.Identifier,
   method: string,
-  instances: readonly ScannedInstance[],
-  receiverType: ts.Type
+  instances: readonly ScannedInstance[]
 ): OfferedMethod | undefined {
   const { program } = env;
   const own = instances.map(instanceTypeclassRef);
@@ -158,10 +157,7 @@ function offersOf(
     origin && ts.isVariableDeclaration(origin)
       ? { exportName: ident.text, declaration: origin }
       : undefined;
-  const union = instances
-    .map((inst) => wholeInstance(inst).forType)
-    .find((type) => type && isPartOfUnion(env.checker, receiverType, type));
-  return { typeclasses: [...typeclasses], union, imported };
+  return { typeclasses: [...typeclasses], imported };
 }
 
 /** The generic instance that `ident` imports: a function with an `@impl` tag. */
@@ -211,7 +207,7 @@ function offeredByMaker(
   const isFor =
     receiverType.flags & ts.TypeFlags.Any ||
     bindingsFor(checker, { type: made.forType, params: made.generic.params }, receiverType);
-  const offers = isFor && offersOf(env, ident, methodName, [made], receiverType);
+  const offers = isFor && offersOf(env, ident, methodName, [made]);
   if (!offers) return undefined;
   return {
     ext: { methodName, forType: "", qualifier: ident.text, offers },
@@ -233,6 +229,8 @@ export function findImportedExtensionMatches(
 ): ImportedExtensionMatch[] {
   const { checker, sourceFile } = env;
   const matches: ImportedExtensionMatch[] = [];
+  /** Instances for a union that the receiver is a part of: for a value that is narrowed from it. */
+  const forWhole: ImportedExtensionMatch[] = [];
   if (!sourceFile?.statements) return matches;
 
   const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
@@ -242,6 +240,7 @@ export function findImportedExtensionMatches(
     let target: ExtensionTarget | undefined;
     let isInstance = false;
     let offers: OfferedMethod | undefined;
+    let isForWhole = false;
     try {
       ext = checkImportedSymbolForExtension(
         checker,
@@ -268,9 +267,12 @@ export function findImportedExtensionMatches(
         // supplies its members. A `derived<TC<T>>()` counts here as in its
         // published `.d.ts`, where it has a tag.
         if (!optedIn && !instances?.some(isAutomatic)) return;
-        if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
+        const served = instances ? partServed(env, instances, receiverType) : "all";
+        if (!served) return;
+        // The lookup has the type that the receiver is narrowed from, and says if there is none.
+        isForWhole = !optedIn && served === "part";
         isInstance = instances !== undefined && instances.length > 0;
-        if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? [], receiverType);
+        if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? []);
       }
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
@@ -281,7 +283,8 @@ export function findImportedExtensionMatches(
       );
       return;
     }
-    matches.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
+    const found = isForWhole ? forWhole : matches;
+    found.push({ ext: offers ? { ...ext, offers } : ext, importSource, ident, target });
   };
 
   for (const stmt of sourceFile.statements) {
@@ -306,11 +309,11 @@ export function findImportedExtensionMatches(
     }
     if (clause.name) consider(clause.name, importSource, tagged);
   }
+  if (matches.length === 0) matches.push(...forWhole);
   // Of two that offer it, the call is decided by the first, and 0.5 called the first with a long tag.
   const offers = matches.flatMap(({ ext }) => ext.offers ?? []);
   const imported = offers.find((o) => o.imported)?.imported;
-  const union = offers.find((o) => o.union)?.union;
-  for (const { ext } of matches) if (ext.offers) ext.offers = { ...ext.offers, union, imported };
+  for (const { ext } of matches) if (ext.offers) ext.offers = { ...ext.offers, imported };
   return matches;
 }
 
@@ -1291,7 +1294,8 @@ function importedInstances(
 /**
  * May an imported value that is the typeclass `instances` (as
  * {@link importedInstances} reads them; empty: not an instance) serve
- * `receiver.method()` as an object extension provider?
+ * `receiver.method()` as an object extension provider? "all" where it is for
+ * the receiver's type, "part" where it is for a union that this is a part of.
  *
  * An opted-in extension object (`EffectExt`) serves any receiver its
  * member's first parameter accepts, but a typeclass instance is FOR one
@@ -1302,12 +1306,13 @@ function importedInstances(
  * (CLAUDE.md "Deciding what a type is"): the same type, or the same symbol
  * after alias resolution with identical type arguments. A literal receiver
  * (`Color.Red`, `3`) is widened by the checker to its base type first.
- * A receiver NARROWED from a union instance type is served too: for
- * `@impl Describe<Shape>` with `type Shape = Circle | Square`, `t.describe()`
- * where `if (t.kind === "circle")` made `t` a `Circle` -- each member of the
- * receiver (one, or a union) is, by identity, a member of the instance's
- * union type. Assignability is not used, so enum and number never match each
- * other. A receiver that only matches the instance's type by shape is left
+ * A receiver can be NARROWED from a union: for `@impl Describe<Shape>` with
+ * `type Shape = Circle | Square`, `t.describe()` where
+ * `if (t.kind === "circle")` made `t` a `Circle` ({@link isPartOfUnion}).
+ * Only an opted-in import serves it by this alone. For any other the
+ * instance lookup decides, which reads the type that `t` is declared with: a
+ * value that is only ever a `Circle` has no `Describe<Shape>`, as in `summon`.
+ * A receiver that only matches the instance's type by shape is left
  * to the typeclass method-sugar path, which applies its own instance policy.
  *
  * What counts as an instance is read by the instance scanner, the same way
@@ -1318,32 +1323,44 @@ function importedInstances(
  * check does not apply to it and it keeps the plain first-parameter match.
  * An instance whose type the scanner could not resolve serves nothing here.
  */
-function instancesServeReceiver(
+function partServed(
   env: ExtensionImportEnv,
   instances: readonly ScannedInstance[],
   receiverType: ts.Type
-): boolean {
+): "all" | "part" | undefined {
   // `any`: asked for every value ({@link hasExtensionNamed}).
-  if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return true;
+  if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return "all";
   const checker = env.checker;
   const receiver = widenLiteralType(checker, receiverType);
-  return instances.some((inst) => {
+  const isForAll = instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
     const { forType } = wholeInstance(inst);
-    if (forType === undefined) return false;
-    return (
-      isSameTypeByIdentity(checker, receiver, forType, 0) ||
-      isPartOfUnion(checker, receiver, forType)
-    );
+    return forType !== undefined && isSameTypeByIdentity(checker, receiver, forType, 0);
   });
+  if (isForAll) return "all";
+  const isForPart = instances
+    .map((inst) => wholeInstance(inst).forType)
+    .some((forType) => forType && isPartOfUnion(checker, receiver, forType));
+  return isForPart ? "part" : undefined;
 }
 
-/** Is every member of `type` (a union, or one type) a member of `union`, by identity? */
-function isPartOfUnion(checker: ts.TypeChecker, type: ts.Type, union: ts.Type): boolean {
+/**
+ * Is every member of `type` (a union, or one type) a part of `union`? One of its members, by
+ * identity, so that an enum and `number` never match each other, or a value that a type guard
+ * says more about (`s is BigCircle`).
+ */
+export function isPartOfUnion(checker: ts.TypeChecker, type: ts.Type, union: ts.Type): boolean {
   if (!union.isUnion()) return false;
   const members = type.isUnion() ? type.types : [type];
-  return members.every((m) => union.types.some((u) => isSameTypeByIdentity(checker, m, u, 0)));
+  const { Object: ObjectType, Intersection } = ts.TypeFlags;
+  return members.every((m) =>
+    union.types.some(
+      (u) =>
+        isSameTypeByIdentity(checker, m, u, 0) ||
+        ((m.flags & (ObjectType | Intersection)) !== 0 && checker.isTypeAssignableTo(m, u))
+    )
+  );
 }
 
 /** A literal type (or a union of literals) widened to its base type by the checker. */

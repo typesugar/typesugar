@@ -51,6 +51,7 @@ import {
   mayRunImplicit,
   type MethodCall,
   operatorActivation,
+  type Receiver,
 } from "@typesugar/macros";
 import { ChainTypes, chainLinkText, type CheckedStart, isCutShort } from "./chain-start.js";
 import { resolveMacroFromSymbol, startsMacroChain } from "./import-resolution.js";
@@ -488,17 +489,17 @@ class CallSearch {
     if (!own.match && ts.isIdentifier(receiver) && receiver.text === ext.qualifier)
       return undefined;
     // Another instance than the import that offers the method: the transformer calls that one.
-    if (ext.offers && !this.isOffered(ext, type, call.at)) return undefined;
+    if (ext.offers && !this.isOffered(ext, { type, expression: receiver }, call.at)) return undefined;
     const { qualifier } = ext;
     return qualifier === undefined
       ? { root: call.method }
       : { root: qualifier, member: call.method };
   }
 
-  private isOffered(ext: StandaloneExtensionInfo, type: ts.Type, at: ts.Node): boolean {
+  private isOffered(ext: StandaloneExtensionInfo, receiver: Receiver, at: ts.Node): boolean {
     const { program, file } = this;
     this.asking ??= askingContext(program, file);
-    return isOfferedInstance(this.asking, ext, type, at, activatedMethodTypeclasses(program, file));
+    return isOfferedInstance(this.asking, ext, receiver, at, activatedMethodTypeclasses(program, file));
   }
 
   /** "none" for a method of an `@opaque` type that the transformer makes the call of itself. */

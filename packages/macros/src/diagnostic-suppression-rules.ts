@@ -54,7 +54,13 @@ import {
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { askingContext } from "./instance-resolver.js";
-import { instanceForMethod, isBuiltinMethodReceiver, offeredInstance } from "./method-instance.js";
+import {
+  instanceForMethod,
+  isBuiltinMethodReceiver,
+  isOnlyForWhole,
+  offeredInstance,
+  receiverTypes,
+} from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -358,7 +364,10 @@ function resolveInstanceMethod(
     const tc = candidate.typeclass;
     if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
     try {
-      if (instanceForMethod(ctx, tc, receiverType, call)) return true;
+      const types = receiverTypes(ctx, { type: receiverType, expression: receiverOf(call) });
+      if (types.some((type) => instanceForMethod(ctx, tc, type, call))) return true;
+      // Reported by typesugar, with the instance that there is.
+      if (isOnlyForWhole(ctx, tc, receiverType, call)) return true;
     } catch (e) {
       if (isDiagnosticSuppressionAuditEnabled()) {
         console.error(`[DiagnosticSuppression] resolveInstanceMethod: ${e}`);
@@ -850,7 +859,13 @@ function resolveExtensionFromImports(
   if (offers && program) {
     const call = location.parent;
     const ctx = askingContext(program, sourceFile);
-    if (!offeredInstance(ctx, offers, receiverType, call)) return false;
+    const receiver = { type: receiverType, expression: receiverOf(call) };
+    if (
+      !offeredInstance(ctx, offers, receiver, call) &&
+      !offers.typeclasses.some((tc) => isOnlyForWhole(ctx, tc, receiverType, call))
+    ) {
+      return false;
+    }
   }
   try {
     return isImportExtensionInScopeAt(checker, location, match.ext);
@@ -863,6 +878,13 @@ function resolveExtensionFromImports(
 // ===========================================================================
 // Shared helpers
 // ===========================================================================
+
+/** The `x` of the call `x.m()`. */
+function receiverOf(call: ts.Node): ts.Expression | undefined {
+  return ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
+    ? call.expression.expression
+    : undefined;
+}
 
 /** Leave a visible trace when a checker call fails and the rule degrades (CLAUDE.md). */
 const reportedCheckerFailures = new Set<string>();

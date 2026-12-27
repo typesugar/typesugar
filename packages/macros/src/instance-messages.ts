@@ -39,6 +39,7 @@ import {
   eitherOf,
   fitsBetter,
   foundText,
+  instancesForWhole,
   isDefaultExport,
   isFound,
   lookUp,
@@ -327,6 +328,8 @@ export interface FailureText {
   readonly notes: readonly string[];
   /** What to do about it, if this says it all. */
   readonly help?: string;
+  /** What else would do. */
+  readonly orElse?: string;
   readonly fix?: DiagnosticFix;
 }
 
@@ -385,9 +388,26 @@ export function failureText(
     case "ambiguous":
       break;
   }
+  const [whole] = instancesForWhole(ctx, sought);
+  notes.push(...forWholeNotes(ctx, sought));
   if (isField) return { notes };
   const untagged = untaggedOnTheWay(ctx, failure);
-  return { ...untagged, notes: [...notes, ...untagged.notes] };
+  const type = whole && ctx.typeChecker.typeToString(whole.resolved.forType);
+  const orElse = type && steps.length === 0 ? `give the value the type ${type}` : undefined;
+  return { ...untagged, orElse, notes: [...notes, ...untagged.notes] };
+}
+
+/**
+ * An instance for a union isn't one for the types in it: `either ("./lib.js") is for
+ * string | number, not for string alone`.
+ */
+export function forWholeNotes(ctx: MacroContext, sought: InstanceType): string[] {
+  const { typeChecker: checker } = ctx;
+  const part = checker.typeToString(checker.getBaseTypeOfLiteralType(sought.type));
+  return instancesForWhole(ctx, sought).map((whole) => {
+    const all = checker.typeToString(whole.resolved.forType);
+    return `${nameOf(whole)} (${placeOf(whole)}) is for ${all}, not for ${part} alone`;
+  });
 }
 
 /** `instance` may not have its value yet where it is used. */
@@ -625,8 +645,9 @@ export function reportFailure(
         .join(", "),
     });
   for (const note of [...text.notes, ...notes]) builder.note(note);
+  const help = text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass));
   builder
-    .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass)))
+    .help(text.orElse ? `${help}, or ${text.orElse}` : help)
     .fix(text.fix ?? remedy.fix)
     .emit();
 }

@@ -90,7 +90,8 @@ import { typeclassArguments } from "./type-arguments.js";
 import { buildFound, writtenType } from "./instance-emission.js";
 import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
 import {
-  firstInstanceForMethod,
+  offeredInstance,
+  type Receiver,
   methodInstanceReference,
   type MethodInstance,
 } from "./method-instance.js";
@@ -99,6 +100,7 @@ import {
   derivationNotes,
   fieldsRemedy,
   reportFailure,
+  forWholeNotes,
   untaggedText,
   type FailureText,
 } from "./instance-messages.js";
@@ -2812,7 +2814,10 @@ export function summonInstanceExpression(
     .withArgs({ typeclass: tcName, type: allTypes });
 
   const lacksTag = untagged();
-  for (const note of [...traceNotes, ...lacksTag.notes, ...remedy.notes]) {
+  const forWhole = isSyntheticNode(innerType)
+    ? []
+    : forWholeNotes(ctx, { typeclass, type: summonTargetType(ctx, innerType) });
+  for (const note of [...traceNotes, ...forWhole, ...lacksTag.notes, ...remedy.notes]) {
     builder.note(note);
   }
 
@@ -3366,20 +3371,20 @@ function extendWithoutMethodMessage(
 }
 
 /**
- * What `extend(value).method()` gets for a value of type `valueType`: the instance that `summon`
+ * What `extend(value).method()` gets for a `value` of type `valueType`: the instance that `summon`
  * gives, of the first typeclass that declares the method and has one. Undefined when none
  * has: the call is then what `value.method()` is. `call` is where it is asked for: a `@derive`
  * further down in the file counts if its instance is there when the call runs. Reports nothing.
  */
 export function instanceExtended(
   ctx: MacroContext,
-  valueType: ts.Type,
+  value: Receiver,
   method: string,
   call: ts.CallExpression
 ): MethodInstance | undefined {
   const candidates = getTypeclassesDeclaringMethod(ctx.program, method);
   const typeclasses = candidates.map((c) => c.typeclass);
-  return firstInstanceForMethod(ctx, typeclasses, valueType, call);
+  return offeredInstance(ctx, { typeclasses }, value, call);
 }
 
 export const extendMacro = defineExpressionMacro({
@@ -3453,7 +3458,7 @@ export const extendMacro = defineExpressionMacro({
     // would blindly win. The emitted call references that resolved instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    const found = valueType && instanceExtended(ctx, valueType, methodName, callExpr);
+    const found = valueType && instanceExtended(ctx, { type: valueType, expression: value }, methodName, callExpr);
     if (valueType) {
       const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
       const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);

@@ -520,23 +520,126 @@ export const is = [p.equals(p), extend(p).equals(p), p.compare(p)];`,
   });
 });
 
-describe("a value narrowed to a part of a union", () => {
-  it("has the methods of the instance that is imported for the union", () => {
-    const files: Files = {
-      "shape.ts": `import "typesugar/required";
-import type { Clone } from "typesugar";
+describe("an instance for a union", () => {
+  const project = cliProjects();
+  const LIB = `import "typesugar/required";
+/** @typeclass */ export interface Name<A> { who(a: A): string }
 export type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
-/** @impl */ export const cloneShape: Clone<Shape> = { clone: (s) => ({ ...s }) };`,
-      "main.ts": `${HEAD}import { cloneShape, type Shape } from "./shape.js";
-void cloneShape;
-const radius = (s: Shape): unknown => {
-  if (s.kind !== "circle") return 0;
-  const copy = s.clone();
-  return copy.kind === "circle" ? [copy.r, extend(s).clone()] : 0;
-};
-export const is = radius({ kind: "circle", r: 2 });`,
-    };
-    expect(shows(files)).toEqual([2, { kind: "circle", r: 2 }]);
+export interface Dog { bark: string }
+export interface Puppy extends Dog { age: number }
+/** @impl */ export const either: Name<string | number> = { who: () => "either" };
+/** @impl */ export const shape: Name<Shape> = { who: (s) => "shape " + s.kind };
+/** @impl */ export const digit: Name<1n | 2n> = { who: () => "digit" };
+/** @impl */ export const dogs: Name<Dog | null> = { who: () => "dogs" };`;
+  const SYNTAX = `/** @syntax-methods Name */ export const __typesugar_syntax_methods_Name = true;
+export type { Name } from "./lib.js";`;
+  const USES = "digit, dogs, either, shape";
+  const files = (text: string, isActive: boolean): Files => ({
+    "lib.ts": LIB,
+    "syntax.ts": SYNTAX,
+    "main.ts": `${HEAD}import { ${USES}, type Dog, type Name, type Puppy, type Shape } from "./lib.js";
+${isActive ? `import "./syntax.js";` : ""}
+void [${USES}];
+${text}`,
+  });
+
+  const PARTS: [string, string, string][] = [
+    ["a literal", `"x".who()`, "Name<string>"],
+    ["a const", `CONST.who()`, "Name<string>"],
+    ["a let", `LET.who()`, "Name<string>"],
+    ["a parameter", `((s: string) => s.who())("x")`, "Name<string>"],
+    ["a number", `(5).who()`, "Name<number>"],
+    ["a member", `CIRCLE.who()`, 'Name<{ kind: "circle"; r: number; }>'],
+    ["a value that isn't null", `DOG.who()`, "Name<Dog>"],
+    ["a literal of a union of literals", `ONE.who()`, "Name<1n>"],
+  ];
+  const parts = (isActive: boolean): Files => {
+    const uses = PARTS.flatMap(([, use]) => [
+      use,
+      use.replace(/([\w".()]+)\.who/, "extend($1).who"),
+    ]);
+    return files(
+      `type Circle = Extract<Shape, { kind: "circle" }>;
+const CONST = "x", CIRCLE: Circle = { kind: "circle", r: 1 }, DOG: Dog = { bark: "" }, ONE = 1n as const;
+let LET = "x";
+${uses.map((use) => `void (() => ${use});`).join("\n")}`,
+      isActive
+    );
+  };
+
+  it.each([true, false])("isn't for one of its types: syntax %s", (isActive) => {
+    const { located } = transformAll(parts(isActive));
+    const errors = located["main.ts"].filter((d) => d.severity === "error");
+    expect(errors.map((d) => /`Name<.*>`/.exec(d.message)?.[0])).toEqual(
+      PARTS.flatMap(([, , type]) => Array(2).fill("`" + type + "`"))
+    );
+  });
+
+  it("says which instance there is, and what to do", () => {
+    const [error] = said(files(`export const is = "x".who();`, false));
+    expect(error).toMatch(/^error: \[TS9001\] No instance found for `Name<string>`/);
+    expect(error).toContain("or give the value the type string | number");
+    for (const use of [`"x".who()`, `extend("x").who()`, `summon<Name<string>>()`]) {
+      const { diagnostics } = transformAll(files(`export const is = ${use};`, false));
+      expect(diagnostics["main.ts"][0]).toContain(
+        'either ("./lib.js") is for string | number, not for string alone'
+      );
+    }
+  });
+
+  const NARROWED = `const isPuppy = (d: Dog | null): d is Puppy => d !== null && "age" in d;
+export const f = (u: string | number, s: Shape, d: Dog | null): string[] => [
+  typeof u === "string" ? u.who() + extend(u).who() : "",
+  s.kind === "circle" ? s.who() + extend(s).who() : "",
+  d !== null ? d.who() + extend(d).who() : "",
+  isPuppy(d) ? d.who() + extend(d).who() : "",
+];
+const c: Shape = { kind: "circle", r: 1 };
+const box: { s: Shape; u: string | number } = { s: c, u: 1 };
+export const g = (): string[] => [
+  c.who() + extend(c).who(),
+  box.s.kind === "circle" && typeof box.u === "number" ? box.s.who() + extend(box.u).who() : "",
+];
+export const h = (a: 1n | 2n): string => a.who() + extend(a).who();
+const puppy: Puppy = { bark: "", age: 1 };
+export const is = [...f("x", c, puppy), ...g(), h(2n)];`;
+  const NAMES = [
+    "eithereither",
+    "shape circleshape circle",
+    "dogsdogs",
+    "dogsdogs",
+    "shape circleshape circle",
+    "shape circleeither",
+    "digitdigit",
+  ];
+
+  it.each([true, false])(
+    "is for a value that is narrowed from it: a parameter, a const, a property, by a type guard; syntax %s",
+    (isActive) => {
+      expect(shows(files(NARROWED, isActive))).toEqual(NAMES);
+    }
+  );
+
+  it.skipIf(!hasBuild)("the same in typesugar check", { timeout: CLI_TIMEOUT }, async () => {
+    const texts: Files = {};
+    const expected: string[] = [];
+    for (const isActive of [true, false]) {
+      const prefix = isActive ? "a-" : "b-";
+      const rename = (t: string): string => t.replaceAll('from "./', `from "./${prefix}`);
+      const narrowed = files(NARROWED, isActive);
+      const main = parts(isActive)["main.ts"];
+      for (const f of ["lib.ts", "syntax.ts"]) texts[prefix + f] = rename(narrowed[f]);
+      const load = (t: string): string =>
+        rename(t).replace('"./syntax.js"', `"./${prefix}syntax.js"`);
+      texts[prefix + "narrowed.ts"] = load(narrowed["main.ts"]);
+      texts[prefix + "parts.ts"] = load(main);
+      const first = main.split("\n").findIndex((l) => l.startsWith("void (()")) + 1;
+      for (let i = 0; i < 2 * PARTS.length; i++)
+        expected.push(`${prefix}parts.ts:${first + i} TS9001`);
+    }
+    const { output } = await project("union", texts).cli("check");
+    const errors = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+    expect(errors).toEqual(expected.sort());
   });
 });
 
@@ -548,12 +651,13 @@ export interface Dog { bark: string }
 export interface Cat { lives: number }
 export interface Cow { moo: string }
 /** @impl */ export const dog: Name<Dog> = { who: () => "1" };
+/** @impl */ export const some: Name<string | number> = { who: () => "some" };
 /** @impl Name<Cow> */ export const cow: Name<Cow> = { who: () => "far" };`,
       "two.ts": `import type { Name, Dog } from "./lib.js";
 /** @impl */ export const other: Name<Dog> = { who: () => "2" };`,
-      "main.ts": `${HEAD}import { cow, dog, type Cat, type Cow, type Dog, type Name } from "./lib.js";
+      "main.ts": `${HEAD}import { cow, dog, some, type Cat, type Cow, type Dog, type Name } from "./lib.js";
 import { other } from "./two.js";
-void [cow, dog, other];
+void [cow, dog, other, some];
 /** @impl */ const near: Name<Cow> = { who: () => "near" };
 const d: Dog = { bark: "" }, c: Cat = { lives: 1 }, w: Cow = { moo: "" };
 export const all = [
@@ -564,6 +668,11 @@ export const all = [
     .who(),
   // there is none
   extend(c).who(),
+  // only for a union
+  "x".who(),
+  // only for a union
+  extend("x")
+    .who(),
   // TS9054
   w
     .who(),
@@ -578,8 +687,9 @@ export const all = [
       places.filter((p) => p.message.includes(part)).map((p) => p.line);
     expect(about("TS9052")).toEqual(after("ambiguous"));
     expect(about("there is no Name instance")).toEqual(after("there is none"));
+    expect(about("Name<string>`")).toEqual(after("only for a union"));
     expect(about("TS9054")).toEqual(after("TS9054"));
-    expect(places).toHaveLength(4);
+    expect(places).toHaveLength(6);
   });
 });
 
