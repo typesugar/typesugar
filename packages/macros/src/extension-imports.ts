@@ -1389,6 +1389,16 @@ export function findLocalExtensionMatches(
   return matches;
 }
 
+// remove-in 0.7.0: this, with TS9054
+/** Can more than one import or declaration of the file have an extension `methodName`? Read by name. */
+export function hasSeveralExtensionsNamed(env: ExtensionImportEnv, methodName: string): boolean {
+  const { sourceFile } = env;
+  const own = localExtensionDeclarations(sourceFile).filter((d) =>
+    localCandidateFor(d, methodName)
+  );
+  return own.length + providersOf(sourceFile, methodName, env).length > 1;
+}
+
 /** Is there an extension `methodName` in `env.sourceFile`, imported or its own, for a value of any type? */
 export function hasExtensionNamed(env: ExtensionImportEnv, methodName: string): boolean {
   return (

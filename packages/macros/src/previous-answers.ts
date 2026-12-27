@@ -376,8 +376,11 @@ export function reportOtherMethod(
     // The error says what is wrong.
     if (now === "error") return;
     const called = then === "own" ? undefined : then.called;
-    // That both have the method is an error too.
-    if (called !== undefined && (called === named?.called || !asked.isExtend)) return;
+    if (called !== undefined) {
+      // That both have the method is an error too.
+      const isBoth = !!found && !asked.isExtend;
+      if (isBoth || called === named?.called) return;
+    }
     const [subject, before] = called
       ? ["the function", `called the function ${called}`]
       : ["the value's own", "called the value's own"];

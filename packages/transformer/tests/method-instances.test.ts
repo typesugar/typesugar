@@ -1715,6 +1715,20 @@ export const is = [() => User.show(x), () => extend(User).show(x)];`;
       expect(says).toEqual([now, now]);
     });
 
+    it("the import, where the file's own generic function takes the value by its members", () => {
+      const main = `import * as Str from "./str.js";
+/** @extension */ function first<A>(self: Iterable<A>): string { return "own"; }
+export const is = [() => ("ab" as string).first(), () => new Set([1]).first()];`;
+      const str = `export const first = (self: string): string => "Str";`;
+      const { is, says } = both({ "str.ts": str, "main.ts": main });
+      expect(is).toEqual(["own", "own"]);
+      expect(says).toEqual([
+        expect.stringContaining(
+          "now calls the function first. typesugar 0.5 called the function Str.first"
+        ),
+      ]);
+    });
+
     it("nothing where the value has the method, after a `?.` that TypeScript doesn't need", () => {
       const main = `import "@typesugar/std/syntax/eq";
 import type { Eq } from "@typesugar/std";

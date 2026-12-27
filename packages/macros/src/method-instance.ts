@@ -22,6 +22,7 @@ import {
 import {
   calledExtension,
   hasOwnMethod,
+  hasSeveralExtensionsNamed,
   mayHaveMethod,
   type ExtensionImportEnv,
 } from "./extension-imports.js";
@@ -420,7 +421,8 @@ export function reportMethodChange(
   const { method, receiver, at, argumentCount } = use;
   const instead = (): MethodNow => {
     const extension = calledExtension(importsOf(ctx), at, method, receiver.type, argumentCount);
-    if (typeof extension === "object") return { extension };
+    if (extension === "ambiguous") return "error";
+    if (extension) return { extension };
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, at, methodBefore(ctx, use), now ?? instead());
@@ -433,6 +435,7 @@ export function reportExtensionCall(ctx: MacroContext, use: MethodUse): void {
   // Else 0.5 had nothing other to call.
   if (
     getTypeclassesDeclaringMethod(ctx.program, method).length > 0 ||
+    hasSeveralExtensionsNamed(importsOf(ctx), method) ||
     mayHaveMethod(ctx.typeChecker, receiver.type, method)
   ) {
     reportMethodChange(ctx, use, undefined);
