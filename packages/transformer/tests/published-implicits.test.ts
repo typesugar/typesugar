@@ -57,6 +57,7 @@ export const listed = [<A>(a: A, S: Show<A> = implicit()): string => S.show(a)] 
 type Auto<A> = Implicit<Show<A>>;
 export function brackets(S: (Implicit<Show<number>>) = implicit()): string { return S.show(1); }
 export function orNull(S: null | Implicit<Show<number>> = implicit()): string { return S!.show(1); }
+export function nullAt(S: Implicit<Show<number>> | null = implicit(), more = 1): string { return S === null ? "null" : S.show(more); }
 export function aliased<A>(a: A, S: Auto<A> = implicit()): string { return S.show(a); }
 export function orUndefined(S: Show<number> | undefined = implicit()): string { return S!.show(1); }
 export function untyped(S = implicit<Show<number>>()): string { return S.show(1); }
@@ -135,12 +136,20 @@ export function shown<A>(a: A, S: Show<A> = auto()): string { return S.show(a); 
     });
     expect(lib).toContain('S?: import("@typesugar/macros").Implicit<Show<A>>');
   });
-  it("name it also for a constant that stands for `implicit`", () => {
+  it.each([
+    ["a constant that stands for `implicit`", "const auto = sugar.implicit;", "auto()"],
+    ["one that is taken out", "const { implicit: taken } = sugar;", "taken()"],
+    [
+      "a property that has it",
+      "const { implicit } = sugar; const short = { implicit };",
+      "short.implicit()",
+    ],
+  ])("name it also for %s", (_, before, init) => {
     const { "lib.d.ts": lib } = declarationsOf({
-      "lib.ts": `import { implicit } from "@typesugar/macros";
-const auto = implicit;
+      "lib.ts": `import * as sugar from "@typesugar/macros";
+${before}
 /** @typeclass */ export interface Show<A> { show(a: A): string }
-export function shown<A>(a: A, S: Show<A> = auto()): string { return S.show(a); }`,
+export function shown<A>(a: A, S: Show<A> = ${init}): string { return S.show(a); }`,
     });
     expect(lib).toContain('S?: import("@typesugar/macros").Implicit<Show<A>>');
   });
@@ -241,6 +250,11 @@ export const out = [wrap(1), wrap(1, mine)];`;
   });
   it("for a parameter whose type only its default says", () => {
     expect(outOf("export const out = lib.untyped();")).toBe("#1");
+  });
+  it("with a spread that may have null for it", () => {
+    const main = `const wrap = (...args: [(Show<number> | null)?]): string => lib.nullAt(...args);
+export const out = [wrap(), wrap(null)];`;
+    expect(outOf(main)).toEqual(["#1", "null"]);
   });
   it("without an instance is an error", () => {
     expect(errorsOf('shown({ bark: "wuff" } as Dog);')).toContain("Show<Dog>");

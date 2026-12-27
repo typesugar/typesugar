@@ -769,6 +769,21 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
   return type.symbol && type.symbol.flags & named ? type.symbol : undefined;
 }
 
+/** `args[1] === undefined ? showNumber : args[1]`: a default doesn't stand in for `null`. */
+function unlessUndefined(
+  factory: ts.NodeFactory,
+  given: ts.Expression,
+  instance: ts.Expression
+): ts.Expression {
+  return factory.createConditionalExpression(
+    factory.createStrictEquality(given, factory.createIdentifier("undefined")),
+    undefined,
+    instance,
+    undefined,
+    given
+  );
+}
+
 /**
  * Transform a call expression by filling in missing `= implicit()` arguments.
  *
@@ -824,45 +839,38 @@ export function transformImplicitsCall(
   const providedArgs = filled.count;
 
   const isFilledIn = params.map((p) => isImplicitParameter(p, ctx.typeChecker));
-  const last = isFilledIn.lastIndexOf(true);
-  if (last < providedArgs) return undefined;
-  // What a spread tuple may have for the parameters that are left: `args[1]` for `f(...args)`.
-  let maybe: readonly ts.Expression[] = [];
-  if (!filled.exact) {
-    const written = spreadWrittenOut(ctx, args);
-    if (written) {
-      newArgs = written.slice(0, providedArgs);
-      maybe = written.slice(providedArgs);
-    } else if (params.length - providedArgs > 1) {
-      const missing = params[isFilledIn.indexOf(true, providedArgs)];
-      ctx.reportError(
-        callExpr,
-        `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
-          `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
-          `by one, or pass the instance explicitly.`
-      );
-      return undefined;
-    }
-    // Else `f(...args, S)`: when `args` turns out longer, it passes the last parameter itself and
-    // the added argument is one too many, which is ignored.
+  const lastFilledIn = isFilledIn.lastIndexOf(true);
+  if (lastFilledIn < providedArgs) return undefined;
+  // `args[0], args[1]` for `f(...args)`. Those from `providedArgs` on may be undefined.
+  const written = filled.exact ? undefined : spreadWrittenOut(ctx, args);
+  if (written) {
+    newArgs = written.slice(0, providedArgs);
+  } else if (!filled.exact && params.length - providedArgs > 1) {
+    // With one parameter left, `f(...args, S)` is right: a longer `args` passes it itself, and
+    // the instance after it is ignored.
+    const missing = params[isFilledIn.indexOf(true, providedArgs)];
+    ctx.reportError(
+      callExpr,
+      `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
+        `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
+        `by one, or pass the instance explicitly.`
+    );
+    return undefined;
   }
 
   const requestFor = implicitRequests(ctx, callExpr, decl, args, resolvedSig);
 
   // Fill in missing implicit parameters
-  for (let i = providedArgs; i <= last; i++) {
+  for (let i = providedArgs; i <= lastFilledIn; i++) {
     const param = params[i];
-    const given = maybe[i - providedArgs];
+    const given = written?.[i];
     if (!isFilledIn[i]) {
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
     }
     const fillIn = (instance: ts.Expression): void => {
-      const { QuestionQuestionToken } = ts.SyntaxKind;
-      newArgs.push(
-        given ? factory.createBinaryExpression(given, QuestionQuestionToken, instance) : instance
-      );
+      newArgs.push(given ? unlessUndefined(factory, given, instance) : instance);
     };
 
     let request: ImplicitRequest | undefined;
@@ -1117,7 +1125,7 @@ export function transformImplicitsCall(
     }
   }
 
-  newArgs.push(...maybe.slice(last + 1 - providedArgs));
+  newArgs.push(...(written?.slice(lastFilledIn + 1) ?? []));
 
   const { expression, typeArguments } = callExpr;
   return ts.isNewExpression(callExpr)

@@ -133,24 +133,26 @@ function lastNameOf(node: NamedTypeNode): ts.Identifier {
  * constant (`const auto = implicit`), what that has it from.
  */
 export function implicitPackage(checker: ts.TypeChecker, init: ts.Expression): string {
-  const packageOf = (name: ts.Identifier | undefined, depth = 0): string | undefined => {
-    const symbol = name && !isSyntheticNode(name) ? checker.getSymbolAtLocation(name) : undefined;
-    let last: ts.Declaration | undefined;
-    for (const { declarations: [decl] = [] } of symbol ? aliasesOf(checker, symbol) : []) {
-      const home = decl && declaringPackage(decl);
-      if (home && IMPLICIT_PACKAGES.has(home)) return home;
-      last = decl;
-    }
-    return last && depth < 5 ? packageOf(forwardedName(last), depth + 1) : undefined;
-  };
-  return packageOf(calledName(init)) ?? "typesugar";
+  const name = calledName(init);
+  return (name && packageOfName(checker, name)) ?? "typesugar";
 }
 
 /** Is `name` typesugar's `implicit`, under whatever name? */
-function isImplicitName(name: ts.Identifier, checker?: ts.TypeChecker, depth = 0): boolean {
-  const symbol = checker && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
+function isImplicitName(name: ts.Identifier, checker?: ts.TypeChecker): boolean {
+  // Without a checker, by its name as written.
+  return checker ? packageOfName(checker, name) !== undefined : name.text === "implicit";
+}
+
+/** The package that `name` has typesugar's `implicit` from, if it is that. */
+function packageOfName(
+  checker: ts.TypeChecker,
+  name: ts.Identifier,
+  depth = 0
+): string | undefined {
+  const symbol = isSyntheticNode(name) ? undefined : checker.getSymbolAtLocation(name);
+  if (symbol) return packageOfSymbol(checker, symbol, depth);
   // A name nothing declares: the file needs an import, which is reported.
-  return symbol ? isImplicitSymbol(checker, symbol, depth) : name.text === "implicit";
+  return name.text === "implicit" ? "typesugar" : undefined;
 }
 
 /** The packages that export both. */
@@ -185,19 +187,35 @@ function isImplicitPackage(from: ts.Node | undefined): boolean {
   );
 }
 
-function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0): boolean {
-  const decls = declarationsOf(checker, symbol);
+/** {@link packageOfName} for what a name resolves to: the first package on the way that exports it. */
+function packageOfSymbol(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  depth: number
+): string | undefined {
+  const through = [...aliasesOf(checker, symbol)].map((s) => s.declarations ?? []);
+  const last = packageOfDeclarations(checker, through.at(-1) ?? [], depth);
+  if (!last) return undefined;
+  const homes = through.map(([decl]) => decl && declaringPackage(decl));
+  return homes.find((home) => IMPLICIT_PACKAGES.has(home)) ?? last;
+}
+
+function packageOfDeclarations(
+  checker: ts.TypeChecker,
+  decls: readonly ts.Declaration[],
+  depth: number
+): string | undefined {
   const [decl] = decls;
   if (decls.length === 1 && depth < 5) {
-    if (ts.isBindingElement(decl)) return isImplicitBinding(checker, decl, depth + 1);
+    if (ts.isBindingElement(decl)) return packageOfBinding(checker, decl, depth + 1);
     if (ts.isShorthandPropertyAssignment(decl)) {
       const value = checker.getShorthandAssignmentValueSymbol(decl);
-      return value !== undefined && isImplicitSymbol(checker, value, depth + 1);
+      return value && packageOfSymbol(checker, value, depth + 1);
     }
     const forwarded = forwardedName(decl);
-    if (forwarded) return isImplicitName(forwarded, checker, depth + 1);
+    if (forwarded) return packageOfName(checker, forwarded, depth + 1);
   }
-  return declareOurs("implicit", decls);
+  return declareOurs("implicit", decls) ? "typesugar" : undefined;
 }
 
 /** Do `decls` declare typesugar's `exported`, or import it from what nothing resolves? */
@@ -229,25 +247,27 @@ function declaringPackage(decl: ts.Declaration): string | undefined {
     : packageNameOfSourceFile(decl.getSourceFile());
 }
 
-/** Is `implicit` in `const { implicit } = sugar` typesugar's? */
-function isImplicitBinding(
+/** {@link packageOfName} for `implicit` in `const { implicit } = sugar`. */
+function packageOfBinding(
   checker: ts.TypeChecker,
   element: ts.BindingElement,
   depth: number
-): boolean {
+): string | undefined {
   const from = element.parent.parent;
   const key = element.propertyName ?? element.name;
-  if (!ts.isVariableDeclaration(from) || !from.initializer || !ts.isIdentifier(key)) return false;
+  if (!ts.isVariableDeclaration(from) || !from.initializer || !ts.isIdentifier(key)) {
+    return undefined;
+  }
   const property = checker.getTypeAtLocation(from.initializer).getProperty(key.text);
-  if (property) return isImplicitSymbol(checker, property, depth);
+  if (property) return packageOfSymbol(checker, property, depth);
   // `import * as sugar from "typesugar"`, which the host can't resolve.
   const namespace = checker.getSymbolAtLocation(from.initializer)?.declarations?.[0];
-  return (
+  const isOurs =
     key.text === "implicit" &&
     namespace !== undefined &&
     ts.isNamespaceImport(namespace) &&
-    isImplicitPackage(namespace.parent.parent.moduleSpecifier)
-  );
+    isImplicitPackage(namespace.parent.parent.moduleSpecifier);
+  return isOurs ? "typesugar" : undefined;
 }
 
 /**
