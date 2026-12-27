@@ -376,7 +376,7 @@ describe("= implicit() in a call that is written as a method", () => {
     ["p.same(q, maybe)", "same(p, q, maybe)", "what is passed for 'E' may be undefined"],
     ["p.given()", "given(p)", "'S' is not filled in here, so its default throws"],
     ["p.pre()", "pre(p)", "Its default does more than call typesugar's implicit()"],
-    ["p.over2()", "over2(p)", "The overload that is called doesn't have '= implicit()'"],
+    ["p.over2()", "over2(p)", "The overload that is called doesn't have it to fill in"],
   ])("%s says what the function call says, alone in its file", (method, call, message) => {
     const ops = `import { type Eq, type Show, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
