@@ -324,15 +324,13 @@ export function nodeCache<V>() {
   };
 }
 
-const resolvedCache = nodeCache<{ def?: ExtractorDef }>();
-
-/** The names whose only instance has no `@impl` tag, with the name of that instance. */
-const untaggedNames = nodeCache<string>();
-
-/** The instance that `name` would stand for if it had an `@impl` tag, when there is no other. */
-export function untaggedExtractor(ctx: MacroContext, name: ts.Identifier): string | undefined {
-  return untaggedNames.get(ctx.program, name);
+interface Resolved {
+  readonly def?: ExtractorDef;
+  /** The instance that the name would stand for if it had an `@impl` tag, when there is no other. */
+  readonly untagged?: string;
 }
+
+const resolvedCache = nodeCache<Resolved>();
 
 /** Names whose instance lookup already reported an error (a bad descriptor). */
 const reportedNames = nodeCache<true>();
@@ -351,11 +349,20 @@ export function extractorErrorReported(ctx: MacroContext, name: ts.Identifier): 
  * A descriptor error is reported once and treated as no instance.
  */
 export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): ExtractorDef | undefined {
+  return resolve(ctx, name).def;
+}
+
+/** The instance that `name` would stand for if it had an `@impl` tag, when there is no other. */
+export function untaggedExtractor(ctx: MacroContext, name: ts.Identifier): string | undefined {
+  return resolve(ctx, name).untagged;
+}
+
+function resolve(ctx: MacroContext, name: ts.Identifier): Resolved {
   const cached = resolvedCache.get(ctx.program, name);
-  if (cached) return cached.def;
-  let def: ExtractorDef | undefined;
+  if (cached) return cached;
+  let resolved: Resolved;
   try {
-    def = resolveUncached(ctx, name);
+    resolved = resolveUncached(ctx, name);
   } catch (e) {
     // Degrade to "no instance", visibly (CLAUDE.md): `Name(...)` then falls
     // back to a type-constructor pattern, which the user should know.
@@ -364,21 +371,21 @@ export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): Extrac
       `match: looking up a Destructure instance for ${name.text} failed ` +
         `(${e instanceof Error ? e.message : String(e)}); ${name.text}(...) is treated as having none.`
     );
-    def = undefined;
+    resolved = {};
   }
-  resolvedCache.set(ctx.program, name, { def });
-  return def;
+  resolvedCache.set(ctx.program, name, resolved);
+  return resolved;
 }
 
-function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef | undefined {
+function resolveUncached(ctx: MacroContext, name: ts.Identifier): Resolved {
   // A macro-generated node is outside the checker's contract (CLAUDE.md).
-  if (isSyntheticNode(name)) return undefined;
+  if (isSyntheticNode(name)) return {};
   const checker = ctx.typeChecker;
   const local = checker.getSymbolAtLocation(name);
-  if (!local) return resolveDerived(ctx, name);
+  if (!local) return { def: resolveDerived(ctx, name) };
   const target = resolveAlias(checker, local);
   // An import of a name its module doesn't declare (yet): a derived extractor?
-  if (!target.declarations?.length) return resolveDerived(ctx, name);
+  if (!target.declarations?.length) return { def: resolveDerived(ctx, name) };
 
   // Scope: this file, the modules it imports, the module that declares Name.
   const files: ts.SourceFile[] = [ctx.sourceFile];
@@ -400,10 +407,9 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
     .filter((inst) => inst.target === target);
   const matches = declared.filter((inst) => inst.isTagged);
   const inst = matches[0];
-  if (declared[0] && !inst) untaggedNames.set(ctx.program, name, declared[0].exportName);
   // remove-in 0.7.0: this call, with TS9054. 0.5 used the first one, tagged or not.
   if (declared[0]?.isTagged === false) reportOther(ctx, name, target, declared[0], inst);
-  if (!inst) return undefined;
+  if (!inst) return { untagged: declared[0]?.exportName };
   if (matches.length > 1) {
     ctx.reportWarning(
       name,
@@ -418,10 +424,11 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
       `match: the @destructure descriptor of ${inst.exportName} is invalid: ${inst.descriptor}`
     );
     reportedNames.set(ctx.program, name, true);
-    return undefined;
+    return {};
   }
-  if (inst.descriptor) return withPayloadTyping(ctx, name, inst.descriptor, inst);
-  return { kind: "custom", zeroArg: false, instance: (c) => instanceReference(c, name, inst) };
+  if (inst.descriptor) return { def: withPayloadTyping(ctx, name, inst.descriptor, inst) };
+  const instance = (c: MacroContext) => instanceReference(c, name, inst);
+  return { def: { kind: "custom", zeroArg: false, instance } };
 }
 
 // remove-in 0.7.0: this function, with TS9054

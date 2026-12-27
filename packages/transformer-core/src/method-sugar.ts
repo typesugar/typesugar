@@ -38,6 +38,8 @@ import {
   type MethodInstance,
   type MethodUse,
   type RewrittenCall,
+  EXACT,
+  typesToTry,
 } from "@typesugar/macros";
 
 import {
@@ -213,7 +215,7 @@ export function tryResolveTypeclassMethod(
       // A generic function's own instance is for operators only.
       types: askedTypes
         .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
-        .flatMap((t) => [...new Set([t, widenLiteralType(ctx.typeChecker, t)])]),
+        .flatMap((t) => typesToTry(ctx.typeChecker, t)),
       isLeft: !matched,
     });
   };
@@ -372,18 +374,6 @@ export function returnedByMethod(
   return def && method?.returnType === def.typeParam ? type : undefined;
 }
 
-/**
- * The base type of a literal type (`7` -> `number`, `"s"` -> `string`,
- * `true` -> `boolean`, an enum member -> its enum), or of a union of literals;
- * any other type is returned unchanged. Decided by the checker
- * (`getBaseTypeOfLiteralType`, keyed on type flags), not by printed text.
- */
-function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
-  const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
-  if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
-  return checker.getBaseTypeOfLiteralType(t);
-}
-
 /** A type to resolve the method's instance for. */
 interface ReceiverView {
   type: ts.Type;
@@ -520,7 +510,7 @@ function derivedMethodInstance(
   if (!path) return undefined;
   const head = { type, params: [] };
   const identity = companion.decl;
-  return { typeclass, match: { fit: 3, head, isGeneric: false, place: 1, identity }, ...path };
+  return { typeclass, match: { fit: EXACT, head, isGeneric: false, place: 1, identity }, ...path };
 }
 
 /** A `@derive` companion: the member (`Eq`) of the companion of the type `decl` declares. */

@@ -482,6 +482,7 @@ export {
 // A type as a type node a given file can contain (declaration annotations,
 // match()'s scrutinee assertion)
 export {
+  aliased,
   importOf,
   typeToPortableTypeNode,
   portableTypeNode,

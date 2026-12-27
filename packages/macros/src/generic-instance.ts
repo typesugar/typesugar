@@ -11,7 +11,7 @@ import * as ts from "typescript";
 import type { ScopeInstance } from "./instance-resolver.js";
 import { constraintOf, hasParameter, membersOf, type Fit } from "./type-matching.js";
 import { argumentsFor } from "./tag-agreement.js";
-import { isTypeReference, typeclassArguments } from "./type-arguments.js";
+import { isTypeReference, namesOne, typeclassArguments } from "./type-arguments.js";
 import {
   followTypeclassSymbol,
   sameTypeclassRef,
@@ -58,16 +58,7 @@ function instanceTypeOf(checker: ts.TypeChecker, type: ts.Type): InstanceType | 
   return args.length === 1 ? { typeclass, type: args[0] } : undefined;
 }
 
-/** Does `node` name one of the type parameters `params`? Asks the checker only for a name that could. */
-function namesOne(checker: ts.TypeChecker, node: ts.Node, params: readonly ts.Type[]): boolean {
-  return (
-    (ts.isIdentifier(node) &&
-      params.some(
-        ({ symbol }) => symbol.name === node.text && checker.getSymbolAtLocation(node) === symbol
-      )) ||
-    !!ts.forEachChild(node, (child) => namesOne(checker, child, params) || undefined)
-  );
-}
+const symbolsOf = (params: readonly ts.Type[]) => params.map(({ symbol }) => symbol);
 
 /**
  * A part of the written type that is made from a type parameter and can't be
@@ -78,7 +69,7 @@ function namelessPart(
   written: ts.TypeNode,
   params: readonly ts.Type[]
 ): ts.TypeNode | undefined {
-  if (!namesOne(checker, written, params)) return undefined;
+  if (!namesOne(checker, written, symbolsOf(params))) return undefined;
   const parts =
     ts.isTypeReferenceNode(written) || ts.isImportTypeNode(written)
       ? (written.typeArguments ?? [])
@@ -174,7 +165,7 @@ export function readGenericInstance(
     }
     const limit = constraintOf(param);
     if (!limit || params.includes(checker.getTypeFromTypeNode(limit) as ts.TypeParameter)) continue;
-    if (namesOne(checker, limit, params)) {
+    if (namesOne(checker, limit, symbolsOf(params))) {
       return {
         fault: `${text(param)} extends ${limit.getText()}, which is made from another type parameter`,
       };

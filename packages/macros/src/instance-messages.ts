@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { EXACT } from "./type-matching.js";
 import type { DiagnosticFix, FixEdit, MacroContext, ResolutionAttempt } from "@typesugar/core";
 import {
   formatResolutionTrace,
@@ -304,7 +305,7 @@ export function betterMatchNote({ typeChecker }: MacroContext, found: Fitting): 
     return `${nameOf(instance)} fits all the types at least as well, and one better. The best match wins, however it was imported`;
   }
   return (
-    `${nameOf(instance)} is for ${fit === 3 && !generic ? "exactly " : ""}` +
+    `${nameOf(instance)} is for ${fit === EXACT && !generic ? "exactly " : ""}` +
     `${typeChecker.typeToString(forType)}. The best match wins, however it was imported`
   );
 }

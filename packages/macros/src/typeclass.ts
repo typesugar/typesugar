@@ -84,7 +84,13 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import { appliedName, derivedCallOf, implTagOf, implTextOf } from "./instance-scanner.js";
+import {
+  appliedName,
+  derivedCallOf,
+  implTagOf,
+  implTextOf,
+  needsArguments,
+} from "./instance-scanner.js";
 import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { writtenType } from "./instance-emission.js";
@@ -2366,11 +2372,7 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
   if (ts.isTypeReferenceNode(innerType) && !innerType.typeArguments?.length) {
     let sym = checker.getSymbolAtLocation(innerType.typeName);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const isGenericDecl = (d: ts.Declaration) =>
-      (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d)) &&
-      // With a default for each, the bare name is a type.
-      !!d.typeParameters?.some((p) => !p.default);
-    if (sym && sym.flags & ts.SymbolFlags.Type && (sym.declarations ?? []).some(isGenericDecl)) {
+    if (sym && sym.flags & ts.SymbolFlags.Type && sym.declarations?.some(needsArguments)) {
       return checker.getDeclaredTypeOfSymbol(sym);
     }
   }

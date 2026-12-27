@@ -113,8 +113,14 @@ function exportedAs(
   return undefined;
 }
 
-function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
-  return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+/** What `symbol` stands for: itself, or what an import or an `export { … }` names. */
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol;
+export function aliased(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined
+): ts.Symbol | undefined;
+export function aliased(checker: ts.TypeChecker, symbol: ts.Symbol | undefined) {
+  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
 class SpecifierResolver {

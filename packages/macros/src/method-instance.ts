@@ -10,6 +10,8 @@
  */
 
 import * as ts from "typescript";
+import { isTypeDeclaration } from "./instance-scanner.js";
+import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
   sameTypeclassRef,
@@ -75,7 +77,7 @@ function matchOfResult(ctx: AskingContext, result: ForArguments): Match | undefi
   const [step] = failure.steps;
   const sought = step?.sought ?? failure.sought;
   const instance = step?.by ?? instanceOf(failure);
-  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: 3 });
+  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: EXACT });
 }
 
 /** The instance that `failure` is about. */
@@ -119,12 +121,7 @@ function bestMethods<T extends FromTypeclass>(
 /** The `Eq` and the `Ord` that a type derives stand for its one declaration: they are two instances here. */
 function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
   const { identity } = match!;
-  const isDerived =
-    typeof identity === "object" &&
-    (ts.isClassLike(identity) ||
-      ts.isInterfaceDeclaration(identity) ||
-      ts.isTypeAliasDeclaration(identity) ||
-      ts.isEnumDeclaration(identity));
+  const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
   return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
 }
 
@@ -345,7 +342,7 @@ function lookUpFor(
 /** `"a"`, and then `string`, as for an argument of a call with an `= implicit()` parameter. */
 function askedFor(ctx: AskingContext, type: ts.Type) {
   const wanted: readonly WantedArgument[] = [{ type, by: "written" }];
-  return { wanted, types: [type, ctx.typeChecker.getBaseTypeOfLiteralType(type)] };
+  return { wanted, types: typesToTry(ctx.typeChecker, type) };
 }
 
 /** The constant whose method is called: none for one that a function makes, or for an error. */

@@ -15,6 +15,7 @@ import * as ts from "typescript";
 import type { AskingContext } from "./instance-resolver.js";
 import type { MacroContext } from "@typesugar/core";
 import {
+  aliased,
   getOrCreateWeak,
   importOf,
   isSyntheticNode,
@@ -51,7 +52,6 @@ import {
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
-import { isPartOfUnion } from "./extension-imports.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
@@ -59,13 +59,16 @@ import {
   aliasUsesOf,
   bindingsFor,
   coverOf,
-  goalOf,
-  isForType,
-  isMoreSpecific,
-  isSameType,
+  EXACT,
   type Fit,
   type Goal,
+  goalOf,
   type InstanceHead,
+  isForType,
+  isMoreSpecific,
+  isPartOfUnion,
+  isSameType,
+  typesToTry,
 } from "./type-matching.js";
 import { sameTypeclassRef, typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
 
@@ -118,12 +121,7 @@ function standsFor(ctx: AskingContext, tc: TypeclassRef, node: ts.Node, depth = 
   const value = ts.isVariableDeclaration(node) ? node.initializer : undefined;
   if (!value || depth > 20) return node;
   if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return node;
-  const target = (n: ts.Node): ts.Symbol | undefined => {
-    const symbol = checker.getSymbolAtLocation(n);
-    return symbol && symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol)
-      : symbol;
-  };
+  const target = (n: ts.Node) => aliased(checker, checker.getSymbolAtLocation(n));
   const next = target(value)?.declarations?.find(ts.isVariableDeclaration);
   if (next) return next === node ? node : standsFor(ctx, tc, next, depth + 1);
   if (!ts.isPropertyAccessExpression(value)) return node;
@@ -139,37 +137,45 @@ function standsFor(ctx: AskingContext, tc: TypeclassRef, node: ts.Node, depth = 
 function typeNamed({ typeChecker: checker }: AskingContext, node: ts.Node): ts.Symbol | undefined {
   if (!ts.isIdentifier(node)) return undefined;
   const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
-  const symbol = checker.resolveName(node.text, node, meaning, false);
-  return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  return aliased(checker, checker.resolveName(node.text, node, meaning, false));
+}
+
+function isOfPackage(node: ts.Node | string | undefined, name: string | undefined): boolean {
+  const file = typeof node === "object" ? node.getSourceFile() : undefined;
+  return !!name && !!file && packageNameOfSourceFile(file) === name;
+}
+
+function placeIn(
+  ctx: AskingContext,
+  tc: TypeclassRef,
+  { source, origin }: ResolvedInstance
+): Place {
+  if (source === "local-scope") return 1;
+  if (source === "explicit-import") return 2;
+  return isOfPackage(origin, homeOf(ctx, tc)) ? 4 : 3;
 }
 
 /** `resolved` with what decides between it and others. */
-function placed(ctx: AskingContext, tc: TypeclassRef, resolved: ScopeInstance): PlacedInstance {
-  const { origin, source } = resolved;
-  const isOf = (home: string | undefined, node: ts.Node | string | undefined): boolean => {
-    const file = typeof node === "object" ? node.getSourceFile() : undefined;
-    return !!home && !!file && packageNameOfSourceFile(file) === home;
-  };
+function placed(
+  ctx: AskingContext,
+  tc: TypeclassRef,
+  resolved: ScopeInstance,
+  place = placeIn(ctx, tc, resolved)
+): PlacedInstance {
+  const { origin } = resolved;
   let identity: ts.Node | string | undefined;
   const standing = (): ts.Node | string =>
     (identity ??= origin ? standsFor(ctx, tc, origin) : originKey(resolved));
   return {
     resolved,
-    place:
-      source === "local-scope"
-        ? 1
-        : source === "explicit-import"
-          ? 2
-          : isOf(homeOf(ctx, tc), origin)
-            ? 4
-            : 3,
+    place,
     get identity() {
       return standing();
     },
     get isStd() {
       const by = standing();
       const isOfThisFile = typeof by === "object" && by.getSourceFile() === ctx.sourceFile;
-      return !isOfThisFile && isOf(declaringPackage(tc), by);
+      return !isOfThisFile && isOfPackage(by, declaringPackage(tc));
     },
   };
 }
@@ -214,7 +220,7 @@ export function fitsBetter(a: Fits, b: Fits): boolean {
 
 /** Is it for the types themselves? */
 export function isExactFit(fits: Fits): boolean {
-  return fitsOf(fits).every((fit) => fit === 3);
+  return fitsOf(fits).every((fit) => fit === EXACT);
 }
 
 /** Some instances of one typeclass, and which of them fit the types asked for so far. */
@@ -222,8 +228,6 @@ interface Pool {
   readonly all: readonly PlacedInstance[];
   readonly exact: Map<ts.Type, readonly Fitting[]>;
   readonly covering: Map<ts.Type, readonly Fitting[]>;
-  /** {@link companionsOf} a type that fit it: only in `near`. */
-  readonly companions: Map<ts.Type, readonly Fitting[]>;
 }
 
 /** The instances of one typeclass that a file has. */
@@ -234,6 +238,8 @@ interface Pools {
   readonly near: Pool;
   /** The typeclass's package, read when it is first asked for. */
   readonly home: () => Pool;
+  /** {@link companionsOf} a type that fit it. */
+  readonly companions: Map<ts.Type, readonly Fitting[]>;
 }
 
 const pools = new WeakMap<object, Map<string, Pools>>();
@@ -249,13 +255,13 @@ function poolsOf(ctx: AskingContext, tc: TypeclassRef): Pools {
     all: all.map((i) => placed(ctx, tc, i)),
     exact: new Map(),
     covering: new Map(),
-    companions: new Map(),
   });
   let home: Pool | undefined;
   const read: Pools = {
     made,
     near: pool([...instancesInScope(ctx, tc), ...comingCompanions(ctx, tc)]),
     home: known?.home ?? (() => (home ??= pool(homeInstances(ctx, tc)))),
+    companions: known?.companions ?? new Map(),
   };
   byFile.set(key, read);
   return read;
@@ -364,12 +370,9 @@ function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): Plac
       );
     const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol, nameOf);
     if (!from) return [];
-    return companions.map((i): PlacedInstance => {
+    return companions.map((i) => {
       const exportName = from.name + i.exportName.slice(i.exportName.indexOf("."));
-      return {
-        ...placed(ctx, tc, { ...i, exportName, importSpecifier: from.module }),
-        place: 4,
-      };
+      return placed(ctx, tc, { ...i, exportName, importSpecifier: from.module }, 4);
     });
   });
 }
@@ -391,7 +394,7 @@ function exactOf(
     const isFor = (t: ts.Type): boolean => isForType(checker, goal, t, scanWarnings(ctx));
     return isFor(forType) || (!!writtenType && isFor(writtenType));
   };
-  return pool.filter(fits).map((instance) => ({ instance, fit: 3 }));
+  return pool.filter(fits).map((instance) => ({ instance, fit: EXACT }));
 }
 
 /** The instances of `pool` for a type that covers `goal`. */
@@ -456,7 +459,7 @@ export function fittingInstances(
   goal: Goal,
   { without, nearOnly = false, others, at }: Where = {}
 ): readonly Fitting[] {
-  const { near, home } = poolsOf(ctx, tc);
+  const { near, home, companions: byType } = poolsOf(ctx, tc);
   const { type } = goal;
   const usable = (all: readonly Fitting[]): readonly Fitting[] =>
     forOthers(all, others).filter(
@@ -477,7 +480,7 @@ export function fittingInstances(
     const companions =
       isSettled || !type
         ? []
-        : known(near.companions, () => exactOf(ctx, tc, goal, companionsOf(ctx, tc, type)));
+        : known(byType, () => exactOf(ctx, tc, goal, companionsOf(ctx, tc, type)));
     const isExact = usable([...exact, ...companions]);
     if (isExact.length > 0 && !others) return isExact;
     const covering = some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all)));
@@ -707,7 +710,7 @@ export function findForArguments(
   const others = othersOf(ctx, tc, wanted, target);
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
   let failure: Failure | undefined;
-  for (const type of new Set(types)) {
+  for (const type of types) {
     const found = findInstance(ctx, tc, type, { without, useSite: at, others });
     if (isFound(found)) return { kind: "found", found, without };
     if (!isOnlyMissing(found)) return { kind: "none", failure: found, unread: [] };
@@ -900,7 +903,7 @@ export function instancesForWhole(
   const { typeChecker: checker } = ctx;
   const { near, home } = poolsOf(ctx, tc);
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return [];
-  const parts = [type, checker.getBaseTypeOfLiteralType(type)];
+  const parts = typesToTry(checker, type);
   const all = [...near.all, ...home().all].filter(
     ({ resolved }) =>
       !resolved.generic &&

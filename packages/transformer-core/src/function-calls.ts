@@ -33,6 +33,7 @@ import {
   type OfferedMethod,
   type RawSourceMap,
   skipNonNull,
+  aliased,
 } from "@typesugar/core";
 import {
   type AskingContext,
@@ -537,8 +538,7 @@ class CallSearch {
   private isValueAt(name: string, origin: ts.Node | undefined, at: ts.Node): boolean {
     const { checker } = this;
     const [base, ...rest] = name.split(".");
-    let symbol = checker.resolveName(base, at, ts.SymbolFlags.Value, false);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    let symbol = aliased(checker, checker.resolveName(base, at, ts.SymbolFlags.Value, false));
     for (const part of rest) {
       symbol = symbol && checker.getTypeOfSymbolAtLocation(symbol, at).getProperty(part);
     }

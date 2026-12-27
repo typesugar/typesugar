@@ -49,14 +49,16 @@ import {
 import { isSameReference } from "./one-type.js";
 import { previousAnswer } from "./previous-answers.js";
 import {
-  goalOf,
-  isSameType,
-  KINDS,
-  kindOf,
-  membersOf,
-  oneKind,
+  COVERS,
+  EXACT,
   type Fit,
   type Goal,
+  goalOf,
+  isSameType,
+  kindOf,
+  KINDS,
+  membersOf,
+  oneKind,
   type PrimitiveKind,
 } from "./type-matching.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
@@ -395,7 +397,7 @@ function ownForKind(
   t: ts.Type
 ): Found | undefined {
   const own = ownFor(ctx, tc, goal, t);
-  if (own?.fit === 3) return own;
+  if (own?.fit === EXACT) return own;
   const { typeChecker: checker } = ctx;
   const parts = new Map<ts.Type | undefined, ts.Type[]>();
   for (const member of goal.members) {
@@ -718,7 +720,7 @@ export function recordFound(
   inPlace: boolean
 ): Found {
   const instance = placedAs(ctx, tc, resolved);
-  const fit: Fit = isFor(ctx, t, resolved.declaredFor ?? resolved.forType) ? 3 : 1;
+  const fit: Fit = isFor(ctx, t, resolved.declaredFor ?? resolved.forType) ? EXACT : COVERS;
   const found: Found = { sought: { typeclass: tc, type: t }, instance, fit, needs: [] };
   recordUse(ctx, tc, t, found, goalOf(t), {
     isNew: false,

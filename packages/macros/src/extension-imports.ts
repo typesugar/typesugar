@@ -77,7 +77,7 @@ import {
   type ScannedInstance,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-import { bindingsFor } from "./type-matching.js";
+import { bindingsFor, isPartOfUnion, isSameTypeByIdentity } from "./type-matching.js";
 import {
   getTypeclassesDeclaringMethod,
   isHktTypeclass,
@@ -1354,67 +1354,9 @@ function partServed(
   return isForPart ? "part" : undefined;
 }
 
-/**
- * Is every member of `type` (a union, or one type) a part of `union`? One of its members, by
- * identity, so that an enum and `number` never match each other, or a value that a type guard
- * says more about (`s is BigCircle`).
- */
-export function isPartOfUnion(checker: ts.TypeChecker, type: ts.Type, union: ts.Type): boolean {
-  if (!union.isUnion()) return false;
-  const members = type.isUnion() ? type.types : [type];
-  const { Object: ObjectType, Intersection } = ts.TypeFlags;
-  return members.every((m) =>
-    union.types.some(
-      (u) =>
-        isSameTypeByIdentity(checker, m, u, 0) ||
-        ((m.flags & (ObjectType | Intersection)) !== 0 && checker.isTypeAssignableTo(m, u))
-    )
-  );
-}
-
 /** A literal type (or a union of literals) widened to its base type by the checker. */
 function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
   const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
   if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
   return checker.getBaseTypeOfLiteralType(t);
-}
-
-function isReferenceType(type: ts.Type): type is ts.TypeReference {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-  );
-}
-
-/**
- * Are `a` and `b` the same type by identity: the same type object, or the
- * same declaring symbol (aliases resolved) with pairwise identical type
- * arguments? Never assignability or printed names.
- */
-function isSameTypeByIdentity(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  depth: number
-): boolean {
-  if (a === b) return true;
-  if (depth > 8) return false;
-  const symbolOf = (t: ts.Type) => {
-    const s = t.aliasSymbol ?? t.getSymbol();
-    return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
-  };
-  const sa = symbolOf(a);
-  if (!sa || sa !== symbolOf(b)) return false;
-  const argsOf = (t: ts.Type): readonly ts.Type[] =>
-    t.aliasSymbol
-      ? (t.aliasTypeArguments ?? [])
-      : isReferenceType(t)
-        ? checker.getTypeArguments(t)
-        : [];
-  const aa = argsOf(a);
-  const ba = argsOf(b);
-  return (
-    aa.length === ba.length &&
-    aa.every((t, i) => isSameTypeByIdentity(checker, t, ba[i], depth + 1))
-  );
 }

@@ -12,6 +12,7 @@
  */
 
 import * as ts from "typescript";
+import { EXACT } from "./type-matching.js";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { packageNameOfSourceFile, TS9054 } from "@typesugar/core";
 import {
@@ -72,7 +73,7 @@ import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | undefined) {
   if (hasUntagged(ctx, typeclass)) return false;
   // 0.5 also took one for the type itself, but not before a nearer `Eq<number[]>` for a `Color[]`.
-  if (now?.fit !== 3 || now.instance.place > 3) return false;
+  if (now?.fit !== EXACT || now.instance.place > 3) return false;
   const { generic, isReread } = now.instance.resolved;
   return !generic && !isReread && isNearest(ctx, typeclass, now.instance);
 }
@@ -93,9 +94,7 @@ interface PreviousOptions {
 }
 
 /** The one instance that 0.5 used where `now` is used, if that is another. */
-export function previousInstance(
-  ...asked: Parameters<typeof previousAnswer>
-): PlacedInstance | undefined {
+function previousInstance(...asked: Parameters<typeof previousAnswer>): PlacedInstance | undefined {
   const answer = previousAnswer(...asked);
   return typeof answer === "object" ? answer : undefined;
 }
@@ -278,16 +277,6 @@ export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked
   });
 }
 
-/** Did 0.5 use another instance than `result`, for what is asked at `at`? */
-export function isOtherInstance(
-  ctx: MacroContext,
-  at: ts.Node,
-  asked: Omit<Asked, "again" | "result" | "known">,
-  result: ForArguments
-): boolean {
-  return previousFor(ctx, at, asked, result).previous !== undefined;
-}
-
 /** What the lookup of `asked` found, and what 0.5 did, if that is another. */
 function previousFor(
   ctx: MacroContext,
@@ -310,7 +299,7 @@ function previousFor(
   const now: Found = found ?? {
     sought,
     instance: placedAs(ctx, typeclass, whole!),
-    fit: 3,
+    fit: EXACT,
     needs: [],
   };
   if (method) return { now, previous: previousOfMethod(ctx, at, method, now) };

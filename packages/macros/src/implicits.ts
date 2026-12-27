@@ -48,6 +48,7 @@
  */
 
 import * as ts from "typescript";
+import { typesToTry } from "./type-matching.js";
 import {
   defineExpressionMacro,
   globalRegistry,
@@ -69,7 +70,7 @@ import {
   matchTypeParameters,
   mentions,
   mentionsTypeParameter,
-  namesType,
+  namesOne,
   isEmptyValue,
   holdsUnknown,
   sameTypeArgument,
@@ -490,7 +491,7 @@ function implicitRequests(
       const passed = param.dotDotDotToken ? args.slice(i) : args.slice(i, i + 1);
       const written = ts.getParseTreeNode(param.type);
       if (!spread && passed.length === 0) return;
-      if (!written || !namesType(checker, written, parameter)) return;
+      if (!written || !namesOne(checker, written, [parameter.symbol])) return;
       const whole = checker.getTypeFromTypeNode(param.type);
       const declared = (param.dotDotDotToken && whole.getNumberIndexType()) || whole;
       if (spread || passed.some(isSyntheticNode)) {
@@ -921,9 +922,7 @@ export function transformImplicitsCall(
       // widened by the checker (by the type's flags, not its text), as method
       // syntax widens a literal receiver. One that is written is meant.
       const types =
-        wanted[0].by === "written"
-          ? [concreteTsType]
-          : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
+        wanted[0].by === "written" ? [concreteTsType] : typesToTry(ctx.typeChecker, concreteTsType);
       const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
       const use = { typeclass, wanted, target, isWidened: true, again, canDerive: true, derive };
       const used = useInstance(ctx, callExpr, { ...use, notes: [forParameter] });

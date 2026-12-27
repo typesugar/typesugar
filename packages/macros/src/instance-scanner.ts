@@ -151,14 +151,16 @@ function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): Sca
   return now.forType === forType ? now : { ...now, before: { ...now, forType } };
 }
 
-/** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? With a default for each, it is a type. */
+/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
+export function needsArguments(decl: ts.Declaration): boolean {
+  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
+}
+
+/** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
 function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
   const symbol = type.aliasSymbol ?? type.symbol;
-  const hasParameters = (d: ts.Declaration): boolean =>
-    (ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isTypeAliasDeclaration(d)) &&
-    !!d.typeParameters?.some((p) => !p.default);
   return (
-    !!symbol?.declarations?.some(hasParameters) && checker.getDeclaredTypeOfSymbol(symbol) === type
+    !!symbol?.declarations?.some(needsArguments) && checker.getDeclaredTypeOfSymbol(symbol) === type
   );
 }
 
@@ -317,21 +319,6 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
 }
 
 /**
- * Scans module exports for typeclass instances.
- *
- * Results are cached **per `ts.Program`** (and per resolved module path within a
- * program). Keying by program is essential for correctness, not just perf:
- *   - watch/LSP rebuilds produce a fresh `ts.Program`, so the cache invalidates
- *     automatically when source changes (no stale instances);
- *   - cached `ScannedInstance.forType` holds `ts.Type` objects owned by a specific
- *     program's checker. Partitioning by program guarantees those types are only
- *     ever compared against types from the *same* program — mixing checkers is
- *     unsupported by the TS API and can throw.
- *
- * A program-less fallback partition exists for unit tests that build their own
- * one-off programs; `clearCache()` clears only that fallback.
- */
-/**
  * Told when the checker throws on a node during a scan and the scan skips
  * or degrades what it was reading (`what`, e.g. "the exports of a module").
  * The resolver turns it into a warning (CLAUDE.md: a caught checker failure
@@ -348,6 +335,21 @@ export type ScannerCheckerFailure = (
   kind?: "checker" | "unresolved"
 ) => void;
 
+/**
+ * Scans module exports for typeclass instances.
+ *
+ * Results are cached **per `ts.Program`** (and per resolved module path within a
+ * program). Keying by program is essential for correctness, not just perf:
+ *   - watch/LSP rebuilds produce a fresh `ts.Program`, so the cache invalidates
+ *     automatically when source changes (no stale instances);
+ *   - cached `ScannedInstance.forType` holds `ts.Type` objects owned by a specific
+ *     program's checker. Partitioning by program guarantees those types are only
+ *     ever compared against types from the *same* program — mixing checkers is
+ *     unsupported by the TS API and can throw.
+ *
+ * A program-less fallback partition exists for unit tests that build their own
+ * one-off programs; `clearCache()` clears only that fallback.
+ */
 export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
   private failureSink: ScannerCheckerFailure | undefined;
@@ -521,7 +523,7 @@ export class InstanceScanner {
    * namespaces deep; a module reached twice is scanned once. Kept apart from
    * {@link scanModule} (which every import scan uses): a package's namespaces
    * can hold another typeclass family's same-named instances, so this is only
-   * for the typeclass's home package (`scanHome`). Namespaces
+   * for the typeclass's own package. Namespaces
    * are followed by symbol (each alias's target module), not by name. A
    * checker failure propagates: the caller, which has a MacroContext, reports
    * it (CLAUDE.md caught-failure rule).

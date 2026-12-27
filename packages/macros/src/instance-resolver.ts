@@ -72,7 +72,7 @@ import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
-import type { Fit } from "./type-matching.js";
+import { COVERS, EXACT, NEAR, type Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
@@ -2035,8 +2035,7 @@ export function isNamedOnly(
 
 /**
  * How well `instance`, which fits the first of the `wanted` types, fits each of
- * the others: 3 for the type itself, 2 for the base type of a literal that the
- * call has, 1 for one that serves for it. Undefined if one of them doesn't fit.
+ * the others. Undefined if one of them doesn't fit.
  * Its declaration may not give them: then nothing speaks against it.
  */
 export function otherFits(
@@ -2052,7 +2051,7 @@ export function otherFits(
     origin && !isSyntheticNode(origin)
       ? instanceArguments(checker, tc, instance, wanted.length, target)
       : undefined;
-  if (!own) return wanted.slice(1).map(() => 1);
+  if (!own) return wanted.slice(1).map(() => COVERS);
   const fits: Fit[] = [];
   for (let i = 1; i < wanted.length; i++) {
     const isFor = (type: WantedArgument, exact: boolean): boolean =>
@@ -2063,9 +2062,9 @@ export function otherFits(
     const wide = widened(checker, wanted[i]);
     const { type } = wanted[i];
     const isNamed = (): boolean => !!type && isNamedOnly(ctx, tc, instance, i, type);
-    if (isFor(wanted[i], true) || isNamed()) fits.push(3);
-    else if (isFor(wide, true)) fits.push(2);
-    else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(1);
+    if (isFor(wanted[i], true) || isNamed()) fits.push(EXACT);
+    else if (isFor(wide, true)) fits.push(NEAR);
+    else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(COVERS);
     else return undefined;
   }
   return fits;

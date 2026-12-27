@@ -69,7 +69,8 @@ import {
 } from "./label-activation.js";
 
 import {
-  isDirective,
+  endOfImports,
+  prologueLength,
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
@@ -1463,26 +1464,7 @@ class MacroTransformer {
         : [];
 
       if (pendingImports.length > 0 || hoistedDecls.length > 0) {
-        // Insert after the leading directive prologue ("use client", "use strict":
-        // a directive that is no longer first is ignored) and the leading imports.
-        let insertIndex = 0;
-        while (
-          insertIndex < cleanedStatements.length &&
-          isDirective(cleanedStatements[insertIndex])
-        ) {
-          insertIndex++;
-        }
-        for (let i = insertIndex; i < cleanedStatements.length; i++) {
-          if (
-            ts.isImportDeclaration(cleanedStatements[i]) ||
-            // placeholder carrying a removed macro import's comments
-            cleanedStatements[i].kind === ts.SyntaxKind.NotEmittedStatement
-          ) {
-            insertIndex = i + 1;
-          } else {
-            break;
-          }
-        }
+        const insertIndex = endOfImports(cleanedStatements);
 
         const leading = cleanedStatements.slice(0, insertIndex);
         // A package can't import this project's files, so it is loaded in full before any of
@@ -1521,13 +1503,7 @@ class MacroTransformer {
       cleanedStatements = this.insertModuleAliases(cleanedStatements, isReferenced);
     } else if (onceDeclared.length > 0) {
       // Keep a function body's own "use strict" prologue first.
-      let prologueEnd = 0;
-      while (
-        prologueEnd < cleanedStatements.length &&
-        isDirective(cleanedStatements[prologueEnd])
-      ) {
-        prologueEnd++;
-      }
+      const prologueEnd = prologueLength(cleanedStatements);
       cleanedStatements = [
         ...cleanedStatements.slice(0, prologueEnd),
         ...onceDeclared,

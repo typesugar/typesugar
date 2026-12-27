@@ -273,7 +273,7 @@ export class CrossFileEmitter {
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.
       const isNew = (name: string): boolean => !before.has(name) && (!name || files.has(name));
-      if (some(reads.packages, { has: isNew })) return true;
+      if ([...reads.packages].some(isNew)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (
@@ -306,7 +306,7 @@ export class CrossFileEmitter {
   }
 }
 
-function some(names: ReadonlySet<string>, within: Pick<ReadonlySet<string>, "has">): boolean {
+function some(names: ReadonlySet<string>, within: ReadonlySet<string>): boolean {
   for (const name of names) if (within.has(name)) return true;
   return false;
 }
