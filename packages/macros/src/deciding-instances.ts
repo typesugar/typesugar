@@ -85,7 +85,8 @@ function decidingInstance(
   const { typeclass, target } = request;
   const wanted = knownWithout(ctx.typeChecker, call, decl, request);
   const [first, ...others] = wanted;
-  if (others.length === 0) return undefined;
+  // Where all are written, an instance has nothing to say: `summon`'s rules hold.
+  if (others.every(({ by }) => by === "written")) return undefined;
   const { typeChecker: checker } = ctx;
   const { entries, assumed } = findInImplicitScope(checker, implicitScopeAt(checker, call), {
     ...request,

@@ -30,7 +30,7 @@ function typesOf(
 }
 
 /** Doesn't TypeScript take an argument of `call`, with the instances that are written in it? */
-function isRefused(checker: ts.TypeChecker, call: FillableCall): boolean {
+export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
   const params = checker.getResolvedSignature(call)?.getParameters() ?? [];
   return (call.arguments ?? []).some((arg, i) => {
     const type = checker.getTypeAtLocation(arg);
@@ -41,18 +41,17 @@ function isRefused(checker: ts.TypeChecker, call: FillableCall): boolean {
 }
 
 /**
- * Reports the argument that has another type than the instance, if TypeScript refuses the call for
- * it. TypeScript's own error is about any of the arguments, the instance too.
+ * Reports the argument that has another type than the instance, in a call that TypeScript refuses.
+ * TypeScript's own error is about any of the arguments, the instance too.
  */
 export function reportOtherArgument(ctx: MacroContext, decided: DecidedCall): boolean {
   const { typeChecker: checker } = ctx;
   const { call, param, request, found } = decided;
-  if (!isRefused(checker, call)) return false;
   const types = typesOf(ctx, decided);
   const params = valueParameters(param.parent);
   for (const [i, arg] of writtenArguments(call).entries()) {
     const declared = params[i]?.type;
-    if (!declared) break;
+    if (!declared || ts.isSpreadElement(arg)) break;
     let other: { readonly said: ts.Type; readonly has: ts.Type } | undefined;
     matchTypeParameters(
       checker,

@@ -579,7 +579,7 @@ export const TS9014: DiagnosticDescriptor = {
   code: 9014,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "This call passes `{said}` where `{instance}` has `{has}`",
+  messageTemplate: "An argument of this call has `{said}` where `{instance}` has `{has}`",
   explanation: `The function takes an instance of a typeclass that is applied to several types,
 such as \`GraphLike<G, N, E>\`. The first type of the call has an instance, and one of the
 arguments is of another type than that instance has:

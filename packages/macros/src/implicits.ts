@@ -104,7 +104,7 @@ import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { reportOtherInstance } from "./previous-answers.js";
-import { reportOtherArgument, reportUnknownResult } from "./deciding-messages.js";
+import { isRefusedCall, reportOtherArgument, reportUnknownResult } from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
@@ -787,8 +787,8 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
 }
 
 /**
- * The instance for `param` at this call. Undefined when there is none, and `"refused"` when an
- * argument doesn't go with it; both are reported.
+ * The instance for `param` at this call. Undefined when there is none, or an argument doesn't go
+ * with it, which is reported.
  *
  * Resolution order for each implicit parameter:
  *   1. Enclosing scope (propagation from caller's own implicit params)
@@ -801,7 +801,7 @@ function instanceFor(
   param: ts.ParameterDeclaration,
   requestOf: () => ImplicitRequest | undefined,
   enclosingScope: ImplicitScope | undefined
-): ts.Expression | "refused" | undefined {
+): ts.Expression | undefined {
   let request: ImplicitRequest | undefined;
   try {
     request = requestOf();
@@ -898,15 +898,22 @@ function instanceFor(
         ? [concreteTsType]
         : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
     const isWritten = writtenArguments(callExpr).length < (callExpr.arguments ?? []).length;
-    const find = isWritten ? findDeciding : findForArguments;
-    const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
-    const result = again();
+    const isRefused = isWritten && isRefusedCall(ctx.typeChecker, callExpr);
+    const searchWith = (find: typeof findDeciding) =>
+      find(ctx, typeclass, wanted, types, callExpr, { target });
+    const again = () => searchWith(isWritten ? findDeciding : findForArguments);
+    let result = again();
+    if (result.found && isRefused) {
+      if (reportOtherArgument(ctx, { call: callExpr, param, request, found: result.found })) {
+        return undefined;
+      }
+      // Not an argument is in the way, but `B extends null`: the instance isn't for these types.
+      result = searchWith(findForArguments);
+    }
     if (result.ambiguous) return undefined;
     const { found } = result;
     if (found && rest.length > 0) {
-      const decided = { call: callExpr, param, request, found };
-      if (isWritten && reportOtherArgument(ctx, decided)) return "refused";
-      reportUnknownResult(ctx, decided);
+      reportUnknownResult(ctx, { call: callExpr, param, request, found });
     }
     const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
     // remove-in 0.7.0: this call, with TS9054
@@ -1157,9 +1164,8 @@ export function transformImplicitsCall(
       continue;
     }
     const instance = instanceFor(ctx, callExpr, params[i], () => requestFor(i), enclosingScope);
-    if (!instance) return undefined;
-    // Without the instance, TypeScript has no error of its own to add.
-    if (instance === "refused") return callWith(own);
+    // Without the instance that typesugar wrote, TypeScript has no error of its own to add.
+    if (!instance) return own.length === callExpr.arguments?.length ? undefined : callWith(own);
     newArgs.push(given ? unlessUndefined(factory, given, instance) : instance);
   }
 

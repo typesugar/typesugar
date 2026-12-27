@@ -200,7 +200,9 @@ describe("an argument of another type than the instance has", () => {
       () => {
         const errors = errorsOf(main);
         expect(errors).toHaveLength(1);
-        expect(errors[0]).toContain(`This call passes \`${said}\` where \`linksGraph\` has`);
+        expect(errors[0]).toContain(
+          `An argument of this call has \`${said}\` where \`linksGraph\` has`
+        );
       },
       CLI_TIMEOUT
     );
