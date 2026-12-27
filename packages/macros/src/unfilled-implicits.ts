@@ -76,7 +76,9 @@ export function mayRunImplicit(checker: ts.TypeChecker, signature: ts.Signature)
     unfilledDefault(initializer, checker) !== undefined ||
     (!ts.isIdentifier(name) &&
       name.elements.some((element) => !ts.isOmittedExpression(element) && hasDefault(element)));
-  return [decl, implementationOf(checker, decl)].some((d) => d?.parameters.some(hasDefault));
+  return [decl, implementationOf(checker, decl)].some(
+    (d) => d && valueParameters(d).some(hasDefault)
+  );
 }
 
 /** Report the argument for `param` that is `undefined`, or may be: then the default runs. */

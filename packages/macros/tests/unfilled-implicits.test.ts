@@ -1,11 +1,12 @@
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { unfilledImplicitCallee, valueParameters } from "../src/implicit-params.js";
-import { hasImplicitDefaults } from "../src/unfilled-implicits.js";
+import { hasImplicitDefaults, mayRunImplicit } from "../src/unfilled-implicits.js";
 
 function programOf(files: Record<string, string>): ts.Program {
   const options: ts.CompilerOptions = {
     noLib: true,
+    allowJs: true,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
   };
@@ -98,11 +99,17 @@ describe("unfilledImplicitCallee", () => {
 });
 
 describe("valueParameters", () => {
-  it("gives none for a function type in a JavaScript comment, whose parameters have no names", () => {
-    const text = `/** @type {function(string, number): number} */ let old;`;
-    const file = ts.createSourceFile("a.js", text, ts.ScriptTarget.Latest, true);
-    const type = ts.getJSDocType(file.statements[0]) as ts.JSDocFunctionType;
-    expect(type.parameters.map((param) => param.name)).toEqual([undefined, undefined]);
-    expect(valueParameters(type)).toEqual([]);
+  it.each([
+    ["/** @type {function(string, number): number} */ const f = null;"],
+    ["/** @callback F\n * @this {Date}\n * @param {string} a */\n/** @type {F} */ const f = null;"],
+    ["/** @overload\n * @param {number} o.x\n * @returns {void} */\nfunction f() {}"],
+  ])("gives none for a signature in a comment, which may have no names: %s", (text) => {
+    const program = programOf({ "a.js": `${text}\nf(1);` });
+    const call = program.getSourceFile("/a.js")!.statements.at(-1) as ts.ExpressionStatement;
+    const checker = program.getTypeChecker();
+    const signature = checker.getResolvedSignature(call.expression as ts.CallExpression)!;
+    expect(signature.declaration!.parameters.length).toBeGreaterThan(0);
+    expect(valueParameters(signature.declaration as ts.SignatureDeclaration)).toEqual([]);
+    expect(mayRunImplicit(checker, signature)).toBe(false);
   });
 });

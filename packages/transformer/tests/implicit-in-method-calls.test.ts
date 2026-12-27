@@ -1784,12 +1784,33 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
   });
 });
 
-it("a call of a function that a JavaScript comment types without parameter names is left as written", () => {
-  const files = {
-    "ops.ts": OPS,
-    "old.js": `/** @param {function(string): number} cb */\nexport function old(cb) { return cb(""); }\n`,
+describe("a call of a function that a JavaScript comment types", () => {
+  const changed = (files: Record<string, string>, name: string) => {
+    const all = transformAll({ "ops.ts": OPS, ...files }, undefined, { allowJs: true });
+    expect(transformErrors(all)).toEqual({});
+    return all.code[name];
   };
-  const all = transformAll(files, undefined, { allowJs: true });
-  expect(transformErrors(all)).toEqual({});
-  expect(all.code["old.js"]).toBe(files["old.js"]);
+
+  it.each([
+    ["without parameter names", "/** @param {function(string): number} cb */"],
+    [
+      "with a `@this`",
+      "/** @callback Cb\n * @this {void}\n * @param {string} a\n * @returns {number} */\n/** @param {Cb} cb */",
+    ],
+  ])("is left as written: %s", (_, comment) => {
+    const old = `${comment}\nexport function old(cb) { return cb(""); }\n`;
+    expect(changed({ "old.js": old }, "old.js")).toBe(old);
+  });
+
+  it("is one of the function after `extend()`", () => {
+    const files = {
+      "near.js": `/** @type {function(number, number): boolean} */
+export const near = (a, b) => Math.abs(a - b) < 1;\n`,
+      "main.ts": `import { extend } from "typesugar";
+import { near } from "./near.js";
+const n: number = 3;
+export const y = extend(n).near(4);\n`,
+    };
+    expect(changed(files, "main.ts")).toContain("near(n, 4)");
+  });
 });
