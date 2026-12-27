@@ -103,6 +103,7 @@ const reserved: Connection<ReservedSql> = {
   dialect: postgres,
   run: async (client, sql, params) => {
     const result = await client.unsafe(sql, [...params] as never[]);
+    if (sql === "COMMIT" && result.command === "ROLLBACK") throw new Error("Rolled back instead");
     return { rows: [...result], rowCount: result.count ?? 0 };
   },
 };
@@ -186,13 +187,13 @@ Two columns with the same name in one row still collide, as they do in `pg` and 
 | A package per driver           | Five more packages to publish and keep in step, for about 30 lines each. Right for a library that needs macros or an API of its own, as Effect does |
 | All in `@typesugar/sql` itself | Without `pg` installed, its types are errors, or `any` with `skipLibCheck`, and a `Connection<any>` would fit every client                          |
 
-| Entry             | Instances for                                              | Checked against                                                                                                                                                             |
-| ----------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/pg`             | `Pool`, `Client`, `PoolClient`                             | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                          |
-| `/pglite`         | `PGlite`                                                   | PGlite                                                                                                                                                                      |
-| `/better-sqlite3` | `Database`                                                 | SQLite                                                                                                                                                                      |
-| `/node-sqlite`    | `DatabaseSync` (Node 22.16 or later)                       | SQLite                                                                                                                                                                      |
-| `/mysql2`         | `Pool`, `Connection`, `PoolConnection` of `mysql2/promise` | **Not MySQL.** The types, and `mysql2`'s own protocol against a stand-in that runs the SQL on SQLite: prepared statements, result shapes, connections given back and closed |
+| Entry             | Instances for                                              | Checked against                                                                                                                                                                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/pg`             | `Pool`, `Client`, `PoolClient`                             | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                                                                                                                                              |
+| `/pglite`         | `PGlite`                                                   | PGlite                                                                                                                                                                                                                                                                                          |
+| `/better-sqlite3` | `Database`                                                 | SQLite                                                                                                                                                                                                                                                                                          |
+| `/node-sqlite`    | `DatabaseSync` (Node 22.16 or later)                       | SQLite                                                                                                                                                                                                                                                                                          |
+| `/mysql2`         | `Pool`, `Connection`, `PoolConnection` of `mysql2/promise` | **Not MySQL.** 3.24.0 or later: the ones before send every number as a `DOUBLE`, which MySQL 8.0.22 and later refuse in `LIMIT ?`. The types, and `mysql2`'s own protocol against a stand-in that runs the SQL on SQLite: prepared statements, result shapes, connections given back and closed |
 
 One suite of tests runs on all of them: rows and counts, values, commit and rollback, nested transactions, an error from the database, and programs that run at once. A run against a MySQL server would need one in CI, which is a change to the workflow and is left out here.
 
@@ -200,14 +201,14 @@ One suite of tests runs on all of them: rows and counts, values, commit and roll
 
 It is deprecated with the release that has `Connection`, and gone in typesugar 0.7.0. Until then, code that has one compiles, runs and shows a deprecation in the editor.
 
+`typesugar fix` doesn't rewrite it. The adapter is the user's own code, and nothing in it says which driver it wraps, so there is no safe edit to make. The same goes for `Queryable`'s `execute` in Wave 2, whose body can do anything with its connection.
+
 | Before                                                          | Write instead                                                 |
 | --------------------------------------------------------------- | ------------------------------------------------------------- |
 | `Transactor.fromConnection(adapter, { dialect })`               | `Transactor.fromConnection(client)`, with the driver's import |
 | `Transactor.fromPool({ connect, release }, { dialect })`        | `Transactor.fromPool(pool)`                                   |
 | `new Transactor(getConnection, releaseConnection, { dialect })` | A `ConnectionPool` instance                                   |
 | A `DbConnection` that logs, for a test                          | A `Connection` for a class of your own, or PGlite             |
-
-`typesugar fix` can't do this: which client an adapter wraps is in its body.
 
 ## `Queryable`
 

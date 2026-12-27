@@ -37,7 +37,9 @@ console.log(query.params); // ["Alice", 30]
 A fuller example combining typed queries, `ConnectionIO`, and a `Transactor`:
 
 ```typescript
+import pg from "pg";
 import { sql$, ConnectionIO, Transactor, Read } from "@typesugar/sql";
+import { pgPool } from "@typesugar/sql/pg";
 
 // Define your type and derive its row decoder (generates `ReadUser`)
 /** @derive(Read) */
@@ -61,8 +63,8 @@ const program = ConnectionIO.query(findUser(1).toQuery(), ReadUser).flatMap((use
       )
 );
 
-// Execute with a transactor (Postgres `$n` placeholders by default)
-const transactor = Transactor.fromPool(pool);
+// Execute it on your driver's own pool
+const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
 const result = await transactor.transact(program);
 ```
 
@@ -398,14 +400,16 @@ use `Fragment.raw(text)`, never with user input.
 ## Dialects and Identifiers
 
 Every renderer (`fragment.query`, `fragment.render()`, `toSql()`, `select(...).build()`,
-both Transactors) uses one placeholder dialect. The default is **Postgres** (`$1, $2, …`).
+both Transactors) uses one placeholder dialect. A `Transactor` takes it from the
+[driver's instance](#creating-a-transactor). Everywhere else the default is **Postgres** (`$1, $2, …`).
 
 ```typescript
-import { Transactor, Fragment, quoteIdent } from "@typesugar/sql";
+import { sql, Transactor } from "@typesugar/sql";
+import { mysqlPool } from "@typesugar/sql/mysql2";
 
 sql`a = ${1}`.render("mysql"); // { text: "a = ?", params: [1] }
 typedQuery.toSql("sqlite"); // "?" placeholders
-Transactor.fromPool(pool, { dialect: "mysql" }); // everything this transactor runs uses `?`
+Transactor.fromPool(pool, mysqlPool); // everything this transactor runs uses `?`
 ```
 
 Identifiers can't be parameterised. APIs that take a column or table name (`Fragment.set`,
@@ -693,7 +697,7 @@ const getUser = (id: number): ConnectionIO<User | null> =>
 const program = createUser("Alice", "alice@example.com").flatMap((id) => getUser(id));
 
 // Execute with a transactor
-const transactor = Transactor.fromConnection(dbConnection);
+const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
 const result = await transactor.run(program);
 ```
 
@@ -876,15 +880,24 @@ it as `rollbackError`.
 
 #### Nested transactions
 
-A `transact()` inside another transaction does not start a second one. What happens when the
-inner one fails and the outer program handles the error depends on the connection:
+A `transact()` inside another transaction does not start a second one: it is a savepoint in the
+first. When the inner one fails and the outer program handles the error, only the inner work is
+undone, and the outer transaction carries on and can commit. If the error is not handled,
+everything is rolled back.
 
-- **With `savepoint`** (an optional method of [`DbConnection`](#dbconnection-interface)): only
-  the inner work is undone, and the outer transaction carries on and can commit.
-- **Without it**: the inner work is part of the outer transaction and can't be undone alone, so
-  the outer commit fails and everything is rolled back. The error's `cause` is the inner failure.
+**To handle a statement's error inside a transaction, put `transact()` around that statement:**
 
-If the error is not handled, everything is rolled back in both cases.
+```typescript
+const program = ConnectionIO.execute(addOrder).flatMap(() =>
+  ConnectionIO.execute(addTag).transact().attempt()
+);
+await transactor.transact(program); // the order is kept, with or without the tag
+```
+
+Without it, the error may have ended the whole transaction in the database. Postgres does that for
+every error, and then `transactor.transact` fails, with the statement's error as the `cause`. MySQL
+does it for a deadlock and SQLite for `INSERT OR ROLLBACK`, and there the statements after the
+error are kept on their own.
 
 ### ORM Integration with Queryable
 
@@ -946,25 +959,54 @@ The `Transactor` interprets `ConnectionIO` programs against an actual database.
 
 ### Creating a Transactor
 
+Pass your driver's own pool or client, and the driver's instance. The instance says how to run a
+statement and which [dialect](#dialects-and-identifiers) the database reads, so there is no
+adapter to write:
+
 ```typescript
-import { Transactor, DbConnection } from "@typesugar/sql";
+import pg from "pg";
+import { Transactor } from "@typesugar/sql";
+import { pgPool } from "@typesugar/sql/pg";
 
-// From a connection pool (recommended): anything with connect() and release(conn)
-const transactor = Transactor.fromPool({
-  connect: () => pool.getConnection(), // Promise<DbConnection>
-  release: async (conn) => pool.releaseConnection(conn), // Promise<void>
-});
-
-// From a single connection (for testing)
-const transactor = Transactor.fromConnection(mockConnection);
-
-// Custom constructor: (getConnection, releaseConnection, options?)
-const transactor = new Transactor(
-  () => pool.getConnection(),
-  async (conn) => pool.releaseConnection(conn),
-  { dialect: "mysql" } // `?` placeholders; default is Postgres `$n`
-);
+const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
 ```
+
+| Driver           | Import from                     | `fromPool`  | `fromConnection`                                             |
+| ---------------- | ------------------------------- | ----------- | ------------------------------------------------------------ |
+| `pg`             | `@typesugar/sql/pg`             | `pgPool`    | `pgClient`; `pgPoolClient` for a client taken from a pool    |
+| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool` | `mysqlConnection`; `mysqlPoolConnection` for one from a pool |
+| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |             | `betterSqlite3`                                              |
+| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |             | `nodeSqlite` (Node 22.16 or later)                           |
+| PGlite           | `@typesugar/sql/pglite`         |             | `pglite`                                                     |
+
+Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
+or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
+instances have been tested with the driver, but not yet on a MySQL server.
+
+**`fromPool`** gives each program a connection of its own, from its first statement to its last. If
+a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
+
+**`fromConnection`** runs every program on one connection, one after the other, however many you
+start at once:
+
+```typescript
+import Database from "better-sqlite3";
+import { betterSqlite3 } from "@typesugar/sql/better-sqlite3";
+
+const transactor = Transactor.fromConnection(new Database("app.db"), betterSqlite3);
+```
+
+::: warning
+On `fromConnection`, a program that waits for another program on the same connection waits
+forever: `ConnectionIO.async(() => transactor.run(other))`. Chain the two with `flatMap` instead.
+:::
+
+Open a transaction with `transact`, not with `raw("BEGIN")`: the `Transactor` doesn't see that one,
+and the next program on the connection would run inside it.
+
+SQLite has no booleans or dates. Its instances send `true` as `1`, `false` as `0`, and a `Date`
+as its ISO text; `Meta.boolean` and `Meta.date` read them back. They refuse an array or an object:
+send JSON text, with `Put.json.put(value)`.
 
 ### Running Programs
 
@@ -978,39 +1020,66 @@ const result = await transactor.transact(
 );
 ```
 
-### DbConnection Interface
+### Another Driver, or a Test Double
 
-Implement this interface for your database driver:
-
-```typescript
-interface DbConnection {
-  query(sql: string, params: readonly unknown[]): Promise<SqlRow[]>;
-  execute(sql: string, params: readonly unknown[]): Promise<number>;
-  begin(): Promise<void>;
-  commit(): Promise<void>;
-  rollback(): Promise<void>;
-  // Optional: lets a nested transact() undo only its own work
-  savepoint?(name: string): Promise<Savepoint>;
-}
-
-interface Savepoint {
-  release(): Promise<void>;
-  rollback(): Promise<void>;
-}
-```
-
-For a driver that runs plain SQL, `savepoint` is three statements (`name` is always a plain
-identifier):
+For a driver that isn't in the table, write the instances. This is all of it for `postgres`
+(postgres.js):
 
 ```typescript
-const savepoint = async (name: string) => {
-  await client.query(`SAVEPOINT ${name}`);
-  return {
-    release: async () => void (await client.query(`RELEASE SAVEPOINT ${name}`)),
-    rollback: async () => void (await client.query(`ROLLBACK TO SAVEPOINT ${name}`)),
-  };
+import type { ReservedSql, Sql } from "postgres";
+import { postgres, type Connection, type ConnectionPool } from "@typesugar/sql";
+
+const reserved: Connection<ReservedSql> = {
+  dialect: postgres,
+  run: async (client, sql, params) => {
+    const result = await client.unsafe(sql, [...params] as never[]);
+    if (sql === "COMMIT" && result.command === "ROLLBACK") throw new Error("Rolled back instead");
+    return { rows: [...result], rowCount: result.count ?? 0 };
+  },
+};
+
+export const postgresJs: ConnectionPool<Sql> = {
+  acquire: async (pool) => {
+    const connection = await pool.reserve();
+    return { connection, instance: reserved, release: () => connection.release() };
+  },
 };
 ```
+
+- `run` takes one statement and the values for its placeholders, and returns the result or a
+  promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
+  must reach the same database session. If the database opens a transaction with another statement,
+  give that as `begin`. When `sql` holds several statements, run them all or fail.
+- A `COMMIT` must fail if the database rolled back instead, as Postgres does after an error that the
+  program didn't see. The driver's result may say so, as above.
+- `release` is called with `true` when a transaction may still be open on the connection. If the
+  driver can close one connection, do that then, rather than lend it again.
+
+In a unit test the client can be any object, such as the rows to answer with:
+
+```typescript
+import { postgres, type Connection, type SqlRow } from "@typesugar/sql";
+
+const canned: Connection<SqlRow[]> = {
+  dialect: postgres,
+  run: (rows) => ({ rows, rowCount: rows.length }),
+};
+const transactor = Transactor.fromConnection([{ id: 1, name: "Alice" }], canned);
+```
+
+### From `DbConnection`
+
+<!-- remove-in 0.7.0: this section -->
+
+`DbConnection`, the adapter that you used to write yourself, is deprecated and goes in typesugar 0.7.0,
+with `DbConnectionPool`, `TransactorOptions` and `new Transactor(...)`. Until then they work as before.
+
+| Before                                               | Now                                                                  |
+| ---------------------------------------------------- | -------------------------------------------------------------------- |
+| `Transactor.fromPool(adapter)`                       | `Transactor.fromPool(pool, pgPool)`                                  |
+| `Transactor.fromConnection(adapter)`                 | `Transactor.fromConnection(client, pgClient)`                        |
+| `Transactor.fromPool(adapter, { dialect: "mysql" })` | `Transactor.fromPool(pool, mysqlPool)`                               |
+| `new Transactor(acquire, release)`                   | `Transactor.fromPool(pool, instance)` with your own `ConnectionPool` |
 
 ## Queryable — ORM Integration Interface
 
@@ -1019,6 +1088,7 @@ The `Queryable` interface enables integration with any ORM (Kysely, Drizzle, Pri
 ```typescript
 interface Queryable<Q> {
   readonly _tag: "Queryable";
+  // `conn` has query(sql, params), which gives the rows, and execute(sql, params), which gives the count
   readonly execute: (query: Q, conn: DbConnection) => Promise<unknown>;
 }
 
