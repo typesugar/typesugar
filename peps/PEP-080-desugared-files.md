@@ -28,9 +28,9 @@ export const hasCycles = (g: Graph) => algorithms.hasCycles(g);
 export const topoSort = (g) => algorithms.topoSort(g, graphLike(), eqString, hashString);
 ```
 
-Such a file can be written once PEP-076's Wave 3 is in. **What is missing is the check that it keeps its promise.** This PEP adds two:
+Such a file can be written once PEP-076's Wave 3 is in. **What is missing is the check that it keeps its promise.** This PEP adds two things:
 
-1. **An instance can't get lost without an error**, also where a function is used as a value: `const f: (a: number) => string = labelOf`. A fix writes `(a) => labelOf(a)` for you.
+1. **A function that is used as a value gets its instance, or an error.** `[1, 2].map(labelOf)` works, as it does in Rust. Where typesugar can't pass the instance, it says so (**D1**).
 2. **`import "typesugar/0"`** makes the build fail if something that the file exports still needs typesugar where it is used.
 
 ## The problem
@@ -49,37 +49,62 @@ const table = { label: labelOf };
 export const api: { label: (a: number) => string } = table;
 ```
 
-PEP-076's Wave 4 reports the first two (TS9018) and tells you to write a function. It doesn't see the third, where the function is inside a value. The published type of `api` is clean, so a look at the exports can't find it either.
+PEP-076's Wave 4 reports the first two (TS9018), and tells you to write a function. It doesn't see the third, where the function is inside a value. The published type of `api` is clean, so a look at the exports can't find it either.
 
-## A lost instance is an error
+## A function used as a value
 
-**The rule.** A value goes to a place with a type, and is known by that type from there on. If the place would then call a function in the value without the instance that it needs, that is TS9018. Of an overloaded function, it is the overload that TypeScript matches with the place that counts.
+**The rule.** Where such a function goes to a place with a type, and the place says what it is called with, typesugar writes a function that passes the instance. In any other place where the instance would be lost, it is an error, TS9018. An instance never gets lost without a word.
+
+```typescript
+const labels = [1, 2].map(labelOf);
+button.addEventListener("click", onClick);
+button.removeEventListener("click", onClick);
+```
+
+```javascript
+const labels = [1, 2].map(labelOf$1);
+button.addEventListener("click", onClick$2);
+button.removeEventListener("click", onClick$2);
+function labelOf$1(a) {
+  return labelOf(a, labelNumber);
+}
+function onClick$2(e) {
+  return onClick(e, logEvent);
+}
+```
+
+**How.** It is PEP-076's step for calls, not a second one. In the text that TypeScript checks, `labelOf` becomes `(a) => labelOf(a)`, and the call in it is an ordinary call. TypeScript decides its types, typesugar finds its instance by the usual rules, and errors point at `labelOf`. The output is the only new thing: functions that pass the same constant instances are one function at the end of the file, so `removeEventListener` gets the function that was added.
+
+A throwaway version was built and run. In this table, `F` is `(a: number) => string`.
+
+| Code                                                                                                                                                    | On PEP-076's Wave 3                  | With this PEP                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `const f: F = labelOf`, an argument, a result, a default, `as F`, `promise.then(labelOf)`, `{ f: labelOf }` and `[labelOf]` in a place with such a type | throws                               | works                                                                                    |
+| `[1, 2].map(labelOf)`, `filter`                                                                                                                         | TS2345, about a number and a `Label` | works, and the index doesn't get to the instance                                         |
+| `pipe(labelOf<number>, (s) => s.length)`                                                                                                                | throws                               | works                                                                                    |
+| `pipe(labelOf, …)`, where nothing says the `A`                                                                                                          | throws                               | TS9001, "No instance found for `Label<unknown>`": write `labelOf<number>`                |
+| An overloaded function, where the place has one signature                                                                                               | throws                               | works. For an overload without an instance, it stays the function itself                 |
+| `export const topoSort: (g: Graph) => Order<string> = algorithms.topoSort`                                                                              | throws                               | works                                                                                    |
+| The function already in a value: `const table = { label: labelOf }`, then `const api: { label: F } = table`                                             | throws                               | TS9018 where the value is used                                                           |
+| A place with overloads, a rest parameter, members or its own type parameters; a function that uses `this`                                               | throws                               | TS9018                                                                                   |
+| A function that takes one: `const run: (f: typeof labelOf) => string = use`, where `use` takes an `F`                                                   | `run(labelOf)` throws                | TS9018                                                                                   |
+| `const own = labelOf`, `{ f: labelOf } satisfies { f: F }`                                                                                              | works                                | The same. The value keeps its own type, with the parameter, so calls of it are filled in |
+| A place that has the parameter, or passes an instance: `(a: number, L: Label<number>) => string`                                                        | works                                | The same                                                                                 |
 
 ```
-error TS9018: `labelOf` loses its instance `L` here. A call of it would throw
-  = note: it is used as `(a: number) => string`
-  = help: write a function that calls it: `(a) => labelOf(a)`   [fix]
+error TS9018: `table` loses the instance `L` of `labelOf` here. A call of it would throw
+  = note: `label` is used as `(a: number) => string`
+  = help: write a function where it is put in: `label: (a: number) => labelOf(a)`
 ```
-
-`typesugar fix`, and the quick fix in an editor, write the function into your code. The call in it is an ordinary call: PEP-076 finds its instance, and TypeScript checks it. In this table, `F` is `(a: number) => string`.
-
-| Code                                                                                                  | On PEP-076's Wave 3                   | With this PEP                                                                            |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `const f: F = labelOf`, an argument, a result, `as F`                                                 | throws (TS9018 with PEP-076's Wave 4) | TS9018, with the fix                                                                     |
-| The function inside a value: `table`, `[labelOf]`, `() => labelOf`, a `Map` of them                   | throws                                | TS9018 where the value is used. No fix                                                   |
-| `const f: (...args: any[]) => string = labelOf`                                                       | throws                                | TS9018. No fix                                                                           |
-| `[1, 2].map(labelOf)`: `map` passes an index in the instance's place                                  | TS2345, about a number and a `Label`  | TS9018, with the fix                                                                     |
-| `const own = labelOf`, `{ f: labelOf } satisfies { f: F }`                                            | works                                 | The same. The value keeps its own type, with the parameter, so calls of it are filled in |
-| A place whose type has the parameter: `(a: number, L?: Implicit<…>) => string`                        | works                                 | The same                                                                                 |
-| A function that takes one: `const run: (f: typeof labelOf) => string = use`, where `use` takes an `F` | `run(labelOf)` throws                 | TS9018. No fix                                                                           |
-| An overload without an instance: `show(a: number): string`, used as `F`                               | works                                 | The same                                                                                 |
-| A place that passes an instance: `(a: number, L: Label<number>) => string`                            | works                                 | The same                                                                                 |
-
-The fix is offered where the function is named in the place, and the place says what it is called with. In `pipe(labelOf<number>, (s) => s.length)` it is the function that says what the place is, so the fix writes the type too: `(a: number) => labelOf(a)`. An overloaded function, one that uses `this`, and a generic place (`<A>(a: A) => string`) get only the error, and a class keeps the help that TS9018 gives today.
 
 **What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`. Its type says nothing any more.
 
-**How it is found.** TypeScript allows the loss only because the parameter can be left out. So Wave 1 first tries this: in the text that TypeScript checks, the parameter is required. TypeScript then finds the loss itself, also inside values, and typesugar words the error. On a small stand-in it found every loss but two: `(...args: any[])` and `as F`, which typesugar has to look at itself. It also refused two safe rows, which Wave 1 has to let through: `satisfies`, and a place with `L?: Implicit<…>`. Two more things are open: every call has to be filled in in that text, and a published `.d.ts` says that the parameter can be left out. If it doesn't work out, typesugar compares the two types itself.
+**Which function you have.** It isn't `labelOf` itself: `Set<unknown>.has(labelOf)` is false for one that was added as an `F`. Two uses give one function if they are in one file and pass the same constants, also constants that are made from others (`labelArray(labelNumber)`). They give two:
+
+- **In two files.** With `add` in one and `remove` in the other, the listener stays, without an error. Give it a name once, and import that: `export const onClick: Listener = handler`.
+- **For an instance that the enclosing function was given**, as in `<A>(xs: A[], L: Label<A> = implicit()) => xs.map(labelOf)`. The function is written in that place, and is a new one for each run, as `(a) => labelOf(a, L)` is.
+
+**How a loss is found** where nothing is written: TypeScript allows it only because the parameter can be left out. So Wave 2 first tries this: in the text that TypeScript checks, the parameter is required. TypeScript then finds the loss itself, also inside values, and typesugar words the error. On a small stand-in it found every loss but two: `(...args: any[])` and `as F`, which typesugar has to look at itself. It also refused two safe rows, which Wave 2 has to let through: `satisfies`, and a place with `L?: Implicit<…>`. Two more things are open: every call has to be filled in in that text, and a published `.d.ts` says that the parameter can be left out. If it doesn't work out, typesugar compares the two types itself.
 
 ## `import "typesugar/0"`
 
@@ -139,11 +164,11 @@ A path called `/0` works in Node 22 (`import` and `require`), TypeScript 5.9, 6.
 ## What this changes elsewhere
 
 - **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check, and promises more: with D2's A, `@typesugar/fp` can't have one for `Option`, though its functions work.
-- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. Both change in Wave 1 here. Its Wave 4 can ship first: TS9018 then finds more, gets a fix, and shows an arrow in its help.
+- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. Both change in Wave 1 here. Its Wave 4 can ship first: its TS9018 is an error for code that then works, or stays one.
 
 ## Other languages
 
-All of these pick the instance when the function becomes a value, from the type of the place, and write no function into your source.
+All of these pick the instance when the function becomes a value, from the type of the place, and write no function into your source. D1's B does the same.
 
 | Language | With a type                                                           | Without one                                |
 | -------- | --------------------------------------------------------------------- | ------------------------------------------ |
@@ -151,7 +176,7 @@ All of these pick the instance when the function becomes a value, from the type 
 | Swift    | `let f: (Int) -> String = labelOf`, `[1, 2].map(labelOf)`             | an error, "`A` could not be inferred"      |
 | Scala 3  | `val f: Int => String = labelOf` takes its `given`: `a => labelOf(a)` | looks for a `given` right there            |
 
-I ran the first two. That is option B of D1. We differ because TypeScript's compiler, not ours, decides the types: it would have to be told about each function, and an arrow tells it less than a name does (see D1).
+I ran the first two.
 
 ## Alternatives
 
@@ -166,15 +191,16 @@ I ran the first two. That is option B of D1. We differ because TypeScript's comp
 
 Each wave has its tests, docs, examples, playground and changeset.
 
-| Wave | What                                                                                                                                                                                          | Size | Needs                    | Done when                                                                                                                                                                                                                                                                           |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | TS9018 for functions inside values too, and for `map(labelOf)`. Its fix                                                                                                                       | M    | PEP-076's Wave 4         | Each row of the first table has a test, also those that stay silent, and so has `table as { label: F }`, in `check`, `build` and the editor. Each fix that is offered is applied, and its result runs. A `check` of PEP-072's generated projects takes at most 1% more instructions |
-| 2    | `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M    | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                 |
+| Wave | What                                                                                                                                                                                          | Size   | Needs                    | Done when                                                                                                                                                                                                                                                                                                                     |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | typesugar writes the function for one that is used as a value                                                                                                                                 | S to M | PEP-076's Wave 4         | Each row that works has a test in `check`, `build`, `watch` and the editor, in TypeScript and JavaScript, with either checker, and what is built runs. So have two uses of one function, two files, and an instance from the enclosing function. A `check` of PEP-072's generated projects takes at most 1% more instructions |
+| 2    | TS9018 for the rest, also for functions inside values                                                                                                                                         | M      | Wave 1                   | Each row that is an error or stays as it is has a test, and so has `table as { label: F }`. The same limit for the time                                                                                                                                                                                                       |
+| 3    | `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M      | Wave 2, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                                                           |
 
 **Risks**
 
-- **Comparing types ourselves,** if Wave 1 has to. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
-- **Speed of Wave 1.** Looking at each place is much more work than looking at calls. Only files that can reach a function with an instance parameter are looked at, as PEP-076 does for calls, and each pair of types once.
+- **Comparing types ourselves,** if Wave 2 has to. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
+- **Speed.** Wave 1 has to find the type of each name that is used as a value, and Wave 2 looks at each place. In four of our packages, Wave 1's search took 0.3 to 1.6 seconds for every file before a check, about as long as the check. Nearly all of it is work that a check does too, so a check after it is faster. Only files that can reach a function with an instance parameter are searched, as PEP-076 does for calls. A file with such a use needs one more program.
 - **Types without an end**, such as `interface T<A> { next: T<A[]> }`. The check has to stop at a depth, and say so for an export.
 
 ## Left out
@@ -190,14 +216,16 @@ Each wave has its tests, docs, examples, playground and changeset.
 const labels = [1, 2].map(labelOf);
 ```
 
-- **A. An error, and a fix that writes `[1, 2].map((a) => labelOf(a))`.** You see the function that runs. An editor without typesugar agrees.
-- **B. typesugar writes that function when it builds,** as Rust and Scala do, and reports TS9018 only where it can't. Nothing to type. But:
-  - The code changes without showing it. Each use makes a new function, so `removeEventListener("click", handler)` doesn't remove the `handler` that was added.
-  - Sometimes the function needs a type, as in `pipe((a: number) => labelOf(a), …)`. In your source you can see that and change it. In B you only see an error.
-  - An editor without typesugar underlines `map(labelOf)`.
-- **C. Only what PEP-076's Wave 4 does,** without Wave 1 of this PEP. That saves one of the two waves, and `@typesugar/graph/0` works without it. But `const api: { label: F } = table` says nothing and throws, also in a desugared file that passes its check, and `map(labelOf)` keeps TypeScript's error about a number and a `Label`.
+- **A. An error, and a fix that writes `[1, 2].map((a) => labelOf(a))`** into your code. You see the function that runs. `removeEventListener` has the same trouble as with any arrow, and you can see why.
+- **B. typesugar writes the function when it builds,** and reports TS9018 only where it can't. Nothing to type, and `removeEventListener` works within a file. What it costs:
+  - It is Wave 1 here, on top of the errors, which A and B both need.
+  - In two files you get two functions. `add` in one and `remove` in the other don't match, and nothing says so.
+  - An editor without typesugar underlines `map(labelOf)` and `filter(labelOf)`, as it does a method that an extension adds. It shows nothing for `const f: F = labelOf`.
+- **C. Only what PEP-076's Wave 4 does,** without Waves 1 and 2. `@typesugar/graph/0` works without them. But `const api: { label: F } = table` says nothing and throws, also in a desugared file that passes its check, and `map(labelOf)` keeps TypeScript's error about a number and a `Label`.
 
-**Recommended: A.** With C, a desugared file can still throw at its user, and so can any other file. B can be added later without breaking anyone. Going back from B to A would break code. A desugared file doesn't need B: `(g: Graph) => algorithms.topoSort(g)` is shorter than writing out the type.
+**Recommended: B.** The function that it writes is the one that A's fix would write, so everything that A offers a fix for works in B without it. That typesugar passes something that you don't see is no reason against it: it does that at every call. The two functions for two files are the one real trap. A has it too, but there you see two arrows. With C, a desugared file can still throw at its user, and so can any other file.
+
+B doesn't close a way back to an error for a single case, but going back from B to A as a whole would break code.
 
 ### D2: May a desugared file give its user an `@opaque` value?
 

@@ -77,6 +77,46 @@ An instance parameter that is required, in a small stand-in without typesugar:
 
 `export const applied = labelOf<number>` is published as `(a: number, L?: Implicit<Label<number>>) => string`.
 
+## The function written by typesugar (D1's B)
+
+A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` in the text that is checked, and the output shares equal ones. About 220 lines, and small changes where calls are written. Each row was checked, built and run, and compared with the function written by hand.
+
+| Works                      | Code                                                                                                                                            |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| One place                  | `const f: F`, `F \| undefined`, an argument, a result, `(): F => labelOf`, `as F`, an assignment, the default of a parameter, `labelOf<number>` |
+| Arrays and promises        | `[1, 2].map(labelOf)`, `.map(labelOf).map(labelOf)`, a type guard in `filter`, `promise.then(labelOf)`                                          |
+| Inside a value             | an object, an array, `{ labelOf }`, a `Record`, `new Map<string, F>([["x", labelOf]])`, `c ? labelOf : g`, `g ?? labelOf`                       |
+| Inference                  | `pipe(labelOf<number>, g)`, `pipe(f, labelOf)`, `flow(1, labelOf, g)`, `apply(labelOf, 1)`, with the right types after it                       |
+| An optional parameter      | `pad(a, width = 2, L = implicit())` as `F` is `pad(a, undefined, labelNumber)`. In `map` the index goes to `width`, as in JavaScript            |
+| Overloads                  | as `F` and in `map`. Where the overload without an instance fits, it stays the function itself                                                  |
+| An instance made of others | `labelArray(labelNumber)`: one shared function too                                                                                              |
+| The desugared entry        | `export const topoSort: (g: Graph) => Order<string> = algorithms.topoSort`                                                                      |
+| Tools                      | `check`, `build` and a clean `.d.ts`; a JavaScript file; our editor plugin: hover, go to definition, references, and errors at `labelOf`        |
+
+| Doesn't get a function                                                                                                        | What it needs                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| A function already in a value: `table`, a `Map` that was made first                                                           | TS9018                                                                        |
+| A place with overloads, a rest parameter, members or its own type parameters, or a union of functions; a function with `this` | TS9018                                                                        |
+| `pipe(labelOf, …)` and `memo(labelOf)`, where nothing says the type                                                           | TS9001 for `Label<unknown>` today: `labelOf<number>`                          |
+| `async (): Promise<F> => labelOf`                                                                                             | Can be written. The trial doesn't, because the place is `F \| PromiseLike<F>` |
+
+**Which function it is**, run: `add` and `remove` of a listener leave 0, and 1 with an arrow at each of them. `a === b` for two uses in a file. In two files, `f === g` is false. `Set<unknown>.has(labelOf)` is false after `Set<F>.add(labelOf)`. In place, and new for each run: where the enclosing function has the instance as a parameter, or where the type is only known inside a function.
+
+**A plain editor** underlines only the places that pass more than the function takes: `map` and `filter`.
+
+**Two small faults of the trial**, for Wave 1: TS9001 comes with a TS2345 where the instance is missing, and `check --check=expanded` says "Parameter 'a' implicitly has an 'any' type" for a JavaScript file.
+
+**Time** to look for such uses in every file of a package, with no file left out:
+
+| Package     | Files | Before a check | The check | After a check |
+| ----------- | ----- | -------------- | --------- | ------------- |
+| collections | 6     | 258 ms         | 216 ms    | 6 ms          |
+| fp          | 64    | 1,611 ms       | 1,941 ms  | 144 ms        |
+| std         | 65    | 1,043 ms       | 1,904 ms  | 125 ms        |
+| effect      | 24    | 460 ms         | 646 ms    | 35 ms         |
+
+One run each. None of the four has such a use.
+
 ## The function written by hand
 
 `(a) => labelOf(a)` in the place of `labelOf`: right in every place of the first row, and in `map`. TypeScript accepts the name in each of these, and refuses the arrow:

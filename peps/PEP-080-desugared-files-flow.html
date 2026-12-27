@@ -218,8 +218,8 @@
       <div class="legend">
         <span style="background: var(--today)">Today</span
         ><span style="background: var(--w4)">PEP-076</span
-        ><span style="background: var(--w2)">Wave 1</span
-        ><span style="background: var(--w3)">Wave 2</span>
+        ><span style="background: var(--w2)">Waves 1 and 2</span
+        ><span style="background: var(--w3)">Wave 3</span>
       </div>
     </header>
     <main>
@@ -291,16 +291,18 @@
           w: 320,
           h: 54,
           fill: "--w2",
-          title: "Does a value lose an instance?",
-          tag: "const api: { label: F } = table",
-          wave: "New in Wave 1 (M)",
+          title: "Is a function used as a value?",
+          tag: "links.map(labelOf)",
+          wave: "New in Wave 1 (S to M)",
           today:
-            "PEP-076's Wave 4 sees it where the function is named. Inside another value it is lost without a word, and a call throws.",
-          prop: "An error if the place would call a function in the value without its instance, also inside another value.",
-          inputs: "Each value in a place with a type. In every file, not only in desugared ones.",
-          outputs: "Nothing, or TS9018.",
+            "<code>map(labelOf)</code> is TS2345. <code>const f: F = labelOf</code> passes, and a call of it throws.",
+          prop: "typesugar writes <code>(a) => labelOf(a)</code> there, in the text that TypeScript checks. The call in it gets its instance as any call does.",
+          inputs:
+            "A function with an instance parameter, in a place that says what it is called with. In every file, not only in desugared ones.",
+          outputs:
+            "<code>links.map(labelOf$1)</code>, and one function <code>labelOf$1</code> at the end of the file for all uses with the same instances.",
           decisions:
-            "D1: an error with a fix, a function that typesugar writes when it builds, or only what PEP-076's Wave 4 reports.",
+            "D1: typesugar writes the function, or you do (an error with a fix), or only what PEP-076's Wave 4 reports.",
           checks:
             "<code>const own = labelOf</code> and <code>satisfies</code> lose nothing, and stay as they are.",
         },
@@ -313,7 +315,7 @@
           fill: "--w3",
           title: "Does an export still need typesugar?",
           tag: "export { labelOf } from …",
-          wave: "New in Wave 2 (M)",
+          wave: "New in Wave 3 (M)",
           today: "Nobody asks. It builds, and throws at the user.",
           prop: "typesugar looks at the type of each export, and at what a user gets from it.",
           inputs: "The exports of the desugared file, also those that it only passes on.",
@@ -349,7 +351,7 @@
           fill: "--w3",
           title: "Any TypeScript project uses it",
           tag: 'import { topoSort } from "@typesugar/graph/0"',
-          wave: "First user in Wave 2",
+          wave: "First user in Wave 3",
           today: "Has to put typesugar in its build to call <code>topoSort(g)</code>.",
           prop: "Calls it. Its build stays as it is.",
           inputs:
@@ -367,15 +369,17 @@
           h: 54,
           fill: "--w2",
           title: "TS9018",
-          tag: "fix: (a) => labelOf(a)",
-          wave: "New in Wave 1 (M)",
-          today: "PEP-076's Wave 4 says what to write.",
-          prop: "<code>typesugar fix</code> and the editor write it into the source.",
-          inputs: "What the place calls the function with.",
-          outputs: "An ordinary function, with a call that typesugar fills in.",
+          tag: "where it can't be written",
+          wave: "New in Wave 2 (M)",
+          today:
+            "PEP-076's Wave 4 sees it where the function is named. Inside another value it is lost without a word.",
+          prop: "An error wherever the place would call a function without its instance, also one inside another value.",
+          inputs:
+            "Each value in a place with a type: <code>const api: { label: F } = table</code>.",
+          outputs: "The error names the function, its instance and what to write.",
           decisions:
-            "No fix for an overloaded function, one that uses <code>this</code>, a class, a generic place, or a function inside a value.",
-          checks: "Each fix that is offered is applied, and its result runs.",
+            "Nothing is written for a function that uses <code>this</code>, a generic place, one with overloads, or a function inside a value.",
+          checks: "A test for each row of the PEP's table.",
         },
         {
           id: "error",
@@ -386,7 +390,7 @@
           fill: "--w3",
           title: "The build fails",
           tag: "and says what to write",
-          wave: "New in Wave 2 (M)",
+          wave: "New in Wave 3 (M)",
           today: "It passes.",
           prop: "The error names the export, and what typesugar passes to it.",
           inputs: "An export that still needs typesugar.",
@@ -440,7 +444,7 @@
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
       side("M570,247 H636");
-      label(592, 239, "yes");
+      label(588, 239, "can't");
       side("M570,347 H636");
       label(592, 339, "yes");
       const panel = document.getElementById("panel");
