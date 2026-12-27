@@ -144,6 +144,59 @@ function outer<A, B>(a: A, b: B, SA: Show<A> = implicit(), SB: Show<B> = implici
     expect(code).toContain("one(same(t), SB)");
   });
 
+  it("a binding beside a call whose type isn't known, where an outer variable says otherwise", () => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
+declare function same<X>(x: X): X;
+function outer<A, B>(a: A, b: B, SA: Show<A> = implicit(), SB: Show<B> = implicit()) {
+  const t = a;
+  return seq: { q << [b]; t << [b]; } yield: { first([q, same(t)]) };
+}
+`);
+    expect(diagnostics.map((d) => d.message)).toEqual([expect.stringContaining("without knowing")]);
+    expect(code).toContain("first([q, same(t)], SB)");
+  });
+
+  // Both have a `name`, so TypeScript takes a `Show<Named>` for a `User`.
+  const NAMED = `${NO_ANY}
+declare class Named { readonly name: string; }
+declare class User extends Named { readonly age: number; }
+/** @impl Show<Named> */
+declare const showNamed: Show<Named>;
+/** @impl Show<User> */
+declare const showUser: Show<User>;
+/** @impl Show<Named[]> */
+declare const showNames: Show<Named[]>;
+declare const users: User[];
+declare function same<X>(x: X): X;
+`;
+  const HIDDEN = expect.stringMatching(/what it would be with the outer 't'/);
+
+  it.each([
+    ["the binding", "one(t)", "one(t, showUser)", []],
+    ["the binding in an object", "item({ v: t })", "item({ v: t }, showUser)", []],
+    ["the binding beside another value", "two(t, named)", "two(t, named, showNamed)", []],
+    ["an outer variable", "one(named)", "one(named, showNamed)", []],
+    ["a call whose type isn't known", "one(same(t))", "one(same(t), showNamed)", [HIDDEN]],
+    ["a list, for a list", "list([t])", "list([t], showNames)", [HIDDEN]],
+  ])("%s, where the binding hides a variable of another type", (_what, call, expected, said) => {
+    const { code, diagnostics } = transformShared(`${NAMED}
+declare const t: Named;
+declare const named: Named;
+const r = seq: { t << users; } yield: { ${call} };
+`);
+    expect(diagnostics.map((d) => d.message)).toEqual(said);
+    expect(code).toContain(expected);
+  });
+
+  it("a call whose type isn't known, where the hidden variable has the binding's type", () => {
+    const { code, diagnostics } = transformShared(`${NAMED}
+declare const t: User;
+const r = seq: { t << users; } yield: { one(same(t)) };
+`);
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("one(same(t), showUser)");
+  });
+
   it("a variable of type any beside a binding, inside an object", () => {
     const outer = outerOf("A[]", "item({ v: other, w: b })");
     expect(errorsOf(HEAD + outer)).toEqual([

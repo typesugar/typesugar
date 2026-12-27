@@ -11,13 +11,20 @@ import { boundByComprehension } from "./diagnostic-suppression-rules.js";
 import { operatorInstance } from "./rewritten-syntax.js";
 import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
 
-/** Reports `type` for a place of `parameter`: undefined when it isn't known. */
-type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: boolean) => void;
+/**
+ * Reports `type` for a place of `parameter`: undefined when it isn't known. With
+ * `isOuter`, it is what the type would be with the outer variable that a bound name hides.
+ */
+type Report = (
+  parameter: ts.Type,
+  type: ts.Type | null | undefined,
+  taken: boolean,
+  isOuter?: boolean
+) => void;
 
 const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
 
 type CallOrNew = ts.CallExpression | ts.NewExpression;
-const isCallOrNew = (e: ts.Node): e is CallOrNew => ts.isCallExpression(e) || ts.isNewExpression(e);
 
 /** The signatures of `callee`, the type of what `e` calls or makes. */
 const signaturesFor = (e: CallOrNew, callee: ts.Type | undefined): readonly ts.Signature[] =>
@@ -70,15 +77,18 @@ export class BindingTypes {
       }
       return;
     }
-    // Where the type can't be told, that of an outer variable is still the best evidence.
-    const type =
-      this.typeOf(value) ?? (this.hidingNameIn(value) && checker.getTypeAtLocation(value));
-    matchTypeParameters(checker, declared, type, report);
+    const type = this.typeOf(value);
+    const outer = type ? undefined : this.asOuter(value)?.type;
+    matchTypeParameters(checker, declared, type ?? outer, (parameter, actual, taken) =>
+      report(parameter, actual, taken, outer !== undefined)
+    );
   }
 
   /** The type of a comprehension's bind, or undefined when it can't be told, or is `any`. */
   typeOfBind(value: ts.Expression): ts.Type | undefined {
-    const type = this.typeHere(value);
+    // An array, whatever is in it.
+    const isArray = !isSyntheticNode(value) && ts.isArrayLiteralExpression(value);
+    const type = isArray ? this.checker.getTypeAtLocation(value) : this.typeHere(value);
     return type && type.flags & ts.TypeFlags.Any ? undefined : type;
   }
 
@@ -86,7 +96,7 @@ export class BindingTypes {
    * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
    * method's own declaration. Undefined when that can't be told, when the
    * value is made with an operator that is rewritten to a typeclass's method,
-   * or when it isn't what the value holds: `map` may pass a `NonNullable<A>`.
+   * or when it is less than the value holds: `map` may pass a `NonNullable<A>`.
    */
   mappedFrom(value: ts.Expression): ts.Type | undefined {
     if (isSyntheticNode(value) || this.usesRewrittenOperator(value)) return undefined;
@@ -94,13 +104,21 @@ export class BindingTypes {
     const passed = this.passedByMap(type);
     // `Valid<A> | Invalid`, whose one `map` never calls back.
     if (!type || !passed || passed.flags & ts.TypeFlags.Never) return undefined;
+    const { checker } = this;
     const held = this.typeArgumentsOf(type);
-    return held.length === 0 || held.includes(passed) ? passed : undefined;
+    const isLess = (than: ts.Type) =>
+      checker.isTypeAssignableTo(passed, than) && !checker.isTypeAssignableTo(than, passed);
+    return held.includes(passed) || !held.some(isLess) ? passed : undefined;
   }
 
-  /** The first name in `value` that makes the checker's type for it that of an outer variable. */
-  hidingNameIn(value: ts.Expression): ts.Identifier | undefined {
-    return isSyntheticNode(value) ? undefined : this.boundNameIn(value, true);
+  /**
+   * The type that `value` would have with the outer variable that `name`, a bound
+   * name in it, hides: that is the checker's type for it. Undefined when nothing
+   * is hidden, or both have the same type.
+   */
+  asOuter(value: ts.Expression): { name: ts.Identifier; type: ts.Type } | undefined {
+    const name = isSyntheticNode(value) ? undefined : this.boundNameIn(value, true);
+    return name && { name, type: this.checker.getTypeAtLocation(value) };
   }
 
   /** The checker's type of `value`, `any` too, unless it rests on a name that a comprehension binds. */
@@ -111,20 +129,22 @@ export class BindingTypes {
 
   /**
    * The first name in `node` that a comprehension binds, or with `isHiding`
-   * only one that hides an outer variable, if the checker's type of `node`
-   * rests on it. That of `new Box<number>(t)` doesn't, nor that of `load(t)`
+   * only one that hides an outer variable of another type, if the checker's type
+   * of `node` rests on it. That of `new Box<number>(t)` doesn't, nor that of `load(t)`
    * when all that `load` returns is a `Box<User>`.
    */
   private boundNameIn(node: ts.Node, isHiding = false): ts.Identifier | undefined {
     const search = (n: ts.Node) => this.boundNameIn(n, isHiding);
     if (ts.isIdentifier(node)) {
       const bound = boundByComprehension(node, this.program);
-      return bound && (bound.hides || !isHiding) ? node : undefined;
+      if (!bound || !isHiding) return bound && node;
+      const isOther = () => this.typeOfName(node) !== this.checker.getTypeAtLocation(node);
+      return bound.hides && isOther() ? node : undefined;
     }
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
-    if (isCallOrNew(node)) {
+    if (ts.isCallOrNewExpression(node)) {
       const inCallee = search(node.expression);
       if (inCallee || node.typeArguments) return inCallee;
       const callee = this.checker.getTypeAtLocation(node.expression);
@@ -191,13 +211,9 @@ export class BindingTypes {
     }
     if (ts.isPropertyAccessExpression(e))
       return e.questionDotToken ? undefined : this.typeOfMember(e);
-    if (isCallOrNew(e)) {
+    if (ts.isCallOrNewExpression(e)) {
       const signatures = signaturesFor(e, this.typeOf(e.expression));
       return this.fromSignatures(signatures, returned, { allowOwn: this.constructorOnly });
-    }
-    // An array, whatever is in it.
-    if (this.constructorOnly && ts.isArrayLiteralExpression(e)) {
-      return this.checker.getTypeAtLocation(e);
     }
     return undefined;
   }
@@ -250,7 +266,7 @@ export class BindingTypes {
     return type;
   }
 
-  /** `b` in `b << value`, one of what `value` holds, and in `b = value`. */
+  /** `b` in `b << value`, which is what the value's `map` passes, and in `b = value`. */
   private typeOfBinding(binding: ts.BinaryExpression): ts.Type | undefined {
     const type = this.typeOf(binding.right);
     if (!type || binding.operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;

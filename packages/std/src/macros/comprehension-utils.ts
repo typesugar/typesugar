@@ -325,14 +325,15 @@ export function kindOfBind(
   try {
     type = bindings.typeOfBind(source);
     if (!type) {
-      hiding = bindings.hidingNameIn(source);
-      const asOuter = hiding && ctx.typeChecker.getTypeAtLocation(source);
-      if (asOuter && !(asOuter.flags & ts.TypeFlags.Any)) type = asOuter;
+      const outer = bindings.asOuter(source);
+      hiding = outer?.name;
+      if (outer && !(outer.type.flags & ts.TypeFlags.Any)) type = outer.type;
     }
-    if (type) brand = brandOfType(type, ctx.typeChecker);
+    brand =
+      (type && brandOfType(type, ctx.typeChecker)) ??
+      inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
   } catch (error) {
-    // `""`: none, and the checker isn't asked again.
-    brand = brandWithoutChecker(source, error, ctx) ?? "";
+    brand = brandWithoutChecker(source, error, ctx);
   }
   if (problem && (!type || hiding)) {
     ctx.reportError(bind.effect, problem);
@@ -345,7 +346,6 @@ export function kindOfBind(
         `which an enclosing comprehension hides. Rename one of the two.`
     );
   }
-  brand ??= inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
   if (!brand) {
     ctx.reportError(
       bind.effect,
@@ -377,16 +377,10 @@ function brandWithoutChecker(
 
 /** The name of the type constructor of `type`: `Option` for an `Option<number>`. */
 function brandOfType(type: ts.Type, checker: ts.TypeChecker): string | undefined {
-  const typeString = checker.typeToString(type);
+  // Handle Array<T> and T[]
+  if (type.symbol?.name === "Array") return "Array";
 
-  // Handle Array<T>, T[] and readonly T[]
-  if (
-    checker.isArrayType(type) ||
-    type.symbol?.name === "Array" ||
-    /^[A-Za-z_]\w*\[\]$/.test(typeString)
-  ) {
-    return "Array";
-  }
+  const typeString = checker.typeToString(type);
 
   // Handle Promise<T>
   if (type.symbol?.name === "Promise" || typeString.startsWith("Promise<")) {

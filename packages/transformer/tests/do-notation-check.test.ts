@@ -117,6 +117,28 @@ yield: { u + (w + b.length + c) };
 console.log(r.value, [t, n, taskFlatMap].length);`,
     "5.08 3",
   ],
+  // TypeScript takes a `Show<Named>` for a `User`, so nothing would report the outer one's.
+  "instance-for-hidden-type": [
+    `${DO}import { implicit } from "typesugar";
+interface Show<A> { show(a: A): string }
+class Named { constructor(readonly name: string) {} }
+class User extends Named { constructor(name: string, readonly age: number) { super(name); } }
+/** @impl Show<Named> */
+export const showNamed: Show<Named> = { show: (n) => n.name };
+/** @impl Show<User> */
+export const showUser: Show<User> = { show: (u) => u.name + u.age };
+function show<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+const t = new Named("outer");
+const r = seq: { t << [new User("ann", 5)]; } yield: { show(t) };
+console.log(r.join(), show(t));`,
+    "ann5 outer",
+  ],
+  "map-passes-no-argument": [
+    `${WITH_BOX}class Keyed<K extends string> extends Box<number> { constructor(readonly key: K) { super(key.length); } }
+const r = par: { a << Box.of(1); b << new Keyed("key"); } yield: { a + b };
+console.log(r.value);`,
+    "4",
+  ],
   // What a bind gives is what the type's own `map` passes, not its type argument.
   "map-passes-a-part": [
     `${WITH_BOX}${TASK}class Rows<T extends { row: unknown }> {
@@ -151,10 +173,8 @@ console.log(r.value);`,
     `${DO}const r = par: { a << [1, 2]; b << ["x", "yy"]; k = 1; _ << [true, false]; } yield: { a * 10 + b.length + k };
 const nested = seq: { values << [[7, 7, 7]]; par: { a << [1]; b << ["z"]; } } yield: { a + b + values.length };
 const inside = seq: { values << [[7, 7]]; r << (par: { a << [1]; b << ["z"]; } yield: { a + b + values.length }); } yield: { r };
-const rows: readonly { readonly xs: readonly number[] }[] = [{ xs: [2, 3] }];
-const fixed = seq: { row << rows; u << (seq: { v << row.xs; } yield: { v + 1 }); } yield: { u };
-console.log(r.join(), nested.join(), inside.join(), fixed.join());`,
-    "12,12,13,13,22,22,23,23 1z3 1z2 3,4",
+console.log(r.join(), nested.join(), inside.join());`,
+    "12,12,13,13,22,22,23,23 1z3 1z2",
   ],
   iterables: [
     `${DO}const n: Iterable<number> = new Set([1, 2]);

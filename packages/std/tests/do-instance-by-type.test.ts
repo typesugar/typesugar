@@ -469,6 +469,17 @@ const r = seq: { box << some ?? [[1]]; b << (seq: { c << ${bind}; } yield: c); }
     expect(code).toContain("same(box).map(");
   });
 
+  it("an array that holds it isn't taken for one of the outer variable", () => {
+    const { diagnostics, code } = transformShared(
+      `import "@typesugar/std/syntax/do";
+declare const t: Promise<number>, s: number[][], xs: number[][];
+const r = seq: { t << xs; s = [t]; u << (seq: { v << s.pop()!; } yield: v); } yield: u;`,
+      { fileName: "a.ts" }
+    );
+    expect(diagnostics.map((d) => d.severity)).toEqual(["warning"]);
+    expect(code).toContain("s.pop()!.map(");
+  });
+
   // `ok(t)` is an `Ok`, whatever `t` is. What `pick` gives could be made of `t`.
   it.each([
     ["ok(t)", []],

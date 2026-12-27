@@ -19,7 +19,7 @@ import {
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
-import { isGenericDeclaration } from "@typesugar/macros";
+import { BindingTypes, isGenericDeclaration } from "@typesugar/macros";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 
@@ -84,6 +84,11 @@ export function typesOfCopy(
 
   const signature = call && checker.getResolvedSignature(call);
   const isOwnSignature = signature?.declaration === fn;
+  const bindings = new BindingTypes(ctx.program);
+  const [hiding] = call?.arguments.flatMap((arg) => bindings.asOuter(arg)?.name ?? []) ?? [];
+  if (hiding) {
+    return `a comprehension binds '${hiding.text}', and the call's types are those of the outer one`;
+  }
   // The call's types are of one overload; the body was checked with the implementation's.
   if (signature && !isOwnSignature && ts.isFunctionDeclaration(fn)) {
     return "it has overloads, and a copy would have the types of only one";
