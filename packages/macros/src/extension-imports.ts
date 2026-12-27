@@ -637,7 +637,8 @@ export function extensionImportUses(
    * Add the imports the rewrite calls for `call`: the first match, unless a
    * local shadows it at the call (the rewrite then leaves the call). When
    * the call is ambiguous, an error is reported on it and every candidate
-   * in scope counts, so the unused report doesn't pile on.
+   * in scope counts, so the unused report doesn't pile on. So do all that only
+   * offer the method: the lookup can choose any of them.
    */
   const addImported = (call: MethodCall): void => {
     const receiver = receiverOf(call);
@@ -645,7 +646,8 @@ export function extensionImportUses(
     const site = extensionCallSite(call);
     const matches = matchesFor(site, receiver.type);
     const { match, ambiguous } = chooseExtensionMatch(matches);
-    for (const m of match && !ambiguous && receiver.isKnown ? [match] : matches) {
+    const isTheOne = match && !match.ext.offers && !ambiguous && receiver.isKnown;
+    for (const m of isTheOne ? [match] : matches) {
       if (inScope(site, m)) (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
     }
   };
