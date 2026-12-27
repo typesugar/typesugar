@@ -3,7 +3,7 @@
  * behind a socket for `pg`; SQLite is real in both its drivers. MySQL has no server here:
  * `mysql2` talks its own protocol to a stand-in that runs the statements on SQLite.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import pg from "pg";
 import Database from "better-sqlite3";
 import { PGlite } from "@electric-sql/pglite";
@@ -217,7 +217,7 @@ describe.each(Object.entries(drivers))("%s", (_, { dialect, pool, start }) => {
     [null, /^null$/],
     [undefined, /^null$/],
     [true, /^"?(true|1|1\.0)"?$/],
-    [new Date("2026-01-02T03:04:05Z"), /2026-01-02/],
+    [new Date("2026-01-02T12:00:00Z"), /2026-01-02/],
   ])("takes %o as a value", async (value, expected) => {
     const insert = sql`INSERT INTO t (id, name) VALUES (1, ${value})`.toUpdate();
     const read = ConnectionIO.query(sql`SELECT name FROM t`.toQuery<{ name: unknown }>());
@@ -309,21 +309,34 @@ describe.each(Object.entries(drivers))("%s", (_, { dialect, pool, start }) => {
   });
 });
 
-describe("a pg client lost while a program has it", () => {
-  it("fails the program, not the process", async () => {
+describe("a pg pool", () => {
+  let pool: pg.Pool;
+  let client: pg.PoolClient;
+  let xa: Transactor;
+  beforeEach(async () => {
     const { config } = await pgServer();
-    const pool = new pg.Pool({ ...config, max: 1 });
-    pool.on("error", () => {});
-    const xa = Transactor.fromPool(pool, pgPool);
-    let client: pg.PoolClient;
+    pool = new pg.Pool({ ...config, max: 1 });
     pool.on("connect", (connected) => (client = connected));
+    xa = Transactor.fromPool(pool, pgPool);
+  });
+  afterEach(() => pool.end());
+
+  it("closes a client whose rollback failed", async () => {
+    const refuse = ConnectionIO.delay(
+      () => void vi.spyOn(client, "query").mockRejectedValue(new Error("refused") as never)
+    );
+    await expect(xa.transact(refuse.andThen(fail))).rejects.toThrow("boom");
+    expect(pool.totalCount).toBe(0);
+  });
+
+  it("survives the loss of a client while a program has it", async () => {
+    pool.on("error", () => {});
     // An error event with no listener would throw here.
     const lose = ConnectionIO.async(async () => client.emit("error", new Error("lost") as never));
     await xa.run(lose);
     expect(pool.totalCount).toBe(0);
     expect(await xa.run(ConnectionIO.raw("SELECT 1 AS one"))).toEqual([{ one: 1 }]);
     expect(await pool.connect().then((c) => (c.release(), c.listenerCount("error")))).toBe(1);
-    await pool.end();
   });
 });
 
