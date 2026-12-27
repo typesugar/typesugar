@@ -299,7 +299,7 @@ describe("the instance of a call that is written as a method", () => {
       "loose.ts": PICKED_LOOSE,
       "main.ts": `${PICKED_HEAD}export const m = () => ${method};`,
     });
-    expect(typecheck(code).filter((e) => e.includes("to type 'null'"))).toHaveLength(1);
+    expect(typecheck(code).filter((e) => e.includes("type 'null'"))).toHaveLength(1);
   });
 
   // What follows is called on what the method returns, so the walk before the expansion and the

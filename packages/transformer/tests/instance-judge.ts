@@ -1138,9 +1138,10 @@ function originVerdictOf(
 ): string {
   if (!summoned.startsWith("no ")) return summoned;
   const open = verdictOf(judge, { ...c, to: ANY }, placed);
-  if (open.startsWith("no ")) return summoned;
+  // Only one that is the best for the first type is in the call.
+  if (open.startsWith("no ") || open.includes(" both fit ")) return summoned;
   // The callback is an argument, which can be of another type than the instance.
-  return origin === "byCallback" && !open.includes(" both fit ") ? REFUSED : open;
+  return origin === "byCallback" ? REFUSED : open;
 }
 
 function derivedVerdictOf(
