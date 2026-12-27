@@ -288,12 +288,8 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
-    const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
-    const result = parCombineBuilder
-      ? parCombineBuilder(ctx, steps, returnExpr)
-      : buildApplicativeChain(ctx, steps, returnExpr);
-
-    return checked(result, scoped.doMeta);
+    const build = getStdParCombineBuilder(typeConstructorName) ?? buildApplicativeChain;
+    return checked(build(ctx, steps, returnExpr), scoped.doMeta);
   },
 });
 

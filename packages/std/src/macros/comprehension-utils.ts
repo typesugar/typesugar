@@ -784,10 +784,7 @@ export function buildApplicativeChain(
 ): ts.Expression {
   const { factory } = ctx;
   const [first, ...others] = steps.filter((s): s is BindStep => s.kind === "bind");
-  let body = returnExpr;
-  for (const step of [...steps].reverse()) {
-    if (step.kind === "map") body = createIIFE(factory, step.name, body, step.expression);
-  }
+  let body = wrapInMapSteps(factory, steps, returnExpr);
   for (const bind of [...others].reverse()) {
     body = createArrowFn(factory, bind.name, body, mappedTypeNode(ctx, bind.effect));
   }
@@ -997,5 +994,18 @@ export function createIIFE(
     factory.createParenthesizedExpression(createArrowFn(factory, paramName, body)),
     undefined,
     [arg]
+  );
+}
+
+/** `body` with the pure map steps (`name = expr`) of `steps` around it, the first one outermost. */
+export function wrapInMapSteps(
+  factory: ts.NodeFactory,
+  steps: readonly (BindStep | MapStep)[],
+  body: ts.Expression
+): ts.Expression {
+  return steps.reduceRight(
+    (inner, step) =>
+      step.kind === "map" ? createIIFE(factory, step.name, inner, step.expression) : inner,
+    body
   );
 }

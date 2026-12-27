@@ -697,13 +697,8 @@ function buildChain(
           factory.createArrayLiteralExpression(names.map((n) => factory.createIdentifier(n))),
           factory.createTypeReferenceNode("const")
         );
-        const builder = getStdParCombineBuilder(typeConstructor);
-        let joined: ts.Expression;
-        if (builder) {
-          joined = builder(ctx, step.steps, tuple);
-        } else {
-          joined = buildApplicativeChain(ctx, step.steps, tuple);
-        }
+        const build = getStdParCombineBuilder(typeConstructor) ?? buildApplicativeChain;
+        const joined = build(ctx, step.steps, tuple);
         const tupleParam = factory.createParameterDeclaration(
           undefined,
           undefined,

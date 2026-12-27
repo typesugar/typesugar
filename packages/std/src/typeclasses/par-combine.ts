@@ -34,6 +34,7 @@ import type { BindStep, MapStep } from "../macros/comprehension-utils.js";
 import {
   createArrowFn,
   createIIFE,
+  wrapInMapSteps,
   createMethodCall,
   createTupleBindingPattern,
 } from "../macros/comprehension-utils.js";
@@ -329,10 +330,7 @@ function buildCartesianProduct(
 ): ts.Expression {
   const { factory } = ctx;
   const binds = steps.filter((s): s is BindStep => s.kind === "bind");
-  let body = returnExpr;
-  for (const step of [...steps].reverse()) {
-    if (step.kind === "map") body = createIIFE(factory, step.name, body, step.expression);
-  }
+  const body = wrapInMapSteps(factory, steps, returnExpr);
   if (binds.length === 0) return body;
 
   const arrays = binds.map((bind) => toArray(bind.effect));
