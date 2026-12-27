@@ -109,8 +109,7 @@ async function settle<C>(connection: C, instance: Connection<C>): Promise<void> 
       await run("ROLLBACK");
     } catch (error) {
       // SQLite, for one, also refuses it when no transaction is open, and then it takes a BEGIN.
-      // MySQL never does, and a BEGIN there would commit what is open.
-      if (instance.dialect.name === "mysql") throw error;
+      if (instance.dialect.beginCommits) throw error;
       await run(instance.begin ?? "BEGIN");
       await run("ROLLBACK");
     }

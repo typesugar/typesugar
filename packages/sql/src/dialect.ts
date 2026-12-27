@@ -42,6 +42,8 @@ export interface SqlDialect {
   quoteIdentPart(part: string): string;
   /** The LIMIT to write before an OFFSET that has none, for a dialect that needs one. */
   readonly noLimit?: string;
+  /** Set if a BEGIN commits the transaction that is open, where others refuse it or ignore it. */
+  readonly beginCommits?: boolean;
 }
 
 /** PostgreSQL — `$1, $2, …` placeholders, `"double quoted"` identifiers. */
@@ -57,6 +59,7 @@ export const mysql: SqlDialect = {
   placeholder: () => "?",
   quoteIdentPart: (p) => `\`${p.replace(/`/g, "``")}\``,
   noLimit: "18446744073709551615",
+  beginCommits: true,
 };
 
 /** SQLite — `?` placeholders, `"double quoted"` identifiers. */

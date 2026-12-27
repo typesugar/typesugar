@@ -975,8 +975,9 @@ const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
 | `node:sqlite`    | `@typesugar/sql/node-sqlite`    |             | `nodeSqlite` (Node 22.16 or later)                           |
 | PGlite           | `@typesugar/sql/pglite`         |             | `pglite`                                                     |
 
-Drivers are optional peer dependencies: install the one you use. The `mysql2` instances have been
-tested with the driver, but not yet on a MySQL server.
+Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
+or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
+instances have been tested with the driver, but not yet on a MySQL server.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
