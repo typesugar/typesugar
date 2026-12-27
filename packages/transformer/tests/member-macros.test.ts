@@ -3,7 +3,8 @@
  * chain) is found from its receiver by the checker, which knows nothing of a node that a macro
  * made or of a copy of the file. So each is called here where typesugar rewrites the file's text
  * before the macros run, inside what another macro takes, and through the editor plugin. (The
- * bundler plugin's case is in its bundlers.test.ts.) One that isn't found stays in the output, where it throws or gives the wrong value.
+ * bundler plugin's case is in its bundlers.test.ts.) One that isn't found stays in the output,
+ * where it throws or gives the wrong value.
  */
 import { describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -93,6 +94,25 @@ describe.each(Object.entries(PLACES))("a member that is a macro, %s", (_, place)
     expect(result.code).not.toMatch(LEFT);
     if (place(call).includes("F<A>")) expect(result.code).toContain("Kind<F, A>");
   });
+});
+
+it("a method of extend(x) that is called like a macro the file imports is no macro", () => {
+  // `x.is(…)`, which `extend(x).is(…)` becomes, is a node that the checker can't be asked about.
+  const code = `
+import { extend } from "typesugar";
+import { is } from "@typesugar/validate";
+/** @extension */
+import { Points, Box, type Point } from "./lib";
+declare const p: Point;
+declare const box: Box;
+export const r = [is<string>()("a"), extend(p).is(p), extend(box).is(box)];`;
+  const lib = `
+export interface Point { x: number }
+export const Points = { is: (a: Point, b: Point): boolean => a.x === b.x };
+export class Box { is(other: Box): boolean { return other === this; } }`;
+  const result = transformOne(code, { "lib.ts": lib }, OPTIONS);
+  expect(errors(result)).toEqual([]);
+  expect(result.code).toContain("Points.is(p, p), box.is(box)]");
 });
 
 it("a member that is a macro, in a file of the editor whose text is rewritten", () => {
