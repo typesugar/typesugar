@@ -436,12 +436,13 @@ function debug() {
 
 ### Data Structures & Algorithms
 
-| Package                                         | Description                           |
-| ----------------------------------------------- | ------------------------------------- |
-| [@typesugar/fp](/reference/packages#fp)         | Option, Either, IO, Result, List      |
-| [@typesugar/fusion](/reference/packages#fusion) | Iterator fusion, expression templates |
-| [@typesugar/graph](/reference/packages#graph)   | Graph algorithms, state machines      |
-| [@typesugar/mapper](/reference/packages#mapper) | Zero-cost object mapping              |
+| Package                                                   | Description                                                |
+| --------------------------------------------------------- | ---------------------------------------------------------- |
+| [@typesugar/fp](/reference/packages#fp)                   | Option, Either, IO, Result, List                           |
+| [@typesugar/fusion](/reference/packages#fusion)           | Iterator fusion, expression templates                      |
+| [@typesugar/collections](/reference/packages#collections) | Typeclasses for sets, maps and sequences, HashSet, HashMap |
+| [@typesugar/graph](/reference/packages#graph)             | Graph algorithms, state machines                           |
+| [@typesugar/mapper](/reference/packages#mapper)           | Zero-cost object mapping                                   |
 
 ### Ecosystem Integrations
 
@@ -463,14 +464,13 @@ function debug() {
 
 Not under active development ([PEP-048](https://github.com/typesugar/typesugar/blob/main/peps/PEP-048-package-triage.md)). These packages still build, but they are not part of typesugar's actively maintained surface.
 
-| Package                                                   | Description                                        |
-| --------------------------------------------------------- | -------------------------------------------------- |
-| [@typesugar/math](/reference/packages#math)               | Math types and typeclasses                         |
-| [@typesugar/units](/reference/packages#units)             | Type-safe physical units                           |
-| [@typesugar/parser](/reference/packages#parser)           | PEG parser generation                              |
-| [@typesugar/codec](/reference/packages#codec)             | Versioned codecs, schema evolution                 |
-| [@typesugar/collections](/reference/packages#collections) | HashSet/HashMap (`@typesugar/graph` depends on it) |
-| [@typesugar/strings](/reference/packages#strings)         | `regex`, `html`, `raw` tagged templates            |
+| Package                                           | Description                             |
+| ------------------------------------------------- | --------------------------------------- |
+| [@typesugar/math](/reference/packages#math)       | Math types and typeclasses              |
+| [@typesugar/units](/reference/packages#units)     | Type-safe physical units                |
+| [@typesugar/parser](/reference/packages#parser)   | PEG parser generation                   |
+| [@typesugar/codec](/reference/packages#codec)     | Versioned codecs, schema evolution      |
+| [@typesugar/strings](/reference/packages#strings) | `regex`, `html`, `raw` tagged templates |
 
 [Full Package Reference](/reference/packages)
 
