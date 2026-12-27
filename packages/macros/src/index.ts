@@ -128,6 +128,7 @@ export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   extractMethodsFromObjectLiteral,
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
@@ -162,6 +163,7 @@ export {
 // --- Source-based instance extraction for auto-specialization (PEP-053) ---
 export {
   tryExtractInstanceFromSource,
+  mayNameInstance,
   getInstanceName,
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
@@ -171,13 +173,18 @@ export {
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export {
+  activatedCandidates,
   activatedMethodTypeclasses,
   activatedOperatorTypeclasses,
   operatorActivation,
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export {
+  hasImplicitDefaults,
+  mayRunImplicit,
+  reportUnfilledDefaults,
+} from "./unfilled-implicits.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -344,6 +351,7 @@ export {
   findLocalExtensionMatches,
   localExtensionDeclarations,
   mayHaveLocalExtension,
+  mayHaveExtensionNamed,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
@@ -369,9 +377,11 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  builtOn,
   extendedValue,
   isMadeWithSugar,
   isMethodCall,
+  untypedInitializer,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,

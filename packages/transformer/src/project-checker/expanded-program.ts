@@ -7,7 +7,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { commentDirectives } from "@typesugar/core";
+import { addToList, commentDirectives, registerKeep } from "@typesugar/core";
 import type {
   ErrorsIfOptional,
   ExpandedProgram,
@@ -15,9 +15,13 @@ import type {
 } from "@typesugar/transformer-core";
 import type { Api, Sync } from "./api.js";
 import { createChecker } from "./checker.js";
+import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
-import { moduleSpecifiersIn } from "../module-graph.js";
-import { canonical, isInstalled, readDisk } from "./open.js";
+import { Known } from "./known.js";
+import { declaresForOthers, moduleSpecifiersIn } from "../module-graph.js";
+import { isInstalled } from "../result-record.js";
+import { missingGlobals, needsOneOf } from "./missing-globals.js";
+import { canonical, dispose, hasSameFiles, readDisk, unaffected } from "./open.js";
 
 /** What 7.1 finds in the options. It gives their place in the tsconfig only for a program made from one. */
 const OPTION_ERRORS = { from: 5000, to: 5999 };
@@ -26,6 +30,12 @@ const OPTION_ERRORS = { from: 5000, to: 5999 };
 const NO_INPUTS = new Set([18002, 18003]);
 
 export type OptionsOf7 = Sync.ParsedCommandLine["options"];
+
+/** A program like the expanded one, and the texts that 7 didn't read from the disk for it. */
+interface Variant {
+  readonly snapshot: Sync.Snapshot;
+  readonly served: ReadonlyMap<string, string>;
+}
 
 /** A file to write. */
 export interface OutputOf7 {
@@ -58,7 +68,15 @@ export class ProgramOf7 implements ExpandedProgram {
   private readonly files = new Map<string, ts.SourceFile | undefined>();
   private readonly snapshot: Sync.Snapshot;
   private readonly seven: Sync.Program;
+  private readonly known = new Known();
   private diagnostics: Record<"syntactic" | "semantic", ByFile> | undefined;
+  private hasPlaceless = false;
+  private readonly variants: Partial<Record<"optional" | "erased", Variant>>;
+  /** The files whose errors an edit can have changed. Undefined if any error can be another. */
+  private affected: readonly string[] | undefined;
+  private globalsMissing: readonly string[] | undefined;
+  /** The members that `errorsIfOptional` was last asked about. */
+  private optional: readonly ts.TypeElement[] | undefined;
   private checker: ts.TypeChecker | undefined;
 
   constructor(
@@ -72,7 +90,8 @@ export class ProgramOf7 implements ExpandedProgram {
     last?: ProgramOf7
   ) {
     const { program: A } = request;
-    const isReshaped = !last || !hasSameFiles(last.request, request) || last.isMissingAny(request);
+    const isReshaped =
+      !last || !hasSameRequest(last.request, request) || last.isMissingAny(request);
     const config = isReshaped ? this.readConfig() : last.config;
     this.config = config;
     this.options = { ...config.options, ...given };
@@ -121,7 +140,72 @@ export class ProgramOf7 implements ExpandedProgram {
     this.seven = snapshot.getProjects()[0].program;
     for (const name of this.names) this.byName.set(canonical(name), name);
     this.program = this.facade(last);
+    this.variants = isReshaped ? {} : last.variants;
+    if (isReshaped) last?.disposeVariants();
+    if (last && !isReshaped) this.keepFrom(last);
     if (last) this.release(last.snapshot);
+  }
+
+  readonly keep = this.known.keep;
+
+  /** For one that no other is made from. */
+  dispose(): void {
+    this.disposeVariants();
+    dispose([this.snapshot]);
+  }
+
+  private disposeVariants(): void {
+    dispose(Object.values(this.variants).map(({ snapshot }) => snapshot));
+  }
+
+  private keepFrom(last: ProgramOf7): void {
+    const { request } = this;
+    this.optional = last.optional;
+    // Checking any file can find an error of no file.
+    if (last.hasPlaceless) return;
+    // A macro can add an import of a file that A doesn't have.
+    if (this.names.join("\0") !== last.names.join("\0")) return;
+    // A can have files that this program doesn't: what a macro's import led to.
+    const texts = ({ fileName }: ts.SourceFile) =>
+      [this.program, last.program].map((program) => program.getSourceFile(fileName));
+    const isOther = (file: ts.SourceFile) => {
+      const [now, was] = texts(file);
+      return now !== was || this.leadsOutside(file);
+    };
+    const changed = request.program.getSourceFiles().filter(isOther);
+    if (changed.flatMap(texts).some((file) => file && declaresForOthers(file))) return;
+    const same = unaffected(last.request.program, request.program, this.addedImports, isOther);
+    this.known.takeFrom(last.known, same);
+    this.globalsMissing = last.globalsMissing;
+    const isSame = new Set(same.map((file) => file.fileName));
+    this.affected = this.names.filter((name) => !isSame.has(name));
+  }
+
+  /** Can there be an error of no file, when the last program had none? */
+  private mayMissGlobals(): boolean {
+    if (!this.affected) return true;
+    this.globalsMissing ??= missingGlobals(this.program);
+    return needsOneOf(
+      this.globalsMissing,
+      this.affected.flatMap((name) => this.file(name) ?? [])
+    );
+  }
+
+  /** The files of A that only the macros' output for `file` imports. */
+  private readonly addedImports = (file: ts.SourceFile): readonly ts.SourceFile[] => {
+    const { program, host } = this.request;
+    return this.importsAdded(file, host).flatMap(
+      ({ to }) => (to && program.getSourceFile(to)) || []
+    );
+  };
+
+  /**
+   * Does the macros' output for a file of A import a file of the project that A doesn't have? What
+   * that one imports isn't in A's graph, so such a file is always checked again.
+   */
+  private leadsOutside(file: ts.SourceFile): boolean {
+    const { program, host } = this.request;
+    return this.importsAdded(file, host).some(({ to }) => to && isOutside(program, to));
   }
 
   /**
@@ -236,18 +320,34 @@ export class ProgramOf7 implements ExpandedProgram {
     );
   }
 
-  /** What `use` finds in the program with other texts, and other options. */
-  private inChanged<T>(
+  /**
+   * The program with other texts, and other options, which are always the same for a `kind`.
+   * After an edit it is made from the one before: other options make every file another one.
+   */
+  private variant(
+    kind: keyof ProgramOf7["variants"],
     texts: ReadonlyMap<string, string>,
-    use: (program: Sync.Program) => T,
     options?: OptionsOf7
-  ): T {
-    const snapshot = this.changed(this.snapshot, texts, options);
-    try {
-      return use(snapshot.getProjects()[0].program);
-    } finally {
-      this.release(snapshot);
-    }
+  ): Sync.Program {
+    const before = this.variants[kind];
+    const served = new Map([...this.texts, ...texts]);
+    const changed = !before
+      ? [...texts]
+      : [...new Set([...before.served.keys(), ...served.keys()])].flatMap(
+          (name): [string, string][] => {
+            const text = served.get(name) ?? this.textOf(name);
+            return text === undefined || text === before.served.get(name) ? [] : [[name, text]];
+          }
+        );
+    delete this.variants[kind]; // unless this one can be made
+    const snapshot = this.changed(
+      before?.snapshot ?? this.snapshot,
+      changed,
+      before ? undefined : options
+    );
+    if (before) this.release(before.snapshot);
+    this.variants[kind] = { snapshot, served };
+    return snapshot.getProjects()[0].program;
   }
 
   private parse(fileName: string, text: string): ts.SourceFile {
@@ -282,9 +382,6 @@ export class ProgramOf7 implements ExpandedProgram {
     const { request, seven } = this;
     const { program: A } = request;
     const files = this.filesAfter(last);
-    const library = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName;
-    const isLibrary = (file: ts.SourceFile) =>
-      path.dirname(file.fileName) === path.dirname(library ?? "");
     const found = (kind: "syntactic" | "semantic") => (file?: ts.SourceFile) => {
       const byFile = this.allDiagnostics()[kind];
       const list = file ? (byFile.get(file) ?? []) : [...byFile.values()].flat();
@@ -304,11 +401,12 @@ export class ProgramOf7 implements ExpandedProgram {
         const inA = A.getSourceFile(file.fileName);
         return inA ? A.isSourceFileFromExternalLibrary(inA) : this.isExternal(file.fileName);
       },
-      isSourceFileDefaultLibrary: isLibrary,
+      isSourceFileDefaultLibrary: this.isLibrary,
       getOptionsDiagnostics: () => this.optionsDiagnostics(),
       getGlobalDiagnostics: () => {
         const placeless = this.allDiagnostics().semantic.get(undefined) ?? [];
-        // It only has those that checking the files, above, has found.
+        if (placeless.length === 0 && !this.mayMissGlobals()) return [];
+        // It only has those that checking files finds: 7 checks all that it hasn't.
         const others = this.ask("checking the expanded program", () =>
           seven.getGlobalDiagnostics()
         );
@@ -316,15 +414,30 @@ export class ProgramOf7 implements ExpandedProgram {
         const options = this.programDiagnostics();
         const isOption = (d: Sync.Diagnostic) =>
           options.some((o) => o.code === d.code && o.text === d.text);
-        return [...placeless, ...others.filter((d) => !isOption(d)).map(this.convert)];
+        const found = [...placeless, ...others.filter((d) => !isOption(d)).map(this.convert)];
+        this.hasPlaceless = found.length > 0;
+        return found;
       },
       getSyntacticDiagnostics: found("syntactic"),
       getSemanticDiagnostics: found("semantic"),
       getTypeChecker: () =>
-        (this.checker ??= createChecker(program as ts.Program, this.api, seven, this.failures)),
+        (this.checker ??= createChecker(program as ts.Program, this.api, seven, this.failures, {
+          asksAhead: false,
+        })),
     };
+    // What a file sees here is what it does in A, and what `keepFrom` counts as another.
+    registerKeep(program as ts.Program, this.keep, () => false);
     return program as ts.Program;
   }
+
+  private readonly isLibrary = ({ fileName }: ts.SourceFile): boolean => {
+    const { program: A } = this.request;
+    this.libraryFolder ??= path.dirname(
+      A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName ?? ""
+    );
+    return path.dirname(fileName) === this.libraryFolder;
+  };
+  private libraryFolder: string | undefined;
 
   /** For a file that only a macro's import led to. */
   private isExternal(name: string): boolean {
@@ -338,18 +451,29 @@ export class ProgramOf7 implements ExpandedProgram {
   /** By file. What `tsc` reports: with the errors in the declarations, if the project wants them. */
   private allDiagnostics(): Record<"syntactic" | "semantic", ByFile> {
     const { seven, options } = this;
-    const byFile = (ask: () => readonly Sync.Diagnostic[]): ByFile => {
+    const byFile = (
+      what: string,
+      ask: (files?: readonly string[]) => readonly Sync.Diagnostic[]
+    ): ByFile => {
       const files: ByFile = new Map();
-      for (const d of this.ask("checking the expanded program", ask).map(this.convert)) {
-        files.set(d.file, [...(files.get(d.file) ?? []), d]);
+      const others = this.names.filter((name) => !this.known.has(what, name));
+      const isAll = others.length === this.names.length;
+      const asked = () => (others.length === 0 ? [] : ask(isAll ? undefined : others));
+      for (const d of this.ask("checking the expanded program", asked).map(this.convert)) {
+        addToList(files, d.file, d);
+      }
+      for (const name of this.names) {
+        const file = this.file(name);
+        const found = this.keep(what, name, () => files.get(file) ?? []);
+        if (found.length > 0) files.set(file, found);
       }
       return files;
     };
     return (this.diagnostics ??= {
-      syntactic: byFile(() => seven.getSyntacticDiagnostics()),
-      semantic: byFile(() => [
-        ...seven.getSemanticDiagnostics(),
-        ...(options.declaration || options.composite ? seven.getDeclarationDiagnostics() : []),
+      syntactic: byFile("syntax", (files) => seven.getSyntacticDiagnostics(files)),
+      semantic: byFile("errors", (files) => [
+        ...seven.getSemanticDiagnostics(files),
+        ...(options.declaration || options.composite ? seven.getDeclarationDiagnostics(files) : []),
       ]),
     });
   }
@@ -386,7 +510,7 @@ export class ProgramOf7 implements ExpandedProgram {
       this.outputs(files, "writing JavaScript", (names) => program.getJavaScriptEmit(names));
     return this.writable([
       ...write(this.seven, same),
-      ...(texts.size > 0 ? this.inChanged(texts, (other) => write(other, [...texts.keys()])) : []),
+      ...(texts.size > 0 ? write(this.variant("erased", texts), [...texts.keys()]) : []),
     ]);
   }
 
@@ -463,22 +587,10 @@ export class ProgramOf7 implements ExpandedProgram {
     }
   }
 
-  private readonly convert = (d: Sync.Diagnostic): ts.Diagnostic => {
-    const file = d.fileName ? this.file(d.fileName) : undefined;
-    return {
-      file,
-      start: file && d.pos,
-      length: file && d.end - d.pos,
-      code: d.code,
-      category: d.category as number,
-      messageText: chainOf(d, this.configFile),
-      ...(d.reportsUnnecessary ? { reportsUnnecessary: {} } : {}),
-      ...(d.reportsDeprecated ? { reportsDeprecated: {} } : {}),
-      ...(d.relatedInformation?.length
-        ? { relatedInformation: d.relatedInformation.map(this.convert) }
-        : {}),
-    };
-  };
+  private readonly convert = converter(
+    (name) => this.file(name),
+    () => this.configFile
+  );
 
   /**
    * Another program where the members have a `?`. A read of one has `undefined` in its type
@@ -498,19 +610,28 @@ export class ProgramOf7 implements ExpandedProgram {
       list.sort((a, b) => a.start - b.start);
       texts.set(file.fileName, edited(texts.get(file.fileName) ?? file.text, list));
     }
+    const what = "errors if optional";
+    const isSame =
+      this.optional?.length === members.length && members.every((m, i) => m === this.optional![i]);
+    if (!isSame) this.known.forget(what);
+    this.optional = members;
     const names = files.map((file) => file.fileName);
-    const found = this.inChanged(
-      texts,
-      (C) => this.ask("checking how erased values are used", () => C.getSemanticDiagnostics(names)),
-      { ...this.options, strictNullChecks: false }
-    );
-    return found.map((d) => {
+    const others = names.filter((name) => !this.known.has(what, name));
+    const optional = { ...this.options, strictNullChecks: false };
+    const C = others.length > 0 ? this.variant("optional", texts, optional) : undefined;
+    const found = C
+      ? this.ask("checking how erased values are used", () => C.getSemanticDiagnostics(others))
+      : [];
+    const converted = found.map((d) => {
       const converted = this.convert(d);
       const list = converted.file && edits.get(converted.file);
       if (!list) return converted;
       const start = before(list, d.pos);
       return { ...converted, start, length: before(list, d.end) - start };
     });
+    return files.flatMap((file) =>
+      this.keep(what, file.fileName, () => converted.filter((d) => d.file === file))
+    );
   };
 }
 
@@ -518,41 +639,9 @@ export class ProgramOf7 implements ExpandedProgram {
 const isOutside = (program: ts.Program, name: string): boolean =>
   !isInstalled(name) && !program.getSourceFile(name);
 
-/**
- * Whether only the texts of the project's own files differ between the two. Otherwise an import can
- * lead somewhere else, or an installed file, which 7 reads itself, is another.
- */
-function hasSameFiles(before: ExpandedProgramRequest, now: ExpandedProgramRequest): boolean {
-  const [old, A] = [before.program, now.program];
-  const isSame = (file: ts.SourceFile) => {
-    const was = old.getSourceFile(file.fileName);
-    if (!was) return false;
-    // With the same text, it is another file because it is read in another way.
-    const isEdited = was.text !== file.text && !isInstalled(file.fileName);
-    return (was === file || isEdited) && importsOf(old, was) === importsOf(A, file);
-  };
-  return (
-    old.getCompilerOptions() === A.getCompilerOptions() &&
-    before.rootNames.join("\0") === now.rootNames.join("\0") &&
-    old.getSourceFiles().length === A.getSourceFiles().length &&
-    A.getSourceFiles().every(isSame)
-  );
-}
-
-/** Where each import of a file leads, to compare. */
-function importsOf(program: ts.Program, file: ts.SourceFile): string {
-  const { forEachResolvedModule } = program as unknown as {
-    forEachResolvedModule(
-      each: (to: ts.ResolvedModuleWithFailedLookupLocations, name: string, mode: unknown) => void,
-      file: ts.SourceFile
-    ): void;
-  };
-  const found: unknown[] = [];
-  forEachResolvedModule(({ resolvedModule }, name, mode) => {
-    found.push([name, mode, resolvedModule?.resolvedFileName]);
-  }, file);
-  return JSON.stringify(found.sort());
-}
+const hasSameRequest = (before: ExpandedProgramRequest, now: ExpandedProgramRequest): boolean =>
+  before.rootNames.join("\0") === now.rootNames.join("\0") &&
+  hasSameFiles(before.program, now.program);
 
 /** `text` in place of what is from `start` to `end`. */
 interface Edit {
@@ -614,20 +703,4 @@ function withoutDirectives(file: ts.SourceFile): string {
     text = text.slice(0, range.pos) + comment + text.slice(range.end);
   }
   return text;
-}
-
-/** "File … is not listed within the file list of project '…'". */
-const NOT_LISTED = 6307;
-
-/** A message with what it goes on to say. A program that isn't made from `configFile` has no name for it. */
-function chainOf(d: Sync.Diagnostic, configFile: string): string | ts.DiagnosticMessageChain {
-  const text = d.code === NOT_LISTED ? d.text.replace("''", () => `'${configFile}'`) : d.text;
-  if (!d.messageChain?.length) return text;
-  const link = (part: Sync.Diagnostic): ts.DiagnosticMessageChain => ({
-    messageText: part.text,
-    category: part.category as number,
-    code: part.code,
-    next: part.messageChain?.map(link),
-  });
-  return { ...link(d), messageText: text };
 }

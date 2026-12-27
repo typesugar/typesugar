@@ -137,7 +137,7 @@ export function resolveTypeclassNameAt(
     if (file) {
       const head = rest.shift()!;
       const moduleSymbol = checker.getSymbolAtLocation(file);
-      sym = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === head);
+      sym = moduleSymbol && checker.tryGetMemberInModuleExports(head, moduleSymbol);
     } else if (imported[1].startsWith(".")) {
       // A relative module that isn't there: a bundled `.d.ts` (tsup,
       // rollup-plugin-dts) merges the library's files into one and leaves

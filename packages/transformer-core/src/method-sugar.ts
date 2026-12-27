@@ -13,7 +13,7 @@
 import * as ts from "typescript";
 
 import {
-  activatedMethodTypeclasses,
+  activatedCandidates,
   firstForMethod,
   hasMethodInstance,
   instanceForMethod,
@@ -59,6 +59,7 @@ import {
 import { startsMacroChain } from "./import-resolution.js";
 import { chainsOf } from "./optional-chain.js";
 import {
+  mayHaveExtension,
   receiverTypeAt,
   sugaredReceiverTypeOf,
   typeOfExpression,
@@ -143,6 +144,14 @@ export function tryResolveTypeclassMethod(
   // For errors: the call as written. A new one starts before its comments and line breaks.
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
 
+  // `extend(x).m()` with no instance above it and no extension. It asks for an
+  // instance, whatever is activated and whatever members `x` has.
+  const isExtend = isExtendFallbackCall(node);
+
+  const activated = activatedCandidates(ctx, methodName);
+  // Nothing in the file can give the method, so the type of `x` needn't be asked.
+  if (activated.length === 0 && !isExtend && !mayHaveExtension(ctx, methodName)) return undefined;
+
   // The call of a macro that takes the whole chain (`match(x).case(p)`) is never
   // typeclass method sugar.
   const resolve = (callee: ts.Expression, name: string): MacroDefinition | undefined =>
@@ -162,10 +171,6 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
-  // `extend(x).m()` with no instance above it and no extension. It asks for an
-  // instance, whatever is activated and whatever members `x` has.
-  const isExtend = isExtendFallbackCall(node);
-
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
   // augmented to satisfy the type checker but has no real implementation).
@@ -180,8 +185,7 @@ export function tryResolveTypeclassMethod(
   /** An import of an instance offers the method, whatever is activated. */
   const offers = ext?.offers;
 
-  const active = activatedMethodTypeclasses(ctx.program, ctx.sourceFile);
-  if (active.size === 0 && !isExtend && !offers) return undefined;
+  if (activated.length === 0 && !isExtend && !offers) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType, offers);
   const value = { type: receiverType, expression: receiver };
@@ -211,7 +215,7 @@ export function tryResolveTypeclassMethod(
     reportOtherUse(ctx, at, node, {
       text: `${methodName}()`,
       // An import that only offers the method did nothing in 0.5.
-      candidates: getMethodCandidates(ctx.program, active, methodName),
+      candidates: activated,
       // A generic function's own instance is for operators only.
       types: askedTypes
         .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
@@ -351,7 +355,7 @@ export function rewrittenSugarCall(
   const receiver = call.expression.expression;
   if (receiverType.getProperty(methodName)) return undefined;
 
-  if (activatedMethodTypeclasses(ctx.program, ctx.sourceFile).size === 0) return undefined;
+  if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
   const chosen = chosenInstances(ctx, call, { method: methodName }, views);
@@ -727,9 +731,7 @@ function fileBindsName(
   const checker = ctx.typeChecker;
   try {
     const at = isSyntheticNode(location) ? ctx.sourceFile : location;
-    const sym = checker
-      .getSymbolsInScope(at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === name);
+    const sym = checker.resolveName(name, at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!sym) return false;
     const boundHere = (sym.getDeclarations() ?? []).some(
       (d) => d.getSourceFile().fileName === ctx.sourceFile.fileName

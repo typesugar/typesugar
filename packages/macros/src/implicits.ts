@@ -55,6 +55,7 @@ import {
   hasSourceText,
   isSyntheticNode,
 } from "@typesugar/core";
+import { declaringFileOf } from "@typesugar/core";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { findForArguments, findInstance, foundText, isFound, nameOf } from "./instance-lookup.js";
@@ -79,10 +80,11 @@ import {
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { reportUnfilledDefaults } from "./unfilled-implicits.js";
+import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
-import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
+import { derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { useInstance } from "./instance-use.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
@@ -747,9 +749,14 @@ export function transformImplicitsCall(
 ): ts.Expression | undefined {
   let decl: ts.SignatureDeclaration | undefined;
   let resolvedSig: ts.Signature | undefined;
+  let target: ReturnType<typeof functionCallTarget>;
   try {
+    if (!hasImplicitDefaults(ctx)) return undefined;
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
+    target = functionCallTarget(ctx, callExpr);
+    // A declaration file has no defaults.
+    if (!target && declaringFileOf(resolvedSig)?.isDeclarationFile) return undefined;
     decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
   } catch {
     return undefined;
@@ -763,7 +770,6 @@ export function transformImplicitsCall(
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
   let args: readonly ts.Expression[] = callExpr.arguments;
   if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const target = functionCallTarget(ctx, callExpr);
     const through = target ? callExpr.arguments.slice(1) : args;
     reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
     if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;
@@ -898,7 +904,7 @@ export function transformImplicitsCall(
     //    Registry shape (CLAUDE.md): findForArguments reads the live same-pass
     //    `getSynthesized` table alongside the pass-start scan.
     const forParameter = `implicit parameter: ${parameterName(param)}`;
-    const derive = (tc: TypeclassRef): TryDerive | undefined => tryDeriveForFix(ctx, tc);
+    const derive = derivationForFix(ctx);
     let unread: readonly ScannedInstance[] = [];
     try {
       // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
@@ -1039,9 +1045,6 @@ export const summonAllMacro = defineExpressionMacro({
       typeArgs.length === 1 && ts.isTupleTypeNode(typeArgs[0])
         ? typeArgs[0].elements.map((e) => (ts.isNamedTupleMember(e) ? e.type : e))
         : typeArgs;
-
-    const { summonInstanceExpression } =
-      require("./typeclass.js") as typeof import("./typeclass.js");
 
     const summonedExprs: ts.Expression[] = [];
     let failed = false;

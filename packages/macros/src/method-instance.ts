@@ -37,7 +37,8 @@ import type { ResolvedInstance } from "./instance-resolver.js";
 import { useInstance } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
-import { activatedMethodTypeclasses } from "./syntax-activation.js";
+import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
+import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
 import { getMethodCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
@@ -248,7 +249,7 @@ function typeclassesOfMethod(
   if (isExtend) return [getTypeclassesDeclaringMethod(program, method).map((c) => c.typeclass)];
   const active = isBuiltinMethodReceiver(type)
     ? []
-    : getMethodCandidates(program, activatedMethodTypeclasses(program, sourceFile), method);
+    : activatedCandidates({ program, sourceFile }, method);
   const all = [...(offers?.typeclasses ?? []), ...active.map((c) => c.typeclass)];
   return [[...new TypeclassRefSet(all)], offers?.inheriting ?? []];
 }
@@ -403,13 +404,6 @@ export function methodInstanceReference(
   const use = asUse(ctx, typeclass, type, at, previous);
   const used = useInstance(ctx, at, { ...use, result, derive: derivationForFix(ctx) });
   return used && "expression" in used ? used.expression : undefined;
-}
-
-/** What the fix of an error asks the derivation of a typeclass. */
-function derivationForFix(ctx: MacroContext) {
-  // Not an import: auto-derive.ts imports typeclass.ts, which imports this file.
-  const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  return (typeclass: TypeclassRef) => tryDeriveForFix(ctx, typeclass);
 }
 
 /** What a method asks for, as `summon` would. */

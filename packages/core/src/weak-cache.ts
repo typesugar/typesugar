@@ -15,7 +15,7 @@ export function getOrCreateWeak<K extends object, V>(
   create: () => V
 ): V {
   let value = map.get(key);
-  if (!value) {
+  if (value === undefined) {
     value = create();
     map.set(key, value);
   }

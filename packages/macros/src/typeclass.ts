@@ -110,7 +110,12 @@ import {
 } from "./instance-messages.js";
 import { warnDerivedInPlace, suggestedInstanceName } from "./derived-in-place.js";
 import { formatResolutionTrace, type ResolutionAttempt } from "@typesugar/core";
-import type { DerivationResult } from "./auto-derive.js";
+import {
+  derivationForFix,
+  hasGenericDerivation,
+  tryDeriveViaGeneric,
+  type DerivationResult,
+} from "./auto-derive.js";
 import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
 import { useInstance } from "./instance-use.js";
@@ -141,7 +146,7 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
+import { declaringFiles, getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -2689,8 +2694,6 @@ export function summonInstanceExpression(
   // 2. Try Scala 3-style derivation via Generic (GenericMeta)
   let derivationResult: DerivationResult;
   try {
-    const { tryDeriveViaGeneric } =
-      require("./auto-derive.js") as typeof import("./auto-derive.js");
     // The type by identity (CLAUDE.md): the symbol `innerType` names here,
     // so a local type shadowing an outer one of the same name is the local
     // one. Not for an instantiation (`Box<number>`), which summon doesn't
@@ -2794,12 +2797,6 @@ export function summonInstanceExpression(
   return undefined;
 }
 
-/** What the fix of an error asks the derivation of a typeclass. */
-function derivationForFix(ctx: MacroContext) {
-  const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  return (typeclass: TypeclassRef) => tryDeriveForFix(ctx, typeclass);
-}
-
 // ============================================================================
 // derived<TC<T>>() - Expression Macro: declare a derived instance, once
 // ============================================================================
@@ -2888,8 +2885,6 @@ function derivedCallSucceeds(ctx: AskingContext, decl: ts.VariableDeclaration): 
   tried.set(decl, "expanding");
   let ok = true;
   try {
-    const { tryDeriveViaGeneric } =
-      require("./auto-derive.js") as typeof import("./auto-derive.js");
     const typeclass = typeclassOf(ctx, typeArg.typeName);
     const subject =
       aliasedSubject(ctx, typeArg, typeclass) ?? derivedSubject(ctx, typeArg.typeArguments[0]);
@@ -3092,8 +3087,6 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  const { tryDeriveViaGeneric, hasGenericDerivation } =
-    require("./auto-derive.js") as typeof import("./auto-derive.js");
   const subject = aliased ?? derivedSubject(ctx, innerType, { at: callExpr, tcName });
   if (!subject) return undefined;
 
@@ -3681,13 +3674,9 @@ export function tryExpandGenericDerive(
   typeName: string,
   node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration
 ): GenericDeriveExpansion | null {
-  // Lazy import to avoid circular dependency at module load time
-  const { hasGenericDerivation: hasGD, tryDeriveViaGeneric: tryGD } =
-    require("./auto-derive.js") as typeof import("./auto-derive.js");
+  if (!hasGenericDerivation(typeclass)) return null;
 
-  if (!hasGD(typeclass)) return null;
-
-  const result = tryGD(ctx, typeclass, typeName, node);
+  const result = tryDeriveViaGeneric(ctx, typeclass, typeName, node);
   if (!result.expression) {
     // A strategy exists but derivation failed: surface WHY (field-by-field
     // trace) instead of returning null, which the caller would report as the
@@ -3952,9 +3941,9 @@ function importOfTypeName(
   if (isSyntheticNode(site)) return undefined;
   let decl: ts.ImportSpecifier | ts.ImportClause | undefined;
   try {
-    const sym = ctx.typeChecker
-      .getSymbolsInScope(site, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-      .find((s) => s.name === name);
+    // An import: never a global.
+    const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
+    const sym = ctx.typeChecker.resolveName(name, site, meaning, true);
     decl = sym?.declarations?.find(
       (d): d is ts.ImportSpecifier | ts.ImportClause =>
         ts.isImportSpecifier(d) || (ts.isImportClause(d) && d.name !== undefined)
@@ -4000,14 +3989,13 @@ function declaringPackageExport(
 ): { module: string; name: string } | undefined {
   const { name, symbol } = typeclass;
   if (!symbol) return typeclass.module ? { module: typeclass.module, name } : undefined;
-  const declFile = symbol.declarations?.[0]?.getSourceFile();
+  const declFile = declaringFiles(symbol)[0];
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
   const root = packageModule(ctx.program, module, ctx.sourceFile, declFile);
   if (root) {
     const rootSymbol = ctx.typeChecker.getSymbolAtLocation(root);
-    const own =
-      rootSymbol && ctx.typeChecker.getExportsOfModule(rootSymbol).find((s) => s.name === name);
+    const own = rootSymbol && ctx.typeChecker.tryGetMemberInModuleExports(name, rootSymbol);
     const target = followTypeclassSymbol(ctx.typeChecker, own);
     if (!target || !sameTypeclassRef({ name, symbol: target }, typeclass)) return undefined;
   }

@@ -34,6 +34,8 @@ import {
   type RawSourceMap,
   skipNonNull,
   aliased,
+  notedFor,
+  type Noted,
 } from "@typesugar/core";
 import {
   type AskingContext,
@@ -45,9 +47,8 @@ import {
   extensionCallSite,
   type ExtensionCallSite,
   extensionCallsOf,
-  importClauseBindings,
   isMethodCall,
-  localExtensionDeclarations,
+  mayHaveExtensionNamed,
   mayRunImplicit,
   type MethodCall,
   operatorActivation,
@@ -131,7 +132,11 @@ export class FunctionCalls {
     const found = new Map<ts.SourceFile, WrittenFile>();
     for (const { known, calls, search } of this.searchesIn(program)) {
       const written = calls.next(search);
-      if (!written) continue;
+      if (!written) {
+        const hasNone = calls.hasNone && !search.lacksImport;
+        if (hasNone) noCallsIn(program, search.file).last = true;
+        continue;
+      }
       known.before = known.text;
       known.text = written.source;
       found.set(search.file, written);
@@ -158,6 +163,8 @@ export class FunctionCalls {
     const searches: { known: KnownFile; calls: CallsOfFile; search: CallSearch }[] = [];
     for (const file of program.getSourceFiles()) {
       if (!this.isProjectFile(file)) continue;
+      const kept = noCallsIn(program, file);
+      if (kept.last) continue;
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
       if (known?.text !== file.text) {
@@ -171,10 +178,19 @@ export class FunctionCalls {
       }
       const { calls } = known;
       if (calls) searches.push({ known, calls, search: calls.searchIn(program, file) });
+      else kept.last = true;
     }
     return searches;
   }
 }
+
+/**
+ * Has `file` no call of an extension? What its calls are comes from the types that it can see, so
+ * that is so after an edit that it can't see too. Which module exports the function of an `@opaque`
+ * type does not: that isn't kept ({@link CallSearch.lacksImport}).
+ */
+const noCallsIn = (program: ts.Program, file: ts.SourceFile): Noted<true> =>
+  notedFor<true>(program)("no calls of extensions", file.fileName);
 
 /** The start of a chain, and what tells it from another. */
 interface Start {
@@ -209,6 +225,10 @@ class CallsOfFile {
 
   searchIn(program: ts.Program, file: ts.SourceFile): CallSearch {
     return new CallSearch(program, file, this.bindings);
+  }
+
+  get hasNone(): boolean {
+    return this.callees.size === 0;
   }
 
   next(search: CallSearch): WrittenFile | undefined {
@@ -382,29 +402,15 @@ function extensionNames(
   file: ts.SourceFile,
   named: ReadonlyMap<string, unknown>
 ): ReadonlySet<string> {
-  const checker = program.getTypeChecker();
-  const names = new Set<string>();
-  const add = (name: string, type: ts.Type | undefined): void => {
-    if (type && type.getCallSignatures().length > 0) names.add(name);
-  };
-  const addValue = (name: ts.Identifier): void => {
-    const symbol = checker.getSymbolAtLocation(name);
-    if (!symbol) return;
-    const type = checker.getTypeOfSymbolAtLocation(symbol, name);
-    if (named.has(name.text)) add(name.text, type);
-    for (const method of named.keys()) {
-      const member = type.getProperty(method);
-      if (member) add(method, checker.getTypeOfSymbolAtLocation(member, name));
-    }
-  };
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    if (statement.importClause) importClauseBindings(statement.importClause).forEach(addValue);
-  }
-  for (const { name } of localExtensionDeclarations(file)) addValue(name);
+  const env = { checker: program.getTypeChecker(), program };
+  const names = new Set(
+    [...named.keys()].filter((method) => mayHaveExtensionNamed(file, method, env))
+  );
   for (const entry of programTypeRewrites({ program })) {
     for (const [method, companion] of entry.methods ?? []) {
-      if (named.has(method)) add(method, companionType(program, entry, companion));
+      if (!named.has(method) || names.has(method)) continue;
+      const type = companionType(program, entry, companion);
+      if (type && type.getCallSignatures().length > 0) names.add(method);
     }
   }
   return names;
@@ -416,6 +422,8 @@ class CallSearch {
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
   private asking: AskingContext | undefined;
+  /** Was there a method of an `@opaque` type whose function no module was found to import from? */
+  lacksImport = false;
 
   constructor(
     readonly program: ts.Program,
@@ -556,7 +564,9 @@ class CallSearch {
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
     if (!signatures.some((signature) => mayRunImplicit(checker, signature))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
-    return module ? { root: this.bindings().ensureImport(name, module).text } : "none";
+    if (module) return { root: this.bindings().ensureImport(name, module).text };
+    this.lacksImport = true;
+    return "none";
   }
 }
 

@@ -18,7 +18,13 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { cloneNodeDeep, extractTypeArgumentsContent, isSyntheticNode } from "@typesugar/core";
+import {
+  cloneNodeDeep,
+  declarationsWithCode,
+  extractTypeArgumentsContent,
+  bindingOf,
+  isSyntheticNode,
+} from "@typesugar/core";
 import {
   type DictMethod,
   type DictMethodMap,
@@ -351,6 +357,20 @@ function isPossiblyMutatedInstance(decl: ts.VariableDeclaration): boolean {
   return mutatedObjectNames(decl.getSourceFile()).has(decl.name.text);
 }
 
+const isImportedName = (binding: ts.Node): boolean =>
+  ts.isImportSpecifier(binding) || ts.isImportClause(binding);
+
+/** The code that `name` can mean. The type checker is asked only where the file alone doesn't tell. */
+function codeNamed(
+  checker: ts.TypeChecker,
+  name: ts.Identifier | ts.PropertyAccessExpression
+): readonly ts.Declaration[] {
+  const binding = ts.isIdentifier(name) ? bindingOf(name) : undefined;
+  if (binding && !isImportedName(binding) && !ts.isFunctionDeclaration(binding)) return [binding];
+  const symbol = resolveAliasedSymbol(checker, name);
+  return symbol ? declarationsWithCode(symbol) : [];
+}
+
 function resolveInstanceObjectLiteral(
   checker: ts.TypeChecker,
   expr: ts.Expression,
@@ -365,11 +385,8 @@ function resolveInstanceObjectLiteral(
     if (expr.arguments.length !== 0) return undefined;
     const callee = unwrapExpression(expr.expression);
     if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return undefined;
-    const symbol = resolveAliasedSymbol(checker, callee);
-    const declarations = symbol?.getDeclarations();
-    if (!declarations) return undefined;
 
-    for (const decl of declarations) {
+    for (const decl of codeNamed(checker, callee)) {
       let fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined;
       let hostDecl: ts.Declaration = decl;
       if (ts.isFunctionDeclaration(decl)) {
@@ -404,11 +421,7 @@ function resolveInstanceObjectLiteral(
 
   if (!ts.isIdentifier(expr) && !ts.isPropertyAccessExpression(expr)) return undefined;
 
-  const symbol = resolveAliasedSymbol(checker, expr);
-  const declarations = symbol?.getDeclarations();
-  if (!declarations) return undefined;
-
-  for (const decl of declarations) {
+  for (const decl of codeNamed(checker, expr)) {
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) continue;
 
     const accepted =
@@ -849,6 +862,15 @@ function propertyIsValueOf(
   if (!valueSym) return false;
   if (valueSym.flags & ts.SymbolFlags.Alias) valueSym = checker.getAliasedSymbol(valueSym);
   return valueSym === checker.getSymbolAtLocation(constName);
+}
+
+/**
+ * Could `name` be an instance's, whose methods can be read? Not that of a parameter, a function or a
+ * class of its file, which is most of what a call is given: the type checker needn't be asked.
+ */
+export function mayNameInstance(name: ts.Identifier): boolean {
+  const binding = bindingOf(name);
+  return !binding || ts.isVariableDeclaration(binding) || isImportedName(binding);
 }
 
 /**

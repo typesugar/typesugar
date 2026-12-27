@@ -246,9 +246,7 @@ function instanceTarget(
   // type there is no typeclass (PEP-060 item 13).
   const named = resolveTypeclassNameAt(checker, m[1], decl, program);
   if (!named || !isStdDestructure(named)) return undefined;
-  const sym = checker
-    .getSymbolsInScope(decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.name === m[2]);
+  const sym = checker.resolveName(m[2], decl, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
   return sym && resolveAlias(checker, sym);
 }
 

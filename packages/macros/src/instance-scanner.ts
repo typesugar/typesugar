@@ -27,7 +27,11 @@ import {
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
+  declaringFiles,
+  mayHaveTag,
+  fileOfModule,
   recordUndo,
+  notedFor,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
@@ -43,6 +47,86 @@ import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
+
+/** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
+interface VariablePlace {
+  readonly fileName: string;
+  readonly statement: number;
+  readonly declaration: number;
+}
+
+interface ScannedModule {
+  readonly typeChecker: ts.TypeChecker;
+  readonly moduleSymbol: ts.Symbol;
+  readonly resolvedPath: string;
+}
+
+/** An export with an instance. */
+interface ExportPlace {
+  readonly name: string;
+  /** For a variable, which is then found without a question. */
+  readonly at?: VariablePlace;
+}
+
+/**
+ * Could the declarations of `symbol` give an instance? A variable is one, or a value in a namespace,
+ * a function with a tag, or a companion that a type derives. Only the text of their files is read.
+ */
+function mayGiveInstances(symbol: ts.Symbol): boolean {
+  const { Variable, ValueModule, Type, Namespace } = ts.SymbolFlags;
+  if (symbol.flags & (Variable | ValueModule) || mayMakeInstances(symbol)) return true;
+  return (symbol.flags & (Type | Namespace)) !== 0 && declaringFiles(symbol).some(mayDerive);
+}
+
+/** Could `symbol` be a generic instance, a function with an `@impl` tag? */
+export const mayMakeInstances = (symbol: ts.Symbol): boolean =>
+  (symbol.flags & ts.SymbolFlags.Function) !== 0 &&
+  declaringFiles(symbol).some((file) => mayHaveTag(file, "@impl"));
+
+/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
+const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+
+/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
+const mayDerive = (file: ts.SourceFile): boolean =>
+  !file.isDeclarationFile ||
+  getOrCreateWeak(
+    filesThatMayDerive,
+    file,
+    () =>
+      mayHaveTag(file, "@derive") ||
+      mayHaveTag(file, "@deriving") ||
+      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+  );
+
+/** For a symbol that stands for a variable and nothing else. */
+function placeOfVariable(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol
+): VariablePlace | undefined {
+  const isAlias = symbol.flags & ts.SymbolFlags.Alias;
+  const { declarations = [] } = isAlias ? typeChecker.getAliasedSymbol(symbol) : symbol;
+  const [decl, other] = declarations;
+  if (other || !ts.isVariableDeclaration(decl) || !ts.isVariableStatement(decl.parent.parent)) {
+    return undefined;
+  }
+  const statement = decl.parent.parent;
+  if (!ts.isSourceFile(statement.parent)) return undefined;
+  return {
+    fileName: statement.parent.fileName,
+    statement: statement.parent.statements.indexOf(statement),
+    declaration: statement.declarationList.declarations.indexOf(decl),
+  };
+}
+
+function variableAt(
+  program: ts.Program | undefined,
+  { fileName, statement, declaration }: VariablePlace
+): ts.VariableDeclaration | undefined {
+  const found = program?.getSourceFile(fileName)?.statements[statement];
+  return found && ts.isVariableStatement(found)
+    ? found.declarationList.declarations[declaration]
+    : undefined;
+}
 
 /**
  * Result of scanning a module export for typeclass instance information.
@@ -114,15 +198,6 @@ export interface ScannedInstance {
    * identity, not by the names they were reached by.
    */
   origin?: ts.Node;
-}
-
-/** What the checker says of the names that modules export: see {@link InstanceScanner}'s `reexports`. */
-interface Reexports {
-  /** What each alias stands for. */
-  readonly targets: WeakMap<ts.Symbol, ts.Symbol>;
-  /** What the modules that re-exports name export, by name. */
-  readonly exportsByName: WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>;
-  readonly modulesNamed: WeakMap<ts.Node, ts.Symbol>;
 }
 
 type MemberTypes = Pick<ScannedInstance, "forType" | "tagArguments">;
@@ -365,12 +440,14 @@ export class InstanceScanner {
   /** The current scan's checker, which every scan is given. */
   private scanChecker: ts.TypeChecker | undefined;
 
+  private failures = 0;
   private checkerFailed = (
     node: ts.Node,
     error: unknown,
     what: string,
     kind: "checker" | "unresolved" = "checker"
   ): void => {
+    this.failures++;
     const byNode = getOrCreateWeak(
       this.reportedFailures,
       this.scanChecker!,
@@ -493,26 +570,66 @@ export class InstanceScanner {
     const cached = cache.get(resolvedPath);
     if (cached) return cached;
 
-    const results: ScannedInstance[] = [];
+    // After an edit elsewhere, only the exports that something was found for are looked at.
+    const kept = notedFor<readonly ExportPlace[]>(program)("exports with instances", resolvedPath);
+    const module = { typeChecker, moduleSymbol, resolvedPath };
+    const results = kept.last
+      ? this.scanKept(module, kept.last, program)
+      : this.scanAll(module, (found) => (kept.last = found));
+    cache.set(resolvedPath, results);
+    return results;
+  }
 
-    let exports: ts.Symbol[];
+  private scanKept(
+    module: ScannedModule,
+    places: readonly ExportPlace[],
+    program: ts.Program | undefined
+  ): ScannedInstance[] {
+    const { typeChecker, moduleSymbol, resolvedPath } = module;
+    return places.flatMap(({ name, at }) => {
+      const variable = at && variableAt(program, at);
+      if (variable) return this.scanDeclaration(typeChecker, variable, name, resolvedPath);
+      const symbol = this.askExports(module, () =>
+        typeChecker.tryGetMemberInModuleExports(name, moduleSymbol)
+      );
+      return symbol ? this.scanExport(typeChecker, symbol, resolvedPath) : [];
+    });
+  }
+
+  /** `keep` is told the exports with an instance, and those that the checker failed on. */
+  private scanAll(
+    module: ScannedModule,
+    keep: (found: readonly ExportPlace[]) => void
+  ): ScannedInstance[] {
+    const { typeChecker, moduleSymbol, resolvedPath } = module;
+    const exports = this.askExports(module, () => typeChecker.getExportsOfModule(moduleSymbol));
+    if (!exports) return [];
+    const found: ExportPlace[] = [];
+    const results = exports.flatMap((symbol) => {
+      const { failures } = this;
+      const instances = this.scanExport(typeChecker, symbol, resolvedPath);
+      if (this.failures !== failures) found.push({ name: symbol.name });
+      else if (instances.length > 0) {
+        found.push({ name: symbol.name, at: placeOfVariable(typeChecker, symbol) });
+      }
+      return instances;
+    });
+    keep(found);
+    return results;
+  }
+
+  private askExports<T>(
+    { moduleSymbol, resolvedPath }: ScannedModule,
+    ask: () => T
+  ): T | undefined {
     try {
-      exports = typeChecker.getExportsOfModule(moduleSymbol);
+      return ask();
     } catch (error) {
       const decl = moduleSymbol?.declarations?.[0];
       if (decl) this.checkerFailed(decl, error, "the exports of this module");
       else console.warn(`[typesugar] instance scan skipped ${resolvedPath}: ${error}`);
-      cache.set(resolvedPath, []);
-      return [];
+      return undefined;
     }
-
-    for (const sym of exports) {
-      const instances = this.scanExport(typeChecker, sym, resolvedPath);
-      results.push(...instances);
-    }
-
-    cache.set(resolvedPath, results);
-    return results;
   }
 
   /**
@@ -558,13 +675,11 @@ export class InstanceScanner {
     const walk = (mod: ts.Symbol, prefix: string, depth: number): void => {
       for (const sym of typeChecker.getExportsOfModule(mod)) {
         if (!(sym.flags & ts.SymbolFlags.Alias)) continue;
-        const specifier = exportSpecifierOf(this.reexported(typeChecker, sym));
-        if (specifier && exportedOfItsFile(specifier)) continue;
-        const target = this.targetOf(typeChecker, sym);
+        const target = typeChecker.getAliasedSymbol(sym);
         // `export * as Ns from "..."`: the alias's target is a module (its
         // declaration is the source file), not a value or a type.
         if (!(target.flags & ts.SymbolFlags.ValueModule)) continue;
-        if (!target.declarations?.some(ts.isSourceFile) || visited.has(target)) continue;
+        if (!fileOfModule(target) || visited.has(target)) continue;
         visited.add(target);
         const path = `${prefix}${sym.getName()}.`;
         for (const member of typeChecker.getExportsOfModule(target)) {
@@ -641,57 +756,6 @@ export class InstanceScanner {
   }
 
   /**
-   * By checker, as these are its answers: a program made from the last one keeps the nodes and
-   * symbols of a file that didn't change, and those can lead to another declaration then.
-   */
-  private reexports = new WeakMap<ts.TypeChecker, Reexports>();
-
-  private reexportsOf(checker: ts.TypeChecker): Reexports {
-    return getOrCreateWeak(this.reexports, checker, () => ({
-      targets: new WeakMap(),
-      exportsByName: new WeakMap(),
-      modulesNamed: new WeakMap(),
-    }));
-  }
-
-  private targetOf(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
-    const end = this.reexported(checker, alias);
-    if (!(end.flags & ts.SymbolFlags.Alias)) return end;
-    const { targets } = this.reexportsOf(checker);
-    return getOrCreateWeak(targets, end, () => checker.getAliasedSymbol(end));
-  }
-
-  /**
-   * What `alias` stands for, as far as `export { … } from "…"` says: something
-   * that a module declares, or another alias. It is read from the exports of the
-   * modules named, so a package that exports hundreds of names takes a question
-   * to the checker for each module, not for each name.
-   */
-  private reexported(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
-    const { exportsByName, modulesNamed } = this.reexportsOf(checker);
-    const seen = new Set<ts.Symbol>();
-    let end = alias;
-    while (end.flags & ts.SymbolFlags.Alias) {
-      const specifier = exportSpecifierOf(end);
-      const from = specifier?.parent.parent.moduleSpecifier;
-      if (!specifier || !from) return end;
-      if (seen.has(end)) return alias; // They go round: the checker says what that is.
-      seen.add(end);
-      const module = modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
-      if (!module) return end;
-      modulesNamed.set(from, module);
-      const named = getOrCreateWeak(
-        exportsByName,
-        module,
-        () => new Map(checker.getExportsOfModule(module).map((e) => [e.name, e]))
-      ).get(nameExported(specifier));
-      if (!named) return end;
-      end = named;
-    }
-    return end;
-  }
-
-  /**
    * Scan a single exported symbol for instance annotations.
    * Follows re-exports to find the original declaration with JSDoc tags.
    */
@@ -705,14 +769,9 @@ export class InstanceScanner {
 
     // Follow aliased symbols (re-exports) to their original declarations
     let resolvedSym = sym;
-    let declarations: readonly ts.Declaration[] | undefined;
     if (resolvedSym.flags & ts.SymbolFlags.Alias) {
       try {
-        const specifier = exportSpecifierOf(this.reexported(typeChecker, sym));
-        declarations = specifier && exportedOfItsFile(specifier);
-        // A type or a namespace can have more declarations, in other files.
-        if (!declarations?.every(isFunctionOrVariable)) declarations = undefined;
-        if (!declarations) resolvedSym = this.targetOf(typeChecker, sym);
+        resolvedSym = typeChecker.getAliasedSymbol(resolvedSym);
       } catch (error) {
         // Can't resolve alias — use original symbol
         const decl = sym.declarations?.[0];
@@ -721,7 +780,10 @@ export class InstanceScanner {
       }
     }
 
-    declarations ??= resolvedSym.getDeclarations();
+    // The declarations of anything else aren't read, for which their file may have to be parsed
+    // (PEP-072).
+    if (!mayGiveInstances(resolvedSym)) return results;
+    const declarations = resolvedSym.getDeclarations();
     if (!declarations || declarations.length === 0) return results;
 
     for (const decl of declarations) {
@@ -1273,47 +1335,6 @@ export function appliedName(
       : undefined;
   const { typeArguments = [] } = type as ts.NodeWithTypeArguments;
   return typeName && { typeName, typeArguments };
-}
-
-/** `alias` as a name in `export { … }`, if that is all it is. */
-function exportSpecifierOf({ declarations }: ts.Symbol): ts.ExportSpecifier | undefined {
-  const [only] = declarations ?? [];
-  return declarations?.length === 1 && ts.isExportSpecifier(only) ? only : undefined;
-}
-
-/** The name that `export { a as b }` takes from where it exports: `a`. */
-function nameExported({ propertyName, name }: ts.ExportSpecifier): string {
-  return (propertyName ?? name).text;
-}
-
-const declaredIn = new WeakMap<ts.SourceFile, ReadonlyMap<string, readonly ts.Declaration[]>>();
-
-function isFunctionOrVariable(decl: ts.Declaration): boolean {
-  return ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl);
-}
-
-/**
- * What the file itself declares by the name that `export { … }` exports, as a
- * bundled `.d.ts` exports all it has. Read from the file, without the checker.
- * Undefined for an import.
- */
-function exportedOfItsFile(specifier: ts.ExportSpecifier): readonly ts.Declaration[] | undefined {
-  const statement = specifier.parent.parent;
-  if (statement.moduleSpecifier || !ts.isSourceFile(statement.parent)) return undefined;
-  const file = statement.parent;
-  return getOrCreateWeak(declaredIn, file, () => {
-    const byName = new Map<string, ts.Declaration[]>();
-    const add = (name: ts.Node | undefined, decl: ts.Declaration): void => {
-      if (name && ts.isIdentifier(name)) {
-        byName.set(name.text, [...(byName.get(name.text) ?? []), decl]);
-      }
-    };
-    for (const s of file.statements) {
-      if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => add(d.name, d));
-      else if (ts.isDeclarationStatement(s) && !ts.isImportEqualsDeclaration(s)) add(s.name, s);
-    }
-    return byName;
-  }).get(nameExported(specifier));
 }
 
 type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;

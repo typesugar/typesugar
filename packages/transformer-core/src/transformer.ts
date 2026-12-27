@@ -2140,7 +2140,6 @@ class MacroTransformer {
           macroName = node.expression.name.text;
           identNode = node.expression.name;
         } else {
-          if (this.isMissingMemberOfValue(node.expression)) return undefined;
           macroName = node.expression.name.text;
           identNode = node.expression;
         }
@@ -2447,35 +2446,6 @@ class MacroTransformer {
     }
   }
 
-  /**
-   * `value.name(...)` where `value` is a value (not a namespace or module
-   * import) whose type has no member `name`: never a macro call. The checker
-   * has no symbol for a missing member, and macro resolution then falls back
-   * to the NAME, so with `match` imported, `shape.match({...})` was expanded
-   * as the `match` macro with `shape.match(...)` as its call (neverthrow case
-   * study F12). Left alone, the call is an extension call or the checker's
-   * "property does not exist". A namespace receiver (`std.match(x)`) and a
-   * receiver the checker can't see keep the name-based resolution.
-   */
-  private isMissingMemberOfValue(access: ts.PropertyAccessExpression): boolean {
-    if (isSyntheticNode(access) || !isNodeInProgram(this.ctx.program, access)) return false;
-    const checker = this.ctx.typeChecker;
-    try {
-      if (checker.getSymbolAtLocation(access)) return false;
-      let receiver = checker.getSymbolAtLocation(access.expression);
-      if (!receiver) return false;
-      if (receiver.flags & ts.SymbolFlags.Alias) receiver = checker.getAliasedSymbol(receiver);
-      return (receiver.flags & ts.SymbolFlags.Module) === 0;
-    } catch (error) {
-      this.ctx.reportWarning(
-        access,
-        `typesugar could not check whether '.${access.name.text}' is a member of its receiver ` +
-          `(${error}); resolving it as a macro by name.`
-      );
-      return false;
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // Chain macro expansion (fluent API support, e.g. match(x).case().then().else())
   // ---------------------------------------------------------------------------
@@ -2525,10 +2495,6 @@ class MacroTransformer {
       ts.isPropertyAccessExpression(rootCallee) &&
       ts.isIdentifier(rootCallee.expression)
     ) {
-      // `value.match(...)` on a value without that member is an extension
-      // call, never a chain root resolved by name (as in
-      // tryExpandExpressionMacro).
-      if (this.isMissingMemberOfValue(rootCallee)) return undefined;
       macroName = rootCallee.name.text;
     } else {
       return undefined;
