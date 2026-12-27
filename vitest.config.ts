@@ -8,13 +8,13 @@ import { oldBuilds } from "./scripts/source-stamp.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // CI tests the build of the same run.
-const old = process.env.CI ? [] : oldBuilds();
+const old = process.env.CI ? [] : oldBuilds(__dirname);
 const stopOnOldBuild = path.resolve(__dirname, "scripts/stop-on-old-build.mjs");
 if (old.length > 0) {
   // The test processes and the ones they start inherit this.
-  process.env.OLD_BUILDS = old.join(",");
+  process.env.OLD_BUILDS = old.join(path.delimiter);
   console.warn(
-    `Older than their source, run \`pnpm build\`: ${old.map((name) => `packages/${name}`).join(", ")}`
+    `Older than their source, run \`pnpm build\`: ${old.map((dir) => path.basename(dir)).join(", ")}`
   );
 }
 
@@ -111,10 +111,7 @@ export default defineConfig({
       forks: {
         maxForks: 2,
         minForks: 1,
-        execArgv: [
-          "--max-old-space-size=2048",
-          ...(old.length > 0 ? ["--import", pathToFileURL(stopOnOldBuild).href] : []),
-        ],
+        execArgv: ["--max-old-space-size=2048"],
       },
     },
 

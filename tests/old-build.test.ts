@@ -4,46 +4,59 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { sourceStamp } from "../scripts/source-stamp.mjs";
+import { oldBuilds, sourceStamp, writeStamp } from "../scripts/source-stamp.mjs";
 
 let root: string;
-const write = (name: string, text: string): string => {
-  const file = path.join(root, name);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-  return file;
+const at = (name: string) => path.join(root, "packages", name);
+const write = (name: string, text: string): void => {
+  fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+  fs.writeFileSync(at(name), text);
 };
+const old = () => oldBuilds(root).map((dir: string) => path.basename(dir));
 
+/** Packages `a` and `b`, both built. */
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-old-build-"));
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-old-build-")));
+  spawnSync("git", ["init", "-q"], { cwd: root });
+  fs.writeFileSync(path.join(root, ".gitignore"), "dist/\n.DS_Store\n");
+  for (const name of ["a", "b"]) {
+    write(`${name}/tsup.config.ts`, "export default {};\n");
+    write(`${name}/src/index.ts`, "export const x = 1;\n");
+    write(`${name}/dist/index.mjs`, `console.log("${name} ran");\n`);
+    write(`${name}/dist/index.cjs`, `console.log("${name} ran");\n`);
+    writeStamp(at(name), sourceStamp(at(name)));
+  }
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-describe("the stamp of a package's sources", () => {
-  let source: string;
-  const stamp = () => sourceStamp(path.join(root, "packages/a"));
-  beforeEach(() => {
-    write("packages/a/tsup.config.ts", "export default {};\n");
-    source = write("packages/a/src/index.ts", "export const a = 1;\n");
+describe("a build is old", () => {
+  it.each([
+    ["the text of a source", () => write("a/src/index.ts", "export const x = 2;\n")],
+    ["a source's name", () => fs.renameSync(at("a/src/index.ts"), at("a/src/other.ts"))],
+    ["the build's settings", () => write("a/tsup.config.ts", "export default { dts: true };\n")],
+  ])("after a change of %s, until that is undone", (_, change) => {
+    expect(old()).toEqual([]);
+    const text = fs.readFileSync(at("a/src/index.ts"), "utf-8");
+    change();
+    expect(old()).toEqual(["a"]);
+    fs.rmSync(at("a/src/other.ts"), { force: true });
+    write("a/src/index.ts", text);
+    write("a/tsup.config.ts", "export default {};\n");
+    expect(old()).toEqual([]);
   });
 
-  it("changes with their text, their names and the build's settings", () => {
-    const stamps = [stamp()];
-    write("packages/a/src/index.ts", "export const a = 2;\n");
-    stamps.push(stamp());
-    fs.renameSync(source, path.join(root, "packages/a/src/other.ts"));
-    stamps.push(stamp());
-    write("packages/a/tsup.config.ts", "export default { dts: true };\n");
-    stamps.push(stamp());
-    expect(new Set(stamps).size).toBe(4);
+  it("not after a change of a file's time, a test or a file that git ignores", () => {
+    fs.utimesSync(at("a/src/index.ts"), new Date(0), new Date(0));
+    write("a/src/index.test.ts", "");
+    write("a/src/__tests__/helper.ts", "");
+    write("a/src/.DS_Store", "");
+    expect(old()).toEqual([]);
   });
 
-  it("stays when only a file's time or a test changes", () => {
-    const before = stamp();
-    fs.utimesSync(source, new Date(0), new Date(0));
-    write("packages/a/src/index.test.ts", "");
-    write("packages/a/src/__tests__/helper.ts", "");
-    expect(stamp()).toBe(before);
+  it("not when it says nothing of its sources, as after a build that tsup watches", () => {
+    write("a/src/index.ts", "export const x = 2;\n");
+    fs.rmSync(at("a/dist/source-stamp"));
+    expect(old()).toEqual([]);
   });
 });
 
@@ -53,19 +66,17 @@ describe("a process that loads an old build", () => {
     spawnSync(process.execPath, ["--import", hook, "--input-type=module", "-e", code], {
       cwd: root,
       encoding: "utf-8",
-      env: { ...process.env, OLD_BUILDS: "a" },
+      env: { ...process.env, OLD_BUILDS: at("a") },
     });
-  beforeEach(() => {
-    write("packages/a/dist/index.mjs", "console.log('a ran');\n");
-    write("packages/a/dist/index.cjs", "console.log('a ran');\n");
-    write("packages/b/dist/index.mjs", "console.log('b ran');\n");
-  });
+  const importOf = (name: string) => `await import("./packages/${name}/dist/index.mjs");`;
+  beforeEach(() => write("a/src/index.ts", "export const x = 2;\n"));
 
   it.each([
-    ["import", `await import("./packages/a/dist/index.mjs");`],
+    ["import", importOf("a")],
     [
       "require",
-      `import { createRequire } from "node:module"; createRequire(process.cwd() + "/x.js")("./packages/a/dist/index.cjs");`,
+      `import { createRequire } from "node:module";
+       createRequire(process.cwd() + "/x.js")("./packages/a/dist/index.cjs");`,
     ],
   ])("stops, with %s", (_, code) => {
     const { status, stdout, stderr } = run(code);
@@ -75,6 +86,11 @@ describe("a process that loads an old build", () => {
   });
 
   it("loads the other packages", () => {
-    expect(run(`await import("./packages/b/dist/index.mjs");`).stdout).toBe("b ran\n");
+    expect(run(importOf("b")).stdout).toBe("b ran\n");
+  });
+
+  it("goes on when the package was built meanwhile", () => {
+    writeStamp(at("a"), sourceStamp(at("a")));
+    expect(run(importOf("a")).stdout).toBe("a ran\n");
   });
 });

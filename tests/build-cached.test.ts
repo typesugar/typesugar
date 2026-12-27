@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { oldBuilds } from "../scripts/source-stamp.mjs";
 
 const scripts = path.resolve(__dirname, "../scripts");
 let home: string;
@@ -66,27 +67,19 @@ describe("the build cache that checkouts share", () => {
   afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
   it("a build says which sources it had, also from the cache, but not in CI", () => {
-    const oldBuilds = (name: string) =>
-      spawnSync(
-        process.execPath,
-        [
-          "--input-type=module",
-          "-e",
-          'import { oldBuilds } from "./scripts/source-stamp.mjs"; console.log(oldBuilds().join());',
-        ],
-        { cwd: path.join(home, name), encoding: "utf-8" }
-      ).stdout.trim();
+    const old = (name: string) =>
+      oldBuilds(path.join(home, name)).map((dir: string) => path.basename(dir));
     for (const name of ["a", "b"]) {
       write(name, "packages/lib/src/index.ts", "one");
       expect(build(name, "lib").status).toBe(0);
-      expect(oldBuilds(name)).toBe("");
+      expect(old(name)).toEqual([]);
       write(name, "packages/lib/src/index.ts", "two");
-      expect(oldBuilds(name)).toBe("lib");
+      expect(old(name)).toEqual(["lib"]);
     }
     expect(runs("b", "lib")).toBe(0);
     expect(build("a", "lib", { CI: "true" }).status).toBe(0);
     write("a", "packages/lib/src/index.ts", "three");
-    expect(oldBuilds("a")).toBe("");
+    expect(old("a")).toEqual([]);
   });
 
   it("a second checkout with the same files doesn't build", () => {
