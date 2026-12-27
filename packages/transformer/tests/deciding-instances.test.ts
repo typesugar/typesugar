@@ -894,6 +894,16 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       "pushed(); function pushed() { const xs = []; xs.push(first(nums)); return kind(new Box(xs[0]!)); }",
       "two(); function two() { const xs = []; xs.push(first(nums)); xs.push(next(ctx, new Box(xs[0]!))); return kind(new Box(xs[1]!)); }",
       "late(); function late() { let xs; xs = []; xs[0] = first(nums); xs[1] = next(ctx, new Box(xs[0]!)); return kind(new Box(xs[1]!)); }",
+      ...[
+        "const xs = ([]);",
+        "let xs = null; xs = [];",
+        "let xs = undefined; xs = [];",
+        "for (let xs = [], i = 0; ; i++)",
+      ].map(
+        (start) =>
+          `two(); function two() { ${start} { xs.push(first(nums)); xs.push(next(ctx, new Box(xs[0]!))); return kind(new Box(xs[1]!)); } }`
+      ),
+      "nested(); function nested() { { var xs = []; } xs.push(first(nums)); { xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!)); }",
       "byHand(); function byHand() { const xs = []; xs.push(first(nums, arrFirst())); xs.push(next(ctx, new Box(xs[0]!), nextNum)); return kind(new Box(xs[1]!)); }",
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",

@@ -64,7 +64,6 @@ import {
   isMethodCall,
   localExtensionDeclarations,
   mayRunImplicit,
-  writtenArguments,
   type MethodCall,
   operatorActivation,
   type Receiver,
@@ -213,7 +212,7 @@ export class FunctionCalls {
     const searches: FileSearch[] = [];
     const files = program.getSourceFiles().filter(this.isProjectFile);
     // Before anything else is asked: a file can have the type of another one's function.
-    for (const file of files) resolveInOrder(program.getTypeChecker(), file);
+    files.filter(filesThatMayAsk(program)).forEach((file) => resolveInOrder(program, file));
     for (const file of files) {
       let known = this.files.get(file.fileName);
       // Another text than it was given: the file was saved in between.
@@ -614,42 +613,66 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
 }
 
 /**
- * Has TypeScript work out the calls around a variable that gets its type from what is put in it, in
- * their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
+ * Has TypeScript work out the calls that go with a variable which gets its type from what is put in it,
+ * in their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
  * says nothing, if it is asked about the second call before it knows the first.
  */
-function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
-  for (const call of callsAroundUntyped(file)) checker.getResolvedSignature(call);
+function resolveInOrder(program: ts.Program, file: ts.SourceFile): void {
+  const checker = program.getTypeChecker();
+  for (const call of callsWithUntyped(file)) checker.getResolvedSignature(call);
 }
 
-const aroundUntyped = new WeakMap<ts.SourceFile, readonly ts.CallLikeExpression[]>();
+const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
 
-/** The calls in the blocks that declare such a variable: `const xs = []`, or `let xs`. */
-function callsAroundUntyped(file: ts.SourceFile): readonly ts.CallLikeExpression[] {
-  let calls = aroundUntyped.get(file);
+/** The calls in the statements that use such a variable. */
+function callsWithUntyped(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
+  let calls = withUntyped.get(file);
   if (!calls) {
-    const blocks = new Set<ts.Node>();
+    /** The names of the variables, by the function that they are in. */
+    const names = new Map<ts.Node, Set<string>>();
     forEachDescendant(file, (node) => {
-      if (ts.isVariableStatement(node) && node.declarationList.declarations.some(isUntyped)) {
-        blocks.add(node.parent);
-      }
+      if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
+      const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
+      names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
     });
+    const statements = new Set<ts.Node>();
+    for (const [around, own] of names) {
+      forEachWithin(around, (node) => {
+        if (ts.isIdentifier(node) && own.has(node.text)) {
+          statements.add(ts.findAncestor(node, ts.isStatement) ?? around);
+        }
+      });
+    }
     const found = new Set<ts.CallLikeExpression>();
-    for (const block of blocks) {
-      forEachDescendant(block, (node) => {
-        // A function in it doesn't change what the variable holds here.
-        if (node !== block && ts.isFunctionLike(node)) return false;
+    for (const statement of statements) {
+      forEachWithin(statement, (node) => {
         if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
       });
     }
-    aroundUntyped.set(file, (calls = [...found]));
+    withUntyped.set(file, (calls = found));
   }
   return calls;
 }
 
-function isUntyped({ name, type, initializer: value }: ts.VariableDeclaration): boolean {
-  if (type || !ts.isIdentifier(name)) return false;
-  return !value || (ts.isArrayLiteralExpression(value) && value.elements.length === 0);
+/** Calls `fn` for what is in `root`, but not in a function there: that doesn't change what a variable holds here. */
+function forEachWithin(root: ts.Node, fn: (node: ts.Node) => void): void {
+  forEachDescendant(root, (node) => {
+    if (node !== root && ts.isFunctionLike(node)) return false;
+    fn(node);
+  });
+}
+
+/** Does TypeScript give the variable the type of what is put in it, as for `const xs = []` and `let x`? */
+function isUntyped({ name, type, initializer, parent }: ts.VariableDeclaration): boolean {
+  if (type || !ts.isIdentifier(name) || !ts.isVariableDeclarationList(parent)) return false;
+  let value = initializer;
+  while (value && ts.isParenthesizedExpression(value)) value = value.expression;
+  if (!value) return !ts.isForInStatement(parent.parent) && !ts.isForOfStatement(parent.parent);
+  return (
+    value.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(value) && value.text === "undefined") ||
+    (ts.isArrayLiteralExpression(value) && value.elements.length === 0)
+  );
 }
 
 const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();

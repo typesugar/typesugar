@@ -176,12 +176,13 @@ function decidingTypeParameters(
       checker.getDefaultFromTypeParameter(parameter),
     ]),
   ].map((types) => types.flatMap(parametersIn));
-  for (let size = -1; size !== deciding.size; ) {
+  let size: number;
+  do {
     size = deciding.size;
     for (const group of linked) {
       if (group.some((one) => deciding.has(one))) group.forEach((one) => deciding.add(one));
     }
-  }
+  } while (deciding.size > size);
   const result = isAll ? deciding : undefined;
   decidingOf.set(signature, result);
   return result;
