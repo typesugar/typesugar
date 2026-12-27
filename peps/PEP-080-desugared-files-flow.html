@@ -14,12 +14,9 @@
         --box-border: #c9ced4;
         --sel: #2f6fb3;
         --today: #eef1f4;
-        --w1: #fdf0d8;
         --w2: #e3f0e6;
         --w3: #e2ecf8;
         --w4: #efe5f6;
-        --w5: #f8e3e3;
-        --w6: #dff2f1;
         --panel: #ffffff;
       }
       @media (prefers-color-scheme: dark) {
@@ -32,12 +29,9 @@
           --box-border: #3b4148;
           --sel: #6ea8e6;
           --today: #262a2f;
-          --w1: #3a3020;
           --w2: #1f3324;
           --w3: #1e2c3d;
           --w4: #2f2438;
-          --w5: #3a2424;
-          --w6: #1d3634;
           --panel: #1f2226;
         }
       }
@@ -50,12 +44,9 @@
         --box-border: #3b4148;
         --sel: #6ea8e6;
         --today: #262a2f;
-        --w1: #3a3020;
         --w2: #1f3324;
         --w3: #1e2c3d;
         --w4: #2f2438;
-        --w5: #3a2424;
-        --w6: #1d3634;
         --panel: #1f2226;
       }
       * {
@@ -219,10 +210,10 @@
   </head>
   <body>
     <header>
-      <h1>PEP-080: from a function value to a file that works without typesugar</h1>
+      <h1>PEP-080: from a library's functions to a file that works without typesugar</h1>
       <p>
-        How <code>topoSort</code> gets its instances when it is exported from
-        <code>@typesugar/graph/0</code>. Click a box to compare today with the proposal.
+        How <code>topoSort</code> gets from the library into any TypeScript project. Click a box to
+        compare today with the proposal.
       </p>
       <div class="legend">
         <span style="background: var(--today)">Today</span
@@ -235,7 +226,7 @@
       <svg
         viewBox="0 0 870 600"
         role="img"
-        aria-label="Flow from a function used as a value, through the function that typesugar writes for it, to a published file and its check"
+        aria-label="Flow from the file that the author writes, through the two checks, to the project that uses it"
       >
         <defs>
           <marker
@@ -259,159 +250,156 @@
     <script>
       const N = [
         {
-          id: "value",
+          id: "file",
           x: 250,
           y: 20,
           w: 320,
           h: 54,
           fill: "--today",
-          title: "A function used as a value",
-          tag: "const topoSort: (g: Graph) => … = algorithms.topoSort",
+          title: "The author writes 0.ts",
+          tag: "topoSort = (g: Graph) => algorithms.topoSort(g)",
           wave: "Input",
-          today:
-            "Accepted without a word, and throws when it is called. In <code>map(labelOf)</code> it is TS2345. PEP-076's Wave 4 makes the others an error, TS9018.",
-          prop: "Gets its instances, as a call does (Wave 1).",
-          inputs: "Your source, as you wrote it.",
-          outputs: "Each name with an <code>Implicit&lt;…&gt;</code> parameter that isn't called.",
-          decisions:
-            "D1: wherever the type of the place is known, <code>map(labelOf)</code> included.",
+          today: "Can be written like this once PEP-076's Wave 3 is in.",
+          prop: 'The same, and the file starts with <code>import "@typesugar/core/0"</code>, or <code>"typesugar/0"</code>.',
+          inputs: "The library's functions, which work for many types.",
+          outputs: "A function for the types that this entry is for.",
+          decisions: "The path of the entry is the library's choice. We suggest <code>/0</code>.",
           checks:
-            "A file that can see no function with such a parameter isn't searched, so it takes as long as before.",
+            "The import fails a build without typesugar, as <code>typesugar/required</code> does.",
         },
         {
-          id: "place",
+          id: "call",
           x: 250,
           y: 120,
           w: 320,
           h: 54,
-          fill: "--w2",
-          title: "Has the place a type without the instance?",
-          tag: "(g: Graph) => …",
-          wave: "New in Wave 1 (M)",
-          today: "Nobody asks.",
-          prop: "TypeScript says what type the place has: of a variable, an argument, a result, <code>as F</code>.",
-          inputs: "The types that TypeScript has so far.",
-          outputs: "The parameters that the function gets there.",
-          decisions:
-            "Left alone in <code>const own = labelOf</code>, and where the type has the parameter too: the calls are filled in.",
-          checks: "A test that runs the output, for each row of the PEP's table of places.",
+          fill: "--w4",
+          title: "typesugar fills in the calls",
+          tag: "algorithms.topoSort(g, graphLike(), eqString, …)",
+          wave: "PEP-076, Wave 3",
+          today: "The same.",
+          prop: "No change. There is no second way to find an instance.",
+          inputs: "The calls in the file.",
+          outputs: "The instances in each call, or the error that a call gives: TS9001.",
+          decisions: "None here.",
+          checks: "PEP-076's own tests.",
         },
         {
-          id: "write",
+          id: "lost",
           x: 250,
           y: 220,
           w: 320,
           h: 54,
           fill: "--w2",
-          title: "Write a function that calls it",
-          tag: "(g) => algorithms.topoSort(g)",
+          title: "Does a value lose an instance?",
+          tag: "const api: { label: F } = table",
           wave: "New in Wave 1 (M)",
-          today: "You write it by hand, once you know that you have to.",
-          prop: "Written into the text that TypeScript checks, before it works out the types.",
-          inputs: "The parameters that both the place and the function have.",
-          outputs: "An ordinary call, inside a function.",
-          decisions:
-            "What stands before the dot is read once. Each use makes a new function, which matters for <code>removeEventListener</code>.",
+          today:
+            "PEP-076's Wave 4 sees it where the function is named. Inside another value it is lost without a word, and a call throws.",
+          prop: "typesugar compares the type of a value with that of its place, members included.",
+          inputs: "Each value in a place with a type. In every file, not only in desugared ones.",
+          outputs: "Nothing, or TS9018.",
+          decisions: "D1: an error with a fix, or a function that typesugar writes when it builds.",
           checks:
-            "<code>map(fmt)</code> with an optional second parameter, <code>getApi().labelOf</code>, an async and a generic place.",
+            "<code>const own = labelOf</code> and <code>satisfies</code> lose nothing, and stay as they are.",
         },
         {
-          id: "call",
+          id: "exports",
           x: 250,
           y: 320,
           w: 320,
           h: 54,
-          fill: "--w4",
-          title: "Fill in the call inside",
-          tag: "algorithms.topoSort(g, graphLike, eqString, …)",
-          wave: "PEP-076, Waves 3 and 4",
-          today: "Done for calls that you write yourself.",
-          prop: "The same. There is no second way to find an instance.",
-          inputs: "The call, and the instances that the file imports.",
-          outputs: "The instances in the call, or the error that the call would give: TS9001.",
-          decisions: "None here: best match, then nearest, otherwise an error (PEP-073).",
-          checks: "PEP-076's own tests.",
+          fill: "--w3",
+          title: "Does an export still need typesugar?",
+          tag: "export { labelOf } from …",
+          wave: "New in Wave 2 (M)",
+          today: "Nobody asks. It builds, and throws at the user.",
+          prop: "typesugar looks at the type of each export, and at what a user gets from it.",
+          inputs: "The exports of the desugared file, also those that it only passes on.",
+          outputs: "Nothing, or an error for each export.",
+          decisions:
+            "D2: an <code>@opaque</code> value, such as an <code>Option</code>, is an error too.",
+          checks: "A test for each row of the PEP's table, from a file and from a package.",
         },
         {
-          id: "check",
+          id: "built",
           x: 250,
           y: 420,
           w: 320,
           h: 54,
           fill: "--today",
-          title: "TypeScript checks, and the file is built",
+          title: "The file is built",
           tag: "0.js and 0.d.ts",
           wave: "As today",
-          today: "The <code>.d.ts</code> has what you wrote as the type.",
-          prop: "The same. The type is written out in the file, so every editor shows the right one.",
-          inputs: "The text with the functions and instances in it.",
-          outputs: "JavaScript without typesugar in it, and its types.",
-          decisions: "The path is the library's choice. We suggest <code>/0</code>.",
-          checks:
-            "The path in Node, TypeScript 5.9, 6.0 and 7.1, tsserver, esbuild, Vite and webpack.",
+          today: "Ordinary JavaScript and types.",
+          prop: "The same. The import is taken out of both.",
+          inputs: "A file without errors.",
+          outputs:
+            "<code>topoSort: (g: Graph) => …</code>, with its types written out, so every editor shows the right ones.",
+          decisions: "None.",
+          checks: "The <code>.d.ts</code> names nothing that a user would need typesugar for.",
         },
         {
-          id: "promise",
+          id: "user",
           x: 250,
           y: 520,
           w: 320,
           h: 54,
           fill: "--w3",
-          title: 'import "typesugar/0": is each export free of it?',
-          tag: "no Implicit<…>, no @opaque type, no macro",
-          wave: "New in Wave 2 (M)",
-          today:
-            "Nothing says that an export was forgotten. <code>export { labelOf } from</code> builds, and throws at the user.",
-          prop: "The build fails, and the error names the export and what it still needs.",
-          inputs: "The type of each export as it is published, and what is reached from it.",
-          outputs: "Nothing, or an error for each export.",
-          decisions:
-            "D2: a type that is <code>@opaque</code> is an error too. D3: the import also does what <code>typesugar/required</code> does.",
+          title: "Any TypeScript project uses it",
+          tag: 'import { topoSort } from "@typesugar/graph/0"',
+          wave: "First user in Wave 2",
+          today: "Has to put typesugar in its build to call <code>topoSort(g)</code>.",
+          prop: "Calls it. Its build stays as it is.",
+          inputs:
+            "The published package. npm also installs typesugar's packages, which it depends on.",
+          outputs: "A program that runs.",
+          decisions: "The main entry stays as it is, and works for every graph.",
           checks:
-            "A test for each row of what needs typesugar, passed on from a file and from a package.",
+            "A project that installs graph's packed file, and is built by plain <code>tsc</code>.",
         },
         {
-          id: "alone",
+          id: "fix",
           x: 640,
-          y: 120,
+          y: 220,
           w: 210,
           h: 54,
-          fill: "--today",
-          title: "Leave it as it is",
-          tag: "its calls are filled in",
-          wave: "As today",
-          today:
-            "<code>const own = labelOf; own(1)</code> works: <code>own</code> has the parameter.",
-          prop: "The same.",
-          inputs: "A place without a type, or with one that has the parameter.",
-          outputs: "What you wrote.",
-          decisions: "Rust and Swift refuse this one. For us it is TypeScript that works.",
-          checks: "The call of <code>own</code> gets its instance.",
+          fill: "--w2",
+          title: "TS9018, with a fix",
+          tag: "(a) => labelOf(a)",
+          wave: "New in Wave 1 (M)",
+          today: "PEP-076's Wave 4 says what to write.",
+          prop: "<code>typesugar fix</code> and the editor write it into the source.",
+          inputs: "What the place calls the function with.",
+          outputs: "An ordinary function, with a call that typesugar fills in.",
+          decisions:
+            "Only the error for an overloaded function, one that uses <code>this</code>, and a class.",
+          checks: "Each fix is applied, and its result runs.",
         },
         {
-          id: "user",
+          id: "error",
           x: 640,
-          y: 520,
+          y: 320,
           w: 210,
           h: 54,
           fill: "--w3",
-          title: "Any TypeScript project",
-          tag: "@typesugar/graph/0",
-          wave: "Wave 2 (M)",
-          today: "Has to install the transformer to call <code>topoSort(g)</code>.",
-          prop: 'Imports <code>topoSort</code> from <code>"@typesugar/graph/0"</code>, and calls it.',
-          inputs: "The published package.",
-          outputs: "A program that runs, without typesugar in its build.",
-          decisions: "The main entry stays as it is, and works for every graph.",
-          checks: "A project that is built by plain <code>tsc</code> checks and runs.",
+          title: "The build fails",
+          tag: "and says what to write",
+          wave: "New in Wave 2 (M)",
+          today: "It passes.",
+          prop: "The error names the export, and what its callers would have to pass.",
+          inputs: "An export that still needs typesugar.",
+          outputs: "No file is written with <code>noEmitOnError</code>.",
+          decisions: "None.",
+          checks: "The help fits the case: an instance, an <code>@opaque</code> value, or a macro.",
         },
       ];
       const E = [
-        ["value", "place"],
-        ["place", "write", "yes"],
-        ["write", "call"],
-        ["call", "check"],
-        ["check", "promise"],
+        ["file", "call"],
+        ["call", "lost"],
+        ["lost", "exports", "no"],
+        ["exports", "built", "no"],
+        ["built", "user"],
       ];
       const byId = Object.fromEntries(N.map((n) => [n.id, n]));
       const ns = "http://www.w3.org/2000/svg";
@@ -450,10 +438,10 @@
       const side = (d, dashed) =>
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
-      side("M570,147 H636");
-      label(594, 139, "no");
-      side("M570,547 H636");
-      label(592, 539, "yes");
+      side("M570,247 H636");
+      label(592, 239, "yes");
+      side("M570,347 H636");
+      label(592, 339, "yes");
       const panel = document.getElementById("panel");
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       function show(id) {
@@ -492,7 +480,7 @@
           }
         });
       }
-      show("write");
+      show("lost");
     </script>
   </body>
 </html>
