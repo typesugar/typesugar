@@ -136,10 +136,10 @@ export default defineConfig({ checker: "project" });
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
   the project is on 6 or 7.0, for example.
 
-typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. On a
-machine with more than four cores it also sets `GOMAXPROCS=4`, because more threads cost CPU and save no time here.
-Set either variable yourself to use another value. Both also apply to the check of the expanded code, whatever
-`checker` is.
+typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. It does
+so for the check of the expanded code too, whatever `checker` is. With `"project"`, on a machine with more than
+four cores, it also sets `GOMAXPROCS=4`, because more threads cost CPU and save no time when macros ask.
+Set either variable yourself to use another value.
 
 ### Reading config from code
 

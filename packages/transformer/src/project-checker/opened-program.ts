@@ -46,7 +46,7 @@ export function open(program: ts.Program, kept: Kept): Asked | string {
     return `it needs TypeScript 7.1 or later, and the project has ${typescript}`;
   }
   for (let isAgain = false; ; isAgain = true) {
-    const api = startApi(typescript, path.dirname(configFile));
+    const api = startApi(typescript, path.dirname(configFile), { isAsked: true });
     if (typeof api === "string") return `the project has ${api}`;
     const taken = takeOpened(kept);
     const last = taken?.api === api ? taken : undefined;

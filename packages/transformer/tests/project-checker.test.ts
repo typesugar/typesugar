@@ -517,7 +517,8 @@ export interface User { id: Id; name: string }
       const host = createProjectHost(parsed.options);
       const program = ts.createProgram(parsed.fileNames, parsed.options, host);
       const typescript = runnableTypeScript(configFile);
-      const api = typeof typescript === "string" ? typescript : startApi(typescript, dir);
+      const api =
+        typeof typescript === "string" ? typescript : startApi(typescript, dir, { isAsked: true });
       if (typeof api === "string") throw new Error(api);
       const opened = openProgram(program, configFile, api);
       if (typeof opened === "string") throw new Error(opened);
@@ -533,7 +534,7 @@ export interface User { id: Id; name: string }
     const configFile = path.join(dir, "tsconfig.json");
     const { options, fileNames } = readTsConfig(configFile);
     const api = inProject(configFile, () =>
-      startApi(runnableTypeScript(configFile) as never, dir)
+      startApi(runnableTypeScript(configFile) as never, dir, { isAsked: true })
     ) as Api;
     let last: { program: ts.Program; as: Opened } | undefined;
     const next = (failures = new Failures(api)) =>
@@ -1411,6 +1412,14 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
       open({ "main.ts": "export {};\n" });
       expect(started).toEqual([expected]);
       expect(process.env[name]).toBe(own);
+    });
+
+    it("is only set for a process that macros ask, unless it helps a check too", () => {
+      set(undefined);
+      started = [];
+      const configFile = path.join(makeProject({ "main.ts": "export {};\n" }), "tsconfig.json");
+      expect(projectProgramMaker(configFile)).toBeDefined();
+      expect(started).toEqual([name === "GOGC" ? usual : undefined]);
     });
   });
 });
