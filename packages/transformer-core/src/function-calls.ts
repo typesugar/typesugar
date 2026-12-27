@@ -137,6 +137,8 @@ interface OpenCall {
   readonly isReady: boolean;
   /** Gives it the instances that it needs by the types there are. The `last` time, also for types that aren't known. */
   ask(last?: boolean): void;
+  /** Has the next program ignore what it gives, once, if that can say its own arguments ({@link callsInLoops}). */
+  ignore(): void;
 }
 
 interface FileSearch {
@@ -168,8 +170,9 @@ export class FunctionCalls {
   next(program: ts.Program): Map<ts.SourceFile, WrittenFile> {
     const found = new Map<ts.SourceFile, WrittenFile>();
     const searches = this.searchesIn(program);
-    for (const { calls, search } of searches) calls.start(search);
-    this.findInstances(searches);
+    const isIgnoring = searches.some(({ calls }) => calls.isIgnoring);
+    for (const { calls, search } of searches) calls.start(search, isIgnoring);
+    this.findInstances(searches, isIgnoring);
     for (const { known, calls, search } of searches) {
       const written = calls.finish(search);
       if (!written) continue;
@@ -186,10 +189,11 @@ export class FunctionCalls {
    * own. Where that gives nothing new, the others are asked too, the outer ones first: they can say
    * the parameters of a callback in them. One that was asked too early is asked again at the end.
    */
-  private findInstances(searches: readonly FileSearch[]): void {
+  private findInstances(searches: readonly FileSearch[], isIgnoring: boolean): void {
     const hasChanged = (): boolean => searches.some(({ calls }) => calls.hasChanged);
-    let open = searches.flatMap(({ calls, search }) => calls.openIn(search));
+    let open = searches.flatMap(({ calls, search }) => calls.openIn(search, isIgnoring));
     for (const one of open) if (one.isReady) one.ask();
+    if (!hasChanged()) for (const one of open) one.ignore();
     while (open.length > 0 && !hasChanged()) {
       const nodes = new Set<ts.Node>(open.map(({ node }) => node));
       const [inner, outer] = partition(open, ({ node }) => isInOneOf(nodes, node));
@@ -283,7 +287,7 @@ interface CallInstances {
 interface Doubt {
   /** The call, what it seems to need, and the types that it got its instances by. */
   readonly text: string;
-  /** Takes the instances out, for it to be asked again. That counts as a change unless it `isFree`. */
+  /** Takes the instances out, for it to be asked again, or gives it the others. That counts as a change unless it `isFree`. */
   takeOut(isFree: boolean): void;
 }
 
@@ -316,6 +320,13 @@ class CallsOfFile {
   private readonly instances = new Map<FillableCall, CallInstances>();
   /** The calls that had their instances taken out, as of the last time. */
   private readonly takenOut = new Map<FillableCall, TakenOut>();
+  /**
+   * The calls that can say their own arguments, while TypeScript has to ignore that. For
+   * `xs.push(next(xs[0]))` in a loop, `next` gives `unknown` without its instance, and so does `xs[0]`.
+   * As `next(xs[0]) as never` it adds nothing, and `xs[0]` has the type that the other values say.
+   */
+  private readonly ignored = new Set<FillableCall>();
+  private readonly wereIgnored = new Set<FillableCall>();
   /** The calls that the next text has written in another way than the last one. */
   private changed = new Set<FillableCall>();
   private text: CallText;
@@ -328,7 +339,12 @@ class CallsOfFile {
     private readonly asks: readonly FillableCall[],
     private readonly bindings: () => FileBindingCache
   ) {
-    this.text = new CallText(base, this.callees, this.starts, this.instances, []);
+    this.text = this.textWith([]);
+  }
+
+  private textWith(imports: readonly ts.ImportDeclaration[]): CallText {
+    const { base, callees, starts, instances, ignored } = this;
+    return new CallText(base, callees, starts, instances, ignored, imports);
   }
 
   static in(
@@ -348,8 +364,13 @@ class CallsOfFile {
     return new CallSearch(program, file, this.bindings);
   }
 
-  /** Finds what the calls are, by the types that `search` has. */
-  start(search: CallSearch): void {
+  /** Has the text a call whose result TypeScript ignores? */
+  get isIgnoring(): boolean {
+    return this.ignored.size > 0;
+  }
+
+  /** Finds what the calls are, by the types that `search` has. Not by those of a program that ignores some. */
+  start(search: CallSearch, isIgnoring: boolean): void {
     // Every round has to tell this from what the user wrote.
     const { imports } = this.text;
     if (this.instances.size > 0 || imports) {
@@ -360,8 +381,10 @@ class CallsOfFile {
     }
     const before = this.changed;
     this.changed = new Set();
-    this.findCallees(search);
-    this.findStarts(search);
+    if (!isIgnoring) {
+      this.findCallees(search);
+      this.findStarts(search);
+    }
     for (const call of before) this.addTypes(call, search);
   }
 
@@ -369,7 +392,7 @@ class CallsOfFile {
   finish(search: CallSearch): WrittenFile | undefined {
     if (this.changed.size > 0) {
       const imports = this.bindings().getPendingImports((name) => this.isUsed(name));
-      this.text = new CallText(this.base, this.callees, this.starts, this.instances, imports);
+      this.text = this.textWith(imports);
       return { original: this.base.text, ...this.text.written() };
     }
     if (this.callees.size > 0 || this.instances.size > 0) {
@@ -437,7 +460,7 @@ class CallsOfFile {
   }
 
   /** Those of them that have none, or that have a callback which got nothing known. */
-  openIn(search: CallSearch): OpenCall[] {
+  openIn(search: CallSearch, isIgnoring: boolean): OpenCall[] {
     const open: OpenCall[] = [];
     for (const call of this.mayNeed()) {
       const isDecided = this.instances.get(call)?.argumentTypes.includes(undefined) === false;
@@ -446,20 +469,38 @@ class CallsOfFile {
       if (!node || !search.mayAsk(node)) continue;
       open.push({
         node,
-        isReady: this.isReady(call, node, search),
+        isReady: this.isReady(call, node, search, isIgnoring),
         ask: (last) => this.ask(call, node, search, last),
+        ignore: () => this.ignore(call),
       });
     }
     return open;
   }
 
-  private isReady(call: FillableCall, node: FillableCall, { checker }: CallSearch): boolean {
+  private isReady(
+    call: FillableCall,
+    node: FillableCall,
+    { checker }: CallSearch,
+    isIgnoring: boolean
+  ): boolean {
     const { neverKnown = [], wrongTypes } = this.takenOut.get(call) ?? {};
-    if (unknownPlaces(checker, node).some((place) => !neverKnown.includes(place))) return false;
+    const places = unknownPlaces(checker, node, isIgnoring);
+    if (places.some((place) => !neverKnown.includes(place))) return false;
     return wrongTypes === undefined || wrongTypes !== argumentTexts(checker, node).join("; ");
   }
 
+  private ignore(call: FillableCall): void {
+    if (this.wereIgnored.has(call) || !callsInLoops(this.base).has(call)) return;
+    // What a statement starts with says nothing, and a `(` there can go with the line before.
+    const statement = ts.findAncestor(call, ts.isStatement);
+    if (statement?.getStart(this.base) === call.getStart(this.base)) return;
+    this.wereIgnored.add(call);
+    this.ignored.add(call);
+    this.changed.add(call);
+  }
+
   private ask(call: FillableCall, node: FillableCall, search: CallSearch, last = false): void {
+    if (this.ignored.delete(call)) this.changed.add(call);
     const argumentTypes = argumentTexts(search.checker, node);
     const found = search.instancesFor(node, argumentTypes.includes(undefined) && !last);
     const before = this.instances.get(call)?.all ?? [];
@@ -482,7 +523,8 @@ class CallsOfFile {
     for (const [call, { all, argumentTypes }] of this.instances) {
       const node = this.nodeOf(call, search);
       if (!node || !this.canChange(call)) continue;
-      const needs = wantedText(search.instancesFor(node));
+      const needed = search.instancesFor(node);
+      const needs = wantedText(needed);
       const types = argumentTexts(search.checker, node);
       const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
@@ -497,12 +539,17 @@ class CallsOfFile {
           ...argumentTypes,
         ].join("; "),
         takeOut: (isFree) => {
+          if (!isFree) this.count(call);
+          this.changed.add(call);
+          // Without one, it would give `unknown` to itself. What it gives with the one it has can only add a type.
+          if (this.wereIgnored.has(call) && needed.length > 0) {
+            this.instances.set(call, { all: needed, argumentTypes: types });
+            return;
+          }
           const neverKnown = unknownPlaces(search.checker, node);
           const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
           this.takenOut.set(call, { neverKnown, wrongTypes });
           this.instances.delete(call);
-          if (!isFree) this.count(call);
-          this.changed.add(call);
         },
       });
     }
@@ -682,30 +729,57 @@ const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression
 function callsWithUntyped(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
   let calls = withUntyped.get(file);
   if (!calls) {
-    /** The names of the variables, by the function that they are in. */
-    const names = new Map<ts.Node, Set<string>>();
-    forEachDescendant(file, (node) => {
-      if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
-      const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
-      names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
-    });
-    const statements = new Set<ts.Node>();
-    for (const [around, own] of names) {
-      forEachWithin(around, (node) => {
-        if (ts.isIdentifier(node) && own.has(node.text)) {
-          statements.add(ts.findAncestor(node, ts.isStatement) ?? around);
-        }
-      });
-    }
-    const found = new Set<ts.CallLikeExpression>();
-    for (const statement of statements) {
-      forEachWithin(statement, (node) => {
-        if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
-      });
-    }
-    withUntyped.set(file, (calls = found));
+    const statements = usesOfUntyped(file).map(
+      ({ use, around }) => ts.findAncestor(use, ts.isStatement) ?? around
+    );
+    withUntyped.set(file, (calls = callsWithin(statements)));
   }
   return calls;
+}
+
+const inLoops = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
+
+/** The calls in the loops that use such a variable. What one gives can be in the variable at the next turn. */
+function callsInLoops(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
+  let calls = inLoops.get(file);
+  if (!calls) {
+    const loops = usesOfUntyped(file).flatMap(({ use, around }) => {
+      const found: ts.Node[] = [];
+      for (let node: ts.Node = use; node !== around; node = node.parent) {
+        if (ts.isIterationStatement(node, false)) found.push(node);
+      }
+      return found;
+    });
+    inLoops.set(file, (calls = callsWithin(loops)));
+  }
+  return calls;
+}
+
+/** Where the variables of `file` are named whose types are those of what is put in them, with the function around each. */
+function usesOfUntyped(file: ts.SourceFile): readonly { use: ts.Node; around: ts.Node }[] {
+  const names = new Map<ts.Node, Set<string>>();
+  forEachDescendant(file, (node) => {
+    if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
+    const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
+    names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
+  });
+  const uses: { use: ts.Node; around: ts.Node }[] = [];
+  for (const [around, own] of names) {
+    forEachWithin(around, (node) => {
+      if (ts.isIdentifier(node) && own.has(node.text)) uses.push({ use: node, around });
+    });
+  }
+  return uses;
+}
+
+function callsWithin(roots: readonly ts.Node[]): ReadonlySet<ts.CallLikeExpression> {
+  const found = new Set<ts.CallLikeExpression>();
+  for (const root of new Set(roots)) {
+    forEachWithin(root, (node) => {
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
+    });
+  }
+  return found;
 }
 
 /** Calls `fn` for what is in `root`, but not in a function there: that doesn't change what a variable holds here. */
@@ -979,6 +1053,8 @@ class CallSearch {
 interface Change {
   readonly start: number;
   readonly end: number;
+  /** Where the call ends that it is written before. */
+  readonly until?: number;
   readonly write: () => void;
 }
 
@@ -1005,11 +1081,12 @@ class CallText {
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
     instances: ReadonlyMap<FillableCall, CallInstances>,
+    private readonly ignored: ReadonlySet<FillableCall>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
     const { last } = this;
-    this.changes = [
+    const changes: Change[] = [
       ...(imports.length > 0 ? [this.importing(imports)] : []),
       ...[...callees].map(([call, callee]) => {
         const question = questionBefore(call, callees);
@@ -1018,11 +1095,16 @@ class CallText {
         return { start: call.getStart(base), end: call.end, write };
       }),
       ...[...last.keys()].map((link) => this.valueBefore(link)),
+      ...[...ignored]
+        .filter((call) => !callees.has(call as MethodCall))
+        .flatMap((call) => this.asNever(call)),
       // The inner call's first, where two end at one place: `f(new Foo)`.
       ...[...instances]
         .sort(([a], [b]) => b.pos - a.pos)
         .map(([call, { all }]) => this.argumentsAfter(call, all.map(textOf), callees)),
-    ].sort((a, b) => a.start - b.start || b.end - a.end);
+    ];
+    const endOf = ({ end, until = end }: Change): number => until;
+    this.changes = changes.sort((a, b) => a.start - b.start || endOf(b) - endOf(a));
     const end = base.text.length;
     this.writeRange(0, end);
     // Of a `new Foo` that ends the file.
@@ -1191,6 +1273,24 @@ class CallText {
     return { start: at, end: at, write };
   }
 
+  /** `next(x)` as `(next(x) as never)`. */
+  private asNever(call: FillableCall): readonly Change[] {
+    const start = call.getStart(this.base);
+    const { end } = call;
+    return [
+      { start, end: start, until: end, write: () => this.startNever(start) },
+      { start: end, end, write: () => this.endNever(end) },
+    ];
+  }
+
+  private startNever(at: number): void {
+    this.make(isJavaScript(this.base) ? "/** @type {never} */ (" : "(", at);
+  }
+
+  private endNever(at: number): void {
+    this.make(isJavaScript(this.base) ? ")" : " as never)", at);
+  }
+
   /** `it?.` as `it!.`, where a call after it is written. */
   private valueBefore(link: ChainLink): Change {
     const { expression: value } = link;
@@ -1220,6 +1320,8 @@ class CallText {
   /** `p.same<T>(q)` as `same<T>(p, q)`. `chain` is the `?.` before it, for the last call after that. */
   private writeCall(call: MethodCall, callee: Callee, chain: ChainLink | undefined): void {
     const { base } = this;
+    const isIgnored = this.ignored.has(call);
+    if (isIgnored) this.startNever(call.getStart(base));
     const start = this.length;
     const { expression: access } = call;
     const receiver = access.expression;
@@ -1262,6 +1364,7 @@ class CallText {
     if (call.arguments.length > 0) this.make(", ", at);
     this.writeRange(at, call.end);
     this.calls.set(call, { start, name, end: this.length });
+    if (isIgnored) this.endNever(call.end);
     if (chain) {
       this.chains.push({ name, value: this.values.get(chain)!, hasStart: checked !== undefined });
     }
