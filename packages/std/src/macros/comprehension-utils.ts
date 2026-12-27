@@ -12,6 +12,8 @@ import {
   isTypeNodeNameableAt,
   recordUndo,
   TS9225,
+  TS9234,
+  TS9235,
   typeclassModuleOf,
   typeToPortableTypeNode,
   type MacroContext,
@@ -22,6 +24,8 @@ import {
   comprehensionBindSource,
   getDoInstanceModule,
   namesBoundAround,
+  parCombinePassedOver,
+  partsNotTaken,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -308,6 +312,12 @@ export function getSynthesizedTypeConstructor(fileName: string, name: string): s
   return synthesizedTable().get(fileName)?.get(name);
 }
 
+/** What kind of value a comprehension is of: see {@link kindOfBind}. */
+export interface BindKind {
+  brand: string;
+  type: ts.Type | undefined;
+}
+
 /**
  * What kind of value a comprehension is of, by its first bind: the brand
  * (`Array`, `Option`), and the type, for instance resolution by type
@@ -315,10 +325,7 @@ export function getSynthesizedTypeConstructor(fileName: string, name: string): s
  * neither can be told. Without a type (a synthetic node, a call that the
  * checker can't resolve), resolution goes by the brand alone.
  */
-export function kindOfBind(
-  ctx: MacroContext,
-  bind: BindStep
-): { brand: string; type: ts.Type | undefined } | undefined {
+export function kindOfBind(ctx: MacroContext, bind: BindStep): BindKind | undefined {
   // A bind of a stored comprehension is typed as that comprehension's own bind.
   const { source, problem } = comprehensionBindSource(bind.effect, ctx.program);
   const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
@@ -366,11 +373,7 @@ export function kindOfBind(
  * that a mutable array gets. Either typeclass counts, so that a file's own instance for readonly arrays
  * is never mixed with one for `Array`.
  */
-function arrayInsteadOf(
-  ctx: MacroContext,
-  type: ts.Type,
-  brand: string
-): { brand: string; type: ts.Type | undefined } | undefined {
+function arrayInsteadOf(ctx: MacroContext, type: ts.Type, brand: string): BindKind | undefined {
   const checker = ctx.typeChecker;
   // The checker's own test, of the declarations: it is true for `Array` and `ReadonlyArray` alone.
   if (brand === "Array" || !checker.isArrayType(type)) return undefined;
@@ -836,6 +839,63 @@ export function reportNoInstance(
         : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`
     )
     .emit();
+}
+
+/**
+ * Warn when `par:` found no `ParCombine` for its binds, of `kind`, and one in scope may be meant for
+ * them (TS9234). One bind alone has nothing to combine.
+ */
+export function warnParCombinePassedOver(
+  ctx: MacroContext,
+  at: ts.Node,
+  steps: readonly (BindStep | MapStep)[],
+  { brand, type }: BindKind
+): void {
+  if (!type || steps.filter((s) => s.kind === "bind").length < 2) return;
+  const instance = parCombinePassedOver(ctx, brand, type);
+  if (!instance) return;
+  ctx
+    .diagnostic(TS9234)
+    .at(at)
+    .withArgs({ instance })
+    .help(
+      `To combine the binds with '${instance}', declare it for their type: ` +
+        `\`@impl ParCombine<${type.aliasSymbol?.name ?? brand}>\`. To run them one after another, write them in \`seq:\`, not in \`par:\`.`
+    )
+    .emit();
+}
+
+/** Report the binds in `steps` that can hold a value that `parCombine` doesn't take (TS9235). */
+export function reportBindsNotTaken(
+  ctx: MacroContext,
+  parCombine: ResolvedDoNotationInstance,
+  steps: readonly (BindStep | MapStep)[]
+): void {
+  const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
+  for (const step of steps) {
+    if (step.kind !== "bind") continue;
+    const { effect } = step;
+    let type: ts.Type | undefined;
+    try {
+      type = bindings.typeOfBind(comprehensionBindSource(effect, ctx.program).source);
+    } catch (error) {
+      ctx.reportWarning(
+        effect,
+        `The type checker failed on this bind (${error instanceof Error ? error.message : String(error)}), ` +
+          `so whether '${parCombine.exportName}' takes its values isn't checked.`
+      );
+    }
+    const parts = type ? partsNotTaken(parCombine, type) : [];
+    if (parts.length === 0) continue;
+    ctx
+      .diagnostic(TS9235)
+      .at(effect)
+      .withArgs({
+        instance: parCombine.exportName,
+        types: parts.map((part) => `'${ctx.typeChecker.typeToString(part)}'`).join(", "),
+      })
+      .emit();
+  }
 }
 
 /**

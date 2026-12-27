@@ -291,6 +291,8 @@ export {
   clearResolverCache,
   findInstanceInScopeByName,
   resolveDoNotationInstance,
+  parCombinePassedOver,
+  partsNotTaken,
   isAmbiguousDoNotationInstance,
   type AmbiguousDoNotationInstance,
   brandMatchesForType,

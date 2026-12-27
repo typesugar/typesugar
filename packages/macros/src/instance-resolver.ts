@@ -66,7 +66,7 @@ import {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-import { isBuiltinObjectType } from "./derived-in-place.js";
+import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 import {
   isGenericDeclaration,
   isSameDeclaration,
@@ -2223,6 +2223,12 @@ export interface ResolvedDoNotationInstance {
    * `@impl FlatMap<Result>`): callers continue with this brand.
    */
   brand?: string;
+  /**
+   * The types whose values the instance takes, one by one: `Ok` and `Err` for `Result`.
+   * Undefined when its type doesn't say: a tag, or a built-in type (`Promise.all`
+   * takes any value).
+   */
+  takes?: readonly ts.Type[];
 }
 
 /**
@@ -2396,8 +2402,89 @@ function resolveDoNotationInstanceUncached(
     homeModule: hit.instance.homeModule,
     brand: brandMatchesForType(forTypeName, brand)
       ? undefined
-      : ((served?.aliasSymbol ?? served?.getSymbol())?.name ?? forTypeName),
+      : (nameOfServed(served) ?? forTypeName),
+    takes: takenTypes(ctx, hit.instance, served),
   };
+}
+
+function nameOfServed(served: ts.Type | undefined): string | undefined {
+  return (served?.aliasSymbol ?? served?.getSymbol())?.name;
+}
+
+/** See {@link ResolvedDoNotationInstance.takes}. */
+function takenTypes(
+  ctx: MacroContext,
+  inst: ScannedInstance,
+  served: ts.Type | undefined
+): readonly ts.Type[] | undefined {
+  const declarations = served && declarationsOf(ctx.typeChecker, served);
+  if (!declarations || isTag(inst, served, declarations)) return undefined;
+  if (declarations.some((d) => isBuiltinObjectSymbol(ctx.program, d))) return undefined;
+  return served.isUnion() ? served.types : [served];
+}
+
+/**
+ * The parts of `type` that `instance` doesn't take: `Retried<A>`, for a bind typed
+ * `Task<A> | Retried<A>` and an instance for `Task`. A type with every member of one
+ * that it takes is taken, as TypeScript would.
+ */
+export function partsNotTaken(
+  instance: ResolvedDoNotationInstance,
+  type: ts.Type
+): readonly ts.Type[] {
+  const { takes } = instance;
+  if (!takes) return [];
+  const names = (t: ts.Type) => t.getProperties().map((member) => member.escapedName);
+  const isTaken = (part: ts.Type) => {
+    if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return true;
+    const members = new Set(names(part));
+    return takes.some((taken) => names(taken).every((name) => members.has(name)));
+  };
+  return (type.isUnion() ? type.types : [type]).filter((part) => !isTaken(part));
+}
+
+/**
+ * The `ParCombine` with an `all=` that a `par:` over `valueType` may have been meant to use, when
+ * {@link resolveDoNotationInstance} gave none and the block goes through the `FlatMap`:
+ *
+ * - one that covers the type, passed over for the alias's own `FlatMap`;
+ * - one for a tag, when the type that the tag is named after covers it, or, if there is no such
+ *   type to compare, when the tag is named after `brand`.
+ *
+ * Not one for a built-in type: `Promise.all` keeps the first failure, as the chain does.
+ */
+export function parCombinePassedOver(
+  ctx: MacroContext,
+  brand: string,
+  valueType: ts.Type
+): string | undefined {
+  const { typeChecker: checker, program } = ctx;
+  const covers = (inst: ScannedInstance) => instanceCoversType(checker, inst, valueType, brand);
+  const hit = findScannedInScope(ctx, (inst) => {
+    if (!isSameTypeclass(inst, STD_PAR_COMBINE)) return false;
+    if (!inst.doMeta?.all || !inst.doMeta.receiver) return false;
+    if (isBuiltinObjectSymbol(program, servedType(checker, inst)?.getSymbol())) return false;
+    const named = () => {
+      const forType = typeNamedByTag(checker, inst);
+      return forType && covers({ ...inst, forType });
+    };
+    return covers(inst) ?? named() ?? brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+  });
+  return hit && (isAmbiguous(hit) ? hit.ambiguous[0] : hit).instance.exportName;
+}
+
+/**
+ * `Result` for an instance whose tag is `ResultF` or `_ResultTag` (see {@link brandMatchesForType}):
+ * what that name means where the tag is declared.
+ */
+function typeNamedByTag(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type | undefined {
+  const tag = inst.forType?.getSymbol();
+  const name = tag && (/^_(\w+)Tag$/.exec(tag.name) ?? /^(\w+)F$/.exec(tag.name))?.[1];
+  if (!name) return undefined;
+  const found = checker.resolveName(name, tag.declarations?.[0], ts.SymbolFlags.Type, false);
+  if (!found) return undefined;
+  const isImport = found.flags & ts.SymbolFlags.Alias;
+  return checker.getDeclaredTypeOfSymbol(isImport ? checker.getAliasedSymbol(found) : found);
 }
 
 /**
@@ -2419,6 +2506,19 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] | u
     out.push(sym);
   }
   return out;
+}
+
+/**
+ * A tag (`interface TaskF { _tag: "Task" }`): a type without type parameters
+ * says nothing about another one that it may stand for.
+ */
+function isTag(
+  inst: ScannedInstance,
+  served: ts.Type,
+  declarations: readonly ts.Symbol[]
+): boolean {
+  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
+  return served === inst.forType && !declarations.some(isGeneric);
 }
 
 /**
@@ -2444,10 +2544,7 @@ export function instanceCoversType(
   const valueParts = declarationsOf(checker, valueType);
   const served = (part: ts.Symbol) => instParts?.some((own) => isSameDeclaration(own, part));
   if (valueParts?.every(served)) return true;
-  // A tag (`interface TaskF { _tag: "Task" }`): a type without type parameters
-  // says nothing about another one that it may stand for.
-  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
-  if (type === inst.forType && instParts && !instParts.some(isGeneric)) return undefined;
+  if (instParts && isTag(inst, type, instParts)) return undefined;
   // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
   if (valueParts) return instParts || type.isUnion() ? false : undefined;
   // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias

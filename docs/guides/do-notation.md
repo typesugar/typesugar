@@ -575,6 +575,10 @@ yield: ({ a, b });
 
 This is how the built-in instances achieve zero-cost output: `par:` over Promise emits `Promise.all([...]).then(...)`, and `par:` over Effect emits `Effect.map(Effect.all([...]), ([a, b]) => ...)`. Types without an `all=` combinator fall back to `.map().ap()` chains.
 
+`all` gets the values of the binds, so the instance has to be for every type that a bind can have. With `@impl ParCombine<Task>`, a bind typed `Task<number> | Failed` is the error TS9235: declare the instance for the union (`type Loading = Task<number> | Failed`, `@impl ParCombine<Loading>`), or turn a `Failed` into a `Task` in the bind.
+
+When an instance with `all=` is in scope for a type that covers the binds', but isn't chosen, the block runs the binds one after another and keeps only the first error. That is the warning TS9234, which says how to have it chosen.
+
 ### How It Works Under the Hood
 
 The comprehension macros infer the type constructor ("brand") of the effect expressions, then resolve the `FlatMap`/`ParCombine` instance from scope:

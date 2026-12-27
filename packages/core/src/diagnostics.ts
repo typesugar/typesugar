@@ -1576,6 +1576,67 @@ do something else without a word:
      user?.profile().save();`,
   seeAlso: "https://typesugar.org/errors/TS9233",
 };
+export const TS9234: DiagnosticDescriptor = {
+  code: 9234,
+  severity: "warning",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds",
+  explanation: `A par: block combines its binds with the ParCombine instance for their type.
+One is in scope that may be meant for them, but nothing says that it is, so it
+isn't used. A FlatMap instance runs the binds one after another and stops at the
+first failure, so a ParCombine that collects every error has no effect:
+
+  type Result<T, E> = Ok<T> | Err<E>;
+  type Checked = Ok<number> | Err<string[]>;
+  interface ResultF { readonly _tag: "Result" }
+  /** @impl FlatMap<Checked> ... */
+  /** @impl ParCombine<ResultF> ... */
+  seq: {
+    par: { a << Result.parse(x); b << Result.parse(y); }   // only the first error
+  }
+  yield: { a + b }
+
+It happens in two cases:
+- The instance is for a tag (ResultF), and the binds go by another name, such as
+  an alias (Checked). A tag says nothing about the type that it stands for.
+- The binds' type is an alias with a FlatMap instance of its own, and the
+  ParCombine is for the class that every member of the alias is.
+
+Fix one of:
+1. To combine the binds, declare the ParCombine for their type:
+     /** @impl ParCombine<Checked> ... */
+   A ParCombine for the union that the alias is made of (Result) works too.
+2. To run them one after another, write them in seq:, without par:.`,
+  seeAlso: "https://typesugar.org/errors/TS9234",
+};
+export const TS9235: DiagnosticDescriptor = {
+  code: 9235,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "The ParCombine instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
+  explanation: `A par: block gives the values of its binds to the all function of a ParCombine
+instance. This bind can hold a value of a type that the instance isn't declared
+for, so all would fail on it, or go on as if it had succeeded:
+
+  type Loading = Task<number> | Failed;
+  /** @impl ParCombine<Task>
+   *  @do-methods all=all map=map style=static receiver=tasks */
+  par: { a << Task.load(); b << Task.load(); }   // Task.load(): Loading
+  yield: { a + b }
+
+A type that has every member of Task counts as one. Nothing is reported for an
+instance whose tag doesn't say its type (interface TaskF { _tag: "Task" }), nor
+for one for a built-in type: Promise.all takes any value.
+
+Fix one of:
+1. Declare the instance for the whole type, with an all that handles each member:
+     /** @impl ParCombine<Loading> ... */
+2. Turn the other values into the type that the instance takes, in the bind:
+     a << toTask(Task.load());`,
+  seeAlso: "https://typesugar.org/errors/TS9235",
+};
 
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
@@ -2199,6 +2260,8 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9234, TS9234],
+  [9235, TS9235],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

@@ -110,6 +110,8 @@ import {
   reportNoInstance,
   importSelfReceiver,
   kindOfBind,
+  reportBindsNotTaken,
+  warnParCombinePassedOver,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
@@ -220,6 +222,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName, bindType);
     if (!scoped) {
+      warnParCombinePassedOver(ctx, mainBlock, steps, kind);
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
       // `fa.map(...).ap(fb)` would throw) combines its independent binds
@@ -270,6 +273,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
+      reportBindsNotTaken(ctx, scoped, steps);
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }

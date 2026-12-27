@@ -73,6 +73,8 @@ compiler.
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
 | [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
+| [TS9234](./TS9234.md) | Warning | `This par: doesn't use the ParCombine instance '{instance}': it goes through the FlatMap instance, or the values' own methods` |
+| [TS9235](./TS9235.md) | Error | `The ParCombine instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
 
 ## Derive
 

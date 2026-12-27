@@ -95,6 +95,7 @@ import {
   type MapStep,
   type GuardStep,
   type ParallelGroupStep,
+  type BindKind,
   extractReturnExpr,
   createArrowFn,
   createMethodCall,
@@ -109,6 +110,8 @@ import {
   importSelfReceiver,
   kindOfBind,
   isNamesake,
+  reportBindsNotTaken,
+  warnParCombinePassedOver,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -335,7 +338,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         tail,
         methods,
         typeConstructorName,
-        bindType,
+        kind,
         doMeta,
         true
       );
@@ -343,15 +346,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     }
 
     // Build the chain
-    const result = buildChain(
-      ctx,
-      steps,
-      returnExpr,
-      methods,
-      typeConstructorName,
-      bindType,
-      doMeta
-    );
+    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, doMeta);
 
     return checked(result, returnExpr);
   },
@@ -561,11 +556,12 @@ function buildChain(
   returnExpr: ts.Expression,
   methods: MethodNames,
   typeConstructor: string,
-  bindType: ts.Type | undefined,
+  kind: BindKind,
   doMeta: DoNotationMeta,
   returnIsEffect = false
 ): ts.Expression {
   const { factory } = ctx;
+  const bindType = kind.type;
 
   if (steps.length === 0) {
     return returnExpr;
@@ -640,7 +636,9 @@ function buildChain(
         const parScoped = isAmbiguousDoNotationInstance(parFound)
           ? undefined
           : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor, bindType));
+        if (!parScoped && !parFound) warnParCombinePassedOver(ctx, step.node, step.steps, kind);
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
+          reportBindsNotTaken(ctx, parScoped, step.steps);
           let bodyWithMaps = inner;
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
