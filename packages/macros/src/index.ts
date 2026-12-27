@@ -199,8 +199,8 @@ export {
 } from "./implicit-params.js";
 export { recordAddedInstances } from "./added-instances.js";
 export {
-  hasImplicitParameters,
   mayRunImplicit,
+  programHasImplicits,
   reportUnfilledDefaults,
 } from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";

@@ -50,6 +50,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFileOf,
   defineExpressionMacro,
   globalRegistry,
   hasSourceText,
@@ -89,7 +90,7 @@ import {
 import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { hasImplicitParameters, reportUnfilledDefaults } from "./unfilled-implicits.js";
+import { programHasImplicits, reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { useInstance } from "./instance-use.js";
@@ -104,6 +105,7 @@ import {
   typeclassNodeOf,
   typeNameOf,
 } from "./implicit-names.js";
+import { mayDeclareImplicits } from "./implicit-files.js";
 import {
   decidingArguments,
   type FillableCall,
@@ -1064,10 +1066,12 @@ export function transformImplicitsCall(
   let resolvedSig: ts.Signature | undefined;
   let target: ReturnType<typeof functionCallTarget>;
   try {
-    if (!hasImplicitParameters(ctx)) return undefined;
+    if (!programHasImplicits(ctx)) return undefined;
     resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
     if (!resolvedSig) return undefined;
     target = functionCallTarget(ctx, callExpr);
+    const file = declaringFileOf(resolvedSig);
+    if (!target && file && !mayDeclareImplicits(ctx.program, file)) return undefined;
     decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
   } catch {
     return undefined;
