@@ -48,6 +48,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -126,7 +127,6 @@ import {
   jsxRuntimeOf,
   filesForAll,
   moduleSpecifiersIn,
-  modulesInComments,
 } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
@@ -1335,8 +1335,15 @@ export class TransformationPipeline {
   private projectFiles: ProjectFiles | undefined;
   /** What {@link ProjectFiles} knows of each file, for the disk cache to keep. */
   private projectFacts = new Map<string, FileFacts>();
-  /** The key and the project as the Program holds them. */
-  private held: { readonly key: string; readonly project: ProjectState } | undefined;
+  /** The key, the project and the {@link manifestsNow} as the Program holds them. */
+  private held:
+    | { readonly key: string; readonly project: ProjectState; readonly manifests: string }
+    | undefined;
+  /**
+   * The package manifests and install lists that changed after a file that rests on them was
+   * expanded. Until it is expanded again its record names the old one, whatever the Program holds.
+   */
+  private readonly changedManifests = new Set<string>();
   /**
    * The hashes of macro packages' files, asked for once: a process loads a macro once, so
    * expanding again after an edit to it would give the same.
@@ -1413,7 +1420,7 @@ export class TransformationPipeline {
       fileExists: options.fileExists,
     });
 
-    // Fire-and-forget hasher init (fallback works fine if not ready)
+    // Not waited for: a hash that is made before it has loaded uses the fallback.
     initHasher().catch(() => {
       /* ignore - fallback available */
     });
@@ -1421,7 +1428,7 @@ export class TransformationPipeline {
 
   /**
    * Create a pipeline with async initialization.
-   * Use this for optimal hashing performance (xxhash64 vs DJB2 fallback).
+   * Use this for optimal hashing performance (xxhash64 instead of its fallback).
    */
   static async create(
     compilerOptions: ts.CompilerOptions,
@@ -1497,6 +1504,8 @@ export class TransformationPipeline {
       return cached;
     }
 
+    this.dropOldProgram(normalizedFileName, now);
+
     // Check disk cache if in-memory missed
     if (this.diskCache) {
       // Read again, as in checkCache: nobody reports an edited declaration file.
@@ -1553,26 +1562,8 @@ export class TransformationPipeline {
       }
     }
 
-    // The Program was made when what every file rests on was something else.
-    if (this.program && this.held) {
-      const isOtherKey = this.held.key !== now.key;
-      const { forAll, installed } = now.project();
-      const { project } = this.held;
-      if (isOtherKey || project.forAll !== forAll || project.installed !== installed) {
-        this.resetProgram();
-      }
-      if (isOtherKey) this.oldProgram = null;
-    }
-
     // Ensure program exists (lazy creation)
     this.ensureProgram();
-
-    // The file changed since the Program was built (no invalidate() call):
-    // rebuild, or the transformer would see the old AST and types.
-    if (this.isOldInProgram(normalizedFileName)) {
-      this.resetProgram();
-      this.ensureProgram();
-    }
 
     // Get preprocessed content from host
     const preprocessStart = PROFILING_ENABLED ? performance.now() : 0;
@@ -1727,9 +1718,10 @@ export class TransformationPipeline {
     // promises. An edit of one that nobody reported would leave a check out that
     // is needed now, and be cached as current.
     const reads = crossFileReadsOf(this.program, sourceFile);
-    if (reads?.isExpanded || reads?.used.size) {
+    if (reads && (reads.isExpanded || reads.used.size > 0)) {
       const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
       behind.files.forEach((dep) => dependencies.add(dep));
+      reads.seen.forEach((dep) => dependencies.add(path.normalize(dep)));
       imports.push(...this.thatCanMove(behind.imports));
       const isOutdated =
         !leadToTheSame(behind.imports, this.leadsTo) ||
@@ -1917,10 +1909,22 @@ export class TransformationPipeline {
   /** Add a root file to this pipeline's Program (rebuilt lazily). */
   addRootFile(fileName: string): void {
     const normalized = path.normalize(fileName);
-    if (this.fileNames.includes(normalized)) return;
-    this.fileNames = [...this.fileNames, normalized];
+    if (!this.fileNames.includes(normalized)) this.setRootFiles([...this.fileNames, normalized]);
+  }
+
+  /**
+   * The root files of this pipeline's Program (rebuilt lazily) from now on. False when they are
+   * the ones it has.
+   */
+  setRootFiles(fileNames: readonly string[]): boolean {
+    const isSame =
+      fileNames.length === this.fileNames.length &&
+      fileNames.every((fileName, i) => fileName === this.fileNames[i]);
+    if (isSame) return false;
+    this.fileNames = [...fileNames];
     this.projectFiles?.forget();
     this.resetProgram();
+    return true;
   }
 
   /**
@@ -2442,6 +2446,9 @@ export class TransformationPipeline {
         );
       }
       const key = this.now().key;
+      const manifests = this.manifestsNow();
+      // TypeScript would take over where a package's import led.
+      if (this.held?.manifests !== manifests) this.oldProgram = null;
       // Before the Program reads the files, so that an edit in between makes the record
       // too old, not too new. Without a disk cache nothing was kept that this could match,
       // and then the Program's own files save parsing them here.
@@ -2449,7 +2456,7 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
-      this.held = { key, project: before ?? this.project() };
+      this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2468,7 +2475,9 @@ export class TransformationPipeline {
     );
     // Typeclass identity reads package.json through this host (PEP-060 item 13).
     registerProgramHost(program, this.host);
-    if (this.options.projectChecker) this.withProjectConfig(() => useProjectChecker(program));
+    if (this.options.projectChecker) {
+      this.withProjectConfig(() => useProjectChecker(program, { last: old ?? undefined }));
+    }
     return program;
   }
 
@@ -2793,36 +2802,59 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    if (!this.cache.holds(fileName, contentHash, now)) {
-      // A stale entry means something this file's output depends on
-      // changed; the Program still holds the old ASTs/types for it.
-      this.resetProgram();
-      // TypeScript would take over where the package's import led.
-      const isUpgraded =
-        old.record.key !== now.key ||
-        old.record.installed !== now.project().installed ||
-        Object.entries(old.record.dependencies).some(
-          ([dep, hash]) =>
-            (isManifest(dep) || isInstallList(dep)) &&
-            this.currentDependencyHash(dep, hash) !== hash
-        );
-      if (isUpgraded) this.oldProgram = null;
-      return null;
-    }
+    if (!this.cache.holds(fileName, contentHash, now)) return null;
     const { result } = old;
     if (result.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
       return null;
     return result;
   }
 
-  /** How things are now, for a record to be compared with. Its key is taken once. */
+  /** The {@link changedManifests} with their hashes now. */
+  private manifestsNow(): string {
+    return JSON.stringify([...this.changedManifests].map((file) => [file, this.currentHash(file)]));
+  }
+
+  /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
+  private dropOldProgram(fileName: string, now: CurrentState): void {
+    if (!this.held) return;
+    const { key, project, manifests } = this.held;
+    const record = this.cache.getTransformed(fileName)?.record;
+    const dependencies = record?.dependencies ?? {};
+    const ofWholeProject = record?.projectTexts !== undefined;
+    const { forAll, installed, texts } = now.project(ofWholeProject);
+    for (const [dep, was] of Object.entries(dependencies)) {
+      if ((isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, was) !== was)
+        this.changedManifests.add(dep);
+    }
+    const isOtherSetup =
+      key !== now.key || project.installed !== installed || manifests !== this.manifestsNow();
+    // Nobody may have reported an edit of these with invalidate().
+    const isOldText =
+      (ofWholeProject && project.texts !== texts) ||
+      [fileName, ...Object.keys(dependencies)].some((file) => this.isOldInProgram(file));
+    if (isOtherSetup || project.forAll !== forAll || isOldText) this.resetProgram();
+    // TypeScript would take over where a package's import led.
+    if (isOtherSetup) this.oldProgram = null;
+  }
+
+  /**
+   * How things are now, for a record to be compared with. Its key is taken once, and the project
+   * looked at again once.
+   */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
+    let hasLookedAgain = false;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
-      project: () => this.project(),
+      project: (lookAgain) => {
+        if (lookAgain && !hasLookedAgain) {
+          this.projectFiles?.forget();
+          hasLookedAgain = true;
+        }
+        return this.project();
+      },
       answer: (question, name) => {
         if (question !== "bytes") return answerNow(question, name);
         // A macro stays as it was loaded, whatever is in its file now.
@@ -2854,12 +2886,13 @@ export class TransformationPipeline {
   }
 
   /**
-   * A key for a host that keeps results between processes by its own means, such as
-   * webpack's cache: it changes with whatever every file's result rests on.
+   * A key for a host that keeps results by its own means, such as webpack's cache or the
+   * editor plugin: it changes with whatever every file's result rests on.
    */
   getCacheKey(): string {
-    const { forAll, installed } = this.project();
-    return `${this.now().key}-${forAll}-${installed}`;
+    const { key, project } = this.now();
+    const { forAll, installed } = this.withProjectConfig(() => project());
+    return `${key}-${forAll}-${installed}`;
   }
 
   /**
@@ -3285,7 +3318,7 @@ export class TransformationPipeline {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const mode = sf.impliedNodeFormat;
-      for (const text of modulesInComments(sf)) {
+      for (const text of modulesNamedIn(sf)) {
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
       }
       const jsx = jsxRuntimeOf(sf, this.compilerOptions);

@@ -10,19 +10,19 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import childProcess, { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
+import os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
-import { isTypeNodeNameableAt } from "@typesugar/core";
+import { config, isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
 import { projectProgramMaker } from "../src/project-checker/index.js";
-import { openProgram } from "../src/project-checker/open.js";
+import { type Opened, openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
 
@@ -320,6 +320,50 @@ interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }
 `;
 
+  /** Errors inside what macros move, inline or leave out. */
+  const ERRORS = `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { cfg, comptime, pipe, staticAssert } from "typesugar";
+import { match } from "@typesugar/std";
+const inc = (n: number) => n + 1;
+const size = (s: string) => s.length;
+export const wrongStep = pipe(1, inc, size);
+export const wrongName = pipe(1, inc, (n) => n.missing);
+export const right = pipe("a", size, inc);
+export const discarded = cfg("no.such.flag", (1 as number).nothing, 2);
+export const chosen: string = cfg("no.such.flag", "a", 2);
+export const inBlock = seq: { a << [1, 2]; b = a.nope } yield: { a + b };
+export const arm = match(1 as number).when((n) => n.gone, () => 1).else(() => "x");
+export const run: string = comptime(() => 1 + 1);
+staticAssert(1 + 1 === 2, 5);
+`;
+
+  /** Functions that are called by another name, and those that copy or freeze a refined value. */
+  const ROUTES = `import "typesugar/required";
+import { freeze, type Frozen, type Positive, type Refined, Vec } from "@typesugar/type-system";
+type Bounds = { lo: number; hi: number };
+/** @refinement $.lo <= $.hi */
+type Interval = Frozen<Refined<Bounds, "Interval">>;
+declare const i: Interval;
+declare const any: any;
+declare const pos: Positive;
+declare function take(x: Positive): void;
+const clone = structuredClone<Interval>;
+export const c = clone(i);
+type CloneFn = typeof structuredClone;
+interface Cloner extends CloneFn {}
+declare const cloner: Cloner;
+export const d = cloner(i);
+const frost = freeze<number[]>;
+export const e: Frozen<number[]> = frost(any);
+(take.call)(null, any);
+class Rows extends Array<any> {}
+export const rows: Positive[] = new Rows(3);
+const Arr = Array<any>;
+export const arr: Positive[] = new Arr(3);
+export const v = Vec.from<number, 3>([1, 2, 3]);
+`;
+
   /** The types of links after a `?.`, and what may be missing. */
   const CHAINS = `import "typesugar";
 import type { Option } from "@typesugar/fp";
@@ -334,6 +378,19 @@ export const kept = (o?: { m: User | null; n: User }) => [o?.m?.label(), o?.n.la
 export const first = (us?: User[]) => us?.firstOf()?.boss?.label();
 export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => "none");
 export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
+`;
+
+  /** What a type's tag names can be `null`: without `strictNullChecks`, that has to be asked with it. */
+  const HELD = `import "typesugar";
+type Nullable<A> = A | null;
+/** @opaque Nullable<A> */
+export interface Held<A> { get(other: A): A }
+export function get<A>(h: Held<A>, other: A): A { const v: any = h; return v === null ? other : v; }
+`;
+  const USES_HELD = `import "typesugar/required";
+import type { Held } from "./held.js";
+export const either = (h: Held<{ n: number }> | undefined) => h?.get({ n: 9 }).n;
+export const both = (h: Held<{ n: number }> | null) => h?.get({ n: 9 }).n;
 `;
 
   /** Calls that are written as calls of functions, by the types that a checker has for them. */
@@ -355,7 +412,7 @@ export const later = async (p?: { at: Place }, q?: Promise<Place>) => p?.at.same
 export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
 `;
 
-  it.concurrent.each<[string, () => Record<string, string>, number]>([
+  it.concurrent.each<[string, () => Record<string, string>, number, object?]>([
     [
       "the check corpus",
       () => filesOf("packages/transformer/tests/fixtures/check-corpus/cases"),
@@ -371,6 +428,7 @@ export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
         "spreads.ts": SPREADS,
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
+        "errors.ts": ERRORS,
         "chains.ts": CHAINS,
         "implicits.ts": IMPLICITS,
         "grows.ts": GROWS,
@@ -379,6 +437,8 @@ export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
         "default.ts": DEFAULT,
         "fields.ts": FIELDS,
         "kinds.d.ts": KINDS,
+        ...filesOf("packages/transformer/tests/fixtures/names", "names"),
+        "routes.ts": ROUTES,
         "of-kinds.ts": `import { derived, type Eq } from "typesugar";
 import type { Later } from "./kinds";
 export const eqLater = derived<Eq<Later>>();
@@ -386,14 +446,21 @@ export const eqLater = derived<Eq<Later>>();
       }),
       8,
     ],
-  ])("%s", async (_name, files, atLeast) => {
-    const dir = makeProject(files());
+    [
+      "a project without strictNullChecks",
+      () => ({ "chains.ts": CHAINS, "held.ts": HELD, "uses-held.ts": USES_HELD }),
+      1,
+      { strict: false },
+    ],
+  ])("%s", async (_name, files, atLeast, options) => {
+    const dir = makeProject(files(), options);
     const [six, seven] = await Promise.all([built(dir, "built-in"), built(dir, "project")]);
     expect(Object.keys(six).filter((f) => f.startsWith("expanded")).length).toBeGreaterThan(
       atLeast
     );
     expect(Object.keys(six).some((f) => f.endsWith(".js.map"))).toBe(true);
     expect(six.output).not.toContain("RangeError");
+    if ("held.js" in six) expect(six["uses-held.js"]).toContain("h === undefined ?");
     // One file at a time: the difference is then readable.
     for (const file of new Set([...Object.keys(six), ...Object.keys(seven)])) {
       // TypeScript 6 prints a type's part as written, with its position: the `=` after the type
@@ -452,37 +519,99 @@ export interface User { id: Id; name: string }
       const typescript = runnableTypeScript(configFile);
       const api = typeof typescript === "string" ? typescript : startApi(typescript, dir);
       if (typeof api === "string") throw new Error(api);
-      const program7 = openProgram(program, configFile, api);
-      if (typeof program7 === "string") throw new Error(program7);
+      const opened = openProgram(program, configFile, api);
+      if (typeof opened === "string") throw new Error(opened);
       const failures = new Failures(api);
-      const checker = createChecker(program, api, program7, failures);
+      const checker = createChecker(program, api, opened.program7, failures);
       const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
       return { program, checker, failures, file };
     });
   }
 
-  it("doesn't keep the expanded programs from before an edit", async () => {
+  /** The programs of a project, each made from the last one after an edit, as `watch` makes them. */
+  function edits(dir: string) {
+    const configFile = path.join(dir, "tsconfig.json");
+    const { options, fileNames } = readTsConfig(configFile);
+    const api = inProject(configFile, () =>
+      startApi(runnableTypeScript(configFile) as never, dir)
+    ) as Api;
+    let last: { program: ts.Program; as: Opened } | undefined;
+    const next = (failures = new Failures(api)) =>
+      inProject(configFile, () => {
+        const host = createProjectHost(options);
+        const { getSourceFile } = host;
+        host.getSourceFile = (name, ...rest) => {
+          const old = last?.program.getSourceFile(name);
+          return old && old.text === host.readFile(name) ? old : getSourceFile(name, ...rest);
+        };
+        const before = last?.program;
+        const program = ts.createProgram(fileNames, options, host, before);
+        const as = openProgram(program, configFile, api, last?.as) as Opened;
+        last = { program, as };
+        const checker = createChecker(program, api, as.program7, failures, { before });
+        const sourceFile = (name: string) => program.getSourceFile(path.join(dir, "src", name))!;
+        return { program, host, checker, sourceFile };
+      });
+    return { api, options, fileNames, next };
+  }
+
+  it("asks again about what it was asked before an edit, in one message", () => {
+    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = Math.max(${i}, 1);`);
+    const main = (added = "", first = uses[0]) => [first, ...uses.slice(1), added].join("\n");
+    const dir = makeProject({ "main.ts": main(), "other.ts": "export const other = 1;\n" });
+    const { api, next } = edits(dir);
+    const failures = new Failures(api);
+    const ask = vi.spyOn(failures, "ask");
+    /** Asks about one place in each statement. */
+    const askedAfter = (text: string): { types: string[]; messages: number } => {
+      fs.writeFileSync(path.join(dir, "src/main.ts"), text);
+      const { program, checker, sourceFile } = next(failures);
+      ask.mockClear();
+      const six = program.getTypeChecker();
+      const statements = sourceFile("main.ts").statements.filter(ts.isVariableStatement);
+      const types = statements.map((statement, i) => {
+        const { name, initializer } = statement.declarationList.declarations[0];
+        const node = i % 4 ? name : (initializer as ts.CallExpression).arguments[0];
+        const type = checker.typeToString(checker.getTypeAtLocation(node));
+        expect(type).toBe(six.typeToString(six.getTypeAtLocation(node)));
+        return type;
+      });
+      const about = ask.mock.calls.filter(([what]) => /AtLocation|about a file/.test(what));
+      return { types, messages: about.length };
+    };
+    const first = askedAfter(main());
+    const more = "export const more = Math.min(1, 2);";
+    const added = askedAfter(main(more));
+    const changed = askedAfter(main(more, `export const text = String("a");`));
+    expect(first.types).toHaveLength(40);
+    expect(added.types).toHaveLength(41);
+    expect(changed.types[0]).toBe('"a"');
+    expect(added.messages).toBeLessThan(first.messages);
+    expect(changed.messages).toBeLessThan(first.messages);
+  });
+
+  it("doesn't keep the programs from before an edit, nor their expanded ones", async () => {
     const text = (n: number) => `export const n = [${n}];\n`;
     const dir = makeProject({ "main.ts": text(0) });
     const configFile = path.join(dir, "tsconfig.json");
-    const { options, fileNames } = readTsConfig(configFile);
-    const makeExpanded = projectProgramMaker(configFile)!;
+    const main = path.join(dir, "src/main.ts");
     const before: WeakRef<ts.Program>[] = [];
-    let last: ts.Program | undefined;
-    const edit = (n: number) =>
-      inProject(configFile, () => {
-        fs.writeFileSync(path.join(dir, "src/main.ts"), text(n));
-        const host = createProjectHost(options);
-        const program = ts.createProgram(fileNames, options, host, last);
-        const { program: expanded } = makeExpanded({
+    const { options, fileNames, next } = edits(dir);
+    const makeExpanded = projectProgramMaker(configFile)!;
+    const edit = (n: number): void => {
+      fs.writeFileSync(main, text(n));
+      const { program, host, checker, sourceFile } = next();
+      checker.getTypeAtLocation(sourceFile("main.ts").statements[0]);
+      const { program: expanded } = inProject(configFile, () =>
+        makeExpanded({
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
           expandedText: () => undefined,
           withoutDirectives: () => false,
-        });
-        expect(expanded.getSemanticDiagnostics()).toEqual([]);
-        before.push(new WeakRef(expanded));
-        last = program;
-      });
+        })
+      );
+      expect(expanded.getSemanticDiagnostics()).toEqual([]);
+      before.push(new WeakRef(program), new WeakRef(expanded));
+    };
     for (let n = 1; n <= 5; n++) {
       edit(n);
       await new Promise((resolve) => setImmediate(resolve)); // what a WeakRef gave is kept until then
@@ -490,7 +619,181 @@ export interface User { id: Id; name: string }
     setFlagsFromString("--expose-gc");
     runInNewContext("gc")();
     // Those of the last two edits can still be needed.
-    expect(before.slice(0, 3).filter((ref) => ref.deref())).toHaveLength(0);
+    expect(before.slice(0, 6).filter((ref) => ref.deref())).toHaveLength(0);
+    expect(before.at(-2)?.deref()?.getSourceFile(main)?.text).toBe(text(5));
+  });
+
+  it.each([
+    ["in a declaration file, outside the program", "types.d.ts", `import("../lib/rep.js").Rep`, ""],
+    [
+      "over lines",
+      "types.ts",
+      `import(\n *   "../lib/rep.js"\n * ).Rep`,
+      `import "../lib/rep.js";\n`,
+    ],
+    [
+      "with a mode",
+      "types.ts",
+      `import("../lib/rep.js", { with: { "resolution-mode": "import" } }).Rep`,
+      `import "../lib/rep.js";\n`,
+    ],
+    [
+      "that a call names too",
+      "types.ts",
+      `import("../lib/rep.js").Rep`,
+      `import "../lib/rep.js";\n`,
+      `declare const require: (n: string) => unknown;\nexport const r = () => require("../lib/rep.js");\n`,
+    ],
+  ])("sees an edit of a module that a tag names %s", (_what, name, tag, also, before = "") => {
+    const main = (n: number) =>
+      `${also}import { type Money } from "./types.js";\nexport const n${n} = (m: Money) => m.value;\n`;
+    const dir = makeProject({
+      "main.ts": main(1),
+      [name]: `${name === "types.ts" ? `import "typesugar";\n${before}` : ""}/**\n * @opaque ${tag}\n */\nexport interface Money { readonly value: number }\n`,
+    });
+    const [rep, mainFile] = [path.join(dir, "lib/rep.ts"), path.join(dir, "src/main.ts")];
+    fs.mkdirSync(path.dirname(rep));
+    fs.writeFileSync(rep, "export interface Rep { value: number; c: string }\n");
+    const pipeline = pipelineOf(dir);
+    expect(pipeline.transform(mainFile).code).toContain("m.value");
+    fs.writeFileSync(rep, "export type Rep = number;\n");
+    fs.writeFileSync(mainFile, main(2));
+    for (const file of [rep, mainFile]) pipeline.invalidate(file);
+    const { code } = pipeline.transform(mainFile);
+    expect(code).toBe(pipelineOf(dir).transform(mainFile).code);
+    expect(code).not.toContain("m.value");
+  });
+
+  it("sees an edit of a module that a tag's file only imports as another", () => {
+    const main = (n: number) =>
+      `import "./import.js";\nimport { type Money } from "./types.js";\nexport const n${n} = (m: Money) => m.value;\n`;
+    const rep = "export interface Rep { value: number; c: string }\n";
+    const dir = makeProject(
+      {
+        "main.ts": main(1),
+        "types.ts": `import "typesugar";
+import type { Rep as R } from "#rep" with { "resolution-mode": "require" };
+export type Other = R;
+/** @opaque import("#rep").Rep */
+export interface Money { readonly value: number }
+`,
+        "import.ts": rep,
+        "require.cts": rep,
+      },
+      { module: "nodenext", moduleResolution: "nodenext" }
+    );
+    const manifest = path.join(dir, "package.json");
+    const imports = { "#rep": { import: "./src/import.ts", require: "./src/require.cts" } };
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf-8")), imports })
+    );
+    const [mainFile, imported] = ["main.ts", "import.ts"].map((f) => path.join(dir, "src", f));
+    const pipeline = pipelineOf(dir);
+    expect(pipeline.transform(mainFile).code).toContain("m.value");
+    fs.writeFileSync(imported, "export type Rep = number;\n");
+    fs.writeFileSync(mainFile, main(2));
+    for (const file of [imported, mainFile]) pipeline.invalidate(file);
+    const { code } = pipeline.transform(mainFile);
+    expect(code).toBe(pipelineOf(dir).transform(mainFile).code);
+    expect(code).not.toContain("m.value");
+  });
+
+  it("finds the extension calls that an edit elsewhere makes, and no more those that it ends", () => {
+    const kind = (type: string) => `export declare const kind: ${type};\n`;
+    const dir = makeProject({
+      "main.ts": `import { middle } from "./middle.js";
+import { said } from "./extensions.js";
+export const last = middle.said();
+`,
+      // An extension call of its own, whose type says what the call in main.ts is.
+      "middle.ts": `import { kind } from "./kind.js";
+import { copy } from "./extensions.js";
+export const middle = kind.copy();
+`,
+      "alone.ts": `import { said } from "./extensions.js";
+export const none = "a".toUpperCase(), one = (1).said();
+`,
+      "extensions.ts": `/** @extension */
+export function copy<A extends { readonly id: number } | number>(self: A): A { return self; }
+/** @extension */
+export function said(self: number): string { return String(self); }
+`,
+      "kind.ts": kind("string"),
+    });
+    const [kindFile, ...others] = ["kind.ts", "main.ts", "middle.ts", "alone.ts"].map((f) =>
+      path.join(dir, "src", f)
+    );
+    const pipeline = pipelineOf(dir);
+    const codes = (by: ReturnType<typeof pipelineOf>) => others.map((f) => by.transform(f).code);
+    expect(codes(pipeline)[0]).toContain("middle.said()");
+    const calls = ["number", "{ readonly id: 1; said(): 2 }", "string", "number"].map((type) => {
+      fs.writeFileSync(kindFile, kind(type));
+      pipeline.invalidate(kindFile);
+      const found = codes(pipeline);
+      expect(found).toEqual(codes(pipelineOf(dir)));
+      expect(found[2]).toContain("said((1))");
+      return found.slice(0, 2).map((code) => /= (.*);/.exec(code)![1]);
+    });
+    expect(calls).toEqual([
+      ["said(middle)", "copy(kind)"],
+      ["middle.said()", "copy(kind)"],
+      ["middle.said()", "kind.copy()"],
+      ["said(middle)", "copy(kind)"],
+    ]);
+  });
+
+  it("asks about the values of shorthand properties together", () => {
+    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = { text, id };`);
+    const { program, checker, failures, file } = open({
+      "main.ts": `
+declare const text: string | undefined; declare const id: any;
+${uses.join("\n")}
+export const narrowed = text ? { text } : 0;
+export const none = { missing };
+`,
+    });
+    const ask = vi.spyOn(failures, "ask");
+    const typesBy = (by: ts.TypeChecker): string[] => {
+      const types: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isShorthandPropertyAssignment(node)) {
+          const value = by.getShorthandAssignmentValueSymbol(node);
+          const type = value && by.getTypeOfSymbolAtLocation(value, node.name);
+          types.push(`${node.name.text}: ${type ? by.typeToString(type) : "nothing"}`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return types;
+    };
+    const types = typesBy(checker);
+    const about = ask.mock.calls.filter(([what]) => /Shorthand|a file/.test(what));
+    expect(types).toEqual(typesBy(program.getTypeChecker()));
+    expect(types.slice(-3)).toEqual(["id: any", "text: string | undefined", "missing: nothing"]);
+    expect(types).toHaveLength(82);
+    expect(about.length).toBeLessThan(40);
+  });
+
+  it("sees what an edit makes global: a script's names, and those of a `declare global`", () => {
+    const using = "export const shared: Shared = { id: 1 };\n";
+    const versions = [
+      { "a.ts": "export interface Shared { no: 1 }\n" },
+      { "a.ts": "interface Shared { id: number }\n" }, // A script: its names are global.
+      { "a.ts": "interface Shared { id: string }\n" },
+      { "a.ts": "export {};\ndeclare global { interface Shared { id: boolean } }\n" },
+    ];
+    const dir = makeProject({ "main.ts": using, "a.ts": versions[0]["a.ts"] });
+    const { next } = edits(dir);
+    const seen = versions.map((version) => {
+      fs.writeFileSync(path.join(dir, "src/a.ts"), version["a.ts"]);
+      const { checker, sourceFile } = next();
+      const [statement] = sourceFile("main.ts").statements;
+      const [{ name }] = (statement as ts.VariableStatement).declarationList.declarations;
+      const id = checker.getTypeAtLocation(name).getProperty("id");
+      return id && checker.typeToString(checker.getTypeOfSymbol(id));
+    });
+    expect(seen).toEqual([undefined, "number", "string", "boolean"]);
   });
 
   it("describes types, symbols and signatures as TypeScript 6's does", () => {
@@ -826,6 +1129,24 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     );
   });
 
+  it("has no answer, and no failure, where the two parsers go on differently after a syntax error", () => {
+    // A doc comment without its first line, and a decorator that nothing follows.
+    const { checker, failures, file } = open({
+      "main.ts": " * Types of @scope/name\n *\n */\nexport const a = 1;\nfunction f(@dec",
+    });
+    const kinds = new Set<ts.SyntaxKind>();
+    const visit = (node: ts.Node): void => {
+      kinds.add(node.kind);
+      checker.getTypeAtLocation(node);
+      const symbol = checker.getSymbolAtLocation(node);
+      expect(symbol?.declarations ?? []).not.toContain(undefined);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect(kinds).toContain(ts.SyntaxKind.MissingDeclaration);
+    expect(failures.first).toBeUndefined();
+  });
+
   it("knows that an answer was left unread, also when there was no stack left to say so", () => {
     const failures = new Failures({ version: "7.1.2" } as Api);
     const outOfStack = () => {
@@ -1056,35 +1377,58 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
     expect(code).toBe(0);
   });
 
-  describe("GOGC", () => {
+  describe.each([
+    ["GOGC", "200"],
+    ["GOMAXPROCS", "4"],
+  ])("%s", (name, usual) => {
     const { spawn: original } = childProcess;
-    const before = process.env.GOGC;
+    const { availableParallelism } = os;
+    const before = process.env[name];
+    const set = (value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
     let started: (string | undefined)[];
     beforeAll(() => {
       childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
-        started.push((args[2]?.env ?? process.env).GOGC);
+        started.push((args[2]?.env ?? process.env)[name]);
         return original(...args);
       }) as typeof spawn;
+      os.availableParallelism = () => 8; // CI's machines have four cores, which need no limit.
       syncBuiltinESMExports();
     });
+    afterEach(() => config.reset());
     afterAll(() => {
       childProcess.spawn = original;
+      os.availableParallelism = availableParallelism;
       syncBuiltinESMExports();
-      if (before === undefined) delete process.env.GOGC;
-      else process.env.GOGC = before;
+      set(before);
     });
 
     it.each([
-      ["is 200 for TypeScript 7's process only", undefined, "200"],
+      ["is typesugar's for TypeScript 7's process only", undefined, usual],
       ["stays what the user has set", "75", "75"],
       ["stays what the user has set, even to nothing", "", ""],
     ])("%s", (_name, own, expected) => {
-      if (own === undefined) delete process.env.GOGC;
-      else process.env.GOGC = own;
+      set(own);
+      config.set({ checker: "project" });
       started = [];
       open({ "main.ts": "export {};\n" });
       expect(started).toEqual([expected]);
-      expect(process.env.GOGC).toBe(own);
+      expect(process.env[name]).toBe(own);
+    });
+
+    // The check of the expanded code has the process first, and macros ask it later.
+    it.each([
+      ["project", usual],
+      ["built-in", name === "GOGC" ? usual : undefined],
+    ] as const)("is set for the process that checks, with `checker: %j`", (checker, expected) => {
+      set(undefined);
+      config.set({ checker });
+      started = [];
+      const configFile = path.join(makeProject({ "main.ts": "export {};\n" }), "tsconfig.json");
+      expect(projectProgramMaker(configFile)).toBeDefined();
+      expect(started).toEqual([expected]);
     });
   });
 });

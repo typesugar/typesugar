@@ -66,7 +66,7 @@ export class WatchProgram {
     });
     const before = this.emitter.around(macros);
     this.emitter.emit(
-      program,
+      program.getProgram(),
       (target) => program.emit(target, writeFile, undefined, false, { before }),
       this.options.incremental === true,
       (file) => {

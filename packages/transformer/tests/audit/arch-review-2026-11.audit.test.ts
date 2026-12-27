@@ -283,7 +283,7 @@ export function fold<A>(M: Monoid<A>, xs: A[]): A { return xs.reduce((acc, x) =>
     );
     const msgs = r.diagnostics.map((d) => d.message).filter((m) => m.includes("TS9602"));
     expect(msgs).toHaveLength(1);
-    expect(msgs[0]).toContain("the function is imported");
+    expect(msgs[0]).toContain("the function is declared in another file");
     expect(msgs[0]).not.toContain("Declare it as a const arrow function");
   });
 });

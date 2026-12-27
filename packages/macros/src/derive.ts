@@ -59,7 +59,7 @@ import {
 } from "./primitives.js";
 
 /** Derive equality comparison (equals method). Also carries primitive Eq instances. */
-export const Eq = Object.freeze({
+export const Eq = /* @__PURE__ */ Object.freeze({
   number: eqNumber,
   string: eqString,
   boolean: eqBoolean,
@@ -69,7 +69,7 @@ export const Eq = Object.freeze({
   array: eqArray,
 });
 /** Derive ordering/comparison (compare method). Also carries primitive Ord instances. */
-export const Ord = Object.freeze({
+export const Ord = /* @__PURE__ */ Object.freeze({
   number: ordNumber,
   string: ordString,
   boolean: ordBoolean,
@@ -81,7 +81,7 @@ export const Clone: unique symbol = Symbol("Clone");
 /** Derive debug string representation (debug method) */
 export const Debug: unique symbol = Symbol("Debug");
 /** Derive hash code generation (hash method). Also carries primitive Hash instances. */
-export const Hash = Object.freeze({
+export const Hash = /* @__PURE__ */ Object.freeze({
   number: hashNumber,
   string: hashString,
   boolean: hashBoolean,
@@ -97,7 +97,7 @@ export const Json: unique symbol = Symbol("Json");
 /** Derive type guard function (isTypeName static method) */
 export const TypeGuard: unique symbol = Symbol("TypeGuard");
 /** Derive show/display string representation. Also carries primitive Show instances. */
-export const Show = Object.freeze({
+export const Show = /* @__PURE__ */ Object.freeze({
   number: showNumber,
   string: showString,
   boolean: showBoolean,

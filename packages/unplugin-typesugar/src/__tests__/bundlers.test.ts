@@ -274,10 +274,16 @@ describe("Rollup", () => {
     )) as unknown as Rollup);
   });
 
-  const bundle = (dir: string, options: TypesugarPluginOptions = {}, later: unknown[] = []) =>
+  const bundle = (
+    dir: string,
+    options: TypesugarPluginOptions = {},
+    later: unknown[] = [],
+    earlier: unknown[] = []
+  ) =>
     rollup({
       input: path.join(dir, "src/index.ts"),
       plugins: [
+        ...earlier,
         unplugin.rollup({ tsconfig: path.join(dir, "tsconfig.json"), ...options }),
         ...later,
       ],
@@ -324,6 +330,25 @@ describe("Rollup", () => {
       expect(output[0].map.sourcesContent[source]).toBe(NAMES);
     }
     expect(seen.filter((code) => code === user("id: number"))).toHaveLength(2);
+  });
+
+  it("expands macros that are members in a file whose text is rewritten, as written and as an earlier plugin left it", async () => {
+    const { dir } = project({
+      "src/index.ts": `import { config } from "typesugar";
+import * as T from "typesugar";
+/** @typeclass */
+export interface Functor<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
+export const members = [config.when("no.such.setting", "on", "off"), T.comptime(() => 6 * 7)];
+`,
+    });
+    const earlier = {
+      name: "earlier",
+      transform: (code: string) => ({ code: `// edited\n${code}`, map: null }),
+    };
+    for (const before of [[], [earlier]]) {
+      const { output } = await (await bundle(dir, {}, [], before)).generate({ format: "es" });
+      expect(await run(output[0].code)).toMatchObject({ members: ["off", 42] });
+    }
   });
 
   it("keeps the exports of a .cts file, and expands .mjs files under allowJs", async () => {

@@ -29,6 +29,7 @@ import {
   takesFewer,
 } from "./assignment-targets.js";
 import { forEachDescendant } from "./ast-utils.js";
+import { declaringFiles } from "./checker-internals.js";
 import { packageNameOfFile } from "./package-identity.js";
 import { sourceTextOf } from "./source-text.js";
 
@@ -340,7 +341,7 @@ export class ConstReads {
     let owner: string | undefined;
     const target =
       symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
-    const file = target.declarations?.[0]?.getSourceFile();
+    const file = declaringFiles(target)[0];
     if (file) {
       name = target.name;
       owner = packageNameOfFile(file.fileName);
@@ -363,9 +364,9 @@ export class ConstReads {
     if (!node) return false;
     const symbol = this.checker.getSymbolAtLocation(node);
     // Without a declaration (`noLib`), nothing in the program shadows it.
-    if (!symbol?.declarations?.length) return true;
-    if (symbol.flags & ts.SymbolFlags.Alias) return false;
-    return symbol.declarations.some((d) => d.getSourceFile().isDeclarationFile);
+    const files = symbol ? declaringFiles(symbol) : [];
+    if (files.length === 0) return true;
+    return !(symbol!.flags & ts.SymbolFlags.Alias) && files.some((f) => f.isDeclarationFile);
   }
 
   /** Whether evaluation doesn't know `value`, the value of `node`, and its type is a primitive. */

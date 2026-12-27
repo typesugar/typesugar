@@ -42,6 +42,7 @@ import { MacroContextImpl } from "@typesugar/core";
 import { checkAsWritten, jsValueToExpression, sourceTextOf } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
 import {
+  declaringFiles,
   isSyntheticNode,
   recordAnswer,
   recordFileDependency,
@@ -887,7 +888,8 @@ function nameFromFile(ctx: MacroContext, expression: ts.Expression): string | un
       const symbol = ts.isShorthandPropertyAssignment(node.parent)
         ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
         : ctx.typeChecker.getSymbolAtLocation(node);
-      return symbol?.declarations?.some(isOutside) ? node.text : undefined;
+      const isHere = symbol && declaringFiles(symbol).includes(ctx.sourceFile);
+      return isHere && symbol.declarations?.some(isOutside) ? node.text : undefined;
     }
     return ts.forEachChild(node, visit);
   };

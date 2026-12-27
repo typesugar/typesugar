@@ -30,97 +30,21 @@
 
 import * as ts from "typescript";
 import {
+  declaredOnceAt,
+  declaringFileOf,
+  declaringFiles,
   excludesRefined,
   ImportedUses,
   isErrorType,
   isFrozenType,
-  isSyntheticNode,
+  keepFor,
   packageNameOfFile,
   recordUncheckedRoute,
   refinedBrandOf,
   type MacroContext,
+  mentions,
 } from "@typesugar/core";
-
-const TYPE_SYSTEM = "@typesugar/type-system";
-
-// ---------------------------------------------------------------------------
-// Which files can hold a refined value
-// ---------------------------------------------------------------------------
-
-/** Program → the files that reach a declaration of the brand (undefined: none, or all). */
-const reaching = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile> | "all" | "none">();
-
-/**
- * Can `file` have a refined value in it: does it reach, through any chain of
- * imports, a file that declares the brand? It need not name a refined type
- * itself (`f(JSON.parse(s))`, where `f` takes one). A declaration that reaches
- * one through a global scope can be used anywhere, so then every file can.
- */
-function canHoldRefined(program: ts.Program, file: ts.SourceFile): boolean {
-  let files = reaching.get(program);
-  if (files === undefined) reaching.set(program, (files = filesReachingBrand(program)));
-  return files === "all" || (files !== "none" && files.has(file));
-}
-
-function filesReachingBrand(program: ts.Program): ReadonlySet<ts.SourceFile> | "all" | "none" {
-  const checker = program.getTypeChecker();
-  const all = program.getSourceFiles();
-  const found = new Set(all.filter((f) => f.text.includes("__refined__")));
-  if (found.size === 0) return "none";
-
-  const importers = new Map<ts.SourceFile, ts.SourceFile[]>();
-  for (const file of all) {
-    for (const specifier of moduleSpecifiers(file)) {
-      for (const d of checker.getSymbolAtLocation(specifier)?.declarations ?? []) {
-        const target = d.getSourceFile();
-        const list = importers.get(target);
-        if (list) list.push(file);
-        else importers.set(target, [file]);
-      }
-    }
-  }
-  const queue = [...found];
-  while (queue.length > 0) {
-    for (const importer of importers.get(queue.pop()!) ?? []) {
-      if (!found.has(importer)) {
-        found.add(importer);
-        queue.push(importer);
-      }
-    }
-  }
-  return [...found].some(declaresGlobals) ? "all" : found;
-}
-
-/** Every module specifier in `file`: imports, re-exports, `import(...)` types and calls. */
-function moduleSpecifiers(file: ts.SourceFile): readonly ts.StringLiteralLike[] {
-  // What the program resolved, collected by TypeScript as it built the file.
-  const { imports } = file as { imports?: readonly ts.StringLiteralLike[] };
-  return (imports ?? []).filter((s) => !isSyntheticNode(s));
-}
-
-/**
- * Is `file` the module that declares the brand? It defines `unsafeRefine` and
- * the checked constructors, and its casts are how they work.
- */
-function declaresBrand(file: ts.SourceFile): boolean {
-  return (
-    packageNameOfFile(file.fileName) === TYPE_SYSTEM &&
-    file.statements.some(
-      (s) =>
-        ts.isVariableStatement(s) &&
-        s.declarationList.declarations.some(
-          (d) => ts.isIdentifier(d.name) && d.name.text === "__refined__"
-        )
-    )
-  );
-}
-
-function declaresGlobals(file: ts.SourceFile): boolean {
-  return (
-    !ts.isExternalModule(file) ||
-    file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-  );
-}
+import { canHoldRefined, declaresBrand, TYPE_SYSTEM } from "./refined-reach.js";
 
 // ---------------------------------------------------------------------------
 // Does a type hold a refined one
@@ -157,13 +81,17 @@ class RefinedTypes {
   heldBy(type: ts.Type, levels = 1): ts.Type | undefined {
     const known = (this.held[levels] ??= new Map());
     if (!known.has(type)) {
-      known.set(
-        type,
-        this.oneOf(type) ??
+      let held: ts.Type | undefined;
+      const find = () =>
+        (held =
+          this.oneOf(type) ??
           (levels > 0 && !this.isOnlyLibrary(type)
-            ? firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
-            : undefined)
-      );
+            ? type.isUnion()
+              ? firstOf(type.types, (member) => this.heldBy(member, levels))
+              : firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
+            : undefined));
+      const isSome = this.saidOnceOf(type, `holds a refined type ${levels} deep`, () => !!find());
+      known.set(type, isSome ? (held ?? find()) : undefined);
     }
     return known.get(type);
   }
@@ -178,13 +106,25 @@ class RefinedTypes {
     return firstOf(this.partsOf(type), (part) => this.frozenIn(part.type, levels - 1));
   }
 
+  /**
+   * `find()`, or what it said before an edit that the file declaring `type` can't see: for a type
+   * with one declaration, and nothing filled in, which says all there is to know.
+   */
+  private saidOnceOf(type: ts.Type, what: string, find: () => boolean): boolean {
+    const isDeclared = !type.aliasSymbol && type.isClassOrInterface() && !type.typeParameters;
+    const declared = isDeclared ? declaredOnceAt(type.symbol) : undefined;
+    if (!declared) return find();
+    const { file, place } = declared;
+    return keepFor(this.program)(`${what}: the type at ${place}`, file.fileName, find);
+  }
+
   /** Is `type` one the standard library declares, with nothing filled in (`Date`, `HTMLElement`)? */
   private isOnlyLibrary(type: ts.Type): boolean {
-    const declarations = type.symbol?.declarations;
+    const files = type.symbol ? declaringFiles(type.symbol) : [];
     return (
-      declarations !== undefined &&
+      files.length > 0 &&
       !type.aliasSymbol &&
-      declarations.every((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile())) &&
+      files.every((f) => this.program.isSourceFileDefaultLibrary(f)) &&
       type.isClassOrInterface() &&
       !type.typeParameters
     );
@@ -259,8 +199,11 @@ class RefinedTypes {
   elementOf(type: ts.Type): ts.Type | undefined {
     const { checker } = this;
     if (isAny(type)) return type;
-    const element = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
-    if (element) return element;
+    // `getIndexTypeOfType` looks in the same list, which `partsOf` reads anyway.
+    const byNumber = checker
+      .getIndexInfosOfType(type)
+      .find(({ keyType }) => keyType.flags & ts.TypeFlags.Number);
+    if (byNumber) return byNumber.type;
     // [Symbol.iterator](): Iterator<T>, IterableIterator<T>, ArrayIterator<T>, ...
     // [Symbol.asyncIterator](): AsyncIterator<T>, AsyncGenerator<T>, ...
     const iterate = checker
@@ -280,10 +223,13 @@ class RefinedTypes {
   mayHoldAny(type: ts.Type): boolean {
     let holds = this.holdsAny.get(type);
     if (holds === undefined) {
-      holds =
-        membersOf(type).some(isAny) ||
+      const find = () =>
+        isAny(type) ||
         firstOf(this.partsOf(type), (part) => membersOf(part.type).some(isAny) || undefined) ===
           true;
+      holds = type.isUnion()
+        ? type.types.some((member) => this.mayHoldAny(member))
+        : this.saidOnceOf(type, "may hold any", find);
       this.holdsAny.set(type, holds);
     }
     return holds;
@@ -294,7 +240,8 @@ class RefinedTypes {
    * is refined, or frozen: that is a claim about the value too.
    */
   private oneOf(type: ts.Type): ts.Type | undefined {
-    const isRefined = (t: ts.Type) => refinedBrandOf(t) !== undefined || isFrozenType(t);
+    const isRefined = (t: ts.Type) =>
+      this.saidOnceOf(t, "is refined", () => refinedBrandOf(t) !== undefined || isFrozenType(t));
     return firstOf(membersOf(type), (member) => {
       if (isRefined(member)) return member;
       if (!(member.flags & BOUNDED)) return undefined;
@@ -327,6 +274,14 @@ class RefinedTypes {
     return this.membersOfTuple(tuple).slice(Math.min(index, fixedLength));
   }
 
+  /** Has an object type a `then`? Its properties are asked for anyway, so this costs no other question. */
+  private mayBeAwaited(type: ts.Type): boolean {
+    return (
+      (type.flags & ts.TypeFlags.Intersection) !== 0 || // `T & { … }` is awaited as an `Awaited<…>`
+      this.checker.getPropertiesOfType(type).some((p) => p.name === "then")
+    );
+  }
+
   private *partsOf(type: ts.Type): Iterable<Part> {
     const { checker } = this;
     for (const member of membersOf(type)) {
@@ -351,7 +306,8 @@ class RefinedTypes {
       }
       // A function is not data that `any` came in with.
       if (target.getCallSignatures().length > 0) continue;
-      const awaited = checker.getAwaitedType(target);
+      const isArray = checker.isArrayType(target);
+      const awaited = !isArray && this.mayBeAwaited(target) && checker.getAwaitedType(target);
       if (awaited && awaited !== target) {
         yield { type: awaited, of: (other) => listOf(checker.getAwaitedType(other)) };
         continue;
@@ -359,7 +315,7 @@ class RefinedTypes {
       // An array, a `Set`, an `Iterable`, an `ArrayLike`.
       const elements = this.elementOf(target);
       if (elements) yield { type: elements, of: element };
-      if (checker.isArrayType(target)) continue;
+      if (isArray) continue;
       for (const { keyType, type } of checker.getIndexInfosOfType(target)) {
         if (keyType.flags & ts.TypeFlags.Number) continue; // an element, above
         yield {
@@ -542,26 +498,40 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     }
   };
 
+  // `/** @type {any} */ (x)`, in more parentheses or not.
+  const holdsCastToAny = (node: ts.Expression): boolean =>
+    ts.isParenthesizedExpression(node) &&
+    ((ts.getJSDocTypeTag(node) !== undefined && isAny(checker.getTypeAtLocation(node))) ||
+      holdsCastToAny(node.expression));
+
   /** `node` is used where its contextual type, or `expected`, is wanted. */
   const flows = (node: ts.Expression | undefined, expected?: ts.Type): void => {
     if (!node || ts.isSpreadElement(node) || ts.isOmittedExpression(node)) return;
     const inner = unwrap(node);
+    // In JavaScript, parentheses may hold a cast: `/** @type {any} */ (-1)`.
+    const mayBeCast = inner !== node && (node.flags & ts.NodeFlags.JavaScriptFile) !== 0;
+    const isCastToAny = mayBeCast && holdsCastToAny(node);
     // A literal's own parts are looked at one by one, but not what it spreads.
     // Without a contextual type, `expected` is all that says what they should be.
     const isAlone = expected !== undefined && !checker.getContextualType(inner);
-    if (ts.isArrayLiteralExpression(inner) && !inner.elements.some(ts.isSpreadElement)) {
+    if (
+      !isCastToAny &&
+      ts.isArrayLiteralExpression(inner) &&
+      !inner.elements.some(ts.isSpreadElement)
+    ) {
       const elements = isAlone
         ? membersOf(expected).flatMap((w) => listOf(types.elementOf(w)))
         : [];
       if (isAlone) for (const element of inner.elements) placed(element, elements);
       return;
     }
-    if (ts.isObjectLiteralExpression(inner)) {
+    if (!isCastToAny && ts.isObjectLiteralExpression(inner)) {
       if (!isAlone && !inner.properties.some(ts.isSpreadAssignment)) return;
       const wanted = expected ?? checker.getContextualType(node);
       if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
       return;
     }
+    if (isLiteral(inner) && !mayBeCast) return;
     const type = checker.getTypeAtLocation(node);
     if (!types.mayHoldAny(type)) return;
     const wanted = expected ?? checker.getContextualType(node);
@@ -977,6 +947,7 @@ function placesIn(pattern: ts.Expression): readonly ts.Expression[] {
 function isNewArray(program: ts.Program, node: ts.Expression): boolean {
   if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return false;
   const checker = program.getTypeChecker();
+  if (functionCalled(checker, node) !== undefined) return false;
   const called = checker.getResolvedSignature(node)?.declaration;
   const args = node.arguments ?? [];
   return (
@@ -1011,6 +982,7 @@ function mappedTo(
     return undefined;
   }
   const { expression: array, name } = node.expression;
+  if (!/^(from|map|flatMap)$/.test(name.text) && !KEEPS_ELEMENTS.test(name.text)) return undefined;
   const checker = program.getTypeChecker();
   const called = checker.getResolvedSignature(node)?.declaration;
   const owner =
@@ -1096,15 +1068,65 @@ function withoutCasts(node: ts.Expression): ts.Expression {
   }
 }
 
+/** What has a type of its own that isn't any, and holds none: text, a number, a function. */
+const isLiteral = (node: ts.Expression): boolean =>
+  ts.isLiteralExpression(node) ||
+  ts.isTemplateExpression(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isArrowFunction(node) ||
+  ts.isTypeOfExpression(node) ||
+  ts.isPrefixUnaryExpression(node) ||
+  node.kind === ts.SyntaxKind.TrueKeyword ||
+  node.kind === ts.SyntaxKind.FalseKeyword ||
+  node.kind === ts.SyntaxKind.NullKeyword;
+
+/**
+ * The name of the function that `call` calls, where it is declared; undefined when the type of the
+ * callee doesn't say. Which of its signatures a call has is a question of its own for every call,
+ * and only a few functions are of interest here. A function has one name of its own, whatever it is
+ * called by; what it is is then read from the signature's declaration.
+ */
+function functionCalled(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression | ts.NewExpression
+): string | undefined {
+  const type = checker.getTypeAtLocation(call.expression);
+  if (type.isUnionOrIntersection() || type.flags & BOUNDED) return undefined;
+  const { symbol } = type;
+  if (!symbol) return "";
+  // These can have the signatures of a function with another name: `f<number>`, and
+  // `interface I extends TypeOfF {}`.
+  const hasOthers =
+    symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.Class) ||
+    symbol.escapedName === ts.InternalSymbolName.InstantiationExpression;
+  return hasOthers ? undefined : symbol.name;
+}
+
+/** The signature that `call` has, if it can be of a function that is declared as one of `names`. */
+function signatureNamed(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression,
+  names: readonly string[]
+): ts.Signature | undefined {
+  const called = functionCalled(checker, call);
+  if (called !== undefined && !names.includes(called)) return undefined;
+  const signature = checker.getResolvedSignature(call);
+  const file = signature && declaringFileOf(signature);
+  return file && names.some((name) => mentions(file, name)) ? signature : undefined;
+}
+
 /** The standard function that `call` runs, if it is one that copies a value and keeps its type. */
 function copierOf(
   program: ts.Program,
   call: ts.CallExpression
 ): "Object.assign" | "structuredClone" | undefined {
-  const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
-  if (!called || ts.isJSDocSignature(called)) return undefined;
-  const { fileName } = called.getSourceFile();
-  const isLibrary = program.isSourceFileDefaultLibrary(called.getSourceFile());
+  const names = ["assign", "structuredClone"];
+  const signature = signatureNamed(program.getTypeChecker(), call, names);
+  const file = signature && declaringFileOf(signature);
+  const called = signature?.declaration;
+  if (!file || !called || ts.isJSDocSignature(called)) return undefined;
+  const { fileName } = file;
+  const isLibrary = program.isSourceFileDefaultLibrary(file);
   const name = called.name && ts.isIdentifier(called.name) ? called.name.text : undefined;
   if (name === "structuredClone") {
     // A global of the DOM's types and of Node's.
@@ -1128,15 +1150,21 @@ function startsEmpty({ initializer }: ts.VariableDeclaration): boolean {
   );
 }
 
+/** Is `signature` declared in this package? */
+function isOurs(signature: ts.Signature): boolean {
+  const file = declaringFileOf(signature);
+  return file !== undefined && packageNameOfFile(file.fileName) === TYPE_SYSTEM;
+}
+
 /** Does `call` run `freeze` or `frozen` of this package, whatever the callee is called? */
 function freezerOf(
   checker: ts.TypeChecker,
   call: ts.CallExpression
 ): "freeze" | "frozen" | undefined {
-  const called = checker.getResolvedSignature(call)?.declaration;
-  if (!called || !ts.isFunctionDeclaration(called)) return undefined;
-  if (packageNameOfFile(called.getSourceFile().fileName) !== TYPE_SYSTEM) return undefined;
-  const name = called.name?.text;
+  const signature = signatureNamed(checker, call, ["freeze", "frozen"]);
+  if (!signature || !isOurs(signature)) return undefined;
+  const { declaration: called } = signature;
+  const name = called && ts.isFunctionDeclaration(called) ? called.name?.text : undefined;
   return name === "freeze" || name === "frozen" ? name : undefined;
 }
 
@@ -1266,6 +1294,10 @@ const namesIn = (name: ts.BindingName): readonly ts.Identifier[] =>
 
 /** Is `call` a call of the lib's `Function.prototype.call` or `bind`? */
 function isCallOrBind(program: ts.Program, call: ts.CallExpression): boolean {
+  const callee = unwrap(call.expression);
+  if (!ts.isPropertyAccessExpression(callee) || !/^(call|bind)$/.test(callee.name.text)) {
+    return false;
+  }
   const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
   const name = called && !ts.isJSDocSignature(called) && ts.getNameOfDeclaration(called);
   return (
@@ -1301,15 +1333,24 @@ const RECORDED: ReadonlySet<string> = new Set([
 function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void {
   const typeOf = (call: ts.Node) =>
     ctx.typeChecker.typeToString(ctx.typeChecker.getTypeAtLocation(call), call);
-  if (ts.isCallExpression(node) && isUncheckedVecFrom(ctx.typeChecker, node)) {
-    record(ctx, "Vec.from", node.expression, typeOf(node));
+  if (ts.isCallExpression(node)) {
+    if (isUncheckedVecFrom(ctx.typeChecker, node)) {
+      record(ctx, "Vec.from", node.expression, typeOf(node));
+    }
+    return;
   }
-  const name = uses.at(node);
-  if (!name) return;
+  if (ts.isSourceFile(node)) return;
   const { parent } = node;
   const called = ts.isCallExpression(parent) && parent.expression === node;
+  // `x.f(…)`, where the function has another name, isn't one of them.
+  const own = called ? functionCalled(ctx.typeChecker, parent) : undefined;
+  if (own !== undefined && !RECORDED.has(own)) return;
+  const name = uses.at(node);
+  if (!name) return;
   record(ctx, name, node, called ? typeOf(parent) : undefined);
 }
+
+const VEC_FROM = "vecFrom";
 
 /**
  * Does `call` run the deprecated `Vec.from<T, N>(array)`, which has no length to
@@ -1317,12 +1358,12 @@ function recordRoute(ctx: MacroContext, uses: ImportedUses, node: ts.Node): void
  * callee is called: `Vec["from"]`, `const { from } = Vec`.
  */
 function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
-  const signature = checker.getResolvedSignature(call)?.declaration;
+  const called = signatureNamed(checker, call, [VEC_FROM]);
+  const signature = called && isOurs(called) ? called.declaration : undefined;
   return (
     signature !== undefined &&
     ts.isFunctionDeclaration(signature) &&
-    signature.name?.text === "vecFrom" &&
-    packageNameOfFile(signature.getSourceFile().fileName) === TYPE_SYSTEM &&
+    signature.name?.text === VEC_FROM &&
     signature.parameters.length === 1 &&
     signature.typeParameters?.length === 2
   );

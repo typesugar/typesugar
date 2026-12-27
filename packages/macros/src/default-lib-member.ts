@@ -1,4 +1,5 @@
 import type * as ts from "typescript";
+import { declaringFiles } from "@typesugar/core";
 
 /**
  * Is every declaration of `prop` in a default lib file (`lib.*.d.ts`)? Asked
@@ -7,10 +8,9 @@ import type * as ts from "typescript";
  * TypeScript version's lib files carry.
  */
 export function isDefaultLibMember(prop: ts.Symbol, program?: ts.Program): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
-    const sf = d.getSourceFile();
-    return program?.isSourceFileDefaultLibrary(sf) || sf.hasNoDefaultLib;
-  });
+  const files = declaringFiles(prop);
+  return (
+    files.length > 0 &&
+    files.every((f) => program?.isSourceFileDefaultLibrary(f) || f.hasNoDefaultLib)
+  );
 }

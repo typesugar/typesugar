@@ -97,6 +97,8 @@ interface TransformCacheEntry {
   from: TransformResult;
   /** For a failed result: `endedOtherwise` when it was last tried. */
   otherEnds: number;
+  /** `changesForAll` when the pipeline was last asked for it. */
+  changesForAll: number;
   version: string;
   /**
    * Versions of the file's dependencies when it was transformed (see
@@ -370,6 +372,7 @@ function init(modules: { typescript: typeof ts }) {
     const originalHost = info.languageServiceHost;
     const boundGetScriptSnapshot = originalHost.getScriptSnapshot.bind(originalHost);
     const boundGetScriptVersion = originalHost.getScriptVersion.bind(originalHost);
+    const boundGetScriptFileNames = originalHost.getScriptFileNames.bind(originalHost);
 
     /**
      * A dependency's version for the transform cache. Imported modules use
@@ -518,6 +521,14 @@ function init(modules: { typescript: typeof ts }) {
      */
     const endedOtherwise = (failure: string | undefined): number =>
       failure === undefined ? 0 : transforms - (failures.get(failure) ?? 0);
+    /**
+     * How often something has changed that files may rest on without importing it: the project's list
+     * of files, which of them declare globals, or what is installed. The pipeline knows whether a
+     * result still holds, so it is asked.
+     */
+    let changesForAll = 0;
+    /** The pipeline's `getCacheKey()` at the last count. */
+    let keyForAll: string | undefined;
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -540,7 +551,9 @@ function init(modules: { typescript: typeof ts }) {
     function getPipeline(): TransformationPipeline {
       if (!pipeline) {
         const compilerOptions = info.project.getCompilerOptions();
-        const fileNames = info.project.getFileNames();
+        // The files the project names, not `info.project.getFileNames()`: those are of the
+        // program TypeScript has made so far, and it is making the first one now.
+        const fileNames = boundGetScriptFileNames();
 
         log(`Initializing pipeline with ${fileNames.length} files`);
 
@@ -570,13 +583,31 @@ function init(modules: { typescript: typeof ts }) {
           readFile: (fileName: string): string | undefined => {
             return readOriginalFile(fileName) ?? tsModule.sys?.readFile(fileName);
           },
+          // `transformCache` holds every result anyway.
+          maxCacheSize: Infinity,
           fileExists: (fileName: string): boolean => {
             return originalHost.fileExists?.(fileName) ?? tsModule.sys.fileExists(fileName);
           },
         };
         pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
+        for (const fileName of fileNames) {
+          reported.set(path.normalize(fileName), boundGetScriptVersion(fileName) ?? "");
+        }
       }
       return pipeline;
+    }
+
+    /** The version of each file that the pipeline has been told of. */
+    const reported = new Map<string, string>();
+    /**
+     * Tell the pipeline that a file changed, once for each version: it makes a new program each
+     * time, and every file that rests on this one finds the change.
+     */
+    function reportEdit(fileName: string): void {
+      const version = boundGetScriptVersion(fileName) ?? "";
+      if (reported.get(fileName) === version) return;
+      reported.set(fileName, version);
+      getPipeline().invalidate(fileName);
     }
 
     /**
@@ -711,18 +742,24 @@ function init(modules: { typescript: typeof ts }) {
       if (cached && isCurrent) {
         for (const [dep, version] of cached.depVersions) {
           if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
-            p.invalidate(dep);
+            // Each time: a file that changed while a macro read it has no version to compare (`stampAfterRead`).
+            if (version.startsWith("file:")) p.invalidate(dep);
+            else reportEdit(dep);
             isCurrent = false;
           }
         }
-        if (isCurrent && cached.otherEnds === endedOtherwise(cached.result.failed)) {
+        if (
+          isCurrent &&
+          cached.changesForAll === changesForAll &&
+          cached.otherEnds === endedOtherwise(cached.result.failed)
+        ) {
           return cached.result;
         }
       }
 
       // Invalidate stale cache entry and clear associated diagnostic caches
       if (!isCurrent) {
-        if (cached) p.invalidate(normalizedFileName);
+        if (cached && cached.version !== currentVersion) reportEdit(normalizedFileName);
         rawMacroDiagnosticCache.delete(normalizedFileName);
         suggestionCache.delete(normalizedFileName);
       }
@@ -736,6 +773,7 @@ function init(modules: { typescript: typeof ts }) {
         // Tried again already, in this state of the project.
         if (cached && isCurrent && cached.from === from) {
           cached.otherEnds = endedOtherwise(from.failed);
+          cached.changesForAll = changesForAll;
           return cached.result;
         }
         const result = editorView(from);
@@ -777,6 +815,7 @@ function init(modules: { typescript: typeof ts }) {
           result,
           from,
           otherEnds: endedOtherwise(from.failed),
+          changesForAll,
           version: currentVersion,
           depVersions,
         });
@@ -1031,6 +1070,19 @@ function init(modules: { typescript: typeof ts }) {
     // Modify the original host (for the existing LS)
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
+    // TypeScript asks this each time it makes a program, before it asks for any file: the first of
+    // them may rest on an edit of the last.
+    originalHost.getScriptFileNames = (): string[] => {
+      const fileNames = boundGetScriptFileNames();
+      if (pipeline) {
+        for (const fileName of fileNames) reportEdit(path.normalize(fileName));
+        const isOtherList = pipeline.setRootFiles(fileNames);
+        const key = pipeline.getCacheKey();
+        if (isOtherList || key !== keyForAll) changesForAll++;
+        keyForAll = key;
+      }
+      return fileNames;
+    };
 
     // The language service re-syncs its program only when the project changed,
     // and saving a file only a macro reads doesn't change it. How it asks

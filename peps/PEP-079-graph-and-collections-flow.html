@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-079 graph and collections: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-079: from any library's graph or collection to the result</h1>
+      <p>
+        What happens to a call such as topoSort(g) or union(a, b). Click a box to compare today with
+        the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Unchanged</span
+        ><span style="background: var(--w3)">Collections, Wave 1</span
+        ><span style="background: var(--w1)">Graph, Wave 2</span
+        ><span style="background: var(--w4)">PEP-076</span
+        ><span style="background: var(--w5)">Deprecated</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 545"
+        role="img"
+        aria-label="Flow from a graph or a collection, through the call and the instances found for it, to the algorithm and its result"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "graph",
+          x: 20,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w1",
+          title: "A graph of any library",
+          tag: "graphology, or our own Graph",
+          wave: "Wave 2 (M)",
+          today:
+            "Our own <code>Graph</code> goes into <code>topoSort(g)</code>. Any other type needs <code>topoSortG</code>, an instance written by hand, an <code>Eq</code> and a <code>Hash</code>.",
+          prop: "<code>topoSort(g)</code> for both.",
+          inputs: "A graph.",
+          outputs: "The same graph, unchanged.",
+          decisions: "The names without <code>G</code> stay.",
+          checks: "Random graphs in graphology and in our own type give the same answers.",
+        },
+        {
+          id: "coll",
+          x: 310,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "A collection of any library",
+          tag: "native, HashSet, Immutable.js, Effect",
+          wave: "Wave 1 (M)",
+          today: "Instances for native collections and our own. None for another library.",
+          prop: "Instances for Immutable.js's too, and for Effect's in Wave 4.",
+          inputs: "A set, map or sequence.",
+          outputs: "The same collection.",
+          decisions:
+            "TypeScript's own <code>Iterable&lt;A&gt;</code> replaces <code>IterableOnce</code> and <code>Iterable</code>.",
+          checks: "One suite of laws runs on every library.",
+        },
+        {
+          id: "import",
+          x: 600,
+          y: 20,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "import “…/graphology”",
+          tag: "or “…/immutable”: brings the instances",
+          wave: "Waves 1 and 2",
+          today: "Nothing to import.",
+          prop: "An entry of the generic package, named after the library's package. The library is an optional peer dependency.",
+          inputs: "The library's types.",
+          outputs: "Instances with an <code>@impl</code> tag.",
+          decisions: "Effect's go in <code>@typesugar/effect</code>, because that package exists.",
+          checks: "A project without the library installed still builds.",
+        },
+        {
+          id: "call",
+          x: 165,
+          y: 130,
+          w: 250,
+          h: 54,
+          fill: "--w1",
+          title: "topoSort(g), union(a, b)",
+          tag: "or g.topoSort(), a.union(b)",
+          wave: "Waves 1 to 3",
+          today: "<code>topoSortG(g, GL, eq, hash)</code> and <code>union(a, b, SL, MSL)</code>.",
+          prop: "The short call. The instances can still be written out.",
+          inputs: "The value and the caller's arguments.",
+          outputs: "A call with its instances missing.",
+          decisions:
+            "Dean's: may <code>topoSort(g)</code> on our own <code>Graph</code> need the transformer?",
+          checks: "The examples in the PEP, run from a built package.",
+        },
+        {
+          id: "find",
+          x: 600,
+          y: 130,
+          w: 250,
+          h: 54,
+          fill: "--w4",
+          title: "Find the instances",
+          tag: "GraphLike, Eq, Hash; SetLike; MapLike",
+          wave: "PEP-076 (another thread)",
+          today:
+            "Not for a published function, a typeclass with several type parameters, or <code>new HashSet()</code>.",
+          prop: "For all three.",
+          inputs: "The types of the arguments, and the file's imports.",
+          outputs: "Instances, written into the call.",
+          decisions: "PEP-076's.",
+          checks: "Its own, and Wave 2's end-to-end test.",
+        },
+        {
+          id: "types",
+          x: 310,
+          y: 245,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "The types",
+          tag: "of nodes, elements, keys and values",
+          wave: "Waves 1 and 2",
+          today: "<code>unknown</code> if only the instance knows them.",
+          prop: "Collections: from the argument, because the parameter says <code>S & Iterable&lt;K&gt;</code>. Graphs: from the instance, since graphology's type doesn't mention its nodes.",
+          inputs: "The call, with its instances.",
+          outputs: "<code>string[]</code>, typed callbacks.",
+          decisions: "The signature says what the argument shows; the instance says the rest.",
+          checks: "Type tests with native, Immutable.js and Effect collections.",
+        },
+        {
+          id: "algo",
+          x: 20,
+          y: 350,
+          w: 250,
+          h: 54,
+          fill: "--w1",
+          title: "The graph algorithm",
+          tag: "one implementation for every type",
+          wave: "Wave 2 (M)",
+          today:
+            "Generic versions, a second set of names around them, and <code>detectCycles</code> for our own type only.",
+          prop: "Twelve functions, all generic.",
+          inputs: "A graph, its instance, Eq and Hash.",
+          outputs: "Nodes, paths, components.",
+          decisions:
+            "<code>successors(g)</code> is asked once per search, so an instance can build an index.",
+          checks:
+            "<code>topoSort</code> costs 1.09 times today's, 1.23 on a user's type; the others are within 6%.",
+        },
+        {
+          id: "fn",
+          x: 310,
+          y: 350,
+          w: 250,
+          h: 54,
+          fill: "--w3",
+          title: "The collection function",
+          tag: "union, filterEntries, sorted …",
+          wave: "Wave 1 (M)",
+          today: "21 functions; eight of them do what JavaScript does.",
+          prop: "13 functions.",
+          inputs: "A collection and its instance.",
+          outputs:
+            "A collection of the same kind, by <code>withItems</code> or <code>withEntries</code>.",
+          decisions:
+            "Not <code>create()</code>, which can't know how a <code>HashSet</code> compares.",
+          checks:
+            "A union of two case-insensitive sets stays case-insensitive. <code>filterEntries</code> costs 1.71 times today's, <code>union</code> 1.25.",
+        },
+        {
+          id: "old",
+          x: 600,
+          y: 350,
+          w: 250,
+          h: 54,
+          fill: "--w5",
+          title: "The old names",
+          tag: "topoSortG, numberMonoid, find …",
+          wave: "Deprecated in Waves 1 and 2, gone in 0.7.0",
+          today: "The only way for a type that isn't ours.",
+          prop: "Still there for one release, marked <code>@deprecated</code>, where the old call can work.",
+          inputs: "None.",
+          outputs: "None.",
+          decisions: "An instance written for the old typeclasses has to be changed by hand.",
+          checks: "Tests of the old calls until they go.",
+        },
+        {
+          id: "result",
+          x: 165,
+          y: 470,
+          w: 250,
+          h: 54,
+          fill: "--today",
+          title: "The result",
+          tag: "r.order, a Set, a Map",
+          wave: "Unchanged",
+          today: "Plain values.",
+          prop: "The same, but <code>reachable</code> gives a <code>HashSet</code>.",
+          inputs: "None.",
+          outputs: "Values of the caller's own types.",
+          decisions: "None.",
+          checks: "The existing tests, with the instances written out.",
+        },
+      ];
+      const E = [
+        ["graph", "call", ""],
+        ["coll", "call", ""],
+        ["import", "find", ""],
+        ["call", "types", ""],
+        ["types", "algo", ""],
+        ["types", "fn", ""],
+        ["algo", "result", ""],
+        ["fn", "result", ""],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M600,157 H419");
+      label(425, 150, "the instances, written in");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("call");
+    </script>
+  </body>
+</html>

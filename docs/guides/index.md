@@ -66,7 +66,7 @@ Powerful abstractions with zero runtime cost:
 | [Functional Programming](./fp.md)              | Option, Either, IO with @opaque dot syntax              |
 | [Loop Fusion](./fusion.md)                     | Single-pass iterator pipelines                          |
 | [Parser Combinators](./parser.md)              | PEG grammar to parser (Boost.Spirit) (frozen)           |
-| [Collections](/reference/packages#collections) | Typeclasses for collections, HashSet, HashMap (frozen)  |
+| [Collections](/reference/packages#collections) | Typeclasses for collections, HashSet, HashMap           |
 | [Graph Algorithms](./graph.md)                 | GraphLike typeclass, BFS, DFS, Dijkstra, state machines |
 | [Versioned Codecs](./codec.md)                 | Schema evolution (serde) (frozen)                       |
 | [Math](./math.md)                              | Rational, complex, matrix, interval (frozen)            |
