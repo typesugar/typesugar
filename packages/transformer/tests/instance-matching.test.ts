@@ -401,3 +401,40 @@ export const other = summon<Eq<Pair<number, string>>>();
   expect(code.match(/= eqTwin\(/g)).toHaveLength(1);
   expect(said).toContain("[TS9001] No instance found for `Eq<Pair<number, string>>`");
 });
+
+describe("typeclasses that share a name", () => {
+  it("are told apart where an import type names them", () => {
+    const show = (says: string) =>
+      `/** @typeclass */ export interface Show<A> { ${says}(a: A): string }\n`;
+    const { said, code } = mainOf({
+      "a.ts": show("a"),
+      "b.ts": show("b"),
+      "main.ts": `import { summon } from "typesugar";
+import type { Show as ShowA } from "./a.js";
+import type { Show as ShowB } from "./b.js";
+interface Point { x: number }
+interface Size { w: number }
+/** @impl */ const point: import("./a.js").Show<Point> = { a: () => "a" };
+/** @impl */ const size: import("./b.js").Show<Size> = { b: () => "b" };
+void [point, size];
+export const a = summon<ShowA<Point>>();
+export const b = summon<ShowB<Size>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toMatch(/const a = point;\s*export const b = size;/);
+  });
+
+  it("the long tag says it of a function, whose result is of another", () => {
+    const { said, code } = mainOf({
+      "main.ts": `${HEAD}import type { Ord } from "@typesugar/std";
+class Box<A> { constructor(readonly of: A) {} }
+/** @impl Eq<Box<A>> */ function ordBox<A>(E: Eq<A>): Ord<Box<A>> { void E; return null!; }
+void ordBox;
+export const eq = summon<Eq<Box<number>>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("ordBox(eqNumber)");
+  });
+});
