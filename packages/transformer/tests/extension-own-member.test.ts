@@ -39,6 +39,7 @@ describe.each([
     "Record<string, Function>",
     "Record<string, any> & { same(n: number): number }",
     "Record<string, (n: number) => number> | { same(n: number): number }",
+    "Record<string, any> | { same(n: number): number }",
     "Readonly<Record<string, (n: number) => number>> & { tag: 1 }",
     "{ same: any }",
     "{ same: Function }",
@@ -61,12 +62,16 @@ describe.each([
   });
 });
 
-it.each(["{ same: number }", "{ same: undefined }", "{ same: new () => object }"])(
-  "a function is called instead of a field that can't be: %s",
-  (type) => {
-    expect(call(type, `import { same } from "./lib";`)).toBe("same(ops, 1);");
-  }
-);
+it.each([
+  "{ same: number }",
+  "{ same: undefined }",
+  "{ same: new () => object }",
+  // For TypeScript, `same` is an `any` of both parts of these.
+  "Record<string, any> | { same: number }",
+  "Record<string, any> | { same?: number }",
+])("a function is called instead of a field that can't be: %s", (type) => {
+  expect(call(type, `import { same } from "./lib";`)).toBe("same(ops, 1);");
+});
 
 it("a function is called instead of a field of type null without strictNullChecks", () => {
   const { code } = transformOne(
@@ -95,6 +100,11 @@ export const eqOps: Eq<Ops> = { equals: () => true, notEquals: () => false };
       ],
       // The instance's body is put in place of the call.
       ["when it is imported", `import { eqOps, type Ops } from "./ops";\n${USE}`, "true"],
+      [
+        "when its import has a tag",
+        `/** @extension */ import { eqOps } from "./ops";\nimport type { Ops } from "./ops";\n${USE}`,
+        "true",
+      ],
     ])("%s", (_, main, called) => {
       const result = transformOne(main, { "ops.ts": INSTANCE }, { strict: true });
       expect(errors(result)).toEqual([]);

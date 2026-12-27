@@ -249,12 +249,17 @@ that file's imports, resolved through the checker to a module export, never by a
 build-wide table keyed by the name. Two packages may offer the same name; they conflict
 only in a file that imports both under one name, and that is an error in that file.
 
-One documented exception: a side-effect import of a syntax module (the `syntax/*`
+One documented exception about names: a side-effect import of a syntax module (the `syntax/*`
 activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
 activates all of its labels under their own names, because label syntax is used as a set
 and some labels are reserved words (`import { let }` is a module syntax error). To rename
 one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
 import beats the side-effect one. See PEP-066 §6.
+
+A second exception is about versions: `@typesugar/macros` has the macros of `typesugar` itself, which are
+part of the transformer, so the transformer's version runs whichever one the import leads to. TS9708 reports
+an import that leads to another version. For every other macro package the import decides the version too
+(`MacroRegistry.copyFor`).
 
 A table is fine as a cache keyed by declaration identity (a symbol resolved through the
 checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no
@@ -282,6 +287,9 @@ Macros matched by bare name, for a stated reason:
 - `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
   registered macro has the name a call, template or JSDoc tag uses. They only end facts and
   proofs: a function that merely shares a macro's name keeps a check, and never loses one.
+- `isMacro` in `macros/src/rewritten-syntax.ts`, where its caller has no resolver to give, asks whether any
+  registered macro has the name that a call in a method's body uses, or is a member of that name (`config.when`).
+  It only ends an inlining: a method that merely shares the name is called instead of copied.
 
 JSDoc tags matched by bare name, for a stated reason:
 

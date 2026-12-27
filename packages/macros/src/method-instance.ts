@@ -431,6 +431,9 @@ export function reportMethodChange(
     if (extension) return { extension };
     const [instance] = left ? instancesForMethod(ctx, left) : [];
     if (instance) return instance;
+    // `extend(x)` of an `x` that may be `undefined` is an error (`reportNothingExtends`).
+    const isMaybe = ctx.typeChecker.getNonNullableType(receiver.type) !== receiver.type;
+    if (use.isExtend && isMaybe) return "error";
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
@@ -494,6 +497,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .map(asBefore),
+    // It took a member of type `any` or `Function` for no method, so an extension came first.
     isOwn:
       (!isExtend && !isMaybe && !extension && declaresMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),

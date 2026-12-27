@@ -60,7 +60,10 @@ export interface MethodBefore {
   /** The typeclasses whose nearest instance it took, and the types that it looked for, in turn. */
   readonly typeclasses: readonly TypeclassRef[];
   readonly types: readonly ts.Type[];
-  /** `x.show()` was the value's own, whatever else there is. For `extend(x)` its instance came first. */
+  /**
+   * `x.show()` was the value's own, whatever instance there is. Of a member of type `any`, only if no
+   * extension fits. For `extend(x)` its instance came first.
+   */
   readonly isOwn: boolean;
   /** The extension that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
   readonly extension?: CalledExtension | "ambiguous";

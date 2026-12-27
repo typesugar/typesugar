@@ -32,7 +32,7 @@ export const configWhenMacro = defineExpressionMacro({
     ),
 });
 
-export const configWhenAttribute = defineRetiredDecorator({
+const configWhenAttribute = defineRetiredDecorator({
   name: "config.when",
   module: "@typesugar/core",
   instead: 'write `/** @cfgAttr("condition") */`',

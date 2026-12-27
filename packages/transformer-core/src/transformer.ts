@@ -107,6 +107,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  forgetFoundFor,
   commentPlaceholderFor,
 } from "./import-resolution.js";
 
@@ -324,7 +325,9 @@ class MacroTransformer {
     private ctx: MacroContextImpl,
     private verbose: boolean,
     private expansionTracker?: ExpansionTracker
-  ) {}
+  ) {
+    forgetFoundFor(ctx.sourceFile);
+  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
@@ -2400,7 +2403,8 @@ class MacroTransformer {
           this.ctx.sourceFile,
           exported,
           name,
-          "expression"
+          "expression",
+          bindings.name
         );
         return macro ? { macro: macro as ExpressionMacro, namespaceSymbol } : undefined;
       } catch (error) {
@@ -2476,17 +2480,8 @@ class MacroTransformer {
     // `match(x)…` or, through a namespace import, `std.match(x)…`: resolved
     // by the callee's symbol either way.
     const rootCallee = rootCall.expression;
-    let macroName: string;
-    if (ts.isIdentifier(rootCallee)) {
-      macroName = rootCallee.text;
-    } else if (
-      ts.isPropertyAccessExpression(rootCallee) &&
-      ts.isIdentifier(rootCallee.expression)
-    ) {
-      macroName = rootCallee.name.text;
-    } else {
-      return undefined;
-    }
+    if (!isMacroCallee(rootCallee)) return undefined;
+    const macroName = macroCalleeName(rootCallee);
 
     const macro = this.resolveMacroFromSymbol(rootCallee, macroName, "expression") as
       | ExpressionMacro

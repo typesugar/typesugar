@@ -1516,6 +1516,36 @@ export const is = [() => ${use}];`,
     expect(both(files('x["label"]()'))).toEqual({ is: ["own"], says: [] });
   });
 
+  it.each([
+    [
+      "a parameter has the name of the import",
+      "{ label: any }",
+      "((label: string) => x.label())('')",
+    ],
+    ["0.5 took the member for a method", "{ label: Function | (() => string) }", "x.label()"],
+  ])("nothing where 0.5 called the value's own: %s", (_, type, use) => {
+    const files = {
+      "label.ts": `export function label(self: unknown): string { return "function"; }`,
+      "main.ts": `import { label } from "./label.js";
+void label;
+const x: ${type} = { label: () => "own" };
+export const is = [() => ${use}];`,
+    };
+    expect(both(files)).toEqual({ is: ["own"], says: [] });
+  });
+
+  it("only the error for `extend(x)` of an `x` that may be missing", () => {
+    const files = {
+      "label.ts": `export function label(self: unknown): string { return "function"; }`,
+      "main.ts": `import { extend } from "typesugar";
+import { label } from "./label.js";
+void label;
+const x = { label: () => "own" } as { label: any } | undefined;
+export const is = [() => extend(x)?.label()];`,
+    };
+    expect(both(files).says).toEqual([expect.stringContaining("has no method 'label'")]);
+  });
+
   describe("a value with a method of its own, that merely fits into the union of an instance", () => {
     const json = `import type { Show } from "typesugar";
 export type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
