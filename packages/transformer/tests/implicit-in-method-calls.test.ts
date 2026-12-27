@@ -1783,3 +1783,13 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
     }
   });
 });
+
+it("a call of a function that a JavaScript comment types without parameter names is left as written", () => {
+  const files = {
+    "ops.ts": OPS,
+    "old.js": `/** @param {function(string): number} cb */\nexport function old(cb) { return cb(""); }\n`,
+  };
+  const all = transformAll(files, undefined, { allowJs: true });
+  expect(transformErrors(all)).toEqual({});
+  expect(all.code["old.js"]).toBe(files["old.js"]);
+});

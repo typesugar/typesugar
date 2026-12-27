@@ -1,6 +1,6 @@
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { unfilledImplicitCallee } from "../src/implicit-params.js";
+import { unfilledImplicitCallee, valueParameters } from "../src/implicit-params.js";
 import { hasImplicitDefaults } from "../src/unfilled-implicits.js";
 
 function programOf(files: Record<string, string>): ts.Program {
@@ -94,5 +94,15 @@ describe("unfilledImplicitCallee", () => {
   it("names none for a function of a declaration file, which has no defaults", () => {
     const files = { "sort.d.ts": `export declare function sort(xs: 1, o?: unknown): void;` };
     expect(callee(files, `import { sort } from "./sort"; sort(1);`)).toBeUndefined();
+  });
+});
+
+describe("valueParameters", () => {
+  it("gives none for a function type in a JavaScript comment, whose parameters have no names", () => {
+    const text = `/** @type {function(string, number): number} */ let old;`;
+    const file = ts.createSourceFile("a.js", text, ts.ScriptTarget.Latest, true);
+    const type = ts.getJSDocType(file.statements[0]) as ts.JSDocFunctionType;
+    expect(type.parameters.map((param) => param.name)).toEqual([undefined, undefined]);
+    expect(valueParameters(type)).toEqual([]);
   });
 });

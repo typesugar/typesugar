@@ -257,9 +257,12 @@ function isAmbientStandIn(decl: ts.Declaration): boolean {
 /**
  * The parameters a call's arguments line up with: the declared parameters
  * without a leading `this` parameter, which is a type annotation and takes no
- * argument (`function f(this: T, x: A)` is called as `f(x)`).
+ * argument (`function f(this: T, x: A)` is called as `f(x)`). None for a type
+ * such as `function(string): number` in a JavaScript file's comment: its
+ * parameters have no names and no defaults.
  */
 export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.ParameterDeclaration[] {
+  if (ts.isJSDocFunctionType(decl)) return [];
   const first = decl.parameters[0];
   return first && ts.isIdentifier(first.name) && first.name.escapedText === "this"
     ? decl.parameters.slice(1)
