@@ -487,7 +487,7 @@ class CallsOfFile {
       const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
       doubts.push({
-        text: [this.base.fileName, call.pos, needs, ...types, "by", ...argumentTypes].join("; "),
+        text: [this.base.fileName, call.pos, call.end, needs, ...types, "by", ...argumentTypes].join("; "),
         takeOut: (isFree) => {
           const neverKnown = unknownPlaces(search.checker, node);
           const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
