@@ -49,6 +49,7 @@
 
 import * as ts from "typescript";
 import {
+  getOrCreateWeak,
   defineAttributeMacro,
   globalRegistry,
   extractTypeArgumentsContent,
@@ -109,7 +110,9 @@ export function parseTypeConstructor(typeStr: string): { base: string; fixedArgs
 }
 
 /**
- * Resolve a type constructor string via the TypeScript TypeChecker.
+ * Resolve a type constructor string via the TypeScript TypeChecker: what its name means in
+ * the file (its own declarations, its imports, the globals). The type it is expanded to is
+ * written with that name, so a type of the same name in another file is no answer.
  *
  * Given a string like "Option" or "Either<string>", determines:
  * - Whether the base type is a valid generic type
@@ -126,25 +129,19 @@ export function parseTypeConstructor(typeStr: string): { base: string; fixedArgs
  */
 const typeCtorResolutionCache = new WeakMap<
   ts.Program,
-  Map<string, TypeConstructorResolution | null>
+  WeakMap<ts.SourceFile, Map<string, TypeConstructorResolution | null>>
 >();
 
-/**
- * Memoized per (program, name): the full-program declaration walk in the
- * uncached body is the expensive path, and it became hotter when the
- * hardcoded HKT expansion seeds were deleted (PEP-052 Wave 4 review fix).
- * Misses are cached too; WeakMap keying invalidates across watch/LSP
- * rebuilds.
- */
+/** Memoized per file and name: `EitherF` and `EitherF<string>` in one file ask for the same. */
 export function resolveTypeConstructorViaTypeChecker(
   ctx: MacroContext,
   typeNameStr: string
 ): TypeConstructorResolution | undefined {
-  let cache = typeCtorResolutionCache.get(ctx.program);
-  if (!cache) {
-    cache = new Map();
-    typeCtorResolutionCache.set(ctx.program, cache);
-  }
+  const cache = getOrCreateWeak(
+    getOrCreateWeak(typeCtorResolutionCache, ctx.program, () => new WeakMap()),
+    ctx.sourceFile,
+    () => new Map<string, TypeConstructorResolution | null>()
+  );
   const cached = cache.get(typeNameStr);
   if (cached !== undefined) return cached ?? undefined;
   const result = resolveTypeConstructorViaTypeCheckerUncached(ctx, typeNameStr);
@@ -157,57 +154,8 @@ function resolveTypeConstructorViaTypeCheckerUncached(
   typeNameStr: string
 ): TypeConstructorResolution | undefined {
   const checker = ctx.typeChecker;
-  if (!checker) return undefined;
-
   const { base, fixedArgs } = parseTypeConstructor(typeNameStr);
-
-  // Find the symbol for the base type in the current source file's scope
-  const sourceFile = ctx.sourceFile;
-  let symbol: ts.Symbol | undefined;
-
-  // Look up the type name in the current program's type checker
-  // Walk the source file to find a matching type declaration
-  const program = ctx.program;
-  if (!program) return undefined;
-
-  for (const sf of program.getSourceFiles()) {
-    if (sf.isDeclarationFile || sf === sourceFile) {
-      ts.forEachChild(sf, (node) => {
-        if (symbol) return; // already found
-        if (
-          (ts.isInterfaceDeclaration(node) ||
-            ts.isTypeAliasDeclaration(node) ||
-            ts.isClassDeclaration(node)) &&
-          node.name?.text === base
-        ) {
-          symbol = checker.getSymbolAtLocation(node.name);
-        }
-      });
-    }
-    if (symbol) break;
-  }
-
-  // Also try resolving from the checker's global scope for built-in types
-  if (!symbol) {
-    // For built-in types like Array, Map, Set, Promise
-    try {
-      const tempCode = `declare const __x: ${base}<any>;`;
-      const tempSf = ts.createSourceFile("__resolve.ts", tempCode, ts.ScriptTarget.Latest, true);
-      for (const stmt of tempSf.statements) {
-        if (ts.isVariableStatement(stmt)) {
-          const decl = stmt.declarationList.declarations[0];
-          if (decl?.type && ts.isTypeReferenceNode(decl.type)) {
-            // Try to resolve via the real checker using the original source file
-            // Built-in types like Array are globally available
-            symbol = checker.resolveName(base, sourceFile, ts.SymbolFlags.Type, false);
-          }
-        }
-      }
-    } catch {
-      // Fall through
-    }
-  }
-
+  let symbol = checker.resolveName(base, ctx.sourceFile, ts.SymbolFlags.Type, false);
   if (!symbol) return undefined;
 
   // An imported name (`import type { Option } from "./data/option.js"`)

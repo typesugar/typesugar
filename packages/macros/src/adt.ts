@@ -1,5 +1,5 @@
 /**
- * @adt Attribute Macro (PEP-014 Wave 3)
+ * The `@adt` attribute macro (PEP-014 Wave 3)
  *
  * Registers a type alias as an ADT (Algebraic Data Type) whose variants
  * are discriminated unions with native TypeScript narrowing.

@@ -9,6 +9,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
   globalResolutionScope,
   isInOptedOutScope,
   isProgramFile,
@@ -137,7 +138,7 @@ function macroPackageOf(
   if (!exported) return undefined;
   const target =
     exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-  const file = target.declarations?.[0]?.getSourceFile().fileName;
+  const file = declaringFiles(target)[0]?.fileName;
   const packageName = file && resolveModuleSpecifier(file);
   return packageName && isMacroModuleSpecifier(packageName) ? packageName : undefined;
 }

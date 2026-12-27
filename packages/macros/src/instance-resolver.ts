@@ -28,6 +28,8 @@ import {
   packageNameOfSourceFile,
   resolveModuleInProgram,
   TS9001,
+  declaringFiles,
+  fileOfModule,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -177,9 +179,7 @@ function getImportMap(
     // no symbol for (a script with no exports) is resolved through the
     // program's own host, never the disk behind the program's back.
     const moduleSymbol = checker.getSymbolAtLocation(stmt.moduleSpecifier);
-    const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-      ts.isSourceFile(d)
-    );
+    const moduleFile = fileOfModule(moduleSymbol);
     const resolvedPath =
       moduleFile?.fileName ??
       resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile)?.fileName;
@@ -333,6 +333,7 @@ export function isDefaultInstantiation(
 ): boolean {
   const sym = declared.aliasSymbol ?? declared.symbol;
   if (!sym || inst === declared) return false;
+  if (inst.aliasSymbol !== sym && (declared.aliasSymbol || inst.symbol !== sym)) return false;
   const decl = sym.declarations?.find(isGenericDeclaration);
   if (!decl?.typeParameters.every((tp) => tp.default)) return false;
   const params = decl.typeParameters;
@@ -588,6 +589,8 @@ export function resolveDictionaryInScope(
           ts.SymbolFlags.FunctionScopedVariable | ts.SymbolFlags.BlockScopedVariable
         )
         .filter((s) => {
+          // Most are globals.
+          if (!declaringFiles(s).includes(sourceFile)) return false;
           const d = s.valueDeclaration;
           return (
             !!d &&
@@ -1570,7 +1573,7 @@ function shippingPackages(
   tc: TypeclassRef
 ): Array<{ module: string; entry: ts.SourceFile; symbol: ts.Symbol }> {
   const packages = new Set<string>();
-  const declFile = tc.symbol?.declarations?.[0]?.getSourceFile();
+  const declFile = tc.symbol && declaringFiles(tc.symbol)[0];
   const home = declFile && packageNameOfSourceFile(declFile);
   if (home) packages.add(home);
   for (const sf of ctx.program.getSourceFiles()) {

@@ -152,6 +152,28 @@ export const flatMapLookup = {
   );
 
   it.skipIf(!fs.existsSync(cliPath))(
+    "expands to the type that the name means in the file, not to another file's",
+    () => {
+      const dir = project({
+        "src/tc.ts": TYPECLASSES,
+        // With two parameters: an instance for it alone would have no expanded type.
+        "src/another.d.ts": `export type Option<L, R> = { l: L } | { r: R };\n`,
+        "src/instances.ts": `import type { Functor, Option, OptionF } from "./tc.js";
+/** @impl Functor<OptionF> */
+export const functorOption = {
+  // The parameters have their types from the expanded one.
+  map: (fa, f) => (fa !== null ? f(fa) : null),
+};
+export const some: Option<number> = null;
+`,
+      });
+      const check = cli(dir, "check", "--strict");
+      expect(check.out).toBe("");
+      expect(check.status).toBe(0);
+    }
+  );
+
+  it.skipIf(!fs.existsSync(cliPath))(
     "refuses a type that takes no parameter and is no type-level function",
     () => {
       const dir = project({

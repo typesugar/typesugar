@@ -13,6 +13,8 @@ import {
   globalRegistry,
   type MacroDefinition,
   type MacroRegistry,
+  isDeclaredHere,
+  isLocalVariable,
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
@@ -20,6 +22,7 @@ import {
   packageNameOfFile,
   packageOfSpecifier,
   cloneNodeDeep,
+  declaringFiles,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -862,21 +865,34 @@ interface ModuleExport {
  * Exports only: a method is not one, whatever its name and wherever it is
  * declared. And only other packages': a package's own function that shares a
  * macro's name, reached by a relative import, is that function.
+ *
+ * Of those that `isWanted`. A declaration is only read to see if it is one (PEP-072).
  */
 function packageExportsOf(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
-  symbol: ts.Symbol
+  symbol: ts.Symbol,
+  isWanted: (from: ModuleExport) => boolean
 ): ModuleExport[] {
   const own = resolveModuleSpecifier(sourceFile.fileName);
   const out: ModuleExport[] = [];
   const seen = new Set<ts.Symbol>();
   for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
     seen.add(s);
-    for (const decl of s.getDeclarations() ?? []) {
-      if (!isModuleExport(decl)) continue;
-      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
-      if (module && module !== own) out.push({ module, name: s.name });
+    const { name } = s;
+    const wantedFrom = (file: ts.SourceFile): ModuleExport | undefined => {
+      if (!ts.isExternalModule(file)) return undefined;
+      const module = resolveModuleSpecifier(file.fileName);
+      const from = module && module !== own ? { module, name } : undefined;
+      return from && isWanted(from) ? from : undefined;
+    };
+    const { Alias, Function, Variable } = ts.SymbolFlags;
+    const isExport = (s.flags & (Alias | Function | Variable)) !== 0;
+    if (isExport && declaringFiles(s).some(wantedFrom)) {
+      for (const decl of s.getDeclarations() ?? []) {
+        const from = isModuleExport(decl) && wantedFrom(decl.getSourceFile());
+        if (from) out.push(from);
+      }
     }
     s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
   }
@@ -1025,8 +1041,8 @@ export function resolveSymbolToMacro(
     }
   }
 
-  const declarations = resolved.getDeclarations();
-  if (!declarations || declarations.length === 0) {
+  const files = declaringFiles(resolved);
+  if (files.length === 0) {
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
       fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
@@ -1042,10 +1058,7 @@ export function resolveSymbolToMacro(
   // a tie between several modules' same-named macros in the fallback.
   const declaringModules: string[] = [];
 
-  for (const decl of declarations) {
-    const declSourceFile = decl.getSourceFile();
-    const fileName = declSourceFile.fileName;
-
+  for (const { fileName } of files) {
     const moduleSpecifier = resolveModuleSpecifier(fileName);
     if (moduleSpecifier) {
       declaringModules.push(moduleSpecifier);
@@ -1118,8 +1131,12 @@ function macroReexportedAs(
   const declaredFor = (m: MacroDefinition): boolean =>
     declaringModules.length === 0 ||
     declaringModules.some((d) => d === m.module || STUB_PACKAGES.has(d));
-  for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
-    const candidates = candidatesFor(from.name, kind).filter(declaredFor);
+  const candidatesOf = (from: ModuleExport) => candidatesFor(from.name, kind).filter(declaredFor);
+  const mayBeMacro = (from: ModuleExport) =>
+    candidatesOf(from).length > 0 ||
+    globalRegistry.getByModuleExport(from.module, from.name, kind) !== undefined;
+  for (const from of packageExportsOf(typeChecker, sourceFile, symbol, mayBeMacro)) {
+    const candidates = candidatesOf(from);
     const found = macroImportedFrom(
       sourceFile,
       macroName,
@@ -1228,6 +1245,11 @@ export function resolveMacroFromSymbol(
   // preprocessed text differs: the checker throws on it ("reading 'members'").
   if (isSyntheticNode(node) || (program && !isNodeInProgram(program, node))) {
     return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+  }
+  if (!globalRegistry.hasKind(kind)) return undefined;
+  // What the file declares itself can only be the macro that this file defines, by its own name.
+  if (isDeclaredHere(node) && (isLocalVariable(node) || !isMacroNameRegistered(macroName, kind))) {
+    return undefined;
   }
   let symbol: ts.Symbol | undefined;
   try {

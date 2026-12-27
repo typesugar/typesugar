@@ -1638,6 +1638,21 @@ export const r = f(1);
     expect(r).toBe("num:1");
   });
 
+  it("one by another name in a declaration file: a method call that leaves it is an error", () => {
+    const t = transform({
+      "kit.d.ts": `export { implicit as given } from "typesugar";\n`,
+      "ops.ts": `import { given } from "./kit";
+import type { Show } from "./show";
+/** @extension */
+export function shown<A>(a: A, S: Show<A> = given()): string { return S.show(a); }
+`,
+      "main.ts": `import { shown } from "./ops";
+export const r = (1 as number).shown();
+`,
+    });
+    expect(t.errors).toEqual([expect.stringContaining("Write 'shown((1 as number))'")]);
+  });
+
   it("a function of the file's own with that name isn't", () => {
     const r = results(`import type { Show } from "./show";
 /** @impl Show<number> */
