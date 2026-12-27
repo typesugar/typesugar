@@ -804,7 +804,7 @@ export function othersOf(
   target: ts.Type | undefined
 ): OtherTypes | undefined {
   if (wanted.length < 2) return undefined;
-  const written = wanted.map(({ type }): WantedArgument => ({ type, by: "written" }));
+  const written = wanted.map(({ type }): WantedArgument => ({ type, by: "summon" }));
   return {
     types: wanted.slice(1).map((w) => w.type),
     fitsOf: ({ instance: { resolved }, bound }, isWritten) => {
@@ -849,6 +849,28 @@ export function findForArguments(
     isQuiet
   );
   return found ? { reference: found.reference, whole: found.resolved } : { failure, ...other };
+}
+
+/**
+ * {@link findForArguments}, where the second and later types only choose between several instances.
+ * One that fits the first type is used also if it isn't for the others: TypeScript, which has it in
+ * the call, says what is wrong.
+ */
+export function findDeciding(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  types: readonly ts.Type[],
+  at: ts.Node,
+  how: ForArgumentsOptions
+): ForArguments {
+  const found = findForArguments(ctx, tc, wanted, types, at, how);
+  const isMissing = !!found.failure && !found.ambiguous && isOnlyMissing(found.failure);
+  if (!isMissing) return found;
+  const [first, ...others] = wanted;
+  const open = others.map((other): WantedArgument => ({ ...other, type: undefined }));
+  const any = findForArguments(ctx, tc, [first, ...open], types, at, how);
+  return any.found || any.whole || any.ambiguous ? any : found;
 }
 
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */

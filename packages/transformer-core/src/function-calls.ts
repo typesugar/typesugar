@@ -17,6 +17,10 @@
  * is known only once another call is written (`xs.kept().same(ys)`) needs one more program, and
  * so does one that is another then: `if (u.isCat()) u.same(q)`.
  *
+ * A call also gets the instance that TypeScript needs to know its types: `nodeList(links)` is
+ * `nodeList(links, linksGraph)`, where only `GraphLike<Links, number, Link>` says that the nodes
+ * are numbers (`@typesugar/macros`, deciding-instances.ts). The transformer takes it out again.
+ *
  * `it?.same(q)` is written as its checked text (chain-start.ts), and the transformer makes the
  * JavaScript of it (optional-chain.ts, by written-calls.ts).
  */
@@ -38,6 +42,12 @@ import {
 import {
   askingContext,
   assignedType,
+  calledFunctionName,
+  decidingInstances,
+  type FillableCall,
+  recordAddedText,
+  type ResolvedInstance,
+  takesDecidingInstance,
   chooseExtensionMatch,
   activatedMethodTypeclasses,
   constantForMethod,
@@ -63,7 +73,7 @@ import {
   programTypeRewrites,
 } from "./rewriting.js";
 import { encodeMappings, type SourceSegment } from "./source-map-utils.js";
-import { isDirective } from "./transformer-utils.js";
+import { isDirective, isJavaScript } from "./transformer-utils.js";
 import { recordWrittenCalls, type WrittenChain } from "./written-calls.js";
 
 /** The function that a call is written as one of. */
@@ -142,16 +152,13 @@ export class FunctionCalls {
 
   private callsOf(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
     const named = methodCallsOf(file);
-    if (named.size === 0) return undefined;
-    const names = extensionNames(program, file, named);
-    if (names.size === 0) return undefined;
+    const names = named.size > 0 ? extensionNames(program, file, named) : [];
+    const methods = [...names].flatMap((name) => named.get(name) ?? []);
+    const asks = asksOf(program, file);
+    if (methods.length === 0 && asks.length === 0) return undefined;
     if (!this.isPrepared) this.prepare();
     this.isPrepared = true;
-    return CallsOfFile.in(
-      program,
-      file,
-      [...names].flatMap((name) => named.get(name) ?? [])
-    );
+    return CallsOfFile.in(program, file, methods, asks);
   }
 
   /** The files of `program` that have such calls. */
@@ -183,29 +190,38 @@ interface Start {
   readonly text: string | undefined;
 }
 
-/** The method calls of a file, by the text that they were found in. */
+/** The calls of a file that are written in another way, by the text that they were found in. */
 class CallsOfFile {
   private readonly callees = new Map<MethodCall, Callee>();
   /** How the chain after a `?.` starts, by the link with it. */
   private readonly starts = new Map<ChainLink, Start>();
   private readonly changes = new Map<ts.Node, number>();
+  /** The instances that calls get for their types ({@link decidingInstances}). */
+  private readonly instances = new Map<FillableCall, readonly string[]>();
   private text: CallText;
 
   private constructor(
     private readonly base: ts.SourceFile,
     /** Those that may be of an extension. */
     private readonly calls: readonly MethodCall[],
+    /** Those of a function that may need an instance for its types. */
+    private readonly asks: readonly FillableCall[],
     private readonly bindings: () => FileBindingCache
   ) {
-    this.text = new CallText(base, this.callees, this.starts, []);
+    this.text = new CallText(base, this.callees, this.starts, this.instances, []);
   }
 
-  static in(program: ts.Program, file: ts.SourceFile, named: readonly MethodCall[]): CallsOfFile {
+  static in(
+    program: ts.Program,
+    file: ts.SourceFile,
+    named: readonly MethodCall[],
+    asks: readonly FillableCall[]
+  ): CallsOfFile {
     let made: FileBindingCache | undefined;
     const bindings = (): FileBindingCache => (made ??= new FileBindingCache(file));
     const search = new CallSearch(program, file, bindings);
     const calls = named.filter((call) => search.canBeExtension(call));
-    return new CallsOfFile(file, calls, bindings);
+    return new CallsOfFile(file, calls, asks, bindings);
   }
 
   searchIn(program: ts.Program, file: ts.SourceFile): CallSearch {
@@ -213,13 +229,25 @@ class CallsOfFile {
   }
 
   next(search: CallSearch): WrittenFile | undefined {
-    const isChanged = [this.findCallees(search), this.findStarts(search)].includes(true);
+    // Every round has to tell this from what the user wrote.
+    const { imports } = this.text;
+    if (this.instances.size > 0 || imports) {
+      const counts = [...this.instances].map(
+        ([call, instances]) => [this.text.nameOf(call), instances.length] as const
+      );
+      recordAddedText(search.file, { instances: new Map(counts), imports });
+    }
+    const isChanged = [
+      this.findCallees(search),
+      this.findStarts(search),
+      this.findInstances(search),
+    ].includes(true);
     if (isChanged) {
       const imports = this.bindings().getPendingImports();
-      this.text = new CallText(this.base, this.callees, this.starts, imports);
+      this.text = new CallText(this.base, this.callees, this.starts, this.instances, imports);
       return { original: this.base.text, ...this.text.written() };
     }
-    if (this.callees.size > 0) {
+    if (this.callees.size > 0 || this.instances.size > 0) {
       const qualifiers = [...this.callees.values()].flatMap((c) => (c.member ? [c.root] : []));
       recordWrittenCalls(search.file, {
         qualifiers: new Set(qualifiers),
@@ -244,7 +272,7 @@ class CallsOfFile {
       const node = callsByName(search.file).get(this.text.nameOf(call));
       if (!node || !this.canChange(call)) continue;
       const answer = before
-        ? search.calleeOfWritten(node, call.expression.name.text)
+        ? search.calleeOfWritten(node as ts.CallExpression, call.expression.name.text)
         : search.calleeOf(node as MethodCall);
       if (answer === "unknown") continue;
       // `{ Money.Join }` can't be handed along in the start of a chain (chain-start.ts).
@@ -259,6 +287,24 @@ class CallsOfFile {
       // One that goes on changing is left as it is, and the transformer says what is wrong with it.
       if (after && this.canChange(call)) this.callees.set(call, after);
       else this.callees.delete(call);
+      isChanged = true;
+    }
+    return isChanged;
+  }
+
+  /** Finds the instance that each call needs for its types, by those there are now. Is one another? */
+  private findInstances(search: CallSearch): boolean {
+    let isChanged = false;
+    // An extension's is one of a function once it is written.
+    for (const call of [...this.asks, ...this.callees.keys()]) {
+      const node = callsByName(search.file).get(this.text.nameOf(call));
+      if (!node || !this.canChange(call) || !search.mayAsk(node)) continue;
+      const before = this.instances.get(call);
+      const after = search.instancesFor(node);
+      if (after?.join() === before?.join()) continue;
+      this.count(call);
+      if (after && this.canChange(call)) this.instances.set(call, after);
+      else this.instances.delete(call);
       isChanged = true;
     }
     return isChanged;
@@ -289,7 +335,7 @@ class CallsOfFile {
       const started = this.text.last.get(question);
       const written = started && callsByName(file).get(this.text.nameOf(started));
       // Once the start is written, the value is asked about after it, where it is there.
-      const isMissing = written !== undefined && isCutShort(checker, written);
+      const isMissing = written !== undefined && isCutShort(checker, written as ts.CallExpression);
       const start = types.checkedStart(call, value, (e) => {
         const type = typeOf(e);
         return type && isMissing && e === value
@@ -355,18 +401,44 @@ function methodCallsOf(file: ts.SourceFile): ReadonlyMap<string, readonly Method
   return named;
 }
 
-const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, ts.CallExpression>>();
+/** The calls of `file` whose function may need an instance for its types. */
+function asksOf(program: ts.Program, file: ts.SourceFile): readonly FillableCall[] {
+  // The transformer skips such a file, and would leave them in.
+  if (operatorActivation(program, file).tracker.getScope(file.fileName).optedOut) return [];
+  const mayAsk = asker(program);
+  return [...callsByName(file).values()].filter(mayAsk);
+}
+
+/** Tells whether the function of a call may need an instance for its types. */
+function asker(program: ts.Program): (call: FillableCall) => boolean {
+  const checker = program.getTypeChecker();
+  const known = new Map<ts.Symbol, boolean>();
+  return (call) => {
+    const name = calledFunctionName(call);
+    const symbol = name && checker.getSymbolAtLocation(name);
+    if (!symbol) return false;
+    let takes = known.get(symbol);
+    if (takes === undefined) {
+      const type = checker.getTypeOfSymbolAtLocation(symbol, name);
+      const isNew = ts.isNewExpression(call);
+      const signatures = isNew ? type.getConstructSignatures() : type.getCallSignatures();
+      known.set(symbol, (takes = takesDecidingInstance(checker, signatures)));
+    }
+    return takes;
+  };
+}
+
+const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();
 
 /** The calls of `file`, by where the name before the `(` starts, or the last one of `ops.same(`. */
-function callsByName(file: ts.SourceFile): ReadonlyMap<number, ts.CallExpression> {
+function callsByName(file: ts.SourceFile): ReadonlyMap<number, FillableCall> {
   let calls = callsAt.get(file);
   if (!calls) {
-    const found = new Map<number, ts.CallExpression>();
+    const found = new Map<number, FillableCall>();
     forEachDescendant(file, (node) => {
-      if (!ts.isCallExpression(node)) return;
-      const { expression: callee } = node;
-      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-      if (ts.isIdentifier(name)) found.set(name.getStart(file), node);
+      if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return;
+      const name = calledFunctionName(node);
+      if (name) found.set(name.getStart(file), node);
     });
     callsAt.set(file, (calls = found));
   }
@@ -417,6 +489,7 @@ class CallSearch {
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
   private asking: MacroContext | undefined;
+  readonly mayAsk: (call: FillableCall) => boolean;
 
   constructor(
     readonly program: ts.Program,
@@ -425,6 +498,7 @@ class CallSearch {
     private readonly bindings: () => FileBindingCache
   ) {
     this.checker = program.getTypeChecker();
+    this.mayAsk = asker(program);
     // The transformer asks the same again, and says what failed.
     const warn = (): void => {};
     this.calls = extensionCallsOf({ checker: this.checker, program, sourceFile: file, warn });
@@ -438,7 +512,7 @@ class CallSearch {
     const { tracker } = operatorActivation(program, file);
     if (isInOptedOutScope(file, call, tracker, "extensions")) return false;
     // JavaScript has no `it!` to write.
-    if (/\.[cm]?jsx?$/.test(file.fileName) && questionBefore(call, new Map())) return false;
+    if (isJavaScript(file) && questionBefore(call, new Map())) return false;
     const scope = { program, typeChecker: checker };
     return !startsMacroChain(scope, receiver, (callee, name) =>
       resolveMacroFromSymbol(
@@ -523,11 +597,36 @@ class CallSearch {
     { method, at }: ExtensionCallSite
   ): string | undefined {
     const { program, file } = this;
-    const ctx = (this.asking ??= askingContext(program, file));
+    const ctx = this.askingAs();
     const active = activatedMethodTypeclasses(program, file);
     const typeclasses = typeclassesOfMethod(ctx, method, receiver.type, offers, active);
     const constant = constantForMethod(ctx, typeclasses, receiver, method, at);
-    if (!constant) return undefined;
+    return constant && this.nameOfInstance(constant, at);
+  }
+
+  private askingAs(): MacroContext {
+    return (this.asking ??= askingContext(this.program, this.file));
+  }
+
+  /** The instances that `call` needs for its types, as the text has them. */
+  instancesFor(call: FillableCall): readonly string[] | undefined {
+    const isJs = isJavaScript(this.file);
+    const instances = decidingInstances(this.askingAs(), call);
+    const written = instances.map((one) => {
+      if (!one) return "undefined";
+      if ("parameter" in one) return one.parameter;
+      const name = this.nameOfInstance(one.instance, call);
+      if (name === undefined || !isFunction(one.instance)) return name;
+      return `${name}(${Array(one.needs)
+        .fill(isJs ? "undefined" : "undefined!")
+        .join(", ")})`;
+    });
+    if (written.length === 0 || written.includes(undefined)) return undefined;
+    return written as string[];
+  }
+
+  /** What the file calls an instance `at` a place, with an import where it has no name for it. */
+  private nameOfInstance(constant: ResolvedInstance, at: ts.Node): string | undefined {
     const { source, localName, exportName, importSpecifier, typeOnlyImport } = constant;
     const isImport = source === "explicit-import" && localName && !typeOnlyImport;
     const name = isImport ? localName : source === "local-scope" ? exportName : undefined;
@@ -564,6 +663,11 @@ class CallSearch {
   }
 }
 
+/** Is it a generic instance, which a function makes? */
+function isFunction({ origin }: ResolvedInstance): boolean {
+  return !!origin && ts.isFunctionDeclaration(origin);
+}
+
 /** Something of the source that is written in another way. */
 interface Change {
   readonly start: number;
@@ -574,6 +678,8 @@ interface Change {
 /** The text of a file with some of its calls written as calls of functions. */
 class CallText {
   readonly chains: WrittenChain[] = [];
+  /** Where the imports are that the written calls need. */
+  imports?: ts.TextRange;
   /** The calls that have the start of a chain, by its `?.`. */
   readonly last: ReadonlyMap<ChainLink, MethodCall>;
   private readonly pieces: Piece[] = [];
@@ -591,6 +697,7 @@ class CallText {
     private readonly base: ts.SourceFile,
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
+    instances: ReadonlyMap<FillableCall, readonly string[]>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
@@ -604,8 +711,15 @@ class CallText {
         return { start: call.getStart(base), end: call.end, write };
       }),
       ...[...last.keys()].map((link) => this.valueBefore(link)),
+      // The inner call's first, where two end at one place: `f(new Foo)`.
+      ...[...instances]
+        .sort(([a], [b]) => b.pos - a.pos)
+        .map(([call, written]) => this.argumentsAfter(call, written, callees)),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
-    this.writeRange(0, base.text.length);
+    const end = base.text.length;
+    this.writeRange(0, end);
+    // Of a `new Foo` that ends the file.
+    for (const { start, write } of this.changes) if (start === end) write();
   }
 
   written(): { readonly source: string; readonly sourceMap: RawSourceMap } {
@@ -645,9 +759,10 @@ class CallText {
     return { source, sourceMap };
   }
 
-  /** Where the text has the name of the method of `call`, or of its function. */
-  nameOf(call: MethodCall): number {
-    return this.calls.get(call)?.name ?? this.startOf(call.expression.name.getStart(this.base));
+  /** Where the text has the name of the function that `call` calls, or of its method. */
+  nameOf(call: FillableCall): number {
+    const written = this.calls.get(call as MethodCall)?.name;
+    return written ?? this.startOf(calledFunctionName(call)!.getStart(this.base));
   }
 
   /** `e` in `file`, the program's file with this text. */
@@ -731,7 +846,7 @@ class CallText {
     this.add("made", text, from, to);
   }
 
-  /** The source from `from` to `to`, with the changes in it. */
+  /** The source from `from` to `to`, with the changes in it. One that starts at `to` is of a call around it. */
   private writeRange(from: number, to: number): void {
     const { changes } = this;
     let at = from;
@@ -742,7 +857,7 @@ class CallText {
       if (changes[middle].start < from) low = middle + 1;
       else high = middle;
     }
-    for (let i = low; i < changes.length && changes[i].start <= to; i++) {
+    for (let i = low; i < changes.length && changes[i].start < to; i++) {
       const { start, end, write } = changes[i];
       // In one that is written already, or around this range.
       if (start < at || end > to) continue;
@@ -751,6 +866,22 @@ class CallText {
       at = end;
     }
     this.copy(at, to);
+  }
+
+  /** `topo(links)` as `topo(links, linksGraph)`. */
+  private argumentsAfter(
+    call: FillableCall,
+    written: readonly string[],
+    callees: ReadonlyMap<MethodCall, Callee>
+  ): Change {
+    const { arguments: args } = call;
+    const text = written.join(", ");
+    const last = args?.[args.length - 1];
+    const at = last?.end ?? args?.pos ?? call.end;
+    // `p.nodes()` has `p` before them.
+    const isAfter = last || callees.has(call as MethodCall);
+    const write = () => this.make(isAfter ? `, ${text}` : args ? text : `(${text})`, at);
+    return { start: at, end: at, write };
   }
 
   /** `it?.` as `it!.`, where a call after it is written. */
@@ -842,9 +973,14 @@ class CallText {
     const text = imports
       .map((node) => printer.printNode(ts.EmitHint.Unspecified, node, base))
       .join(" ");
+    const make = (written: string, at: number): void => {
+      const pos = this.length;
+      this.make(written, at);
+      this.imports = { pos, end: this.length };
+    };
     if (last) {
       const at = last.end;
-      const write = () => this.make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
+      const write = () => make(source[at - 1] === ";" ? ` ${text}` : `; ${text}`, at);
       return { start: at, end: at, write };
     }
     // Before the comments that are about the first statement, and after those about the file, like
@@ -857,7 +993,7 @@ class CallText {
     const comment = comments.slice(ofFile + 1).find(has(/^\/\*\*|@ts-(ignore|expect-error)/));
     const at = comment?.pos ?? first.getStart(base);
     // A comment that starts on the import's line is the import's.
-    return { start: at, end: at, write: () => this.make(text + (comment ? "\n" : " "), at) };
+    return { start: at, end: at, write: () => make(text + (comment ? "\n" : " "), at) };
   }
 }
 

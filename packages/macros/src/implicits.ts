@@ -61,6 +61,7 @@ import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { buildFound } from "./instance-emission.js";
 import {
+  findDeciding,
   findForArguments,
   findInstance,
   foundText,
@@ -95,6 +96,7 @@ import {
   servesFor,
   typeclassArguments,
   typeParameterUses,
+  typesToTry,
   type WantedArgument,
 } from "./type-arguments.js";
 import { isSameType, isTypeReference } from "./same-type.js";
@@ -103,21 +105,25 @@ import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { reportOtherInstance } from "./previous-answers.js";
+import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
+  isRequiredArgument,
   type NamedTypeNode,
   typeclassNodeOf,
   typeNameOf,
 } from "./implicit-names.js";
 import {
+  decidingArguments,
   type FillableCall,
   filledArguments,
   implicitCallTarget,
   spreadWrittenOut,
   valueParameters,
+  writtenArguments,
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
@@ -301,7 +307,7 @@ function declaredArguments(
  * Text is compared only when the checker gave no type for the parameter; the
  * two are then written in one function.
  */
-function findInImplicitScope(
+export function findInImplicitScope(
   checker: ts.TypeChecker,
   scope: ImplicitScope,
   { typeclass, wanted, target, passed, given }: ImplicitRequest
@@ -414,10 +420,12 @@ function isMadeFrom(checker: ts.TypeChecker, own: ts.Type, wanted: WantedArgumen
 // ============================================================================
 
 /** What an `= implicit()` parameter asks for at a call: an instance of `typeclass`. */
-interface ImplicitRequest {
+export interface ImplicitRequest {
   readonly typeclass: TypeclassRef;
   /** The typeclass's arguments: `number` and `string` in `Conv<number, string>`. */
   readonly wanted: readonly [WantedArgument & { readonly type: ts.Type }, ...WantedArgument[]];
+  /** Those of the declaration: `A` and `B` in `C: Conv<A, B>`. */
+  readonly declared: readonly ts.Type[];
   /** The parameter's type at the call. */
   readonly target?: ts.Type;
   /**
@@ -460,7 +468,7 @@ interface Evidence {
  * host can't resolve, the type parameters are bound from the explicit type
  * arguments, and from the parameters' and arguments' types.
  */
-function implicitRequests(
+export function implicitRequests(
   ctx: MacroContext,
   callExpr: FillableCall,
   decl: ts.SignatureDeclaration,
@@ -527,11 +535,13 @@ function implicitRequests(
       for (const arg of passed) {
         const actual = checker.getTypeAtLocation(arg);
         const says = new Set<WantedArgument["by"]>();
+        const isOpen = takesTypesFromCall(arg);
         matchTypeParameters(checker, declared, actual, (p, t, taken, whole) => {
           if (p !== parameter) return;
           // `null` for `a: A` itself is a value, which the instance gets.
           const isNull = t && t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
-          says.add(declared === p && isNull ? "call" : saysOfType(checker, t, taken));
+          if (taken && isOpen) says.add("nothing");
+          else says.add(declared === p && isNull ? "call" : saysOfType(checker, t, taken));
           place ||= !taken;
           if (whole && !taken && isEmptyValue(checker, whole)) empties.push(whole);
         });
@@ -662,13 +672,32 @@ function implicitRequests(
       });
       return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
     };
-    return type && { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, given };
+    return (
+      type && { typeclass, wanted: [{ ...first, type }, ...rest], declared, target, passed, given }
+    );
   };
 }
 
 /** Is `arg` a new collection (`new Set()`), whose `unknown` is for want of a value? */
 function isEmptyNew(arg: ts.Expression): boolean {
   return ts.isNewExpression(arg) && !arg.typeArguments && !arg.arguments?.length;
+}
+
+/**
+ * Does `arg` have a parameter that gets its type from the call it is in, as `(e) => e.hours` and
+ * `{ by(e) {…} }` do? In an argument of another call, it gets it from that.
+ */
+function takesTypesFromCall(arg: ts.Node): boolean {
+  if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
+    return arg.parameters.some((p) => !p.type);
+  }
+  const isPassedOn =
+    ts.isObjectLiteralExpression(arg) ||
+    ts.isPropertyAssignment(arg) ||
+    ts.isArrayLiteralExpression(arg) ||
+    ts.isConditionalExpression(arg) ||
+    ts.isParenthesizedExpression(arg);
+  return isPassedOn && !!ts.forEachChild(arg, (part) => takesTypesFromCall(part) || undefined);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */
@@ -715,7 +744,7 @@ export function functionCallTarget(
  * call (by symbol); `"shadowed"` when the name means another binding there;
  * undefined when the checker cannot say (a synthetic call or parameter).
  */
-function implicitParamSymbol(
+export function implicitParamSymbol(
   ctx: MacroContext,
   entry: ImplicitScopeEntry,
   at: ts.Node
@@ -769,7 +798,8 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
 }
 
 /**
- * The instance for `param` at this call. Undefined when there is none, which is reported.
+ * The instance for `param` at this call. Undefined when there is none, or an argument doesn't go
+ * with it, which is reported.
  *
  * Resolution order for each implicit parameter:
  *   1. Enclosing scope (propagation from caller's own implicit params)
@@ -870,18 +900,19 @@ function instanceFor(
   let unread: readonly ScannedInstance[] = [];
   let failure: Failure | undefined;
   try {
-    // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
-    // which no instance is declared for: then its base type (`number`),
-    // widened by the checker (by the type's flags, not its text), as method
-    // syntax widens a literal receiver. One that is written is meant.
-    const types =
-      wanted[0].by === "written"
-        ? [concreteTsType]
-        : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
-    const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+    const types = typesToTry(ctx.typeChecker, wanted[0]);
+    // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
+    const isRefused =
+      decidingArguments(callExpr).length > 0 ? isRefusedCall(ctx.typeChecker, callExpr) : undefined;
+    const find = isRefused === false ? findDeciding : findForArguments;
+    const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
     const { found } = result;
+    if (found && rest.length > 0) {
+      reportUnknownResult(ctx, { call: callExpr, param, request, found });
+    }
     const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
     // remove-in 0.7.0: this call, with TS9054
     reportOtherInstance(ctx, callExpr, {
@@ -1069,7 +1100,8 @@ export function transformImplicitsCall(
   if (!decl || !decl.parameters) return undefined;
 
   const factory = ctx.factory;
-  const own = callExpr.arguments ?? [];
+  // Not those that were written for TypeScript to know the types by (deciding-instances.ts).
+  const own = writtenArguments(callExpr);
   let newArgs: ts.Expression[] = [...own];
   // The arguments that line up with `params`: all of them, except through
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
@@ -1090,6 +1122,11 @@ export function transformImplicitsCall(
     reportUnfilledDefaults(ctx, callExpr, decl, args);
   }
   const params = valueParameters(decl);
+  const { expression, typeArguments } = callExpr;
+  const callWith = (all: readonly ts.Expression[]): ts.Expression =>
+    ts.isNewExpression(callExpr)
+      ? factory.updateNewExpression(callExpr, expression, typeArguments, all)
+      : factory.updateCallExpression(callExpr, expression, typeArguments, all);
 
   const filled = filledArguments(ctx.typeChecker, args);
   const providedArgs = filled.count;
@@ -1120,21 +1157,19 @@ export function transformImplicitsCall(
   for (let i = providedArgs; i <= lastFilledIn; i++) {
     const given = written?.[i];
     if (!isFilledIn[i]) {
+      if (!written && isRequiredArgument(params[i], ctx.typeChecker)) return undefined;
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
     }
     const instance = instanceFor(ctx, callExpr, params[i], () => requestFor(i), enclosingScope);
-    if (!instance) return undefined;
+    // Without the instance that typesugar wrote, TypeScript has no error of its own to add.
+    if (!instance) return decidingArguments(callExpr).length > 0 ? callWith(own) : undefined;
     newArgs.push(given ? unlessUndefined(factory, given, instance) : instance);
   }
 
   newArgs.push(...(written?.slice(lastFilledIn + 1) ?? []));
-
-  const { expression, typeArguments } = callExpr;
-  return ts.isNewExpression(callExpr)
-    ? factory.updateNewExpression(callExpr, expression, typeArguments, newArgs)
-    : factory.updateCallExpression(callExpr, expression, typeArguments, newArgs);
+  return callWith(newArgs);
 }
 
 // ============================================================================

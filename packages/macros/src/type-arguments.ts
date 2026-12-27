@@ -271,6 +271,20 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
 
+const isWritten = (by: WantedArgument["by"]): boolean => by === "written" || by === "summon";
+
+/**
+ * The types to look for an instance for, the first first. Literal arguments infer a literal type
+ * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for: then its base type. One that is
+ * written is meant.
+ */
+export function typesToTry(
+  checker: ts.TypeChecker,
+  { by, type }: WantedArgument & { readonly type: ts.Type }
+): readonly ts.Type[] {
+  return isWritten(by) ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+}
+
 /** A typeclass argument that a call asks for. */
 export interface WantedArgument {
   /** Undefined when the call doesn't say, and the checker has no signature for it. */
@@ -279,10 +293,10 @@ export interface WantedArgument {
    * What fixes the type. `"call"`: an argument of the call. `"nothing"`: neither
    * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
-   * `"written"`: it is exactly this type, as in `summon<Conv<Date, "a">>()`, or in the type of
-   * the parameter to fill.
+   * `"written"`: someone wrote it, as a type argument or in the type of the parameter to fill.
+   * `"summon"`: the same, in `summon<Conv<Date, "a">>()`. Nothing compares what that gives with it.
    */
-  readonly by: "call" | "any" | "nothing" | "written";
+  readonly by: "call" | "any" | "nothing" | "written" | "summon";
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
   /**
@@ -300,7 +314,7 @@ export interface WantedArgument {
  * (`call("a", [])`), what the instance gives only has to be able to be one.
  * Any other `null` is meant: a `Handler<Dog, null>` gives a null.
  */
-export function fitsUse(
+function fitsUse(
   checker: ts.TypeChecker,
   own: ts.Type,
   { type, fromEmpty }: Pick<WantedArgument, "fromEmpty"> & { readonly type: ts.Type },
@@ -434,7 +448,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || by === "written";
+  const isOpen = by === "nothing" || isWritten(by);
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 

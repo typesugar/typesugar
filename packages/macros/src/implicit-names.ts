@@ -38,6 +38,14 @@ export function isImplicitParameter(
   );
 }
 
+/** Has the call to pass `param` itself? An `undefined` in its place would hide that it forgets it. */
+export function isRequiredArgument(
+  param: ts.ParameterDeclaration,
+  checker: ts.TypeChecker
+): boolean {
+  return !isImplicitParameter(param, checker) && !checker.isOptionalParameter(param);
+}
+
 /** A type by its name. A declaration has `import("./show").Show<A>` where its file doesn't import `Show`. */
 export type NamedTypeNode =
   | ts.TypeReferenceNode
