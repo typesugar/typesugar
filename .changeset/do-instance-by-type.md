@@ -8,3 +8,4 @@
 - `@impl Functor<LookupF>` takes a type function that isn't named after its data type, such as `interface LookupF { __kind__: unknown; _: Option<this["__kind__"]> }`. It was TS9305.
 - The help of TS9225 names `@typesugar/effect/syntax/do` for Effect's `Option` and `Either`, where it named `@typesugar/fp`.
 - `pow` no longer computes a square it doesn't use, the largest number it made.
+- An instance that `seq:` or `par:` calls by name, and that its module doesn't export, is an error. The name was left undefined, or taken from `@typesugar/fp` when the type was called `Option`, `Either`, `List` or `IO`.

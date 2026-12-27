@@ -250,7 +250,13 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
-        const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
+        const meta = importSelfReceiver(
+          ctx,
+          flatMap,
+          flatMap.doMeta,
+          typeConstructorName,
+          mainBlock
+        );
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       // Otherwise the generic applicative chain (types with .map/.ap methods).
@@ -272,7 +278,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
-      const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName);
+      const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);

@@ -257,7 +257,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     // Method names + emission style from the instance's @do-methods metadata.
     let doMeta: DoNotationMeta = scoped.doMeta ?? DEFAULT_DO_METHODS;
-    doMeta = importSelfReceiver(ctx, scoped, doMeta, typeConstructorName);
+    doMeta = importSelfReceiver(ctx, scoped, doMeta, typeConstructorName, firstBind.effect);
 
     // Guards need an empty value to filter with (deep review #7).
     if (!GUARD_CAPABLE_BRANDS.has(typeConstructorName)) {
@@ -665,7 +665,13 @@ function buildChain(
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
           }
-          const parMeta = importSelfReceiver(ctx, parScoped, parScoped.doMeta, typeConstructor);
+          const parMeta = importSelfReceiver(
+            ctx,
+            parScoped,
+            parScoped.doMeta,
+            typeConstructor,
+            bindSteps[0].effect
+          );
           inner = createMetadataJoin(factory, parMeta, bindSteps, bodyWithMaps, {
             meta: doMeta,
             method: continueMethod,

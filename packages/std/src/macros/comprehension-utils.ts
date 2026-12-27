@@ -746,21 +746,29 @@ const STD_DO_MODULE = "@typesugar/std/syntax/do";
  * brand. Otherwise (a non-exported local of the imported module, which the
  * resolver also accepts), from its activation module:
  * std's do marker for std's own, otherwise the provider's
- * `@do-instance-module`. An instance declared in this file (no `modulePath`)
- * is already in scope and is left alone.
+ * `@do-instance-module`, and without one it is an error. An instance declared
+ * in this file (no `modulePath`) is already in scope and is left alone.
  */
 export function importSelfReceiver(
   ctx: MacroContext,
   scoped: Pick<ResolvedDoNotationInstance, "exportName" | "modulePath" | "specifier">,
   doMeta: DoNotationMeta,
-  brand: string
+  brand: string,
+  bind: ts.Node
 ): DoNotationMeta {
   if (doMeta.style !== "static" || doMeta.receiver !== scoped.exportName) return doMeta;
   const isStd = STD_SELF_RECEIVER_INSTANCES.has(scoped.exportName);
   if (!scoped.modulePath && !isStd) return doMeta;
   const from =
     scoped.specifier ?? (isStd ? STD_DO_MODULE : getDoInstanceModule(ctx.program, brand));
-  if (!from) return doMeta;
+  if (!from) {
+    ctx.reportError(
+      bind,
+      `The instance for '${brand}', '${scoped.exportName}', isn't exported by its module, so this file ` +
+        `can't call it. Export it, or name the module that does with @do-instance-module.`
+    );
+    return doMeta;
+  }
   const receiverId = ctx.ensureImport(scoped.exportName, from);
   return { ...doMeta, receiver: receiverId.text };
 }
