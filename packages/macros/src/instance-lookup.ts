@@ -342,7 +342,7 @@ function isLocalConstant(
 function homeInstances(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
   return homeModules(ctx, tc)
     .flatMap((home) => {
-      const all = [...scanHome(ctx, home, "exports"), ...scanHome(ctx, home, "namespaces")];
+      const all = [...scanHome(ctx, home, "exports", tc), ...scanHome(ctx, home, "namespaces", tc)];
       const scanned = all.filter(isAutomatic);
       return asScopeInstances(ctx, scanned, tc, "module-scan", home.entry);
     })
@@ -358,7 +358,7 @@ function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): Plac
     if (!symbol || !file || file === sourceFile || !checker.getSymbolAtLocation(file)) return [];
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
-      .scanCompanions(checker, symbol, file.fileName, program, warn)
+      .scanCompanions(checker, symbol, file.fileName, program, warn, tc)
       .filter((i) => isAutomatic(i) && i.exportName.includes("."));
     const companions = asScopeInstances(ctx, scanned, tc, "module-scan");
     const nameOf = (exported: ts.Symbol): string | undefined =>
@@ -918,19 +918,19 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   const functionsOf = (module: ts.Symbol): ScannedInstance[] =>
     checker.getExportsOfModule(module).flatMap((exported) => {
       const decl = aliased(checker, exported).declarations?.find(ts.isFunctionDeclaration);
-      return decl ? scan.scanFunction(checker, decl, exported.name, program, warn) : [];
+      return (decl && scan.scanFunction(checker, decl, exported.name, program, warn)) ?? [];
     });
   const own = [
-    ...scan.scanLocalFile(checker, sourceFile, program, warn),
+    ...scan.scanLocalFile(checker, sourceFile, program, warn, tc),
     ...sourceFile.statements.flatMap((s) =>
       ts.isFunctionDeclaration(s) && s.name
-        ? scan.scanFunction(checker, s, s.name.text, program, warn)
+        ? (scan.scanFunction(checker, s, s.name.text, program, warn) ?? [])
         : []
     ),
   ];
   const all = asScopeInstances(ctx, own.filter(lacksTag), tc, "local-scope");
   for (const { entry, module } of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
-    const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn);
+    const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn, tc);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }

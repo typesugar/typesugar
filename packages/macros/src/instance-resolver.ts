@@ -73,7 +73,7 @@ import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
-import { COVERS, EXACT, NEAR, type Fit } from "./type-matching.js";
+import { COVERS, EXACT, NEAR, WHOLE_PRIMITIVE, type Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
@@ -316,6 +316,12 @@ export function servesAnotherType(
 }
 
 function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  if (a === b) return true;
+  // The checker needn't be asked about `string` and `Date`, which most instances of a module are.
+  const isApart = (t: ts.Type, other: ts.Type): boolean =>
+    (t.flags & WHOLE_PRIMITIVE) !== 0 &&
+    (other.flags & (WHOLE_PRIMITIVE | ts.TypeFlags.Object)) !== 0;
+  if (isApart(a, b) || isApart(b, a)) return false;
   return checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
 }
 
@@ -418,12 +424,13 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
   const known = byFile.get(key);
   if (known !== undefined) return known;
   const warn = scanWarnings(ctx);
-  const lacksTag = (all: readonly ScannedInstance[]): boolean =>
-    all.some((i) => !isAutomatic(i) && isSameTypeclass(i, tc));
+  const lacksTag = (all: readonly ScannedInstance[]): boolean => all.some((i) => !isAutomatic(i));
   const has =
-    lacksTag(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn)) ||
+    lacksTag(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn, tc)) ||
     importedModules(ctx).some(({ entry, module }) =>
-      lacksTag(defaultScanner.scanModule(typeChecker, module, entry.resolvedPath, program, warn))
+      lacksTag(
+        defaultScanner.scanModule(typeChecker, module, entry.resolvedPath, program, warn, tc)
+      )
     );
   byFile.set(key, has);
   return has;
@@ -937,7 +944,7 @@ function resolveFromLocalScope(
   // found — and found independent of declaration order. This is the registry-free
   // replacement for instances the global registry used to provide.
   const allScanned = scanner
-    .scanLocalFile(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
+    .scanLocalFile(typeChecker, sourceFile, ctx.program, scanWarnings(ctx), ref)
     .filter((inst) => isWorkingInstance(ctx, inst));
   const scanned =
     excludeLocal === undefined
@@ -1463,7 +1470,14 @@ function resolveFromImports(
     if (!moduleSymbol) continue;
 
     const scanned = scanner
-      .scanModule(typeChecker, moduleSymbol, entry.resolvedPath, ctx.program, scanWarnings(ctx))
+      .scanModule(
+        typeChecker,
+        moduleSymbol,
+        entry.resolvedPath,
+        ctx.program,
+        scanWarnings(ctx),
+        ref
+      )
       .filter((inst) => isWorkingInstance(ctx, inst));
     const allMatches = filterMatches(
       typeChecker,
@@ -1624,10 +1638,13 @@ export function instancesInScope(ctx: AskingContext, tc: TypeclassRef): readonly
     entry?: ImportMapEntry
   ): ScopeInstance[] => asScopeInstances(ctx, scanned.filter(isAutomatic), tc, source, entry);
   return [
-    ...read(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn), "local-scope"),
+    ...read(
+      defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn, tc),
+      "local-scope"
+    ),
     ...importedModules(ctx).flatMap(({ entry, module }) => {
       const path = entry.resolvedPath;
-      const scanned = defaultScanner.scanModule(typeChecker, module, path, program, warn);
+      const scanned = defaultScanner.scanModule(typeChecker, module, path, program, warn, tc);
       return read(scanned, "module-scan", entry);
     }),
     ...read(defaultScanner.getSynthesized(program, sourceFile.fileName), "local-scope"),
@@ -1714,25 +1731,17 @@ function moduleAt(
 export function scanHome(
   ctx: AskingContext,
   { entry: { specifier, resolvedPath }, module }: ImportedModule,
-  what: "exports" | "namespaces"
+  what: "exports" | "namespaces",
+  tc: TypeclassRef
 ): readonly ScannedInstance[] {
   const { typeChecker: checker, program } = ctx;
   const warn = scanWarnings(ctx);
   if (what === "exports") {
     return importedModules(ctx).some(({ entry }) => entry.resolvedPath === resolvedPath)
       ? []
-      : defaultScanner.scanModule(checker, module, resolvedPath, program, warn);
+      : defaultScanner.scanModule(checker, module, resolvedPath, program, warn, tc);
   }
-  try {
-    return defaultScanner.scanNamespaceReexports(checker, module, resolvedPath, program, warn);
-  } catch (e) {
-    ctx.reportWarning(
-      ctx.sourceFile,
-      `typesugar could not search ${specifier}'s namespace exports for instances ` +
-        `(${e instanceof Error ? e.message : String(e)}); they were skipped.`
-    );
-    return [];
-  }
+  return defaultScanner.scanNamespaceReexports(checker, module, resolvedPath, program, warn, tc);
 }
 
 /** The instance of `tc` for `forType` in one of the {@link homeModules}. */
@@ -1749,7 +1758,7 @@ export function resolveInModules(
     const matching = (what: "exports" | "namespaces"): ResolvedInstance[] =>
       filterMatches(
         checker,
-        scanHome(ctx, home, what),
+        scanHome(ctx, home, what, tc),
         tc,
         forType,
         checker.typeToString(forType),
@@ -1813,7 +1822,7 @@ export function findShippedInstance(
     const { specifier: module, resolvedPath } = entry;
     const matches = filterMatches(
       checker,
-      scanner.scanModule(checker, symbol, resolvedPath, ctx.program, scanWarnings(ctx)),
+      scanner.scanModule(checker, symbol, resolvedPath, ctx.program, scanWarnings(ctx), ref),
       ref,
       forType,
       checker.typeToString(forType),
@@ -2261,7 +2270,8 @@ function findScannedInScope(
     ctx.typeChecker,
     ctx.sourceFile,
     ctx.program,
-    scanWarnings(ctx)
+    scanWarnings(ctx),
+    tc
   );
   const synthesized = scanner.getSynthesized(ctx.program, ctx.sourceFile.fileName);
   const localHits = distinctHits(
@@ -2288,13 +2298,14 @@ function findScannedInScope(
         moduleSymbol,
         entry.resolvedPath,
         ctx.program,
-        scanWarnings(ctx)
+        scanWarnings(ctx),
+        tc
       )
     );
     for (const instance of exported) exportedHits.push({ instance, ...at, exported: true });
     if (exported.length === 0) {
       const own = live(
-        scanner.scanLocalFile(ctx.typeChecker, moduleSourceFile, ctx.program, scanWarnings(ctx))
+        scanner.scanLocalFile(ctx.typeChecker, moduleSourceFile, ctx.program, scanWarnings(ctx), tc)
       );
       for (const instance of own) privateHits.push({ instance, ...at, exported: false });
     }

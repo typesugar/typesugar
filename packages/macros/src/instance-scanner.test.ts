@@ -168,24 +168,71 @@ export function showArray<A>(elementShow: { show: (a: A) => string }) {
 
   it("caches results and clearCache forces re-scan", () => {
     const mod = createTestModule(`
-/** @impl("Eq<number>") */
-export const eqNumber = { eq: (a: number, b: number): boolean => a === b };
+interface Eq<A> { eq(a: A, b: A): boolean }
+/** @impl */
+export const eqNumber: Eq<number> = { eq: (a, b) => a === b };
     `);
 
     const scanner = new InstanceScanner();
-    const first = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
-    const second = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
-
-    // Same reference — cache hit
-    expect(second).toBe(first);
+    const scan = () => scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    const [first] = scan();
+    expect(first.exportName).toBe("eqNumber");
+    // The same object: read once
+    expect(scan()[0]).toBe(first);
 
     scanner.clearCache();
-    const third = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    const [again] = scan();
+    expect(again).not.toBe(first);
+    expect(again).toEqual(first);
+  });
 
-    // Different reference — re-scanned
-    expect(third).not.toBe(first);
-    // But same content
-    expect(third).toEqual(first);
+  it("reads only the instances of the typeclass that is asked for, by its declaration", () => {
+    const mod = createTestModule(`
+import type { Eq as Other } from "./other";
+interface Eq<A> { eq(a: A, b: A): boolean }
+interface Ord<A> { compare(a: A, b: A): number }
+type EqOf<A> = Eq<A[]>;
+type Same<T> = T;
+/** @impl */ export const eqNumber: Eq<number> = null!;
+/** @impl Eq<string> */ export const eqString = { eq: (a: string, b: string) => a === b };
+/** @impl */ export function eqArray<A>(E: Eq<A>): EqOf<A> { return null!; }
+/** @impl */ export function eqSet<A>(E: Eq<A>): Same<Eq<Set<A>>> { return null!; }
+/** @impl */ export const other: Other<number> = null!;
+/** @impl */ export const ordNumber: Ord<number> = null!;
+/** @impl Ord<string> */ export const ordString = { compare: () => 0 };
+/** @impl */ export function ordArray<A>(O: Ord<A>): Ord<A[]> { return null!; }
+export const untagged: Ord<boolean> = null!;
+    `);
+    const { typeChecker: checker, moduleSymbol, resolvedPath, program } = mod;
+    const eq = checker.resolveName(
+      "Eq",
+      program.getSourceFile(resolvedPath),
+      ts.SymbolFlags.Type,
+      false
+    )!;
+
+    const asked: string[] = [];
+    const counting: ts.TypeChecker = {
+      ...checker,
+      getTypeFromTypeNode: (node) => {
+        asked.push(node.getText());
+        return checker.getTypeFromTypeNode(node);
+      },
+      getTypeAtLocation: (node) => {
+        asked.push(node.getText());
+        return checker.getTypeAtLocation(node);
+      },
+    };
+    const scanner = new InstanceScanner();
+    const scan = (wanted?: { name: string; symbol: ts.Symbol }) =>
+      scanner
+        .scanModule(counting, moduleSymbol, resolvedPath, program, undefined, wanted)
+        .map((i) => i.exportName)
+        .sort();
+
+    expect(scan({ name: "Eq", symbol: eq })).toEqual(["eqArray", "eqNumber", "eqSet", "eqString"]);
+    expect(asked.filter((text) => /Ord|Other/.test(text))).toEqual([]);
+    expect(scan()).toContain("ordArray");
   });
 
   it("finds multiple annotated exports", () => {
