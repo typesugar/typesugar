@@ -2078,7 +2078,7 @@ export function otherFit(
   read: readonly ts.Type[],
   uses: () => TypeParameterUses | undefined,
   wanted: WantedArgument
-): 1 | 2 | 3 | undefined {
+): Fit | undefined {
   const isFor = (asked: WantedArgument, exact: boolean): boolean =>
     instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
   const wide = widened(checker, wanted);

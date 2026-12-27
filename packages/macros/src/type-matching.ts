@@ -11,7 +11,8 @@
 
 import * as ts from "typescript";
 import { getOrCreateWeak } from "@typesugar/core";
-import { enumTypeOf, isDefaultInstantiation, isTypeMatch } from "./instance-resolver.js";
+import type { GenericInstance } from "./generic-instance.js";
+import { enumTypeOf, isDefaultInstantiation, isTypeMatch, otherFit } from "./instance-resolver.js";
 import type { ScannerCheckerFailure } from "./instance-scanner.js";
 import {
   indexOf,
@@ -23,6 +24,11 @@ import {
   recordOf,
   sharedAlias,
 } from "./same-type.js";
+import {
+  typeParameterUses,
+  type TypeParameterUses,
+  type WantedArgument,
+} from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** A type to find an instance for. */
@@ -209,14 +215,47 @@ const takers = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, boolean>>();
 // Generic instances
 // ============================================================================
 
+/**
+ * The types that `t` is made of, as {@link matchHead} compares them: `K` and `V` of `Map<K, V>`, none
+ * of `Date`. Undefined where it can't take `t` apart: `output<S>` has to be worked out, and
+ * `{ v: K }` has no name.
+ */
+function partsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
+  if (isTypeReference(t)) return checker.getTypeArguments(t).slice(0, arity(t));
+  if (t.isUnion()) return t.types;
+  const { Object: ObjectType, Intersection, Instantiable } = ts.TypeFlags;
+  if (!(t.flags & (ObjectType | Intersection | Instantiable))) return [];
+  const { Interface, Class, Enum } = ts.SymbolFlags;
+  const isNamed = ((t.symbol?.flags ?? 0) & (Interface | Class | Enum)) !== 0;
+  return recordOf(checker, t) ?? (isNamed ? [] : undefined);
+}
+
+/** The most types to look at in one: `type Deep<A> = A | Deep<A[]>[]` has no end. */
+const MOST_PARTS = 100;
+
 /** Is the type parameter `param` in `t`, where {@link matchHead} would find it? */
-export function hasParameter(checker: ts.TypeChecker, t: ts.Type, param: ts.Type): boolean {
+export function hasParameter(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  param: ts.Type,
+  seen = new Set<ts.Type>()
+): boolean {
   if (t === param) return true;
-  const parts = [
-    ...(t.aliasTypeArguments ?? []),
-    ...(isTypeReference(t) ? checker.getTypeArguments(t).slice(0, arity(t)) : []),
-  ];
-  return parts.some((part) => part !== t && hasParameter(checker, part, param));
+  if (seen.has(t) || seen.size > MOST_PARTS) return false;
+  seen.add(t);
+  const parts = [...(t.aliasTypeArguments ?? []), ...(partsOf(checker, t) ?? [])];
+  return parts.some((part) => hasParameter(checker, part, param, seen));
+}
+
+/** Can {@link matchHead} take all of `t` apart, and so tell that another type isn't it? */
+function isComparable(checker: ts.TypeChecker, t: ts.Type, params: readonly ts.Type[]): boolean {
+  const seen = new Set<ts.Type>();
+  const isKnown = (part: ts.Type): boolean => {
+    if (params.includes(part) || seen.has(part)) return true;
+    seen.add(part);
+    return seen.size <= MOST_PARTS && !!partsOf(checker, part)?.every(isKnown);
+  };
+  return isKnown(t);
 }
 
 /** How many of a reference's type arguments its declaration has: a class or interface can carry its `this` as one more. */
@@ -232,24 +271,37 @@ export function matchHead(
   head: ts.Type,
   goal: ts.Type,
   params: readonly ts.Type[],
-  bound: Bindings
+  bound: Bindings,
+  depth = 0
 ): boolean {
+  if (depth > 20) return false;
   if (params.includes(head)) {
     const before = bound.get(head);
     if (before) return isSameType(checker, before, goal);
     bound.set(head, goal);
     return true;
   }
-  if (!params.some((p) => hasParameter(checker, head, p))) return isSameType(checker, head, goal);
+  const own = params.filter((p) => hasParameter(checker, head, p));
+  if (own.length === 0) return isSameType(checker, head, goal);
+  const isMatch = (h: ts.Type, g: ts.Type) => matchHead(checker, h, g, params, bound, depth + 1);
   const all = (heads: readonly ts.Type[], goals: readonly ts.Type[]): boolean =>
-    heads.length === goals.length &&
-    heads.every((h, i) => matchHead(checker, h, goals[i], params, bound));
+    heads.length === goals.length && heads.every((h, i) => isMatch(h, goals[i]));
   const shared = sharedAlias(checker, head, goal);
   if (shared) return all(...shared);
   if (isTypeReference(head) && isTypeReference(goal)) {
     if (head.target !== goal.target && !isSameTuple(checker, head, goal)) return false;
     const [mine, theirs] = [head, goal].map((t) => checker.getTypeArguments(t).slice(0, arity(t)));
     return all(mine, theirs);
+  }
+  if (head.isUnion()) {
+    // Which members `A` of `A | null` is opposite isn't known before `A` is, which can be a union.
+    if (!own.every((p) => bound.has(p))) return false;
+    const mine = head.types.flatMap((t) => membersOf(bound.get(t) ?? t));
+    const theirs = membersOf(goal);
+    // A union doesn't keep the `"a"` of `"a" | string`.
+    const isIn = (h: ts.Type): boolean =>
+      theirs.some((g) => isMatch(h, g)) || checker.isTypeAssignableTo(h, goal);
+    return mine.every(isIn) && theirs.every((g) => mine.some((h) => isMatch(h, g)));
   }
   const entry = recordOf(checker, head);
   const index = entry && indexOf(checker, goal);
@@ -261,13 +313,17 @@ export function constraintOf(param: ts.Type): ts.TypeNode | undefined {
   return param.symbol?.declarations?.find(ts.isTypeParameterDeclaration)?.constraint;
 }
 
+/** The type of the {@link constraintOf} a type parameter. */
+export function boundOf(checker: ts.TypeChecker, param: ts.Type): ts.Type | undefined {
+  const written = constraintOf(param);
+  return written && checker.getTypeFromTypeNode(written);
+}
+
 /** Does what each parameter stands for meet its constraint? One is free of the others, or is another. */
 function meetsConstraints(checker: ts.TypeChecker, bound: Bindings): boolean {
   for (const [param, type] of bound) {
-    const written = constraintOf(param);
-    if (!written) continue;
-    const limit = checker.getTypeFromTypeNode(written);
-    if (!checker.isTypeAssignableTo(type, bound.get(limit) ?? limit)) return false;
+    const limit = boundOf(checker, param);
+    if (limit && !checker.isTypeAssignableTo(type, bound.get(limit) ?? limit)) return false;
   }
   return true;
 }
@@ -332,4 +388,57 @@ export function coverOf(
     if ((isEnum || isWhole) && onlyTakes(checker, tc)) return isEnum ? 2 : 1;
   }
   return type && isTypeMatch(checker, type, own, onFailure) ? 1 : undefined;
+}
+
+// ============================================================================
+// The second and later types of a generic instance
+// ============================================================================
+
+/**
+ * `own`, one of the second and later types of a generic instance, where nothing has to be made for
+ * it: a type parameter is what it stands for, and a type without any is itself.
+ */
+export function knownType(
+  checker: ts.TypeChecker,
+  own: ts.Type,
+  params: readonly ts.Type[],
+  bound: Bindings
+): ts.Type | undefined {
+  const isFixed = () =>
+    isComparable(checker, own, params) && !params.some((p) => hasParameter(checker, own, p));
+  return bound.get(own) ?? (isFixed() ? own : undefined);
+}
+
+/**
+ * How well a generic instance fits `others`, the second and later types that are asked for: `K` of
+ * `SetLike<Set<K>, K>`, which is `bound` by the first. Undefined if one doesn't fit.
+ *
+ * No type can be made from one with a parameter in it, so `K[]` is only compared part by part.
+ * Where that can't tell ({@link isComparable}), or a wider object is asked for (`readonly string[]`),
+ * TypeScript has to check it.
+ */
+export function genericOtherFits(
+  checker: ts.TypeChecker,
+  tc: TypeclassRef,
+  { head: { rest }, params }: GenericInstance,
+  bound: Bindings,
+  others: readonly WantedArgument[]
+): readonly Fit[] | undefined {
+  let uses: readonly TypeParameterUses[] | undefined;
+  const usesOf = (i: number) => () =>
+    (uses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
+  const fits = others.map((asked, i): Fit | undefined => {
+    const own = rest[i];
+    if (!own) return 1;
+    const known = knownType(checker, own, params, bound);
+    if (known) return otherFit(checker, [known], usesOf(i), asked);
+    const { type, by } = asked;
+    if (!type) return 1;
+    if (matchHead(checker, own, type, params, new Map(bound))) return 3;
+    if (!isComparable(checker, own, params)) return 1;
+    const { Object: ObjectType, Unknown } = ts.TypeFlags;
+    const isWide = membersOf(type).some((t) => t.flags & (ObjectType | Unknown));
+    return by !== "written" && isWide ? 1 : undefined;
+  });
+  return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }

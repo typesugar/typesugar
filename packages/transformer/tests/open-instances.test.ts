@@ -105,6 +105,39 @@ const m: MapOf<{ a: number; b: string }> = { read: (key) => ({ a: 1, b: "x" })[k
 export const out = [summon<MapLike<typeof m, "a" | "b", number | string>>().get(m, "b"), lookUp(m, "a" as "a" | "b")];`);
     expect(out).toEqual(["x", 1]);
   });
+  describe("with a type made from what the first gives", () => {
+    const wanted = (type: string) => `
+/** @impl */ export function first<A>(): Convert<Set<A>, A | null> { return { convert: (s) => [...s][0] ?? null }; }
+/** @impl */ export function entries<V>(): Convert<Map<string, V>, Record<string, V>> { return { convert: (m) => Object.fromEntries(m) }; }
+export const out = summon<Convert<${type}>>();`;
+    it.each([
+      "Set<string>, string | null",
+      "Set<boolean>, boolean | null",
+      "Set<string | number>, number | string | null",
+      "Set<string | null>, string | null",
+      "Map<string, number>, Record<string, number>",
+      "Map<string, number>, { [name: string]: number }",
+    ])("is for Convert<%s>", (type) => {
+      expect(resultOf(wanted(type)).out).toHaveProperty("convert");
+    });
+    it.each([
+      "Set<string>, number | null",
+      "Set<string>, string | undefined",
+      "Set<string>, string | number | null",
+      "Set<string>, string",
+      "Map<string, number>, Record<string, Date>",
+      "Map<string, number>, number",
+    ])("isn't for Convert<%s>", (type) => {
+      expect(errorsOf(wanted(type))).toContain("TS9001");
+    });
+  });
+  it("reads a head that names its typeclass by import()", () => {
+    expect(
+      errorsOf(`/** @impl */ export function sizes<A>(): import("./kinds.js").Convert<Map<A, A>, { size: number; of: A }> {
+  return { convert: (m) => ({ size: m.size, of: [...m.keys()][0] }) };
+}`)
+    ).toBe("");
+  });
   it("is for a tuple also where its elements have names", () => {
     const { out } =
       resultOf(`/** @impl */ const pair: Convert<Date, [x: number, y: number]> = { convert: () => [1, 2] };
