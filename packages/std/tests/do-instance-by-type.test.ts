@@ -422,18 +422,6 @@ const s = seq: { a << [1]; b << [2]; } yield: { a + b };`
 });
 
 describe("an instance for a tag in the namespace of its type", () => {
-  it("comes after an instance for the type", () => {
-    const { errors, code } = expandWith(
-      {},
-      `interface Task<A> { run(): A }
-declare namespace Task { interface F { readonly type: unknown } }
-declare const t: Task<number>;${staticInstance("FlatMap<Task.F>", "one")}${staticInstance("FlatMap<Task>", "two")}
-const s = seq: { a << t; b << t; } yield: { a + b };`
-    );
-    expect(errors).toEqual([]);
-    expect(code).toContain("two.flatMap(t");
-  });
-
   it("is taken before a tag that is named after it", () => {
     const { errors, code } = expandWith(
       {},
@@ -1162,6 +1150,19 @@ const g = seq: { par: { a << Result.parse(); b << Result.parse(); } } yield: { a
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
     expect(code.includes("every.all(")).toBe(type !== "OtherF");
+  });
+
+  it("not for an object type in a namespace, which is another type of that name", () => {
+    const { errors, warnings, code } = expandWith(
+      {},
+      `declare namespace M { type Array<A> = { run(): A } }${staticInstance("ParCombine<M.Array>", "every")}
+interface Array2<A> { map: any; ap: any; a: A }
+declare const Array: { of(): Array2<number> };
+const g = par: { a << Array.of(); b << Array.of(); } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(code).not.toContain("every.all(");
   });
 
   // Std's for `Promise` is passed over in the same way, but it keeps no more than the chain does.

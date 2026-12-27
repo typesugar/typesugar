@@ -1601,7 +1601,8 @@ ParCombine that collects every error has no effect:
 
 It happens in three cases:
 - The instance is for a tag (ResultF), and the binds go by another name, such as
-  an alias (Checked). A tag says nothing about the type that it stands for.
+  an alias (Checked), or the tag is in a namespace (Tags.ResultF). A tag says
+  nothing about the type that it stands for.
 - The binds' type is an alias with a FlatMap instance of its own, and the
   ParCombine is for the class that every member of the alias is.
 - The instance is for Array, Promise, Iterable or AsyncIterable, and has no all=

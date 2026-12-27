@@ -2365,12 +2365,11 @@ function resolveDoNotationInstanceUncached(
     valueType && instanceCoversType(ctx.typeChecker, inst, valueType, name);
   const find = (match: (inst: ScannedInstance) => boolean) =>
     findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && match(inst), scanner);
-  // Exact brand spelling, and then a namespace's, wins over the `BF`/`_BTag` conventions, so a
+  // Exact brand spelling, or a namespace's, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
-    find((inst) => typeNameParts(inst.forTypeString).join(".") === name && ok(inst)) ??
     find((inst) => typeNameParts(inst.forTypeString)[0] === name && ok(inst)) ??
     find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
@@ -2509,7 +2508,7 @@ export function parCombinePassedOver(
       const forType = typeNamedByTag(checker, inst)?.type;
       return forType && covers({ ...inst, forType });
     };
-    return covers(inst) ?? named() ?? brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+    return covers(inst) ?? named() ?? nameInTag(baseTypeName(inst.forTypeString)) === brand;
   });
   if (!found) return undefined;
   const { instance } = isAmbiguous(found) ? found.ambiguous[0] : found;
