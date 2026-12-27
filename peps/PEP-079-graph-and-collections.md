@@ -156,12 +156,13 @@ It also means that `hashSetLike<K>()` needs no `Eq` and `Hash`, and that `union`
 
 `mapValues` keeps the type of the values. Its old signature allowed another type and still returned `M`, which was wrong.
 
-| Removed                                    | Write instead                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `forEach(xs, f)`                           | `for (const x of xs)`                                                                |
-| `toArray(xs)`, `mapEntries(m)`             | `[...xs]`, `[...m]`                                                                  |
-| `find`, `exists`, `forAll`, `count`, `sum` | `[...xs].find(p)`, `.some(p)`, `.every(p)`, `.length`, `.reduce((a, b) => a + b, 0)` |
-| `mutableSetFor(eq, hash)`, `mutableMapFor` | `hashMutableSetLike()`, `hashMutableMapLike()`                                       |
+| Removed                                                       | Write instead                                                                        |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `forEach(xs, f)`                                              | `for (const x of xs)`                                                                |
+| `toArray(xs)`, `mapEntries(m)`                                | `[...xs]`, `[...m]`                                                                  |
+| `find`, `exists`, `forAll`, `count`, `sum`                    | `[...xs].find(p)`, `.some(p)`, `.every(p)`, `.length`, `.reduce((a, b) => a + b, 0)` |
+| `HashSet`'s `toArray()`, `HashMap`'s `getOrElse(k, fallback)` | `[...set]`, `getOrElse(map, k, fallback)`                                            |
+| `mutableSetFor(eq, hash)`, `mutableMapFor`                    | `hashMutableSetLike()`, `hashMutableMapLike()`                                       |
 
 ### Who uses the typeclasses
 

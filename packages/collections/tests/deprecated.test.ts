@@ -35,7 +35,7 @@ describe("calls from before PEP-079 still work", () => {
     expect(count(new HashSet(eqNumber, hashNumber).add(1).add(1))).toBe(1);
     expect(sum([1, 2], arraySeq)).toBe(3);
     expect(mapEntries(new Map([["a", 1]]), nativeMapLike<string, number>())).toEqual([["a", 1]]);
-    expect(seqContains([1, 2], 2, arraySeqOf<number>(), eqNumber)).toBe(true);
+    expect(seqContains([1, 2], 2, arraySeqOf(), eqNumber)).toBe(true);
     expect(head([7], arraySeq)).toBe(7);
   });
 

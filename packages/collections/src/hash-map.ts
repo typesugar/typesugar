@@ -14,6 +14,9 @@ interface Entry<K, V> {
  * unequal to itself, as `eqNumber` does for NaN. A key's hash must not change
  * while the key is in the map, and `Hash` must give NaN a single hash (std's
  * `hashNumber` does).
+ *
+ * To compare in another way, pass both an `Eq` and its `Hash`: keys that `Eq` calls
+ * equal have to have the same hash, or they are two keys.
  */
 export class HashMap<K, V> {
   private readonly _eq: Eq<K>;
@@ -108,7 +111,7 @@ export class HashMap<K, V> {
   }
 
   // remove-in 0.7.0: this
-  /** @deprecated Write `getOrElse(map, k, fallback)`. */
+  /** @deprecated Write `getOrElse(map, k, fallback)`, or `map.get(k) ?? fallback` if no value is `undefined` or `null`. */
   getOrElse(k: K, fallback: V): V {
     const entry = this._find(k);
     return entry ? entry.value : fallback;

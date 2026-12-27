@@ -64,6 +64,8 @@ assert(difference(new Set([1, 2]), new Set([2])).size === 1);
 // 3. Sequences and anything iterable.
 
 assert(head("typesugar") === "t" && last([1, 2, 3]) === 3);
+const entry: [string, number] = ["ann", 3];
+assert(last(entry) === 3 && head(["a", "b"] as const) === "a");
 assert(take(Immutable.List([5, 6, 7]), 2).join() === "5,6");
 assert(sorted(new Set([3, 1, 2])).join() === "1,2,3");
 assert(contains(planned, { x: 3, y: 4 }));
@@ -86,6 +88,10 @@ const distance = (p: Point): number => {
   calls++;
   return Math.hypot(p.x, p.y);
 };
+// Two equal points are one key of a `HashMap`, and two of a native `Map`.
 const byContent = memoize(distance, new HashMap<Point, number>());
 assert(byContent({ x: 3, y: 4 }) === 5 && byContent({ x: 3, y: 4 }) === 5);
 assert(calls === 1);
+const byReference = memoize(distance, new Map<Point, number>());
+assert(byReference({ x: 3, y: 4 }) === 5 && byReference({ x: 3, y: 4 }) === 5);
+assert(calls === 3);

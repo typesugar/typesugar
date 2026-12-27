@@ -10,6 +10,8 @@
 pnpm add @typesugar/collections @typesugar/std
 ```
 
+The short calls below need typesugar's transformer, which finds the instances: [set it up](https://typesugar.org/getting-started/). Without it, [pass them by hand](#instances-by-hand).
+
 ## Quick Start
 
 ```typescript
@@ -41,8 +43,6 @@ union(Immutable.Set([1, 2]), Immutable.Set([2, 3])); // Set { 1, 2, 3 }
 
 Each set decides what is in it: `intersection(a, b)` asks `b` about `a`'s elements, by `b`'s `Eq`.
 
-typesugar's transformer finds the instances. Without it, or to use others in one call, [pass them by hand](#instances-by-hand).
-
 ---
 
 ## Typeclasses
@@ -64,7 +64,7 @@ Seq<S, A>                   length, nth
 
 ## HashSet and HashMap
 
-Native `Set` and `Map` compare objects by reference. `HashSet` and `HashMap` compare them by content, with the `Eq` and `Hash` of the key's type. Numbers, strings and the other primitives have both; `/** @derive(Eq, Hash) */` writes them for a type of yours:
+Native `Set` and `Map` compare objects by reference. `HashSet` and `HashMap` compare them by content, with the `Eq` and `Hash` of the key's type. Numbers, strings, booleans, bigints and dates have both, and `/** @derive(Eq, Hash) */` writes them for a type of yours:
 
 ```typescript
 import { HashSet, HashMap, getOrElse } from "@typesugar/collections";
@@ -87,7 +87,7 @@ users.add({ org: "acme", id: 1 }); // the same user, not added
 users.size; // 1
 ```
 
-**To compare in another way**, such as without regard to case, pass the two instances:
+**To compare in another way**, such as without regard to case, pass both instances. With only an `Eq`, the usual `Hash` is found, which tells "TypeScript" from "typescript":
 
 ```typescript
 import { eqBy, eqString, hashBy, hashString } from "@typesugar/std";
@@ -111,12 +111,13 @@ that same object, but a copy of it is a different key: the derived `Eq` compares
 equal, pass an `Eq` that compares the fields with `ordNumber.equals` from `@typesugar/std`, which treats `NaN` as equal to itself:
 
 ```typescript
-import { makeEq, ordNumber } from "@typesugar/std";
+import { summon } from "typesugar";
+import { makeEq, ordNumber, type Hash } from "@typesugar/std";
 
 const eqPointNaN = makeEq<Point>(
   (a, b) => ordNumber.equals(a.x, b.x) && ordNumber.equals(a.y, b.y)
 );
-const points = new HashSet<Point>(eqPointNaN); // with the derived Hash
+const points = new HashSet<Point>(eqPointNaN, summon<Hash<Point>>()); // the derived Hash gives NaN one hash
 ```
 
 ---
@@ -125,7 +126,7 @@ const points = new HashSet<Point>(eqPointNaN); // with the derived Hash
 
 | Type                                               | Instances                                            | From                               |
 | -------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- |
-| `A[]`, `readonly A[]`                              | `arraySeqOf()`, `readonlyArraySeqOf()`               | `@typesugar/collections`           |
+| `A[]`, `readonly A[]`, tuples                      | `arraySeqOf()`                                       | `@typesugar/collections`           |
 | `string`                                           | `stringSeq`, by UTF-16 code unit                     | `@typesugar/collections`           |
 | `Set<K>`                                           | `nativeSetLike()`, `nativeMutableSetLike()`          | `@typesugar/collections`           |
 | `ReadonlySet<K>`                                   | `readonlySetLike()`                                  | `@typesugar/collections`           |
@@ -162,7 +163,7 @@ function effectSetLike<K>(): SetLike<HashSet.HashSet<K>, K> {
 union(HashSet.make(1, 2), HashSet.make(2, 3)); // holds 1, 2 and 3
 ```
 
-Code that adds and removes elements needs a second instance, for `PersistentSetLike`: one isn't found for the typeclass that its own extends.
+An instance is found only for the typeclass it is declared as, so code that adds and removes elements needs a second one, for `PersistentSetLike`.
 
 ---
 
@@ -185,7 +186,7 @@ For the rest, use JavaScript: `for (const x of xs)`, `[...xs]`, `[...xs].find(p)
 
 ### Instances by Hand
 
-The instance is the last parameter, and the constructors take `Eq` and `Hash`. Passing them works without the transformer:
+The instance is the last parameter, and the constructors take `Eq` and `Hash`:
 
 ```typescript
 import { eqNumber, hashNumber } from "@typesugar/std";

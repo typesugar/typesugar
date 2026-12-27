@@ -4,7 +4,8 @@ import { HashMap } from "./hash-map.js";
 
 /**
  * A set whose elements are the same when `Eq` says they are equal. It keeps the
- * first of two equal elements. See `HashMap` for iteration and NaN.
+ * first of two equal elements. See `HashMap` for iteration,
+ * NaN and an `Eq` of your own.
  */
 export class HashSet<K> {
   private readonly _eq: Eq<K>;

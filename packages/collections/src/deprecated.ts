@@ -1,4 +1,4 @@
-// remove-in 0.7.0: this file, deprecated.test.ts, the exports from index.ts, HashSet.toArray and HashMap.getOrElse
+// remove-in 0.7.0: this file, deprecated.test.ts and the exports from index.ts
 
 /**
  * Names from before PEP-079. The functions take any JavaScript iterable now, and
@@ -21,7 +21,7 @@ export const arrayIterable: unknown = undefined;
 export const stringIterable: unknown = undefined;
 // remove-in 0.7.0: this
 /** @deprecated Write `arraySeqOf()`. */
-export const arraySeq: Seq<unknown[], unknown> = arraySeqOf<unknown>();
+export const arraySeq: Seq<unknown[], unknown> = arraySeqOf();
 
 // remove-in 0.7.0: this
 /** @deprecated Write `for (const x of xs)`. */
