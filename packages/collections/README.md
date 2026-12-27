@@ -10,7 +10,7 @@
 pnpm add @typesugar/collections @typesugar/std
 ```
 
-The short calls below need typesugar's transformer, which finds the instances: [set it up](https://typesugar.org/getting-started/). Without it they compile, and throw when they run. Make `import "typesugar/required";` the file's first import to have the build fail instead, or [pass the instances by hand](#instances-by-hand).
+The short calls below need typesugar's transformer, which finds the instances: [set it up](https://typesugar.org/getting-started/). Without it they compile, and throw when they run. Make `import "typesugar/required";` the file's first import to have it fail when the file is bundled or loaded instead (a plain `tsc` still passes), or [pass the instances by hand](#instances-by-hand).
 
 ## Quick Start
 
@@ -221,6 +221,8 @@ function memoize<M, K, V>(
 // By content: two equal points are calculated once. With a native Map they aren't.
 const norm = memoize((p: Point) => Math.hypot(p.x, p.y), new HashMap<Point, number>());
 ```
+
+Inside such a function, pass its instance on to this package's functions: `getOrElse(cache, k, fallback, ML)`. `getOrElse(cache, k, fallback)` doesn't find it, because the type of `cache` there is `M & Iterable<…>`, not `M`.
 
 ---
 
