@@ -104,6 +104,21 @@ describe("a macro that is a member of an exported object", () => {
     expect(transformErrors(t)).toEqual({});
     expect(t.code["main.ts"]).toContain(`export const g = "off";`);
   });
+
+  it("config.when, of a value that holds config", () => {
+    const t = transformAll({
+      "settings.ts": `import { config } from "typesugar";\nexport const conf = config;\n`,
+      "main.ts": `import { config } from "typesugar";
+import { conf } from "./settings";
+const c = config;
+const f = (p: typeof config) => p.when("no.such.setting", "on", "off");
+export const g = [c.when("no.such.setting", "on", "off"), conf.when("no.such.setting", "on", "off"), f(c)];
+`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain(`=> "off";`);
+    expect(t.code["main.ts"]).toContain(`["off", "off", f(c)]`);
+  });
 });
 
 describe("a decorator through a namespace", () => {
