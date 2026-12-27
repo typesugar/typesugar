@@ -32,6 +32,9 @@ import {
   isWorkingInstance,
   otherFits,
   scanWarnings,
+  type ByAllArguments,
+  type ForArgumentsOptions,
+  type NoneRead,
   type ResolvedInstance,
   type ScopeInstance,
 } from "./instance-resolver.js";
@@ -730,28 +733,15 @@ export function findInstance(
 }
 
 /** What {@link findForArguments} found, or why it found nothing. */
-export interface ForArguments {
-  readonly found?: Found;
-  /** What was left out in looking for `found`. */
-  readonly without?: Without;
-  /** One that was compared by all of its type arguments, and how to name it. */
-  readonly whole?: ResolvedInstance;
-  readonly reference?: () => ts.Expression;
-  /** Two fit equally well, which has been reported, unless it was asked quietly. */
-  readonly ambiguous?: true;
-  /** Why nothing fits the first argument. */
-  readonly failure?: Failure;
-  /** The instances that would need a type annotation to be compared. */
-  readonly unread?: readonly ScannedInstance[];
-}
+export type ForArguments =
+  /** `without`: what was left out in looking for it. */
+  | { readonly kind: "found"; readonly found: Found; readonly without: Without }
+  | Exclude<ByAllArguments, NoneRead>
+  | NotFound;
 
-export interface ForArgumentsOptions {
-  /** A constant of the file that isn't to be used: the one that the instance is for. */
-  readonly exclude?: string;
-  /** The type of the parameter to fill. */
-  readonly target?: ts.Type;
-  /** Only asks: `ambiguous` isn't reported. */
-  readonly isQuiet?: boolean;
+/** Why nothing fits the first argument. */
+export interface NotFound extends NoneRead {
+  readonly failure: Failure;
 }
 
 /** The second and later of the `wanted` types, if there are any. */
@@ -789,20 +779,12 @@ export function findForArguments(
   let failure: Failure | undefined;
   for (const type of new Set(types)) {
     const found = findInstance(ctx, tc, type, { without, useSite: at, others });
-    if (isFound(found)) return { found, without };
+    if (isFound(found)) return { kind: "found", found, without };
+    if (!isOnlyMissing(found)) return { kind: "none", failure: found, unread: [] };
     failure = found;
-    if (!isOnlyMissing(found)) return { failure };
   }
-  const { found, ...other } = findInstanceForArguments(
-    ctx,
-    tc,
-    wanted,
-    at,
-    target,
-    exclude,
-    isQuiet
-  );
-  return found ? { reference: found.reference, whole: found.resolved } : { failure, ...other };
+  const byAll = findInstanceForArguments(ctx, tc, wanted, at, { target, exclude, isQuiet });
+  return byAll.kind === "none" ? { ...byAll, failure: failure! } : byAll;
 }
 
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */

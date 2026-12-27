@@ -1871,6 +1871,33 @@ function filterMatches(
   return results;
 }
 
+/** What {@link findInstanceForArguments} found. */
+export type ByAllArguments =
+  | {
+      readonly kind: "whole";
+      readonly resolved: ResolvedInstance;
+      /** The code that names it. */
+      readonly reference: () => ts.Expression;
+    }
+  /** Two fit equally well: reported, unless it was asked quietly. */
+  | { readonly kind: "ambiguous" }
+  | NoneRead;
+
+export interface NoneRead {
+  readonly kind: "none";
+  /** The instances that would need a type annotation to be compared. */
+  readonly unread: readonly ScannedInstance[];
+}
+
+export interface ForArgumentsOptions {
+  /** A constant of the file that isn't to be used: the one that the instance is for. */
+  readonly exclude?: string;
+  /** The type of the parameter to fill. */
+  readonly target?: ts.Type;
+  /** Only asks: `ambiguous` isn't reported. */
+  readonly isQuiet?: boolean;
+}
+
 /**
  * The in-scope instance of `tc` applied to the `wanted` arguments. For a
  * typeclass with one type parameter, only among the instances {@link
@@ -1878,9 +1905,7 @@ function filterMatches(
  * more than a name. `ambiguous` (reported) when two fit equally well.
  *
  * One whose arguments are the wanted types is preferred to one that only
- * serves for them ({@link instanceArgumentFits}). `unread` are the instances
- * that would need a type annotation to be compared. `target` is the type of
- * the parameter to fill.
+ * serves for them ({@link instanceArgumentFits}).
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): through
  * {@link findScannedInScope}, which reads the live same-pass table too.
@@ -1890,20 +1915,8 @@ export function findInstanceForArguments(
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   at: ts.Node,
-  target?: ts.Type,
-  /** A constant of the file that isn't to be used: the one that the instance is for. */
-  exclude?: string,
-  /** Doesn't report that two fit equally well. */
-  isQuiet = false
-): {
-  found?: {
-    readonly name: string;
-    readonly resolved: ResolvedInstance;
-    reference(): ts.Expression;
-  };
-  ambiguous?: true;
-  unread: readonly ScannedInstance[];
-} {
+  { target, exclude, isQuiet = false }: ForArgumentsOptions = {}
+): ByAllArguments {
   const { typeChecker: checker, program } = ctx;
   const unread = new Set<ScannedInstance>();
   const readers = new Map<ScannedInstance, InstanceArguments | undefined>();
@@ -1954,13 +1967,13 @@ export function findInstanceForArguments(
   };
   const wide = wanted.map((type) => widened(checker, type));
   const hit = find(wanted, true) ?? find(wide, true) ?? find(wide, false);
-  if (!hit) return { unread: [...unread] };
+  if (!hit) return { kind: "none", unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
     if (isTagNeeded && !isQuiet && !supposed()) {
       reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     }
-    return { ambiguous: true, unread: [] };
+    return { kind: "ambiguous" };
   }
   const { exportName } = hit.instance;
   const resolved = resolvedHit(ctx, tc, hit);
@@ -1968,7 +1981,7 @@ export function findInstanceForArguments(
     hit.specifier
       ? buildImportedReference(ctx, exportName, hit.specifier)
       : buildModuleReferenceAt(ctx, exportName, at);
-  return { found: { name: exportName, resolved, reference }, unread: [] };
+  return { kind: "whole", resolved, reference };
 }
 
 /** A hit of {@link findScannedInScope}, as the other lookups give one. */

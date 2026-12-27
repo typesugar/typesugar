@@ -85,44 +85,31 @@ import { inliningFailureReporter, methodInlineSymbols } from "./instance-extract
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { appliedName, derivedCallOf, implTagOf } from "./instance-scanner.js";
-import { readGenericInstance } from "./generic-instance.js";
+import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
-import { buildFound, writtenType } from "./instance-emission.js";
-import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
+import { writtenType } from "./instance-emission.js";
+import { findForArguments } from "./instance-lookup.js";
 import {
   instancesForMethod,
   reportAmbiguousMethod,
-  type Receiver,
   writtenInstance,
   methodInstanceReference,
-  type MethodInstance,
 } from "./method-instance.js";
 import {
-  reportBroughtInParts,
   derivationNotes,
-  fieldsRemedy,
-  reportFailure,
-  forWholeNotes,
+  derivationRemedy,
+  reportNoInstance,
   untaggedText,
   type FailureText,
 } from "./instance-messages.js";
-import {
-  warnDerivedInPlace,
-  notOwnedTypeHelp,
-  primitiveInstanceHelp,
-  suggestedInstanceName,
-} from "./derived-in-place.js";
-import {
-  formatResolutionTrace,
-  generateHelpFromTrace,
-  type ResolutionAttempt,
-  type ResolutionTrace,
-} from "@typesugar/core";
+import { warnDerivedInPlace, suggestedInstanceName } from "./derived-in-place.js";
+import { formatResolutionTrace, type ResolutionAttempt } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
 import type { AmbiguousField } from "./field-instances.js";
 import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
-import { reportOtherInstance, reportOtherUse } from "./previous-answers.js";
+import { useInstance } from "./instance-use.js";
+import { reportOtherUse } from "./previous-answers.js";
 import {
   globalResolutionScope,
   cloneNodeDeep,
@@ -130,7 +117,6 @@ import {
   unresolvedImportRef,
 } from "@typesugar/core";
 import {
-  TS9001,
   TS9005,
   TS9008,
   TS9010,
@@ -149,14 +135,12 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { getSuggestionsForTypeclass, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
+import { recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
   resolveInstance,
-  findNearInstances,
-  nearInstanceAdvice,
   followTypeclassSymbol,
   typeclassKeyName,
   resolveTypeclassNameAt,
@@ -164,7 +148,6 @@ import {
   type TypeclassRef,
   type ResolutionResult,
   buildInstanceReference,
-  buildInstanceReferenceAt,
 } from "./instance-resolver.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { setDerivedCallCheck } from "./derived-call-check.js";
@@ -2651,8 +2634,9 @@ export function summonInstanceExpression(
 
   // Build resolution trace for detailed error messages
   const attempts: ResolutionAttempt[] = [];
-  /** What to say of the values that lack only a tag. */
-  let untagged = (): FailureText => ({ notes: [] });
+  /** What the lookup asked for, if it could. */
+  let sought: InstanceType | undefined;
+  const derive = derivationForFix(ctx);
 
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
   //    or imported-module `@impl` value for this typeclass +
@@ -2677,33 +2661,12 @@ export function summonInstanceExpression(
       const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
       const options = { exclude, target };
       const again = () => findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
-      const result = again();
-      const { found, failure } = result;
-      if (result.ambiguous) return undefined;
-      const known = found ? reportBroughtInParts(ctx, errorNode, found, result.without) : [];
-      // remove-in 0.7.0: this call, with TS9054, and what `reportBroughtInParts` gives for it
-      reportOtherInstance(ctx, errorNode, {
-        typeclass,
-        wanted,
-        result,
-        known,
-        again,
-        ...options,
-      });
-      if (result.reference) return result.reference();
-      if (found) {
-        return buildFound(ctx, found, { at: errorNode, within: errorNode });
-      }
-      const asked = { typeclass, type: forType, rest };
       // What follows derives for the type that is written, which an alias can change.
-      if (isAliased || (failure && !isOnlyMissing(failure))) {
-        const { tryDeriveForFix } =
-          require("./auto-derive.js") as typeof import("./auto-derive.js");
-        const why = failure ?? { why: "missing", sought: asked, steps: [] };
-        reportFailure(ctx, errorNode, asked, why, (tc) => tryDeriveForFix(ctx, tc));
-        return undefined;
-      }
-      untagged = () => untaggedText(ctx, failure?.sought ?? asked);
+      const use = { typeclass, wanted, ...options, again, canDerive: !isAliased, derive };
+      const used = useInstance(ctx, errorNode, use);
+      if (!used) return undefined;
+      if ("expression" in used) return used.expression;
+      ({ sought } = used.failure);
     } catch (e) {
       ctx.reportWarning(
         errorNode,
@@ -2795,102 +2758,45 @@ export function summonInstanceExpression(
               typeName,
               derived
             );
+    const untagged = () => untaggedText(ctx, sought);
     warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, fix, untagged);
     return derived;
   }
 
   // 3. No instance found — compile error with resolution trace
-  const trace: ResolutionTrace = {
-    sought: `${tcName}<${allTypes}>`,
-    attempts,
-    finalResult: "failed",
-  };
-
-  const traceNotes = derivationNotes(ctx, derivationResult, trace.sought, attempts);
-  const remedy = missingInstancesRemedy(ctx, typeclass, derivationResult);
-  const helpMessage = remedy.help ?? generateHelpFromTrace(trace, tcName, typeName);
-
-  const builder = ctx
-    .diagnostic(TS9001)
-    .at(errorNode)
-    .withArgs({ typeclass: tcName, type: allTypes });
-
-  const lacksTag = untagged();
-  const forWhole = isSyntheticNode(innerType)
-    ? []
-    : forWholeNotes(ctx, { typeclass, type: summonTargetType(ctx, innerType) });
-  for (const note of [...traceNotes, ...forWhole, ...lacksTag.notes, ...remedy.notes]) {
-    builder.note(note);
-  }
-
-  const tcSuggestions = getSuggestionsForTypeclass(tcName);
   const typeParam = typeParameterName(ctx, innerType);
-  if (!typeParam && !isSyntheticNode(innerType)) {
-    const forType = summonTargetType(ctx, innerType);
-    for (const why of findNearInstances(ctx, typeclass, forType, errorNode, true)) {
-      builder.note(`${why}. ${nearInstanceAdvice(ctx, tcName, forType)}`);
-    }
-  }
-  const notOwned = (() => {
-    if (typeParam || isSyntheticNode(innerType)) return undefined;
-    try {
-      const target = summonTargetType(ctx, innerType);
-      const primitive = primitiveInstanceHelp(target, tcName, typeName, ctx.program);
-      return primitive ? { replace: primitive } : notOwnedTypeHelp(ctx, target, tcName, typeName);
-    } catch (e) {
-      ctx.reportWarning(
-        errorNode,
-        `summon<${tcName}<${typeName}>>(): could not tell where '${typeName}' is declared ` +
-          `(${e instanceof Error ? e.message : String(e)}); the help below omits derived<...>().`
-      );
-      return undefined;
-    }
-  })();
-  const helpText =
-    typeof notOwned === "object"
-      ? notOwned.replace
-      : notOwned
-        ? `${helpMessage}\n    ${notOwned}`
-        : helpMessage;
-  if (lacksTag.help) {
-    builder.help(lacksTag.help);
-  } else if (typeParam) {
+  reportNoInstance(ctx, errorNode, {
+    typeclass,
+    type: typeParam || isSyntheticNode(innerType) ? undefined : summonTargetType(ctx, innerType),
+    typeName,
+    allTypes,
+    sought,
+    derivation: derivationResult,
+    attempts,
+    derive,
     // `function f<A>(x: A, S: Show<A> = summon<Show<A>>())`: summon resolves
     // at the definition site, where `A` is still abstract. The supported form
     // for an instance-parameter default is `= implicit()`, which the CALLER
     // fills in with the instance for its concrete `A`.
-    builder.note(
-      `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
-        `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`
-    );
-    builder.help(
-      `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
-        `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``
-    );
-  } else if (tcSuggestions.length > 0 && !typeclass.symbol) {
-    // Only when the typeclass itself isn't in scope: suggesting an import of
-    // the `Eq` the file already imported (the instance is what's missing)
-    // was wrong.
-    builder.help(`${helpText}\n    Add: ${tcSuggestions[0].importStatement}`);
-  } else {
-    builder.help(helpText);
-  }
-
-  builder.fix(lacksTag.fix ?? remedy.fix).emit();
+    instead: typeParam
+      ? {
+          notes: [
+            `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
+              `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`,
+          ],
+          help:
+            `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
+            `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``,
+        }
+      : undefined,
+  });
   return undefined;
 }
 
-/** How to supply the field instances a failed derivation lacked. */
-function missingInstancesRemedy(
-  ctx: MacroContext,
-  typeclass: TypeclassRef,
-  result: DerivationResult
-): ReturnType<typeof fieldsRemedy> {
-  const { failedFieldTypes = [], failures } = result;
-  if (failedFieldTypes.length === 0) return { notes: [] };
+/** What the fix of an error asks the derivation of a typeclass. */
+function derivationForFix(ctx: MacroContext) {
   const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
-  return fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
+  return (typeclass: TypeclassRef) => tryDeriveForFix(ctx, typeclass);
 }
 
 // ============================================================================
@@ -3239,7 +3145,7 @@ function derivedInstanceExpression(
         fieldType: f.type,
       });
     for (const n of derivationNotes(ctx, result, `${tcName}<${typeText}>`)) builder.note(n);
-    const remedy = missingInstancesRemedy(ctx, typeclass, result);
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
     for (const note of remedy.notes) builder.note(note);
     builder
       .fix(remedy.fix)
@@ -3627,7 +3533,7 @@ export class GenericDeriveError extends Error {
     readonly typeName: string,
     readonly traceNotes: string[],
     /** How to supply the instances its fields lack, when that is known. */
-    readonly remedy: ReturnType<typeof fieldsRemedy> = { notes: [] },
+    readonly remedy: FailureText = { notes: [] },
     /** The fields that hold a function, when they are why (TS9101). */
     readonly functionFields?: DerivationResult["functionFields"],
     /** Why nothing tells the union's members apart, when that is why (TS9103). */
@@ -3813,7 +3719,7 @@ export function tryExpandGenericDerive(
     // misleading "Unknown derive: 'Eq'". The caller reports a thrown error as
     // "GenericDerivation failed for <TC>: ..." and stops trying other paths.
     const notes = derivationNotes(ctx, result, `${deriveName}<${typeName}>`);
-    const remedy = missingInstancesRemedy(ctx, typeclass, result);
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
     throw new GenericDeriveError(
       deriveName,
       typeName,

@@ -16,7 +16,6 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
-import { buildFound } from "./instance-emission.js";
 import {
   bestOf,
   findForArguments,
@@ -30,8 +29,9 @@ import {
   type Match,
   type PlacedInstance,
 } from "./instance-lookup.js";
-import { listed, reportBroughtInParts, reportFailure } from "./instance-messages.js";
+import { listed, reportFailure } from "./instance-messages.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
+import { useInstance } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
 import { activatedMethodTypeclasses } from "./syntax-activation.js";
@@ -61,15 +61,16 @@ export function instanceForMethod(
   at: ts.Node
 ): MethodInstance | undefined {
   const result = lookUpFor(ctx, typeclass, type, at, true);
-  const { found, reference, ambiguous, failure } = result;
-  const isRefused = failure && (!isOnlyMissing(failure) || isLater(failure));
-  if (!found && !reference && !ambiguous && !isRefused) return undefined;
+  if (result.kind === "none" && isOnlyMissing(result.failure) && !isLater(result.failure)) {
+    return undefined;
+  }
   return { typeclass, type, result, match: matchOfResult(ctx, result) };
 }
 
-function matchOfResult(ctx: MacroContext, { found, failure }: ForArguments): Match | undefined {
-  if (found) return matchOf(found);
-  if (!failure) return undefined;
+function matchOfResult(ctx: MacroContext, result: ForArguments): Match | undefined {
+  if (result.kind === "found") return matchOf(result.found);
+  if (result.kind !== "none") return undefined;
+  const { failure } = result;
   const [step] = failure.steps;
   const sought = step?.sought ?? failure.sought;
   const instance = step?.by ?? instanceOf(failure);
@@ -201,7 +202,8 @@ export function reportOnlyForWhole(
   for (const typeclass of typeclasses) {
     const failure = failureForPart(ctx, typeclass, type, at);
     if (!failure) continue;
-    reportMissing(ctx, at, { typeclass, type: failure.sought.type }, failure);
+    const asked = { typeclass, type: failure.sought.type };
+    reportFailure(ctx, at, asked, failure, derivationForFix(ctx));
     return true;
   }
   return false;
@@ -214,8 +216,9 @@ function failureForPart(
   type: ts.Type,
   at: ts.Node
 ): Failure | undefined {
-  const { failure } = lookUpFor(ctx, typeclass, type, at, true);
-  if (!failure || !isOnlyMissing(failure)) return undefined;
+  const result = lookUpFor(ctx, typeclass, type, at, true);
+  if (result.kind !== "none" || !isOnlyMissing(result.failure)) return undefined;
+  const { failure } = result;
   return [...askedFor(ctx, type).types]
     .reverse()
     .map((part) => ({ ...failure, sought: { ...failure.sought, type: part } }))
@@ -322,8 +325,10 @@ export function reportAmbiguousMethod(
 
 /** How to write the instance: `eqMoney`, `Money.Eq` or `eqSet(eqMoney)`. */
 export function writtenInstance({ result }: MethodInstance): string | undefined {
-  const { found, whole } = result;
-  return found ? foundText(found) : (whole?.localName ?? whole?.exportName);
+  if (result.kind === "found") return foundText(result.found);
+  return result.kind === "whole"
+    ? (result.resolved.localName ?? result.resolved.exportName)
+    : undefined;
 }
 
 function lookUpFor(
@@ -345,13 +350,14 @@ function askedFor(ctx: MacroContext, type: ts.Type) {
 
 /** The constant whose method is called: none for one that a function makes, or for an error. */
 export function constantOf({ result }: MethodInstance): ResolvedInstance | undefined {
-  const resolved = result.found?.instance.resolved ?? result.whole;
-  return result.found?.instance.resolved.generic ? undefined : resolved;
+  if (result.kind === "whole") return result.resolved;
+  const resolved = result.kind === "found" ? result.found.instance.resolved : undefined;
+  return resolved?.generic ? undefined : resolved;
 }
 
 /** Is there an instance, and not only an error that says why there is none? */
 export function hasMethodInstance({ result }: Pick<MethodInstance, "result">): boolean {
-  return !!result.found || !!result.reference;
+  return result.kind === "found" || result.kind === "whole";
 }
 
 /** The constant that the call is of. Undefined for an instance that a function makes, and for an error. */
@@ -364,7 +370,10 @@ export function constantForMethod(ctx: MacroContext, use: MethodUse): ResolvedIn
 /** TS9054 for a call of a method that is written with its {@link constantForMethod}. */
 export function reportMethodChange(ctx: MacroContext, use: MethodUse): void {
   const [instance] = instancesForMethod(ctx, use);
-  if (instance) reportChange(ctx, instance, use.at, instance.result, [], previousMethod(ctx, use));
+  if (!instance) return;
+  const { typeclass, type, result } = instance;
+  const asked = asUse(ctx, typeclass, type, use.at, previousMethod(ctx, use));
+  reportOtherInstance(ctx, use.at, { ...asked, result, known: [] });
 }
 
 // remove-in 0.7.0: this, with TS9054
@@ -391,49 +400,29 @@ export function methodInstanceReference(
   /** What it was in 0.5. */
   previous: PreviousMethod
 ): ts.Expression | undefined {
-  const result = asked.ambiguous ? lookUpFor(ctx, typeclass, type, at, false) : asked;
-  if (result.ambiguous) return undefined;
-  const { found, failure } = result;
-  const known = found ? reportBroughtInParts(ctx, at, found, result.without) : [];
-  // remove-in 0.7.0: this call, with TS9054
-  reportChange(ctx, { typeclass, type }, at, result, known, previous);
-  if (result.reference) return result.reference();
-  if (found) return buildFound(ctx, found, { at, within: at });
-  reportMissing(ctx, at, { typeclass, type }, failure!);
-  return undefined;
+  const result = asked.kind === "ambiguous" ? lookUpFor(ctx, typeclass, type, at, false) : asked;
+  const use = asUse(ctx, typeclass, type, at, previous);
+  const used = useInstance(ctx, at, { ...use, result, derive: derivationForFix(ctx) });
+  return used && "expression" in used ? used.expression : undefined;
 }
 
-// remove-in 0.7.0: this, with TS9054
-function reportChange(
-  ctx: MacroContext,
-  { typeclass, type }: Pick<MethodInstance, "typeclass" | "type">,
-  at: ts.Node,
-  result: ForArguments,
-  known: ReturnType<typeof reportBroughtInParts>,
-  method: PreviousMethod
-): void {
-  const { wanted } = askedFor(ctx, type);
-  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at, true);
-  reportOtherInstance(ctx, at, {
-    typeclass,
-    wanted,
-    result,
-    known,
-    again,
-    isWidened: true,
-    method,
-  });
-}
-
-function reportMissing(
-  ctx: MacroContext,
-  at: ts.Node,
-  asked: { readonly typeclass: TypeclassRef; readonly type: ts.Type },
-  failure: Failure
-): void {
+/** What the fix of an error asks the derivation of a typeclass. */
+function derivationForFix(ctx: MacroContext) {
   // Not an import: auto-derive.ts imports typeclass.ts, which imports this file.
   const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  reportFailure(ctx, at, asked, failure, (tc) => tryDeriveForFix(ctx, tc));
+  return (typeclass: TypeclassRef) => tryDeriveForFix(ctx, typeclass);
+}
+
+/** What a method asks for, as `summon` would. */
+function asUse(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  type: ts.Type,
+  at: ts.Node,
+  method: PreviousMethod
+) {
+  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at, true);
+  return { typeclass, wanted: askedFor(ctx, type).wanted, again, isWidened: true, method };
 }
 
 // Built-in container/global types whose native methods (map/filter/then/...) must

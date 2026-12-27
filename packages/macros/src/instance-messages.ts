@@ -8,6 +8,8 @@ import * as ts from "typescript";
 import type { DiagnosticFix, FixEdit, MacroContext, ResolutionAttempt } from "@typesugar/core";
 import {
   formatResolutionTrace,
+  generateHelpFromTrace,
+  getSuggestionsForTypeclass,
   importEdit,
   packageNameOfSourceFile,
   packageVersionOfSourceFile,
@@ -25,7 +27,7 @@ import {
   type Target,
   type Use,
 } from "./advice.js";
-import { freeInstanceName } from "./derived-in-place.js";
+import { freeInstanceName, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   addTagFix,
@@ -55,7 +57,12 @@ import {
   type PlacedInstance,
   type Step,
 } from "./instance-lookup.js";
-import { doInstanceWithoutTags } from "./instance-resolver.js";
+import {
+  doInstanceWithoutTags,
+  findNearInstances,
+  nearInstanceAdvice,
+} from "./instance-resolver.js";
+import type { ScannedInstance } from "./instance-scanner.js";
 import type { DerivationResult } from "./auto-derive.js";
 import type { FieldFailure } from "./field-instances.js";
 import { typeclassArguments } from "./type-arguments.js";
@@ -430,7 +437,8 @@ function untaggedOnTheWay(ctx: MacroContext, { sought, steps }: Failure): Failur
 }
 
 /** The values that would be the instance if they had a tag. */
-export function untaggedText(ctx: MacroContext, sought: InstanceType): FailureText {
+export function untaggedText(ctx: MacroContext, sought: InstanceType | undefined): FailureText {
+  if (!sought) return { notes: [] };
   const type = typesText(ctx, sought);
   const declare = (i: PlacedInstance): string =>
     `Declare it here: ${declarationOf(ctx, sought.typeclass, type, nameOf(i))}`;
@@ -489,7 +497,7 @@ function lacksTagText(
 }
 
 /** What to say of a derivation that lacks instances for `types`: first those that lack only a tag. */
-export function fieldsRemedy(
+function fieldsRemedy(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
@@ -528,6 +536,17 @@ export function fieldsRemedy(
     help: [...helps, ...(help ? [help] : [])].join("\n    "),
     fix: allOf(texts.flatMap((t) => t?.fix ?? [])),
   };
+}
+
+/** {@link fieldsRemedy} for what `derivation` says that it lacks. */
+export function derivationRemedy(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  { failedFieldTypes = [], failures }: DerivationResult,
+  derive: (typeclass: TypeclassRef) => TryDerive | undefined
+): FailureText {
+  if (failedFieldTypes.length === 0) return { notes: [] };
+  return fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
 }
 
 /** `fixes` of one kind as one. */
@@ -649,6 +668,76 @@ export function reportFailure(
   builder
     .help(text.orElse ? `${help}, or ${text.orElse}` : help)
     .fix(text.fix ?? remedy.fix)
+    .emit();
+}
+
+/** A use that nothing was found for, and that can't be derived in its place either. */
+export interface NoInstance {
+  readonly typeclass: TypeclassRef;
+  /** Undefined for a type parameter, and for a type that a macro wrote, which has no type here. */
+  readonly type: ts.Type | undefined;
+  /** The type as the messages write it, and all that the typeclass is applied to. */
+  readonly typeName: string;
+  readonly allTypes: string;
+  /** What the lookup asked for: the values that would be that, if they had a tag, come first. */
+  readonly sought: InstanceType | undefined;
+  readonly derivation: DerivationResult;
+  readonly attempts: ResolutionAttempt[];
+  readonly derive: (typeclass: TypeclassRef) => TryDerive | undefined;
+  /** What the instance is for: `implicit parameter: S`. */
+  readonly forParameter?: string;
+  /** The instances that would need a type annotation to be compared. */
+  readonly unread?: readonly ScannedInstance[];
+  /** What to do about an instance for a type that is only close. */
+  readonly nearAdvice?: string;
+  /** Said in place of how to get an instance. */
+  readonly instead?: { readonly notes: readonly string[]; readonly help: string };
+}
+
+/** TS9001 for {@link NoInstance}, where {@link reportFailure} is for a lookup that found something. */
+export function reportNoInstance(ctx: MacroContext, at: ts.Node, none: NoInstance): void {
+  const { typeclass, type, typeName, allTypes, derivation, attempts, forParameter } = none;
+  const { name } = typeclass;
+  const what = `${name}<${allTypes}>`;
+  const lacksTag = untaggedText(ctx, none.sought);
+  const remedy = derivationRemedy(ctx, typeclass, derivation, none.derive);
+  const instead = lacksTag.help ? undefined : none.instead;
+  const notes = [
+    ...derivationNotes(ctx, derivation, what, attempts),
+    ...(forParameter ? [forParameter] : []),
+    ...(type ? forWholeNotes(ctx, { typeclass, type }) : []),
+    ...lacksTag.notes,
+    ...remedy.notes,
+    ...(none.unread ?? []).map(({ exportName, forTypeString }) => {
+      const own = `${name}<${forTypeString}>`;
+      return (
+        `'${exportName}' may be for this type, but its tag, @impl ${own}, can't be compared ` +
+        `with it. Annotate it: const ${exportName}: ${own}`
+      );
+    }),
+    ...(type ? findNearInstances(ctx, typeclass, type, at, true) : []).map(
+      (why) => `${why}. ${none.nearAdvice ?? nearInstanceAdvice(ctx, name, type!)}`
+    ),
+    ...(instead?.notes ?? []),
+  ];
+  const builder = ctx.diagnostic(TS9001).at(at).withArgs({ typeclass: name, type: allTypes });
+  for (const note of notes) builder.note(note);
+  const help = (): string => {
+    const text =
+      remedy.help ??
+      generateHelpFromTrace({ sought: what, attempts, finalResult: "failed" }, name, typeName);
+    const notOwned = notOwnedTypeHelp(ctx, type, name, typeName);
+    const own =
+      primitiveInstanceHelp(type, name, typeName, ctx.program) ??
+      (notOwned ? `${text}\n    ${notOwned}` : text);
+    // Only when the typeclass itself isn't in scope: the import of an `Eq` that the file has
+    // doesn't bring the instance, which is what is missing.
+    const [add] = typeclass.symbol ? [] : getSuggestionsForTypeclass(name);
+    return add ? `${own}\n    Add: ${add.importStatement}` : own;
+  };
+  builder
+    .help(lacksTag.help ?? instead?.help ?? help())
+    .fix(lacksTag.fix ?? remedy.fix)
     .emit();
 }
 

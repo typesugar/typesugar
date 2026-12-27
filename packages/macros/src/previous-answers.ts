@@ -261,7 +261,7 @@ export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked
   const { previous, now } = previousFor(ctx, at, asked, result);
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
-  const typeText = result.found && wanted.length === 1 ? undefined : all.join(", ");
+  const typeText = result.kind === "found" && wanted.length === 1 ? undefined : all.join(", ");
   const use: Use = {
     typeclass,
     types: [now.sought.type, ...wanted.slice(1).map((w) => w.type)],
@@ -303,7 +303,8 @@ function previousFor(
   }: Omit<Asked, "again" | "result" | "known">,
   result: ForArguments
 ): { readonly now?: Found; readonly previous?: PlacedInstance } {
-  const { found, whole } = result;
+  const found = result.kind === "found" ? result.found : undefined;
+  const whole = result.kind === "whole" ? result.resolved : undefined;
   const type = found?.sought.type ?? wanted[0].type;
   if (!type || (!found && !whole)) return {};
   const sought: InstanceType = { typeclass, type };
@@ -323,9 +324,9 @@ function previousFor(
   };
   const byAll = (): PlacedInstance | undefined => {
     const before = withoutTags(() =>
-      findInstanceForArguments(ctx, typeclass, wanted, at, target, exclude)
-    ).found;
-    if (!before || !isReadable(ctx, before.resolved, at)) return undefined;
+      findInstanceForArguments(ctx, typeclass, wanted, at, { target, exclude })
+    );
+    if (before.kind !== "whole" || !isReadable(ctx, before.resolved, at)) return undefined;
     const previous = asPlaced(ctx, typeclass, before.resolved);
     return previous.identity === now.instance.identity ? undefined : previous;
   };
