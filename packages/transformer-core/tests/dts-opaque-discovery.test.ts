@@ -246,9 +246,7 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
     expect(entry!.methods?.get("map")).toBe("map");
   });
 
-  it("a .d.ts no import specifier reaches gives the type without companions", () => {
-    // A local declaration file has no package specifier to import companions
-    // from: methods can't be rewritten, and uses of them are reported.
+  it("a .d.ts of the project gives the companions, to import by its path", () => {
     const program = createTestProgram(`import { Option } from "./types";`, ``, "my-lib", {
       "/test/types.d.ts": `
 /** @opaque A | null */
@@ -259,8 +257,8 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
     const entry = entryNamed(program, "Option");
     expect(entry!.underlyingTypeText).toBe("A | null");
     expect(entry!.sourceModule).toBe("/test/types.d.ts");
-    expect(entry!.methods?.size ?? 0).toBe(0);
-    expect(entry!.constructors?.size ?? 0).toBe(0);
+    expect([...entry!.methods!.keys()]).toEqual(["map"]);
+    expect(entry!.unreachableMethods).toBeUndefined();
   });
 
   it("companions are recognised by type identity, not by name", () => {

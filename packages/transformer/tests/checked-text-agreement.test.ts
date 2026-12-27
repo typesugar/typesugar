@@ -288,8 +288,8 @@ export async function f() {
   m.shared.[TS9228]value = 1;
   return [ns.shared.value, m.shared.value];
 }`,
-  "a type of a declaration file that no specifier reaches": `import { Num } from "./num.js";
-export const total = (a: Num, b: Num) => a.[TS9228]plus(b).value;`,
+  "a type of a declaration file of the project": `import { Num } from "./num.js";
+export const total = (a: Num, b: Num) => a.plus(b).value;`,
   "undefined for a parameter with a default": `import { tailrec } from "typesugar";
 /** @tailrec */
 export function f(n: number, from: number = 7): number {
