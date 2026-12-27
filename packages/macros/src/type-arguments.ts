@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { argumentType } from "@typesugar/core";
 import { isSameType, isTypeReference } from "./same-type.js";
 import type { Fit } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -182,7 +183,12 @@ function matchMembers(
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
       const own = a?.getParameters()[i];
-      walk(checker.getTypeOfSymbol(p), own && checker.getTypeOfSymbol(own), !taken);
+      const isList = isRestParameter(p) && !!own && isRestParameter(own);
+      // A `(...xs: number[]) => void` takes a `number` there. A `...args: Args` has no such part.
+      const part = isList ? undefined : argumentType(checker, d, i);
+      if (part) walk(part, a && argumentType(checker, a, i), !taken);
+      else
+        walk(checker.getTypeOfSymbol(p), isList ? checker.getTypeOfSymbol(own) : undefined, !taken);
     });
   });
   if (signatures.length > 0) return;
@@ -192,12 +198,18 @@ function matchMembers(
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    // An object literal's type has no index signature, only its properties.
+    // An object literal's type has no index signature, only its properties. Those of any other type aren't
+    // elements: the `length` of a `{ length: number }` says nothing of the `A` of an `A[]`.
     const isKey = ({ name }: ts.Symbol) =>
       !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
     const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
+}
+
+/** Is it a `...xs`? */
+export function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
+  return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
 }
 
 /** One place where a typeclass's members use one of its type parameters. */
