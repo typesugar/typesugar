@@ -286,11 +286,10 @@
     <header>
       <h1>PEP-071: a project on TypeScript 7.1</h1>
       <p>
-        From the source to errors, JavaScript and <code>.d.ts</code>, today and
-        as planned. Click a step (or focus it and press Enter) to see today
-        beside the plan, with its inputs, outputs, decisions and checks. Program
-        A is the program macros query. Program B is the program over the
-        expanded text.
+        From the source to errors, JavaScript and <code>.d.ts</code>, today and as planned. Click a
+        step (or focus it and press Enter) to see today beside the plan, with its inputs, outputs,
+        decisions and checks. Program A is the program macros query. Program B is the program over
+        the expanded text.
       </p>
     </header>
     <div class="bar">
@@ -308,12 +307,7 @@
     </div>
     <main>
       <div class="canvas">
-        <svg
-          id="flow"
-          viewBox="0 70 1240 540"
-          role="img"
-          aria-label="Flow diagram"
-        ></svg>
+        <svg id="flow" viewBox="0 70 1240 540" role="img" aria-label="Flow diagram"></svg>
       </div>
       <aside id="panel" aria-live="polite"></aside>
     </main>
@@ -529,20 +523,12 @@
         src: {
           title: "Source",
           kind: "Input",
-          today:
-            "<p>Ordinary <code>.ts</code> and <code>.tsx</code> files.</p>",
+          today: "<p>Ordinary <code>.ts</code> and <code>.tsx</code> files.</p>",
           prop: "<p>The same. No new file extension.</p>",
           inputs: ["The files <code>tsconfig.json</code> names"],
-          outputs: [
-            "Text for program A",
-            "The text that errors and source maps point at",
-          ],
-          decisions: [
-            "D3: <code>.sts</code> doesn't come back for content mappers",
-          ],
-          checks: [
-            "TypeScript 7.1 refuses a content mapper for <code>.ts</code> (TS18066)",
-          ],
+          outputs: ["Text for program A", "The text that errors and source maps point at"],
+          decisions: ["D3: <code>.sts</code> doesn't come back for content mappers"],
+          checks: ["TypeScript 7.1 refuses a content mapper for <code>.ts</code> (TS18066)"],
         },
         approve: {
           title: "Macro approval",
@@ -553,9 +539,7 @@
           inputs: ["<code>typesugar.config.ts</code>"],
           outputs: ["The set of macro packages that may run"],
           decisions: ["None: PEP-055 stands"],
-          checks: [
-            "Wave 3: an unapproved package doesn't run from the language server",
-          ],
+          checks: ["Wave 3: an unapproved package doesn't run from the language server"],
         },
         progA: {
           title: "Program A",
@@ -581,10 +565,7 @@
             "<p>Macros rewrite the files that use them. Each result is printed, with a map back to the source.</p>",
           prop: "<p>The same.</p>",
           inputs: ["Program A", "Approved macros"],
-          outputs: [
-            "Expanded text for each changed file",
-            "A map from it to the source",
-          ],
+          outputs: ["Expanded text for each changed file", "A map from it to the source"],
           decisions: [],
           checks: [
             "The expanded text type-checks the same on 5.9 and 7.1: the examples, ten typesugar packages, and the remeda, neverthrow and dinero ports",
@@ -663,9 +644,7 @@
           inputs: ["The eight rules"],
           outputs: ["Terminal, editor"],
           decisions: [],
-          checks: [
-            "<code>fp-domain</code>: TS18047 at line 336, column 39, on both",
-          ],
+          checks: ["<code>fp-domain</code>: TS18047 at line 336, column 39, on both"],
         },
         js: {
           title: "JavaScript",
@@ -699,10 +678,7 @@
           kind: "A language server",
           today: "<p>Doesn't exist.</p>",
           prop: "<p>Starts the project's <code>tsc --lsp</code>, gives it expanded text instead of what is in the editor, applies the eight rules to its errors, and maps positions both ways.</p>",
-          inputs: [
-            "Editor requests",
-            "Expanded text and maps, from unsaved buffers too",
-          ],
+          inputs: ["Editor requests", "Expanded text and maps, from unsaved buffers too"],
           outputs: ["Errors, hover, definition, completion, rename"],
           decisions: [
             "D2: this, instead of the content mappers PEP-060 D5 chose",
@@ -738,15 +714,12 @@
           inputs: ["Expanded text"],
           outputs: ["The bundle"],
           decisions: [],
-          checks: [
-            "A Vite 7 project on 7.1.2 builds and runs, with the packages packed locally",
-          ],
+          checks: ["A Vite 7 project on 7.1.2 builds and runs, with the packages packed locally"],
         },
         eslint: {
           title: "ESLint",
           kind: "Host",
-          today:
-            "<p>The plugin lints expanded text and maps positions back.</p>",
+          today: "<p>The plugin lints expanded text and maps positions back.</p>",
           prop: "<p>The same. typescript-eslint 8.77 doesn't accept TypeScript 7 yet, so its own typed rules still need TypeScript 6.</p>",
           inputs: ["Expanded text"],
           outputs: ["Lint messages"],
@@ -760,9 +733,7 @@
           prop: "<p>Uses <code>typesugar lsp</code>: directly where the editor speaks the language server protocol, and through our extension in VS Code.</p>",
           inputs: ["<code>typesugar lsp</code>"],
           outputs: [],
-          decisions: [
-            "D2: our own server. Until it exists, editors use TypeScript 6",
-          ],
+          decisions: ["D2: our own server. Until it exists, editors use TypeScript 6"],
           checks: ["Wave 3: the editor integration suite passes against it"],
         },
         ed6: {
@@ -801,18 +772,10 @@
           dy = bc.y - ac.y;
         if (Math.abs(dx) * H > Math.abs(dy) * W) {
           const s = Math.sign(dx);
-          return [
-            { x: ac.x + (s * W) / 2, y: ac.y },
-            { x: bc.x - (s * W) / 2, y: bc.y },
-            "h",
-          ];
+          return [{ x: ac.x + (s * W) / 2, y: ac.y }, { x: bc.x - (s * W) / 2, y: bc.y }, "h"];
         }
         const s = Math.sign(dy);
-        return [
-          { x: ac.x, y: ac.y + (s * H) / 2 },
-          { x: bc.x, y: bc.y - (s * H) / 2 },
-          "v",
-        ];
+        return [{ x: ac.x, y: ac.y + (s * H) / 2 }, { x: bc.x, y: bc.y - (s * H) / 2 }, "v"];
       }
 
       function render() {
@@ -829,11 +792,10 @@
             markerHeight: "7",
             orient: "auto-start-reverse",
           },
-          defs,
+          defs
         );
         el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--line)" }, m);
-        el("text", { x: 1020, y: 574, class: "lane" }, svg).textContent =
-          "WHO CONSUMES IT";
+        el("text", { x: 1020, y: 574, class: "lane" }, svg).textContent = "WHO CONSUMES IT";
         el(
           "line",
           {
@@ -844,7 +806,7 @@
             stroke: "var(--border)",
             "stroke-dasharray": "4 4",
           },
-          svg,
+          svg
         );
 
         for (const [from, to, v, label] of edges) {
@@ -861,12 +823,8 @@
           if (label) {
             const t = el(
               "text",
-              {
-                x: (p.x + q.x) / 2 + 4,
-                y: (p.y + q.y) / 2 - 5,
-                class: "edge-label",
-              },
-              svg,
+              { x: (p.x + q.x) / 2 + 4, y: (p.y + q.y) / 2 - 5, class: "edge-label" },
+              svg
             );
             t.textContent = label;
           }
@@ -880,7 +838,7 @@
             "stroke-dasharray": "5 4",
             "marker-end": "url(#arrow)",
           },
-          svg,
+          svg
         );
         el("text", { x: 800, y: 494, class: "edge-label" }, svg).textContent =
           "the command line uses these outputs";
@@ -895,7 +853,7 @@
               role: "button",
               "aria-label": `${n.label}: open details`,
             },
-            svg,
+            svg
           );
           el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
           const t = el("text", { x: n.x + 10, y: n.y + (n.sub ? 24 : 34) }, g);
@@ -938,23 +896,14 @@
 
       function setView(v) {
         view = v;
-        document
-          .getElementById("btn-today")
-          .setAttribute("aria-pressed", String(v === "today"));
-        document
-          .getElementById("btn-prop")
-          .setAttribute("aria-pressed", String(v === "prop"));
-        if (!byId[selected].views.includes(v))
-          selected = v === "today" ? "b6" : "b";
+        document.getElementById("btn-today").setAttribute("aria-pressed", String(v === "today"));
+        document.getElementById("btn-prop").setAttribute("aria-pressed", String(v === "prop"));
+        if (!byId[selected].views.includes(v)) selected = v === "today" ? "b6" : "b";
         render();
         showPanel(selected);
       }
-      document
-        .getElementById("btn-today")
-        .addEventListener("click", () => setView("today"));
-      document
-        .getElementById("btn-prop")
-        .addEventListener("click", () => setView("prop"));
+      document.getElementById("btn-today").addEventListener("click", () => setView("today"));
+      document.getElementById("btn-prop").addEventListener("click", () => setView("prop"));
       const start = new URLSearchParams(location.search).get("view");
       setView(start === "today" ? "today" : "prop");
     </script>
