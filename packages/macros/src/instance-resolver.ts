@@ -1524,9 +1524,8 @@ function resolveFromImports(
   return pickResult(moduleMatches, ref.name, forType);
 }
 
-/** An instance of a file's scope, with what says that it is one. */
+/** An instance of a file's scope, with all that is read of its declaration. */
 export interface ScopeInstance extends ResolvedInstance {
-  readonly detectedVia: ScannedInstance["detectedVia"];
   /** {@link ScannedInstance.writtenType} */
   readonly writtenType?: ts.Type;
   /** A function that makes the instance: then `forType` is its head ({@link ScannedInstance.generic}). */
@@ -1596,48 +1595,32 @@ export function importedModules(
   );
 }
 
-/** {@link instancesInScope} without the companions of this pass, per program, file and typeclass. */
-const scopeInstances = new WeakMap<object, Map<string, ScopeInstance[]>>();
-
 /**
  * Every instance of `tc` in `ctx`'s file that may be used by itself ({@link
  * isAutomatic}), whatever its type: the file's own, those it imports, by name or with
  * something else, and the companions that this pass has generated so far.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): the live
- * same-pass table is read at each call. Only what the sources declare is
- * cached. A `derived<...>()` whose derivation fails is still in the list:
+ * same-pass table is read at each call. A `derived<...>()` whose derivation fails is still in the list:
  * see {@link isWorkingInstance}.
  */
-export function instancesInScope(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  scanner: InstanceScanner = defaultScanner
-): readonly ScopeInstance[] {
-  const ref = typeclassRefOf(tc);
+export function instancesInScope(ctx: MacroContext, tc: TypeclassRef): readonly ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
+  const warn = scanWarnings(ctx);
   const read = (
     scanned: readonly ScannedInstance[],
     source: ResolutionSource,
     entry?: ImportMapEntry
-  ): ScopeInstance[] => asScopeInstances(ctx, scanned.filter(isAutomatic), ref, source, entry);
-  const byFile = getOrCreateWeak(scopeInstances, keptBy(program), () => new Map());
-  const key = `${sourceFile.fileName}\0${typeclassCacheKey(ref)}`;
-  let declared = byFile.get(key);
-  if (!declared) {
-    declared = read(
-      scanner.scanLocalFile(typeChecker, sourceFile, program, scanWarnings(ctx)),
-      "local-scope"
-    );
-    for (const { entry, module } of importedModules(ctx)) {
+  ): ScopeInstance[] => asScopeInstances(ctx, scanned.filter(isAutomatic), tc, source, entry);
+  return [
+    ...read(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn), "local-scope"),
+    ...importedModules(ctx).flatMap(({ entry, module }) => {
       const path = entry.resolvedPath;
-      const scanned = scanner.scanModule(typeChecker, module, path, program, scanWarnings(ctx));
-      declared.push(...read(scanned, "module-scan", entry));
-    }
-    byFile.set(key, declared);
-  }
-  const made = scanner.getSynthesized(program, sourceFile.fileName);
-  return made.length > 0 ? [...declared, ...read(made, "local-scope")] : declared;
+      const scanned = defaultScanner.scanModule(typeChecker, module, path, program, warn);
+      return read(scanned, "module-scan", entry);
+    }),
+    ...read(defaultScanner.getSynthesized(program, sourceFile.fileName), "local-scope"),
+  ];
 }
 
 /** Not a `derived<...>()` constant whose derivation failed. */

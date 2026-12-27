@@ -12,19 +12,14 @@
  *
  * Types are compared through the checker, never by name (CLAUDE.md "Deciding
  * what a type is"). Shape (CLAUDE.md "Resolving things a macro just
- * generated"): everything is read through `instancesInScope`, which reads the
+ * generated"): everything is read through `instance-lookup.ts`, which reads the
  * live same-pass table.
  */
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
-import {
-  enumTypeOf,
-  instancesInScope,
-  type AmbiguousInstances,
-  type ResolvedInstance,
-} from "./instance-resolver.js";
+import { enumTypeOf, type AmbiguousInstances, type ResolvedInstance } from "./instance-resolver.js";
 import type { InstanceType } from "./generic-instance.js";
 import {
   broughtIn,
@@ -38,7 +33,7 @@ import {
   nameOf,
   newSearch,
   nothingFits,
-  placed,
+  placedAs,
   unendingFailure,
   withNeeds,
   type BroughtIn,
@@ -682,14 +677,6 @@ function isFor(ctx: MacroContext, t: ts.Type, own: ts.Type): boolean {
   return isSameType(ctx.typeChecker, t, own) || isSameReference(ctx.typeChecker, t, own);
 }
 
-/** The {@link PlacedInstance} for what `resolveInstance` found. */
-function asPlaced(ctx: MacroContext, tc: TypeclassRef, resolved: ResolvedInstance): PlacedInstance {
-  const found = instancesInScope(ctx, tc).find(
-    (i) => i.origin === resolved.origin && i.exportName === resolved.exportName
-  );
-  return placed(ctx, tc, { detectedVia: "impl-tag", ...found, ...resolved });
-}
-
 /**
  * The one to use of several that `resolveInstance` calls ambiguous for a value
  * of type `t`. The typeclass's own package comes last. With a `fallback` the
@@ -706,7 +693,7 @@ export function settleTie(
 ): ResolvedInstance | undefined {
   const all = candidates.map(
     (c): Fitting => ({
-      instance: asPlaced(ctx, tc, c),
+      instance: placedAs(ctx, tc, c),
       fit: isFor(ctx, t, c.declaredFor ?? c.forType) ? 3 : 1,
     })
   );
@@ -730,7 +717,7 @@ export function recordFound(
   resolved: ResolvedInstance,
   inPlace: boolean
 ): Found {
-  const instance = asPlaced(ctx, tc, resolved);
+  const instance = placedAs(ctx, tc, resolved);
   const fit: Fit = isFor(ctx, t, resolved.declaredFor ?? resolved.forType) ? 3 : 1;
   const found: Found = { sought: { typeclass: tc, type: t }, instance, fit, needs: [] };
   recordUse(ctx, tc, t, found, goalOf(t), {

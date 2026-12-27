@@ -166,7 +166,7 @@ function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
  * May typesugar use this value by itself? Only with an `@impl` tag, or when a
  * derive makes it. An annotation alone doesn't make an instance (PEP-073).
  */
-export function isAutomatic({ detectedVia }: Pick<ScannedInstance, "detectedVia">): boolean {
+export function isAutomatic({ detectedVia }: Partial<ScannedInstance>): boolean {
   return detectedVia !== "type-annotation";
 }
 

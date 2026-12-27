@@ -32,7 +32,7 @@ import {
   isReadable,
   nameOf,
   othersOf,
-  placed,
+  placedAs,
   type ForArguments,
   type Found,
   type PlacedInstance,
@@ -67,12 +67,6 @@ import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 // ============================================================================
 // What 0.5 used
 // ============================================================================
-
-function asPlaced(ctx: MacroContext, tc: TypeclassRef, resolved: ResolvedInstance): PlacedInstance {
-  // The old lookup gives the type that was asked for as `forType`.
-  const forType = resolved.declaredFor ?? resolved.forType;
-  return placed(ctx, tc, { detectedVia: "type-annotation", ...resolved, forType });
-}
 
 /** Is `now` what 0.5 used, for sure? Asked first, because it needs no question to the type checker. */
 function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | undefined) {
@@ -138,7 +132,7 @@ export function previousAnswer(
   if (answer?.kind !== "resolved") return "none";
   // 0.5 also took the companion of a type of another function, which can't be read here.
   if (!isReadable(ctx, answer, within)) return "the same";
-  const previous = asPlaced(ctx, tc, answer);
+  const previous = placedAs(ctx, tc, answer);
   return previous.identity === now?.instance.identity ? "the same" : previous;
 }
 
@@ -315,7 +309,7 @@ function previousFor(
   const sought: InstanceType = { typeclass, type };
   const now: Found = found ?? {
     sought,
-    instance: asPlaced(ctx, typeclass, whole!),
+    instance: placedAs(ctx, typeclass, whole!),
     fit: 3,
     needs: [],
   };
@@ -332,7 +326,7 @@ function previousFor(
       findInstanceForArguments(ctx, typeclass, wanted, at, { target, exclude })
     );
     if (before.kind !== "whole" || !isReadable(ctx, before.resolved, at)) return undefined;
-    const previous = asPlaced(ctx, typeclass, before.resolved);
+    const previous = placedAs(ctx, typeclass, before.resolved);
     return previous.identity === now.instance.identity ? undefined : previous;
   };
   // Of several types, 0.5's `summon` looked for the first alone, and `implicit()` for all of them
@@ -418,7 +412,7 @@ export function reportOtherUse(
     gets: (one) => {
       const answer = resolveOperatorInstance(ctx, typeclass, type, node);
       if (answer?.kind !== "resolved") return false;
-      const then = asPlaced(ctx, typeclass, answer).identity;
+      const then = placedAs(ctx, typeclass, answer).identity;
       const before = usedBy(ctx, node, asked)?.previous.identity ?? then;
       return then === one?.instance.identity && before === then;
     },
@@ -467,8 +461,8 @@ function usedBy(
   const { typeclass, type } = first;
   const [now] = isLeft ? [] : look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;
-  const previous = asPlaced(ctx, typeclass, first.answer);
-  return { typeclass, type, previous, now: now && asPlaced(ctx, typeclass, now.answer) };
+  const previous = placedAs(ctx, typeclass, first.answer);
+  return { typeclass, type, previous, now: now && placedAs(ctx, typeclass, now.answer) };
 }
 
 /** TS9054 for a comprehension that combines its steps with another instance than it did, or none.
@@ -494,8 +488,8 @@ export function reportOtherInDo(
 ): boolean {
   const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
   if (!answer) return false;
-  const previous = asPlaced(ctx, typeclass, answer);
-  if (now?.resolved && asPlaced(ctx, typeclass, now.resolved).identity === previous.identity) {
+  const previous = placedAs(ctx, typeclass, answer);
+  if (now?.resolved && placedAs(ctx, typeclass, now.resolved).identity === previous.identity) {
     return false;
   }
   const use: Use = {
@@ -511,7 +505,7 @@ export function reportOtherInDo(
         valueType
       );
       const { resolved } = (then && "resolved" in then && then) || {};
-      return !!resolved && asPlaced(ctx, typeclass, resolved).identity === one?.instance.identity;
+      return !!resolved && placedAs(ctx, typeclass, resolved).identity === one?.instance.identity;
     },
   };
   const { notes, helps, fix } = changeText(ctx, use, previous, undefined, { ways: ["tag"] });
@@ -543,7 +537,7 @@ function placedConstant(
   forType: ts.Type
 ): PlacedInstance {
   const file = declaration.getSourceFile();
-  return asPlaced(ctx, typeclass, {
+  return placedAs(ctx, typeclass, {
     kind: "resolved",
     typeclassName: typeclass.name,
     forType,
@@ -553,6 +547,7 @@ function placedConstant(
     source: file === ctx.sourceFile ? "local-scope" : "module-scan",
     importSpecifier: packageNameOfSourceFile(file),
     origin: declaration,
+    detectedVia: "type-annotation",
   });
 }
 

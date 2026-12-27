@@ -17,7 +17,7 @@ import {
   foundText,
   isTakenApart,
   nameOf,
-  placed,
+  placedAs,
   type BroughtIn,
   type Part,
   type PlacedInstance,
@@ -32,7 +32,7 @@ import {
   reportBroughtInPart,
   stepNotes,
 } from "./instance-messages.js";
-import { findShippedInstance, instancesInScope } from "./instance-resolver.js";
+import { findShippedInstance } from "./instance-resolver.js";
 import { sameTypeclassRef, STD_EQ, STD_HASH, type TypeclassRef } from "./typeclass-identity.js";
 
 /** How the messages say that a typeclass's instance handles a field. Only words: by its name. */
@@ -139,8 +139,7 @@ export function declareShipped(
   const type = resolved.declaredFor ?? resolved.forType;
   const shipped = findShippedInstance(ctx, typeclass, type)?.resolved;
   if (!shipped) return undefined;
-  const inScope = instancesInScope(ctx, typeclass).find((i) => i.origin === shipped.origin);
-  const target = placed(ctx, typeclass, inScope ?? { detectedVia: "impl-tag", ...shipped });
+  const target = placedAs(ctx, typeclass, shipped);
   return adviceFor(ctx, { typeclass, types: [type], gets }, alone(target), { to }, ["declare"])
     ?.help;
 }

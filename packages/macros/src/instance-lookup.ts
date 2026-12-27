@@ -142,11 +142,7 @@ function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Sy
 }
 
 /** `resolved` with what decides between it and others. */
-export function placed(
-  ctx: MacroContext,
-  tc: TypeclassRef,
-  resolved: ScopeInstance
-): PlacedInstance {
+function placed(ctx: MacroContext, tc: TypeclassRef, resolved: ScopeInstance): PlacedInstance {
   const { origin, source, sourceModule, exportName } = resolved;
   const isOf = (home: string | undefined, node: ts.Node | string | undefined): boolean => {
     const file = typeof node === "object" ? node.getSourceFile() : undefined;
@@ -174,6 +170,22 @@ export function placed(
       return !isOfThisFile && isOf(declaringPackage(tc), by);
     },
   };
+}
+
+/** What another lookup found, as the file has it. */
+export function placedAs(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  resolved: ResolvedInstance
+): PlacedInstance {
+  const { origin, exportName, forType, declaredFor = forType } = resolved;
+  const own = poolsOf(ctx, tc).near.all.find(
+    (i) => i.resolved.origin === origin && i.resolved.exportName === exportName
+  );
+  if (own) return own;
+  // What the file doesn't have, such as a constant of a function, lacks the tag. That lookup
+  // gives the type that was asked for as `forType`.
+  return placed(ctx, tc, { detectedVia: "type-annotation", ...resolved, forType: declaredFor });
 }
 
 // ============================================================================

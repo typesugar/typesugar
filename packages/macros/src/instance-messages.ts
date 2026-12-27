@@ -47,7 +47,7 @@ import {
   lookUp,
   nameOf,
   newSearch,
-  placed,
+  placedAs,
   untaggedInstances,
   type BroughtIn,
   type Ambiguity,
@@ -448,9 +448,7 @@ export function untaggedDoText(
   valueType?: ts.Type
 ): FailureText {
   const instance = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
-  const all = instance
-    ? [placed(ctx, typeclass, { detectedVia: "type-annotation", ...instance })]
-    : [];
+  const all = instance ? [placedAs(ctx, typeclass, instance)] : [];
   return lacksTagText(ctx, all, `${typeclass.name}<${brand}>`, () => undefined);
 }
 

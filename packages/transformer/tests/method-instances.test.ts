@@ -481,7 +481,7 @@ export const is = ({ cents: 1 } as Money).show();`,
   it("TS9054: 0.5 called the import with a long tag, and the file's own is nearer", () => {
     expect(said(money("/** @impl Show<Money> */ "))).toEqual([
       "warning: [TS9054] This show() now uses mine. typesugar 0.5 used far\n" +
-        "  = help: To use it, remove the @impl tag from mine. Other uses of mine change too",
+        "  = help: To use far, remove the @impl tag from mine. Other uses of mine change too",
     ]);
   });
 
