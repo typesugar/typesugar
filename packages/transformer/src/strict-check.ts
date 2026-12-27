@@ -24,11 +24,13 @@
 import * as ts from "typescript";
 import * as path from "path";
 import {
+  directiveAbove,
   filterDiagnostics,
   getDiagnosticSuppressionRules,
   getMemberRewrites,
   type RawSourceMap,
   TS9228,
+  UNUSED_EXPECT_ERROR,
 } from "@typesugar/core";
 import {
   checkExpandedProgram,
@@ -693,7 +695,7 @@ export function checkAsWritten(params: CheckAsWrittenParams): CheckedAsWritten {
   const { blindSpots } = source;
   const written = texts.diagnostics(source.diagnostics);
   if (blindSpots.files.size === 0) return { ...source, written, fromExpansion: [] };
-  const { diagnostics } = checkExpandedProgram({
+  const { diagnostics, dropped } = checkExpandedProgram({
     program,
     host,
     rootNames,
@@ -707,7 +709,30 @@ export function checkAsWritten(params: CheckAsWrittenParams): CheckedAsWritten {
     filterRaw: (ds, p) => filterExpandedDiagnostics(ds, p, program),
     keepAtProgramPosition: (d, isGenerated) => blindSpots.reported(d, isGenerated),
   });
-  return { ...source, written, fromExpansion: notReportedAsWritten(written, diagnostics) };
+  const hidden = dropped.flatMap((d) => (d.reason === "directive" ? [d.diagnostic] : []));
+  return {
+    ...source,
+    written: withoutDirectivesOver(hidden, written),
+    fromExpansion: notReportedAsWritten(written, diagnostics),
+  };
+}
+
+/** `diagnostics` without "unused directive" errors about those that hide one of `hidden`. */
+function withoutDirectivesOver(
+  hidden: readonly ts.Diagnostic[],
+  diagnostics: readonly ts.Diagnostic[]
+): readonly ts.Diagnostic[] {
+  const placeOf = (file: ts.SourceFile, position: number) => `${file.fileName}\0${position}`;
+  const used = new Set<string>();
+  for (const { file, start } of hidden) {
+    if (!file || start === undefined) continue;
+    const directive = directiveAbove(file, start);
+    if (directive) used.add(placeOf(file, directive.range.pos));
+  }
+  return diagnostics.filter(
+    ({ code, file, start }) =>
+      !(code === UNUSED_EXPECT_ERROR && file && used.has(placeOf(file, start!)))
+  );
 }
 
 /**
@@ -794,9 +819,9 @@ export function expandedCheckRegions(
     if ("leftAsMethod" in d && derived?.files.has(file)) return true;
     if (withUntyped.has(file) && failsWhenRun(d) && isUntypedAsWritten(d, checker)) return true;
     if (!withMatch.has(file)) return false;
-    return place
-      ? isUntypedAsWritten({ ...d, file: place.file, start: place.start }, place.checker)
-      : isUntypedAsWritten(d, checker);
+    if (!place) return isUntypedAsWritten(d, checker);
+    const { program: derivedProgram, ...at } = place;
+    return isUntypedAsWritten({ ...d, ...at }, derivedProgram.getTypeChecker());
   };
   return {
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),

@@ -729,10 +729,12 @@ export interface B { b: number }
 const a: A = { a: 1 };
 const sum = a + A(2);
 export const right = [sum + A(3), a < A(2), a === A(1), a.equals(A(1))];
-export const plus = /*!TS2365*/a + B(2);
-export const less = /*!TS2365*/a < B(2);
-export const more = /*!TS2365*/sum + B(3);
-export const either = (b: boolean) => /*!TS2365*/a + (b ? A(1) : B(2));
+export const plus = a + /*!TS2345*/B(2);
+export const less = a < /*!TS2345*/B(2);
+export const more = sum + /*!TS2345*/B(3);
+export const either = (b: boolean) => a + (/*!TS2345*/b ? A(1) : B(2));
+// @ts-expect-error
+export const expected = a + B(2);
 export const method = a.equals(/*!TS2345*/B(1));
 function pick(x: A): A;
 function pick(x: B): B;
@@ -743,6 +745,8 @@ export const same = [
   (/*!TS2345 operator*/pick(B(1))) !== pick(B(2)),
 ];
 export const joined = /*!TS2345 operator*/pick(B(1)) + pick(B(2));
+// @ts-expect-error
+export const expectedSame = pick(B(1)) === pick(B(2));
 const made = { a: A(1), b: B(1), picked: pick(B(1)) }, b: B = { b: 1 };
 export const picked = [
   /*!TS2345 another type*/pick(B(1)).equals(b),
@@ -821,8 +825,23 @@ function next(x: string): A;
 function next(x: A): A | undefined;
 function next(x: A | string) { return typeof x === "string" ? { a: 1 } : undefined; }
 const a: A = { a: 1 }, maybe = [a].find((x) => x.a > 1);
-export const same = [a === /*!TS2345 operator*/next(A(1)), a.equals(/*!TS2345*/next(A(1)))];
+export const same = [a === /*!TS2345 operator*/next(A(1)), /*!TS2345 operator*/next(A(1)) === a, a.equals(/*!TS2345*/next(A(1)))];
 export const optional = [maybe?.equals(/*!TS2345*/next(A(1))), next(A(1))?.equals(a)];
+`,
+  // Of types whose fields are all optional, TypeScript has other errors.
+  "all-optional.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq";
+import "@typesugar/std/syntax/eq/ops";
+/** @derive(Eq, Destructure) */
+export interface A { a?: number }
+/** @derive(Eq, Destructure) */
+export interface B { b?: number }
+const b: B = { b: 1 }, a: A = { a: 1 };
+function pick(x: A): A;
+function pick(x: B): B;
+function pick(x: A | B) { return x; }
+export const same = [/*!TS2559 operator*/pick(B(1)) === pick(B(2)), /*!TS2559 another type*/pick(B(1)).equals(b), a.equals(/*!TS2559*/B(1))];
+export const missing = a.equals(/*!TS2379*/{ a: undefined });
 `,
   // TypeScript says of `*` only that it is for numbers.
   "typed-operand.ts": `import type { Destructure } from "@typesugar/std";
@@ -867,6 +886,9 @@ function pick(x: A): A;
 function pick(x: B): B;
 function pick(x: A | B) { return x; }
 export const x = pick(B(1));
+function turn(x: string): B;
+function turn(x: B): A;
+function turn(x: string | B) { return typeof x === "string" ? { b: 1 } : { a: 1 }; }
 const y = pick(B(2)), a: A = { a: 1 }, b: B = { b: 1 };
 const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
 const eqOfX = summon<Eq<typeof x>>();
@@ -879,6 +901,7 @@ export const tooFew = b./*!TS2554*/equals();
 export const tooMany = b.equals(b, /*!TS2554*/b);
 export const part = [b.equals({ /*!TS2322*/b: B(1) }), b.equals({ /*!TS2322*/b: "1" })];
 export const other = [b.equals({ /*!TS2353*/c: 1 }), b.equals(/*!TS2345*/{}), b.equals(/*!TS2345*/[]), extend(b).equals(/*!TS2345*/a)];
+export const turned = b.equals(/*!TS2345*/turn(B(1)));
 `,
   // Both have `Sized`'s own methods: a derived instance has its own.
   "given-with-type.ts": `import type { Destructure } from "@typesugar/std";
@@ -907,7 +930,7 @@ export const called = [
   ofX.fits(/*!TS2345 another type*/x, y), held["ofX"].fits(/*!TS2345 another type*/x, y), fitsX(/*!TS2345 another type*/x, y), extend(/*!TS2345 another type*/x).fits(y),
   ofX.fits(x./*!TS2345 another type*/self(), y),
 ];
-export const given = [fits(/*!TS2345 another type*/x, y), fits(x, y, /*!TS2345 another type*/ofX), fits(x, y, /*!TS2345 another type*/summon<Sized<typeof x>>())];
+export const given = [fits(/*!TS2345 another type*/x, y), fits(/*!TS2345 another type*/x || y, y), fits(x, y, /*!TS2345 another type*/ofX), fits(x, y, /*!TS2345 another type*/summon<Sized<typeof x>>())];
 export const /*!TS2322 another type*/assigned: Sized<B> = summon<Sized<typeof x>>();
 export const all: { of: Sized<B> } = { /*!TS2322 another type*/of: sugar.summon<Sized<typeof x>>() };
 export const made = (/*!TS2322 another type*/of: Sized<B> = ofX): Sized<B> => of;
@@ -1305,11 +1328,17 @@ const shape: Shape = Circle("circle", 1), same: Shape = Circle("circle", 1);
 let other: Shape;
 other = Square("square", 1);
 const isSame = (a: Shape, b: Shape) => a === b;
+const isShape = (a: Shape) => [shape === a, a === shape, shape !== a];
+class Last {
+  constructor(private last: Shape, private now: Shape = last) {}
+  isRepeated(): boolean { this.now = Circle("circle", 1); return this.now === this.last; }
+}
 const ofShape: Eq<typeof shape> = summon<Eq<typeof shape>>();
 const all = [shape === same, shape !== same, other === other, isSame(shape, other)];
+all.push(...isShape(same), ...isShape(other), new Last(shape).isRepeated(), new Last(other).isRepeated());
 console.log(JSON.stringify([...all, ofShape.equals(shape, same)]));
 `,
-    prints: [true, false, true, false, true],
+    prints: [true, false, true, false, true, true, false, false, false, true, true, false, true],
   },
   "missing.ts": {
     text:
@@ -1395,7 +1424,7 @@ describe.skipIf(!hasBuild)("a file that uses a derived value", { timeout: CLI_TI
 
   it("has an error where the macros left a call or an operator for want of a type", async () => {
     const files = { "makes.ts": MADE["makes.ts"], ...LEFT };
-    const output = await expectMarked("left", files);
+    const output = await expectMarked("left", files, { exactOptionalPropertyTypes: true });
     const noted = Object.entries(files).flatMap(([file, text]) =>
       marksIn(text).flatMap((mark) => (mark.note ? [`${placeOf(file, mark)} ${mark.note}`] : []))
     );
@@ -1467,6 +1496,12 @@ export function same(Eq: number): boolean {
   return A.Eq.equals({ x: Eq }, { x: 1 });
 }
 `,
+        // Only the expansion doesn't use `N`, so the directive has no error.
+        "read.ts": using(`import { type Eq, summon } from "typesugar";
+/*!TS2578*/// @ts-expect-error
+type N = number;
+export const same = summon<Eq<N>>().equals(1, 2);
+`),
       },
       { noUnusedLocals: true }
     ));

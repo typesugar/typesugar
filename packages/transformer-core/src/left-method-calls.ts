@@ -64,9 +64,9 @@ type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
  * An error for each operator of `written.file` that the macros left, and wouldn't have with the types
  * of `derived`: the same file with what the derives make in it, which they don't have. `V(1)` is `any`
  * to them, so `V(1) + V(2)` and `V(1) < V(2)` stay as they are, and TypeScript says nothing of the
- * second. Also for one that they rewrote and would have reported: `a + W(2)`.
+ * second.
  *
- * Whether they called the right instance is told by TypeScript, which checks the call in the expansion.
+ * Whether one that they rewrote is right is told by TypeScript, which checks the call in the expansion.
  */
 export function leftOperators(
   written: { readonly program: ts.Program; readonly file: ts.SourceFile },
@@ -92,7 +92,7 @@ export function leftOperators(
   const left = operationsIn(file).flatMap((operation, i) => {
     const typeclass = typeclassOf(typed[i]);
     const asWritten = typeclassAsWritten?.(operation);
-    if (!typeclass || (asWritten && asWritten.isCall === typeclass.isCall)) return [];
+    if (!typeclass || (asWritten && (asWritten.isCall || !typeclass.isCall))) return [];
     return [{ operation, ...typeclass }];
   });
   const checker = derived.program.getTypeChecker();
@@ -118,7 +118,7 @@ export function leftOperators(
         `Operator '${ts.tokenToString(operator)}' cannot be applied to ` +
         `type${isBinary ? "s" : ""} ${types}.`,
     };
-    // With an annotation too, `a + W(2)` would be an error.
+    // With an annotation too, `W(1) + 5` would be an error.
     return [isCall ? withOperatorAdvice(error) : error];
   });
 }

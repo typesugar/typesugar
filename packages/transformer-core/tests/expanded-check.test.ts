@@ -226,17 +226,6 @@ describe("checkExpandedProgram: policy 3, cascades", () => {
   const a = DECL + "declare const u: { name: string };\nexport const v = mac(u.zzz);\n";
   const out = '(() => { const q: number = "gen"; return u.zzz.length; })()';
   const b = DECL + `declare const u: { name: string };\nexport const v = ${out};\n`;
-  const macroError = (program: ts.Program): ts.Diagnostic => {
-    const sf = program.getSourceFile(FILE)!;
-    return {
-      category: ts.DiagnosticCategory.Error,
-      code: 9999,
-      file: sf,
-      start: a.indexOf("mac(u.zzz)"),
-      length: 3,
-      messageText: "mac failed",
-    };
-  };
 
   it("drops a generated error inside a call that reported its own, keeps the user's", () => {
     const host = hostFor({ [FILE]: a });
@@ -255,11 +244,11 @@ describe("checkExpandedProgram: policy 3, cascades", () => {
           },
         ],
       ]),
-      macroDiagnostics: [macroError(program)],
+      macroDiagnostics: [macroError(program.getSourceFile(FILE)!, a.indexOf("mac(u.zzz)"), 3)],
     });
     const codes = result.diagnostics.map((d) => d.code).sort();
     // The macro's error, and the user's misspelt `zzz` (on their own token).
-    expect(codes).toEqual([2339, 9999]);
+    expect(codes).toEqual([2339, 9101]);
     expect(result.dropped.map((x) => `${x.reason}:${x.diagnostic.code}`)).toEqual(["cascade:2322"]);
   });
 });

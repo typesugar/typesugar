@@ -716,10 +716,13 @@ Point(1) + Point(2); // an error, which says to write the two lines above
 | `pick(Size(1)) === pick(Size(2))`, where `pick` has overloads       | It gets the instance of the first overload's type      |
 | `a === points.find((p) => p.x > 5)`, where `points` is `[Point(1)]` | The operator has no test for the value that is missing |
 
+TypeScript takes a variable of a union type as the variant that was last assigned to it. So after `const shape: Shape = Circle("circle", 1)`, where only `Shape` derives `Eq`, `shape.equals(other)` is an error (TS2339). Write `extend(shape).equals(other)`, or `shape === other` with the operators.
+
 Some uses aren't found yet, so give these values a type too:
 
 - an operator on a name that a comprehension or a `match` arm gives such a value: `x === a` after `x << Promise.resolve(Point(1))`
 - arrays of two types for one `= implicit()` parameter: `isSame([a], [pick(Size(2))])`
+- a derived field whose type is taken from such a value: `interface Box { size: typeof x }` after `const x = pick(Size(1))`
 - a `match` on such a value that leaves out a variant, which throws at that variant
 
 The editor doesn't report an operator that stays as written, and has a warning for an extension that does.

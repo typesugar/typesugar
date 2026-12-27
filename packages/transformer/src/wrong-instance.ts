@@ -15,7 +15,7 @@
  */
 
 import * as ts from "typescript";
-import { getOperatorString, hasTypeclassTag } from "@typesugar/macros";
+import { getOperatorString, hasTypeclassTag, operatorTypeclassesIn } from "@typesugar/macros";
 import {
   type CheckWithDerivedCodeResult,
   withInstanceAdvice,
@@ -24,9 +24,10 @@ import {
 import { deepestNodeAt, isCallee, subjectsOf, widestNodeAt } from "./tree-places.js";
 
 type Call = ts.CallExpression | ts.NewExpression;
+type Operation = ts.BinaryExpression | ts.PrefixUnaryExpression;
 
 /** TypeScript's errors about what a call is given: of an argument, or of a part of an object literal. */
-const OF_ARGUMENT = new Set([2322, 2345, 2353, 2561, 2739, 2740, 2741]);
+const OF_ARGUMENT = new Set([2322, 2345, 2353, 2375, 2379, 2559, 2560, 2561, 2739, 2740, 2741]);
 /** TypeScript's "Expected {0} arguments, but got {1}." and "Expected at least …". */
 const OF_ARGUMENT_COUNT = new Set([2554, 2555]);
 
@@ -65,11 +66,11 @@ function functionCalled(checker: ts.TypeChecker, call: Call): string | undefined
   return [decl.getSourceFile().fileName, ...names].join("\0");
 }
 
-/** The operands of an operator that a typeclass can have. */
-function operandsOf(node: ts.Node): readonly ts.Expression[] | undefined {
-  if (ts.isPrefixUnaryExpression(node)) return [node.operand];
-  const isOperator = ts.isBinaryExpression(node) && getOperatorString(node.operatorToken.kind);
-  return isOperator ? [node.left, node.right] : undefined;
+/** An operator that a typeclass can have. */
+function isOperation(node: ts.Node): node is Operation {
+  return ts.isBinaryExpression(node)
+    ? getOperatorString(node.operatorToken.kind) !== undefined
+    : ts.isPrefixUnaryExpression(node);
 }
 
 /** The call that has `node` in its arguments, and the argument. */
@@ -117,12 +118,12 @@ export function adviseOnWrongInstance(
   if (!file || start === undefined || !placeOf(file, start)) return undefined;
 
   /** `node` of the source in the program with the derived code. In an expression, that can be longer. */
-  const derived = <N extends ts.Expression>(node: N): { node: N; checker: ts.TypeChecker } => {
-    const { file: sf, start: from, checker } = placeOf(file, node.getStart(file))!;
+  const derived = <N extends ts.Expression>(node: N) => {
+    const { file: sf, start: from, program } = placeOf(file, node.getStart(file))!;
     const to = placeOf(file, node.end)!.start;
     let same = deepestNodeAt(sf, from);
     while (same.end < to) same = same.parent;
-    return { node: same as N, checker };
+    return { node: same as N, program, checker: program.getTypeChecker() };
   };
   /** Did the macros see another type for `value`, or for what it is read from? */
   const sawAnother = (
@@ -153,6 +154,11 @@ export function adviseOnWrongInstance(
   }
   if (!isAboutArgument(d)) return undefined;
 
+  /** With annotated operands, would the macros have an error for it, as for `a + W(2)`? */
+  const isWrongAnyway = (operation: Operation): boolean => {
+    const { node, program } = derived(operation);
+    return operatorTypeclassesIn(program, node.getSourceFile())?.(node)?.isCall === false;
+  };
   const { called, argumentType } = d;
   /** Is it the argument? Not one of a type that got lost. */
   const isArgumentOfError = (n: ts.Expression): boolean => {
@@ -161,14 +167,17 @@ export function adviseOnWrongInstance(
   };
   for (let n = node; n.parent && !ts.isStatement(n); n = n.parent) {
     const { parent } = n;
-    const operands = operandsOf(parent);
-    if (operands) {
+    if (isOperation(parent)) {
+      const operands = ts.isBinaryExpression(parent)
+        ? [parent.left, parent.right]
+        : [parent.operand];
       // It can be about the other one, at the operator's place: the macros put them in variables first.
       if (!operands.some(isArgumentOfError)) continue;
-      // With an annotation too, it would have that error.
+      // TypeScript can say it of the operator.
       const at = parent.getStart(file);
       if (diagnostics.some((r) => r.start === at && r.file?.fileName === file.fileName)) continue;
-      return operands.some((o) => sawAnother(o)) ? withOperatorAdvice(d) : d;
+      const isMendable = operands.some((o) => sawAnother(o)) && !isWrongAnyway(parent);
+      return isMendable ? withOperatorAdvice(d) : d;
     }
     const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === n;
     const call = isReceiver && isCallee(parent) ? parent.parent : parent;
@@ -181,7 +190,7 @@ export function adviseOnWrongInstance(
     ) {
       const now = derived(call);
       const known = functionCalled(now.checker, now.node);
-      // One that TypeScript knows took the arguments: the macros chose by them too.
+      // `extend`, or a function with an `= implicit()` parameter: the macros chose by the arguments.
       const chosenBy = [call.expression, ...((known && call.arguments) || [])];
       if (chosenBy.some((value) => sawAnother(value))) return withInstanceAdvice(d);
       if (known !== called) return d;
