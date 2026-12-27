@@ -187,6 +187,7 @@ export function tryResolveTypeclassMethod(
   const asked = {
     method: methodName,
     receiver: value,
+    // remove-in 0.7.0: this, with TS9054
     argumentCount: rewrittenArgumentCount(node),
   };
   if (existingProp && !ext && !isExtend) {

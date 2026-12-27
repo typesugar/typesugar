@@ -1873,6 +1873,20 @@ export const is = [() => extend(p).who()];`;
       ]);
     });
 
+    it("nothing for a function beside an imported instance for a union, which 0.5 refused", () => {
+      const names = `/** @typeclass */ export interface Name<A> { who(a: A): string }
+/** @impl Name<number | null> */
+export const maybe: Name<number | null> = { who: () => "maybe" };
+export const who = (n: number): string => (void n, "who");`;
+      const main = `import { maybe, who } from "./names.js";
+void [maybe, who];
+const n = 5 as number;
+export const is = [() => n.who()];`;
+      const { is, says } = both({ "names.ts": names, "main.ts": main });
+      expect(is).toEqual(["who"]);
+      expect(says).toEqual([]);
+    });
+
     it("nothing where 0.5 called the same function, on a chain that starts with a call or an entry", () => {
       const main = `import { label, find, type Entries } from "./entries.js";
 void label;

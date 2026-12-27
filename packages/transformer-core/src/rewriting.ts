@@ -863,6 +863,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
+    // Not `mayHaveMethod`: that something else is no function is an error of TypeScript's.
     if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
