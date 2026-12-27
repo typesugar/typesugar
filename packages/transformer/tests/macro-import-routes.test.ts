@@ -89,6 +89,22 @@ describe("the same macro through every kind of import", () => {
   });
 });
 
+describe("a macro that is a member of an exported object", () => {
+  it.each([
+    ["by its name", `import { config } from "typesugar";`],
+    ["renamed", `import { config as c } from "@typesugar/core";`],
+    ["from a project file that re-exports it", `import { config } from "./settings";`],
+  ])("config.when, %s", (_how, imports) => {
+    const name = imports.includes(" as c ") ? "c" : "config";
+    const t = transformAll({
+      "settings.ts": `export { config } from "typesugar";\n`,
+      "main.ts": `${imports}\nexport const g = ${name}.when("no.such.setting", "on", "off");\n`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain(`export const g = "off";`);
+  });
+});
+
 describe("the import that brought a macro in, once every use has expanded", () => {
   const PRELUDE = `(globalThis as any).preludeRan = ((globalThis as any).preludeRan ?? 0) + 1;
 export { comptime } from "typesugar";
