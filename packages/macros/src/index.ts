@@ -186,10 +186,10 @@ export {
 export {
   calledFunctionName,
   type FillableCall,
-  recordDecidingArguments,
   implicitLeft,
   valueParameters,
 } from "./implicit-params.js";
+export { recordAddedText } from "./added-text.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {

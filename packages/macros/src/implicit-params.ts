@@ -5,7 +5,8 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext, skipErasures } from "@typesugar/core";
+import { addedInstances } from "./added-text.js";
 import { isImplicitParameter, nameOf } from "./implicit-names.js";
 
 /** A call whose `= implicit()` parameters are filled in. */
@@ -23,33 +24,25 @@ export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.Para
     : decl.parameters;
 }
 
-const decidingArguments = new WeakMap<ts.SourceFile, ReadonlyMap<number, number>>();
-
-/**
- * How many arguments of the calls in `file` typesugar wrote (deciding-instances.ts), by where the
- * function's name starts.
- */
-export function recordDecidingArguments(
-  file: ts.SourceFile,
-  byName: ReadonlyMap<number, number>
-): void {
-  decidingArguments.set(file, byName);
-}
-
 /** The name of the function that `call` calls: `nodeList`, or that of `graphs.nodeList`. */
-export function calledFunctionName({ expression }: FillableCall): ts.Identifier | undefined {
-  const name = ts.isPropertyAccessExpression(expression) ? expression.name : expression;
+export function calledFunctionName(call: FillableCall): ts.Identifier | undefined {
+  const callee = skipErasures(call.expression);
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
   return ts.isIdentifier(name) ? name : undefined;
 }
 
-/** The arguments of `call` without those of {@link recordDecidingArguments}. */
+/** The arguments of `call` without the instances that typesugar wrote. */
 export function writtenArguments(call: FillableCall): readonly ts.Expression[] {
   const args = call.arguments ?? [];
   const source = ts.getParseTreeNode(call) as FillableCall | undefined;
   const file = source?.getSourceFile();
-  const byName = file && decidingArguments.get(file);
-  const name = byName && calledFunctionName(source!);
-  return args.slice(0, args.length - ((name && byName.get(name.getStart(file))) ?? 0));
+  const name = file && calledFunctionName(source!);
+  return args.slice(0, args.length - (name ? addedInstances(file, name) : 0));
+}
+
+/** Those that {@link writtenArguments} leaves out. */
+export function decidingArguments(call: FillableCall): readonly ts.Expression[] {
+  return (call.arguments ?? []).slice(writtenArguments(call).length);
 }
 
 /**
@@ -92,7 +85,7 @@ export function unfilledImplicitCallee(
     through ??
     (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
-  const { count: filled } = filledArguments(checker, call.arguments ?? []);
+  const { count: filled } = filledArguments(checker, writtenArguments(call));
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
   const missing = valueParameters(decl).slice(through ? Math.max(filled - 1, 0) : filled);
   if (!missing.some((p) => isImplicitParameter(p, checker))) return undefined;

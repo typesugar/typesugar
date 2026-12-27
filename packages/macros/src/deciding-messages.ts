@@ -7,7 +7,7 @@ import * as ts from "typescript";
 import { type MacroContext, TS9014, TS9015 } from "@typesugar/core";
 import type { ImplicitRequest } from "./implicits.js";
 import { type FillableCall, valueParameters, writtenArguments } from "./implicit-params.js";
-import { type Found, foundText, otherTypesOf } from "./instance-lookup.js";
+import { findDeciding, type Found, foundText, otherTypesOf } from "./instance-lookup.js";
 import { matchTypeParameters, typeclassArguments } from "./type-arguments.js";
 
 /** A call, and the instance found for a parameter of its function. */
@@ -29,7 +29,23 @@ function typesOf(
   return origin ? typeclassArguments(checker, checker.getTypeAtLocation(origin), typeclass) : [];
 }
 
-/** Doesn't TypeScript take an argument of `call`, with the instances that are written in it? */
+/**
+ * Reports the argument that has another type than the instance which was written into `call` for
+ * `param`, in a call that TypeScript refuses ({@link isRefusedCall}).
+ */
+export function reportRefusedCall(
+  ctx: MacroContext,
+  call: FillableCall,
+  param: ts.ParameterDeclaration,
+  request: ImplicitRequest,
+  types: readonly ts.Type[]
+): boolean {
+  const { typeclass, wanted, target } = request;
+  const { found } = findDeciding(ctx, typeclass, wanted, types, call, { target });
+  return !!found && reportOtherArgument(ctx, { call, param, request, found });
+}
+
+/** Is there an argument of `call` that TypeScript doesn't take, one of the instances in it included? */
 export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
   const params = checker.getResolvedSignature(call)?.getParameters() ?? [];
   return (call.arguments ?? []).some((arg, i) => {
@@ -40,11 +56,8 @@ export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): bool
   });
 }
 
-/**
- * Reports the argument that has another type than the instance, in a call that TypeScript refuses.
- * TypeScript's own error is about any of the arguments, the instance too.
- */
-export function reportOtherArgument(ctx: MacroContext, decided: DecidedCall): boolean {
+/** TypeScript's own error is about any of the arguments, the instance too. */
+function reportOtherArgument(ctx: MacroContext, decided: DecidedCall): boolean {
   const { typeChecker: checker } = ctx;
   const { call, param, request, found } = decided;
   const types = typesOf(ctx, decided);

@@ -20,7 +20,12 @@ import {
   type ImplicitRequest,
   type ImplicitScope,
 } from "./implicits.js";
-import { isImplicitParameter, typeclassNodeOf, typeNameOf } from "./implicit-names.js";
+import {
+  isImplicitParameter,
+  isRequiredArgument,
+  typeclassNodeOf,
+  typeNameOf,
+} from "./implicit-names.js";
 import {
   type FillableCall,
   filledArguments,
@@ -29,7 +34,12 @@ import {
 } from "./implicit-params.js";
 import { findDeciding } from "./instance-lookup.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
-import { matchTypeParameters, typeclassArguments, type WantedArgument } from "./type-arguments.js";
+import {
+  matchTypeParameters,
+  typeclassArguments,
+  typesToTry,
+  type WantedArgument,
+} from "./type-arguments.js";
 import { typeclassRefFromTypeName } from "./typeclass-identity.js";
 
 /** What goes into a call for a parameter; undefined for one that isn't decided this way. */
@@ -66,14 +76,13 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
   const { count, exact } = filledArguments(checker, args);
   if (!exact) return [];
   const requestFor = implicitRequests(ctx, call, decl, args, signature);
-  const found = valueParameters(decl)
-    .slice(count)
-    .map((param, i) => {
-      const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
-      return request && decidingInstance(ctx, call, decl, request);
-    });
+  const rest = valueParameters(decl).slice(count);
+  const found = rest.map((param, i) => {
+    const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
+    return request && decidingInstance(ctx, call, decl, request);
+  });
   while (found.length > 0 && !found[found.length - 1]) found.pop();
-  return found;
+  return rest.slice(0, found.length).some((p) => isRequiredArgument(p, checker)) ? [] : found;
 }
 
 function decidingInstance(
@@ -84,9 +93,8 @@ function decidingInstance(
 ): Deciding {
   const { typeclass, target } = request;
   const wanted = knownWithout(ctx.typeChecker, call, decl, request);
-  const [first, ...others] = wanted;
-  // Where all are written, an instance has nothing to say: `summon`'s rules hold.
-  if (others.every(({ by }) => by === "written")) return undefined;
+  // For one type, no call gets a type from the instance.
+  if (wanted.length < 2) return undefined;
   const { typeChecker: checker } = ctx;
   const { entries, assumed } = findInImplicitScope(checker, implicitScopeAt(checker, call), {
     ...request,
@@ -97,7 +105,7 @@ function decidingInstance(
     const isMeant = !other && !assumed && implicitParamSymbol(ctx, entry, call) !== "shadowed";
     return isMeant ? { parameter: entry.name } : undefined;
   }
-  const types = [first.type, checker.getBaseTypeOfLiteralType(first.type)];
+  const types = typesToTry(checker, wanted[0]);
   const how = { target, isQuiet: true };
   const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, how);
   if (found) return { instance: found.instance.resolved, needs: found.needs.length };

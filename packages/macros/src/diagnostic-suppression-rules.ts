@@ -53,7 +53,7 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { type FillableCall, writtenArguments } from "./implicit-params.js";
+import { type FillableCall, decidingArguments } from "./implicit-params.js";
 import { askingContext } from "./instance-resolver.js";
 import {
   instanceForMethod,
@@ -1487,7 +1487,7 @@ export function createDecidingInstanceRule(): DiagnosticSuppressionRule {
         node?.parent,
         (n): n is FillableCall => ts.isCallExpression(n) || ts.isNewExpression(n)
       );
-      const added = call?.arguments?.slice(writtenArguments(call).length) ?? [];
+      const added = call ? decidingArguments(call) : [];
       return added.some((arg) => arg.pos <= start && start < arg.end);
     },
   };

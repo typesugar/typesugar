@@ -804,13 +804,13 @@ export function othersOf(
   target: ts.Type | undefined
 ): OtherTypes | undefined {
   if (wanted.length < 2) return undefined;
-  const written = wanted.map(({ type }): WantedArgument => ({ type, by: "written" }));
+  const written = wanted.map(({ type }): WantedArgument => ({ type, by: "summon" }));
   return {
     types: wanted.slice(1).map((w) => w.type),
     fitsOf: ({ instance: { resolved }, bound }, isWritten) => {
       const types = isWritten ? written : wanted;
       return resolved.generic && bound
-        ? genericOtherFits(ctx, tc, resolved.generic, bound, types.slice(1))
+        ? genericOtherFits(ctx.typeChecker, tc, resolved.generic, bound, types.slice(1))
         : otherFits(ctx, tc, resolved, types, target);
     },
   };
@@ -865,7 +865,8 @@ export function findDeciding(
   how: ForArgumentsOptions
 ): ForArguments {
   const found = findForArguments(ctx, tc, wanted, types, at, how);
-  if (found.found || found.whole || found.ambiguous) return found;
+  const isMissing = !!found.failure && !found.ambiguous && isOnlyMissing(found.failure);
+  if (!isMissing) return found;
   const [first, ...others] = wanted;
   const open = others.map((other): WantedArgument => ({ ...other, type: undefined }));
   const any = findForArguments(ctx, tc, [first, ...open], types, at, how);
