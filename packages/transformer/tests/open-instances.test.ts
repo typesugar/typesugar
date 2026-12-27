@@ -197,6 +197,8 @@ interface Box<A> { readonly get: () => A }
 interface Rec<A> { readonly all: { [K in keyof A]: A[K] } }
 interface Node<A> { readonly id: number; readonly link: Link<A>; readonly value: A }
 interface Link<A> { readonly back: Node<A> }
+type Json<A> = A | Json<A>[];
+class Cage<A> { #secret: A; constructor(a: A) { this.#secret = a; } get(): A { return this.#secret; } }
 class Secret<A> { constructor(private readonly secret: A) {} get(): A { return this.secret; } }
 /** @impl */ function make<A>(): Convert<Promise<A>, ${type}> { return null!; }
 export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
@@ -227,6 +229,19 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["() => A", "() => void", "Dog"],
       ["Holder<A>", "Record<string, any>", "Dog"],
       ["{ item?: A }", "Record<string, Dog>", "Cat"],
+      ["Cage<A>", "Cage<Dog | string>", "Cat"],
+      ["Cage<A>", "{ get(): Dog }", "Cat"],
+      ["Readonly<A>", "{ readonly name: string }", "Dog"],
+      ["Omit<A, 'lives'>", "{ readonly name: string }", "Cat"],
+      ["{ ok: boolean; a: A }", "{ ok: true; a: Dog } | { ok: false; a: Dog }", "Cat"],
+      ["(a: A, b: string) => void", "(...all: [Cat, string]) => void", "Dog"],
+      ["(...all: [A, string]) => void", "(a: Cat, b: string) => void", "Dog"],
+      ["[string, ...A[]]", "readonly [string, ...Dog[]]", "Cat"],
+      ["(a: A) => void", "Function", "Dog"],
+      ["{ a?: A }", "{ a?: Dog } & { label?: string }", "Cat"],
+      ["A & { tag: 1 }", "{ readonly name: string; tag: 1 }", "Cat"],
+      ["A & { tag: 1 }", "Dog & { tag: number }", "Cat"],
+      ["Json<A>", "Json<Dog | string>", "Cat"],
     ])("%s is a %s, from a %s", (type, place, from) => {
       expect(errorsOf(made(type, place, from))).toBe("");
     });
@@ -260,6 +275,16 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
       ["{ item?: A }", "{ item: Dog | undefined }", "Dog"],
       ["{ item: A | undefined }", "Record<string, Dog>", "Dog"],
+      ["Cage<A>", "Cage<Cat>", "Dog"],
+      ["Json<A>", "Json<Cat>", "Dog"],
+      ["A & { tag: 1 }", "{ readonly name: number; tag: 1 }", "Cat"],
+      ["Cage<A>", "{ get(): Dog; '#secret': Dog }", "Dog"],
+      ["{ ok: boolean; a: A }", "{ ok: true; a: Cat } | { ok: false; a: Dog }", "Dog"],
+      ["{ ok: boolean; a: A }", "{ ok: true; a: Dog }", "Dog"],
+      ["(...all: [A, string]) => void", "(a: Dog, b: number) => void", "Dog"],
+      ["[A, ...A[]]", "readonly [Dog, ...string[]]", "Dog"],
+      ["[...A[], string]", "readonly [...string[], string]", "Dog"],
+      ["{ b?: A }", "{ a?: Dog } & { label?: string }", "Dog"],
       // Only what a method's callback gives may be wider.
       [
         "{ readonly on: (f: (a: A) => void) => void }",
@@ -275,6 +300,20 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
     ])("%s isn't a %s, from a %s", (type, place, from) => {
       expect(errorsOf(made(type, place, from))).toContain("TS9001");
     });
+    it("in time, for types whose methods give more and more of one another", () => {
+      const all = [0, 1, 2].map((n) => {
+        const methods = [0, 1, 2].map((m) => {
+          const to = `Q${(n + m) % 3}`;
+          return `both${m}<U>(f: (a: A) => U, o: ${to}<U>): ${to}<[A, U]>; kept${m}(f: (a: A, q: ${to}<A>) => boolean): ${to}<A[]>;`;
+        });
+        return `interface Q${n}<A> { readonly value: A; ${methods.join(" ")} }`;
+      });
+      const main = (place: string) => `${all.join("\n")}
+/** @impl */ function wrapped<A>(): Convert<Set<A>, Q0<A>> { return null!; }
+export const out: ${place} = convert(new Set([1]));`;
+      expect(errorsOf(main("Q0<number | string>"))).toBe("");
+      expect(errorsOf(main("Q0<string>"))).toContain("TS9001");
+    }, 15_000);
     const LISTED = `/** @impl */ function elements<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
 /** @impl */ function later<A>(): Convert<A[], Promise<A>> { return { convert: async (a) => a[0] }; }
 `;
