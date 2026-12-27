@@ -361,7 +361,7 @@ export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
 }
 ```
 
-The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. A value of type `any` or `never` meets no bound.
+The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
 
 An instance for a bound covers its types, as `Eq<string>` covers `"a"`. So one for the type itself comes before it, and a narrower bound comes before a wider one. A bound can also be narrower than the type of another instance: for a `UserId`, which is a string, `S extends UserId` comes before `Eq<string>`.
 

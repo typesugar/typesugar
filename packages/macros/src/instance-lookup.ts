@@ -45,6 +45,7 @@ import {
 } from "./instance-scanner.js";
 import { isPartOfUnion } from "./extension-imports.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
+import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { aliasUsesOf, isSameType } from "./same-type.js";
@@ -53,11 +54,9 @@ import {
   boundOf,
   coverOf,
   isDeclaredNarrower,
-  genericOtherFits,
   goalOf,
   isForBound,
   isForType,
-  knownType,
   type Bindings,
   type Fit,
   type Goal,
@@ -488,10 +487,10 @@ function coveringOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   const { typeChecker: checker } = ctx;
-  // Can be assigned to any bound, `null` without `strictNullChecks`, and say nothing about the value.
+  // `null` does without `strictNullChecks`. None of these says anything about the value.
   const { Any, Never, Null, Undefined } = ts.TypeFlags;
-  const saysNothing = !!goal.type && (goal.type.flags & (Any | Never | Null | Undefined)) !== 0;
-  const type = saysNothing ? undefined : goal.type;
+  const meetsAnyBound = !!goal.type && (goal.type.flags & (Any | Never | Null | Undefined)) !== 0;
+  const type = meetsAnyBound ? undefined : goal.type;
   return pool.flatMap((instance): Fitting[] => {
     const { forType, generic, namesOnly } = instance.resolved;
     if (namesOnly) return [];
@@ -590,7 +589,7 @@ export interface Match extends Fits {
   /** What it is for: its type, or the bound that its types meet. */
   readonly forType: ts.Type;
   readonly isAlsoFor: (type: ts.Type) => boolean;
-  /** For a bound, of two that are each also for the other's: {@link isDeclaredNarrower}. */
+  /** {@link isDeclaredNarrower}: decides between two that are each also for the other's type. */
   readonly isUnder?: (type: ts.Type) => boolean;
   readonly place: Place;
   readonly identity: ts.Node | string;
@@ -1116,10 +1115,13 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const { origin, exportName } = instance.resolved;
     const { forType, generic } = instance.resolved;
     const isCovered = !generic && !!forType && isTypeMatch(checker, type, forType, warn);
-    const [fitting = isCovered && { instance, fit: 1 as const }] = [
-      ...exactOf(ctx, tc, goal, [instance]),
-      ...(generic ? coveringOf(ctx, tc, goal, [instance]) : []),
-    ];
+    const [exact] = exactOf(ctx, tc, goal, [instance]);
+    const [covering] = generic
+      ? coveringOf(ctx, tc, goal, [instance])
+      : isCovered
+        ? [{ instance, fit: 1 as const }]
+        : [];
+    const fitting = exact ?? covering;
     if (!fitting || (others && !others.fitsOf(fitting))) continue;
     if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);
   }
