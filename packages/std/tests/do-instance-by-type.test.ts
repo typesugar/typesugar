@@ -402,8 +402,38 @@ const a = seq: { x << new own.Task(1); } yield: x;`)
   });
 });
 
+// Neither can be compared with the type of a bind, and the namespace says that it is another `Array`.
+it.each([
+  ["an object type", "type Array<A> = { run(): A }", "M.Array"],
+  ["a tag", `interface ArrayF { readonly _tag: "Array" }`, "M.ArrayF"],
+  [
+    "a tag in a namespace",
+    "namespace Array { interface F { readonly type: unknown } }",
+    "M.Array.F",
+  ],
+])("%s in a namespace isn't for the built-in Array", (_, declared, type) => {
+  const { errors, code } = expandWith(
+    {},
+    `declare namespace M { ${declared} }${staticInstance(`FlatMap<${type}>`, "own")}
+const s = seq: { a << [1]; b << [2]; } yield: { a + b };`
+  );
+  expect(errors).toEqual([]);
+  expect(code).toContain("[1].flatMap(");
+});
+
 describe("an instance for a tag in the namespace of its type", () => {
-  // As before one that is only named after the type.
+  it("comes after an instance for the type", () => {
+    const { errors, code } = expandWith(
+      {},
+      `interface Task<A> { run(): A }
+declare namespace Task { interface F { readonly type: unknown } }
+declare const t: Task<number>;${staticInstance("FlatMap<Task.F>", "one")}${staticInstance("FlatMap<Task>", "two")}
+const s = seq: { a << t; b << t; } yield: { a + b };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("two.flatMap(t");
+  });
+
   it("is taken before a tag that is named after it", () => {
     const { errors, code } = expandWith(
       {},

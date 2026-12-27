@@ -2182,10 +2182,12 @@ function reportAmbiguousScopeHits(
  * - the tag convention `_BTag` (std's bare `@impl` beside
  *   `flatMapArray: FlatMap<_ArrayTag>`);
  * - a type in a namespace `B`, as Effect has them (`@impl FlatMap<Option.OptionTypeLambda>`).
+ *
+ * Not `Lib.B`: a name with a namespace says which `B` it is, so only its type may match.
  */
 export function brandMatchesForType(forTypeString: string, brand: string): boolean {
-  const parts = typeNameParts(forTypeString);
-  return parts.includes(brand) || nameInTag(parts.at(-1)!) === brand;
+  const [first, ...rest] = typeNameParts(forTypeString);
+  return first === brand || (rest.length === 0 && nameInTag(first) === brand);
 }
 
 /** `Task` in the name of a tag, `TaskF` or `_TaskTag`. */
@@ -2363,12 +2365,13 @@ function resolveDoNotationInstanceUncached(
     valueType && instanceCoversType(ctx.typeChecker, inst, valueType, name);
   const find = (match: (inst: ScannedInstance) => boolean) =>
     findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && match(inst), scanner);
-  // Exact brand spelling, of a namespace too, wins over the `BF`/`_BTag` conventions, so a
+  // Exact brand spelling, and then a namespace's, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
-    find((inst) => typeNameParts(inst.forTypeString).includes(name) && ok(inst)) ??
+    find((inst) => typeNameParts(inst.forTypeString).join(".") === name && ok(inst)) ??
+    find((inst) => typeNameParts(inst.forTypeString)[0] === name && ok(inst)) ??
     find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
   // name, not the brand, which may be what the bind calls: `Task` in `Task.load()`.
@@ -2506,7 +2509,7 @@ export function parCombinePassedOver(
       const forType = typeNamedByTag(checker, inst)?.type;
       return forType && covers({ ...inst, forType });
     };
-    return covers(inst) ?? named() ?? brandMatchesForType(inst.forTypeString, brand);
+    return covers(inst) ?? named() ?? brandMatchesForType(baseTypeName(inst.forTypeString), brand);
   });
   if (!found) return undefined;
   const { instance } = isAmbiguous(found) ? found.ambiguous[0] : found;
