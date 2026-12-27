@@ -110,6 +110,7 @@ import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
 import { useInstance } from "./instance-use.js";
 import { reportOtherUse } from "./previous-answers.js";
+import { keptBy } from "./supposed.js";
 import {
   globalResolutionScope,
   cloneNodeDeep,
@@ -135,7 +136,7 @@ import {
   writtenUnionMembers,
   type UnionMember,
 } from "./union-members.js";
-import { recordUndo, sharedAcrossBuilds } from "@typesugar/core";
+import { getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -2849,12 +2850,11 @@ type DerivedOutcome = "expanding" | "ok" | "failed";
 // that a CJS `./macros` entry's resolveInstance reads (review of #124).
 const derivedOutcomes = sharedAcrossBuilds(
   "derivedOutcomes@1",
-  () => new WeakMap<ts.Program, Map<ts.VariableDeclaration, DerivedOutcome>>()
+  () => new WeakMap<object, Map<ts.VariableDeclaration, DerivedOutcome>>()
 );
-function derivedOutcomesFor(program: ts.Program): Map<ts.VariableDeclaration, DerivedOutcome> {
-  let m = derivedOutcomes.get(program);
-  if (!m) derivedOutcomes.set(program, (m = new Map()));
-  return m;
+/** `of`: the program, or for what is only tried, what that is {@link keptBy}. */
+function derivedOutcomesFor(of: object): Map<ts.VariableDeclaration, DerivedOutcome> {
+  return getOrCreateWeak(derivedOutcomes, of, () => new Map());
 }
 
 /**
@@ -2867,8 +2867,8 @@ function derivedOutcomesFor(program: ts.Program): Map<ts.VariableDeclaration, De
  * reports its own failure.
  */
 function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): boolean {
-  const outcomes = derivedOutcomesFor(ctx.program);
-  const known = outcomes.get(decl);
+  const tried = derivedOutcomesFor(keptBy(ctx.program));
+  const known = derivedOutcomesFor(ctx.program).get(decl) ?? tried.get(decl);
   if (known) return known !== "failed";
   if (decl.getSourceFile().fileName !== ctx.sourceFile.fileName) return true;
   const call = derivedCallOf(decl);
@@ -2883,7 +2883,7 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
   ) {
     return true; // the expansion reports the shape error
   }
-  outcomes.set(decl, "expanding");
+  tried.set(decl, "expanding");
   let ok = true;
   try {
     const { tryDeriveViaGeneric } =
@@ -2910,9 +2910,9 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
         `(${e instanceof Error ? e.message : String(e)}); using it.`
     );
   } finally {
-    outcomes.delete(decl);
+    tried.delete(decl);
   }
-  if (!ok) outcomes.set(decl, "failed");
+  if (!ok) tried.set(decl, "failed");
   return ok;
 }
 setDerivedCallCheck(derivedCallSucceeds);
