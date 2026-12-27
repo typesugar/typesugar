@@ -954,7 +954,7 @@ export function transformImplicitsCall(
       callExpr
     );
     if (derivationResult.ambiguous) {
-      reportAmbiguousField(ctx, callExpr, typeclass, derivationResult.ambiguous);
+      reportAmbiguousField(ctx, callExpr, derivationResult.ambiguous);
       return undefined;
     }
     if (derivationResult.expression) {

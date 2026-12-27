@@ -149,13 +149,8 @@ export function declareShipped(
 const fieldIs = (field: string): string => `The field is \`${field}\``;
 
 /** TS9052, for a derive that stopped at `e`. */
-export function reportAmbiguousField(
-  ctx: MacroContext,
-  at: ts.Node,
-  typeclass: TypeclassRef,
-  e: AmbiguousField
-): void {
-  reportAmbiguous(ctx, at, typeclass, e.type, e.candidates, {
+export function reportAmbiguousField(ctx: MacroContext, at: ts.Node, e: AmbiguousField): void {
+  reportAmbiguous(ctx, at, e.typeclass, e.type, e.candidates, {
     notes: [fieldIs(e.field), ...stepNotes(ctx, e.steps)],
     covers: e.covers,
   });

@@ -2730,7 +2730,7 @@ export function summonInstanceExpression(
   }
 
   if (derivationResult.ambiguous) {
-    reportAmbiguousField(ctx, errorNode, typeclass, derivationResult.ambiguous);
+    reportAmbiguousField(ctx, errorNode, derivationResult.ambiguous);
     return undefined;
   }
   if (derivationResult.expression) {
@@ -3107,7 +3107,7 @@ function derivedInstanceExpression(
     callExpr
   );
   if (result.ambiguous) {
-    reportAmbiguousField(ctx, callExpr, typeclass, result.ambiguous);
+    reportAmbiguousField(ctx, callExpr, result.ambiguous);
     return undefined;
   }
   if (result.expression) {
@@ -3570,7 +3570,7 @@ export function reportGenericDeriveFailure(
       return;
     }
     if (error.ambiguous) {
-      reportAmbiguousField(ctx, node, { name: error.typeclass }, error.ambiguous);
+      reportAmbiguousField(ctx, node, error.ambiguous);
       return;
     }
     const builder = ctx

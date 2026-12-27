@@ -311,6 +311,8 @@ export function inMethod<T>(write: () => T): T {
 export class AmbiguousField extends Error {
   constructor(
     readonly field: string,
+    /** The derive's own, or that of what a generic instance needs. */
+    readonly typeclass: TypeclassRef,
     /** What they fit, for the message: `string | null`. */
     readonly type: string,
     readonly candidates: readonly PlacedInstance[],
@@ -432,7 +434,7 @@ function winnerFor(
   if (all.length === 0) return undefined;
   const { field, steps } = progress;
   const { best, tie } = chooseField(ctx, all);
-  if (tie) throw new AmbiguousField(field, goalText(ctx, goal, t), tie, best.fit < 3, steps);
+  if (tie) throw new AmbiguousField(field, tc, goalText(ctx, goal, t), tie, best.fit < 3, steps);
   if (skipsStd && best.instance.isStd) return undefined;
   const sought = { typeclass: tc, type: goal.type ?? t };
   const found =
@@ -440,8 +442,9 @@ function winnerFor(
     withNeeds(ctx, sought, best, searchOf(ctx, tc), steps);
   if (isFound(found)) return found;
   if (found.why !== "ambiguous") throw new FieldFailure(field, found);
-  const text = ctx.typeChecker.typeToString(found.sought.type);
-  throw new AmbiguousField(field, text, found.candidates, found.covers, found.steps);
+  const { sought: tied, candidates, covers } = found;
+  const text = ctx.typeChecker.typeToString(tied.type);
+  throw new AmbiguousField(field, tied.typeclass, text, candidates, covers, found.steps);
 }
 
 /** {@link winnerFor} a type that the derive handles in place, as std's own instances do. */
@@ -818,7 +821,7 @@ export function settleTie(
   const { best, tie } = chooseField(ctx, near.length > 0 ? near : all);
   if (tie) {
     const covers = !candidates.some((c) => c.sameTypeIdentity);
-    throw new AmbiguousField(progress.field, goalText(ctx, goalOf(t), t), tie, covers);
+    throw new AmbiguousField(progress.field, tc, goalText(ctx, goalOf(t), t), tie, covers);
   }
   return best.instance.resolved;
 }

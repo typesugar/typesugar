@@ -393,3 +393,17 @@ describe("TS9109: Eq uses an instance for a field, and Hash doesn't", () => {
     expect(codes.filter((d) => d.includes("TS9109"))).toEqual([]);
   });
 });
+
+describe("TS9052: a tie in what an instance needs", () => {
+  it("names the typeclass of the two that fit", () => {
+    const [error] = said(`import type { Eq, Ord } from "@typesugar/std";
+interface Money { cents: number }
+interface Sorted<A> { items: A[] }
+/** @impl */ const byCents: Ord<Money> = { compare: (a, b) => a.cents - b.cents } as Ord<Money>;
+/** @impl */ const byName: Ord<Money> = { compare: () => 0 } as Ord<Money>;
+/** @impl */ function eqSorted<A>(O: Ord<A>): Eq<Sorted<A>> { return ${EQ}; }
+/** @derive(Eq) */ interface Order { lines: Sorted<Money> }`).filter((d) => d.startsWith("error"));
+    expect(error).toContain("[TS9052] Two instances fit Ord<Money> equally well");
+    expect(error).toContain("The field is `lines`");
+  });
+});
