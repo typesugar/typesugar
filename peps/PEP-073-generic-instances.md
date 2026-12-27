@@ -612,6 +612,8 @@ It is built with Wave 5, as operators get the common lookup there, and Wave 5 st
 
 ### The other derives
 
+**Wave 2's first commit changes no behaviour: a method that an instance offers is no longer passed around as an extension.** An import can be an `@extension`, which is the function to call, or an instance, which only says that there is such a method while the lookup finds what runs. Today both are a `StandaloneExtensionInfo`, and an optional field `offers` tells them apart. A reader that doesn't test it writes a call of the wrong function. They become one list whose items are either an extension or an offer, told apart by a `kind`, so that such a reader doesn't compile. It stays one list, because the two are compared with each other: for the "ambiguous" error, and for one declaration that is imported twice. The readers are `chooseExtensionMatch` and `extensionImportUses`, `scanImportsForExtension` with the cache in `transformer.ts`, `rewriting.ts`, `method-sugar.ts`, `function-calls.ts`, `left-method-calls.ts`, `rewritten-syntax.ts` and the suppression rules. [#355](https://github.com/typesugar/typesugar/pull/355) changes some of them too and goes in first.
+
 Wave 2's instances for containers:
 
 |         | Array                                  | `Set`                         | `Map`                                 | `Record`           |
@@ -623,6 +625,13 @@ Wave 2's instances for containers:
 | `Ord`   | `ordArray`                             | None                          | None                                  | None               |
 
 `Json` and `Debug` give what a derive on `main` writes, since [#312](https://github.com/typesugar/typesugar/pull/312). What a derived `Json` refuses there stays refused, such as `Set<string> | string[]`. A set, map or record has no order that everyone would expect, so `@derive(Ord)` on a type with one stays TS9106 until someone writes the `Ord`.
+
+### Special cases that can become general
+
+Two rules hold for a fixed list today, and no wave replaces them:
+
+- **Built-in types keep their own methods.** `isBuiltinMethodReceiver` lists 19 global types, such as `Array` and `Map`, whose methods no active typeclass syntax replaces. The general rule would be: a type that TypeScript's default library declares.
+- **`Eq` and `Hash` have to agree.** TS9109 knows std's two typeclasses. A tag on a typeclass could say which other one it has to agree with, for a user's own pair too.
 
 ## Risks
 
