@@ -385,7 +385,7 @@ point.equals(other); // → Point.Eq.equals(point, other)
 
 The activation modules are `@typesugar/std/syntax/<typeclass>` (`eq`, `ord`, `clone`, `debug`,
 `default`, `json`, …). Primitives have the methods too: `(42).equals(42)` calls std's `eqNumber`, if
-something in the program imports from `@typesugar/std` itself, such as `Eq`.
+a file of the program imports something from `typesugar` or `@typesugar/std`, such as `Eq`.
 
 When you define a typeclass and an instance in your own code, its methods become callable as
 extensions with no activation import:

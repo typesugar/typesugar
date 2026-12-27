@@ -5,9 +5,8 @@
  * `instance-goals.test.ts` has more types, by the names of the instances only.
  */
 import { describe, expect, it } from "vitest";
-import { transformAll, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL as EQ, saidIn, type Files } from "./external-types-harness.js";
 
-const EQ = "{ equals: () => true, notEquals: () => false }";
 const MODULES: Files = {
   "money.ts": `import type { Eq } from "@typesugar/std";
 /** @derive(Eq) */ export interface Money { cents: number }`,
@@ -27,8 +26,9 @@ export { derive, extend, implicit, summon, eqDate, eqSet, eqString, type Eq, typ
 
 /** The warnings of `code` in `main.ts`. */
 function said(code: string): string[] {
-  const t = transformAll({ ...MODULES, "main.ts": HEAD + code }, ["money.ts", "main.ts"]);
-  return t.diagnostics["main.ts"].filter((d) => !d.startsWith("info"));
+  return saidIn({ ...MODULES, "main.ts": HEAD + code }, ["money.ts", "main.ts"]).filter(
+    (d) => !d.startsWith("info")
+  );
 }
 
 const CASELESS = `const caseless: Eq<string> = ${EQ};\n`;
@@ -118,7 +118,7 @@ import eqDefault from "./b.js";
 export { eqByName, eqDefault };
 export const eq = summon<Eq<Money>>();`,
     };
-    const [warning] = transformAll(files, ["main.ts"]).diagnostics["main.ts"];
+    const [warning] = saidIn(files, ["main.ts"]);
     expect(warning.split("\n")[0]).toBe(
       "warning: [TS9054] This Eq<Money> is now eqDefault. typesugar 0.5 used eqByName"
     );
@@ -135,7 +135,7 @@ import type { Color } from "./colors.js";
 /** @impl */ const eqNums: Eq<number[]> = ${EQ};
 export const eq = summon<Eq<Color[]>>();`,
     };
-    const said = transformAll(files, ["main.ts"]).diagnostics["main.ts"].join("\n");
+    const said = saidIn(files, ["main.ts"]).join("\n");
     expect(said).toContain("[TS9054] This Eq<Color[]> is now eqColors. typesugar 0.5 used eqNums");
   });
 
@@ -257,8 +257,7 @@ describe("derived fields", () => {
 
 /** The TS9054 warnings of `files`' main.ts, first lines only. */
 function changes(files: Files): string[] {
-  const { "main.ts": all } = transformAll(files).diagnostics;
-  return all.flatMap((d) => /\[TS9054\] (.*)/.exec(d)?.[1] ?? []);
+  return saidIn(files).flatMap((d) => /\[TS9054\] (.*)/.exec(d)?.[1] ?? []);
 }
 
 describe("a typeclass of several types", () => {

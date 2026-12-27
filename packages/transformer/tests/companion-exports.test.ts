@@ -1,25 +1,31 @@
 /**
  * The companion that a `@derive` makes beside a type, where the type's module or another one exports
- * the type without a value: `summon` finds it where it can be imported (PEP-073). Runs the output.
+ * the type without a value: `summon`, `extend` and a method find it where it can be imported (PEP-073).
  */
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
-import { run, transformAll, type Files } from "./external-types-harness.js";
+import * as syntax from "@typesugar/std/syntax/show";
+import { ran, transformAll, type Files } from "./external-types-harness.js";
 
+const PACKAGES = { "@typesugar/std": std, "@typesugar/std/syntax/show": syntax };
+
+/** A module with a type that has a derived instance. */
 const point = (type: string): string => `import { derive, type Show } from "typesugar";
 /** @derive(Show) */
 ${type} Point { x: number }
 export const mk = (x: number): Point => ({ x });`;
-const main = (imports: string): string => `import "typesugar/required";
-import { type Show, summon } from "typesugar";
-${imports}
-const p = mk(1);
-export const is = summon<Show<typeof p>>().show(p);`;
 
-describe("summon finds the companion", () => {
+describe("the companion of a type that no import gives a value for", () => {
+  const USES = `const p = mk(1);
+export const is = [summon<Show<typeof p>>().show(p), extend(p).show(), p.show()];`;
+  const main = (imports: string): string =>
+    `import "typesugar/required";
+import { extend, type Show, summon } from "typesugar";
+import "@typesugar/std/syntax/show";\n${imports}\n${USES}`;
+
   it.each<[string, Files]>([
     [
-      "of a type that another module exports only as a type",
+      "a module that exports only the type",
       {
         "point.ts": point("export interface"),
         "index.ts": `export type { Point } from "./point.js";\nexport { mk } from "./point.js";`,
@@ -27,24 +33,22 @@ describe("summon finds the companion", () => {
       },
     ],
     [
-      "of an interface that is a default export",
+      "an interface that is a default export",
       {
         "point.ts": point("export default interface"),
         "main.ts": main(`import type P from "./point.js";\nimport { mk } from "./point.js";`),
       },
     ],
     [
-      "of that, exported again by another module",
+      "that, exported again by another module",
       {
         "point.ts": point("export default interface"),
         "index.ts": `export { mk, type default as P } from "./point.js";`,
         "main.ts": main(`import { mk } from "./index.js";`),
       },
     ],
-  ])("%s", (_name, files) => {
-    const { code, diagnostics } = transformAll(files);
-    expect(diagnostics["main.ts"].filter((d) => !d.startsWith("info"))).toEqual([]);
-    expect(run(code, "main.ts", { "@typesugar/std": std }).is).toBe("Point(x = 1)");
+  ])("is found for %s", (_name, files) => {
+    expect(ran(files, PACKAGES).is).toEqual(Array(3).fill("Point(x = 1)"));
   });
 });
 

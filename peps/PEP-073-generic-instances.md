@@ -1,6 +1,6 @@
 # PEP-073: Generic Instances
 
-**Status:** Accepted: Dean decided the eight [questions](#decisions) on 25 December 2026. Waves 0 and 1 are built
+**Status:** Accepted: Dean decided the nine [questions](#decisions) on 25 and 27 December 2026. Waves 0 and 1 are built. "Today" in the text means 0.5.0, before Wave 0
 **Date:** 2026-12-25
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-062](PEP-062-typeclass-dispatch-everywhere.md) (instances found in scope), [PEP-060](PEP-060-architecture-for-1.0.md) (typeclass identity), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-072](PEP-072-macros-on-typescript-7.md) (the checker layer)
@@ -156,7 +156,7 @@ The signature alone wouldn't be enough to tell: fp's `Option` has three function
 
 ### Tagging our own
 
-**The packages have 78 constants that are instances only by their annotation**, 75 of them in std. They are [counted by declaration](reviews/2026-12-generic-instances/README.md#instances-without-a-tag), through the checker. 71 get the tag, before anything else changes: 0.5.0 already reads it on a constant, so this needs no change to the engine, and no later rule needs an exception for our own packages. The other seven are only ever passed: four second names in std (`stdFlatMapArray` and its siblings), `LogWriterMonoid` and the `idApplicative` of the traverse laws in fp, and `numberMonoid` in `graph`. By the engine's own rule, which `tests/untagged-instances.test.ts` uses, there are 44 more, whose interfaces the count didn't take for typeclasses: 14 exported ones, which get the tag too (ten `LegacyMeta` in `sql`, four in `effect`), and 30 that `sql/src/typeclasses.ts` keeps to itself. So 85 of 122 are tagged. Six more in `math`, such as `fixedNumeric2`, have no annotation in the source and are instances only in the built `.d.ts`, so the test reads the built files too. They get their tag in the second pull request.
+**The packages have 78 constants that are instances only by their annotation**, 75 of them in std. They are [counted by declaration](reviews/2026-12-generic-instances/README.md#instances-without-a-tag), through the checker. 71 get the tag, before anything else changes: 0.5.0 already reads it on a constant, so this needs no change to the engine, and no later rule needs an exception for our own packages. The other seven are only ever passed: four second names in std (`stdFlatMapArray` and its siblings), `LogWriterMonoid` and the `idApplicative` of the traverse laws in fp, and `numberMonoid` in `graph`. By the engine's own rule, which `tests/untagged-instances.test.ts` uses, there are 44 more, whose interfaces the count didn't take for typeclasses: 14 exported ones, which get the tag too (ten `LegacyMeta` in `sql`, four in `effect`), and 30 that `sql/src/typeclasses.ts` keeps to itself. So 85 of 122 are tagged. Six more in `math`, such as `fixedNumeric2`, have no annotation in the source and are instances only in the built `.d.ts`, so the test reads the built files too. They got their tag in Wave 0's second pull request.
 
 In the examples, the playground, the templates and the READMEs, every instance has a tag already. So do those on 13 branches of the four case-study forks. The guides have one to tag, `eqFeature` in the typeclass guide.
 
@@ -288,7 +288,7 @@ With pnpm and only `typesugar` installed, the user's file can't import `@typesug
 
 **Recursive interfaces work.** For `Tree { children: Set<Tree> }`, the goal `Eq<Set<Tree>>` leads to `Eq<Tree>`, which is `Tree.Eq`, the instance being derived. It is [filled on first use](#what-is-emitted), so in derived methods the order of declarations doesn't matter.
 
-**`summon`, `implicit()` and operators run where they are written**, perhaps before an instance below them has its value. Today's check for that, `companionAssignedBefore`, will cover requirements and hand-written constants too:
+**`summon`, `implicit()` and operators run where they are written**, perhaps before an instance below them has its value. The check for that covers derived types, requirements and hand-written constants:
 
 | Declared below the use                              | Result                                                                                                               |
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -397,7 +397,7 @@ error TS9052: Two instances fit Eq<string[]> equally well
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | TS9001, TS9106 | Show the chain, and one thing to add: the instance at its end. Name each value of the right type that has [no tag](#moving-to-the-tag)                                                                                         | Adds the tag, if one value lacks it. Otherwise adds the import of a shipped instance, or `@derive` on a type of the project, as it does today for a direct field |
 | TS9107, TS9009 | The same                                                                                                                                                                                                                       | The same                                                                                                                                                         |
-| TS9052         | Emitted for the first time (it is reserved today): two instances fit, equally near, and neither is more specific. Replaces the TS9999 "Ambiguous" text and the derive's wrong "lacks Eq"                                       | None: the choice is the author's                                                                                                                                 |
+| TS9052         | Emitted for the first time (0.5.0 only reserves it): two instances fit, equally near, and neither is more specific. Replaces the TS9999 "Ambiguous" text and the derive's wrong "lacks Eq"                                     | None: the choice is the author's                                                                                                                                 |
 | TS9011         | Only for the case still refused under [Generic code](#generic-code). Says what to add                                                                                                                                          | None                                                                                                                                                             |
 | TS9012         | New: a tag that can't work. On a constant, from Wave 0: it disagrees with the type beside it, or is bare with no type beside it (an error without a code on 0.5.0). On a function, from Wave 1: it can't be a generic instance | None                                                                                                                                                             |
 | TS9013         | New, a warning when declarations are built: [`removeComments` drops the tags](#moving-to-the-tag) from the `.d.ts`                                                                                                             | None                                                                                                                                                             |
@@ -452,7 +452,7 @@ Where the old one comes from a package, a tag can't be added, and the help says 
 
 ```text
 warning TS9054: This Eq<number> is now eqNumber. typesugar 0.5 used oldClose
- = note: oldClose in old-library has no @impl tag, and only its author can add one
+ = note: oldClose in "old-library" has no @impl tag, and only its author can add one
  = help: To use it here, declare: /** @impl */ const myEqNumber: Eq<number> = oldClose;
  = help: To keep eqNumber, import it by name. Other uses in this file can change too
 ```

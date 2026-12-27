@@ -4,17 +4,14 @@
  * cache, edit, expand again with the cache and without.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createPipeline } from "../src/pipeline.js";
+import { projectFolder } from "./cli-project.js";
+import { ALWAYS_EQUAL as SAME } from "./external-types-harness.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-instances-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("instances");
 
 type Texts = Record<string, string | object | undefined>;
 
@@ -102,13 +99,24 @@ function run({ files, links = {}, edit, before, after, always }: Case, onDisk: b
   expect(again).toBe(now);
 }
 
-const SAME = "{ equals: () => true, notEquals: () => false }";
 const EQ = `import type { Eq } from "@typesugar/std";\n`;
 const summonOf = (type: string, imports = ""): string =>
   `import { summon } from "typesugar";\n${EQ}${imports}export const eq = summon<Eq<${type}>>();\n`;
 const TAG = "/** @impl */ ";
 const caseless = (tag: string): string =>
   `${EQ}${tag}export const caseless: Eq<string> = ${SAME};\n`;
+
+/** A file that needs an `Eq` of an alias in another file, twice. */
+const LABELS = `import { summon } from "typesugar";
+${EQ}import type { Label } from "./label.js";
+import "./by.js";
+/** @derive(Eq) */ export interface Order { labels: Set<Label> }
+export const asked = summon<Eq<Set<Label>>>();
+`;
+const BOXED = 'import type { Box } from "./box.js";\nexport type Label = Box<number>;\n';
+const boxOf = (tag: string): string => `${EQ}export interface Box<T> { value: T }
+${tag}export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { return null!; }
+`;
 
 /** A linked package with a typeclass in `lib/tc`, whose own module is `lib`. */
 const LIB: Texts = {
@@ -118,6 +126,17 @@ const LIB: Texts = {
     exports: { ".": "./index.ts", "./tc": "./tc.ts", "./types": "./types.ts" },
   },
   "../lib/tc.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
+};
+/** The same installed, with an instance in its own module. */
+const TAGS: Texts = {
+  "node_modules/tags/package.json": {
+    name: "tags",
+    version: "1.0.0",
+    type: "module",
+    exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
+  },
+  "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
+  "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
 };
 const LINK = { "node_modules/lib": "../lib" };
 const label = (name: string, tag = TAG): string =>
@@ -332,7 +351,44 @@ export interface Order { total: Set<Money> }
     before: "Money.Eq",
     after: "Cash.Eq",
   },
+  "the type of a field is an alias in another file, which starts to bring a generic instance": {
+    files: {
+      "src/main.ts": LABELS,
+      "src/label.ts": "export type Label = string;\n",
+      "src/by.ts": "export const other = 1;\n",
+    },
+    edit: {
+      "src/box.ts": boxOf(TAG),
+      "src/label.ts": BOXED,
+      "src/by.ts": 'export * from "./box.js";\n',
+    },
+    before: "eqSet(eqString)",
+    after: "eqSet(eqBox(eqNumber))",
+  },
+  "that generic instance loses its tag": {
+    files: {
+      "src/main.ts": LABELS,
+      "src/box.ts": boxOf(TAG),
+      "src/label.ts": BOXED,
+      "src/by.ts": 'export * from "./box.js";\n',
+    },
+    edit: { "src/box.ts": boxOf("") },
+    before: "eqSet(eqBox(eqNumber))",
+  },
   // The typeclass's package.
+  "what a generic instance needs is another one now, in the typeclass's package": {
+    files: {
+      ...LIB,
+      "../lib/index.ts": LISTS.replace(label("plain"), 'export * from "./text.js";\n'),
+      "../lib/text.ts": label("plain"),
+      "src/main.ts": LABEL.replace("Label<string>", "Label<string[]>"),
+      "src/other.ts": 'export * from "lib";\n',
+    },
+    links: LINK,
+    edit: { "../lib/text.ts": label("other") },
+    before: "list(plain)",
+    after: "list(other)",
+  },
   "an instance in the typeclass's package gets a tag": {
     files: {
       ...LIB,
@@ -451,14 +507,7 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
   },
   "another file starts to import an installed package that has the typeclass": {
     files: {
-      "node_modules/tags/package.json": {
-        name: "tags",
-        version: "1.0.0",
-        type: "module",
-        exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
-      },
-      "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
+      ...TAGS,
       "src/main.ts": LABEL.replace("lib/tc", "tags/tc"),
       "src/other.ts": "export const z = 1;\n",
     },
@@ -468,14 +517,7 @@ ${NEAR}export const ask = (L: Label<string[]> = implicit()) => L;
   },
   "the only file that imports it stops": {
     files: {
-      "node_modules/tags/package.json": {
-        name: "tags",
-        version: "1.0.0",
-        type: "module",
-        exports: { ".": { types: "./index.d.ts" }, "./tc": { types: "./tc.d.ts" } },
-      },
-      "node_modules/tags/tc.d.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "node_modules/tags/index.d.ts": `${TAG}export declare const plain: import("./tc.js").Label<string>;\n`,
+      ...TAGS,
       "src/main.ts": LABEL.replace("lib/tc", "tags/tc"),
       "src/other.ts": 'export * from "tags";\n',
     },
