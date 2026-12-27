@@ -6,7 +6,12 @@
 import * as ts from "typescript";
 import { type MacroContext, TS9014, TS9015 } from "@typesugar/core";
 import type { ImplicitRequest } from "./implicits.js";
-import { type FillableCall, valueParameters, writtenArguments } from "./implicit-params.js";
+import {
+  decidingArguments,
+  type FillableCall,
+  valueParameters,
+  writtenArguments,
+} from "./implicit-params.js";
 import { findDeciding, type Found, foundText } from "./instance-lookup.js";
 import { knownType } from "./later-types.js";
 import { matchTypeParameters, typeclassArguments } from "./type-arguments.js";
@@ -46,7 +51,7 @@ function typesOf({ typeChecker: checker }: MacroContext, decided: DecidedCall): 
 
 /** What a call has in the place of a type of the instance that doesn't go with it. */
 interface OtherType {
-  readonly at: ts.Node;
+  readonly at: ts.Expression;
   readonly said: ts.Type;
   readonly has: ts.Type;
 }
@@ -80,11 +85,63 @@ export function reportRefusedCall(
   const decided = { call, param, request, found };
   const own = typesOf(ctx, decided);
   const other =
-    otherArgument(ctx, decided, own, false) ??
+    otherArgument(ctx, decided, own, isOther(checker)) ??
     (refused && otherOpenType(ctx, decided, own)) ??
     atCall;
   if (!other) return false;
-  const text = (type: ts.Type): string => checker.typeToString(type);
+  emitOtherType(ctx, decided, own, other);
+  return true;
+}
+
+/**
+ * Reports a type that a generic instance isn't for, in a call that TypeScript takes. In
+ * `put(numbers, "a", setSink())` it makes a `Sink<Set<string | number>, …>` of the instance, and that
+ * goes for a set of numbers, as the parameters of methods are compared both ways. The instance is the
+ * one for `Set<number>` though, and `setSink<number>()` is an error there. This finds what that would.
+ */
+export function reportOtherType(ctx: MacroContext, decided: DecidedCall): boolean {
+  const { typeChecker: checker } = ctx;
+  const { call, found, request } = decided;
+  if (!found.instance.resolved.generic) return false;
+  const own = typesOf(ctx, decided);
+  const canGo = (a: ts.Type, b: ts.Type) => checker.isTypeAssignableTo(a, b);
+  /** TypeScript adds a `null` to the type, and takes a wider one, as it does with a constant. */
+  const isUnrelated = (type: ts.Type, given: ts.Type): boolean => {
+    const said = checker.getNonNullableType(checker.getBaseTypeOfLiteralType(given));
+    return !canGo(said, type) && !canGo(type, said);
+  };
+  const isAnother: IsOther = ({ type, isOpen }, said) => {
+    if (!isOpen) return isUnrelated(type, said);
+    let isAnother = false;
+    matchTypeParameters(checker, type, said, (parameter, part) => {
+      const bound = found.bound?.get(parameter);
+      isAnother ||= !!part && !!bound && isUnrelated(bound, part);
+    });
+    return isAnother;
+  };
+  let other =
+    otherArgument(ctx, decided, own, isAnother) ?? otherPlace(ctx, decided, own, isAnother);
+  if (!other) {
+    // So can a type argument.
+    const said = request.wanted.map(({ type }) => type);
+    const index = own.findIndex((has, i) => i > 0 && said[i] && isAnother(has, said[i], false));
+    if (index > 0) other = { at: call, said: said[index]!, has: own[index].type };
+  }
+  if (!other) return false;
+  const args: readonly ts.Expression[] = call.arguments ?? [];
+  // An error of TypeScript's already.
+  if (refusedArgument(checker, call, args.indexOf(other.at))) return false;
+  emitOtherType(ctx, decided, own, other);
+  return true;
+}
+
+function emitOtherType(
+  ctx: MacroContext,
+  { request: { typeclass }, found }: DecidedCall,
+  own: readonly OwnType[],
+  other: OtherType
+): void {
+  const text = (type: ts.Type): string => ctx.typeChecker.typeToString(type);
   const instance = foundText(found);
   const all = own.map(({ type }) => text(type)).join(", ");
   const builder = otherTypeError(ctx, instance, other).note(
@@ -96,7 +153,6 @@ export function reportRefusedCall(
     if (type) builder.note(`\`${text(parameter)}\` is \`${text(type)}\` there`);
   }
   builder.emit();
-  return true;
 }
 
 function otherTypeError(ctx: MacroContext, instance: string, { at, said, has }: OtherType) {
@@ -120,7 +176,7 @@ function otherOpenType(
   decided: DecidedCall,
   own: readonly OwnType[]
 ): OtherType | undefined {
-  const argument = otherArgument(ctx, decided, own, true);
+  const argument = otherArgument(ctx, decided, own, ({ isOpen }) => !!isOpen);
   if (argument) return argument;
   const { call, request } = decided;
   const said = request.wanted.map(({ type }) => type);
@@ -128,9 +184,10 @@ function otherOpenType(
   return index < 0 ? undefined : { at: call, said: said[index]!, has: own[index].type };
 }
 
-/** Is there an argument of `call` that TypeScript doesn't take, one of the instances in it included? */
+/** Is there an instance in `call` that TypeScript doesn't take? */
 export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
-  return (call.arguments ?? []).some((_, i) => refusedArgument(checker, call, i));
+  const args: readonly ts.Expression[] = call.arguments ?? [];
+  return decidingArguments(call).some((a) => refusedArgument(checker, call, args.indexOf(a)));
 }
 
 /** The type that argument `index` of `call` has, and the one that it should have, if that isn't it. */
@@ -149,15 +206,22 @@ function refusedArgument(
   return checker.isTypeAssignableTo(has, said) ? undefined : { said, has };
 }
 
-/**
- * The argument with another type than the instance has: one that surely isn't it, or, `inOpen`, one
- * that is in the place of a type which has a type parameter in it.
- */
+/** Whether an argument is of another type than the instance has: `taken` by a function that it is. */
+type IsOther = (own: OwnType, said: ts.Type, taken: boolean) => boolean;
+
+/** Is it one that TypeScript wouldn't take in its place? */
+const isOther =
+  (checker: ts.TypeChecker): IsOther =>
+  ({ type, isOpen }, said, taken) =>
+    !isOpen &&
+    !(taken ? checker.isTypeAssignableTo(type, said) : checker.isTypeAssignableTo(said, type));
+
+/** The argument with another type than the instance has. */
 function otherArgument(
   { typeChecker: checker }: MacroContext,
   { call, param, request }: DecidedCall,
   own: readonly OwnType[],
-  inOpen: boolean
+  isAnother: IsOther
 ): OtherType | undefined {
   const params = valueParameters(param.parent);
   for (const [i, at] of writtenArguments(call).entries()) {
@@ -170,16 +234,30 @@ function otherArgument(
       checker.getTypeAtLocation(at),
       (parameter, said, taken) => {
         const has = own[request.declared.indexOf(parameter)];
-        if (!said || !has || !!has.isOpen !== inOpen) return;
-        const [given, needed] = taken ? [has.type, said] : [said, has.type];
-        if (inOpen || !checker.isTypeAssignableTo(given, needed)) {
-          other ??= { at, said, has: has.type };
-        }
+        if (said && has && isAnother(has, said, !!taken)) other ??= { at, said, has: has.type };
       }
     );
     if (other) return other;
   }
   return undefined;
+}
+
+/** The place that the result goes to, if that has another type than the instance (`const n: number = …`). */
+function otherPlace(
+  { typeChecker: checker }: MacroContext,
+  { call, param, request }: DecidedCall,
+  own: readonly OwnType[],
+  isAnother: IsOther
+): OtherType | undefined {
+  const place = checker.getContextualType(call);
+  const result = checker.getSignatureFromDeclaration(param.parent)?.getReturnType();
+  if (!place || !result) return undefined;
+  let other: OtherType | undefined;
+  matchTypeParameters(checker, result, place, (parameter, said, taken) => {
+    const has = own[request.declared.indexOf(parameter)];
+    if (said && has && isAnother(has, said, !!taken)) other ??= { at: call, said, has: has.type };
+  });
+  return other;
 }
 
 function isUnknown(type: ts.Type | undefined): boolean {

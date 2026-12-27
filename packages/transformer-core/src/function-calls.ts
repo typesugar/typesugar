@@ -243,7 +243,7 @@ class CallsOfFile {
       this.findInstances(search),
     ].includes(true);
     if (isChanged) {
-      const imports = this.bindings().getPendingImports();
+      const imports = this.bindings().getPendingImports((name) => this.isUsed(name));
       this.text = new CallText(this.base, this.callees, this.starts, this.instances, imports);
       return { original: this.base.text, ...this.text.written() };
     }
@@ -262,6 +262,13 @@ class CallsOfFile {
       });
     }
     return undefined;
+  }
+
+  /** Is `name` in a call that is written? An earlier round can have added an import for another one. */
+  private isUsed(name: string): boolean {
+    const roots = [...this.callees.values()].map(({ root }) => root);
+    const written = [...roots, ...[...this.instances.values()].flat()];
+    return written.some((text) => text.split(/[.(]/, 1)[0] === name);
   }
 
   /** Finds what each call is, by the types there are with the others written. Is one another now? */
@@ -419,7 +426,8 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
     if (!symbol) return false;
     let takes = known.get(symbol);
     if (takes === undefined) {
-      const type = checker.getTypeOfSymbolAtLocation(symbol, name);
+      // Without the `undefined` of `o.cb?.(links)`.
+      const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, name));
       const isNew = ts.isNewExpression(call);
       const signatures = isNew ? type.getConstructSignatures() : type.getCallSignatures();
       known.set(symbol, (takes = takesDecidingInstance(checker, signatures)));
@@ -610,16 +618,15 @@ class CallSearch {
 
   /** The instances that `call` needs for its types, as the text has them. */
   instancesFor(call: FillableCall): readonly string[] | undefined {
-    const isJs = isJavaScript(this.file);
+    // An instance that isn't known yet, for TypeScript to infer nothing from.
+    const open = isJavaScript(this.file) ? "/** @type {never} */ (undefined)" : "undefined!";
     const instances = decidingInstances(this.askingAs(), call);
     const written = instances.map((one) => {
       if (!one) return "undefined";
       if ("parameter" in one) return one.parameter;
       const name = this.nameOfInstance(one.instance, call);
       if (name === undefined || one.needs === undefined) return name;
-      return `${name}(${Array(one.needs)
-        .fill(isJs ? "undefined" : "undefined!")
-        .join(", ")})`;
+      return `${name}(${Array(one.needs).fill(open).join(", ")})`;
     });
     if (written.length === 0 || written.includes(undefined)) return undefined;
     return written as string[];

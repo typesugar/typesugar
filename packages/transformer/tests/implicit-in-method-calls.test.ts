@@ -275,7 +275,7 @@ describe("the instance of a call that is written as a method", () => {
         "(() => { const one: null = dog.get(); return one; })()": "() => (() => { const one: null = get(dog, bark); return one; })()",
         "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()": "() => ((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true]), E); })((eqSet_eqBoolean ??= eqSet(eqBoolean)))",
         "((x: null) => x)(dog.get())": "() => ((x: null) => x)(get(dog, bark))",
-        "dog.call([])": "TS9014",
+        "dog.call([])": "() => call(dog, [], bark)",
         "dog.call(null)": "() => call(dog, null, bark)",
         "dog.done((b: null) => {})": "TS9014",
         "dog.get()": "() => get(dog, bark)",

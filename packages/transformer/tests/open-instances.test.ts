@@ -321,8 +321,10 @@ function put<C, V>(c: C, v: V, P: Implicit<Put<C, V>> = implicit()): number { re
 /** @impl */ function boxes<A>(): Put<Set<A>, Box<A>> { return { put: (s, b) => s.add(b.value).size }; }
 export const out = put(new Set([1]), ${from});`;
     expect(resultOf(main("new Marked(2)")).out).toBe(2);
-    // TypeScript makes it a set of strings and numbers for the call.
-    expect(resultOf(main(`new Marked("a")`)).out).toBe(2);
+    // TypeScript would make it a set of strings and numbers for the call.
+    expect(allErrorsOf(main(`new Marked("a")`))).toContain(
+      "`Marked<string>` where `boxes()` has `Box<A>`"
+    );
     expect(allErrorsOf(main("new Date()"))).toMatch(NO_FIT);
   });
   it.each(["Iterable", "ArrayLike"])("takes a string for its %s", (type) => {

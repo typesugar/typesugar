@@ -109,7 +109,12 @@ import { canBeDerived, tryDeriveForFix, tryDeriveViaGeneric } from "./auto-deriv
 import type { InstanceType } from "./generic-instance.js";
 import type { AskedIn } from "./instances-elsewhere.js";
 import { reportOtherInstance } from "./previous-answers.js";
-import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
+import {
+  isRefusedCall,
+  reportOtherType,
+  reportRefusedCall,
+  reportUnknownResult,
+} from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
@@ -604,18 +609,31 @@ export function implicitRequests(
     return !!(actual.flags & Never) || !from.some(hasUnknown);
   };
   /**
-   * The type that a value has for `parameter`, where `actual` is another type of the same shape: an instance
-   * for `Feet` that is in the call (deciding-instances.ts) can make TypeScript call a `Metres` that.
+   * The type that the arguments themselves have for `parameter`, where `actual` is another one because
+   * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
+   * makes TypeScript call a `Metres` that), or a wider one (a `setSink()` makes a `Set<string | number>`
+   * of a `Set<number>` when another argument is a string). That matters for the first type, which finds
+   * the instance.
    */
-  const ownType = (parameter: ts.Type, actual: ts.Type): ts.Type | undefined => {
+  const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
     if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
-    const types = evidence(parameter).from.flatMap(({ declared, arg }) =>
-      declared === parameter ? [checker.getTypeAtLocation(arg)] : []
-    );
+    if (callExpr.typeArguments) return undefined;
+    const types: ts.Type[] = [];
+    for (const { declared, arg } of evidence(parameter).from) {
+      matchTypeParameters(checker, declared, checker.getTypeAtLocation(arg), (p, type, taken) => {
+        if (p === parameter && type && !taken) types.push(type);
+      });
+    }
     if (types.includes(actual)) return undefined;
-    return types.find(
-      (type) => checker.isTypeAssignableTo(type, actual) && checker.isTypeAssignableTo(actual, type)
-    );
+    const goes = (from: ts.Type, to: ts.Type) => checker.isTypeAssignableTo(from, to);
+    const same = types.find((type) => goes(type, actual) && goes(actual, type));
+    if (same || !isFirst) return same;
+    const { Any, Unknown, Never } = ts.TypeFlags;
+    // An empty `[]` gets its type from the rest of the call.
+    if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
+    const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
+    const widest = bases.find((type) => bases.every((other) => goes(other, type)));
+    return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
@@ -644,7 +662,7 @@ export function implicitRequests(
         return { type, ...said, empty, fromEmpty };
       };
       if (actual && !(actual.flags & ts.TypeFlags.Any)) {
-        return wants(ownType(parameter, actual) ?? actual);
+        return wants(ownType(parameter, actual, n === 0) ?? actual);
       }
       const given = explicit(parameter) ?? bound().get(parameter);
       if (given) return wants(given);
@@ -937,7 +955,9 @@ function instanceFor(
       return undefined;
     }
     if (found && rest.length > 0) {
-      reportUnknownResult(ctx, { call: callExpr, param, request, found });
+      const decided = { call: callExpr, param, request, found };
+      if (isInCall && !isRefused && reportOtherType(ctx, decided)) return undefined;
+      reportUnknownResult(ctx, decided);
     }
     const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
     // remove-in 0.7.0: this call, with TS9054

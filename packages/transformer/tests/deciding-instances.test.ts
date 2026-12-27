@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as std from "@typesugar/std";
 import * as path from "node:path";
 import { transformCode } from "@typesugar/transformer-core";
+import { cliProjects, hasBuild } from "./cli-project.js";
 import {
   createProgram,
   ROOT,
@@ -258,6 +259,130 @@ export const used = [near, by, takes, text, number];
     const code = `const z: Compare<number> = use(new Box(1)); z;
 holds(new Box(1), number); holds(new Set([1]), (a: number) => {});`;
     expect(errorsOf(COMPARES + code)).toEqual([]);
+  });
+});
+
+/** `add` and `get` compare the types of their parameters both ways, as methods do for TypeScript. */
+describe("a wrong type that TypeScript takes, as it works out a type of the instance from it", () => {
+  const SINKS = `
+/** @typeclass */ interface Sink<C, A> { add(c: C, a: A): void }
+/** @typeclass */ interface Get<M, K, V> { get(m: M, k: K): V | undefined }
+interface Order<A> { compare(a: A, b: A): number }
+/** @typeclass */ interface By<C, O> { by(c: C, o: O): C }
+/** @typeclass */ interface Ordered<C, O> { order(c: C): O }
+/** @impl */ function setSink<A>(): Sink<Set<A>, A> { return { add: (c, a) => void c.add(a) }; }
+/** @impl */ function mapGet<K, V>(): Get<Map<K, V>, K, V> { return { get: (m, k) => m.get(k) }; }
+/** @impl */ function setBy<A>(): By<Set<A>, Order<A>> { return { by: (c, o) => new Set([...c].sort((a, b) => o.compare(a, b))) }; }
+/** @impl */ function setOrder<A>(): Ordered<Set<A>, Order<A>> { return { order: () => ({ compare: () => 0 }) }; }
+function put<C, A>(c: C, a: A, S: Sink<C, A> = implicit()): void { S.add(c, a); }
+function putAll<C, A>(c: C, as: A[], S: Sink<C, A> = implicit()): void { as.forEach((a) => S.add(c, a)); }
+function each<C, A>(c: C, f: (a: A) => void, S: Sink<C, A> = implicit()): void { void S; }
+function getOr<M, K, V>(m: M, k: K, other: V, G: Get<M, K, V> = implicit()): V { return G.get(m, k) ?? other; }
+function sorted<C, O>(c: C, o: O, B: By<C, O> = implicit()): C { return B.by(c, o); }
+function orderOf<C, O>(c: C, O: Ordered<C, O> = implicit()): O { return O.order(c); }
+class Animal { name = "a" }
+class Dog extends Animal { bark = 1 }
+const set = new Set<number>(), dogs = new Set<Dog>(), map = new Map([["a", 1]]);
+declare const byText: Order<string>, byNumber: Order<number>;
+export const used = [put, putAll, each, getOr, sorted, orderOf, setSink, mapGet, setBy, setOrder, dogs];
+`;
+  it.each([
+    [`put(set, "text");`, "`string` where `setSink()` has `number`"],
+    [`putAll(set, ["text"]);`, "`string` where `setSink()` has `number`"],
+    ["each(set, (a: string) => {});", "`string` where `setSink()` has `number`"],
+    [`getOr(map, "a", "x");`, "`string` where `mapGet()` has `number`"],
+    ["getOr(map, 7, 1);", "`number` where `mapGet()` has `string`"],
+    ["sorted(set, byText);", "`Order<string>` where `setBy()` has `Order<A>`"],
+    [
+      "const order: Order<string> = orderOf(set); order;",
+      "`Order<string>` where `setOrder()` has `Order<A>`",
+    ],
+  ])("is an error: %s", (code, message) => {
+    const errors = errorsOf(SINKS + code);
+    expect(errors, errors.join("\n")).toHaveLength(1);
+    expect(errors[0]).toContain(`[TS9014] This call has ${message}`);
+  });
+  // With `setSink<number>()` in the call, TypeScript takes these too.
+  it.each([
+    "put(set, 1); putAll(set, []); each(set, (a: string | number) => {}); sorted(set, byNumber);",
+    `getOr(map, "a", null); getOr(map, "a", undefined);`,
+    "put(dogs, new Animal());",
+    "const order: Order<number> = orderOf(set); order;",
+  ])("isn't one: %s", (code) => {
+    expect(errorsOf(SINKS + code)).toEqual([]);
+  });
+});
+
+it("the import that a call gets offers no method to the others", () => {
+  const errors = errorsOf("export const out = [nodeList(links), links.nodes()];");
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toContain("Property 'nodes' does not exist on type 'Links'");
+});
+
+describe.skipIf(!hasBuild)("a project where", () => {
+  const project = cliProjects();
+  const checked = (name: string, texts: Record<string, string>, options: object) =>
+    project(name, { "gl.ts": GL, "links.ts": LINKS, ...texts }, { options }).cli("check");
+
+  it("JavaScript is checked", async () => {
+    const js = `import { entries } from "./gl.js";
+export const out = entries(new Map([["a", 1]]))[0][1].toFixed();
+`;
+    const { output, failed } = await checked("js", { "main.js": js }, { checkJs: true });
+    expect(failed, output).toBe(false);
+  });
+
+  it("a call has another instance in the last round, and the first one's import is gone", async () => {
+    const runs = `import type { Runs } from "./gl.js";
+export interface Shape { size: number }
+export class Round implements Shape { size = 1; r = 1 }
+export class Node1 { round = new Round() }
+export function pick<N>(n: N): N extends Round ? Round : Shape { return n as never; }
+/** @impl */ export const nodeRuns: Runs<Node1, Round> = { run: (n) => n.round };
+/** @impl */ export function shapeRuns<S extends Shape>(): Runs<S, number> { return { run: () => 1 }; }
+/** @impl */ export const roundRuns: Runs<Round, number> = { run: () => 42 };
+`;
+    const main = `import { runOn } from "./gl.js";
+import { Node1, pick } from "./runs.js";
+const picked = pick(runOn(new Node1()));
+export const out: number = runOn(picked);
+`;
+    const { output, failed } = await checked(
+      "rounds",
+      { "runs.ts": runs, "main.ts": main },
+      { noUnusedLocals: true }
+    );
+    expect(failed, output).toBe(false);
+  });
+
+  it("the function may be undefined", async () => {
+    const main = `import { nodeList } from "./gl.js";
+import type { Links } from "./links.js";
+export const f = (o: { cb?: typeof nodeList }, links: Links) => o.cb?.(links)[0]?.toFixed();
+`;
+    const { output, failed } = await checked("optional", { "main.ts": main }, {});
+    expect(failed, output).toBe(false);
+  });
+
+  it("an argument is wrong: one error, TypeScript's or typesugar's", async () => {
+    const main = `import { implicit } from "typesugar";
+import { has } from "./gl.js";
+import type { Links } from "./links.js";
+/** @typeclass */ interface Config<C, R> { fallback?: R; go(c: C): void }
+/** @impl */ const linksConfig: Config<Links, number> = { fallback: 1, go() {} };
+function config<C, R>(c: C, r: R, C: Config<C, R> = implicit()): R { C.go(c); return r; }
+export const f = (links: Links) => [
+  has(links, { a: 1 }),
+  config(links, "x"),
+  linksConfig,
+];
+`;
+    const { output } = await checked(
+      "exact",
+      { "main.ts": main },
+      { exactOptionalPropertyTypes: true }
+    );
+    expect(output.match(/error TS\d+/g)).toEqual(["error TS2345", "error TS9014"]);
   });
 });
 

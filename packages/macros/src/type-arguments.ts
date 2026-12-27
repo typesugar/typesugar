@@ -193,7 +193,9 @@ function matchMembers(
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
     // An object literal's type has no index signature, only its properties.
-    const [first] = own || !actual ? [] : actual.getProperties();
+    const isKey = ({ name }: ts.Symbol) =>
+      !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
+    const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
 }
