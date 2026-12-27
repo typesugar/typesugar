@@ -54,6 +54,7 @@ import { labelExpressionHints } from "./label-expression-gate.js";
 import {
   keepParsedFiles,
   rewriteProgramTexts,
+  type TextRewrite,
   type TextRewrites,
   WrittenFiles,
 } from "./program-texts.js";
@@ -1300,6 +1301,7 @@ function watch(options: CliOptions): void {
   // The rewrites of the current program's files, so diagnostics map back to the positions as
   // written, as in `build`. Other files decide them too: made anew for each program.
   let programRewrites: TextRewrites = new Map();
+  let labels: ReturnType<typeof rewriteProgramTexts>["labels"] | undefined;
   const rewrites: Pick<TextRewrites, "get"> = { get: (key) => programRewrites.get(key) };
   const hktSources = new Map<string, string>();
   const texts = new WrittenTexts(rewrites, hktSources, canonical);
@@ -1705,18 +1707,24 @@ function watch(options: CliOptions): void {
       useProjectChecker(program, { last });
       return program;
     };
-    const served = new Map<string, string>();
+    const served = new Map<string, TextRewrite>(labels);
     const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
     const written = rewriteProgramTexts(
-      create(writtenFiles.begin(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
+      create(
+        writtenFiles.serving(writtenFiles.begin(hostObj), served),
+        oldBuilder?.getProgramOrUndefined(),
+        currentProgram
+      ),
       canonical,
       (found, old) => {
-        for (const [key, { source }] of found) served.set(key, source);
+        for (const [key, rewrite] of found) served.set(key, rewrite);
         return create(writtenFiles.serving(hostObj, served), old);
       },
-      options.verbose
+      options.verbose,
+      labels
     );
     programRewrites = written.rewrites;
+    labels = written.labels;
     return makeBuilder(written.program, hostObj, oldProgram, errors);
   };
 

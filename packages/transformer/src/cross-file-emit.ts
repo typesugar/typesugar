@@ -91,13 +91,7 @@ export class CrossFileEmitter {
    * The program's files at the last emit. The builder's host keeps the
    * `SourceFile` of an unchanged file, so these are compared as objects.
    */
-  private last:
-    | {
-        readonly options: ts.CompilerOptions;
-        readonly files: ReadonlyMap<string, ts.SourceFile>;
-        readonly libraryTypes: string;
-      }
-    | undefined;
+  private last: Emitted | undefined;
   /**
    * For files that were edited, the types that come from bodies ({@link inferredTypes}).
    * As the builder does, this takes a first edit of such a body for another type.
@@ -216,9 +210,9 @@ export class CrossFileEmitter {
     how: Staleness & { readonly isUnknown: boolean },
     again: (file: ts.SourceFile) => void
   ): void {
-    const options = program.getCompilerOptions();
-    const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
-    const isStale = this.staleness(program, files, options, how);
+    const now = emittedOf(program);
+    const { files } = now;
+    const isStale = this.staleness(program, now, how);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
@@ -230,7 +224,7 @@ export class CrossFileEmitter {
       this.expansions.get(file.fileName)!.reads = crossFileReadsOf(program, file);
     }
     for (const name of this.expansions.keys()) if (!files.has(name)) this.expansions.delete(name);
-    this.last = { options, files, libraryTypes: libraryTypesOf(program) };
+    this.last = now;
   }
 
   /**
@@ -239,17 +233,13 @@ export class CrossFileEmitter {
    */
   private staleness(
     program: ts.Program,
-    files: ReadonlyMap<string, ts.SourceFile>,
-    options: ts.CompilerOptions,
+    now: Emitted,
     { isAlone, isExpanded }: Staleness
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
     const before = this.last.files;
-    const changes = changesBetween(this.last, {
-      files,
-      options,
-      libraryTypes: libraryTypesOf(program),
-    });
+    const { files } = now;
+    const changes = changesBetween(this.last, now);
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
     const typed = this.otherTypes(changes, files, program.getTypeChecker());
@@ -324,17 +314,25 @@ function some(names: ReadonlySet<string>, within: ReadonlySet<string>): boolean 
   return false;
 }
 
+/** What a round is compared by with the next. */
 interface Emitted {
   readonly options: ts.CompilerOptions;
   readonly files: ReadonlyMap<string, ts.SourceFile>;
   readonly libraryTypes: string;
 }
 
+const emittedOf = (program: ts.Program): Emitted => ({
+  options: program.getCompilerOptions(),
+  files: new Map(program.getSourceFiles().map((f) => [f.fileName, f])),
+  libraryTypes: libraryTypesOf(program),
+});
+
 /** The `@opaque` types of libraries, each with the module that its functions are imported from. */
 const libraryTypesOf = (program: ts.Program): string =>
   getProgramTypeRewrites(program)
     .filter((entry) => program.getSourceFile(entry.declarationFile)?.isDeclarationFile)
     .map((entry) => `${entry.declarationFile} ${entry.typeName} ${entry.sourceModule}`)
+    .sort()
     .join("\n");
 
 function changesBetween(before: Emitted, now: Emitted): Changes {

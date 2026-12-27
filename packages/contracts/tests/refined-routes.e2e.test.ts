@@ -554,6 +554,16 @@ it("is found in JavaScript, where parentheses hold a cast", () => {
     `halfOf({ n: /** @type {any} */ (-1) });`,
     `/** @returns {import("@typesugar/type-system").Positive} */`,
     `export const f = () => /** @type {any} */ (-1);`,
+    `halfOf(/** @type {any} */ ({ ...JSON.parse("{}"), n: -1 }));`,
+  ];
+  // No cast: what is written after a spread is checked.
+  const isFine = [
+    `import { halfOf, positive } from "./half.js";`,
+    `const rows = JSON.parse("[]");`,
+    `halfOf(({ ...rows[0], n: positive }));`,
+    `rows.map((/** @type {any} */ r) => halfOf(({ ...r, n: positive })));`,
+    `/** @type {() => { n: import("@typesugar/type-system").Positive }} */`,
+    `export const g = () => ({ ...rows[0], n: positive });`,
   ];
   const js = new ContractProject(
     {
@@ -561,15 +571,19 @@ it("is found in JavaScript, where parentheses hold a cast", () => {
 export const half = (n: Positive): number => n / 2;
 export const halves = (ns: Positive[]): number[] => ns.map(half);
 export const halfOf = (at: { n: Positive }): number => half(at.n);
+export declare const positive: Positive;
 `,
-      "main.ts": `export * from "./use.js";`,
+      "main.ts": `export * from "./use.js";\nexport * from "./fine.js";`,
       "use.js": lines.join("\n"),
+      "fine.js": isFine.join("\n"),
     },
     { allowJs: true }
   );
   const { errors } = js.transform("use.js");
+  const fine = js.transform("fine.js");
   js.dispose();
-  expect(errors).toEqual(Array(literals.length + 5).fill(expect.stringMatching(ANY)));
+  expect(errors).toEqual(Array(literals.length + 6).fill(expect.stringMatching(ANY)));
+  expect(fine.errors).toEqual([]);
 });
 
 it("lists `Vec.from` without a check in the report, whatever it is called by", () => {

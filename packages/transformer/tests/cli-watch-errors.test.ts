@@ -741,6 +741,32 @@ export const plain: string = 1;
     await watch.expect(["use.ts TS2322"]);
   }, 60_000);
 
+  it.each([{ asks7: false }, { asks7: true }])(
+    "after a setting that decides how a file with a label is parsed: %j",
+    async (typescript) => {
+      begin({ jsx: "react" }, { files: {}, ...typescript });
+      write(
+        "list.tsx",
+        `${GUARD}import { seq } from "@typesugar/std/syntax/do";
+declare const React: any;
+declare global { namespace JSX { interface IntrinsicElements { div: object } } }
+export const list = seq: { a << [1, 2] } yield: { a + 1 };
+export const div = <div />;
+export const plain: string = 1;
+`
+      );
+      watch = new Watch();
+      await watch.expect(["list.tsx TS2322"]);
+      const config = path.join(dir, "tsconfig.json");
+      const text = fs.readFileSync(config, "utf8");
+      fs.writeFileSync(config, text.replace('"react"', '"react-jsx"'));
+      expect(codes(await watch.asCheck())).not.toEqual([]);
+      write("plain.ts", "export const n: string = 1;\n");
+      expect(codes(await watch.asCheck())).toContain("plain.ts TS2322");
+    },
+    60_000
+  );
+
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {
     begin({}, { files: {} });

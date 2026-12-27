@@ -498,13 +498,19 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     }
   };
 
+  // `/** @type {any} */ (x)`, in more parentheses or not.
+  const holdsCastToAny = (node: ts.Expression): boolean =>
+    ts.isParenthesizedExpression(node) &&
+    ((ts.getJSDocTypeTag(node) !== undefined && isAny(checker.getTypeAtLocation(node))) ||
+      holdsCastToAny(node.expression));
+
   /** `node` is used where its contextual type, or `expected`, is wanted. */
   const flows = (node: ts.Expression | undefined, expected?: ts.Type): void => {
     if (!node || ts.isSpreadElement(node) || ts.isOmittedExpression(node)) return;
     const inner = unwrap(node);
     // In JavaScript, parentheses may hold a cast: `/** @type {any} */ (-1)`.
     const mayBeCast = inner !== node && (node.flags & ts.NodeFlags.JavaScriptFile) !== 0;
-    const isCastToAny = mayBeCast && isAny(checker.getTypeAtLocation(node));
+    const isCastToAny = mayBeCast && holdsCastToAny(node);
     // A literal's own parts are looked at one by one, but not what it spreads.
     // Without a contextual type, `expected` is all that says what they should be.
     const isAlone = expected !== undefined && !checker.getContextualType(inner);
