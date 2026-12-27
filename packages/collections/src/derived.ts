@@ -1,165 +1,139 @@
 /**
- * Derived operations — free functions built on the typeclass interfaces.
+ * Functions for any collection that has the instance they ask for.
  */
 
 import type { Eq, Ord } from "@typesugar/std";
-import type {
-  IterableOnce,
-  Iterable,
-  Seq,
-  SetLike,
-  MapLike,
-  MutableSetLike,
-  MutableMapLike,
-} from "./typeclasses.js";
+import type { MapLike, Seq, SetLike } from "./typeclasses.js";
 
 // ============================================================================
-// From IterableOnce
+// Anything iterable
 // ============================================================================
 
-export function forEach<I, A>(i: I, f: (a: A) => void, IO: IterableOnce<I, A>): void {
-  IO.fold(i, undefined as void, (_, a) => f(a));
+/** The elements in `ord`'s order, as an array. Equal ones keep their order. */
+export function sorted<A>(xs: Iterable<A>, ord: Ord<A>): A[] {
+  return [...xs].sort((a, b) => ord.compare(a, b));
 }
 
-export function toArray<I, A>(i: I, IO: IterableOnce<I, A>): A[] {
-  return IO.fold<A[]>(i, [], (acc, a) => {
-    acc.push(a);
-    return acc;
-  });
-}
-
-export function find<I, A>(i: I, p: (a: A) => boolean, IO: IterableOnce<I, A>): A | undefined {
-  return IO.fold<A | undefined>(i, undefined, (acc, a) =>
-    acc !== undefined ? acc : p(a) ? a : undefined
-  );
-}
-
-export function exists<I, A>(i: I, p: (a: A) => boolean, IO: IterableOnce<I, A>): boolean {
-  return IO.fold(i, false, (acc, a) => acc || p(a));
-}
-
-export function forAll<I, A>(i: I, p: (a: A) => boolean, IO: IterableOnce<I, A>): boolean {
-  return IO.fold(i, true, (acc, a) => acc && p(a));
-}
-
-export function count<I, A>(i: I, IO: IterableOnce<I, A>): number {
-  return IO.fold(i, 0, (acc) => acc + 1);
-}
-
-export function sum(i: unknown, IO: IterableOnce<unknown, number>): number {
-  return IO.fold(i, 0, (acc, a) => acc + a);
-}
-
-// ============================================================================
-// From Seq
-// ============================================================================
-
-export function head<S, A>(s: S, SQ: Seq<S, A>): A | undefined {
-  return SQ.nth(s, 0);
-}
-
-export function last<S, A>(s: S, SQ: Seq<S, A>): A | undefined {
-  const len = SQ.length(s);
-  return len > 0 ? SQ.nth(s, len - 1) : undefined;
-}
-
-export function take<S, A>(s: S, n: number, SQ: Seq<S, A>): A[] {
-  const result: A[] = [];
-  const len = Math.min(n, SQ.length(s));
-  for (let i = 0; i < len; i++) result.push(SQ.nth(s, i)!);
-  return result;
-}
-
-export function drop<S, A>(s: S, n: number, SQ: Seq<S, A>): A[] {
-  const result: A[] = [];
-  const len = SQ.length(s);
-  for (let i = n; i < len; i++) result.push(SQ.nth(s, i)!);
-  return result;
-}
-
-export function sorted<S, A>(s: S, SQ: Seq<S, A>, ord: Ord<A>): A[] {
-  return toArray(s, SQ).sort((a, b) => ord.compare(a, b));
-}
-
-export function seqContains<S, A>(s: S, a: A, SQ: Seq<S, A>, eq: Eq<A>): boolean {
-  const len = SQ.length(s);
-  for (let i = 0; i < len; i++) {
-    if (eq.equals(SQ.nth(s, i)!, a)) return true;
-  }
+/** Whether an element equals `a`, by `eq`. */
+export function contains<A>(xs: Iterable<A>, a: A, eq: Eq<A>): boolean {
+  for (const x of xs) if (eq.equals(x, a)) return true;
   return false;
 }
 
 // ============================================================================
-// From SetLike
+// Sequences
 // ============================================================================
 
-export function union<S, K>(a: S, b: S, SL: SetLike<S, K>, MSL: MutableSetLike<S, K>): S {
-  const result = MSL.create();
-  for (const k of SL.iterator(a)) MSL.add(result, k);
-  for (const k of SL.iterator(b)) MSL.add(result, k);
+export function head<S, A>(s: S & Iterable<A>, SQ: Seq<S, A>): A | undefined {
+  return SQ.nth(s, 0);
+}
+
+export function last<S, A>(s: S & Iterable<A>, SQ: Seq<S, A>): A | undefined {
+  return SQ.nth(s, SQ.length(s) - 1);
+}
+
+/** The first `n` elements, or all if there are fewer. */
+export function take<S, A>(s: S & Iterable<A>, n: number, SQ: Seq<S, A>): A[] {
+  return slice(s, 0, Math.min(n, SQ.length(s)), SQ);
+}
+
+/** All but the first `n` elements. */
+export function drop<S, A>(s: S & Iterable<A>, n: number, SQ: Seq<S, A>): A[] {
+  return slice(s, Math.max(n, 0), SQ.length(s), SQ);
+}
+
+function slice<S, A>(s: S, from: number, to: number, SQ: Seq<S, A>): A[] {
+  const result: A[] = [];
+  for (let i = from; i < to; i++) result.push(SQ.nth(s, i) as A);
   return result;
 }
 
-export function intersection<S, K>(a: S, b: S, SL: SetLike<S, K>, MSL: MutableSetLike<S, K>): S {
-  const result = MSL.create();
-  for (const k of SL.iterator(a)) {
-    if (SL.has(b, k)) MSL.add(result, k);
-  }
+// ============================================================================
+// Sets
+// ============================================================================
+
+// The results are of `a`'s kind: with two `HashSet`s, `a`'s `Eq` and `Hash` decide.
+
+/** What is in `a`, in `b` or in both. */
+export function union<S, K>(a: S & Iterable<K>, b: NoInfer<S> & Iterable<K>, SL: SetLike<S, K>): S {
+  return SL.withItems(a, [...a, ...b]);
+}
+
+/** What is in both `a` and `b`. */
+export function intersection<S, K>(
+  a: S & Iterable<K>,
+  b: NoInfer<S> & Iterable<K>,
+  SL: SetLike<S, K>
+): S {
+  return SL.withItems(
+    a,
+    filter(a, (k) => SL.has(b, k))
+  );
+}
+
+/** What is in `a` and not in `b`. */
+export function difference<S, K>(
+  a: S & Iterable<K>,
+  b: NoInfer<S> & Iterable<K>,
+  SL: SetLike<S, K>
+): S {
+  return SL.withItems(
+    a,
+    filter(a, (k) => !SL.has(b, k))
+  );
+}
+
+// An array and not a generator, which takes more than twice as long.
+function filter<A>(xs: Iterable<A>, p: (a: A) => boolean): A[] {
+  const result: A[] = [];
+  for (const x of xs) if (p(x)) result.push(x);
   return result;
 }
 
-export function difference<S, K>(a: S, b: S, SL: SetLike<S, K>, MSL: MutableSetLike<S, K>): S {
-  const result = MSL.create();
-  for (const k of SL.iterator(a)) {
-    if (!SL.has(b, k)) MSL.add(result, k);
-  }
-  return result;
-}
-
-export function isSubsetOf<S, K>(a: S, b: S, SL: SetLike<S, K>): boolean {
-  for (const k of SL.iterator(a)) {
-    if (!SL.has(b, k)) return false;
-  }
+/** Whether all of `a` is in `b`. */
+export function isSubsetOf<S, K>(
+  a: S & Iterable<K>,
+  b: NoInfer<S> & Iterable<K>,
+  SL: SetLike<S, K>
+): boolean {
+  for (const k of a) if (!SL.has(b, k)) return false;
   return true;
 }
 
 // ============================================================================
-// From MapLike
+// Maps
 // ============================================================================
 
-export function getOrElse<M, K, V>(m: M, k: K, fallback: V, ML: MapLike<M, K, V>): V {
+/** The value for `k`, or `fallback` if `m` has no such key. */
+export function getOrElse<M, K, V>(
+  m: M & Iterable<readonly [K, V]>,
+  k: NoInfer<K>,
+  fallback: NoInfer<V>,
+  ML: MapLike<M, K, V>
+): V {
   const v = ML.get(m, k);
-  return v !== undefined ? v : ML.has(m, k) ? (v as V) : fallback;
+  return v !== undefined || ML.has(m, k) ? (v as V) : fallback;
 }
 
-export function mapValues<M, K, V, V2>(
-  m: M,
-  f: (v: V, k: K) => V2,
-  ML: MapLike<M, K, V>,
-  MML: MutableMapLike<M, K, V2>
+/** `m` with `f` applied to each value. */
+export function mapValues<M, K, V>(
+  m: M & Iterable<readonly [K, V]>,
+  f: (v: V, k: K) => NoInfer<V>,
+  ML: MapLike<M, K, V>
 ): M {
-  const result = MML.create();
-  for (const [k, v] of ML.iterator(m)) {
-    MML.set(result, k, f(v, k));
-  }
-  return result;
+  const entries: [K, V][] = [];
+  for (const [k, v] of m) entries.push([k, f(v, k)]);
+  return ML.withEntries(m, entries);
 }
 
+/** The entries of `m` that `p` accepts. */
 export function filterEntries<M, K, V>(
-  m: M,
+  m: M & Iterable<readonly [K, V]>,
   p: (k: K, v: V) => boolean,
-  ML: MapLike<M, K, V>,
-  MML: MutableMapLike<M, K, V>
+  ML: MapLike<M, K, V>
 ): M {
-  const result = MML.create();
-  for (const [k, v] of ML.iterator(m)) {
-    if (p(k, v)) MML.set(result, k, v);
-  }
-  return result;
-}
-
-export function mapEntries<M, K, V>(m: M, ML: MapLike<M, K, V>): [K, V][] {
-  const result: [K, V][] = [];
-  for (const entry of ML.iterator(m)) result.push(entry);
-  return result;
+  return ML.withEntries(
+    m,
+    filter(m, ([k, v]) => p(k, v))
+  );
 }

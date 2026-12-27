@@ -99,6 +99,13 @@ export class HashMap<K, V> {
     for (const { key, value } of this._entries) fn(value, key);
   }
 
+  /** A map with this one's `Eq` and `Hash` that holds `entries` instead. */
+  withEntries(entries: Iterable<readonly [K, V]>): HashMap<K, V> {
+    const result = new HashMap<K, V>(this._eq, this._hash);
+    for (const [k, v] of entries) result.set(k, v);
+    return result;
+  }
+
   getOrElse(k: K, fallback: V): V {
     const entry = this._find(k);
     return entry ? entry.value : fallback;

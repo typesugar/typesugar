@@ -2,9 +2,7 @@
 
 > 📖 **Full documentation:** [Package reference](https://typesugar.org/reference/packages). The microsite is the canonical reference; this README is a quickstart.
 
-> 🧊 **Frozen.** Fixes only; no new features are planned.
-
-> Collection typeclasses and hash-based data structures.
+> Typeclasses for sets, maps and sequences of any library, and `HashSet` and `HashMap`, which compare by content.
 
 ## Installation
 
@@ -19,13 +17,7 @@ to the constructor; for primitives, `@typesugar/std` exports them (`eqNumber`/`h
 `eqString`/`hashString`, ...), and `makeEq`/`makeHash` build them for your own types:
 
 ```typescript
-import {
-  HashSet,
-  union,
-  intersection,
-  hashSetLike,
-  hashMutableSetLike,
-} from "@typesugar/collections";
+import { HashSet, union, intersection, hashSetLike } from "@typesugar/collections";
 import { makeEq, makeHash } from "@typesugar/std";
 
 interface Point {
@@ -42,35 +34,40 @@ a.add({ x: 1, y: 2 }).add({ x: 2, y: 3 });
 const b = new HashSet<Point>(eqPoint, hashPoint);
 b.add({ x: 2, y: 3 }).add({ x: 3, y: 4 });
 
-// Set operations take the SetLike / MutableSetLike instances explicitly
-const SL = hashSetLike(eqPoint, hashPoint);
-const MSL = hashMutableSetLike(eqPoint, hashPoint);
-const u = union(a, b, SL, MSL); // {1,2}, {2,3}, {3,4}  (size 3)
-const i = intersection(a, b, SL, MSL); // {2,3}
+// The last argument is the SetLike instance. The result compares as `a` does
+const u = union(a, b, hashSetLike()); // {1,2}, {2,3}, {3,4}  (size 3)
+const i = intersection(a, b, hashSetLike()); // {2,3}
 ```
 
-Instances are not derived or filled in for you: the constructors and the derived
-operations take them as ordinary required parameters.
+With another library's sets, only the instance changes:
+
+```typescript
+import * as Immutable from "immutable";
+import { union } from "@typesugar/collections";
+import { immutableSetLike } from "@typesugar/collections/immutable";
+
+union(Immutable.Set([1, 2]), Immutable.Set([2, 3]), immutableSetLike()); // Set { 1, 2, 3 }
+```
+
+Instances are not derived or filled in for you: the constructors and the functions
+take them as ordinary required parameters.
 
 ---
 
-## Collection Typeclass Hierarchy
+## Typeclasses
 
 ```text
-IterableOnce<I, A>
-  └── Iterable<I, A>
-        ├── Seq<S, A>
-        ├── SetLike<S, K>  → PersistentSetLike / MutableSetLike
-        └── MapLike<M, K, V> → PersistentMapLike / MutableMapLike
+SetLike<S, K>               has, size, withItems
+  ├── PersistentSetLike     add, remove            give a new set
+  └── MutableSetLike        add, delete, clear     change this one
+MapLike<M, K, V>            get, has, size, withEntries
+  ├── PersistentMapLike     set, remove
+  └── MutableMapLike        set, delete, clear
+Seq<S, A>                   length, nth
 ```
 
-- **IterableOnce** — one-shot fold (non-HKT analog of Foldable). Methods: `fold(i, z, f)`
-- **Iterable** — re-traversable. Methods: `iterator(i)`
-- **Seq** — ordered, indexed. Methods: `length(s)`, `nth(s, index)`
-- **SetLike** — read-only set. Methods: `has(s, k)`, `size(s)`
-- **MapLike** — read-only map. Methods: `get(m, k)`, `has(m, k)`, `size(m)`, `keys(m)`, `values(m)`
-- **PersistentSetLike / PersistentMapLike** — immutable (`empty`, `add`/`set`, `remove`)
-- **MutableSetLike / MutableMapLike** — mutable (`create()`, `add`/`set`, `delete`, `clear`)
+- **How to walk a collection isn't in them.** TypeScript's own `Iterable<A>` says that, and native collections, Immutable.js's and Effect's all have it.
+- **`withItems(s, items)`** gives a set of the same kind as `s` that holds `items` instead. For a `HashSet` the kind includes its `Eq` and `Hash`. `withEntries` does the same for maps.
 
 ---
 
@@ -143,76 +140,79 @@ const eqPointNaN = makeEq<Point>(
 
 ## Instances
 
-| Type           | Typeclass                            |
-| -------------- | ------------------------------------ |
-| `Array<A>`     | `Seq<A[], A>`                        |
-| `Set<K>`       | `MutableSetLike<Set<K>, K>`          |
-| `Map<K,V>`     | `MutableMapLike<Map<K,V>, K, V>`     |
-| `HashSet<K>`   | `MutableSetLike<HashSet<K>, K>`      |
-| `HashMap<K,V>` | `MutableMapLike<HashMap<K,V>, K, V>` |
-| `string`       | `Seq<string, string>`                |
+| Type                                               | Instances                                            | From                               |
+| -------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- |
+| `A[]`, `readonly A[]`                              | `arraySeqOf()`, `readonlyArraySeqOf()`               | `@typesugar/collections`           |
+| `string`                                           | `stringSeq`, by UTF-16 code unit                     | `@typesugar/collections`           |
+| `Set<K>`                                           | `nativeSetLike()`, `nativeMutableSetLike()`          | `@typesugar/collections`           |
+| `ReadonlySet<K>`                                   | `readonlySetLike()`                                  | `@typesugar/collections`           |
+| `Map<K, V>`                                        | `nativeMapLike()`, `nativeMutableMapLike()`          | `@typesugar/collections`           |
+| `ReadonlyMap<K, V>`                                | `readonlyMapLike()`                                  | `@typesugar/collections`           |
+| `HashSet<K>`                                       | `hashSetLike()`, `hashMutableSetLike()`              | `@typesugar/collections`           |
+| `HashMap<K, V>`                                    | `hashMapLike()`, `hashMutableMapLike()`              | `@typesugar/collections`           |
+| [Immutable.js](https://immutable-js.com) `List<A>` | `listSeq()`                                          | `@typesugar/collections/immutable` |
+| `Set<K>`                                           | `immutableSetLike()`, `immutablePersistentSetLike()` | `@typesugar/collections/immutable` |
+| `OrderedSet<K>`                                    | `orderedSetLike()`, `orderedPersistentSetLike()`     | `@typesugar/collections/immutable` |
+| `Map<K, V>`                                        | `immutableMapLike()`, `immutablePersistentMapLike()` | `@typesugar/collections/immutable` |
+| `OrderedMap<K, V>`                                 | `orderedMapLike()`, `orderedPersistentMapLike()`     | `@typesugar/collections/immutable` |
 
-Instance factories: `arraySeqOf<A>()`, `nativeMutableSetLike<K>()`, `nativeMutableMapLike<K,V>()`, `hashMutableSetLike(eq, hash)`, `hashMutableMapLike(eq, hash)`.
+`immutable` is an optional peer dependency: install version 5 to use that entry.
+
+An instance for another library is an object with the methods above. This one is for Effect's `HashSet`:
+
+```typescript
+import { HashSet } from "effect";
+import type { PersistentSetLike } from "@typesugar/collections";
+
+const effectSetLike: PersistentSetLike<HashSet.HashSet<string>, string> = {
+  has: HashSet.has,
+  size: HashSet.size,
+  withItems: (_s, items) => HashSet.fromIterable(items),
+  add: HashSet.add,
+  remove: HashSet.remove,
+};
+```
 
 ---
 
-## Derived Operations
+## Functions
 
-Free functions built on the typeclass interfaces. Each takes its typeclass instances as trailing parameters.
+| Function                                                            | For          | Gives                                            |
+| ------------------------------------------------------------------- | ------------ | ------------------------------------------------ |
+| `sorted(xs, ord)`                                                   | Any iterable | An array                                         |
+| `contains(xs, a, eq)`                                               | Any iterable | `boolean`                                        |
+| `head(s, SQ)`, `last(s, SQ)`                                        | `Seq`        | An element, or `undefined`                       |
+| `take(s, n, SQ)`, `drop(s, n, SQ)`                                  | `Seq`        | An array                                         |
+| `union(a, b, SL)`, `intersection(a, b, SL)`, `difference(a, b, SL)` | `SetLike`    | A set of `a`'s kind                              |
+| `isSubsetOf(a, b, SL)`                                              | `SetLike`    | `boolean`                                        |
+| `getOrElse(m, k, fallback, ML)`                                     | `MapLike`    | The value, or `fallback` if there is no such key |
+| `mapValues(m, f, ML)`, `filterEntries(m, p, ML)`                    | `MapLike`    | A map of `m`'s kind                              |
 
-| Operation       | From         | Signature                      |
-| --------------- | ------------ | ------------------------------ |
-| `forEach`       | IterableOnce | `forEach(items, f, IO)`        |
-| `toArray`       | IterableOnce | `toArray(items, IO)`           |
-| `find`          | IterableOnce | `find(items, pred, IO)`        |
-| `exists`        | IterableOnce | `exists(items, pred, IO)`      |
-| `forAll`        | IterableOnce | `forAll(items, pred, IO)`      |
-| `count`         | IterableOnce | `count(items, IO)`             |
-| `sum`           | IterableOnce | `sum(nums, IO)`                |
-| `head`          | Seq          | `head(seq, SQ)`                |
-| `last`          | Seq          | `last(seq, SQ)`                |
-| `take`          | Seq          | `take(seq, n, SQ)`             |
-| `drop`          | Seq          | `drop(seq, n, SQ)`             |
-| `sorted`        | Seq          | `sorted(seq, SQ, ord)`         |
-| `seqContains`   | Seq          | `seqContains(seq, x, SQ, eq)`  |
-| `union`         | SetLike      | `union(a, b, SL, MSL)`         |
-| `intersection`  | SetLike      | `intersection(a, b, SL, MSL)`  |
-| `difference`    | SetLike      | `difference(a, b, SL, MSL)`    |
-| `isSubsetOf`    | SetLike      | `isSubsetOf(a, b, SL)`         |
-| `getOrElse`     | MapLike      | `getOrElse(m, k, def, ML)`     |
-| `mapValues`     | MapLike      | `mapValues(m, f, ML, MML)`     |
-| `filterEntries` | MapLike      | `filterEntries(m, p, ML, MML)` |
-| `mapEntries`    | MapLike      | `mapEntries(m, ML)`            |
+For the rest, use JavaScript: `for (const x of xs)`, `[...xs]`, `[...xs].find(p)`.
 
 ---
 
 ## Generic Code
 
-For generic code, take the instances as parameters and build a `MutableSetLike`/`MutableMapLike` backed by `HashSet`/`HashMap` with `mutableSetFor` and `mutableMapFor`:
+A function of your own takes the instance as a parameter. Write the iterable into the collection's type, `M & Iterable<readonly [K, V]>` or `S & Iterable<K>`, and TypeScript knows `K` and `V` from the argument:
 
 ```typescript
-import { mutableSetFor, type Eq, type Hash } from "@typesugar/collections";
+import { HashMap, hashMutableMapLike, type MutableMapLike } from "@typesugar/collections";
 
-function dedup<K>(items: K[], eq: Eq<K>, hash: Hash<K>): K[] {
-  const setInstance = mutableSetFor(eq, hash);
-  const seen = setInstance.create();
-  return items.filter((k) => {
-    if (setInstance.has(seen, k)) return false;
-    setInstance.add(seen, k);
-    return true;
-  });
+function memoize<M, K, V>(
+  f: (k: K) => V,
+  cache: M & Iterable<readonly [K, V]>,
+  ML: MutableMapLike<M, K, V>
+): (k: K) => V {
+  return (k) => {
+    if (!ML.has(cache, k)) ML.set(cache, k, f(k));
+    return ML.get(cache, k) as V;
+  };
 }
 
-const unique = dedup(
-  [
-    { x: 1, y: 2 },
-    { x: 1, y: 2 },
-    { x: 3, y: 4 },
-  ],
-  eqPoint,
-  hashPoint
-);
-// → [{ x: 1, y: 2 }, { x: 3, y: 4 }]
+// By content: two equal points are calculated once. With a native Map they aren't.
+const cache = new HashMap<Point, number>(eqPoint, hashPoint);
+const norm = memoize((p: Point) => Math.hypot(p.x, p.y), cache, hashMutableMapLike());
 ```
 
 ---
@@ -221,47 +221,6 @@ const unique = dedup(
 
 - **@typesugar/std** — provides `Eq`, `Hash` and `Ord`, the primitive instances (`eqNumber`, `hashString`, ...) and the builders `makeEq`, `makeHash`, `hashBy`.
 - **@typesugar/graph** — Generic algorithms (`topoSortG`, `dijkstraWithG`, `sccG`) use `HashSet` and `HashMap` internally for visited sets and distance maps.
-
----
-
-## API Quick Reference
-
-### Types
-
-| Type                      | Description      |
-| ------------------------- | ---------------- |
-| `IterableOnce<I, A>`      | One-shot fold    |
-| `Iterable<I, A>`          | Re-traversable   |
-| `Seq<S, A>`               | Ordered, indexed |
-| `SetLike<S, K>`           | Read-only set    |
-| `MapLike<M, K, V>`        | Read-only map    |
-| `MutableSetLike<S, K>`    | Mutable set      |
-| `MutableMapLike<M, K, V>` | Mutable map      |
-
-### Data Structures
-
-| Type           | Constructor                  | Notes                                               |
-| -------------- | ---------------------------- | --------------------------------------------------- |
-| `HashSet<K>`   | `new HashSet<K>(eq, hash)`   | API mirrors native `Set`.                           |
-| `HashMap<K,V>` | `new HashMap<K,V>(eq, hash)` | API mirrors native `Map`. `getOrElse(k, fallback)`. |
-
-### Instance Factories
-
-Instances for the typeclass-based derived operations:
-
-| Factory                        | Produces                             |
-| ------------------------------ | ------------------------------------ |
-| `arraySeqOf<A>()`              | `Seq<A[], A>`                        |
-| `nativeSetLike<K>()`           | `SetLike<Set<K>, K>`                 |
-| `nativeMutableSetLike<K>()`    | `MutableSetLike<Set<K>, K>`          |
-| `nativeMapLike<K,V>()`         | `MapLike<Map<K,V>, K, V>`            |
-| `nativeMutableMapLike<K,V>()`  | `MutableMapLike<Map<K,V>, K, V>`     |
-| `hashSetLike(eq, hash)`        | `SetLike<HashSet<K>, K>`             |
-| `hashMutableSetLike(eq, hash)` | `MutableSetLike<HashSet<K>, K>`      |
-| `hashMapLike(eq, hash)`        | `MapLike<HashMap<K,V>, K, V>`        |
-| `hashMutableMapLike(eq, hash)` | `MutableMapLike<HashMap<K,V>, K, V>` |
-| `mutableSetFor(eq, hash)`      | `MutableSetLike<HashSet<K>, K>`      |
-| `mutableMapFor(eq, hash)`      | `MutableMapLike<HashMap<K,V>, K, V>` |
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 
