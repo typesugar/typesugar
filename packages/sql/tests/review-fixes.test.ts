@@ -492,8 +492,6 @@ describe("SQL-7: missing columns are not decoded as 'undefined' / NaN", () => {
     expect(Get.string.get(undefined)).toBeNull();
     expect(Get.number.get(undefined)).toBeNull();
     expect(Get.number.get("abc")).toBeNull();
-    expect(Meta.string.get(undefined)).toBeNull();
-    expect(Meta.number.get("abc")).toBeNull();
   });
 
   it("Read.make reports a missing column instead of decoding garbage", () => {
@@ -510,7 +508,6 @@ describe("SQL-17: arrays keep positions; int8 strings don't lose precision", () 
   it("Get.array", () => {
     expect(() => Get.array(Get.number).get([1, null, 3])).toThrow(/NULL element at index 1/);
     expect(Get.array(Get.nullable(Get.number)).get([1, null, 3])).toEqual([1, null, 3]);
-    expect(Meta.array(Meta.nullable(Meta.number)).get([1, null, 3])).toEqual([1, null, 3]);
   });
 
   it("Get.number rejects unsafe integer strings; Get.bigint reads them", () => {

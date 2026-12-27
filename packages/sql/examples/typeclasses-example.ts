@@ -349,8 +349,8 @@ console.log("\n=== Implicit Resolution ===");
 
 // The transformer replaces `summon<Read<User>>()` with the instance that is in
 // scope: `ReadUser` of section 4, which has an `@impl` tag. If there is none, it
-// is a compile error. What `@derive(Read)` writes has no tag yet: use it by its
-// name, `ReadUser`.
+// is a compile error. What `@derive(Read)` writes for `Post` has no tag: use
+// `ReadPost` by its name.
 const summonedReader = summon<Read<User>>();
 console.log("Summoned Read<User>:", summonedReader ? "Found!" : "Not found");
 console.log("Summoned Read<User>.columns:", summonedReader?.columns);

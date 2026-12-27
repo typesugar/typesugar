@@ -481,15 +481,11 @@ interface Put<A> {
 ```typescript
 import { Meta } from "@typesugar/sql";
 
-// Meta<A> combines Get<A> and Put<A> for bidirectional mapping
-interface Meta<A> {
-  readonly get: (value: unknown) => A | null;
-  readonly unsafeGet: (value: unknown) => A;
-  readonly put: (value: A) => unknown;
-  readonly sqlTypes: readonly SqlTypeName[];
-  readonly sqlType: SqlTypeName;
-}
+// Meta<A> reads and writes a column
+interface Meta<A> extends Get<A>, Put<A> {}
 ```
+
+You can pass a `Meta` wherever a `Get` or a `Put` is asked for.
 
 ### Built-in Primitive Instances
 
@@ -523,9 +519,11 @@ Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
 
-With the transformer, `summon<Get<string>>()` and a parameter `get: Get<A> = implicit()` find the instance: one each for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`. `int`, `dateOnly`, `uuid` and `json` aren't found, because each is a second reading of a type. Pass those by hand.
+With the transformer, `summon<Get<string>>()` and a parameter `get: Get<A> = implicit()` find the instance: one each for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`. Some instances have to be passed or named:
 
-A `Meta` is a `Get` and a `Put`, so you can pass one for either.
+- **`int`, `dateOnly`, `uuid` and `json`** aren't found. The first three are a second instance for their type, and `json` is for `unknown`.
+- **An instance of your own for one of the six types.** A file that imports `Get` has `Get.string` as an instance it imports by name. Yours for `string` comes first only if the file declares it. Imported by name, it is TS9052, two instances for one type; from `import "./mine.js"`, `Get.string` is used without a message.
+- **A `Buffer`.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, and the instance is for `Buffer`. Write the type at the call: `bind<Buffer>(Buffer.from("a"))`.
 
 ### Get/Put Combinators
 

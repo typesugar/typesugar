@@ -73,7 +73,6 @@ interface User {
 
 // @derive(Meta) generates UserMeta (a Read<User> & Write<User>), roughly:
 // const UserMeta: Read<User> & Write<User> = {
-//   _tag: "Meta",
 //   columns: ["id", "name", "email", "is_active", "created_at", "updated_at"],
 //
 //   read: (row: SqlRow): User | null => ({
@@ -110,7 +109,6 @@ interface AuditLog {
 
 // @derive(Meta) generates AuditLogMeta the same way:
 // const AuditLogMeta: Read<AuditLog> & Write<AuditLog> = {
-//   _tag: "Meta",
 //   columns: ["id", "user_id", "action", "timestamp"],
 //
 //   read: (row: SqlRow): AuditLog | null => ({

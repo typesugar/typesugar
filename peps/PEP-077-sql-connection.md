@@ -237,13 +237,15 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 ## `Get`, `Put` and `Meta`
 
-`summon<Get<string>>()` is TS9001 today. The documented instances (`Get.string`, `Meta.date`) have no `@impl` tag, and the ten tagged ones are for an older copy of the typeclasses in `meta.ts`.
+Before Wave 4, `summon<Get<string>>()` was TS9001. The documented instances (`Get.string`, `Meta.date`) had no `@impl` tag, and the ten tagged ones were for an older copy of the typeclasses.
 
-**The tags go on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `Get.int`, `Get.uuid`, `Get.dateOnly` and `Get.json` stay without one, because each is a second instance for a type. This waits for #332: `main` also counts an untagged constant, and calls `number` ambiguous.
+**The tags are on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `int`, `dateOnly` and `uuid` have none, because each is a second instance for its type, and nor has `json`, which is for `unknown`.
 
-**A `Meta` becomes a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. Until now the types only differed in `_tag`. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
+**They count as imported by name in a file that imports `Get`**, because they are members of its namespace. So one of the user's own, brought in by an import without names, loses to `Get.string` without a message. PEP-073 puts the declaring package's instances last; a typeclass's own namespace should be among those. That is for the engine, and the guide names the limit until then.
 
-**`@derive(Read)` then takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope. **What it writes is then found, too**: `ReadUser` has no `@impl` tag, and `summon<Read<User>>()` is TS9001, also in the file with the `@derive`.
+**A `Meta` is a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. The types only differed in `_tag`, which nothing read, so the six typeclasses no longer have it. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
+
+**In Wave 5, `@derive(Read)` takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope. **What it writes is then found, too**: `ReadUser` has no `@impl` tag, and `summon<Read<User>>()` is TS9001, also in the file with the `@derive`.
 
 ### The second API goes
 
@@ -267,7 +269,7 @@ No guide or README named any of them. The two copies had already drifted: `Meta.
 | 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                                                         |
 | 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
 | 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                               | S    | #332                                                           |
-| 5    | `@derive` takes a field of any type with an instance                                                                                                                                | M    | PEP-076, Waves 2 and 3                                         |
+| 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                   | M    | PEP-076, Waves 2 and 3                                         |
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 

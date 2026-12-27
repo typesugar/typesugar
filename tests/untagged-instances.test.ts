@@ -42,13 +42,11 @@ const PASSED_ONLY: Reasons = {
 };
 
 /** The same, for the members of a namespace, which only the built packages show. */
-const PASSED_ONLY_IN_BUILDS: Reasons = Object.fromEntries(
-  ["Get", "Put", "Meta"].flatMap((typeclass) =>
-    ["int", "dateOnly", "uuid", "json"].map((name) => [
-      `sql#${typeclass}.${name}`,
-      "another reading of a type that has an instance, or one for `unknown`",
-    ])
-  )
+const PASSED_ONLY_IN_BUILDS: Reasons = each(
+  "sql",
+  "Get.int Get.dateOnly Get.uuid Get.json Put.int Put.dateOnly Put.uuid Put.json " +
+    "Meta.int Meta.dateOnly Meta.uuid Meta.json",
+  "a second instance for its type, or one for `unknown`"
 );
 
 /** Types of ours with one type argument that aren't typeclasses. */
@@ -128,8 +126,6 @@ interface Found {
   tagged: boolean;
   /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
   imports: string[];
-  /** The name that the typeclass's package exports it under. */
-  importedAs: string;
 }
 
 interface Sources {
@@ -198,13 +194,10 @@ function longTags({ program, files }: Sources): { id: string; answer: TagAgreeme
 function instanceConstants({ program, files }: Sources): Found[] {
   const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
-  /** The name that the package `dir` exports `is` under. */
-  const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
+  const doesExport = (dir: string, name: string): boolean => {
     const index = program.getSourceFile(path.join(root, "packages", dir, "src/index.ts"));
     const module = index && checker.getSymbolAtLocation(index);
-    return (module ? checker.getExportsOfModule(module) : []).find((e) =>
-      is(e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e)
-    )?.name;
+    return !!module && checker.getExportsOfModule(module).some((e) => e.name === name);
   };
 
   return files.flatMap((file) =>
@@ -221,12 +214,9 @@ function instanceConstants({ program, files }: Sources): Found[] {
           return [];
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
-        const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
         const [argument] = forTypeString.split("<");
         // fp has instances for type-system's `ArrayF`.
-        const owner = [from, "type-system"].find((dir) =>
-          exportedName(dir, ({ name }) => name === argument)
-        );
+        const owner = [from, "type-system"].find((dir) => doesExport(dir, argument));
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
@@ -236,9 +226,8 @@ function instanceConstants({ program, files }: Sources): Found[] {
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
-          importedAs,
           imports: [
-            `import type { ${importedAs} } from "@typesugar/${home}";`,
+            `import type { ${typeclassName} } from "@typesugar/${home}";`,
             ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
           ],
         };
@@ -249,10 +238,10 @@ function instanceConstants({ program, files }: Sources): Found[] {
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
   // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, argument }: Found) =>
+  const type = ({ name, typeclass, argument }: Found) =>
     argument.startsWith("_")
-      ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${argument}>`;
+      ? `${typeclass}<typeof import("${pkg}").${name} extends ${typeclass}<infer F> ? F : never>`
+      : `${typeclass}<${argument}>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -267,7 +256,7 @@ function summoned(pkg: string, constants: readonly Found[]) {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
       skipLibCheck: true,
-      types: ["node"], // sql has an instance for Buffer
+      types: [],
     },
     [file],
     {
@@ -410,6 +399,8 @@ describe("the instances that typesugar's packages declare", () => {
     expect(new Set(missing.map(({ id, argument }) => `${id}: ${argument}`)), HOW).toEqual(
       new Set()
     );
+    const untagged = new Set(built.filter(({ tagged }) => !tagged).map(({ id }) => id));
+    expect(Object.keys(PASSED_ONLY_IN_BUILDS).filter((id) => !untagged.has(id))).toEqual([]);
     const types = new Set(built.map(({ typeclass }) => typeclass));
     expect(Object.keys(NOT_TYPECLASSES_IN_BUILDS).filter((type) => !types.has(type))).toEqual([]);
   });

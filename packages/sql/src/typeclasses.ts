@@ -50,9 +50,9 @@
  * @module
  */
 
-// Note: specialize integration (registerInstanceMethods) is handled by the
-// derive macros at compile time. The primitive instances are registered
-// by their `@impl` tags.
+// `Get`, `Put` and `Meta` each have one instance per type with an `@impl` tag, which `summon` and
+// `= implicit()` find. `int`, `dateOnly` and `uuid` would be a second one for their type, and `json`
+// is for `unknown`: those are passed by hand.
 
 // ============================================================================
 // SQL Types
@@ -112,7 +112,6 @@ export type SqlTypeName =
  */
 export interface Get<A> {
   /** `"Meta"` for a {@link Meta}, which is a `Get` too. */
-  readonly _tag: "Get" | "Meta";
   /** Read a value from a column, returning null if the value is null */
   readonly get: (value: unknown) => A | null;
   /** Read a value, throwing if null */
@@ -130,7 +129,6 @@ function makeGet<A>(
   // decoder, which would turn it into "undefined" / NaN (SQL-7).
   const decode = (value: unknown): A | null => rawDecode(value === undefined ? null : value);
   return {
-    _tag: "Get",
     get: decode,
     unsafeGet: (value: unknown): A => {
       const result = decode(value);
@@ -181,10 +179,7 @@ function decodeNumber(v: unknown): number | null {
  * error otherwise; a non-NULL element the element Get can't decode is an error.
  * Elements are never silently dropped.
  */
-function decodeArray<A>(
-  v: unknown,
-  element: { get: (value: unknown) => A | null; sqlTypes: readonly string[] }
-): A[] | null {
+function decodeArray<A>(v: unknown, element: Get<A>): A[] | null {
   if (v === null || v === undefined) return null;
   if (!Array.isArray(v)) return null;
   const allowsNull = element.sqlTypes.includes("NULL");
@@ -220,7 +215,6 @@ export namespace Get {
   /** Make a Get nullable — handle SQL NULL explicitly. */
   export function nullable<A>(ga: Get<A>): Get<A | null> {
     return {
-      _tag: "Get",
       get: (v: unknown) => (v == null ? null : ga.get(v)),
       // NULL is a value here; anything else must still decode.
       unsafeGet: (v: unknown) => (v == null ? null : ga.unsafeGet(v)),
@@ -236,7 +230,6 @@ export namespace Get {
     );
   }
 
-  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
   /** @impl */
   export const string: Get<string> = makeGet(
     (v: unknown) => (typeof v === "string" ? v : v === null ? null : String(v)),
@@ -395,7 +388,6 @@ export namespace Get {
  */
 export interface Put<A> {
   /** `"Meta"` for a {@link Meta}, which is a `Put` too. */
-  readonly _tag: "Put" | "Meta";
   /** Convert a value to its SQL representation */
   readonly put: (value: A) => unknown;
   /** The SQL type this Put writes to */
@@ -405,7 +397,6 @@ export interface Put<A> {
 // Helper function to create Put instances (defined before companion to avoid circular reference)
 function makePut<A>(encode: (value: A) => unknown, sqlType: SqlTypeName): Put<A> {
   return {
-    _tag: "Put",
     put: encode,
     sqlType,
   };
@@ -446,7 +437,6 @@ export namespace Put {
     return makePut((v: A | undefined) => (v === undefined ? null : pa.put(v)), pa.sqlType);
   }
 
-  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
   /** @impl */
   export const string: Put<string> = makePut((v: string) => v, "TEXT");
   /** @impl */
@@ -497,14 +487,11 @@ export namespace Put {
  * );
  * ```
  */
-export interface Meta<A> extends Get<A>, Put<A> {
-  readonly _tag: "Meta";
-}
+export interface Meta<A> extends Get<A>, Put<A> {}
 
 // Helper function to create Meta instances (defined before companion to avoid circular reference)
 function metaFromGetPut<A>(get: Get<A>, put: Put<A>): Meta<A> {
   return {
-    _tag: "Meta",
     get: get.get,
     unsafeGet: get.unsafeGet,
     sqlTypes: get.sqlTypes,
@@ -550,7 +537,6 @@ export namespace Meta {
     return metaFromGetPut(Get.array(element), Put.array(element));
   }
 
-  // One per type has the tag, for `summon` and `= implicit()`. The others are passed by hand.
   /** @impl */
   export const string: Meta<string> = metaFromGetPut(Get.string, Put.string);
   /** @impl */
@@ -607,7 +593,6 @@ export namespace Meta {
  */
 export interface Read<A> {
   /** `"Codec"` for a {@link Codec}, which is a `Read` too. */
-  readonly _tag: "Read" | "Codec";
   /** Read a row, returning null if any required field is missing */
   readonly read: (row: SqlRow) => A | null;
   /** Read a row, throwing on missing fields */
@@ -655,7 +640,6 @@ export namespace Read {
     const columns = mappings.map((m) => m.column);
 
     return {
-      _tag: "Read",
       columns,
       read: (row: SqlRow): A | null => {
         const fields: Record<string, unknown> = {};
@@ -687,7 +671,6 @@ export namespace Read {
    */
   export function column<A>(name: string, get: Get<A>): Read<A> {
     return {
-      _tag: "Read",
       columns: [name],
       read: (row) => get.get(row[name]),
       unsafeRead: (row) => get.unsafeGet(row[name]),
@@ -699,7 +682,6 @@ export namespace Read {
    */
   export function map<A, B>(ra: Read<A>, f: (a: A) => B): Read<B> {
     return {
-      _tag: "Read",
       columns: ra.columns,
       read: (row) => {
         const a = ra.read(row);
@@ -714,7 +696,6 @@ export namespace Read {
    */
   export function product<A, B>(ra: Read<A>, rb: Read<B>): Read<[A, B]> {
     return {
-      _tag: "Read",
       columns: [...ra.columns, ...rb.columns],
       read: (row) => {
         const a = ra.read(row);
@@ -733,7 +714,6 @@ export namespace Read {
   ): Read<{ [K in keyof T]: T[K] extends Read<infer A> ? A : never }> {
     type Result = { [K in keyof T]: T[K] extends Read<infer A> ? A : never };
     return {
-      _tag: "Read",
       columns: reads.flatMap((r) => r.columns),
       read: (row) => {
         const results: unknown[] = [];
@@ -753,7 +733,6 @@ export namespace Read {
    */
   export function optional<A>(ra: Read<A>): Read<A | undefined> {
     return {
-      _tag: "Read",
       columns: ra.columns,
       read: (row) => ra.read(row) ?? undefined,
       unsafeRead: (row) => ra.read(row) ?? undefined,
@@ -765,12 +744,11 @@ export namespace Read {
    *
    * @impl
    */
-  export const unit = {
-    _tag: "Read",
+  export const unit: Read<void> = {
     columns: [],
     read: () => undefined,
     unsafeRead: () => undefined,
-  } as Read<void>;
+  };
 }
 
 // ============================================================================
@@ -798,7 +776,6 @@ export namespace Read {
  */
 export interface Write<A> {
   /** `"Codec"` for a {@link Codec}, which is a `Write` too. */
-  readonly _tag: "Write" | "Codec";
   /** Convert a value to an array of SQL parameters in column order */
   readonly write: (value: A) => readonly unknown[];
   /** The column names in parameter order */
@@ -830,7 +807,6 @@ export namespace Write {
       throw new Error(`Write.make: ${columns.length} columns but ${fields.length} fields`);
     }
     return {
-      _tag: "Write",
       columns,
       ...(fields ? { fields } : {}),
       extractors,
@@ -843,7 +819,6 @@ export namespace Write {
    */
   export function column<A>(name: string, put: Put<A>): Write<A> {
     return {
-      _tag: "Write",
       columns: [name],
       write: (value) => [put.put(value)],
     };
@@ -854,7 +829,6 @@ export namespace Write {
    */
   export function contramap<A, B>(wa: Write<A>, f: (b: B) => A): Write<B> {
     return {
-      _tag: "Write",
       columns: wa.columns,
       write: (b) => wa.write(f(b)),
     };
@@ -865,7 +839,6 @@ export namespace Write {
    */
   export function product<A, B>(wa: Write<A>, wb: Write<B>): Write<[A, B]> {
     return {
-      _tag: "Write",
       columns: [...wa.columns, ...wb.columns],
       write: ([a, b]) => [...wa.write(a), ...wb.write(b)],
     };
@@ -881,7 +854,6 @@ export namespace Write {
     // Write is contravariant, so `Write<User>` is not a `Write<unknown>`.
     const ws = writes as readonly Write<unknown>[];
     return {
-      _tag: "Write",
       columns: ws.flatMap((w) => w.columns),
       write: (values: T) => ws.flatMap((w, i) => w.write(values[i])),
     };
@@ -892,11 +864,10 @@ export namespace Write {
    *
    * @impl
    */
-  export const unit = {
-    _tag: "Write",
+  export const unit: Write<void> = {
     columns: [],
     write: () => [],
-  } as Write<void>;
+  };
 }
 
 // ============================================================================
@@ -908,9 +879,7 @@ export namespace Write {
  *
  * This is the row-level equivalent of Meta.
  */
-export interface Codec<A> extends Read<A>, Write<A> {
-  readonly _tag: "Codec";
-}
+export interface Codec<A> extends Read<A>, Write<A> {}
 
 /** Codec typeclass companion */
 export namespace Codec {
@@ -919,7 +888,6 @@ export namespace Codec {
    */
   export function fromReadWrite<A>(read: Read<A>, write: Write<A>): Codec<A> {
     return {
-      _tag: "Codec",
       read: read.read,
       unsafeRead: read.unsafeRead,
       columns: read.columns,

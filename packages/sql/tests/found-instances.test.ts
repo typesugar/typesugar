@@ -10,8 +10,7 @@ import * as nodeEntry from "../src/drivers/node-sqlite.js";
 import * as pgliteEntry from "../src/drivers/pglite.js";
 import * as kyselyEntry from "../src/query-builders/kysely.js";
 import * as drizzleEntry from "../src/query-builders/drizzle.js";
-import { Meta, Put, Read, Write } from "../src/index.js";
-import { expand, expandAndRun } from "./expand-helper.js";
+import { expand, expandAndRun, typecheck } from "./expand-helper.js";
 
 const modules = {
   "node:sqlite": process.getBuiltinModule("node:sqlite"),
@@ -146,6 +145,19 @@ describe("the instances for a column's type", () => {
     expect(code).toContain(`[${instances.join(", ")}]`);
   });
 
+  it("come after one of the file's own", () => {
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import { Get } from "@typesugar/sql";
+       /** @impl */
+       const trimmed: Get<string> = Get.map(Get.string, (text) => text.trim());
+       export const found = summon<Get<string>>();`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("found = trimmed");
+  });
+
   it("are found for no value: Read<void> and Write<void>", () => {
     const { code, errors } = expand(
       `import { summon } from "typesugar";
@@ -157,10 +169,30 @@ describe("the instances for a column's type", () => {
     expect(code).toContain("[Read.unit, Write.unit]");
   });
 
-  it("can be a Meta where a Get or a Put is asked for", () => {
-    const both = Meta.make((v) => (v === null ? null : BigInt(v as string)), String, "NUMERIC");
-    expect(Read.column("price", both).read({ price: "12" })).toBe(12n);
-    expect(Write.column("price", Put.nullable(both)).write(null)).toEqual([null]);
+  it("are found for a Buffer value where the call says `Buffer`, not its type", () => {
+    const bound = (call: string) =>
+      expand(
+        `import { implicit } from "typesugar";
+         import { Put } from "@typesugar/sql";
+         const bind = <A,>(a: A, put: Put<A> = implicit()) => put.put(a);
+         export const bytes = ${call};`,
+        { strict: true }
+      );
+    const said = bound(`bind<Buffer>(Buffer.from("a"))`);
+    expect(said.errors).toEqual([]);
+    expect(said.code).toContain(`bind<Buffer>(Buffer.from("a"), Put.buffer)`);
+    // `Buffer.from` gives a `Buffer<ArrayBuffer>`.
+    expect(bound(`bind(Buffer.from("a"))`).errors.join()).toContain("Put<Buffer<ArrayBuffer>>");
+  });
+
+  it("a Meta is a Get and a Put, and a Codec a Read and a Write", () => {
+    expect(
+      typecheck(`
+        import type { Codec, Get, Meta, Put, Read, Write } from "../src/index.js";
+        export const column = (m: Meta<Date>): [Get<Date>, Put<Date>] => [m, m];
+        export const row = (c: Codec<Date>): [Read<Date>, Write<Date>] => [c, c];
+      `)
+    ).toEqual([]);
   });
 });
 
