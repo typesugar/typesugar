@@ -47,6 +47,8 @@ in `fixes` before you apply it.
 | TS9054                                           | The code uses another instance than with typesugar 0.5                                         | The warning's help: change it, or keep it  |
 | TS9009                                           | `summon` or `implicit()` derived an instance in place, which is deprecated                     | Declare it with `derived<…>()`             |
 
+<!-- remove-in 0.7.0: the row of TS9054 -->
+
 ## Set-up
 
 One of these runs the transformer, and has to stay:
