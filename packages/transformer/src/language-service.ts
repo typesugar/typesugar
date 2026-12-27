@@ -97,8 +97,8 @@ interface TransformCacheEntry {
   from: TransformResult;
   /** For a failed result: `endedOtherwise` when it was last tried. */
   otherEnds: number;
-  /** `rootChanges` when the pipeline was last asked for it. */
-  roots: number;
+  /** `changesForAll` when the pipeline was last asked for it. */
+  changesForAll: number;
   version: string;
   /**
    * Versions of the file's dependencies when it was transformed (see
@@ -522,10 +522,13 @@ function init(modules: { typescript: typeof ts }) {
     const endedOtherwise = (failure: string | undefined): number =>
       failure === undefined ? 0 : transforms - (failures.get(failure) ?? 0);
     /**
-     * How often the project's list of files has changed. A new file can declare a global, which files
-     * that don't import it use. The pipeline knows whether a result still holds, so it is asked.
+     * How often something has changed that files may rest on without importing it: the project's list
+     * of files, which of them declare globals, or what is installed. The pipeline knows whether a
+     * result still holds, so it is asked.
      */
-    let rootChanges = 0;
+    let changesForAll = 0;
+    /** The pipeline's `getCacheKey()` at the last count. */
+    let keyForAll: string | undefined;
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -587,6 +590,9 @@ function init(modules: { typescript: typeof ts }) {
           },
         };
         pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
+        for (const fileName of fileNames) {
+          reported.set(path.normalize(fileName), boundGetScriptVersion(fileName) ?? "");
+        }
       }
       return pipeline;
     }
@@ -744,7 +750,7 @@ function init(modules: { typescript: typeof ts }) {
         }
         if (
           isCurrent &&
-          cached.roots === rootChanges &&
+          cached.changesForAll === changesForAll &&
           cached.otherEnds === endedOtherwise(cached.result.failed)
         ) {
           return cached.result;
@@ -767,7 +773,7 @@ function init(modules: { typescript: typeof ts }) {
         // Tried again already, in this state of the project.
         if (cached && isCurrent && cached.from === from) {
           cached.otherEnds = endedOtherwise(from.failed);
-          cached.roots = rootChanges;
+          cached.changesForAll = changesForAll;
           return cached.result;
         }
         const result = editorView(from);
@@ -809,7 +815,7 @@ function init(modules: { typescript: typeof ts }) {
           result,
           from,
           otherEnds: endedOtherwise(from.failed),
-          roots: rootChanges,
+          changesForAll,
           version: currentVersion,
           depVersions,
         });
@@ -1064,10 +1070,17 @@ function init(modules: { typescript: typeof ts }) {
     // Modify the original host (for the existing LS)
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
-    // TypeScript asks this each time it makes a program, before it asks for any file.
+    // TypeScript asks this each time it makes a program, before it asks for any file: the first of
+    // them may rest on an edit of the last.
     originalHost.getScriptFileNames = (): string[] => {
       const fileNames = boundGetScriptFileNames();
-      if (pipeline?.setRootFiles(fileNames)) rootChanges++;
+      if (pipeline) {
+        for (const fileName of fileNames) reportEdit(path.normalize(fileName));
+        const isOtherList = pipeline.setRootFiles(fileNames);
+        const key = pipeline.getCacheKey();
+        if (isOtherList || key !== keyForAll) changesForAll++;
+        keyForAll = key;
+      }
       return fileNames;
     };
 

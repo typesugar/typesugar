@@ -2,8 +2,10 @@
  * Instance Scanner — Scala 3-style typeclass instance discovery.
  *
  * Scans a module's exports for typeclass instances by detecting:
- * 1. `@impl("TC<Type>")` JSDoc tags (primary)
- * 2. Explicit type annotations matching `TC<Type>` (secondary fallback)
+ * 1. `@impl` JSDoc tags on constants and functions. A bare one reads the type
+ *    beside it, a long one, `@impl TC<Type>`, names the instance
+ * 2. Type annotations `TC<Type>` without a tag. Nothing uses these by itself
+ *    ({@link isAutomatic}): messages name them
  * 3. `derived<TC<Type>>()` initializers (a derived instance, declared once)
  * 4. `@derive(TC)` companions (`Type.TC`) of an exported type: from the
  *    type's `@derive` annotation, or, in a `.d.ts`, from the `@impl` tag the
@@ -27,20 +29,26 @@ import {
   isSyntheticNode,
   declaringFiles,
   mayHaveTag,
+  aliased,
   fileOfModule,
   recordUndo,
   notedFor,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
+import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
 import {
   unresolvedTagMessage,
   instanceTypeclassRef,
   isSameTypeclass,
   resolveTypeclassNameAt,
+  sameTypeclassRef,
   typeclassRefFromTypeName,
   type TypeclassRef,
 } from "./typeclass-identity.js";
-import { typeclassArguments } from "./type-arguments.js";
+import { supposed } from "./supposed.js";
+import { isNamedInTag } from "./tag-agreement.js";
+import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
+import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
 interface VariablePlace {
@@ -53,6 +61,7 @@ interface ScannedModule {
   readonly typeChecker: ts.TypeChecker;
   readonly moduleSymbol: ts.Symbol;
   readonly resolvedPath: string;
+  readonly program: ts.Program | undefined;
 }
 
 /** An export with an instance. */
@@ -62,15 +71,46 @@ interface ExportPlace {
   readonly at?: VariablePlace;
 }
 
-/**
- * Is `symbol` a type of declaration files, with no value in a namespace of its name and no
- * `@derive` that could give it companions? Its declarations have no instance then, and their files
- * aren't parsed to see that (PEP-072).
- */
-function isTypeWithoutInstances(symbol: ts.Symbol): boolean {
-  if (symbol.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.ValueModule)) return false;
-  return !declaringFiles(symbol).some(mayDerive);
+/** An export, and what it stands for after re-exports. */
+interface Exported {
+  readonly symbol: ts.Symbol;
+  readonly target: ts.Symbol;
 }
+
+/** An instance of `typeclass`, whose types aren't read yet. */
+interface Reading<T = ScannedInstance | undefined> {
+  /** By its tag or its written type. Undefined where neither says it for sure. */
+  readonly typeclass: TypeclassRef | undefined;
+  readonly read: () => T;
+}
+
+/** A declaration that may give an instance, which is read when its typeclass is asked for. */
+interface Candidate extends Reading<readonly ScannedInstance[]> {
+  readonly decl: ts.Node;
+  readonly exportName: string;
+  readonly resolvedPath: string;
+}
+
+/** A typeclass applied to its types, as written. */
+interface Applied {
+  readonly node: ts.TypeNode;
+  readonly typeclass: TypeclassRef;
+}
+
+/**
+ * Could the declarations of `symbol` give an instance? A variable is one, or a value in a namespace,
+ * a function with a tag, or a companion that a type derives. Only the text of their files is read.
+ */
+function mayGiveInstances(symbol: ts.Symbol): boolean {
+  const { Variable, ValueModule, Type, Namespace } = ts.SymbolFlags;
+  if (symbol.flags & (Variable | ValueModule) || mayMakeInstances(symbol)) return true;
+  return (symbol.flags & (Type | Namespace)) !== 0 && declaringFiles(symbol).some(mayDerive);
+}
+
+/** Could `symbol` be a generic instance, a function with an `@impl` tag? */
+export const mayMakeInstances = (symbol: ts.Symbol): boolean =>
+  (symbol.flags & ts.SymbolFlags.Function) !== 0 &&
+  declaringFiles(symbol).some((file) => mayHaveTag(file, "@impl"));
 
 /** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
 const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
@@ -87,13 +127,8 @@ const mayDerive = (file: ts.SourceFile): boolean =>
       /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
   );
 
-/** For a symbol that stands for a variable and nothing else. */
-function placeOfVariable(
-  typeChecker: ts.TypeChecker,
-  symbol: ts.Symbol
-): VariablePlace | undefined {
-  const isAlias = symbol.flags & ts.SymbolFlags.Alias;
-  const { declarations = [] } = isAlias ? typeChecker.getAliasedSymbol(symbol) : symbol;
+/** For the symbol of a variable and nothing else. */
+function placeOfVariable({ declarations = [] }: ts.Symbol): VariablePlace | undefined {
   const [decl, other] = declarations;
   if (other || !ts.isVariableDeclaration(decl) || !ts.isVariableStatement(decl.parent.parent)) {
     return undefined;
@@ -142,23 +177,38 @@ export interface ScannedInstance {
   typeclassModule?: string;
   /** The type this instance is for, e.g. "number" — display/diagnostic string */
   forTypeString: string;
-  /** The resolved ts.Type for the instance's type parameter, if available */
+  /**
+   * The resolved ts.Type for the instance's type parameter, if available. For
+   * a {@link generic} one, its head: `Set<A>`, with the function's own `A`.
+   */
   forType?: ts.Type;
+  /**
+   * What the annotation says, where the tag names a type constructor: `OptionF`
+   * for `@impl Functor<Option>` on a `Functor<OptionF>`. They name one instance.
+   */
+  writtenType?: ts.Type;
+  /** A function that makes the instance from others: `eqSet`. */
+  generic?: GenericInstance;
   /**
    * The arguments an `@impl TC<A, B>` tag names, one by one: `forType` has
    * only a tag's single argument. Undefined for one that is more than a name
    * or a literal.
    */
   tagArguments?: readonly (ts.Type | undefined)[];
+  // remove-in 0.7.0: this, with TS9054
+  /** What 0.5 read of a long tag, if that is another type, or none. */
+  before?: ScannedInstance;
+  /** For a long tag that says more than a name, without an annotation: see {@link wholeInstance}. */
+  readMembers?(): MemberTypes | undefined;
   /** Export name of the instance variable */
   exportName: string;
   /** Resolved file path of the source module */
   sourceModule: string;
   /**
-   * How this instance was detected: an `@impl` JSDoc tag
+   * How this instance was detected: an `@impl` JSDoc tag, bare or long
    * (survives declaration emit), a `derived<TC<T>>()` call (source only: the
-   * `.d.ts` shows a `TC<T>` annotation), a `TC<T>` annotation, or a `@derive`
-   * companion.
+   * `.d.ts` shows a tagged `TC<T>` annotation), a `TC<T>` annotation without
+   * a tag, or a `@derive` companion.
    */
   detectedVia: "impl-tag" | "type-annotation" | "derived" | "derived-call";
   /** Do-notation emission metadata from a `@do-methods` JSDoc tag, if present */
@@ -172,6 +222,88 @@ export interface ScannedInstance {
    * identity, not by the names they were reached by.
    */
   origin?: ts.Node;
+}
+
+type MemberTypes = Pick<ScannedInstance, "forType" | "tagArguments">;
+
+const wholeInstances = new WeakMap<ScannedInstance, ScannedInstance>();
+
+/**
+ * `inst` with the types that only the members of its value give. The checker
+ * works those out, and a module can have many instances: so not at the scan,
+ * but for those of the typeclass that is asked for.
+ */
+export function wholeInstance(inst: ScannedInstance): ScannedInstance {
+  if (!inst.readMembers) return inst;
+  let whole = wholeInstances.get(inst);
+  if (!whole) {
+    const types = inst.readMembers();
+    whole = types ? { ...inst, ...types, before: inst } : inst;
+    wholeInstances.set(inst, whole);
+  }
+  return whole;
+}
+
+// remove-in 0.7.0: this and `ScannedInstance.before`, with TS9054
+/** `now`, with what 0.5 read as its type, if that is another. */
+function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): ScannedInstance {
+  return now.forType === forType ? now : { ...now, before: { ...now, forType } };
+}
+
+/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
+export function needsArguments(decl: ts.Declaration): boolean {
+  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
+}
+
+/** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
+function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const symbol = type.aliasSymbol ?? type.symbol;
+  return (
+    !!symbol?.declarations?.some(needsArguments) && checker.getDeclaredTypeOfSymbol(symbol) === type
+  );
+}
+
+/**
+ * May typesugar use this value by itself? Only with an `@impl` tag, or when a
+ * derive makes it. An annotation alone doesn't make an instance (PEP-073).
+ */
+export function isAutomatic({ detectedVia }: Partial<ScannedInstance>): boolean {
+  return detectedVia !== "type-annotation";
+}
+
+/** What a JSDoc tag of a declaration is on: the statement, for a constant. */
+const taggedNode = (target: ts.Node): ts.Node =>
+  (ts.isVariableDeclaration(target) && target.parent?.parent) || target;
+
+/** Whether a declaration has an `@impl` tag, or would have with what is {@link supposed}. */
+export function hasImplTag(target: ts.Node): boolean {
+  const { on, isThere } = supposed()?.tag ?? {};
+  return on && taggedNode(on) === taggedNode(target) ? !!isThere : !!implTagOf(target);
+}
+
+/** The `@impl` tag of a declaration: on the statement, for a constant. */
+export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
+  const statement = taggedNode(target);
+  return (
+    statement &&
+    ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
+  );
+}
+
+/** What the `@impl` tag of a declaration says: `Ord<number>`, also in `@impl("Ord<number>")`. */
+export function implTextOf(target: ts.Node): string {
+  const text = ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "";
+  return text.replace(/^["'()\s]+|["'()\s]+$/g, "");
+}
+
+/** The typeclass and the types that the `@impl` tag of a declaration names, as written: `Ord`, `number`. */
+export function tagInstantiation(target: ts.Node): { base: string; args: string } | undefined {
+  return parseTypeInstantiation(implTextOf(target));
+}
+
+/** Does the `@impl` tag of a declaration say of which typeclass and type it is? */
+export function hasLongTag(target: ts.Node): boolean {
+  return !!implTextOf(target);
 }
 
 /**
@@ -286,21 +418,6 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
 }
 
 /**
- * Scans module exports for typeclass instances.
- *
- * Results are cached **per `ts.Program`** (and per resolved module path within a
- * program). Keying by program is essential for correctness, not just perf:
- *   - watch/LSP rebuilds produce a fresh `ts.Program`, so the cache invalidates
- *     automatically when source changes (no stale instances);
- *   - cached `ScannedInstance.forType` holds `ts.Type` objects owned by a specific
- *     program's checker. Partitioning by program guarantees those types are only
- *     ever compared against types from the *same* program — mixing checkers is
- *     unsupported by the TS API and can throw.
- *
- * A program-less fallback partition exists for unit tests that build their own
- * one-off programs; `clearCache()` clears only that fallback.
- */
-/**
  * Told when the checker throws on a node during a scan and the scan skips
  * or degrades what it was reading (`what`, e.g. "the exports of a module").
  * The resolver turns it into a warning (CLAUDE.md: a caught checker failure
@@ -317,14 +434,35 @@ export type ScannerCheckerFailure = (
   kind?: "checker" | "unresolved"
 ) => void;
 
+/**
+ * Scans module exports for typeclass instances.
+ *
+ * Results are cached **per `ts.Program`** (and per resolved module path within a
+ * program). Keying by program is essential for correctness, not just perf:
+ *   - watch/LSP rebuilds produce a fresh `ts.Program`, so the cache invalidates
+ *     automatically when source changes (no stale instances);
+ *   - cached `ScannedInstance.forType` holds `ts.Type` objects owned by a specific
+ *     program's checker. Partitioning by program guarantees those types are only
+ *     ever compared against types from the *same* program — mixing checkers is
+ *     unsupported by the TS API and can throw.
+ *
+ * A program-less fallback partition exists for unit tests that build their own
+ * one-off programs; `clearCache()` clears only that fallback.
+ */
 export class InstanceScanner {
   /** The current scan's failure callback (set for the duration of a public scan). */
   private failureSink: ScannerCheckerFailure | undefined;
-  /** Reported (node, what) pairs: each failure is reported once. */
-  private reportedFailures = new WeakMap<ts.Node, Set<string>>();
+  /**
+   * Reported (node, what) pairs: each failure is reported once by checker, so once in a program,
+   * which a scan isn't always given. The next one can have the same node, and its instance is
+   * still skipped.
+   */
+  private reportedFailures = new WeakMap<ts.TypeChecker, WeakMap<ts.Node, Set<string>>>();
 
   /** The current scan's program: `import("mod").TC` tags resolve through it. */
   private scanProgram: ts.Program | undefined;
+  /** The current scan's checker, which every scan is given. */
+  private scanChecker: ts.TypeChecker | undefined;
 
   private failures = 0;
   private checkerFailed = (
@@ -334,7 +472,12 @@ export class InstanceScanner {
     kind: "checker" | "unresolved" = "checker"
   ): void => {
     this.failures++;
-    const seen = getOrCreateWeak(this.reportedFailures, node, () => new Set<string>());
+    const byNode = getOrCreateWeak(
+      this.reportedFailures,
+      this.scanChecker!,
+      () => new WeakMap<ts.Node, Set<string>>()
+    );
+    const seen = getOrCreateWeak(byNode, node, () => new Set<string>());
     if (seen.has(what)) return;
     seen.add(what);
     if (this.failureSink) {
@@ -349,28 +492,34 @@ export class InstanceScanner {
   };
 
   private withFailureSink<T>(
+    checker: ts.TypeChecker,
     sink: ScannerCheckerFailure | undefined,
     program: ts.Program | undefined,
     run: () => T
   ): T {
-    const prev = this.failureSink;
-    const prevProgram = this.scanProgram;
+    const { failureSink, scanProgram, scanChecker } = this;
+    this.scanChecker = checker;
     if (sink) this.failureSink = sink;
     if (program) this.scanProgram = program;
     try {
       return run();
     } finally {
-      this.failureSink = prev;
-      this.scanProgram = prevProgram;
+      this.failureSink = failureSink;
+      this.scanProgram = scanProgram;
+      this.scanChecker = scanChecker;
     }
   }
 
-  private cacheByProgram = new WeakMap<ts.Program, Map<string, ScannedInstance[]>>();
-  private fallbackCache = new Map<string, ScannedInstance[]>();
+  private cacheByProgram = new WeakMap<ts.Program, Map<string, unknown>>();
+  private fallbackCache = new Map<string, unknown>();
 
-  private cacheFor(program?: ts.Program): Map<string, ScannedInstance[]> {
-    if (!program) return this.fallbackCache;
-    return getOrCreateWeak(this.cacheByProgram, program, () => new Map());
+  /** What `find` gives for `key`, which it is asked for once in a program. */
+  private once<T>(program: ts.Program | undefined, key: string, find: () => T): T {
+    const cache = program
+      ? getOrCreateWeak(this.cacheByProgram, program, () => new Map<string, unknown>())
+      : this.fallbackCache;
+    if (!cache.has(key)) cache.set(key, find());
+    return cache.get(key) as T;
   }
 
   // ---------------------------------------------------------------------------
@@ -416,12 +565,44 @@ export class InstanceScanner {
   }
 
   /**
+   * The instances among `candidates`: those of `wanted`, or all. Only these are read, so that a
+   * lookup asks the checker nothing about the types of another typeclass's.
+   */
+  private read(
+    checker: ts.TypeChecker,
+    candidates: readonly Candidate[],
+    wanted: TypeclassRef | undefined
+  ): ScannedInstance[] {
+    const { on } = supposed()?.tag ?? {};
+    const seen = new Set<string>();
+    return (
+      candidates
+        // The constant whose tag is supposed to be there, or not, is looked at again.
+        .flatMap((c) =>
+          c.decl === on ? (this.candidateOf(checker, on, c.exportName, c.resolvedPath) ?? []) : c
+        )
+        .filter(({ typeclass }) => !wanted || !typeclass || sameTypeclassRef(typeclass, wanted))
+        .flatMap((c) => c.read())
+        .filter((inst) => {
+          if (wanted && !isSameTypeclass(inst, wanted)) return false;
+          // A derive companion is found twice in a `.d.ts`: from the type's
+          // `@derive` tag and from the companion member's own `@impl` tag.
+          const key = `${inst.typeclassName}\0${inst.exportName}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+    );
+  }
+
+  /**
    * Scan a module's exports for typeclass instances.
    *
    * @param typeChecker - The TypeScript type checker
    * @param moduleSymbol - The module's symbol (from typeChecker.getSymbolAtLocation on the module)
    * @param resolvedPath - Resolved file path of the module (used as cache key)
    * @param program - The owning program (cache partition key — pass it in production)
+   * @param wanted - The typeclass whose instances are asked for. Without it, those of all
    * @returns Array of discovered instances
    */
   scanModule(
@@ -429,46 +610,38 @@ export class InstanceScanner {
     moduleSymbol: ts.Symbol,
     resolvedPath: string,
     program?: ts.Program,
-    onCheckerFailure?: ScannerCheckerFailure
+    onCheckerFailure?: ScannerCheckerFailure,
+    wanted?: TypeclassRef
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanModuleImpl(typeChecker, moduleSymbol, resolvedPath, program)
-    );
+    const module = { typeChecker, moduleSymbol, resolvedPath, program };
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const candidates = this.once(program, resolvedPath, () => this.candidatesIn(module));
+      return this.read(typeChecker, candidates, wanted);
+    });
   }
 
-  private scanModuleImpl(
-    typeChecker: ts.TypeChecker,
-    moduleSymbol: ts.Symbol,
-    resolvedPath: string,
-    program?: ts.Program
-  ): ScannedInstance[] {
-    const cache = this.cacheFor(program);
-    const cached = cache.get(resolvedPath);
-    if (cached) return cached;
-
+  private candidatesIn(module: ScannedModule): readonly Candidate[] {
     // After an edit elsewhere, only the exports that something was found for are looked at.
-    const kept = notedFor<readonly ExportPlace[]>(program)("exports with instances", resolvedPath);
-    const module = { typeChecker, moduleSymbol, resolvedPath };
-    const results = kept.last
-      ? this.scanKept(module, kept.last, program)
+    const kept = notedFor<readonly ExportPlace[]>(module.program)(
+      "exports with instances",
+      module.resolvedPath
+    );
+    return kept.last
+      ? this.scanKept(module, kept.last)
       : this.scanAll(module, (found) => (kept.last = found));
-    cache.set(resolvedPath, results);
-    return results;
   }
 
-  private scanKept(
-    module: ScannedModule,
-    places: readonly ExportPlace[],
-    program: ts.Program | undefined
-  ): ScannedInstance[] {
-    const { typeChecker, moduleSymbol, resolvedPath } = module;
+  private scanKept(module: ScannedModule, places: readonly ExportPlace[]): Candidate[] {
+    const { typeChecker, moduleSymbol, resolvedPath, program } = module;
     return places.flatMap(({ name, at }) => {
       const variable = at && variableAt(program, at);
-      if (variable) return this.scanDeclaration(typeChecker, variable, name, resolvedPath);
+      if (variable) return this.candidateOf(typeChecker, variable, name, resolvedPath) ?? [];
       const symbol = this.askExports(module, () =>
         typeChecker.tryGetMemberInModuleExports(name, moduleSymbol)
       );
-      return symbol ? this.scanExport(typeChecker, symbol, resolvedPath) : [];
+      return symbol
+        ? this.scanExport(typeChecker, this.followed(typeChecker, symbol), resolvedPath)
+        : [];
     });
   }
 
@@ -476,22 +649,39 @@ export class InstanceScanner {
   private scanAll(
     module: ScannedModule,
     keep: (found: readonly ExportPlace[]) => void
-  ): ScannedInstance[] {
-    const { typeChecker, moduleSymbol, resolvedPath } = module;
-    const exports = this.askExports(module, () => typeChecker.getExportsOfModule(moduleSymbol));
-    if (!exports) return [];
+  ): Candidate[] {
+    const { typeChecker, resolvedPath } = module;
     const found: ExportPlace[] = [];
-    const results = exports.flatMap((symbol) => {
+    const candidates = this.exportsOf(module).flatMap((exported) => {
       const { failures } = this;
-      const instances = this.scanExport(typeChecker, symbol, resolvedPath);
-      if (this.failures !== failures) found.push({ name: symbol.name });
-      else if (instances.length > 0) {
-        found.push({ name: symbol.name, at: placeOfVariable(typeChecker, symbol) });
-      }
-      return instances;
+      const { name } = exported.symbol;
+      const theirs = this.scanExport(typeChecker, exported, resolvedPath);
+      if (this.failures !== failures) found.push({ name });
+      else if (theirs.length > 0) found.push({ name, at: placeOfVariable(exported.target) });
+      return theirs;
     });
     keep(found);
-    return results;
+    return candidates;
+  }
+
+  /** What a module exports. Its instances and its namespaces are both looked for among these. */
+  private exportsOf(module: ScannedModule): readonly Exported[] {
+    const { typeChecker, moduleSymbol, resolvedPath, program } = module;
+    return this.once(program, `${resolvedPath}::exports`, () => {
+      const symbols = this.askExports(module, () => typeChecker.getExportsOfModule(moduleSymbol));
+      return symbols?.map((symbol) => this.followed(typeChecker, symbol)) ?? [];
+    });
+  }
+
+  private followed(typeChecker: ts.TypeChecker, symbol: ts.Symbol): Exported {
+    try {
+      return { symbol, target: aliased(typeChecker, symbol) };
+    } catch (error) {
+      const decl = symbol.declarations?.[0];
+      const what = `the re-export '${symbol.name}' (read as declared)`;
+      if (decl) this.checkerFailed(decl, error, what);
+      return { symbol, target: symbol };
+    }
   }
 
   private askExports<T>(
@@ -516,55 +706,48 @@ export class InstanceScanner {
    * namespaces deep; a module reached twice is scanned once. Kept apart from
    * {@link scanModule} (which every import scan uses): a package's namespaces
    * can hold another typeclass family's same-named instances, so this is only
-   * for the typeclass's home package (`resolveFromTypeclassHome`). Namespaces
-   * are followed by symbol (each alias's target module), not by name. A
-   * checker failure propagates: the caller, which has a MacroContext, reports
-   * it (CLAUDE.md caught-failure rule).
+   * for the typeclass's own package. Namespaces
+   * are followed by symbol (each alias's target module), not by name.
    */
   scanNamespaceReexports(
     typeChecker: ts.TypeChecker,
     moduleSymbol: ts.Symbol,
     resolvedPath: string,
     program?: ts.Program,
-    onCheckerFailure?: ScannerCheckerFailure
+    onCheckerFailure?: ScannerCheckerFailure,
+    wanted?: TypeclassRef
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanNamespaceReexportsImpl(typeChecker, moduleSymbol, resolvedPath, program)
-    );
+    const module = { typeChecker, moduleSymbol, resolvedPath, program };
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const find = () => this.candidatesInNamespaces(module);
+      const candidates = this.once(program, `${resolvedPath}::namespaces`, find);
+      return this.read(typeChecker, candidates, wanted);
+    });
   }
 
-  private scanNamespaceReexportsImpl(
-    typeChecker: ts.TypeChecker,
-    moduleSymbol: ts.Symbol,
-    resolvedPath: string,
-    program?: ts.Program
-  ): ScannedInstance[] {
-    const cache = this.cacheFor(program);
-    const cacheKey = resolvedPath + "::namespaces";
-    const cached = cache.get(cacheKey);
-    if (cached) return cached;
-    const results: ScannedInstance[] = [];
-    const visited = new Set<ts.Symbol>([moduleSymbol]);
-    const walk = (mod: ts.Symbol, prefix: string, depth: number): void => {
-      for (const sym of typeChecker.getExportsOfModule(mod)) {
-        if (!(sym.flags & ts.SymbolFlags.Alias)) continue;
-        const target = typeChecker.getAliasedSymbol(sym);
+  private candidatesInNamespaces(module: ScannedModule): readonly Candidate[] {
+    const { typeChecker, resolvedPath } = module;
+    const results: Candidate[] = [];
+    const visited = new Set<ts.Symbol>([module.moduleSymbol]);
+    const walk = (from: ScannedModule, prefix: string, depth: number): void => {
+      for (const { symbol, target } of this.exportsOf(from)) {
+        if (!(symbol.flags & ts.SymbolFlags.Alias)) continue;
         // `export * as Ns from "..."`: the alias's target is a module (its
         // declaration is the source file), not a value or a type.
         if (!(target.flags & ts.SymbolFlags.ValueModule)) continue;
-        if (!fileOfModule(target) || visited.has(target)) continue;
+        const file = fileOfModule(target);
+        if (!file || visited.has(target)) continue;
         visited.add(target);
-        const path = `${prefix}${sym.getName()}.`;
-        for (const member of typeChecker.getExportsOfModule(target)) {
-          results.push(
-            ...this.scanExport(typeChecker, member, resolvedPath, `${path}${member.getName()}`)
-          );
+        const path = `${prefix}${symbol.name}.`;
+        const inner = { ...module, moduleSymbol: target, resolvedPath: file.fileName };
+        for (const member of this.exportsOf(inner)) {
+          const name = `${path}${member.symbol.name}`;
+          results.push(...this.scanExport(typeChecker, member, resolvedPath, name));
         }
-        if (depth < 3) walk(target, path, depth + 1);
+        if (depth < 3) walk(inner, path, depth + 1);
       }
     };
-    walk(moduleSymbol, "", 1);
-    cache.set(cacheKey, results);
+    walk(module, "", 1);
     return results;
   }
 
@@ -590,76 +773,79 @@ export class InstanceScanner {
     program?: ts.Program
   ): ScannedInstance[] {
     const name = ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : "";
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanDeclaration(typeChecker, decl, name, decl.getSourceFile().fileName)
-    );
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const { fileName } = decl.getSourceFile();
+      return [...(this.candidateOf(typeChecker, decl, name, fileName)?.read() ?? [])];
+    });
   }
 
   /**
-   * Scan a single exported symbol for instance annotations.
-   * Follows re-exports to find the original declaration with JSDoc tags.
+   * The companions of the type `symbol` (`Money.Eq`), read from its
+   * declarations, for a file that hasn't imported it. Not cached.
    */
+  scanCompanions(
+    typeChecker: ts.TypeChecker,
+    symbol: ts.Symbol,
+    resolvedPath: string,
+    program: ts.Program,
+    onCheckerFailure: ScannerCheckerFailure,
+    wanted: TypeclassRef
+  ): ScannedInstance[] {
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const itself = { symbol, target: symbol };
+      return this.read(typeChecker, this.scanExport(typeChecker, itself, resolvedPath), wanted);
+    });
+  }
+
+  /**
+   * The generic instance that the function `decl` declares, or would with a tag:
+   * for a message that says it has none. No other scan reads a function without one.
+   */
+  scanFunction(
+    typeChecker: ts.TypeChecker,
+    decl: ts.FunctionDeclaration,
+    exportName: string,
+    program: ts.Program,
+    onCheckerFailure?: ScannerCheckerFailure
+  ): ScannedInstance | undefined {
+    const { fileName } = decl.getSourceFile();
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
+      this.readFunction(typeChecker, decl, exportName, fileName)
+    );
+  }
+
+  /** What an export may give: itself, the members of a namespace, and the companions of a type. */
   private scanExport(
     typeChecker: ts.TypeChecker,
-    sym: ts.Symbol,
+    { symbol, target }: Exported,
     resolvedPath: string,
-    exportName: string = sym.getName()
-  ): ScannedInstance[] {
-    const results: ScannedInstance[] = [];
-
-    // Follow aliased symbols (re-exports) to their original declarations
-    let resolvedSym = sym;
-    if (resolvedSym.flags & ts.SymbolFlags.Alias) {
-      try {
-        resolvedSym = typeChecker.getAliasedSymbol(resolvedSym);
-      } catch (error) {
-        // Can't resolve alias — use original symbol
-        const decl = sym.declarations?.[0];
-        if (decl)
-          this.checkerFailed(decl, error, `the re-export '${exportName}' (read as declared)`);
-      }
-    }
-
-    // An instance is a variable, or in a namespace or a type's companions. The declarations of
-    // anything else aren't read, for which their file may have to be parsed (PEP-072).
-    const { Variable, Type, Namespace } = ts.SymbolFlags;
-    if (!(resolvedSym.flags & (Variable | Type | Namespace))) return results;
-    if (isTypeWithoutInstances(resolvedSym)) return results;
-    const declarations = resolvedSym.getDeclarations();
-    if (!declarations || declarations.length === 0) return results;
-
-    for (const decl of declarations) {
+    exportName: string = symbol.name
+  ): Candidate[] {
+    // The declarations of anything else aren't read, for which their file may have to be parsed
+    // (PEP-072).
+    if (!mayGiveInstances(target)) return [];
+    return (target.declarations ?? []).flatMap((decl) => {
       if (ts.isModuleDeclaration(decl)) {
-        results.push(...this.scanNamespaceMembers(typeChecker, decl, exportName, resolvedPath));
-      } else if (
-        ts.isInterfaceDeclaration(decl) ||
-        ts.isClassDeclaration(decl) ||
-        ts.isTypeAliasDeclaration(decl)
-      ) {
-        results.push(
-          ...deriveCompanionInstances(
-            typeChecker,
-            resolvedSym,
-            decl,
-            exportName,
-            resolvedPath,
-            this.scanProgram,
-            this.checkerFailed
-          )
-        );
-      } else {
-        results.push(...this.scanDeclaration(typeChecker, decl, exportName, resolvedPath));
+        return this.scanNamespaceMembers(typeChecker, decl, exportName, resolvedPath);
       }
-    }
-
-    // A derive companion is found twice in a `.d.ts`: from the type's
-    // `@derive` tag and from the companion member's own `@impl` tag.
-    const seen = new Set<string>();
-    return results.filter((r) => {
-      const key = `${r.typeclassName}\0${r.exportName}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
+      if (!isTypeDeclaration(decl)) {
+        return this.candidateOf(typeChecker, decl, exportName, resolvedPath) ?? [];
+      }
+      return deriveCompanionInstances(
+        typeChecker,
+        target,
+        decl,
+        () => exportedCompanionOwner(typeChecker, symbol, decl, exportName),
+        resolvedPath,
+        this.scanProgram,
+        this.checkerFailed
+      ).map((companion) => ({
+        decl,
+        exportName: companion.exportName,
+        resolvedPath,
+        typeclass: instanceTypeclassRef(companion),
+        read: () => [companion],
+      }));
     });
   }
 
@@ -676,179 +862,252 @@ export class InstanceScanner {
     decl: ts.ModuleDeclaration,
     exportName: string,
     resolvedPath: string
-  ): ScannedInstance[] {
+  ): Candidate[] {
     const body = decl.body;
     if (!body || !ts.isModuleBlock(body)) return [];
     const ambient =
       decl.getSourceFile().isDeclarationFile ||
       (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
-    const results: ScannedInstance[] = [];
+    const results: Candidate[] = [];
+    const add = (member: ts.Node, { text }: ts.Identifier): void => {
+      const found = this.candidateOf(typeChecker, member, `${exportName}.${text}`, resolvedPath);
+      if (found) results.push(found);
+    };
     for (const stmt of body.statements) {
-      if (!ts.isVariableStatement(stmt)) continue;
+      if (!ts.isVariableStatement(stmt) && !ts.isFunctionDeclaration(stmt)) continue;
       const exported =
         ambient || (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
       if (!exported) continue;
+      if (ts.isFunctionDeclaration(stmt)) {
+        if (stmt.name) add(stmt, stmt.name);
+        continue;
+      }
       for (const member of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(member.name)) continue;
-        results.push(
-          ...this.scanDeclaration(
-            typeChecker,
-            member,
-            `${exportName}.${member.name.text}`,
-            resolvedPath
-          )
-        );
+        if (ts.isIdentifier(member.name)) add(member, member.name);
       }
     }
     return results;
   }
 
   /**
-   * Extract instance info from a single declaration node (a variable declaration
-   * or statement). Shared by the export-based scan ({@link scanExport}) and the
-   * local-file scan ({@link scanLocalFile}), so non-exported instances are found
-   * identically to exported ones.
+   * The instance that a function or a constant may declare. Shared by the scan of a module's exports
+   * ({@link scanExport}) and that of a file ({@link scanLocalFile}), so that an instance is the same
+   * in both.
    */
-  private scanDeclaration(
+  private candidateOf(
     typeChecker: ts.TypeChecker,
     decl: ts.Node,
     exportName: string,
     resolvedPath: string
-  ): ScannedInstance[] {
-    const results: ScannedInstance[] = [];
-
-    // An instance is a value: a variable. A function or class that happens to
-    // carry an `@impl` tag is not one — typesugar's own `impl` decorator stub
-    // has a fenced `/** @impl Eq<Point> */` example in its JSDoc, which
-    // `ts.getJSDocTags` reports as a tag, and the name-based fallback in
-    // implicit() used to emit a reference to `impl` as an `Eq<Point>`.
-    if (!ts.isVariableDeclaration(decl) && !ts.isVariableStatement(decl)) return results;
-
-    // JSDoc attaches to the VariableStatement, not the VariableDeclaration.
-    // Walk up if needed.
-    const stmtNode =
-      ts.isVariableDeclaration(decl) && decl.parent?.parent ? decl.parent.parent : decl;
-
-    const varDecl = ts.isVariableDeclaration(decl)
-      ? decl
-      : ts.isVariableStatement(decl)
-        ? decl.declarationList.declarations[0]
+  ): Candidate | undefined {
+    const reading = ts.isFunctionDeclaration(decl)
+      ? this.functionReading(typeChecker, decl, exportName, resolvedPath)
+      : ts.isVariableDeclaration(decl)
+        ? this.constantReading(typeChecker, decl, exportName, resolvedPath)
         : undefined;
-    const typeResult = varDecl
-      ? this.extractFromTypeAnnotation(typeChecker, varDecl, exportName, resolvedPath)
-      : null;
-
-    // Strategy 1: @impl JSDoc tag (takes precedence for the typeclass
-    // name). When the tag's type string is a non-primitive whose forType can't be
-    // resolved from the string alone (R2), borrow forType from the value's own
-    // type annotation (`: Eq<Point>`), which the checker resolves reliably.
-    const implResult = this.extractFromImplTag(typeChecker, stmtNode, exportName, resolvedPath);
-    // A tag whose typeclass doesn't resolve was reported; the declaration is
-    // skipped rather than read from its annotation, which the tag overrides.
-    if (implResult === "skipped") return results;
-    const doMeta = parseDoMethodsTag(stmtNode);
-    if (implResult) {
-      if (doMeta) implResult.doMeta = doMeta;
-      // Only borrow forType from the annotation when it describes the SAME
-      // typeclass — otherwise `@impl Foo<X>` on `const v: Bar<Y>` would fabricate
-      // a `Foo<Y>` instance that was never declared. `forTypeString` is NOT
-      // borrowed: it's the tag's own declared type name (e.g. "Point" in
-      // `@impl Numeric<Point>`), which name-based scope lookups
-      // (`findScannedInScope`'s `baseTypeName(inst.forTypeString) === typeName`
-      // match) key on directly — overwriting it with the annotation's often
-      // *wider* bound (e.g. `Numeric<any>`) would silently break that match
-      // even though the tag unambiguously names "Point".
-      const sameTypeclass =
-        !!typeResult && isSameTypeclass(typeResult, instanceTypeclassRef(implResult));
-      // `Conv<string, number>` on `const c: FromString<number>` names two
-      // arguments: the alias's one is not the type the instance is for.
-      const oneArgument = implResult.tagArguments?.length === 1;
-      if (!implResult.forType && typeResult?.forType && sameTypeclass && oneArgument) {
-        implResult.forType = typeResult.forType;
-      }
-      implResult.origin = varDecl ?? decl;
-      results.push(implResult);
-      return results; // @impl tag takes precedence
-    }
-
-    // Strategy 2: Type annotation on variable declaration
-    if (typeResult) {
-      if (doMeta) typeResult.doMeta = doMeta;
-      // `const x: TC<T> = derived()`: the annotation says what the instance
-      // is, and the initializer that it is derived (so a resolver can drop it
-      // when its derivation fails, as for `derived<TC<T>>()`).
-      if (varDecl && derivedCallOf(varDecl)) typeResult.detectedVia = "derived-call";
-      typeResult.origin = varDecl;
-      results.push(typeResult);
-      return results;
-    }
-
-    // Strategy 3: `const x = derived<TC<T>>()` declares a derived instance;
-    // the initializer says what it is, so no @impl tag is needed. In emitted
-    // `.d.ts` it is `x: TC<T>`, which Strategy 2 finds. Shape (CLAUDE.md
-    // "Resolving things a macro just generated"): this reads the source as
-    // written, and that is enough here — the declaration and its
-    // `derived<...>()` initializer are in the source before the pass starts;
-    // only the initializer's expansion is generated mid-pass, and nothing
-    // here depends on it.
-    if (results.length === 0 && varDecl) {
-      const derivedResult = this.extractFromDerivedCall(
-        typeChecker,
-        varDecl,
-        exportName,
-        resolvedPath
-      );
-      if (derivedResult) results.push(derivedResult);
-    }
-
-    return results;
+    if (!reading) return undefined;
+    let found: readonly ScannedInstance[] | undefined;
+    const read = (): readonly ScannedInstance[] => {
+      if (found) return found;
+      const inst = reading.read();
+      const doMeta = inst && parseDoMethodsTag(taggedNode(decl));
+      return (found = inst ? [doMeta ? { ...inst, doMeta } : inst] : []);
+    };
+    return { decl, exportName, resolvedPath, typeclass: reading.typeclass, read };
   }
 
-  /**
-   * `const x = derived<TC<T>>()`, where `derived` is imported from typesugar
-   * (`typesugar` or an `@typesugar/*` package, possibly renamed).
-   */
-  private extractFromDerivedCall(
-    typeChecker: ts.TypeChecker,
+  private functionReading(
+    checker: ts.TypeChecker,
+    decl: ts.FunctionDeclaration,
+    exportName: string,
+    resolvedPath: string
+  ): Reading | undefined {
+    if (!hasImplTag(decl)) return undefined;
+    return {
+      typeclass: this.typeclassReturned(checker, decl, exportName),
+      read: () => this.readFunction(checker, decl, exportName, resolvedPath),
+    };
+  }
+
+  /** A tag comes before the type beside it, and one that names no typeclass (reported) leaves no instance. */
+  private constantReading(
+    checker: ts.TypeChecker,
     decl: ts.VariableDeclaration,
     exportName: string,
     resolvedPath: string
-  ): ScannedInstance | null {
-    const init = derivedCallOf(decl);
-    if (!init) return null;
-    const typeArg = init.typeArguments?.length === 1 ? init.typeArguments[0] : undefined;
-    if (
-      !typeArg ||
-      !ts.isTypeReferenceNode(typeArg) ||
-      !ts.isIdentifier(typeArg.typeName) ||
-      typeArg.typeArguments?.length !== 1
-    ) {
-      return null;
+  ): Reading | undefined {
+    const appliedIn = (node: ts.TypeNode | undefined) =>
+      this.applied(checker, decl, node, exportName);
+    const readBeside = (type: Applied | undefined) =>
+      type && this.readAnnotation(checker, decl, type, exportName, resolvedPath);
+    const tag = hasImplTag(decl) ? tagInstantiation(decl) : undefined;
+    if (tag) {
+      const typeclass = this.typeclassTagged(checker, decl, tag.base, exportName);
+      if (!typeclass) return undefined;
+      const read = (): ScannedInstance => {
+        const annotated = readBeside(appliedIn(annotationOf(decl)));
+        const named = { typeclass, args: tag.args };
+        return this.readTag(checker, decl, named, annotated, exportName, resolvedPath);
+      };
+      return { typeclass, read };
     }
-    let forType: ts.Type | undefined;
-    let forTypeString: string;
-    try {
-      forType = typeChecker.getTypeFromTypeNode(typeArg.typeArguments[0]);
-      forTypeString = typeChecker.typeToString(forType);
-    } catch (error) {
-      forTypeString = typeArg.typeArguments[0].getText();
-      this.checkerFailed(
-        typeArg.typeArguments[0],
-        error,
-        `the type of the derived instance '${exportName}'`
-      );
-    }
-    const tc = this.typeclassOfTypeName(typeChecker, typeArg.typeName, exportName);
-    if (!tc || (!tc.symbol && !tc.module)) return null;
+    const beside = appliedIn(annotationOf(decl));
+    // `const x: Something = derived<Eq<Item>>()`: without arguments, the type may be no instance.
+    const isWhole = !!beside && appliedName(beside.node)!.typeArguments.length > 0;
+    const derived = isWhole ? undefined : appliedIn(derivedTypeOf(decl));
+    if (!beside && !derived) return undefined;
+    const readDerived = (): ScannedInstance | undefined => {
+      const read = derived && this.readApplied(checker, derived, exportName, resolvedPath);
+      return read && { ...read, detectedVia: "derived-call", origin: decl };
+    };
     return {
-      typeclassName: tc.name,
-      typeclass: tc.symbol,
-      typeclassModule: tc.module,
-      forTypeString,
-      forType,
+      typeclass: beside && derived ? undefined : (beside ?? derived)!.typeclass,
+      read: () => readBeside(beside) ?? readDerived(),
+    };
+  }
+
+  private typeclasses = new WeakMap<
+    ts.TypeChecker,
+    WeakMap<ts.Node, Map<string, TypeclassRef | undefined>>
+  >();
+
+  /**
+   * The typeclass that `name` means beside `decl`: what `find` gives. The instances of a file name a
+   * few typeclasses over and over, so it is asked for once in a file or a namespace.
+   */
+  private typeclassNamed(
+    checker: ts.TypeChecker,
+    decl: ts.Node,
+    name: string,
+    find: () => TypeclassRef | undefined
+  ): TypeclassRef | undefined {
+    const scopes = getOrCreateWeak(this.typeclasses, checker, () => new WeakMap());
+    const scope = taggedNode(decl).parent;
+    const known = getOrCreateWeak(scopes, scope, () => new Map<string, TypeclassRef | undefined>());
+    if (!known.has(name)) known.set(name, find());
+    return known.get(name);
+  }
+
+  /** The typeclass that `node`, beside `decl`, applies to its types. */
+  private applied(
+    checker: ts.TypeChecker,
+    decl: ts.FunctionDeclaration | ts.VariableDeclaration,
+    node: ts.TypeNode | undefined,
+    exportName: string
+  ): Applied | undefined {
+    const typeName = node && appliedName(node)?.typeName;
+    if (!typeName) return undefined;
+    const find = () => this.typeclassOfTypeName(checker, typeName, exportName);
+    const module = ts.isImportTypeNode(node) ? `${node.argument.getText()}.` : "";
+    const name = isSyntheticNode(typeName) ? undefined : module + typeName.getText();
+    const isOwn =
+      ts.isFunctionDeclaration(decl) && decl.typeParameters?.some((p) => p.name.text === name);
+    const typeclass =
+      name === undefined || isOwn ? find() : this.typeclassNamed(checker, decl, name, find);
+    // A name that is no type here, nor an import the host can't resolve, isn't matched by its spelling.
+    return typeclass && (typeclass.symbol || typeclass.module) ? { node, typeclass } : undefined;
+  }
+
+  /** The typeclass of the instance that a function makes, where the name of its written type says it. */
+  private typeclassReturned(
+    checker: ts.TypeChecker,
+    decl: ts.FunctionDeclaration,
+    exportName: string
+  ): TypeclassRef | undefined {
+    // A long tag can name another: `Eq`, above a function that makes an `Ord<Set<A>>`.
+    const typeclass = hasLongTag(decl)
+      ? undefined
+      : this.applied(checker, decl, decl.type, exportName)?.typeclass;
+    // What an alias stands for can be one of its arguments: `type Same<T> = T`.
+    const isSure = typeclass?.symbol && !(typeclass.symbol.flags & ts.SymbolFlags.TypeAlias);
+    return isSure ? typeclass : undefined;
+  }
+
+  /** `inst`, whose members are read when a lookup asks for them. */
+  private withMembers(
+    checker: ts.TypeChecker,
+    inst: ScannedInstance,
+    decl: ts.VariableDeclaration
+  ): ScannedInstance {
+    const { scanProgram: program, failureSink: sink } = this;
+    if (inst.forType || !inst.typeclass || !program) return inst;
+    const read = () => this.typesOfMembers(checker, inst, decl);
+    return { ...inst, readMembers: () => this.withFailureSink(checker, sink, program, read) };
+  }
+
+  /**
+   * The types that the tag of a constant without an annotation names, where the
+   * tag has more than a name: `@impl Eq<Set<string>>`. The checker has no type
+   * for that text, but it has those of the value's own members. The first of
+   * them that the tag names is the type, or else one that it may name. An `any`
+   * says nothing.
+   */
+  private typesOfMembers(
+    checker: ts.TypeChecker,
+    { typeclass: symbol, typeclassName: name, ...tag }: ScannedInstance,
+    decl: ts.VariableDeclaration
+  ): MemberTypes | undefined {
+    const program = this.scanProgram;
+    const written = splitTopLevelTypeArgs(tag.forTypeString);
+    const known = tag.tagArguments ?? written.map(() => undefined);
+    if (!symbol || !program) return undefined;
+    try {
+      const uses = known.every(Boolean)
+        ? []
+        : typeParameterUses(checker, { name, symbol }, checker.getTypeAtLocation(decl), undefined);
+      const all = written.map((arg, i) => {
+        const seen = known[i] ? [] : (uses[i]?.seen.flatMap((use) => use.type ?? []) ?? []);
+        const types = seen.filter((type) => !(type.flags & ts.TypeFlags.Any));
+        const answers = types.map((type) => ({ type, is: isNamedInTag(program, arg, type, decl) }));
+        const found = answers.find((a) => a.is) ?? answers.find((a) => a.is === undefined);
+        return known[i] ?? found?.type;
+      });
+      return all[0] && { forType: all[0], tagArguments: all.length > 1 ? all : undefined };
+    } catch (error) {
+      this.checkerFailed(decl, error, `the type of the instance '${tag.exportName}'`);
+      return undefined;
+    }
+  }
+
+  /** The typeclass that a long tag names. */
+  private typeclassOfTag(checker: ts.TypeChecker, decl: ts.Node): TypeclassRef | undefined {
+    const parsed = tagInstantiation(decl);
+    return parsed
+      ? resolveTypeclassNameAt(checker, parsed.base, decl, this.scanProgram)
+      : undefined;
+  }
+
+  /** The generic instance that a function declares. A tag that can't work makes none: TS9012, where it is. */
+  private readFunction(
+    typeChecker: ts.TypeChecker,
+    decl: ts.FunctionDeclaration,
+    exportName: string,
+    resolvedPath: string
+  ): ScannedInstance | undefined {
+    const program = this.scanProgram;
+    let generic: ReturnType<typeof readGenericInstance>;
+    try {
+      generic = readGenericInstance(
+        typeChecker,
+        decl,
+        (tc) => !!program && isTypeclassDeclared(program, tc),
+        this.typeclassOfTag(typeChecker, decl)
+      );
+    } catch (error) {
+      this.checkerFailed(decl, error, `the instance '${exportName}'`);
+      return undefined;
+    }
+    if (!generic || "fault" in generic) return undefined;
+    const { typeclass, type } = generic.head;
+    return {
+      typeclassName: typeclass.name,
+      typeclass: typeclass.symbol,
+      forTypeString: typeChecker.typeToString(type),
+      forType: type,
+      generic,
       exportName,
       sourceModule: resolvedPath,
-      detectedVia: "derived-call",
+      detectedVia: implTagOf(decl) ? "impl-tag" : "type-annotation",
       origin: decl,
     };
   }
@@ -867,41 +1126,33 @@ export class InstanceScanner {
     typeChecker: ts.TypeChecker,
     sourceFile: ts.SourceFile,
     program?: ts.Program,
-    onCheckerFailure?: ScannerCheckerFailure
+    onCheckerFailure?: ScannerCheckerFailure,
+    wanted?: TypeclassRef
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
-      this.scanLocalFileImpl(typeChecker, sourceFile, program)
-    );
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () => {
+      const find = () => this.candidatesOf(typeChecker, sourceFile);
+      const candidates = this.once(program, `${sourceFile.fileName}::local`, find);
+      const all = this.read(typeChecker, candidates, wanted);
+      const { file, declares } = supposed() ?? {};
+      return declares && file === sourceFile ? [...all, declares] : all;
+    });
   }
 
-  private scanLocalFileImpl(
+  private candidatesOf(
     typeChecker: ts.TypeChecker,
-    sourceFile: ts.SourceFile,
-    program?: ts.Program
-  ): ScannedInstance[] {
-    const cache = this.cacheFor(program);
-    const cacheKey = sourceFile.fileName + "::local";
-    const cached = cache.get(cacheKey);
-    if (cached) return cached;
-
-    const results: ScannedInstance[] = [];
-    for (const stmt of sourceFile.statements) {
-      if (!ts.isVariableStatement(stmt)) continue;
-      for (const declaration of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(declaration.name)) continue;
-        results.push(
-          ...this.scanDeclaration(
-            typeChecker,
-            declaration,
-            declaration.name.text,
-            sourceFile.fileName
-          )
-        );
-      }
-    }
-
-    cache.set(cacheKey, results);
-    return results;
+    sourceFile: ts.SourceFile
+  ): readonly Candidate[] {
+    const { fileName } = sourceFile;
+    const candidate = (decl: ts.FunctionDeclaration | ts.VariableDeclaration) =>
+      decl.name && ts.isIdentifier(decl.name)
+        ? (this.candidateOf(typeChecker, decl, decl.name.text, fileName) ?? [])
+        : [];
+    return sourceFile.statements.flatMap((stmt) => {
+      if (ts.isFunctionDeclaration(stmt)) return candidate(stmt);
+      return ts.isVariableStatement(stmt)
+        ? stmt.declarationList.declarations.flatMap(candidate)
+        : [];
+    });
   }
 
   /**
@@ -929,8 +1180,30 @@ export class InstanceScanner {
      */
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
-    return this.withFailureSink(onCheckerFailure, program, () =>
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
       this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
+    );
+  }
+
+  /** {@link scanLocalDeriveCompanions}, with those of the types that its functions and namespaces declare. */
+  scanAllDeriveCompanions(
+    typeChecker: ts.TypeChecker,
+    sourceFile: ts.SourceFile,
+    program: ts.Program,
+    onCheckerFailure?: ScannerCheckerFailure
+  ): ScannedInstance[] {
+    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
+      this.once(program, `${sourceFile.fileName}::all-derive`, () => {
+        const results = [...this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)];
+        const visit = (node: ts.Node): void => {
+          if (isTypeDeclaration(node) && !ts.isSourceFile(node.parent)) {
+            results.push(...this.deriveCompanionsOf(typeChecker, node));
+          }
+          ts.forEachChild(node, visit);
+        };
+        if (sourceFile.text.includes("@derive")) visit(sourceFile);
+        return results;
+      })
     );
   }
 
@@ -939,42 +1212,36 @@ export class InstanceScanner {
     sourceFile: ts.SourceFile,
     program?: ts.Program
   ): ScannedInstance[] {
-    const cache = this.cacheFor(program);
-    const cacheKey = sourceFile.fileName + "::local-derive";
-    const cached = cache.get(cacheKey);
-    if (cached) return cached;
-    const results: ScannedInstance[] = [];
-    for (const stmt of sourceFile.statements) {
-      if (
-        !ts.isInterfaceDeclaration(stmt) &&
-        !ts.isClassDeclaration(stmt) &&
-        !ts.isTypeAliasDeclaration(stmt)
-      ) {
-        continue;
-      }
-      if (!stmt.name) continue;
-      let sym: ts.Symbol | undefined;
-      try {
-        sym = typeChecker.getSymbolAtLocation(stmt.name);
-      } catch (error) {
-        this.checkerFailed(stmt.name, error, `'${stmt.name.text}'s @derive companions`);
-        sym = undefined;
-      }
-      if (!sym) continue;
-      results.push(
-        ...deriveCompanionInstances(
-          typeChecker,
-          sym,
-          stmt,
-          stmt.name.text,
-          sourceFile.fileName,
-          this.scanProgram,
-          this.checkerFailed
-        )
-      );
+    return this.once(program, `${sourceFile.fileName}::local-derive`, () =>
+      sourceFile.statements
+        .filter(isTypeDeclaration)
+        .flatMap((stmt) => this.deriveCompanionsOf(typeChecker, stmt))
+    );
+  }
+
+  private deriveCompanionsOf(
+    typeChecker: ts.TypeChecker,
+    decl: TypeDeclaration
+  ): ScannedInstance[] {
+    const { name } = decl;
+    if (!name) return [];
+    let symbol: ts.Symbol | undefined;
+    try {
+      symbol = typeChecker.getSymbolAtLocation(name);
+    } catch (error) {
+      this.checkerFailed(name, error, `'${name.text}'s @derive companions`);
     }
-    cache.set(cacheKey, results);
-    return results;
+    if (!symbol) return [];
+    const { fileName } = decl.getSourceFile();
+    return deriveCompanionInstances(
+      typeChecker,
+      symbol,
+      decl,
+      () => name.text,
+      fileName,
+      this.scanProgram,
+      this.checkerFailed
+    );
   }
 
   /**
@@ -996,131 +1263,121 @@ export class InstanceScanner {
   }
 
   /**
-   * Extract instance info from an @impl JSDoc tag. `"skipped"`
-   * when the tag's typeclass is not a type in scope at the declaration (or
-   * the checker failed on it): reported, and the declaration is no instance.
-   * Nothing is matched by the name the tag spells (PEP-060 item 13).
+   * The typeclass that `name` means in the long tag of a constant. Undefined when it is no type in
+   * scope there, or the checker fails on it: that is reported, and nothing is matched by the name
+   * that the tag spells (PEP-060 item 13).
    */
-  private extractFromImplTag(
-    typeChecker: ts.TypeChecker,
-    node: ts.Node,
-    exportName: string,
-    resolvedPath: string
-  ): ScannedInstance | "skipped" | null {
-    const tags = ts.getJSDocTags(node);
-    for (const tag of tags) {
-      const tagName = tag.tagName.text;
-      if (tagName !== "impl") continue;
-      // A tag in prose or a fenced example is not this declaration's tag.
-      if (!isJSDocTagAtLineStart(tag)) continue;
-
-      const comment =
-        typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-      if (!comment) continue;
-
-      // Strip surrounding quotes: @impl("Ord<number>") → Ord<number>
-      const text = comment.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
-      const parsed = parseTypeInstantiation(text);
-      if (!parsed) continue;
-
-      // A synthetic node (a macro's output) has no scope for the checker to
-      // read; the macro that made it registers its instances itself.
-      if (isSyntheticNode(node)) return "skipped";
-      let failed = false;
-      let tc: TypeclassRef | undefined;
-      try {
-        tc = resolveTypeclassNameAt(typeChecker, parsed.base, node, this.scanProgram);
-      } catch (error) {
-        failed = true;
-        this.checkerFailed(node, error, `the instance '${exportName}'`);
-      }
-      if (!tc) {
-        if (!failed) {
-          this.checkerFailed(
-            node,
-            unresolvedTagMessage(tagName, parsed.base),
-            `the instance '${exportName}'`,
-            "unresolved"
-          );
-        }
-        return "skipped";
-      }
-      const forType = resolveTypeString(typeChecker, parsed.args, node, this.checkerFailed);
-      return {
-        typeclassName: tc.name,
-        typeclass: tc.symbol,
-        typeclassModule: tc.module,
-        forTypeString: parsed.args,
-        forType,
-        tagArguments: forType
-          ? undefined
-          : splitTopLevelTypeArgs(parsed.args).map(
-              (arg) => literalType(typeChecker, arg) ?? resolveTypeString(typeChecker, arg, node)
-            ),
-        exportName,
-        sourceModule: resolvedPath,
-        detectedVia: "impl-tag",
-      };
-    }
-    return null;
-  }
-
-  /**
-   * Extract instance info from an explicit type annotation like `: Ord<number>`.
-   */
-  private extractFromTypeAnnotation(
+  private typeclassTagged(
     typeChecker: ts.TypeChecker,
     decl: ts.VariableDeclaration,
+    name: string,
+    exportName: string
+  ): TypeclassRef | undefined {
+    const node = taggedNode(decl);
+    // A synthetic node (a macro's output) has no scope for the checker to
+    // read; the macro that made it registers its instances itself.
+    if (isSyntheticNode(node)) return undefined;
+    const what = `the instance '${exportName}'`;
+    try {
+      const typeclass = this.typeclassNamed(typeChecker, decl, `@impl ${name}`, () =>
+        resolveTypeclassNameAt(typeChecker, name, node, this.scanProgram)
+      );
+      if (!typeclass) {
+        this.checkerFailed(node, unresolvedTagMessage("impl", name), what, "unresolved");
+      }
+      return typeclass;
+    } catch (error) {
+      this.checkerFailed(node, error, what);
+      return undefined;
+    }
+  }
+
+  /** What the long `@impl` tag of a constant says. */
+  private readTag(
+    typeChecker: ts.TypeChecker,
+    decl: ts.VariableDeclaration,
+    tag: { readonly typeclass: TypeclassRef; readonly args: string },
+    annotated: ScannedInstance | undefined,
     exportName: string,
     resolvedPath: string
-  ): ScannedInstance | null {
-    if (!decl.type) return null;
+  ): ScannedInstance {
+    const node = taggedNode(decl);
+    const tc = tag.typeclass;
+    const named = resolveTypeString(typeChecker, tag.args, node, this.checkerFailed);
+    const tagArguments = named
+      ? undefined
+      : splitTopLevelTypeArgs(tag.args).map(
+          (arg) => literalType(typeChecker, arg) ?? resolveTypeString(typeChecker, arg, node)
+        );
+    const read: ScannedInstance = {
+      typeclassName: tc.name,
+      typeclass: tc.symbol,
+      typeclassModule: tc.module,
+      // Also with a type beside it: lookups by name (`findScannedInScope`) compare the tag's.
+      forTypeString: tag.args,
+      forType: named,
+      tagArguments,
+      exportName,
+      sourceModule: resolvedPath,
+      detectedVia: "impl-tag",
+      origin: decl,
+    };
+    // The type is the annotation's, which the checker knows: a tag is text.
+    // Not for another typeclass: `@impl Foo<X>` on `const v: Bar<Y>` declares
+    // no `Foo<Y>`. Nor from `Numeric<any>`, where only the tag says something.
+    const written = annotated && isSameTypeclass(annotated, tc) ? annotated.forType : undefined;
+    if (written && named && isTypeConstructor(typeChecker, named)) read.writtenType = written;
+    else if (written && !(named && written.flags & ts.TypeFlags.Any)) read.forType = written;
+    // 0.5 took it from the annotation only for a tag with one type that it couldn't read.
+    const now = withOldReading(read, named ?? (tagArguments?.length === 1 ? written : undefined));
+    return annotated ? now : this.withMembers(typeChecker, now, decl);
+  }
 
-    const typeNode = decl.type;
-    if (!ts.isTypeReferenceNode(typeNode)) return null;
+  /** What the type beside a constant says that it is: `: Ord<number>`. */
+  private readAnnotation(
+    typeChecker: ts.TypeChecker,
+    decl: ts.VariableDeclaration,
+    annotation: Applied,
+    exportName: string,
+    resolvedPath: string
+  ): ScannedInstance | undefined {
+    const read = this.readApplied(typeChecker, annotation, exportName, resolvedPath);
+    if (!read) return undefined;
+    // `const x: TC<T> = derived()`: a resolver drops it when its derivation fails, as for
+    // `derived<TC<T>>()`.
+    const untagged = hasImplTag(decl) ? "impl-tag" : "type-annotation";
+    const detectedVia = derivedCallOf(decl) ? "derived-call" : untagged;
+    // 0.5 read an annotation with one type only, and a long tag with several only for `implicit()`.
+    return withOldReading(
+      { ...read, detectedVia, origin: decl },
+      appliedName(annotation.node)!.typeArguments.length < 2 ? read.forType : undefined
+    );
+  }
 
-    const typeName = typeNode.typeName;
-    if (!ts.isIdentifier(typeName)) return null;
-
-    const typeArgs = typeNode.typeArguments;
-    if (!typeArgs || typeArgs.length !== 1) return null;
-
-    const tcName = typeName.text;
-    // Must look like a typeclass name (PascalCase)
-    if (!/^[A-Z][a-zA-Z0-9]*$/.test(tcName)) return null;
-
-    let resolvedType: ts.Type | undefined;
-    let forTypeStr: string;
-    try {
-      resolvedType = typeChecker.getTypeFromTypeNode(typeArgs[0]);
-      forTypeStr = typeChecker.typeToString(resolvedType);
-    } catch (error) {
-      forTypeStr = typeArgs[0].getText();
-      this.checkerFailed(
-        typeArgs[0],
-        error,
-        `the type of the instance '${exportName}' (matched by name only)`
-      );
-    }
-
-    // A name that is no type here (nor an import the host can't resolve) is
-    // not a typeclass: never matched by its spelling.
-    const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
-    if (!tc || (!tc.symbol && !tc.module)) return null;
+  /** What `applied`, a typeclass applied to its types or an alias of that, says that `exportName` is. */
+  private readApplied(
+    typeChecker: ts.TypeChecker,
+    { node: applied, typeclass: tc }: Applied,
+    exportName: string,
+    resolvedPath: string
+  ): Omit<ScannedInstance, "detectedVia"> | undefined {
+    const { typeArguments: typeArgs } = appliedName(applied)!;
     // An alias (`type ShowList<A> = Show<A[]>`) and a defaulted parameter give
     // the typeclass other arguments than the one that is written.
     let all: readonly ts.Type[] = [];
+    let resolvedType: ts.Type | undefined;
+    let forTypeStr = "";
     try {
-      if (resolvedType) {
-        all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(typeNode), tc);
-      }
+      all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(applied), tc);
+      resolvedType = all[0] ?? (typeArgs[0] && typeChecker.getTypeFromTypeNode(typeArgs[0]));
+      if (resolvedType) forTypeStr = typeChecker.typeToString(resolvedType);
     } catch (error) {
-      this.checkerFailed(typeNode, error, `the type arguments of the instance '${exportName}'`);
+      forTypeStr = typeArgs[0]?.getText() ?? "";
+      const what = `the type of the instance '${exportName}' (matched by name only)`;
+      this.checkerFailed(typeArgs[0] ?? applied, error, what);
     }
-    if (all.length > 0 && all[0] !== resolvedType) {
-      resolvedType = all[0];
-      forTypeStr = typeChecker.typeToString(resolvedType);
-    }
+    // `const x: Something`: no typeclass applied to a type (TS9012, where it is).
+    if (!resolvedType && typeArgs.length === 0) return undefined;
     return {
       typeclassName: tc.name,
       typeclass: tc.symbol,
@@ -1130,9 +1387,105 @@ export class InstanceScanner {
       tagArguments: all.length > 1 ? all : undefined,
       exportName,
       sourceModule: resolvedPath,
-      detectedVia: "type-annotation",
     };
   }
+}
+
+/** `Eq` and its arguments, in `Eq<Item>` and in `import("@typesugar/std").Eq<Item>`. */
+export function appliedName(
+  type: ts.TypeNode
+): { typeName: ts.EntityName; typeArguments: readonly ts.TypeNode[] } | undefined {
+  const typeName = ts.isTypeReferenceNode(type)
+    ? type.typeName
+    : ts.isImportTypeNode(type) && !type.isTypeOf
+      ? type.qualifier
+      : undefined;
+  const { typeArguments = [] } = type as ts.NodeWithTypeArguments;
+  return typeName && { typeName, typeArguments };
+}
+
+/**
+ * The type beside a constant, if it may be a typeclass applied to its types. Without a tag, only what
+ * looks like one, applied to a single type.
+ */
+function annotationOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
+  const { type } = decl;
+  const applied = type && appliedName(type);
+  if (!applied || hasImplTag(decl)) return applied && type;
+  const { typeName, typeArguments } = applied;
+  const looksLikeOne =
+    ts.isTypeReferenceNode(type) &&
+    ts.isIdentifier(typeName) &&
+    typeArguments.length === 1 &&
+    /^[A-Z][a-zA-Z0-9]*$/.test(typeName.text);
+  return looksLikeOne ? type : undefined;
+}
+
+/**
+ * `TC<T>` in `const x = derived<TC<T>>()`, where `derived` is imported from typesugar (`typesugar` or
+ * an `@typesugar/*` package, possibly renamed): the initializer says what the constant is, so it needs
+ * no tag. A `.d.ts` has `x: TC<T>` with a tag instead.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): the source as written, which has
+ * the declaration and the call before the pass starts. Nothing here depends on the expansion.
+ */
+function derivedTypeOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
+  const [type, other] = derivedCallOf(decl)?.typeArguments ?? [];
+  return type &&
+    !other &&
+    ts.isTypeReferenceNode(type) &&
+    ts.isIdentifier(type.typeName) &&
+    type.typeArguments?.length === 1
+    ? type
+    : undefined;
+}
+
+type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
+
+/** Is it a declaration that `@derive` can stand on? */
+export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
+  return (
+    ts.isInterfaceDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
+  );
+}
+
+/**
+ * Is what a module exports as `exported` a type only, so that JavaScript has no such export?
+ * `export type { Money }` is, and a name that leads there: `export { Money } from "./money.js"`.
+ * In a declaration file `export { type Money }` says what declaration emit saw, before there
+ * was a companion.
+ */
+export function isExportedAsType(checker: ts.TypeChecker, exported: ts.Symbol): boolean {
+  const isOnlyType = (d: ts.Declaration): boolean =>
+    ts.isTypeOnlyImportOrExportDeclaration(d) && !d.getSourceFile().isDeclarationFile;
+  let symbol: ts.Symbol | undefined = exported;
+  for (const seen = new Set<ts.Symbol>(); symbol && !seen.has(symbol); ) {
+    if (symbol.declarations?.some(isOnlyType)) return true;
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
+    seen.add(symbol);
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return false;
+}
+
+/**
+ * The name by which a module exports the companions of the type `decl`, which it exports as
+ * `exportName` through `exported`. Undefined if it exports the type and no value: the companion
+ * is a namespace beside the type, which {@link isExportedAsType} leaves out, and `export default
+ * interface Money` too: its own module exports that one as `Money`.
+ */
+export function exportedCompanionOwner(
+  checker: ts.TypeChecker,
+  exported: ts.Symbol,
+  decl: ts.Declaration,
+  exportName: string
+): string | undefined {
+  if (isExportedAsType(checker, exported)) return undefined;
+  const isDefault = ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Default;
+  if (!ts.isInterfaceDeclaration(decl) || !isDefault) return exportName;
+  return exported.flags & ts.SymbolFlags.Alias ? undefined : decl.name.text;
 }
 
 /**
@@ -1163,14 +1516,16 @@ export class InstanceScanner {
 function deriveCompanionInstances(
   typeChecker: ts.TypeChecker,
   typeSymbol: ts.Symbol,
-  decl: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
-  exportName: string,
+  decl: TypeDeclaration,
+  /** Undefined for a type whose companion can't be read. Asked only if there is one. */
+  nameOfType: () => string | undefined,
   resolvedPath: string,
   program: ts.Program | undefined,
   onFailure: ScannerCheckerFailure
 ): ScannedInstance[] {
   const names = deriveNamesOf(typeChecker, decl);
-  if (names.length === 0) return [];
+  const exportName = names.length > 0 ? nameOfType() : undefined;
+  if (exportName === undefined) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
   let forType: ts.Type | undefined;
   try {
@@ -1270,15 +1625,9 @@ function companionImplTypeclass(
   const companion = sym?.exports?.get(ts.escapeLeadingUnderscores(member));
   for (const memberDecl of companion?.declarations ?? []) {
     if (!(companion!.flags & ts.SymbolFlags.Value)) continue;
-    for (const tag of ts.getJSDocTags(memberDecl)) {
-      if (tag.tagName.text !== "impl" || !isJSDocTagAtLineStart(tag)) continue;
-      const comment =
-        typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-      const parsed = comment && parseTypeInstantiation(comment.trim());
-      if (!parsed) continue;
-      const typeclass = resolveTypeclassNameAt(checker, parsed.base, memberDecl, program);
-      if (typeclass) return typeclass;
-    }
+    const tag = tagInstantiation(memberDecl);
+    const typeclass = tag && resolveTypeclassNameAt(checker, tag.base, memberDecl, program);
+    if (typeclass) return typeclass;
   }
   return undefined;
 }
