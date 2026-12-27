@@ -45,6 +45,7 @@ import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js"
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
+import { derivedTypeclassesAt } from "./derived-values.js";
 import { mayNameInstance, tryExtractInstanceFromSource } from "./instance-extraction.js";
 import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
@@ -201,13 +202,104 @@ export interface Receiver {
  * then the type that it is narrowed from (`Shape`, for `shape` in `if (shape.kind === "circle")`).
  * An operand has the same two.
  */
-export function receiverTypes(
-  ctx: AskingContext,
-  { type, expression }: Receiver
-): readonly ts.Type[] {
-  if (!expression) return [type];
+function receiverTypes(ctx: AskingContext, { type, expression }: Receiver): readonly ts.Type[] {
+  const asked = withoutThis(ctx.typeChecker, type);
+  if (!expression) return [asked];
   const warn = (node: ts.Node, message: string): void => ctx.reportWarning(node, message);
-  return [type, ...declaredReceiverTypes(ctx, expression, type, { warn })];
+  return [asked, ...declaredReceiverTypes(ctx, expression, type, { warn })];
+}
+
+/**
+ * `Money`, for `this` in the class `Money`: TypeScript has a type parameter for it, which no
+ * instance is for. Any other type as it is.
+ */
+function withoutThis(checker: ts.TypeChecker, type: ts.Type): ts.Type {
+  const { Class } = ts.SymbolFlags;
+  const isThis =
+    !!(type.flags & ts.TypeFlags.TypeParameter) && !!((type.getSymbol()?.flags ?? 0) & Class);
+  return (isThis && checker.getBaseConstraintOfType(type)) || type;
+}
+
+/** A type to look the method's instance up for. */
+export interface ReceiverView {
+  readonly type: ts.Type;
+  /** The receiver only names the type, and is not passed as an argument. */
+  readonly isStatic: boolean;
+}
+
+/**
+ * What `receiver.method()` can be a call on, in order. An ordinary value: its own type, then the
+ * one that it is narrowed from. A class, or the companion namespace of an interface or type alias
+ * (`User.fromJson(json)`): the instance type, whose instance the call goes to without the receiver.
+ * The same value under another name (`const U = User`, a parameter): an instance declared for the
+ * value's own type (`@impl Members<typeof User>`), then the instance type. An import that `offers`
+ * the method does so for the value.
+ */
+export function receiverViews(
+  ctx: AskingContext,
+  receiver: Receiver,
+  offers?: OfferedMethod
+): readonly ReceiverView[] {
+  const checker = ctx.typeChecker;
+  const { type: receiverType, expression } = receiver;
+  let named: ts.Symbol | undefined;
+  if (
+    expression &&
+    (ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)) &&
+    !isSyntheticNode(expression)
+  ) {
+    named = checker.getSymbolAtLocation(expression);
+    if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
+  }
+  if (named && hasInstanceSide(named)) {
+    const instance = { type: checker.getDeclaredTypeOfSymbol(named), isStatic: true };
+    return offers ? [{ type: receiverType, isStatic: false }, instance] : [instance];
+  }
+
+  const [own, ...declared] = receiverTypes(ctx, receiver).map(
+    (type): ReceiverView => ({ type, isStatic: false })
+  );
+  const sym = receiverType.getSymbol();
+  // Dropping the receiver must not drop work it does (`load().fromJson(json)`).
+  return sym &&
+    expression &&
+    hasInstanceSide(sym) &&
+    isTypeValue(checker, receiverType) &&
+    isPlainReference(expression)
+    ? [own, { type: checker.getDeclaredTypeOfSymbol(sym), isStatic: true }]
+    : [own, ...declared];
+}
+
+/** Does `sym` declare a class, or an interface or type alias merged with a companion namespace? */
+function hasInstanceSide(sym: ts.Symbol): boolean {
+  const { Class, Interface, TypeAlias, ValueModule } = ts.SymbolFlags;
+  return (
+    (sym.flags & Class) !== 0 ||
+    ((sym.flags & (Interface | TypeAlias)) !== 0 && (sym.flags & ValueModule) !== 0)
+  );
+}
+
+/**
+ * Is `type` the type of a type's VALUE side: a class constructor, an enum
+ * object, or the companion namespace merged with an interface or type alias?
+ */
+function isTypeValue(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const sym = type.getSymbol();
+  return (
+    sym !== undefined &&
+    (hasInstanceSide(sym) || (sym.flags & ts.SymbolFlags.Enum) !== 0) &&
+    checker.getTypeOfSymbol(sym) === type
+  );
+}
+
+/** An expression that only names a value. */
+function isPlainReference(e: ts.Expression): boolean {
+  return (
+    ts.isIdentifier(e) ||
+    e.kind === ts.SyntaxKind.ThisKeyword ||
+    e.kind === ts.SyntaxKind.SuperKeyword ||
+    (ts.isPropertyAccessExpression(e) && isPlainReference(e.expression))
+  );
 }
 
 /**
@@ -322,9 +414,11 @@ export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly
 
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
 export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
-  if (instancesForMethod(ctx, use).length > 0) return true;
+  const views = receiverViews(ctx, use.receiver, use.offers);
+  if (firstForMethod(ctx, use, views)) return true;
   if (mayHaveMethod(ctx.typeChecker, use.receiver.type, use.method)) return false;
-  const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
+  const types = views.map((view) => view.type);
+  const typeclasses = typeclassesOfMethodFor(ctx, use, types);
   // The error of reportOnlyForWhole.
   return typeclasses.some((tc) => !!failureForPart(ctx, tc, use.receiver.type, use.at));
 }
@@ -465,9 +559,12 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     isMaybe ? checker.getNullableType(type, missing) : type;
   const asked = asBefore(receiver.type);
   const before = { ...importsOf(ctx), isBefore: true, isLaterInChain };
+  const type = withoutThis(checker, receiver.type);
   const written = isExtend
-    ? [...new Set([checker.getBaseTypeOfLiteralType(receiver.type), receiver.type])]
-    : (use.types ?? [receiver.type]);
+    ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
+    : (use.types ?? [type]);
+  // For `this`, it found what the class derives, and no constant.
+  const derived = type === receiver.type ? undefined : typeclassesDerivedBy(ctx, type);
   return {
     method,
     receiver,
@@ -475,7 +572,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     argumentCount,
     typeclasses: getTypeclassesDeclaringMethod(program, method)
       .map((c) => c.typeclass)
-      .filter((tc) => isExtend || active.has(tc)),
+      .filter((tc) => (isExtend || active.has(tc)) && (!derived || derived.has(tc))),
     types: written
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
@@ -487,6 +584,14 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     extension: calledExtension(before, use.at, method, asked, argumentCount),
     again: () => instancesForMethod(ctx, use),
   };
+}
+
+// remove-in 0.7.0: this, with TS9054
+function typeclassesDerivedBy(ctx: MacroContext, type: ts.Type): TypeclassRefSet {
+  const { program, typeChecker: checker } = ctx;
+  const declarations = type.getSymbol()?.declarations ?? [];
+  const derived = declarations.flatMap((d) => derivedTypeclassesAt(checker, d, program));
+  return new TypeclassRefSet(derived.map(({ typeclass }) => typeclass));
 }
 
 // remove-in 0.7.0: this, with TS9054

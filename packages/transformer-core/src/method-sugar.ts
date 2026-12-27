@@ -20,7 +20,7 @@ import {
   isBuiltinMethodReceiver,
   mayHaveMethod,
   methodInstanceReference,
-  receiverTypes,
+  receiverViews,
   reportNearInstance,
   reportAmbiguousMethod,
   reportExtensionCall,
@@ -44,7 +44,6 @@ import {
   cloneMoved,
   rewrittenArgumentCount,
   type MacroDefinition,
-  type OfferedMethod,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -171,7 +170,7 @@ export function tryResolveTypeclassMethod(
 
   if (activated.length === 0 && !isExtend && !offers) return undefined;
 
-  const views = receiverViews(ctx, receiver, receiverType, offers);
+  const views = receiverViews(ctx, value, offers);
   const types = views.map((view) => view.type);
   const isOfClass = views.some((view) => view.isStatic);
   const use = { ...asked, at: node, offers, isExtend, types: isOfClass ? types : undefined };
@@ -284,7 +283,7 @@ export function rewrittenSugarCall(
 
   if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
-  const views = receiverViews(ctx, receiver, receiverType);
+  const views = receiverViews(ctx, { type: receiverType, expression: receiver });
   const use = { method: methodName, receiver: { type: receiverType }, at: call };
   const chosen = chosenInstances(ctx, use, views);
   if (!chosen) return undefined;
@@ -304,87 +303,6 @@ export function returnedByMethod(
   const def = getOpMapForTypeclass(ctx.program, typeclass)?.def;
   const method = def?.methods.find((m) => m.name === methodName);
   return def && method?.returnType === def.typeParam ? type : undefined;
-}
-
-/** A type to resolve the method's instance for. */
-interface ReceiverView {
-  type: ts.Type;
-  /** The receiver only names the type, and is not passed as an argument. */
-  isStatic: boolean;
-}
-
-/**
- * What `receiver.method()` can be a call on, in order. An ordinary value: its
- * own type, then the one that it is narrowed from. A class, or the companion namespace of an interface or type alias
- * (`User.fromJson(json)`): the instance type, whose instance the call goes to
- * without the receiver. The same value under another name (`const U = User`, a
- * parameter): an instance declared for the value's own type
- * (`@impl Members<typeof User>`), then the instance type. An import that `offers`
- * the method does so for the value.
- */
-function receiverViews(
-  ctx: MacroContextImpl,
-  receiver: ts.Expression,
-  receiverType: ts.Type,
-  offers?: OfferedMethod
-): ReceiverView[] {
-  const checker = ctx.typeChecker;
-  let named: ts.Symbol | undefined;
-  if (
-    (ts.isIdentifier(receiver) || ts.isPropertyAccessExpression(receiver)) &&
-    !isSyntheticNode(receiver)
-  ) {
-    named = checker.getSymbolAtLocation(receiver);
-    if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
-  }
-  if (named && hasInstanceSide(named)) {
-    const instance = { type: checker.getDeclaredTypeOfSymbol(named), isStatic: true };
-    return offers ? [{ type: receiverType, isStatic: false }, instance] : [instance];
-  }
-
-  const [own, ...declared] = receiverTypes(ctx, { type: receiverType, expression: receiver }).map(
-    (type): ReceiverView => ({ type, isStatic: false })
-  );
-  const sym = receiverType.getSymbol();
-  // Dropping the receiver must not drop work it does (`load().fromJson(json)`).
-  return sym &&
-    hasInstanceSide(sym) &&
-    isTypeValue(checker, receiverType) &&
-    isPlainReference(receiver)
-    ? [own, { type: checker.getDeclaredTypeOfSymbol(sym), isStatic: true }]
-    : [own, ...declared];
-}
-
-/** Does `sym` declare a class, or an interface or type alias merged with a companion namespace? */
-function hasInstanceSide(sym: ts.Symbol): boolean {
-  const { Class, Interface, TypeAlias, ValueModule } = ts.SymbolFlags;
-  return (
-    (sym.flags & Class) !== 0 ||
-    ((sym.flags & (Interface | TypeAlias)) !== 0 && (sym.flags & ValueModule) !== 0)
-  );
-}
-
-/**
- * Is `type` the type of a type's VALUE side: a class constructor, an enum
- * object, or the companion namespace merged with an interface or type alias?
- */
-function isTypeValue(checker: ts.TypeChecker, type: ts.Type): boolean {
-  const sym = type.getSymbol();
-  return (
-    sym !== undefined &&
-    (hasInstanceSide(sym) || (sym.flags & ts.SymbolFlags.Enum) !== 0) &&
-    checker.getTypeOfSymbol(sym) === type
-  );
-}
-
-/** An expression that only names a value. */
-function isPlainReference(e: ts.Expression): boolean {
-  return (
-    ts.isIdentifier(e) ||
-    e.kind === ts.SyntaxKind.ThisKeyword ||
-    e.kind === ts.SyntaxKind.SuperKeyword ||
-    (ts.isPropertyAccessExpression(e) && isPlainReference(e.expression))
-  );
 }
 
 /** The instances that the call is of: several if they tie. None, with a warning, if the lookup fails. */

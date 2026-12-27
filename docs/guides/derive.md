@@ -689,7 +689,7 @@ export interface Cart {
 }
 ```
 
-`summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in others. A file that gets a `Shop.Item` from a function doesn't have to import `Shop` for that. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance: the error says what to export.
+`summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in others. For a method, `extend` or `= implicit()`, a file that gets a `Shop.Item` from a function doesn't have to import `Shop`. For an operator it does. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance: the error says what to export.
 
 `import Item = Shop.Item;` gives the type and its companion a shorter name. Inside `Shop`, `Item` is the companion, so don't give a constant or function of the file the same name.
 
