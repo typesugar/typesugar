@@ -64,10 +64,10 @@ export function genericOtherFits(
     const { type, unchecked, fromEmpty } = asked;
     if (known) {
       const fit = otherFit(checker, [known], usesOf(i), asked);
+      if (fit || unchecked) return fit;
       const uses = usesOf(i)();
       // Of a `Partial<B>`, `seen` doesn't say whether the instance goes with the call.
-      const isUnclear = !!uses?.isPart && uses.seen.length === 0;
-      if (fit || unchecked || !isUnclear) return fit;
+      if (!uses?.isUnfollowed || uses.seen.length > 0) return undefined;
     }
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
