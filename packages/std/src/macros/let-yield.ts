@@ -703,8 +703,10 @@ function buildChain(
         } else {
           // Two instances in scope were reported already.
           if (!parFound) {
-            const { source } = comprehensionBindSource(bindSteps[0].effect, ctx.program);
-            canChain(ctx, typeConstructor, bindSteps, bindTypeOf(source, ctx.typeChecker));
+            const { source, problem } = comprehensionBindSource(bindSteps[0].effect, ctx.program);
+            // With a problem, the checker's type is of something else of that name.
+            const type = problem ? undefined : bindTypeOf(source, ctx.typeChecker);
+            canChain(ctx, typeConstructor, bindSteps, type);
           }
           joined = buildApplicativeChain(factory, step.steps, tuple);
         }

@@ -396,6 +396,20 @@ const flatMapTask: any = {};
 const a = seq: { x << new Task(1); par: { y << new ApTask(2); z << new ApTask(3); } } yield: x + y + z;`
     );
     expect(group.errors).toEqual([]);
+    const hidden = expandWith(
+      {},
+      `class Box<A> {
+  constructor(readonly v: A) {}
+  map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.v)); }
+  flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.v); }
+  ap(x: Box<any>): Box<any> { return new Box((this.v as any)(x.v)); }
+}
+/** @impl import("@typesugar/std").FlatMap<Box> */
+const flatMapBox: any = {};
+const inner = "text";
+const a = seq: { inner << new Box(new Box(1)); par: { y << inner; z << new Box(2); } } yield: y + z;`
+    );
+    expect(hidden.errors).toEqual([]);
     const returned = expandWith(
       {},
       `class Applied<A> {
