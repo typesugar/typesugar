@@ -38,6 +38,15 @@ export declare function count(g: Graph): number;
 
 Plain Node loads and runs it.
 
+The type of `order` in the `.d.ts`, for a function like `topoSort`, by who writes it:
+
+| Build                                              | `order`     |
+| -------------------------------------------------- | ----------- |
+| `typesugar build`                                  | `string[]`  |
+| tsup with `withTypesugar({ dts: true })`           | `string[]`  |
+| tsup with our esbuild plugin only, and `dts: true` | `unknown[]` |
+| `tsc`, ts-patch                                    | `unknown[]` |
+
 ## A function used as a value
 
 `labelOf<A>(a: A, L: Label<A> = implicit()): string`, and `F` is `(a: number) => string`. `check` says nothing about the lines that throw.
@@ -49,6 +58,17 @@ Plain Node loads and runs it.
 | `const f: (...args: any[]) => string = labelOf`, `const u: unknown = labelOf`                                                          | throws            |
 | `const own = labelOf`, `{ f: labelOf } satisfies { f: F }`                                                                             | works             |
 | `[1, 2].map(labelOf)`                                                                                                                  | TS2345            |
+
+These were run on Wave 4 (TS9018 where the function is named), with `Labeller` for the type of `labelOf<number>`:
+
+| Code                                                                                  | When it is called | Wave 4 says |
+| ------------------------------------------------------------------------------------- | ----------------- | ----------- |
+| `const run: (f: Labeller) => string = use`, where `use` takes an `F`; `run(labelOf)`  | throws            | nothing     |
+| `const m: ReadonlyMap<string, F> = new Map([["x", labelOf<number>]])`                 | throws            | nothing     |
+| `const g: (a: number, L: Label<number>) => string = labelOf`, and the same in a value | works             | nothing     |
+| `wrap(labelOf<number>)`, with `wrap<T extends (...a: any[]) => any>(f: T): T`         | works             | nothing     |
+
+An instance parameter that is required, in a small stand-in without typesugar: TypeScript refuses `F`, an argument, `pipe`, `table`, `[labelOf]` and `() => labelOf`, and also `satisfies`. It takes `const own = labelOf` and `(...args: any[]) => string`.
 
 `export const applied = labelOf<number>` is published as `(a: number, L?: Implicit<Label<number>>) => string`.
 

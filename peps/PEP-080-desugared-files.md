@@ -53,7 +53,7 @@ PEP-076's Wave 4 reports the first two (TS9018) and tells you to write a functio
 
 ## A lost instance is an error
 
-**The rule.** Where a value goes to a place with a type, typesugar compares the two types. If a function in the first has an instance parameter, and the same function in the second hasn't, that is TS9018.
+**The rule.** A value goes to a place with a type, and is known by that type from there on. If the place would then call a function in the value without the instance that it needs, that is TS9018. Of an overloaded function, it is the overload that TypeScript matches with the place that counts.
 
 ```
 error TS9018: `labelOf` loses its instance `L` here. A call of it would throw
@@ -61,20 +61,25 @@ error TS9018: `labelOf` loses its instance `L` here. A call of it would throw
   = help: write a function that calls it: `(a) => labelOf(a)`   [fix]
 ```
 
-`typesugar fix`, and the quick fix in an editor, write the function into your code. The call in it is an ordinary call: PEP-076 finds its instance, and TypeScript checks it.
+`typesugar fix`, and the quick fix in an editor, write the function into your code. The call in it is an ordinary call: PEP-076 finds its instance, and TypeScript checks it. In this table, `F` is `(a: number) => string`.
 
-| Code                                                                           | Now                                   | With this PEP                                                        |
-| ------------------------------------------------------------------------------ | ------------------------------------- | -------------------------------------------------------------------- |
-| `const f: (a: number) => string = labelOf`, an argument, a result, `as F`      | throws (TS9018 with PEP-076's Wave 4) | TS9018, with the fix                                                 |
-| The function inside a value: `table`, `[labelOf]`, `() => labelOf`             | throws                                | TS9018 at the value                                                  |
-| `const f: (...args: any[]) => string = labelOf`                                | throws                                | TS9018                                                               |
-| `[1, 2].map(labelOf)`: `map` passes an index in the instance's place           | TS2345, about a number and a `Label`  | TS9018, with the fix                                                 |
-| `const own = labelOf`, `{ f: labelOf } satisfies { f: F }`                     | works                                 | The same. The type keeps the parameter, so calls of it are filled in |
-| A place whose type has the parameter: `(a: number, L?: Implicit<…>) => string` | works                                 | The same                                                             |
+| Code                                                                                                  | On PEP-076's Wave 3                   | With this PEP                                                                            |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `const f: F = labelOf`, an argument, a result, `as F`                                                 | throws (TS9018 with PEP-076's Wave 4) | TS9018, with the fix                                                                     |
+| The function inside a value: `table`, `[labelOf]`, `() => labelOf`, a `Map` of them                   | throws                                | TS9018 where the value is used. No fix                                                   |
+| `const f: (...args: any[]) => string = labelOf`                                                       | throws                                | TS9018. No fix                                                                           |
+| `[1, 2].map(labelOf)`: `map` passes an index in the instance's place                                  | TS2345, about a number and a `Label`  | TS9018, with the fix                                                                     |
+| `const own = labelOf`, `{ f: labelOf } satisfies { f: F }`                                            | works                                 | The same. The value keeps its own type, with the parameter, so calls of it are filled in |
+| A place whose type has the parameter: `(a: number, L?: Implicit<…>) => string`                        | works                                 | The same                                                                                 |
+| A function that takes one: `const run: (f: typeof labelOf) => string = use`, where `use` takes an `F` | `run(labelOf)` throws                 | TS9018. No fix                                                                           |
+| An overload without an instance: `show(a: number): string`, used as `F`                               | works                                 | The same                                                                                 |
+| A place that passes an instance: `(a: number, L: Label<number>) => string`                            | works                                 | The same                                                                                 |
 
-The fix is offered where the function is named in the place, and the place says what it is called with. For an overloaded function, one that uses `this`, or a class, there is only the error.
+The fix is offered where the function is named in the place, and the place says what it is called with. In `pipe(labelOf<number>, (s) => s.length)` it is the function that says what the place is, so the fix writes the type too: `(a: number) => labelOf(a)`. An overloaded function, one that uses `this`, and a generic place (`<A>(a: A) => string`) get only the error, and a class keeps the help that TS9018 gives today.
 
-**What it can't see:** a value that goes to `any`, `unknown` or `Function`. Its type says nothing any more.
+**What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`. Its type says nothing any more.
+
+**How it is found.** TypeScript allows the loss only because the parameter can be left out. So Wave 1 first tries this: in the text that TypeScript checks, the parameter is required. TypeScript then finds the loss itself, also inside values, and typesugar words the error. On a small stand-in it found every row but `(...args: any[])`, and it also refused `satisfies`, which is fine. Two things are open: every call has to be filled in in that text, and a published `.d.ts` says that the parameter can be left out. If it doesn't work out, typesugar compares the two types itself.
 
 ## `import "typesugar/0"`
 
@@ -82,10 +87,14 @@ It is the counterpart of `import "typesugar/required"`, and does the same and mo
 
 | Import                         | The file needs typesugar to be built | What it exports needs typesugar                     |
 | ------------------------------ | ------------------------------------ | --------------------------------------------------- |
-| `import "typesugar/required";` | Yes: another build fails (TS9705)    | Maybe                                               |
-| `import "typesugar/0";`        | Yes: another build fails (TS9705)    | No. The library's own build fails if something does |
+| `import "typesugar/required";` | Yes                                  | Maybe                                               |
+| `import "typesugar/0";`        | Yes                                  | No. The library's own build fails if something does |
 
-Packages that don't depend on `typesugar`, such as graph, have `@typesugar/core/0`, as they have `@typesugar/core/required`. `typesugar build` takes the import out of the JavaScript and the `.d.ts`. ts-patch leaves `typesugar/required` in the `.d.ts` today and would leave this one, so publish what `typesugar build` writes.
+Without typesugar, the bundler or Node can't find either import. TS9705, the warning about a file that has no such import, accepts both.
+
+Packages that don't depend on `typesugar`, such as graph, have `@typesugar/core/0`, as they have `@typesugar/core/required`. `typesugar build` takes the import out of the JavaScript and the `.d.ts`.
+
+**Publish the `.d.ts` that typesugar writes:** by `typesugar build`, or by tsup with `withTypesugar({ dts: true })`. TypeScript alone doesn't know the instances. tsup with only our plugin, as std is built today, wrote `order: unknown[]` for a function like `topoSort`, without an error. ts-patch does so too, and leaves the import in.
 
 **The rule for an export:** nothing that TypeScript accepts on it may fail for want of typesugar. typesugar looks at the type of each export, and at what a user gets from it: members, results, and what a callback is called with. What is only passed on counts too (`export … from`), from a file or a package.
 
@@ -93,12 +102,12 @@ Packages that don't depend on `typesugar`, such as graph, have `@typesugar/core/
 | ----------------------------------------------------------------- | --------------------------------- | ----------------------------------------------- |
 | An instance parameter, on a function, method or constructor       | A call throws                     | `(g: Graph) => algorithms.topoSort(g)`          |
 | A value of an `@opaque` type: `first(g): Option<string>` (**D2**) | `x.map()` is accepted, and throws | `(g: Graph) => toNullable(algorithms.first(g))` |
-| A macro: `comptime()`, a tagged template, a decorator             | Throws, or does nothing           | Nothing: it is for typesugar's users            |
-| `any`, `unknown` or `Function` as the type of an export           | Not known                         | Its type                                        |
+| A macro: `comptime()`, a tagged template, a decorator, a label    | Throws, or does nothing           | Leave it out: only typesugar's users can use it |
+| `any` or `Function` as the type of the export itself              | Not known                         | Its type                                        |
 
 ```
-error TS90xx: `topoSort` is exported from a desugared file, but its callers would have to pass
-              `GraphLike`, `Eq` and `Hash` themselves without typesugar
+error TS90xx: `topoSort` is exported from a desugared file, but a call of it needs typesugar,
+              which passes `GraphLike`, `Eq` and `Hash`
   = help: export a function for the types that you mean: `(g: Graph) => algorithms.topoSort(g)`
 ```
 
@@ -108,6 +117,7 @@ Parameters and types are found by their declarations, so another name changes no
 
 **What it can't see:**
 
+- What is behind an `any`, an `unknown` or a `Function` in a member or a result, as in `parse(s: string): unknown`.
 - A method that a library adds to another type with `declare global`, without JavaScript for it.
 - `a === b` and `a < b` for a type with an `Eq` or `Ord`. TypeScript accepts both and compares the objects themselves.
 - A function from a package that was published before `Implicit<…>` (PEP-076's Wave 1). Its `.d.ts` doesn't show the parameter.
@@ -120,7 +130,7 @@ The guide lists these.
 
 A path called `/0` works in Node 22 (`import` and `require`), TypeScript 5.9, 6.0 and 7.1 (`NodeNext`, `Node16` and `Bundler`), tsserver, ts-patch, esbuild, Vite 7 and webpack 5. An editor offers `0` after `@typesugar/graph/`.
 
-**`@typesugar/graph/0`** has the type `Graph`, the functions that make one, and the algorithms for it. `dijkstraWith` isn't in it: it is for weights of any type, whose `Monoid` and `Ord` only typesugar can pass. The main entry doesn't change: `topoSort(g)` there works for every graph and needs typesugar (decided by Dean on 27 December 2026).
+**`@typesugar/graph/0`** has everything in the main entry that is about our own `Graph`: the type, the functions that make one, and the algorithms. `dijkstraWith` takes weights of any type in the main entry, and numbers here: `weight: (e: GraphEdge) => number`. The main entry doesn't change: `topoSort(g)` there works for every graph and needs typesugar (decided by Dean on 27 December 2026).
 
 **Its types are right in every editor**, because they are written out in the `.d.ts`: `order` is a `string[]`. A plain editor's `unknown` (PEP-076's D1) is only seen by the author of the library.
 
@@ -129,7 +139,7 @@ A path called `/0` works in Node 22 (`import` and `require`), TypeScript 5.9, 6.
 ## What this changes elsewhere
 
 - **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check, and promises more: with D2's A, `@typesugar/fp` can't have one for `Option`, though its functions work.
-- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. Both change in Wave 1 here. Its Wave 4 can ship first: TS9018 becomes wider, not different.
+- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. Both change in Wave 1 here. Its Wave 4 can ship first: TS9018 then finds more, gets a fix, and shows an arrow in its help.
 
 ## Other languages
 
@@ -156,14 +166,15 @@ I ran the first two. That is option B of D1. We differ because TypeScript's comp
 
 Each wave has its tests, docs, examples, playground and changeset.
 
-| Wave | What                                                                                                                                                                                         | Size | Needs                    | Done when                                                                                                                                                                                                                               |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | TS9018 by comparing types, inside values too, and for `map(labelOf)`. Its fix                                                                                                                | M    | PEP-076's Wave 4         | Each row of the first table has a test, in `check`, `build` and the editor. Each fix is applied, and its result runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                                      |
-| 2    | `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. `@typesugar/graph/0`, for which graph's build runs the transformer, as std's does. The guide for library authors | M    | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. A project with graph installed from its packed file, and without typesugar in its build, checks and runs |
+| Wave | What                                                                                                                                                                                          | Size | Needs                    | Done when                                                                                                                                                                                                                                                           |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | TS9018 for functions inside values too, and for `map(labelOf)`. Its fix                                                                                                                       | M    | PEP-076's Wave 4         | Each row of the first table has a test, also those that stay silent, in `check`, `build` and the editor. Each fix that is offered is applied, and its result runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                     |
+| 2    | `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M    | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings |
 
 **Risks**
 
-- **Speed of Wave 1.** Comparing types at each place is much more work than looking at calls. Only files that can reach a function with an instance parameter are looked at, as PEP-076 does for calls, and each pair of types once.
+- **Comparing types ourselves,** if Wave 1 has to. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
+- **Speed of Wave 1.** Looking at each place is much more work than looking at calls. Only files that can reach a function with an instance parameter are looked at, as PEP-076 does for calls, and each pair of types once.
 - **Types without an end**, such as `interface T<A> { next: T<A[]> }`. The check has to stop at a depth, and say so for an export.
 
 ## Left out
@@ -182,10 +193,11 @@ const labels = [1, 2].map(labelOf);
 - **A. An error, and a fix that writes `[1, 2].map((a) => labelOf(a))`.** You see the function that runs. An editor without typesugar agrees.
 - **B. typesugar writes that function when it builds,** as Rust and Scala do, and reports TS9018 only where it can't. Nothing to type. But:
   - The code changes without showing it. Each use makes a new function, so `removeEventListener("click", handler)` doesn't remove the `handler` that was added.
-  - Some correct code would become an error. TypeScript takes `pipe(labelOf<number>, (s) => s.length)`, and refuses it with the function written in, because the name told it what `A` is.
+  - Sometimes the function needs a type, as in `pipe((a: number) => labelOf(a), …)`. In your source you can see that and change it. In B you can't.
   - An editor without typesugar underlines `map(labelOf)`.
+- **C. Only what PEP-076's Wave 4 does,** without Wave 1 of this PEP. That saves one of the two waves, and `@typesugar/graph/0` works without it. But `const api: { label: F } = table` says nothing and throws, also in a desugared file that passes its check, and `map(labelOf)` keeps TypeScript's error about a number and a `Label`.
 
-**Recommended: A.** B can be added later without breaking anyone. Going back from B to A would break code. A desugared file doesn't need B: `(g: Graph) => algorithms.topoSort(g)` is shorter than writing out the type.
+**Recommended: A.** With C, a desugared file can still throw at its user, and so can any other file. B can be added later without breaking anyone. Going back from B to A would break code. A desugared file doesn't need B: `(g: Graph) => algorithms.topoSort(g)` is shorter than writing out the type.
 
 ### D2: May a desugared file give its user an `@opaque` value?
 
@@ -193,9 +205,9 @@ const labels = [1, 2].map(labelOf);
 export const first = (g: Graph) => algorithms.first(g); // Option<string>
 ```
 
-A user without typesugar can pass it to a function: `getOrElse(option, "none")`. TypeScript also accepts `option.map(f)`, and that throws, because an `Option` is the bare value or `null`.
+A user without typesugar can pass it to a function: `getOrElseStrict(option, "none")`. TypeScript also accepts `option.map(f)`, and that throws, because an `Option` is the bare value or `null`.
 
-- **A. No, it is an error.** The author converts it: `toNullable(algorithms.first(g))` is a `string | null`.
+- **A. No, it is an error.** The author converts each such result: `toNullable(algorithms.first(g))` is a `string | null`. `@typesugar/fp` can't have a desugared entry for `Option`.
 - **B. Yes, with a warning to the author.** `@typesugar/fp` could have a desugared entry. Its users see no warning, and find out about `.map()` when it throws.
 
-**Recommended: A.** With B, a file that passes the check can still throw at its user, and the check is there to prevent that.
+**Recommended: A.** With B, a file that passes the check can still throw at its user, and the check is there to prevent that. typesugar could also write `string | null` into the `.d.ts` by itself, but then the entry has another type than its source says.
