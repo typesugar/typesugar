@@ -4,17 +4,14 @@
  * cache, edit, expand again with the cache and without.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createPipeline } from "../src/pipeline.js";
+import { projectFolder } from "./cli-project.js";
+import { ALWAYS_EQUAL as SAME } from "./external-types-harness.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-instances-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("instances");
 
 type Texts = Record<string, string | object | undefined>;
 
@@ -102,7 +99,6 @@ function run({ files, links = {}, edit, before, after, always }: Case, onDisk: b
   expect(again).toBe(now);
 }
 
-const SAME = "{ equals: () => true, notEquals: () => false }";
 const EQ = `import type { Eq } from "@typesugar/std";\n`;
 const summonOf = (type: string, imports = ""): string =>
   `import { summon } from "typesugar";\n${EQ}${imports}export const eq = summon<Eq<${type}>>();\n`;

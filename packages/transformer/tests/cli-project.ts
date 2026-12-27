@@ -25,12 +25,24 @@ export function linkPackagesWith7(dir: string): void {
   }
 }
 
-/** Makes a test file's projects, by name, with this repo's packages, and removes them after it. */
-export function cliProjects() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-cli-")));
-  fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
+/** A folder outside this repo for a test file, which is removed after it. */
+export function tempFolder(name: string): string {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `typesugar-${name}-`)));
   // Windows keeps the folder of a process for a moment after it has ended.
   afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  return root;
+}
+
+/** One that has this repo's packages. */
+export function projectFolder(name: string): string {
+  const root = tempFolder(name);
+  fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
+  return root;
+}
+
+/** Makes a test file's projects, by name, with this repo's packages. */
+export function cliProjects() {
+  const root = projectFolder("cli");
   return (name: string, texts: Record<string, string>, settings?: Settings): CliProject =>
     cliProject(path.join(root, name), texts, settings);
 }
@@ -129,3 +141,7 @@ export const found = (output: string): string[] =>
   [...output.matchAll(/^(.+?)(\(\d+,\d+\)): (?:error|warning) (TS\d+)/gm)]
     .map(([, file, at, code]) => `${path.basename(file)}${at} ${code}`)
     .sort();
+
+/** The same without the column: `file:line TScode`. */
+export const foundLines = (output: string): string[] =>
+  found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));

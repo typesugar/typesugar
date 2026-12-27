@@ -3,25 +3,14 @@
  * (PEP-073, "Recursion"). Those of types without an end are in `fixtures/instance-goals/endless.ts`.
  */
 import { describe, expect, it } from "vitest";
-import * as std from "@typesugar/std";
-import { run, transformAll, typecheck } from "./external-types-harness.js";
+import { ALWAYS_EQUAL, mainOf, ran as ranFiles, run } from "./external-types-harness.js";
 
 const HEAD = `import { derive, derived, summon } from "typesugar";
 import type { Eq, Clone } from "@typesugar/std";
 `;
 
-const expanded = (source: string) => {
-  const t = transformAll({ "main.ts": HEAD + source });
-  return { ...t, said: t.diagnostics["main.ts"].join("\n") };
-};
-
-/** The exports of `source`, which has to expand without a message and type-check after it. */
-function ran(source: string): Record<string, unknown> {
-  const { code, said } = expanded(source);
-  expect(said).toBe("");
-  expect(typecheck(code)).toEqual([]);
-  return run(code, "main.ts", { "@typesugar/std": std });
-}
+const expanded = (source: string) => mainOf({ "main.ts": HEAD + source });
+const ran = (source: string) => ranFiles({ "main.ts": HEAD + source });
 
 describe("a type that holds itself", () => {
   it("is compared and copied at every level", () => {
@@ -87,7 +76,7 @@ describe("an instance declared below its use", () => {
 /** @derive(Eq) */ export interface Holder { all: Set<Late>; own: Own[] }
 /** @derive(Eq) */ export interface Late { n: number }
 export interface Own { n: number }
-/** @impl */ export const eqOwn: Eq<Own> = { equals: () => true, notEquals: () => false };
+/** @impl */ export const eqOwn: Eq<Own> = ${ALWAYS_EQUAL};
 const holder = (n: number, own: number): Holder => ({ all: new Set([{ n }]), own: [{ n: own }] });
 export const same = [
   isSame(new Set([{ n: 1 }]), new Set([{ n: 1 }])),
@@ -104,7 +93,7 @@ export const same = [
 `);
     expect(said).toContain("[TS9009]");
     expect(said).not.toContain("error");
-    expect(run(code, "main.ts").it.equals({ n: 1 }, { n: 1 })).toBe(true);
+    expect(run({ "main.ts": code }, "main.ts").it.equals({ n: 1 }, { n: 1 })).toBe(true);
   });
 
   it.each([
@@ -115,7 +104,7 @@ export const same = [
     ],
     [
       "a constant that a generic one needs",
-      "export interface Late { n: number }\n/** @impl */ export const eqLate: Eq<Late> = { equals: () => true, notEquals: () => false };",
+      `export interface Late { n: number }\n/** @impl */ export const eqLate: Eq<Late> = ${ALWAYS_EQUAL};`,
       "eqLate",
     ],
   ])("is refused for %s", (_, declaration, instance) => {
@@ -128,7 +117,7 @@ export const same = [
   it("is refused for a constant that is asked for itself", () => {
     const { said } = expanded(`export const it = summon<Eq<Late>>();
 export interface Late { n: number }
-/** @impl */ export const eqLate: Eq<Late> = { equals: () => true, notEquals: () => false };
+/** @impl */ export const eqLate: Eq<Late> = ${ALWAYS_EQUAL};
 `);
     expect(said).toContain("[TS9001]");
     expect(said).toMatch(/eqLate[^]*Move/i);

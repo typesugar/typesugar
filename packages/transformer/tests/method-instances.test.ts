@@ -8,8 +8,16 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
 import * as syntax from "@typesugar/std/syntax/show";
-import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
-import { run, transformAll, type Files } from "./external-types-harness.js";
+import { CLI_TIMEOUT, cliProjects, foundLines, hasBuild } from "./cli-project.js";
+import {
+  ALWAYS_EQUAL,
+  ran,
+  run,
+  saidIn,
+  transformAll,
+  typecheck,
+  type Files,
+} from "./external-types-harness.js";
 
 const PACKAGES = { "@typesugar/std": std, "@typesugar/std/syntax/show": syntax };
 
@@ -279,7 +287,7 @@ describe.skipIf(!hasBuild)("typesugar check", () => {
         const [file, line] = e.split(/[: ]/);
         return texts[file].split("\n")[+line - 1].startsWith("export let r");
       };
-      const said = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+      const said = foundLines(output);
       // TS9054 has tests of its own, below.
       expect(said.filter((e) => isUse(e) && !e.endsWith("TS9054"))).toEqual(errors.sort());
     }
@@ -298,7 +306,7 @@ export interface Box<A> { a: A }
 import type { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 import { showBox, type Box } from "./box.js";
-/** @impl */ const same: Eq<Set<string>> = { equals: () => true, notEquals: () => false };
+/** @impl */ const same: Eq<Set<string>> = ${ALWAYS_EQUAL};
 // showBox has no method for a number, though std has a Show<number>.
 const n: Box<number> = { a: 1 }, s: Box<string> = { a: "" };
 export const is = n.show();
@@ -307,10 +315,10 @@ export const number = n.a.show();
 export const set = new Set(["a"]).equals(new Set(["a"]));
 void same;`;
       const { output } = await project("nothing", { "box.ts": box, "main.ts": main }).cli("check");
-      expect(found(output).map((e) => e.replace(/,\d+\)/, ")"))).toEqual([
-        "main.ts(10) TS2339",
-        "main.ts(11) TS2339",
-        "main.ts(9) TS2339",
+      expect(foundLines(output)).toEqual([
+        "main.ts:10 TS2339",
+        "main.ts:11 TS2339",
+        "main.ts:9 TS2339",
       ]);
     }
   );
@@ -321,7 +329,7 @@ import { type Eq, type Show, derived, extend, implicit, summon } from "typesugar
 
 /** The messages of main.ts, without their notes. */
 function said(files: Files): string[] {
-  return transformAll(files).diagnostics["main.ts"].map((d) =>
+  return saidIn(files).map((d) =>
     d
       .split("\n")
       .filter((l) => !/^\s*= note/.test(l))
@@ -329,11 +337,7 @@ function said(files: Files): string[] {
   );
 }
 
-const shows = (files: Files): unknown => {
-  const { code, diagnostics } = transformAll(files);
-  expect(diagnostics["main.ts"].filter((d) => !d.startsWith("info"))).toEqual([]);
-  return run(code, "main.ts", PACKAGES).is;
-};
+const shows = (files: Files): unknown => ran(files, PACKAGES).is;
 
 describe("extend(x).m() with a generic instance", () => {
   it("of std, for a Set, a Map and an array", () => {
@@ -375,7 +379,11 @@ export const is = [
   extend(at).show().length, loud(extend(at).show()), [at].map((b) => extend(b).show()).join(),
   other(at), other({ x: 1 } as P), new Held(at).show(),
 ];`;
-    expect(shows({ "main.ts": main })).toEqual([
+    const { code, diagnostics } = transformAll({ "main.ts": main });
+    // `other` isn't copied for its calls, as it has an extend().
+    expect(diagnostics["main.ts"]).toEqual([expect.stringContaining("info: [TS9602]")]);
+    expect(typecheck(code)).toEqual([]);
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([
       9,
       "BOX(MINE)!",
       "box(mine)",
@@ -690,10 +698,10 @@ export const is = [
       "p.ts": `import "typesugar/required";
 import type { Ord } from "typesugar";
 export interface P { x: number }
-/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 };`,
+/** @impl */ export const ordP: Ord<P> = { equals: () => false, notEquals: () => true, compare: () => 0 } as never;`,
       "main.ts": `${HEAD}import { ordP, type P } from "./p.js";
 void ordP;
-/** @impl */ const eqP: Eq<P> = { equals: () => true, notEquals: () => false };
+/** @impl */ const eqP: Eq<P> = ${ALWAYS_EQUAL};
 const p: P = { x: 1 };
 export const is = [p.equals(p), extend(p).equals(p), p.compare(p)];`,
     };
@@ -831,7 +839,7 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
         expected.push(`${prefix}parts.ts:${first + i} TS9001`);
     }
     const { output } = await project("union", texts).cli("check");
-    const errors = found(output).map((e) => e.replace(/\((\d+),\d+\)/, ":$1"));
+    const errors = foundLines(output);
     expect(errors).toEqual(expected.sort());
   });
 });
@@ -879,8 +887,8 @@ export const is = [...out, f().size()];\n`;
     { timeout: CLI_TIMEOUT },
     async () => {
       const { output } = await project("types", texts).cli("check");
-      const errors = found(output).filter((e) => !e.endsWith("TS9054"));
-      expect(errors.map((e) => e.replace(/\((\d+),\d+\)/, ":$1"))).toEqual(
+      const errors = foundLines(output).filter((e) => !e.endsWith("TS9054"));
+      expect(errors).toEqual(
         NAMES.flatMap((name) => {
           const file = `bad-${name}.ts`;
           return [

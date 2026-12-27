@@ -3,12 +3,11 @@
  * instance than its type's, or advice that doesn't compile.
  */
 import { describe, expect, it } from "vitest";
-import { transformAll, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL, mainOf, transformAll, type Files } from "./external-types-harness.js";
 
-const SAME = "{ equals: () => true, notEquals: () => false }";
 const B = 'export { loose as b } from "./a.js";';
 const D = `import type { Eq } from "@typesugar/std";
-/** @impl */ const own: Eq<string> = ${SAME};
+/** @impl */ const own: Eq<string> = ${ALWAYS_EQUAL};
 export default own;
 `;
 const HEAD = `import { summon } from "typesugar";
@@ -18,11 +17,6 @@ const MONEY = `import { derive } from "typesugar";
 import type { Eq } from "@typesugar/std";
 /** @derive(Eq) */ export interface Money { cents: number }
 `;
-
-function mainOf(files: Files): { code: string; said: string } {
-  const { code, diagnostics } = transformAll(files);
-  return { code: code["main.ts"], said: diagnostics["main.ts"].join("\n") };
-}
 
 describe("a typeclass that gives its type through an alias", () => {
   it.each([
@@ -130,7 +124,7 @@ describe("the companion of a type that the file has no name for", () => {
     "alias.ts": `import type { Money } from "./money.js";\nexport type Purse = Money;\n`,
     "loose.ts": `import type { Eq } from "@typesugar/std";
 import type { Money } from "./money.js";
-/** @impl */ export const eqLoose: Eq<Money> = ${SAME};
+/** @impl */ export const eqLoose: Eq<Money> = ${ALWAYS_EQUAL};
 export const helper = 1;
 `,
     "main.ts": `${HEAD}import type { Purse } from "./alias.js";\n${main}`,
@@ -139,7 +133,7 @@ export const helper = 1;
   it("is found by the instance that is declared for the type", () => {
     const { code } = mainOf(
       files(`interface Look { cents: number }
-/** @impl */ const eqLook: Eq<Look> = ${SAME};
+/** @impl */ const eqLook: Eq<Look> = ${ALWAYS_EQUAL};
 /** @impl */ export const eqPurse: Eq<Purse> = summon<Eq<Purse>>();
 `)
     );
@@ -323,7 +317,7 @@ export const it = summon<${type}>();
     const { said } = asked(
       `function make<T>(v: T) { type Local = { v: T }; return null! as Local; }
 const [one, two] = [make<string>(null!), make<{ by: string }>(null!)];
-/** @impl */ const eqOne: Eq<typeof one> = ${SAME};`,
+/** @impl */ const eqOne: Eq<typeof one> = ${ALWAYS_EQUAL};`,
       "Eq<typeof two>"
     );
     expect(said).toContain("[TS9001]");
@@ -405,7 +399,7 @@ it.each([
 it("a record whose fields can be absent isn't one of a plain index signature", () => {
   const { code } = mainOf({
     "main.ts": `${HEAD}type Some<K extends string, V> = { [P in K]?: V };
-/** @impl */ function eqSome<K extends string, V>(k: Eq<K>, v: Eq<V>): Eq<Some<K, V>> { return ${SAME}; }
+/** @impl */ function eqSome<K extends string, V>(k: Eq<K>, v: Eq<V>): Eq<Some<K, V>> { return ${ALWAYS_EQUAL}; }
 export const eq = summon<Eq<{ [sku: string]: number }>>();
 `,
   });
@@ -431,7 +425,7 @@ describe("a tagged function", () => {
   ])("that nothing could ask for is refused: %s", (made, part) => {
     const { said } = mainOf({
       "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
-/** @impl */ export function eqPair<A>(E: Eq<A>): ${made} { return ${SAME}; }
+/** @impl */ export function eqPair<A>(E: Eq<A>): ${made} { return ${ALWAYS_EQUAL}; }
 `,
     });
     expect(said).toContain(
@@ -443,7 +437,7 @@ describe("a tagged function", () => {
     const { code, said } = mainOf({
       "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
 type Maybe<A> = A | null;
-/** @impl */ function eqPair<A>(E: Eq<A>): Eq<Pair<A, Maybe<A>>> { return ${SAME}; }
+/** @impl */ function eqPair<A>(E: Eq<A>): Eq<Pair<A, Maybe<A>>> { return ${ALWAYS_EQUAL}; }
 export const eq = summon<Eq<Pair<string, Maybe<string>>>>();
 `,
     });
@@ -473,8 +467,8 @@ export const same = summon<Same<Set<number>>>();
 it("a type parameter that comes up twice is one type", () => {
   const { code } = mainOf({
     "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
-/** @impl */ function eqSame<A>(E: Eq<A>): Eq<Pair<A, A>> { return ${SAME}; }
-/** @impl */ function eqBoth<A, B>(E: Eq<A>, F: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }
+/** @impl */ function eqSame<A>(E: Eq<A>): Eq<Pair<A, A>> { return ${ALWAYS_EQUAL}; }
+/** @impl */ function eqBoth<A, B>(E: Eq<A>, F: Eq<B>): Eq<Pair<A, B>> { return ${ALWAYS_EQUAL}; }
 export const one = summon<Eq<Pair<string, string>>>();
 export const two = summon<Eq<Pair<string, number>>>();
 `,
@@ -488,7 +482,7 @@ it("a type that comes up more than once is looked up once", () => {
   const levels = Array.from({ length: 25 }, (_, n) => `type T${n + 1} = Box<T${n}, T${n}>;`);
   const { said } = mainOf({
     "main.ts": `${HEAD}interface Box<A, B> { a: A; b: B }
-/** @impl */ function eqBox<A, B>(a: Eq<A>, b: Eq<B>): Eq<Box<A, B>> { return ${SAME}; }
+/** @impl */ function eqBox<A, B>(a: Eq<A>, b: Eq<B>): Eq<Box<A, B>> { return ${ALWAYS_EQUAL}; }
 interface Missing { v: string }
 type T0 = string;
 ${levels.join("\n")}
@@ -503,7 +497,7 @@ it("one type is looked up for each typeclass that needs it", () => {
     "main.ts": `import { summon } from "typesugar";
 import type { Eq, Show } from "@typesugar/std";
 interface Box<A> { a: A }
-/** @impl */ function eqBox<A>(E: Eq<A>, S: Show<A>): Eq<Box<A>> { return ${SAME}; }
+/** @impl */ function eqBox<A>(E: Eq<A>, S: Show<A>): Eq<Box<A>> { return ${ALWAYS_EQUAL}; }
 export const eq = summon<Eq<Box<string>>>();
 `,
   });
@@ -563,16 +557,16 @@ export const one = eqNumber.equals(1, 1);
   });
 
   it("uses an instance of the file's own", () => {
-    expect(code(`/** @impl */ const same: Eq<number> = ${SAME};`)).toContain(
+    expect(code(`/** @impl */ const same: Eq<number> = ${ALWAYS_EQUAL};`)).toContain(
       "same.equals(a.major, b.major)"
     );
   });
 });
 
 describe("what a module exports, read without a question to the checker for each name", () => {
-  const LOOSE = `/** @impl */ export const loose: Eq<string> = ${SAME};\n`;
+  const LOOSE = `/** @impl */ export const loose: Eq<string> = ${ALWAYS_EQUAL};\n`;
   const TYPES = 'import type { Eq } from "@typesugar/std";\n';
-  const own = `/** @impl */ const own: Eq<string> = ${SAME};\n`;
+  const own = `/** @impl */ const own: Eq<string> = ${ALWAYS_EQUAL};\n`;
 
   it.each<[string, Files]>([
     ["a name of the file's own", { "by.ts": `${TYPES}${own}export { own as loose };` }],
@@ -712,7 +706,7 @@ const ask = <A>(a: A, E: Eq<A> = implicit()) => E;
     ["Map<string, number>", typed("Map<string, number>")],
     ["Partial<{ x: number }>", typed("Partial<{ x: number }>")],
     // The members say nothing of the type, or something wider.
-    ["Set<string>", "{ equals: () => true, notEquals: () => false }"],
+    ["Set<string>", ALWAYS_EQUAL],
     ["number[]", typed("unknown")],
     ["number[]", typed("any")],
     ["number[]", typed("readonly number[]")],
@@ -740,7 +734,7 @@ export const asked = (a: ${type}) => ask(a);
 
   it.each([
     ["with the types", typed("string[]")],
-    ["without them", "{ equals: () => true, notEquals: () => false }"],
+    ["without them", ALWAYS_EQUAL],
   ])("isn't one for another type: %s in its members", (_, value) => {
     const { code } = mainOf({
       "main.ts": `${FILE("Eq<string[]>", value)}export const other = summon<Eq<number[]>>();
@@ -843,7 +837,7 @@ export type ItemEq = Eq<Item>;`,
       "main.ts": `import { summon } from "typesugar";
 import type { EqOf, Item } from "./item.js";
 ${more}
-/** @impl */ export const eqItem: ${annotation} = ${SAME};
+/** @impl */ export const eqItem: ${annotation} = ${ALWAYS_EQUAL};
 export const eq = summon<EqOf<Item>>();
 `,
     });
@@ -856,7 +850,7 @@ it("a generic instance nearby doesn't hide the companion that the type has", () 
   const { code, said } = mainOf({
     "pair.ts": `import type { Eq } from "@typesugar/std";
 export interface Pair<A, B> { a: A; b: B }
-/** @impl */ export function eqAnyPair<A, B>(A: Eq<A>, B: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }`,
+/** @impl */ export function eqAnyPair<A, B>(A: Eq<A>, B: Eq<B>): Eq<Pair<A, B>> { return ${ALWAYS_EQUAL}; }`,
     "names.ts": `import type { Eq } from "@typesugar/std";
 import type { Pair } from "./pair.js";
 /** @derive(Eq) */ export type Names = Pair<string, string>;`,

@@ -6,18 +6,15 @@
  *
  * Runs the BUILT CLI (`pnpm build`), in projects outside this repo's `node_modules`.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLI_TIMEOUT, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliPath, hasBuild, tempFolder } from "./cli-project.js";
 
-const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const packages = path.resolve(pkgRoot, "..");
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-only-")));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const packages = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const root = tempFolder("only");
 
 interface Project {
   dir: string;
@@ -58,13 +55,12 @@ function project(name: string, files: Record<string, string>, installed: Project
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), text);
   }
-  const cli = path.join(pkgRoot, "dist", "cli.js");
   return {
     dir,
     read: (file) => fs.readFileSync(path.join(dir, file), "utf8"),
     build: () =>
       new Promise((resolve) => {
-        const child = execFile(process.execPath, [cli, "build"], { cwd: dir }, (_, out, err) =>
+        const child = execFile(process.execPath, [cliPath, "build"], { cwd: dir }, (_, out, err) =>
           resolve({ status: child.exitCode ?? 1, said: out + err })
         );
       }),

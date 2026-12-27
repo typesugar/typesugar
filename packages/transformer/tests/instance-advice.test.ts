@@ -114,6 +114,11 @@ const eqX = `/** @impl */ ${eqOf("eqX", "X", "a.n === b.n")}`;
 describe("a field that can be null", () => {
   const CHECK = `export const check = () => [B.Clone.clone({ f: null }), B.Clone.clone({ f: { n: 1 } }), B.Clone.clone({})];`;
   const uses = `/** @derive(Clone) */ export interface B { f?: X | null }\n${CHECK}`;
+  /** Each instance in a module of its own. */
+  const files = {
+    "x.ts": `${X}${cloneX}`,
+    "n.ts": `import type { Clone } from "@typesugar/std";\nimport type { X } from "./x.js";\n${cloneXNull}`,
+  };
 
   it("is never given an instance that throws for null", () => {
     const { said, helps } = followAll(program(`${X}${cloneX}\n${cloneXNull}`, uses));
@@ -123,10 +128,6 @@ describe("a field that can be null", () => {
   });
 
   it("the same where both are imported", () => {
-    const files = {
-      "x.ts": `${X}${cloneX}`,
-      "n.ts": `import type { Clone } from "@typesugar/std";\nimport type { X } from "./x.js";\n${cloneXNull}`,
-    };
     const both = `import type { Clone } from "@typesugar/std";\nimport { cX, type X } from "./x.js";\nimport { cN } from "./n.js";\nvoid cX; void cN;`;
     expect(followAll(program(both, uses, files)).helps).toEqual([
       "To use cX, remove the @impl tag from cN. Other uses of cN change too",
@@ -134,10 +135,6 @@ describe("a field that can be null", () => {
   });
 
   it("the same for TS9053", () => {
-    const files = {
-      "x.ts": `${X}${cloneX}`,
-      "n.ts": `import type { Clone } from "@typesugar/std";\nimport type { X } from "./x.js";\n${cloneXNull}`,
-    };
     const { said, helps } = followAll(
       program(
         `import type { Clone } from "@typesugar/std";\nimport { cX, type X } from "./x.js";\nimport "./n.js";\nvoid cX;`,
@@ -153,10 +150,6 @@ describe("a field that can be null", () => {
   });
 
   it("nor is one that is not optional", () => {
-    const files = {
-      "x.ts": `${X}${cloneX}`,
-      "n.ts": `import type { Clone } from "@typesugar/std";\nimport type { X } from "./x.js";\n${cloneXNull}`,
-    };
     const { said, helps } = followAll(
       program(
         `import type { Clone } from "@typesugar/std";\nimport { cX, type X } from "./x.js";\nimport "./n.js";\nvoid cX;`,

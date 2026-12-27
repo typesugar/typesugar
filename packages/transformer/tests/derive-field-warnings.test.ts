@@ -4,16 +4,14 @@
  * that decided, and the way out.
  */
 import { describe, it, expect } from "vitest";
-import { transformAll, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL as EQ, saidIn, type Files } from "./external-types-harness.js";
 
 /** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
 function said(code: string, others: Files = {}): string[] {
-  const files = { ...others, "main.ts": `import { derive } from "typesugar";\n${code}` };
-  return transformAll(files).diagnostics["main.ts"];
+  return saidIn({ ...others, "main.ts": `import { derive } from "typesugar";\n${code}` });
 }
 
 const STD = `import type { Clone, Eq, Hash, Json } from "@typesugar/std";`;
-const EQ = "{ equals: () => true, notEquals: () => false }";
 const CASELESS = `const caseless: Eq<string> = ${EQ};`;
 
 describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
