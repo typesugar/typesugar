@@ -325,6 +325,11 @@ const cases = {
     export const g = is<T0>();
     export const v = validate<T0>();
   `,
+  deepList: `
+    interface List { n: number; next: List | null }
+    export const isList = is<List>();
+    export const checkList = validate<List>();
+  `,
 };
 const expand = program(cases);
 
@@ -714,20 +719,32 @@ describe("generated code", () => {
     expect(m.v(wrong).error.head.path).toEqual([...Array(10).fill("b"), "x"]);
   });
 
-  it("makes a path only for an error, so a deep value costs no more than its size", () => {
-    const { v } = build("repeated");
-    const spreads = (x: unknown): number => {
+  it("copies a path only for an error, however deep the value is", () => {
+    const { checkList, isList } = build("deepList");
+    const DEPTH = 1000;
+    const list = (n: unknown) => {
+      let l: unknown = null;
+      for (let i = 0; i < DEPTH; i++) l = { n, next: l };
+      return l;
+    };
+    const copies = (value: unknown) => {
       const spread = vi.spyOn(Array.prototype, Symbol.iterator);
-      v(x);
+      const result = checkList(value);
       const { length } = spread.mock.calls;
       spread.mockRestore();
-      return length;
+      return { length, result };
     };
-    const nested = (x: unknown) => {
-      for (let i = 0; i < 10; i++) x = { a: x, b: x };
-      return x;
-    };
-    expect(spreads(nested({ x: 1 }))).toBe(0);
-    expect(spreads(nested({ x: "1" }))).toBeGreaterThan(0);
+    const good = list(1);
+    expect(copies(good)).toEqual({ length: 0, result: { value: good } });
+
+    const bad = list("1");
+    expect(isList(bad)).toBe(false);
+    const { length, result } = copies(bad);
+    expect(length).toBe(DEPTH);
+    let depth = 0;
+    for (let e = result.error; e !== null; e = e.tail) {
+      expect(e.head.path).toEqual([...Array(depth++).fill("next"), "n"]);
+    }
+    expect(depth).toBe(DEPTH);
   });
 });

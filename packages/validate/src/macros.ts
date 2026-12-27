@@ -1118,8 +1118,22 @@ function tupleInfo(g: Gen, ref: ts.TypeReference): TupleShape | { why: string } 
 // Error-reporting layer
 // ============================================================================
 
-/** The keys that lead to a value, as the elements of an array literal. */
-type Path = readonly ts.Expression[];
+/** The keys that lead to a value. */
+interface Path {
+  /** In a function that holds the checks of a shared type: the array of the keys that lead to its value. */
+  readonly parent?: ts.Identifier;
+  /** The keys after those. */
+  readonly keys: readonly ts.Expression[];
+}
+
+function memberPath(path: Path, key: ts.Expression): Path {
+  return { ...path, keys: [...path.keys, key] };
+}
+
+/** A new array of the keys. */
+function pathArray(f: ts.NodeFactory, { parent, keys }: Path): ts.Expression {
+  return f.createArrayLiteralExpression(parent ? [f.createSpreadElement(parent), ...keys] : keys);
+}
 
 function errorPush(f: ts.NodeFactory, path: Path, message: string): ts.Statement {
   return f.createExpressionStatement(
@@ -1128,10 +1142,7 @@ function errorPush(f: ts.NodeFactory, path: Path, message: string): ts.Statement
       undefined,
       [
         f.createObjectLiteralExpression([
-          f.createPropertyAssignment(
-            f.createIdentifier("path"),
-            f.createArrayLiteralExpression(path)
-          ),
+          f.createPropertyAssignment(f.createIdentifier("path"), pathArray(f, path)),
           f.createPropertyAssignment(f.createIdentifier("message"), f.createStringLiteral(message)),
         ]),
       ]
@@ -1179,32 +1190,34 @@ function hoistedChecks(
         undefined,
         [
           helperParam(f, v, f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)),
-          helperParam(f, parent, f.createFunctionTypeNode(undefined, [], keysType(f))),
+          helperParam(f, parent, keysType(f)),
           helperParam(f, f.createIdentifier("errors"), errorsType(f)),
         ],
         f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-        f.createBlock(
-          body(v, [f.createSpreadElement(f.createCallExpression(parent, undefined, []))]),
-          true
-        )
+        f.createBlock(body(v, { parent, keys: [] }), true)
       )
     );
   }
+  const call = (keys: ts.Expression) =>
+    f.createExpressionStatement(
+      f.createCallExpression(name, undefined, [x, keys, f.createIdentifier("errors")])
+    );
+  const { parent, keys } = path;
+  if (!parent) return [call(pathArray(f, path))];
+  if (keys.length === 0) return [call(parent)];
+  // One array for all the levels, so that a level costs no copy of the keys above it:
+  // `path.push("next"); check(v.next, path, errors); path.length -= 1;`
   return [
     f.createExpressionStatement(
-      f.createCallExpression(name, undefined, [
-        x,
-        // A function, so that a valid value costs no arrays however deep it is.
-        f.createArrowFunction(
-          undefined,
-          undefined,
-          [],
-          undefined,
-          f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          f.createArrayLiteralExpression(path)
-        ),
-        f.createIdentifier("errors"),
-      ])
+      f.createCallExpression(f.createPropertyAccessExpression(parent, "push"), undefined, keys)
+    ),
+    call(parent),
+    f.createExpressionStatement(
+      f.createBinaryExpression(
+        lengthOf(f, parent),
+        ts.SyntaxKind.MinusEqualsToken,
+        f.createNumericLiteral(keys.length)
+      )
     ),
   ];
 }
@@ -1346,7 +1359,7 @@ function structuralChecks(
       g,
       kind.elem,
       f.createElementAccessExpression(asArray(f, x), i),
-      [...path, i],
+      memberPath(path, i),
       label + "[]"
     );
     const elseBlock =
@@ -1408,7 +1421,7 @@ function structuralChecks(
         g,
         el.type,
         ex,
-        [...path, f.createNumericLiteral(idx)],
+        memberPath(path, f.createNumericLiteral(idx)),
         `${label}[${idx}]`,
         el.optional
       );
@@ -1456,7 +1469,7 @@ function structuralChecks(
     const propType = g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-    const propPath = [...path, f.createStringLiteral(prop.name)];
+    const propPath = memberPath(path, f.createStringLiteral(prop.name));
     const c = checks(
       g,
       propType,
@@ -1486,7 +1499,7 @@ function structuralChecks(
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
     const k = f.createUniqueName("k");
-    const keyPath = [...path, k];
+    const keyPath = memberPath(path, k);
     const perKey = indexes.flatMap(({ type: valueType, covers }) => {
       const member = f.createElementAccessExpression(asRecord(g, source), k);
       const c = checks(g, valueType, member, keyPath, label + "[key]");
@@ -1632,7 +1645,7 @@ function topPred(g: Gen, typeNode: ts.TypeNode, type: ts.Type, x: ts.Expression)
 /** Top-level checks, honouring nullish alternatives lost without strictNullChecks. */
 function topChecks(g: Gen, typeNode: ts.TypeNode, type: ts.Type, x: ts.Expression): ts.Statement[] {
   const f = g.ctx.factory;
-  const c = checks(g, type, x, [], "$");
+  const c = checks(g, type, x, { keys: [] }, "$");
   const skip = declaredNullish(g, typeNode).map((v) => strictEq(f, x, v));
   return skip.length > 0 && c.length > 0
     ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
