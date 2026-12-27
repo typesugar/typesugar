@@ -177,6 +177,19 @@ describe("Generic algorithms with CUSTOM graph type", () => {
       [NaN, 1],
       [2],
     ]);
+    expect(shortestPath(g, 2, NaN, adjGraphLike, eqNumber, hashNumber)).toEqual([2, NaN]);
+    expect(shortestPath(g, NaN, NaN, adjGraphLike, eqNumber, hashNumber)).toEqual([NaN]);
+
+    const undirected = { ...adjGraphLike, isDirected: () => false };
+    const edge = {
+      adj: new Map([
+        [1, [NaN]],
+        [NaN, [1]],
+      ]),
+    };
+    const oneWay = { ...undirected, edges: () => [{ src: 1, dst: NaN }] };
+    expect(hasCycles(edge, oneWay, eqNumber, hashNumber)).toBe(false);
+    expect(hasCycles(edge, undirected, eqNumber, hashNumber)).toBe(true);
   });
 
   it("hasCycles on custom graph", () => {

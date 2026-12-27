@@ -5,7 +5,7 @@
 
 **`topoSort`, `shortestPath`, `dijkstra` and the other algorithms run on graphs of other libraries.** `import "@typesugar/graph/graphology"` has the instances for [graphology](https://graphology.github.io)'s graphs. For a graph type of your own, write one instance of `GraphLike`; the functions with a `G` at the end of their name aren't needed any more.
 
-- **`topoSort(g)` and the other algorithms need typesugar's transformer now, also for this package's own `Graph`.** In a project without it the call still compiles, and throws when it runs. Set the transformer up, or pass the instances: `topoSort(g, graphLike(), eqString, hashString)`, and for `dijkstra` `weightedGraphLike(), eqString, hashString, monoidNumber, ordNumber`. With `import "typesugar/required";` as a file's first import, a build without the transformer fails.
+- **`topoSort(g)` and the other algorithms, except `transitiveClosure` and `reverseGraph`, need typesugar's transformer now, also for this package's own `Graph`.** In a project without it the call still compiles, but its `order` is an `unknown[]`, and it throws when it runs. Set the transformer up, or pass the instances: `topoSort(g, graphLike(), eqString, hashString)`, and for `dijkstra` `weightedGraphLike(), eqString, hashString, monoidNumber, ordNumber`, all but the first from `@typesugar/std`. With `import "typesugar/required";` as a file's first import, a file built without the transformer fails when it is bundled or loaded; a plain `tsc` still passes.
 - `dijkstraWith` takes a function that gives an edge's weight, and finds how weights of its type add up and compare.
 - `topoSortG` and `hasCyclesG` reported a cycle that isn't there for some graphs with two edges between the same nodes.
 

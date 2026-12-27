@@ -133,9 +133,8 @@ function findOneCycle<N>(
  * Whether the graph contains at least one cycle.
  *
  * For a directed graph this is a directed cycle (Kahn's algorithm). For an
- * undirected graph it is an undirected cycle, found with union-find: an edge
- * whose endpoints are already connected closes a cycle. Self-loops and
- * parallel edges count as cycles; a single edge does not.
+ * undirected graph it is an undirected cycle: self-loops and parallel edges count
+ * as cycles; a single edge does not.
  */
 export function hasCycles<G, N, E>(
   g: G,
@@ -144,29 +143,10 @@ export function hasCycles<G, N, E>(
   hash: Implicit<Hash<N>> = implicit()
 ): boolean {
   if (!GL.isDirected(g)) {
-    const parent = new HashMap<N, N>(eq, hash);
-    const find = (x: N): N => {
-      let root = x;
-      for (let p = parent.get(root); p !== undefined && !eq.equals(p, root); p = parent.get(root)) {
-        root = p;
-      }
-      // Path compression
-      let cur = x;
-      while (!eq.equals(cur, root)) {
-        const next = parent.get(cur)!;
-        parent.set(cur, root);
-        cur = next;
-      }
-      return root;
-    };
-    for (const n of allNodes(g, GL, eq, hash)) parent.set(n, n);
-    for (const e of GL.edges(g)) {
-      const ra = find(GL.edgeSource(g, e));
-      const rb = find(GL.edgeTarget(g, e));
-      if (eq.equals(ra, rb)) return true;
-      parent.set(ra, rb);
-    }
-    return false;
+    // Without a cycle, each edge joins two parts that nothing else joins.
+    const nodes = allNodes(g, GL, eq, hash);
+    const parts = components(nodes, GL.successors(g), eq, hash);
+    return [...GL.edges(g)].length > nodes.size - parts.length;
   }
   return !topoSort(g, GL, eq, hash).ok;
 }
@@ -278,7 +258,6 @@ export function shortestPath<G, N, E>(
   eq: Implicit<Eq<N>> = implicit(),
   hash: Implicit<Hash<N>> = implicit()
 ): N[] | null {
-  if (eq.equals(from, to)) return [from];
   const successors = GL.successors(g);
   const visited = new HashSet<N>(eq, hash);
   visited.add(from);
@@ -287,29 +266,22 @@ export function shortestPath<G, N, E>(
 
   // Iteration reaches the nodes pushed below.
   for (const node of queue) {
+    if (visited.has(to)) return reconstructPath(parent, to);
     for (const neighbor of successors(node)) {
       if (visited.has(neighbor)) continue;
-      parent.set(neighbor, node);
-      if (eq.equals(neighbor, to)) {
-        return reconstructPath(parent, from, to, eq);
-      }
       visited.add(neighbor);
+      parent.set(neighbor, node);
       queue.push(neighbor);
     }
   }
   return null;
 }
 
-function reconstructPath<N>(parent: HashMap<N, N>, from: N, to: N, eq: Eq<N>): N[] {
+/** The path that ends at `to`: `parent` has every node of it but the first. */
+function reconstructPath<N>(parent: HashMap<N, N>, to: N): N[] {
   const path: N[] = [];
-  let cur: N | undefined = to;
-  while (cur !== undefined) {
-    path.push(cur);
-    if (eq.equals(cur, from)) break;
-    cur = parent.get(cur);
-  }
-  path.reverse();
-  return path;
+  for (let cur: N | undefined = to; cur !== undefined; cur = parent.get(cur)) path.push(cur);
+  return path.reverse();
 }
 
 // ============================================================================
@@ -424,7 +396,7 @@ export function dijkstraWith<G, N, E, W>(
   const totalWeight = dist.get(to);
   if (totalWeight === null || totalWeight === undefined) return null;
 
-  const path = reconstructPath(prev, from, to, eq);
+  const path = reconstructPath(prev, to);
   return { path, weight: totalWeight };
 }
 
