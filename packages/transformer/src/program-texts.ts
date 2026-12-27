@@ -84,9 +84,9 @@ function rewriteProgramLabelExpressions(
   verbose?: boolean,
   known: LabelRewrites = new Map()
 ): RewrittenProgram & { readonly rewrites: LabelRewrites } {
-  let isPrepared = false;
   const given = new Set<string>();
   for (let last = known; ; ) {
+    let isPrepared = false;
     const rewrites = new Map<string, LabelRewrite>();
     const found = new Map<string, LabelRewrite>();
     for (const sf of program.getSourceFiles()) {
@@ -95,7 +95,7 @@ function rewriteProgramLabelExpressions(
       let rewrite = last.get(resolved);
       if (rewrite?.source !== sf.text) rewrite = undefined;
       if (!rewrite && !mayHaveLabelExpression(program, sf)) continue;
-      // All of them: a label can come through a file of the project that alone imports its package.
+      // All of the program's: a label can come through a file that alone imports its package.
       if (!isPrepared) loadMacroPackages(program, verbose);
       isPrepared = true;
       const text = rewrite?.original ?? sf.text;
@@ -114,7 +114,8 @@ function rewriteProgramLabelExpressions(
     }
     if (found.size === 0) return { program, rewrites };
     program = rebuild(found, program);
-    last = rewrites;
+    // With those of files that this program lacked: the next can have them, with the texts served.
+    last = new Map([...last, ...rewrites]);
   }
 }
 

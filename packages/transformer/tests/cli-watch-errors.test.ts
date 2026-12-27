@@ -228,6 +228,24 @@ class Watch {
   }
 }
 
+/** A macro package in the project's folder, for a label `ten` whose block is worth 10. */
+function writeLabelPackage(name: string): void {
+  const folder = path.join(dir, name);
+  fs.mkdirSync(folder);
+  const macros = { macros: "./macros.cjs" };
+  const texts = {
+    "package.json": JSON.stringify({ name, types: "./index.d.ts", typesugar: macros }),
+    "index.d.ts": `/** @syntax-labels ten */
+export declare const marker: true;
+export declare const ten: 1;
+`,
+    "macros.cjs": `const expandExpression = ({ factory }) => factory.createNumericLiteral(10);
+exports.__typesugar_macros__ = [{ kind: "labeled-block", name: "ten", module: "${name}", label: "ten", syntaxModule: "${name}", description: "", expandExpression }];
+`,
+  };
+  for (const [file, text] of Object.entries(texts)) fs.writeFileSync(path.join(folder, file), text);
+}
+
 let watch: Watch | undefined;
 afterEach(async () => {
   await watch?.stop();
@@ -743,24 +761,8 @@ export const plain: string = 1;
 
   it("after a module gives the label of a macro package that nothing has loaded yet", async () => {
     begin({}, { files: {} });
-    for (const name of ["one", "two"]) {
-      const folder = path.join(dir, name);
-      fs.mkdirSync(folder);
-      const macros = { macros: "./macros.cjs" };
-      const texts = {
-        "package.json": JSON.stringify({ name, types: "./index.d.ts", typesugar: macros }),
-        "index.d.ts": `/** @syntax-labels ten */
-export declare const marker: true;
-export declare const ten: 1;
-`,
-        "macros.cjs": `const expandExpression = ({ factory }) => factory.createNumericLiteral(10);
-exports.__typesugar_macros__ = [{ kind: "labeled-block", name: "ten", module: "${name}", label: "ten", syntaxModule: "${name}", description: "", expandExpression }];
-`,
-      };
-      for (const [file, text] of Object.entries(texts)) {
-        fs.writeFileSync(path.join(folder, file), text);
-      }
-    }
+    writeLabelPackage("one");
+    writeLabelPackage("two");
     write("labels.ts", `export { ten } from "../one/index.js";\n`);
     write(
       "use.ts",
@@ -796,13 +798,16 @@ exports.__typesugar_macros__ = [{ kind: "labeled-block", name: "ten", module: "$
     await watch.expect(["use.ts TS2322"]);
   }, 60_000);
 
+  // What is below such a block in a template only shows in the program with the rewritten text.
+  const IN_TEMPLATE = `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
+export const text = \`a\${seq: { a << [1, 2] } yield: { a }}b\`;
+`;
+
   it("in a file whose import of a label only shows once another label is rewritten", async () => {
     begin({}, { files: {} });
     write(
       "use.ts",
-      `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
-export const text = \`a\${seq: { a << [1, 2] } yield: { a }}b\`;
-import { seq as again } from "@typesugar/std/syntax/do";
+      `${IN_TEMPLATE}import { seq as again } from "@typesugar/std/syntax/do";
 export const list = again: { a << [1] } yield: { a };
 export const plain: string = 1;
 `
@@ -812,6 +817,38 @@ export const plain: string = 1;
     await watch.expect(["plain.ts TS2322", "use.ts TS2322"]);
     write("plain.ts", "export const n = 1;\n");
     await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
+
+  it("in a file that only a rewritten text imports, after an edit of that one", async () => {
+    begin({ rootDir: "." }, { files: {} });
+    write(
+      "../lib.ts",
+      `${GUARD}import { seq, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";
+export const list = [seq: { a << [1, 2] } yield: { a }], plain: string = 1;
+`
+    );
+    const use = `${IN_TEMPLATE}export * from "../lib.js";\n`;
+    write("use.ts", use);
+    watch = new Watch();
+    await watch.expect(["lib.ts TS2322"]);
+    write("use.ts", `${use}export const more = 1;\n`);
+    await watch.expect(["lib.ts TS2322"]);
+  }, 60_000);
+
+  it("with a macro package that only a rewritten text imports", async () => {
+    begin({ rootDir: "." }, { files: {} });
+    writeLabelPackage("one");
+    write("../lib.ts", `export { ten } from "./one/index.js";\n`);
+    write("labels.ts", `${IN_TEMPLATE}export * from "../lib.js";\n`);
+    write(
+      "use.ts",
+      `${GUARD}import { ten } from "./labels.js";\nexport const n = ten: { 1; };\nexport const plain: string = 1;\n`
+    );
+    write("plain.ts", "export const n = 1;\n");
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    write("plain.ts", "export const n: string = 1;\n");
+    await watch.expect(["plain.ts TS2322", "use.ts TS2322"]);
   }, 60_000);
 
   it.each([{ asks7: false }, { asks7: true }])(
