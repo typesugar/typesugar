@@ -108,8 +108,8 @@ async function settle<C>(connection: C, instance: Connection<C>): Promise<void> 
     try {
       await run("ROLLBACK");
     } catch (error) {
-      // SQLite, for one, also refuses it when no transaction is open, and then it takes a BEGIN.
-      if (instance.dialect.beginCommits) throw error;
+      // If nothing is open, a BEGIN works now. Elsewhere it might commit what is open.
+      if (!instance.dialect.idleRollbackFails) throw error;
       await run(instance.begin ?? "BEGIN");
       await run("ROLLBACK");
     }

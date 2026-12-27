@@ -4,6 +4,7 @@ import {
   ConnectionIO,
   Transactor,
   QueryableCompanion,
+  mysql,
   postgres,
   sqlite,
   type Connection,
@@ -194,13 +195,20 @@ describe("a Transactor on a driver's own client", () => {
     return { state, xa: Transactor.fromConnection(state, strict) };
   }
 
-  it.each([sqlite, { ...sqlite, name: "other" as never }])(
-    "goes on after a program that ended its transaction itself (%o)",
+  it("goes on after a program that ended its transaction itself", async () => {
+    const { state, xa } = strictClient(sqlite);
+    await expect(xa.transact(ConnectionIO.raw("COMMIT").andThen(boom))).rejects.toThrow("boom");
+    await xa.run(ConnectionIO.raw("next"));
+    expect(state.log.slice(-4)).toEqual(["ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+  });
+
+  it.each([mysql, { ...mysql, name: "by hand" }])(
+    "sends no BEGIN, which may commit, after a ROLLBACK that failed ($name)",
     async (dialect) => {
       const { state, xa } = strictClient(dialect);
       await expect(xa.transact(ConnectionIO.raw("COMMIT").andThen(boom))).rejects.toThrow("boom");
-      await xa.run(ConnectionIO.raw("next"));
-      expect(state.log.slice(-4)).toEqual(["ROLLBACK", "BEGIN", "ROLLBACK", "next"]);
+      await expect(xa.run(ConnectionIO.raw("next"))).rejects.toThrow(/may still be open/);
+      expect(state.log.slice(1)).toEqual(["COMMIT", "ROLLBACK", "ROLLBACK"]);
     }
   );
 
