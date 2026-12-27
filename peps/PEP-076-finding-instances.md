@@ -132,12 +132,10 @@ nodeList(links, linksGraph);
 ```
 
 1. typesugar reads the program as you wrote it. A call takes part if it leaves out an `= implicit()` parameter whose typeclass has several types, and one of those is open: no argument says it.
-2. For each it picks the instance, by the types that are known and PEP-073's rule: best match, then nearest, else an error. An open type matches anything. If the place of the call says what the result is (`const n: number = convert(date)`), instances for that type come first.
+2. For each it picks the instance, by the types that are known and PEP-073's rule: best match, then nearest, else an error. An open type matches anything. Where the result goes makes a type known (`const n: number = convert(date)`), and so does a type parameter's default, so an instance for another type doesn't fit. That is as in PEP-073.
 3. It writes the instance's name into the call, in the text that the final program is made from. If the file has no name for it, an import comes with it.
 4. TypeScript infers and checks. The types of `const nodes = …` are right here and in every file that imports `nodes`. A call that only gets its type now (`nodeList(load())`, `const a = nodeList(g); has(h, a[0])`) is looked at in another round.
 5. The transformer drops the written argument, and fills in all implicit parameters as before, now with the right types. **The output is what it is today.**
-
-A type parameter with a default counts as open too: for `get<A, B = null>(a: A, on: Reads<A, B> = implicit())`, an instance `Reads<Dog, string>` says that `B` is `string`. An instance for the default's own type, `Reads<Dog, null>`, comes first.
 
 Positions in errors and source maps still point at your code. A plain `undefined` stands in for a parameter that isn't decided this way: `repeats(links, linksGraph)` needs none, and `late(g, undefined, linksGraph)` has one for an `Eq<N>` that comes first and is found in step 5.
 
@@ -197,7 +195,7 @@ export function zodSchema<S extends ZodType>(): Schema<S, output<S>> { … }
 An instance for `S` alone fits every type that is assignable to `S`'s bound. This is Scala's `given [S <: ZodType]`.
 
 - **A bound is needed, and has to say something.** `unknown`, `{}`, `object` and `any` are TS9012, as an `S` without a bound is.
-- **It is the least specific.** An instance for a named type (`Schema<ZodString, string>`) or a generic one for it (`Schema<ZodArray<T>, …>`) is a better match, wherever it is declared. Of two bounds, the narrower one is better.
+- **It is the least specific.** This is part of how "best match" compares two instances, in the one place that does it for every use. An instance for a named type (`Schema<ZodString, string>`) or a generic one for it (`Schema<ZodArray<T>, …>`) is a better match, wherever it is declared. Of two bounds, the narrower one is better.
 - **Nothing changes for other instances.** An instance for a class still doesn't serve its subclass by itself, because `Eq<Animal>` isn't an `Eq<Dog>` that compares a dog's own fields. An author who means every subclass says so with a bound: `<G extends Links>(): GraphLike<G, number, Link>`.
 
 ## Which functions take instances, and where
