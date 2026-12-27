@@ -676,6 +676,7 @@ function mayBeBuiltOnSugar(ctx: MacroContextImpl, expression: ts.Expression): bo
   const env = { checker: ctx.typeChecker, program: ctx.program };
   let at = expression;
   for (let steps = 0; steps < 1000; steps++) {
+    if (extendedValue(ctx.typeChecker, at)) return true;
     if (ts.isCallExpression(at) && ts.isPropertyAccessExpression(at.expression)) {
       const method = at.expression.name.text;
       if (

@@ -110,8 +110,8 @@ export default defineConfig({ checker: "project" });
 ```
 
 - **Use it when the two versions disagree about a type** a macro depends on. A whole check
-  uses about as much CPU as without it. It takes up to about 20% longer in projects with many macros,
-  because each question goes to another process, and is quicker in small ones.
+  uses about as much CPU as without it. It can take up to about 20% longer in projects with many
+  macros, because each question goes to another process.
 - **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
   an inferred type in a declaration, and text that a macro makes of a type: a validation message,
   the `type` in `typeInfo<T>()`, the missing cases of a `match`.
