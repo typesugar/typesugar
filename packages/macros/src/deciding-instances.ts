@@ -20,7 +20,12 @@ import {
   type ImplicitRequest,
   type ImplicitScope,
 } from "./implicits.js";
-import { isImplicitParameter, typeclassNodeOf, typeNameOf } from "./implicit-names.js";
+import {
+  isImplicitParameter,
+  isRequiredArgument,
+  typeclassNodeOf,
+  typeNameOf,
+} from "./implicit-names.js";
 import {
   type FillableCall,
   filledArguments,
@@ -77,11 +82,7 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
     return request && decidingInstance(ctx, call, decl, request);
   });
   while (found.length > 0 && !found[found.length - 1]) found.pop();
-  // An `undefined` in its place would hide that the call forgets it.
-  const isForgotten = rest
-    .slice(0, found.length)
-    .some((p) => !isImplicitParameter(p, checker) && !checker.isOptionalParameter(p));
-  return isForgotten ? [] : found;
+  return rest.slice(0, found.length).some((p) => isRequiredArgument(p, checker)) ? [] : found;
 }
 
 function decidingInstance(

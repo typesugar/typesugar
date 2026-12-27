@@ -110,6 +110,7 @@ import {
   insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
+  isRequiredArgument,
   type NamedTypeNode,
   typeclassNodeOf,
   typeNameOf,
@@ -1151,6 +1152,7 @@ export function transformImplicitsCall(
   for (let i = providedArgs; i <= lastFilledIn; i++) {
     const given = written?.[i];
     if (!isFilledIn[i]) {
+      if (!written && isRequiredArgument(params[i], ctx.typeChecker)) return undefined;
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;

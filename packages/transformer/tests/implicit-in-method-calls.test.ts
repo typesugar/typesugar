@@ -1431,6 +1431,12 @@ export const next: number = all[0];
     expect(wrong()).toEqual(["next"]);
   });
 
+  it("but not in a file that opted out", () => {
+    const text = `"use no typesugar";\n${USE}`;
+    const pipeline = pipelineOf(onDisk({ ...TEXTS, "main.ts": text }));
+    expect(pipeline.transform(main).code).toBe(text);
+  });
+
   it("in the editor", () => {
     const { service, edit } = editorOf(onDisk(TEXTS));
     const hover = () =>
