@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [
     typesugar({
+      tsconfig: "tsconfig.vitest.json",
       verbose: false,
       // Globs, matched against the absolute module path (relative ones resolve
       // against the repo root). These used to be substring matches, so
