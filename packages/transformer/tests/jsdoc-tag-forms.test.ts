@@ -48,8 +48,7 @@ for (const [name, takesTagArguments] of [
 
 afterAll(() => setCfgConfig({}));
 
-/** A program of one file, `source`, with nothing that it imports. */
-/** The program of `source`, and of `item` as the module `./item`. */
+/** The name that the first import of `source` has, in a program with `item` as the module `./item`. */
 function programOf(source: string, item?: string) {
   const fileName = "/virtual/used.ts";
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -64,7 +63,9 @@ function programOf(source: string, item?: string) {
         ? ts.createSourceFile(other, item, ts.ScriptTarget.Latest, true)
         : undefined;
   const program = ts.createProgram([fileName], { noLib: true, types: [] }, host);
-  return { file, checker: program.getTypeChecker() };
+  const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
+  const [{ name: imported }] = (bindings as ts.NamedImports).elements;
+  return { checker: program.getTypeChecker(), imported };
 }
 
 function expand(source: string) {
@@ -218,12 +219,10 @@ describe("an import that only a class member's tag uses", () => {
     [`cfgAttr("!debug")`, true],
     ["deprecated", false],
   ])("counts as used by the tag @%s: %s", (tag, used) => {
-    const { file, checker } = programOf(
+    const { checker, imported } = programOf(
       `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`
     );
-    const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
-    const [{ name }] = (bindings as ts.NamedImports).elements;
-    expect(isImportUsedByJSDocTag(name, checker)).toBe(used);
+    expect(isImportUsedByJSDocTag(imported, checker)).toBe(used);
   });
 
   it.each([
@@ -233,25 +232,21 @@ describe("an import that only a class member's tag uses", () => {
     ["it by `typeof`, beside a nearer type", "interface Item {}", "typeof Item", true],
     ["another value by `typeof`", "const Item = 1;", "typeof Item", false],
   ])("counts as used by a tag whose text means %s", (_, nearer, text, used) => {
-    const { file, checker } = programOf(
+    const { checker, imported } = programOf(
       `import { Item } from "./item";\nnamespace Shop {\n${nearer}\n/** @impl Show<${text}> */\nconst show = 1;\n}\n`
     );
-    const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
-    const [{ name }] = (bindings as ts.NamedImports).elements;
-    expect(isImportUsedByJSDocTag(name, checker)).toBe(used);
+    expect(isImportUsedByJSDocTag(imported, checker)).toBe(used);
   });
 
   // A typeclass, or a derive macro.
   it.each(["export type Item = 1;", "export const Item = 1;"])(
     "counts as used by a derive's list: %s",
     (item) => {
-      const { file, checker } = programOf(
+      const { checker, imported } = programOf(
         `import { Item } from "./item";\n/** @derive(Item) */\ninterface P { n: number }\n`,
         item
       );
-      const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
-      const [{ name }] = (bindings as ts.NamedImports).elements;
-      expect(isImportUsedByJSDocTag(name, checker)).toBe(true);
+      expect(isImportUsedByJSDocTag(imported, checker)).toBe(true);
     }
   );
 });

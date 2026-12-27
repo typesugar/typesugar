@@ -137,10 +137,14 @@ function run(r: Run) {
   };
 }
 
-function forEachIdentifier(node: ts.Node, visit: (id: ts.Identifier) => void): void {
-  if (ts.isIdentifier(node)) visit(node);
-  node.forEachChild((child) => forEachIdentifier(child, visit));
-}
+const macroError = (file: ts.SourceFile, start: number, length: number): ts.Diagnostic => ({
+  category: ts.DiagnosticCategory.Error,
+  code: 9101,
+  file,
+  start,
+  length,
+  messageText: "no",
+});
 
 /** The origin span of `invocation` in `a`, whose output is `output` in `b`. */
 function origin(a: string, invocation: string, b: string, output: string): OriginSpan {
@@ -285,14 +289,7 @@ describe("checkExpandedProgram: policy 4, what a macro's error used and said", (
   const b = `${DECL}export const v = 1;\nexport const w = 42;\n`;
 
   it("is used, and all of it is left to the source check where there is one", () => {
-    const failed = (file: ts.SourceFile): ts.Diagnostic => ({
-      category: ts.DiagnosticCategory.Error,
-      code: 9101,
-      file,
-      start: a.indexOf("mac(1)"),
-      length: 6,
-      messageText: "no",
-    });
+    const file = ts.createSourceFile(FILE, a, ts.ScriptTarget.ES2022, true);
     const reportedWith = (extra: Partial<CheckExpandedProgramParams>) =>
       run({
         a,
@@ -300,7 +297,7 @@ describe("checkExpandedProgram: policy 4, what a macro's error used and said", (
         pairs: same(b, a, "mac", "v =", "w ="),
         extra: {
           usedDirectives: () => [a.lastIndexOf("// @ts")],
-          macroDiagnostics: [failed(ts.createSourceFile(FILE, a, ts.ScriptTarget.ES2022, true))],
+          macroDiagnostics: [macroError(file, a.indexOf("mac(1)"), 6)],
           ...extra,
         },
       }).result.diagnostics.map((d) => [d.code, d.start]);
@@ -377,29 +374,28 @@ export const v = mac(read);
     ]);
   });
 
-  it("keeps it for a variable whose symbol a macro asked for, in a file that no macro changed", () => {
-    const a = "let last = 1;\nlast = 2;\nexport {};\n";
-    const options = { ...OPTIONS, noUnusedLocals: true };
-    const host = hostFor({ [FILE]: a });
-    const program = ts.createProgram([FILE], options, host);
-    forEachIdentifier(program.getSourceFile(FILE)!, (id) =>
-      program.getTypeChecker().getSymbolAtLocation(id)
-    );
-    const { diagnostics } = checkExpandedProgram({ program, host, options, expanded: new Map() });
-    expect(diagnostics.map((d) => [d.code, d.start])).toEqual([[6133, a.indexOf("last")]]);
-  });
-
-  it("keeps it for a parameter too, with `noUnusedParameters` alone", () => {
-    const a = "export function f(last: number): void {\n  last = 2;\n}\n";
-    const options = { ...OPTIONS, noUnusedParameters: true };
-    const host = hostFor({ [FILE]: a });
-    const program = ts.createProgram([FILE], options, host);
-    forEachIdentifier(program.getSourceFile(FILE)!, (id) =>
-      program.getTypeChecker().getSymbolAtLocation(id)
-    );
-    const { diagnostics } = checkExpandedProgram({ program, host, options, expanded: new Map() });
-    expect(diagnostics.map((d) => [d.code, d.start])).toEqual([[6133, a.indexOf("last")]]);
-  });
+  it.each<[string, string, ts.CompilerOptions]>([
+    ["variable", "let last = 1;\nlast = 2;\nexport {};\n", { noUnusedLocals: true }],
+    [
+      "parameter",
+      "export function f(last: number): void {\n  last = 2;\n}\n",
+      { noUnusedParameters: true },
+    ],
+  ])(
+    "keeps it for a %s whose symbol a macro asked for, in a file that no macro changed",
+    (_, a, option) => {
+      const options = { ...OPTIONS, ...option };
+      const host = hostFor({ [FILE]: a });
+      const program = ts.createProgram([FILE], options, host);
+      const askForSymbols = (node: ts.Node): void => {
+        if (ts.isIdentifier(node)) program.getTypeChecker().getSymbolAtLocation(node);
+        ts.forEachChild(node, askForSymbols);
+      };
+      askForSymbols(program.getSourceFile(FILE)!);
+      const { diagnostics } = checkExpandedProgram({ program, host, options, expanded: new Map() });
+      expect(diagnostics.map((d) => [d.code, d.start])).toEqual([[6133, a.indexOf("last")]]);
+    }
+  );
 
   it("names those of several that the source as written doesn't use", () => {
     const a = `${DECL}
@@ -490,14 +486,7 @@ describe("checkExpandedProgram: policy 5, an import a JSDoc @derive tag activate
         .diagnostics.filter((d) => d.code === 6133)
         .map((d) => d.start);
     const [first, second] = [0, a.lastIndexOf("import")];
-    const failed: ts.Diagnostic = {
-      category: ts.DiagnosticCategory.Error,
-      code: 9101,
-      file: program.getSourceFile(FILE),
-      start: a.indexOf("@derive"),
-      length: 11,
-      messageText: "no",
-    };
+    const failed = macroError(program.getSourceFile(FILE)!, a.indexOf("@derive"), 11);
     expect(unused([])).toEqual([first, second]);
     expect(unused([failed])).toEqual([second]);
   });
