@@ -957,6 +957,7 @@ function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
 // Function body resolution
 // ---------------------------------------------------------------------------
 
+/** The body, in this file: a copy of another file's could use what only that file has. */
 function resolveBodyFromSymbol(
   typeChecker: ts.TypeChecker,
   node: ts.Node,
@@ -968,7 +969,10 @@ function resolveBodyFromSymbol(
     const declarations = symbol.getDeclarations();
     if (!declarations || declarations.length === 0) return undefined;
 
+    const file = ts.getOriginalNode(node).getSourceFile();
     for (const decl of declarations) {
+      // `import` makes an alias, which has no body, but `L` of `import * as L` leads to `L.f` itself.
+      if (decl.getSourceFile() !== file) continue;
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           return decl.initializer;
@@ -988,7 +992,7 @@ function resolveBodyFromSymbol(
 }
 
 /**
- * Was the callee brought into this file by an import (an alias symbol)?
+ * Was the callee brought into this file by an import: `f`, or `L.f` of `import * as L`?
  * Auto-specialization does not follow imports ({@link resolveBodyFromSymbol}),
  * so TS9602 says that instead of advising a different declaration form.
  * A checker failure here answers false (the generic message); the same
@@ -998,14 +1002,26 @@ function isImportedCallee(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): b
   if (isSyntheticNode(fnExpr)) return false;
   try {
     const symbol = typeChecker.getSymbolAtLocation(fnExpr);
-    return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+    if (!symbol) return false;
+    if (symbol.flags & ts.SymbolFlags.Alias) return true;
+    return (
+      ts.isPropertyAccessExpression(fnExpr) &&
+      isNamespace(typeChecker, fnExpr.expression) &&
+      isImportedCallee(typeChecker, fnExpr.expression)
+    );
   } catch {
     return false;
   }
 }
 
+function isNamespace(typeChecker: ts.TypeChecker, e: ts.Expression): boolean {
+  let symbol = typeChecker.getSymbolAtLocation(e);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = typeChecker.getAliasedSymbol(symbol);
+  return ((symbol?.flags ?? 0) & ts.SymbolFlags.Module) !== 0;
+}
+
 /**
- * The function a call's callee denotes, if its body can be read. `onFailure`
+ * The function a call's callee denotes, if its body is in this file. `onFailure`
  * is told when the checker fails resolving it (the call is then not
  * specialized).
  */
