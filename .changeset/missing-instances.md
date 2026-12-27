@@ -6,6 +6,7 @@
 "typesugar": minor
 "@typesugar/fp": minor
 "@typesugar/math": minor
+"@typesugar/effect": minor
 "@typesugar/sql": minor
 ---
 
@@ -17,4 +18,6 @@
 - TS9017: `undefined` passed for such a parameter. This was TS9999.
 - TS9018: the function used as a value of a type without the parameter, as in `const make: (pool: Pool) => Transactor = Transactor.fromPool`. This passed the check and threw when it was called. Write `(pool) => Transactor.fromPool(pool)`.
 
-**fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `arrayMeta`.
+**fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `arrayMeta`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
+
+**math's `normedNumberArray` and effect's `effectOptionMonadError` are found too.** They had no tag.

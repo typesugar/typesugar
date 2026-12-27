@@ -82,7 +82,7 @@ summon<GraphLike<Links, number, Link>>();`;
     ["0.6.0", "another copy of graph 0.6.0"],
   ])("for the typeclass of a second copy of its package, %s", (version, which) => {
     const packageOf = (name: string, version: string) =>
-      JSON.stringify({ name, version, types: "index.d.ts" });
+      JSON.stringify({ name, version, types: "index.d.ts", peerDependencies: { peer: "*" } });
     const published = emitDeclarations({ "graph.ts": GRAPH, "links.ts": LINKS });
     const all: Files = {
       "node_modules/graph/package.json": packageOf("graph", "0.6.0"),
@@ -92,6 +92,9 @@ summon<GraphLike<Links, number, Link>>();`;
 /** @impl */ export declare const linksGraph: import("graph").GraphLike<Links, number, Link>;`,
       "node_modules/links/node_modules/graph/package.json": packageOf("graph", version),
       "node_modules/links/node_modules/graph/index.d.ts": published["graph.d.ts"],
+      // TypeScript takes two copies of one version for the same, unless their peers differ.
+      "node_modules/peer/package.json": packageOf("peer", "1.0.0"),
+      "node_modules/links/node_modules/peer/package.json": packageOf("peer", "2.0.0"),
       "main.ts": `import { size } from "graph";
 import { Links } from "links";
 size(new Links([]));`,

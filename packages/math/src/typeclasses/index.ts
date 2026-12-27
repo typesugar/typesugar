@@ -145,6 +145,8 @@ export function innerProductArray<F>(N: Numeric<F>): InnerProduct<F[], F> {
  *
  * Note: This requires a sqrt operation, so it only works with number.
  * For generic F, use innerProductArray and compute sqrt externally.
+ *
+ * @impl
  */
 export const normedNumberArray: Normed<number[], number> = {
   norm: (v) => {

@@ -64,6 +64,11 @@ const PASSED_ONLY_FUNCTIONS: Reasons = {
   ),
   ...each(
     "fp",
+    "getListEq getListOrd getListShow getListSemigroup getListMonoid",
+    "for List, an empty one of which is null: TypeScript merges it with an optional field's (TS9012)"
+  ),
+  ...each(
+    "fp",
     "stateMonad readerMonad writerMonad validatedApplicative",
     "gives Monad's methods written out for one type (MonadOf), which isn't the typeclass"
   ),
@@ -81,6 +86,8 @@ const NOT_TYPECLASSES: Reasons = {
   "packages/fp/src/data/option.ts#Option": "data",
   "packages/fp/src/internal/combine-many.ts#Combine": "a function",
   "packages/parser/src/types.ts#Parser": "a parser",
+  "packages/sql/src/typed-fragment.ts#TypedFragment": "a query",
+  "packages/core/src/registry.ts#GenericRegistry": "a registry",
 };
 
 /** The same, for those that only the built packages have constants of. */
@@ -93,6 +100,7 @@ const NOT_TYPECLASSES_IN_BUILDS: Reasons = {
   "contracts#Law": "a law of a typeclass",
   "testing#MockFn": "a function",
   "type-system#TypedBuilder": "a builder",
+  "type-system#OpaqueModuleResult": "what makes a type opaque",
   "type-system#Refinement": "a check of a refined type",
   "std#SyntaxLabel": "a label: `let:`",
 };
@@ -152,13 +160,13 @@ interface Found {
   /** `<file>#<name>`. */
   id: string;
   name: string;
-  /** The typeclass and its argument, as the scanner reads them. */
+  /** The typeclass and its arguments: `Normed`, and `number[], number`. */
   typeclass: string;
   argument: string;
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
-  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
+  /** The typeclass, and the arguments that a package exports, as `import type { … }` lines. */
   imports: string[];
   /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
   importedAs: string;
@@ -254,25 +262,27 @@ function instanceConstants({ program, files }: Sources): Found[] {
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
         const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const [argument] = forTypeString.split("<");
-        // fp has instances for type-system's `ArrayF`.
-        const owner = [from, "type-system"].find((dir) =>
-          exportedName(dir, ({ name }) => name === argument)
-        );
+        const written = ts.isTypeReferenceNode(annotated) ? (annotated.typeArguments ?? []) : [];
+        const args = [forTypeString, ...written.slice(1).map((node) => node.getText())];
+        const imported = args.flatMap((arg) => {
+          const [name] = arg.split("<");
+          // fp has instances for type-system's `ArrayF`.
+          const owner = [from, "type-system"].find((dir) =>
+            exportedName(dir, (symbol) => symbol.name === name)
+          );
+          return owner ? [`import type { ${name} } from "@typesugar/${owner}";`] : [];
+        });
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
-          argument: forTypeString,
+          argument: args.join(", "),
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
           importedAs,
-          imports: [
-            `import type { ${importedAs} } from "@typesugar/${home}";`,
-            ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
-          ],
+          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...imported],
         };
       })
   );
@@ -530,7 +540,7 @@ describe("the instances that typesugar's packages declare", () => {
   const MADE: [pkg: string, imports: string, made: Record<string, string>][] = [
     [
       "fp",
-      `import type { Either, List, NonEmptyList, Option, RemoteData, Validated } from "@typesugar/fp";
+      `import type { Either, NonEmptyList, Option, RemoteData, Validated } from "@typesugar/fp";
 import type { Eq, Monoid, Ord, Semigroup, Show } from "@typesugar/std";`,
       {
         "Eq<Option<number>>": "getOptionEq(eqNumber)",
@@ -542,11 +552,6 @@ import type { Eq, Monoid, Ord, Semigroup, Show } from "@typesugar/std";`,
         "Ord<Either<string, number>>": "getEitherOrd(ordString, ordNumber)",
         "Show<Either<string, number>>": "getEitherShow(showString, showNumber)",
         "Semigroup<Either<number, string>>": "getEitherSemigroup(semigroupString)",
-        "Eq<List<number>>": "getListEq(eqNumber)",
-        "Ord<List<number>>": "getListOrd(ordNumber)",
-        "Show<List<number>>": "getListShow(showNumber)",
-        "Semigroup<List<number>>": "getListSemigroup()",
-        "Monoid<List<number>>": "getListMonoid()",
         "Eq<NonEmptyList<number>>": "getNelEq(eqNumber)",
         "Ord<NonEmptyList<number>>": "getNelOrd(ordNumber)",
         "Show<NonEmptyList<number>>": "getNelShow(showNumber)",

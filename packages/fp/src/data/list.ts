@@ -666,7 +666,6 @@ export function sequence<A>(list: List<Option<A>>): List<A> | undefined {
 
 /**
  * Eq instance for List
- * @impl
  */
 export function getEq<A>(E: Eq<A>): Eq<List<A>> {
   const eq: Eq<List<A>> = {
@@ -688,7 +687,6 @@ export function getEq<A>(E: Eq<A>): Eq<List<A>> {
 /**
  * Ord instance for List (lexicographic).
  * Includes comparison methods for operator rewriting via @op JSDoc tags.
- * @impl
  */
 export function getOrd<A>(O: Ord<A>): Ord<List<A>> {
   const compare = (x: List<A>, y: List<A>): Ordering => {
@@ -715,7 +713,6 @@ export function getOrd<A>(O: Ord<A>): Ord<List<A>> {
 
 /**
  * Show instance for List
- * @impl
  */
 export function getShow<A>(S: Show<A>): Show<List<A>> {
   return {
@@ -727,7 +724,6 @@ withCombineMany(append, fromTheRight(append));
 
 /**
  * Semigroup instance for List (concatenation)
- * @impl
  */
 export function getSemigroup<A>(): Semigroup<List<A>> {
   return {
@@ -737,7 +733,6 @@ export function getSemigroup<A>(): Semigroup<List<A>> {
 
 /**
  * Monoid instance for List
- * @impl
  */
 export function getMonoid<A>(): Monoid<List<A>> {
   return {
