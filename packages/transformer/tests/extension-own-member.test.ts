@@ -77,18 +77,28 @@ it("a function is called instead of a field of type null without strictNullCheck
   expect(exportLine(code, "r")).toContain("= same(ops, 1);");
 });
 
-it("a typeclass's method syntax stays out of the way of an entry too", () => {
-  const code = (type: string) =>
-    transformOne(`import type { Eq } from "@typesugar/std";
-import "@typesugar/std/syntax/eq";
-type Ops = ${type};
-/** @impl Eq<Ops> */
+describe.each(["(other: Ops) => boolean", "number", "any"])(
+  "a typeclass's instance for the type comes before an entry of type %s",
+  (entry) => {
+    const INSTANCE = `import type { Eq } from "@typesugar/std";
+export type Ops = { [name: string]: ${entry} };
+/** @impl */
 export const eqOps: Eq<Ops> = { equals: () => true, notEquals: () => false };
-declare const ops: Ops;
-export const r = ops.equals(ops);
-`).code;
-  expect(exportLine(code("{ [name: string]: (other: Ops) => boolean }"), "r")).toContain(
-    "= ops.equals(ops)"
-  );
-  expect(exportLine(code("{ [name: string]: number }"), "r")).toContain("= eqOps.equals(ops, ops)");
-});
+`;
+    const USE = `declare const ops: Ops;\nexport const r = ops.equals(ops);\n`;
+
+    it.each([
+      [
+        "with the method syntax active",
+        `import "@typesugar/std/syntax/eq";\n${INSTANCE}${USE}`,
+        "eqOps.equals(ops, ops)",
+      ],
+      // The instance's body is put in place of the call.
+      ["when it is imported", `import { eqOps, type Ops } from "./ops";\n${USE}`, "true"],
+    ])("%s", (_, main, called) => {
+      const result = transformOne(main, { "ops.ts": INSTANCE }, { strict: true });
+      expect(errors(result)).toEqual([]);
+      expect(exportLine(result.code, "r")).toBe(`export const r = ${called};`);
+    });
+  }
+);

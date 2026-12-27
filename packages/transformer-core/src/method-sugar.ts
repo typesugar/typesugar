@@ -33,7 +33,6 @@ import {
   writtenInstance,
   getTypeclassesDeclaringMethod,
   getOpMapForTypeclass,
-  hasOwnMember,
   derivedTypeclassesOf,
   type MethodCall,
   type MethodInstance,
@@ -179,7 +178,7 @@ export function tryResolveTypeclassMethod(
   // Mirrors the equivalent guard in `tryRewriteExtensionMethod`; recomputed
   // here rather than shared because this function runs as an independent
   // sibling dispatcher, not nested inside that one.
-  const existingProp = hasOwnMember(ctx.typeChecker, receiverType, methodName);
+  const existingProp = receiverType.getProperty(methodName);
   const imported = resolveExtensionFromImports(node, methodName, receiverType);
   const ext =
     ts.isIdentifier(receiver) && imported?.qualifier === receiver.text ? undefined : imported;
@@ -356,7 +355,7 @@ export function rewrittenSugarCall(
 ): RewrittenCall | undefined {
   const methodName = call.expression.name.text;
   const receiver = call.expression.expression;
-  if (hasOwnMember(ctx.typeChecker, receiverType, methodName)) return undefined;
+  if (receiverType.getProperty(methodName)) return undefined;
 
   if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 

@@ -420,6 +420,7 @@ export function findImportedExtensionMatches(
         isInstance = instances !== undefined && instances.length > 0;
         if (!optedIn) offers = offersOf(env, ident, methodName, instances ?? []);
       }
+      if (own.hasEntry && !offers) continue;
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
       env.warn(
@@ -452,7 +453,7 @@ function receiverOwnMember(
   env: ExtensionImportEnv,
   methodName: string,
   receiverType: ts.Type
-): { hasNativeMember: boolean; hasNativeMethod: boolean } {
+): { hasNativeMember: boolean; hasNativeMethod: boolean; hasEntry: boolean } {
   // A receiver's OWN method (e.g. Array.prototype.map) must never be
   // redirected to an import: an imported typeclass instance like
   // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
@@ -471,14 +472,14 @@ function receiverOwnMember(
   // `host.directoryExists?.bind(host)` the receiver is `F | undefined`, and a
   // union only has the properties of ALL its members, so `bind` was "not
   // native" and the call was offered to every import's `.bind`.
-  // `ops.save(1)` of an `ops: Record<string, F>` calls the entry `save`.
+  // `ops.save(1)` of an `ops: Record<string, F>` calls the entry `save` (`hasEntry`), and no
+  // extension. An instance for the type still offers its method.
   const { checker, sourceFile } = env;
   let own: ts.Symbol | undefined;
+  let hasEntry = false;
   try {
     own = ownMember(checker, receiverType, methodName);
-    if (!own && hasMethodEntry(checker, receiverType, methodName)) {
-      return { hasNativeMember: true, hasNativeMethod: true };
-    }
+    hasEntry = !own && hasMethodEntry(checker, receiverType, methodName);
   } catch {
     // getApparentType can throw on an unusual receiver; the type's own
     // property table is the same question without it (no degradation).
@@ -501,7 +502,7 @@ function receiverOwnMember(
       );
     }
   }
-  return { hasNativeMember, hasNativeMethod };
+  return { hasNativeMember, hasNativeMethod, hasEntry };
 }
 
 function ownMember(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Symbol | undefined {
@@ -563,14 +564,6 @@ export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: strin
   const own = ownMember(checker, type, name);
   if (!own) return hasMethodEntry(checker, type, name);
   return !isGlobalAugmentationStub(own) && isCallable(checker, checker.getTypeOfSymbol(own));
-}
-
-/**
- * Has a value of `type` a member `name` of its own, which no typeclass method replaces? A field
- * counts, and an entry of an index signature when it is a method.
- */
-export function hasOwnMember(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  return ownMember(checker, type, name) !== undefined || hasMethodEntry(checker, type, name);
 }
 
 /**
@@ -1268,8 +1261,9 @@ export function findLocalExtensionMatches(
     localCandidateFor(d, methodName)
   );
   if (candidates.length === 0) return [];
-  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
-  if (hasNativeMethod) return [];
+  const own = receiverOwnMember(env, methodName, receiverType);
+  if (own.hasNativeMethod || own.hasEntry) return [];
+  const { hasNativeMember } = own;
   const { checker } = env;
   const matches: LocalExtensionMatch[] = [];
   for (const d of candidates) {

@@ -362,7 +362,6 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   entriesNamed,
-  hasOwnMember,
   hasOwnMethod,
   mayHoldMethod,
   isBuiltInMethod,

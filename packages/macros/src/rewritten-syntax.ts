@@ -32,7 +32,6 @@ import {
   findImportedExtensionMatches,
   findLocalExtensionMatches,
   entriesNamed,
-  hasOwnMember,
 } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
@@ -285,7 +284,7 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return true;
   }
 
-  if (hasOwnMember(checker, receiver, name)) return false;
+  if (checker.getPropertyOfType(checker.getApparentType(receiver), name)) return false;
   if (entriesNamed(checker, receiver, name).length > 0) {
     // `row.save()` on a `Record<string, any>` calls an entry, unless a typeclass
     // whose method syntax the file activates has a method of that name.
