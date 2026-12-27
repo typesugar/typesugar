@@ -1478,7 +1478,8 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
 export function createDecidingInstanceRule(): DiagnosticSuppressionRule {
   return {
     name: "DecidingInstance",
-    errorCodes: [2345, 2769],
+    // 2379: what 2345 is with `exactOptionalPropertyTypes`.
+    errorCodes: [2345, 2379, 2769],
 
     shouldSuppress({ start, length = 1 }, _checker, sourceFile): boolean {
       if (start === undefined) return false;

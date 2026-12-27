@@ -23,6 +23,7 @@ import {
   isPrimitive,
 } from "@typesugar/core";
 import type { MethodCall, SugaredType } from "./sugared-types.js";
+import { isRestParameter } from "./type-arguments.js";
 
 /** What a value could be. */
 export interface Value {
@@ -273,10 +274,6 @@ function typeArguments(
 
 function isSame(a: Value, b: Value): boolean {
   return a.type === b.type && a.parameters === b.parameters && a.isUnreadArray === b.isUnreadArray;
-}
-
-function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
-  return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
 }
 
 /** Is the type parameter `type` one of a function or class that `node` is in? */

@@ -223,8 +223,8 @@ const isGiven = ({ goal, to = "", isDeclared }: Case): boolean =>
 /**
  * Where else the second type of a `Make` can come from. Nobody gives an empty value here, so
  * a `null` is wanted as if it were written in a `summon`. It only chooses between several: the one
- * instance for the first type is in the call when TypeScript checks it (PEP-076). `declare` is the text of a function
- * for the second type `to`, and `call` that of a constant for it.
+ * instance for the first type is in the call when TypeScript checks it (PEP-076). `declare` is the
+ * text of a function for the second type `to`, and `call` that of a constant for it.
  */
 const ORIGINS = {
   byDefault: {
