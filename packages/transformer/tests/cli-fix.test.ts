@@ -694,6 +694,7 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
         `import type { Eq } from "@typesugar/std";\nimport type { Bag } from "./bag.js";\n` +
         `/** @impl */ ${declared}: Eq<Bag> = {\n` +
         `  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n${more}`,
+      "src/index.ts": `import "./eq-bag.js";\n`,
       "src/main.ts":
         `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { Bag } from "./bag.js";\n` +
         `console.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`,
@@ -701,6 +702,31 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     const { output } = await fixAndRun(dir, "src/main.ts");
     expect(output).toBe("true\n");
     expect(read(dir, "src/main.ts")).toContain(added);
+  });
+
+  it.each([
+    ["that nothing loads, as a test", "", ""],
+    [
+      "that loads this file",
+      `import { limit } from "./main.js";\nvoid limit;\n`,
+      `import "./eq-bag.js";\n`,
+    ],
+  ])("leaves the import of a module %s, to the user (TS9001)", async (_, loads, index) => {
+    const dir = makeProject({
+      "src/bag.ts": `export class Bag { constructor(readonly run: () => number) {} }\n`,
+      "src/eq-bag.ts":
+        `import type { Eq } from "@typesugar/std";\nimport type { Bag } from "./bag.js";\n${loads}` +
+        `/** @impl */ export const eqBag: Eq<Bag> = {\n` +
+        `  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n`,
+      "src/index.ts": `${index}export {};\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { Bag } from "./bag.js";\n` +
+        `export const limit = 1;\nconsole.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => [f.id, f.safe])])).toEqual([
+      ["TS9001", [["import-instance", false]]],
+    ]);
   });
 
   it("puts an @impl after other text on a line of its own (TS9001)", async () => {

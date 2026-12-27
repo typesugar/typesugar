@@ -13,6 +13,7 @@
 import * as ts from "typescript";
 import {
   addDeriveEdit,
+  getOrCreateWeak,
   importEdit,
   importSpecifierOf,
   indentAt,
@@ -137,14 +138,16 @@ export function importInstancesFix(
   askedIn?: AskedIn
 ): { help?: string; fix?: DiagnosticFix } {
   const byModule = new Map<string, Map<string, Elsewhere>>();
-  let captures = false;
+  let isSafe = true;
   const lines = new Set<string>();
   for (const sought of all) {
     const { typeclass, type } = sought;
     const one = instanceElsewhere(ctx, sought, askedIn);
     if (!one) continue;
     const { module, name, isDefault } = one;
-    captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
+    const file = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    if (mayCaptureOtherTypes(ctx, typeclass, type, "file")) isSafe = false;
+    if (file && !canLoadToo(ctx.program, ctx.sourceFile, file)) isSafe = false;
     if (!byModule.has(module)) byModule.set(module, new Map());
     byModule.get(module)!.set(name, one);
     lines.add(
@@ -169,7 +172,7 @@ export function importInstancesFix(
       id: "import-instance",
       description: `Import ${what.join(" and ")}`,
       preferred: true,
-      safe: !captures,
+      safe: isSafe,
       edits,
     },
   };
@@ -573,42 +576,72 @@ function isInertValue(ctx: MacroContext, value: ts.Expression): boolean {
   );
 }
 
-const importCycles = new WeakMap<ts.Program, Map<ts.SourceFile, boolean>>();
+/** What a module loads, directly or not. */
+interface Loaded {
+  readonly files: ReadonlySet<ts.SourceFile>;
+  /** Not all of it is known: only a `.d.ts` is there beside a JavaScript file, or nothing. */
+  readonly hasMore: boolean;
+}
 
-/**
- * Does a module `file` loads, directly or not, load `file`? Types-only imports
- * don't count, nor does `import()`, which runs later. A relative one may lead
- * here when all there is to read is a `.d.ts` beside a JavaScript file, or
- * nothing.
- */
-function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
-  let known = importCycles.get(program);
-  if (!known) importCycles.set(program, (known = new Map()));
-  let cyclic = known.get(file);
-  if (cyclic === undefined) {
-    const checker = program.getTypeChecker();
-    const seen = new Set<ts.SourceFile>();
-    let unknown = false;
+const loadedByModule = new WeakMap<ts.Program, Map<ts.SourceFile, Loaded>>();
+
+/** Types-only imports don't count, nor does `import()`, which runs later. */
+function loadedBy(program: ts.Program, file: ts.SourceFile): Loaded {
+  const known = getOrCreateWeak(loadedByModule, program, () => new Map<ts.SourceFile, Loaded>());
+  let loaded = known.get(file);
+  if (!loaded) {
+    const files = new Set<ts.SourceFile>();
+    let hasMore = false;
     const pending = [file];
-    for (let next = pending.pop(); next && !unknown; next = pending.pop()) {
-      for (const specifier of loadedSpecifiers(next)) {
-        // The checker only knows the modules of imports, not of a `require` call.
-        const module = checker.getSymbolAtLocation(specifier);
-        const target =
-          module?.declarations?.find(ts.isSourceFile) ??
-          resolveModuleInProgram(program, specifier.text, next);
-        const unread = target
-          ? describesJavaScript(target)
-          : !module && mayBeScript(specifier.text);
-        if (unread && /^[./]/.test(specifier.text)) unknown = true;
-        if (!target || target.isDeclarationFile || seen.has(target)) continue;
-        seen.add(target);
+    for (let next = pending.pop(); next && !hasMore; next = pending.pop()) {
+      for (const { specifier, target } of loadedDirectly(program, next)) {
+        const unread = target ? describesJavaScript(target) : mayBeScript(specifier.text);
+        if (unread && /^[./]/.test(specifier.text)) hasMore = true;
+        if (!target || target.isDeclarationFile || files.has(target)) continue;
+        files.add(target);
         pending.push(target);
       }
     }
-    known.set(file, (cyclic = unknown || seen.has(file)));
+    known.set(file, (loaded = { files, hasMore }));
   }
-  return cyclic;
+  return loaded;
+}
+
+/** The modules that `file` loads itself. */
+function loadedDirectly(
+  program: ts.Program,
+  file: ts.SourceFile
+): { readonly specifier: ts.StringLiteralLike; readonly target: ts.SourceFile | undefined }[] {
+  const checker = program.getTypeChecker();
+  return loadedSpecifiers(file).map((specifier) => {
+    // The checker only knows the modules of imports, not of a `require` call.
+    const module = checker.getSymbolAtLocation(specifier);
+    const target =
+      module?.declarations?.find(ts.isSourceFile) ??
+      resolveModuleInProgram(program, specifier.text, file);
+    return { specifier, target };
+  });
+}
+
+/** May a module that `file` loads load `file`? */
+function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
+  const { files, hasMore } = loadedBy(program, file);
+  return hasMore || files.has(file);
+}
+
+/**
+ * Can `file` load `module` too, and the program do what it did? Not where that makes a cycle, which can
+ * need a value before it is there. Nor where nothing loads `module` yet: it can be a test, or a program.
+ */
+function canLoadToo(program: ts.Program, file: ts.SourceFile, module: ts.SourceFile): boolean {
+  if (module.isDeclarationFile) return true;
+  const { files, hasMore } = loadedBy(program, module);
+  if (hasMore || files.has(file)) return false;
+  return program
+    .getSourceFiles()
+    .some(
+      (f) => !f.isDeclarationFile && loadedDirectly(program, f).some((l) => l.target === module)
+    );
 }
 
 /** Can `text`, a relative specifier that leads to nothing, name a script? `./a.css` can't. */
