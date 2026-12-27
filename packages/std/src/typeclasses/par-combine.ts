@@ -320,23 +320,35 @@ function buildAsyncIterableAll(
  *     ((as, bs) => as.flatMap((a) => bs.map((b) => expr)))(effectA, effectB)
  *
  * Each effect is evaluated once, and TypeScript infers `a` and `b` from the
- * call's arguments. `toArray` makes an array of an effect that isn't one.
+ * call's arguments. `toArray` makes an array of an effect that isn't one, once
+ * all of them are evaluated: `(x, y, as = Array.from(x), bs = Array.from(y)) => …`.
  */
 function buildCartesianProduct(
   ctx: MacroContext,
   steps: (BindStep | MapStep)[],
   returnExpr: ts.Expression,
-  toArray: (effect: ts.Expression) => ts.Expression = (effect) => effect
+  toArray?: (effect: ts.Expression) => ts.Expression
 ): ts.Expression {
   const { factory } = ctx;
   const binds = steps.filter((s): s is BindStep => s.kind === "bind");
   const body = wrapInMapSteps(factory, steps, returnExpr);
   if (binds.length === 0) return body;
 
-  const arrays = binds.map((bind) => toArray(bind.effect));
   if (binds.length === 1) {
-    return createMethodCall(factory, arrays[0], "map", createArrowFn(factory, binds[0].name, body));
+    const [{ name, effect }] = binds;
+    const array = toArray?.(effect) ?? effect;
+    return createMethodCall(factory, array, "map", createArrowFn(factory, name, body));
   }
+  const parameter = (name: ts.Identifier, initializer?: ts.Expression) =>
+    factory.createParameterDeclaration(
+      undefined,
+      undefined,
+      name,
+      undefined,
+      undefined,
+      initializer
+    );
+  const effects = toArray ? binds.map(() => ctx.generateUniqueName("effect")) : [];
   const names = binds.map(() => ctx.generateUniqueName("values"));
   const product = binds.reduceRight((inner, bind, i) => {
     const method = i === binds.length - 1 ? "map" : "flatMap";
@@ -345,7 +357,10 @@ function buildCartesianProduct(
   const combine = factory.createArrowFunction(
     undefined,
     undefined,
-    names.map((name) => factory.createParameterDeclaration(undefined, undefined, name)),
+    [
+      ...effects.map((name) => parameter(name)),
+      ...names.map((name, i) => parameter(name, toArray?.(effects[i]))),
+    ],
     undefined,
     factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
     product
@@ -353,7 +368,7 @@ function buildCartesianProduct(
   return factory.createCallExpression(
     factory.createParenthesizedExpression(combine),
     undefined,
-    arrays
+    binds.map((bind) => bind.effect)
   );
 }
 

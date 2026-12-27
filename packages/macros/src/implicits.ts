@@ -560,7 +560,7 @@ function implicitRequests(
     };
     return !!(actual.flags & Never) || !from.some(holds);
   };
-  const bindings = once(() => new BindingTypes(checker));
+  const bindings = once(() => new BindingTypes(ctx.program));
   return (index) => {
     const node = params[index].type;
     if (!node || !ts.isTypeReferenceNode(node)) return undefined;

@@ -87,7 +87,6 @@ import {
   globalRegistry,
 } from "@typesugar/core";
 import {
-  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -99,7 +98,6 @@ import {
   type BindStep,
   type MapStep,
   extractReturnExpr,
-  inferTypeConstructor,
   collectReferencedIdentifiers,
   createArrowFn,
   createMethodCall,
@@ -111,7 +109,7 @@ import {
   buildApplicativeChain,
   reportNoInstance,
   importSelfReceiver,
-  bindTypeOf,
+  kindOfBind,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
@@ -140,7 +138,6 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Expression | undefined {
-    const { typeChecker } = ctx;
     const label = mainBlock.label.text;
 
     if (!ts.isBlock(mainBlock.statement)) {
@@ -198,22 +195,10 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
-    // A bind of a stored comprehension is typed as that comprehension's own bind.
-    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
-    if (problem) {
-      ctx.reportError(firstBind.effect, problem);
-      return undefined;
-    }
-    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
-
-    if (!typeConstructorName) {
-      ctx.reportError(
-        firstBind.effect,
-        "Could not infer type constructor from expression. " +
-          "Make sure the expression has a known type (Array, Promise, Option, etc.)"
-      );
-      return undefined;
-    }
+    const kind = kindOfBind(ctx, firstBind);
+    if (!kind) return undefined;
+    let typeConstructorName = kind.brand;
+    const bindType = kind.type;
 
     // PEP-052 Wave 3: instance resolution is scope-based — an instance
     // declared in this file or exported by any imported module (the std
@@ -221,7 +206,6 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // global registry; the static fallback serves the std builtins in hosts
     // that cannot resolve modules. A brand with no ParCombine instance falls
     // through to the generic applicative chain (same as before the flip).
-    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_PAR_COMBINE,
@@ -263,7 +247,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       }
       // Otherwise the generic applicative chain, for types with .map/.ap methods.
       // Only a missing `.map` is an error: `.ap` is called on what that returns.
-      if (bindType && !(bindType.flags & ts.TypeFlags.Any) && !bindType.getProperty("map")) {
+      if (bindType && !bindType.getProperty("map")) {
         reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
         return undefined;
       }

@@ -928,9 +928,8 @@ export const typed = seq: {
     const r = cli(reassigned, "check");
     expect(r.status, r.output).not.toBe(0);
     expect(r.output).toMatch(/re\.ts\(4,\d+\): .*'q' is not known here.*`const`/);
-    // Nor is a name an enclosing comprehension binds the outer variable.
-    expect(r.output).toMatch(/bound\.ts\(3,\d+\): .*'xs' is not known here/);
-    expect(r.output).not.toMatch(/bound\.ts\([4-9]/);
+    // Nor is a name an enclosing comprehension binds the outer variable: it has its own type.
+    expect(r.output).not.toContain("bound.ts");
   });
 });
 

@@ -436,15 +436,35 @@ describe("an instance that is called by name, exported under another name", () =
   });
 });
 
-it("a bind of a bound name that hides an outer variable: the error's suggestion parses", () => {
-  const { errors } = expandWith(
-    {},
-    `declare const box: number[];
-const r = seq: { box << [[1]]; b << (seq: { c << box; } yield: c); } yield: b;`
-  );
-  const [suggested] = errors.join().match(/(?<=`)<< .+?(?=`)/) ?? [];
-  expect(suggested).toBe("<< (<SomeType>box)");
-  const block = `seq: { c ${suggested!.replace("SomeType", "Array<number>")}; }`;
-  const { parseDiagnostics } = ts.createSourceFile("a.ts", block, ts.ScriptTarget.Latest) as any;
-  expect(parseDiagnostics).toEqual([]);
+describe("a bind that reads a name of an enclosing block", () => {
+  // Which of its two binds gave `box` its value isn't known before it runs.
+  const nested = (bind: string) => `import "@typesugar/std/syntax/do";
+declare const some: (number[] | Promise<number>)[] | undefined;
+declare const box: number[];
+declare function same<A>(a: A): A;
+const r = seq: { box << some ?? [[1]]; b << (seq: { c << ${bind}; } yield: c); } yield: b;`;
+
+  it.each([
+    ["a.ts", "<< (<SomeType>box)"],
+    ["a.tsx", "<< ((box as SomeType))"],
+  ])("%s: the error for the name alone suggests a form that parses", (file, form) => {
+    const { diagnostics } = transformShared(nested("box"), { fileName: file });
+    const [suggested] =
+      diagnostics
+        .map((d) => d.message)
+        .join()
+        .match(/(?<=`)<< .+(?=`)/) ?? [];
+    expect(suggested).toBe(form);
+    const block = `seq: { c ${suggested!.replace("SomeType", "Array<number>")}; }`;
+    const { parseDiagnostics } = ts.createSourceFile(file, block, ts.ScriptTarget.Latest) as any;
+    expect(parseDiagnostics).toEqual([]);
+  });
+
+  it("a warning says when its type is still that of the outer variable", () => {
+    const { diagnostics, code } = transformShared(nested("same(box)"), { fileName: "a.ts" });
+    expect(diagnostics.map((d) => [d.severity, d.message])).toEqual([
+      ["warning", expect.stringContaining("with the outer 'box'")],
+    ]);
+    expect(code).toContain("same(box).map(");
+  });
 });

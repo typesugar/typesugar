@@ -472,6 +472,7 @@ export {
   generatedValueNames,
   isDerivedValueSymbol,
   comprehensionBindSource,
+  namesBoundAround,
 } from "./diagnostic-suppression-rules.js";
 
 export { BindingTypes } from "./binding-types.js";

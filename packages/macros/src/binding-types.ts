@@ -1,23 +1,37 @@
 /**
- * The types of expressions that use the bindings of a `seq:` block. Nothing
- * declares those until the block is expanded, so the checker gives them, and
- * what is read from them, the type `any`.
+ * The types of expressions that use the names a `seq:` or `par:` block binds.
+ * Nothing declares those until the block is expanded: the checker gives such
+ * a name, and what is read from it, the type `any`, or the type of an outer
+ * variable that has the name too.
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
-import { namesBoundAround } from "./diagnostic-suppression-rules.js";
+import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
+import { boundByComprehension } from "./diagnostic-suppression-rules.js";
+import { isPrimitiveByFlags, PRIMITIVE_RESULT_OPERATORS } from "./operator-chain-types.js";
 import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
 
 /** Reports `type` for a place of `parameter`: undefined when it isn't known. */
 type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: boolean) => void;
 
-/** Reads the types of one call's arguments. */
+const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
+
+/**
+ * Reads the types of a call's arguments, or of a comprehension's binds.
+ * `isPartly` is for the question which type constructor a value has: `Box<any>`
+ * answers that, and so does `Box.of(x)`, whatever `x` is.
+ */
 export class BindingTypes {
+  private readonly checker: ts.TypeChecker;
   /** The types of names, by what they are declared or bound with. Undefined while one is read. */
   private readonly names = new Map<ts.Node, ts.Type | undefined>();
 
-  constructor(private readonly checker: ts.TypeChecker) {}
+  constructor(
+    private readonly program: ts.Program,
+    private readonly isPartly = false
+  ) {
+    this.checker = program.getTypeChecker();
+  }
 
   /** {@link matchTypeParameters} of the type `declared` for a parameter, and the argument `value`. */
   match(declared: ts.Type, value: ts.Expression, report: Report): void {
@@ -52,7 +66,80 @@ export class BindingTypes {
     matchTypeParameters(checker, declared, this.typeOf(value), report);
   }
 
-  /** The type of `e`, or undefined when it can't be told, or is `any`. */
+  /** The type of a comprehension's bind, or undefined when it can't be told, or is `any`. */
+  typeOfBind(value: ts.Expression): ts.Type | undefined {
+    const type = this.typeHere(value);
+    return type && type.flags & ts.TypeFlags.Any ? undefined : type;
+  }
+
+  /**
+   * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
+   * method's own declaration. Undefined when that can't be told, or when the
+   * value is made with an operator that a typeclass's method may replace.
+   */
+  mappedFrom(value: ts.Expression): ts.Type | undefined {
+    if (isSyntheticNode(value) || this.usesOperator(value)) return undefined;
+    const type = this.passedByMap(this.typeHere(value));
+    // `Valid<A> | Invalid`, whose one `map` never calls back.
+    return type && type.flags & ts.TypeFlags.Never ? undefined : type;
+  }
+
+  /** The first name in `value` that makes the checker's type for it that of an outer variable. */
+  hidingNameIn(value: ts.Expression): ts.Identifier | undefined {
+    return isSyntheticNode(value) ? undefined : this.boundNameIn(value, true);
+  }
+
+  /** The checker's type of `value`, `any` too, unless it rests on a name that a comprehension binds. */
+  private typeHere(value: ts.Expression): ts.Type | undefined {
+    if (isSyntheticNode(value)) return undefined;
+    return this.boundNameIn(value) ? this.typeOf(value) : this.checker.getTypeAtLocation(value);
+  }
+
+  /**
+   * The first name in `node` that a comprehension binds, or with `isHiding`
+   * only one that hides an outer variable, if the checker's type of `node`
+   * rests on it. That of `load(t)` doesn't, when all that `load` returns is a
+   * `Box<User>`.
+   */
+  private boundNameIn(node: ts.Node, isHiding = false): ts.Identifier | undefined {
+    const search = (n: ts.Node) => this.boundNameIn(n, isHiding);
+    if (ts.isIdentifier(node)) {
+      const bound = boundByComprehension(node, this.program);
+      return bound && (bound.hides || !isHiding) ? node : undefined;
+    }
+    if (ts.isTypeNode(node)) return undefined;
+    if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
+    if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
+    if (ts.isCallExpression(node)) {
+      const inCallee = search(node.expression);
+      if (inCallee) return inCallee;
+      const callee = this.checker.getTypeAtLocation(node.expression);
+      if (this.fromSignatures(callee, returned)) return undefined;
+    }
+    return ts.forEachChild(node, search);
+  }
+
+  /**
+   * Is an operator on other than primitives in `node`, or in a `const` it
+   * reads? To the checker, `v * w` of two vectors is a number.
+   */
+  private usesOperator(node: ts.Node, seen = new Set<ts.Node>()): boolean {
+    const { checker } = this;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (ts.isBinaryExpression(node) && PRIMITIVE_RESULT_OPERATORS.has(node.operatorToken.kind)) {
+      const isPrimitive = (e: ts.Expression) => isPrimitiveByFlags(checker.getTypeAtLocation(e));
+      const isBoolean = checker.getTypeAtLocation(node).flags & ts.TypeFlags.BooleanLike;
+      if (!isBoolean && !(isPrimitive(node.left) && isPrimitive(node.right))) return true;
+    }
+    const from = ts.isIdentifier(node) && checker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (from && ts.isVariableDeclaration(from) && !from.type && from.initializer && isConst(from)) {
+      return this.usesOperator(from.initializer, seen);
+    }
+    return ts.forEachChild(node, (child) => this.usesOperator(child, seen)) === true;
+  }
+
+  /** The type of `e`, or undefined when it isn't {@link isKnown}. */
   private typeOf(e: ts.Expression): ts.Type | undefined {
     const { checker } = this;
     if (isSyntheticNode(e)) return undefined;
@@ -62,17 +149,30 @@ export class BindingTypes {
       return type && checker.getNonNullableType(type);
     }
     const type = checker.getTypeAtLocation(e);
-    if (!mentions(checker, type, ts.TypeFlags.Any)) return type;
+    if (this.isKnown(type) && !this.boundNameIn(e, true)) return type;
+    const followed = this.followed(e);
+    return followed && this.isKnown(followed) ? followed : undefined;
+  }
+
+  private isKnown(type: ts.Type): boolean {
+    const { Any, TypeParameter } = ts.TypeFlags;
+    return this.isPartly
+      ? !(type.flags & (Any | TypeParameter))
+      : !mentions(this.checker, type, Any);
+  }
+
+  /** The type of `e` by what it is made from, each name by its own declaration or step. */
+  private followed(e: ts.Expression): ts.Type | undefined {
     if (ts.isIdentifier(e)) return this.typeOfName(e);
     if (ts.isAwaitExpression(e)) {
       const promised = this.typeOf(e.expression);
-      return promised && checker.getAwaitedType(promised);
+      return promised && this.checker.getAwaitedType(promised);
     }
     if (ts.isPropertyAccessExpression(e))
       return e.questionDotToken ? undefined : this.typeOfMember(e);
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const method = this.typeOfMember(e.expression);
-      return this.fromSignatures(method, (signature) => signature.getReturnType());
+      return this.fromSignatures(method, returned, this.isPartly);
     }
     return undefined;
   }
@@ -86,17 +186,21 @@ export class BindingTypes {
     return member && this.checker.getTypeOfSymbol(member);
   }
 
-  /** What `read` gives for each signature of a method, if that is one type and the call has no part in it. */
+  /**
+   * What `read` gives for each signature of a method, if that is one type and
+   * the call has no part in it, or `isPartly` allows that it has: `Box<A>`.
+   */
   private fromSignatures(
     method: ts.Type | undefined,
-    read: (signature: ts.Signature) => ts.Type | undefined
+    read: (signature: ts.Signature) => ts.Type | undefined,
+    isPartly = false
   ): ts.Type | undefined {
     const signatures = method?.getCallSignatures() ?? [];
     const [type, ...others] = signatures.map((signature) => {
       const own = signature.getTypeParameters() ?? [];
       const type = read(signature);
       let fixed = true;
-      if (type) {
+      if (type && !isPartly) {
         matchTypeParameters(this.checker, type, undefined, (p) => (fixed &&= !own.includes(p)));
       }
       return fixed ? type : undefined;
@@ -105,8 +209,9 @@ export class BindingTypes {
   }
 
   private typeOfName(name: ts.Identifier): ts.Type | undefined {
-    const symbol = this.checker.getSymbolAtLocation(name);
-    const from = symbol ? symbol.valueDeclaration : bindingOf(name);
+    const from =
+      boundByComprehension(name, this.program)?.step ??
+      this.checker.getSymbolAtLocation(name)?.valueDeclaration;
     if (!from || isSyntheticNode(from) || this.names.has(from)) return from && this.names.get(from);
     this.names.set(from, undefined);
     const type = ts.isBinaryExpression(from)
@@ -125,13 +230,14 @@ export class BindingTypes {
     const type = this.typeOf(binding.right);
     if (!type || binding.operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;
     if (hasFallback(binding)) return undefined;
-    // Which of two type arguments a value holds (`Result<A, E>`, `Either<E, A>`) isn't known here.
+    // Which of two type arguments a value holds (`Result<A, E>`, `Either<E, A>`), only its `map` says.
     const args = isTypeReference(type)
       ? this.checker.getTypeArguments(type)
       : isOwnAlias(type.aliasSymbol)
         ? type.aliasTypeArguments
         : undefined;
-    return type.getNumberIndexType() ?? (args?.length === 1 ? args[0] : undefined);
+    const only = args?.length === 1 ? args[0] : undefined;
+    return type.getNumberIndexType() ?? only ?? this.passedByMap(type);
   }
 
   /** `x` in `b.map((x) => f(x))`. */
@@ -154,22 +260,14 @@ export class BindingTypes {
       const [taken] = callback
         ? checker.getNonNullableType(checker.getTypeOfSymbol(callback)).getCallSignatures()
         : [];
-      const own = taken?.getParameters()[index];
-      return own && checker.getTypeOfSymbol(own);
+      const parameters = taken?.getParameters() ?? [];
+      const isRest = index === parameters.length - 1 && hasRestParameter(taken);
+      const own = isRest ? undefined : parameters[index];
+      return own ? checker.getTypeOfSymbol(own) : undefined;
     });
   }
 
-  /**
-   * What `value.map(…)` passes to its callback: the `A` of a `Box<A>`, by the
-   * method's own declaration. Undefined when that can't be told: for a
-   * variable that holds a comprehension, or a value made from a bound name
-   * whose type isn't known, or that hides an outer variable.
-   */
-  mappedFrom(value: ts.Expression, program: ts.Program): ts.Type | undefined {
-    if (isSyntheticNode(value)) return undefined;
-    const bound = namesBoundAround(value, program);
-    if (bound.some(({ hides }) => hides)) return undefined;
-    const type = bound.length > 0 ? this.typeOf(value) : this.checker.getTypeAtLocation(value);
+  private passedByMap(type: ts.Type | undefined): ts.Type | undefined {
     return this.passedToCallback(this.memberOf(type, "map"), 0, 0);
   }
 }
@@ -194,33 +292,4 @@ function hasFallback(binding: ts.BinaryExpression): boolean {
 function isOwnAlias(alias: ts.Symbol | undefined): boolean {
   const declaration = alias?.declarations?.find(ts.isTypeAliasDeclaration);
   return declaration !== undefined && !ts.isTypeReferenceNode(declaration.type);
-}
-
-/**
- * What a `seq:` block binds the undeclared `name` with: `name << xs`, or
- * `name = x`. By its spelling, as the block's expansion binds it.
- */
-function bindingOf(name: ts.Identifier): ts.BinaryExpression | undefined {
-  const { LessThanLessThanToken, EqualsToken } = ts.SyntaxKind;
-  let bound: ts.BinaryExpression | undefined;
-  const search = (node: ts.Node): void => {
-    if (node.pos >= name.pos || ts.isFunctionLike(node)) return;
-    if (
-      ts.isBinaryExpression(node) &&
-      (node.operatorToken.kind === LessThanLessThanToken ||
-        node.operatorToken.kind === EqualsToken) &&
-      ts.isIdentifier(node.left) &&
-      node.left.text === name.text &&
-      node.end <= name.pos
-    ) {
-      bound = node;
-    }
-    ts.forEachChild(node, search);
-  };
-  for (let scope: ts.Node = name; scope.parent && !bound; scope = scope.parent) {
-    if (ts.isBlock(scope.parent) || ts.isSourceFile(scope.parent)) {
-      scope.parent.statements.filter(ts.isLabeledStatement).forEach(search);
-    }
-  }
-  return bound;
 }

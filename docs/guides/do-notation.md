@@ -439,6 +439,13 @@ Iterables and async iterables have no `.flatMap` method, so the comprehension ca
 
 The `.map().ap()` fallback only works for values that have those methods; a type without `map` is TS9225. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
 
+In a `.map().ap()` chain, every bind after the first needs a type that typesugar can tell and write in your file. A generic call with a name that an enclosing block binds, and a comprehension, have none before the expansion, so the output is TS7006 under `strict`. State the type of such a bind:
+
+```typescript
+c << (Box.of(x) as Box<number>); // x is bound by the enclosing seq:
+d << (<Box<number>>stored); // a name: TypeScript can't parse `<< (stored as Box<number>)`
+```
+
 ### AsyncIterable with par:
 
 For `par:` blocks, AsyncIterables are collected concurrently and combined via `Promise.all`:

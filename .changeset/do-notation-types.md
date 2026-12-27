@@ -1,15 +1,18 @@
 ---
 "@typesugar/std": patch
 "@typesugar/macros": patch
+"@typesugar/core": patch
 ---
 
 Do-notation whose binds hold different types passes `typesugar check` and `typesugar build`, which reported errors in correct programs:
 
 - `par:` with two or more binds over a type with its own `.map` and `.ap` was TS7006, "Parameter 'b' implicitly has an 'any' type". Without `strict`, `b` was `any`, and a wrong use of it was not reported.
-- `par:` over arrays or iterables, such as `par: { n << [1, 2]; s << ["a"]; }`, was TS2769. The output is now `as.flatMap((n) => bs.map((s) => …))`, where it was a `reduce`.
+- `par:` over arrays or iterables, such as `par: { n << [1, 2]; s << ["a"]; }`, was TS2769. The output is now `as.flatMap((n) => bs.map((s) => …))`, where it was a `reduce`. Like `seq:`, it reads the array of a later bind again for each item of the ones before it, so a `yield:` that adds to that array sees what it added.
 - In a parallel group inside `seq:`, each name had the type of all of them together, such as `string | number`.
 - `seq:` over an `Iterable` or `AsyncIterable` gave each name the type `unknown`.
 
-`seq:` and `par:` also call an instance that its module exports under another name (`export { box as boxFlatMap }`), as the default, or in a namespace. The output used the name it is declared under, which the file didn't have.
+A name that an enclosing block binds is no longer taken for an outer variable of that name. In `seq: { t << load(); u << (seq: { v << t.inner; } yield: v); }`, the inner block called the instance for the type of the outer `t.inner`, when there was one. It now goes by what `t` is bound with, so `v << t` works too. Where that can't be told, the output is as it was, with a warning.
 
-A second bind that calls a generic function with a name the block bound (`c << Box.of(x)`), or that binds a stored comprehension, is still TS7006. State its type: `c << (Box.of(x) as Box<number>)`, or `c << (<Box<number>>stored)` for a name, as TypeScript can't parse `<< (stored as Box<number>)`. The error for a bind whose type isn't known suggests the form that parses.
+`seq:` and `par:` also call an instance that its module exports under another name (`export { box as boxFlatMap }`) or as the default. The output used the name it is declared under, which the file didn't have.
+
+A second bind of `par:` is still TS7006 where its type can't be told or written: when it calls a generic function with a name that an enclosing block binds (`c << Box.of(x)`), or is itself a comprehension, inline or stored in a variable. State its type: `c << (Box.of(x) as Box<number>)`, or `c << (<Box<number>>stored)` for a name, as TypeScript can't parse `<< (stored as Box<number>)`. The error for a bind whose type isn't known suggests a form that parses.

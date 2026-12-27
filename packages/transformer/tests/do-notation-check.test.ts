@@ -1,26 +1,18 @@
 /**
  * What `typesugar check`, `check --strict` and `build` say about do-notation
- * whose binds each hold another type. All three check the expanded code, so it
- * has to be code that TypeScript can type:
+ * whose binds each hold another type. All three check the expanded code, so:
  *
- * - `a => b => expr` for a type with `.map` and `.ap` gave `b` no type (TS7006
- *   on a program without a fault), or `any` without `strict`.
- * - `seq:` over iterables calls an instance whose methods took and gave `unknown`.
- * - `[b, c]`, which a group hands on, was an array of one item type, and so
- *   was the list of arrays that a `par:` over arrays combines.
- *
- * And a type without what the expansion calls is an error, at the bind.
+ * - each name has the type of what its own bind holds, in code that
+ *   TypeScript can infer or that states the type;
+ * - a name that a block binds is not taken for an outer variable of that name;
+ * - what can't be typed, or lacks what the expansion calls, is an error at the
+ *   bind or at the use, and never `any` without a word.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
-import { spawn } from "child_process";
-import { fileURLToPath } from "url";
-
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cliPath = path.join(packageRoot, "dist", "cli.js");
+import { beforeAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import * as path from "node:path";
+import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 
 const DO = `import "@typesugar/std/syntax/do";\n`;
 const WITH_BOX = `${DO}import { Box } from "./box.js";\n`;
@@ -79,6 +71,34 @@ const r = par: { a << sum; b << (<Box<number>>sum); } yield: { a + b };
 console.log(r.value);`,
     "6",
   ],
+  // Two outer variables of another type have the names that the block binds.
+  "hides-outer": [
+    `${WITH_BOX}class Task<A> { constructor(readonly run: () => A) {} }
+/**
+ * @impl import("@typesugar/std").FlatMap<Task>
+ * @do-methods style=static receiver=taskFlatMap
+ */
+const taskFlatMap: any = {};
+const t = { inner: new Task(() => "outer") };
+const n = new Task(() => "outer");
+const r = seq: {
+  t << Box.of({ inner: Box.of(5) });
+  n << Box.of(Box.of(true));
+  u << (seq: { v << t.inner; } yield: { v.toFixed(1) });
+  w << (seq: { v << n; } yield: { v ? 1 : 0 });
+  par: { b << Box.of("xy"); c << t.inner; }
+}
+yield: { u + (w + b.length + c) };
+console.log(r.value, [t, n, taskFlatMap].length);`,
+    "5.08 3",
+  ],
+  // The type of what `inner` holds isn't known before the expansion, but that it is a Box is.
+  "partly-known": [
+    `${WITH_BOX}const t = { inner: Box.of("s") };
+const r = seq: { a << Box.of(1); t << Box.of({ inner: Box.of(a) }); u << (seq: { v << t.inner; } yield: { v + 1 }); } yield: { u };
+console.log(r.value, t.inner.value);`,
+    "2 s",
+  ],
   "group-in-seq": [
     `${WITH_BOX}const r = seq: {
   x << Box.of({ inner: Box.of("s"), n: 1 });
@@ -104,20 +124,64 @@ const grouped = seq: { a << n; par: { b << n; c << s; } } yield: { a + b + c.len
 console.log([...r].join(), [...chained].join(), [...grouped].join());`,
     "3,4 3,4 4,5,5,6",
   ],
+  "iterables-in-order": [
+    `${DO}const log: string[] = [];
+const letters = (s: string): Iterable<string> => {
+  log.push("make " + s);
+  return { *[Symbol.iterator]() { log.push("read " + s); yield* s; } };
+};
+const r = par: { a << letters("a"); b << letters("bc"); } yield: { a + b };
+console.log([...r].join(), log.join());`,
+    "ab,ac make a,make bc,read a,read bc",
+  ],
   "async-iterables": [
     `${DO}async function* n(): AsyncIterable<number> { yield 1; yield 2; }
 async function* s(): AsyncIterable<string> { yield "yy"; }
 const r = seq: { a << n(); b << s(); } yield: { a + b.length };
-for await (const x of r) console.log(x.toFixed(1));`,
-    "3.0\n4.0",
+for await (const x of r) console.log(x.toFixed(1));
+const some = seq: { a << n(); if (a > 1) {} b << [10, 20]; } yield: { a + b };
+for await (const x of some) console.log(x.toFixed(1));`,
+    "3.0\n4.0\n12.0\n22.0",
   ],
 };
 
-/** Programs with a fault, and the error that each has at its first bind. */
+/** Programs with a fault, or that need a type stated, and the error that each has. */
 const faulty: Record<string, [source: string, error: string]> = {
   "wrong-use": [
     `${WITH_BOX}const r = par: { a << Box.of(1); b << Box.of("x"); } yield: { b.nope + a };`,
     "error TS2339: Property 'nope' does not exist on type 'string'",
+  ],
+  // `(b: Hidden) => …` would name nothing here, and `(n: typeof n) => …` itself.
+  "type-out-of-reach": [
+    `${WITH_BOX}const hidden = () => { class Hidden { private p = 1; get() { return this.p; } } return Box.of(new Hidden()); };
+const r = par: { a << Box.of(1); b << hidden(); } yield: { b.nope + a };`,
+    "error TS7006: Parameter 'b' implicitly has an 'any' type",
+  ],
+  // To the checker `v * v` is a number, and `(...args: [A]) => B` takes a list.
+  "result-of-operator": [
+    `${WITH_BOX}import type { Numeric } from "@typesugar/std";
+import "@typesugar/std/syntax/numeric/ops";
+class Vec { constructor(readonly x: number) {} }
+/** @impl Numeric<Vec> */
+export const numericVec: Numeric<Vec> = { mul: (a: Vec, b: Vec) => new Vec(a.x * b.x) } as any;
+const v = new Vec(2);
+const w = v * v;
+const r = par: { a << Box.of(1); b << Box.of(w); } yield: { a + b.x };`,
+    "error TS7006: Parameter 'b' implicitly has an 'any' type",
+  ],
+  "rest-callback": [
+    `${DO}class Bag<A> {
+  constructor(readonly value: A) {}
+  map<B>(f: (...args: [A]) => B): Bag<B> { return new Bag(f(this.value)); }
+  ap<X, B>(this: Bag<(x: X) => B>, x: Bag<X>): Bag<B> { return new Bag(this.value(x.value)); }
+}
+const r = par: { a << new Bag(1); b << new Bag("x"); } yield: { a + b };`,
+    "error TS7006: Parameter 'b' implicitly has an 'any' type",
+  ],
+  "type-of-itself": [
+    `${WITH_BOX}class Part { n = 1; }
+const r = par: { a << Box.of(1); Part << Box.of(Part); } yield: { new Part().n + a };`,
+    "error TS7006: Parameter 'Part' implicitly has an 'any' type",
   ],
   "no-ap": [
     `${DO}class Bag<A> {
@@ -160,91 +224,75 @@ const r = par: {
   ],
 };
 
-interface Outcome {
-  status: number | null;
-  output: string;
-}
+const COMMANDS = ["check", "check --strict", "build"];
+const project = cliProjects();
 
-function node(cwd: string, ...args: string[]): Promise<Outcome> {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd });
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
-    child.on("close", (status) => resolve({ status, output }));
-  });
-}
-
-const dirs: string[] = [];
-function project(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-par-"));
-  dirs.push(dir);
-  const nodeModules = path.resolve(packageRoot, "..", "..", "node_modules");
-  fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
-  const compilerOptions = {
-    target: "ES2022",
-    module: "NodeNext",
-    moduleResolution: "NodeNext",
-    strict: true,
-    skipLibCheck: true,
-    types: [],
-    outDir: "out",
-    rootDir: "src",
-  };
-  const all = {
-    "tsconfig.json": JSON.stringify({ compilerOptions, include: ["src"] }),
-    // No `import "typesugar/required"` in the programs: TS9705 is not under test.
-    "package.json": JSON.stringify({ type: "module", typesugar: { requiredGuard: "off" } }),
-    "src/box.ts": BOX,
-    "src/user.ts": USER,
-    ...files,
-  };
-  fs.mkdirSync(path.join(dir, "src"));
-  for (const [name, text] of Object.entries(all)) fs.writeFileSync(path.join(dir, name), text);
-  return dir;
-}
-
-const sources = (programs: Record<string, [string, string]>) =>
-  Object.fromEntries(
-    Object.entries(programs).map(([name, [text]]) => [`src/${name}.ts`, `${text}\nexport {};\n`])
+/** Makes a project of `programs`, and gives what each command says about it. */
+async function outcomes(name: string, programs: Record<string, [string, string]>) {
+  const texts = Object.fromEntries(
+    Object.entries(programs).map(([file, [text]]) => [`${file}.ts`, `${text}\nexport {};\n`])
   );
+  const files = Object.keys(texts);
+  const { dir, cli } = project(
+    name,
+    { ...texts, "box.ts": BOX, "user.ts": USER, ...NO_GUARD },
+    { files }
+  );
+  const results = await Promise.all(COMMANDS.map((command) => cli(...command.split(" "))));
+  return { dir, of: new Map(COMMANDS.map((command, i) => [command, results[i]])) };
+}
 
-describe.skipIf(!fs.existsSync(cliPath))("do-notation in check and build", () => {
-  const commands = ["check", "check --strict", "build"];
-  const outcomes = new Map<string, Outcome>();
-  let validDir: string;
+/** No `import "typesugar/required"` in the programs: TS9705 is not under test. */
+const NO_GUARD = {
+  "package.json": JSON.stringify({ type: "module", typesugar: { requiredGuard: "off" } }),
+};
+const run = (dir: string, file: string) =>
+  execFileSync(process.execPath, [path.join(dir, "out", file)], { encoding: "utf-8" }).trim();
 
+describe.skipIf(!hasBuild)("do-notation in check and build", () => {
+  let good: Awaited<ReturnType<typeof outcomes>>;
+  let bad: Awaited<ReturnType<typeof outcomes>>;
   beforeAll(async () => {
-    validDir = project(sources(valid));
-    const faultyDir = project(sources(faulty));
-    const runs = commands.flatMap((command) =>
-      [validDir, faultyDir].map(async (dir) => {
-        const kind = dir === validDir ? "valid" : "faulty";
-        outcomes.set(`${kind} ${command}`, await node(dir, cliPath, ...command.split(" ")));
-      })
-    );
-    await Promise.all(runs);
-  }, 120_000);
-  afterAll(() => dirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+    [good, bad] = await Promise.all([outcomes("valid", valid), outcomes("faulty", faulty)]);
+  }, CLI_TIMEOUT);
 
-  it.each(commands)("%s: no error in a program without a fault", (command) => {
-    const { status, output } = outcomes.get(`valid ${command}`)!;
-    expect(output).not.toContain("error TS");
-    expect(status).toBe(0);
+  it.each(COMMANDS)("%s: no error in a program without a fault", (command) => {
+    const { output, failed } = good.of.get(command)!;
+    expect(output).not.toMatch(/(error|warning) TS/);
+    expect(failed).toBe(false);
   });
 
-  it.each(Object.entries(valid))("%s runs", async (name, [, prints]) => {
-    const { output } = await node(validDir, path.join(validDir, "out", `${name}.js`));
-    expect(output.trim()).toBe(prints);
+  it.each(Object.entries(valid))("%s runs", (name, [, prints]) => {
+    expect(run(good.dir, `${name}.js`)).toBe(prints);
   });
 
-  it.each(commands.flatMap((command) => Object.keys(faulty).map((name) => [command, name])))(
+  it.each(COMMANDS.flatMap((command) => Object.keys(faulty).map((name) => [command, name])))(
     "%s: %s is an error",
     (command, name) => {
-      const { status, output } = outcomes.get(`faulty ${command}`)!;
+      const { output, failed } = bad.of.get(command)!;
       const own = output.split("\n").filter((line) => line.includes(`${name}.ts(`));
       expect(own.join("\n")).toContain(faulty[name][1]);
-      expect(status).toBe(1);
+      expect(failed).toBe(true);
     }
+  );
+
+  it(
+    "writes no types in a JavaScript file",
+    async () => {
+      const text = `${WITH_BOX}const g = seq: { z << [1]; par: { a << [1]; b << ["x"]; } } yield: { a + b.length + z };
+const p = par: { a << Box.of(1); b << Box.of("x"); } yield: { a + b };
+console.log(g.join(), p.value);\n`;
+      const files = ["main.js"];
+      const { dir, cli } = project(
+        "javascript",
+        { "main.js": text, "box.ts": BOX, ...NO_GUARD },
+        { files, options: { allowJs: true } }
+      );
+      const { output, failed } = await cli("build");
+      expect(output).not.toContain("error TS");
+      expect(failed).toBe(false);
+      expect(run(dir, "main.js")).toBe("3 1x");
+    },
+    CLI_TIMEOUT
   );
 });

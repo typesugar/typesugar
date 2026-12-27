@@ -2990,10 +2990,10 @@ function comprehensionStepBinding(
   return undefined;
 }
 
-/** The names a step binds for the steps after it (a `par:` group: all of its steps'). */
+/** The names a step binds for the steps after it, and what with (a `par:` group: all of its steps'). */
 function namesBoundByStep(
   stmt: ts.Statement,
-  out: Set<string>,
+  out: Map<string, ts.BinaryExpression>,
   act: ComprehensionActivation
 ): void {
   if (ts.isLabeledStatement(stmt) && act.parLabels.has(stmt.label.text)) {
@@ -3002,9 +3002,10 @@ function namesBoundByStep(
     }
     return;
   }
-  const binding = comprehensionStepBinding(stmt);
+  const { name, bind, map } = comprehensionStepBinding(stmt) ?? {};
+  const step = bind ?? map;
   // `_ << e` discards its value: nothing is bound.
-  if (binding && binding.name.text !== "_") out.add(binding.name.text);
+  if (name && step && name.text !== "_") out.set(name.text, step);
 }
 
 /**
@@ -3042,7 +3043,7 @@ function comprehensionNamesInScopeAt(
   act: ComprehensionActivation
 ): Set<string> | undefined {
   const scopes = comprehensionScopesAt(node, sourceFile, act);
-  return scopes.length > 0 ? new Set(scopes.flatMap((s) => [...s.names])) : undefined;
+  return scopes.length > 0 ? new Set(scopes.flatMap((s) => [...s.names.keys()])) : undefined;
 }
 
 /** The comprehension blocks and continuations around `node`, innermost first, and what each binds there. */
@@ -3050,11 +3051,11 @@ function comprehensionScopesAt(
   node: ts.Node,
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
-): Array<{ scope: ts.Node; names: Set<string> }> {
-  const scopes: Array<{ scope: ts.Node; names: Set<string> }> = [];
+): Array<{ scope: ts.Node; names: Map<string, ts.BinaryExpression> }> {
+  const scopes: ReturnType<typeof comprehensionScopesAt> = [];
   let child: ts.Node = node;
   for (let n: ts.Node | undefined = node.parent; n; child = n, n = n.parent) {
-    const names = new Set<string>();
+    const names = new Map<string, ts.BinaryExpression>();
     const kind = comprehensionBlockKind(n, sourceFile, act);
     if (kind && ts.isBlock(n)) {
       if (kind === "seq") {
@@ -3076,20 +3077,19 @@ function comprehensionScopesAt(
 }
 
 /**
- * Does a comprehension around `id` bind its name, with no nearer declaration
- * of that name? `decl` is what the checker finds, which knows nothing of what
- * comprehensions bind: one outside the comprehension is not what `id` names.
+ * The step of a comprehension around `id` that binds its name, with no nearer
+ * declaration of that name. `decl` is what the checker finds, which knows
+ * nothing of what comprehensions bind: one outside the comprehension is not
+ * what `id` names.
  */
-function isBoundByComprehension(
+function comprehensionStepFor(
   id: ts.Identifier,
   decl: ts.Node | undefined,
-  sourceFile: ts.SourceFile,
-  act: ComprehensionActivation
-): boolean {
-  const binding = comprehensionScopesAt(id, sourceFile, act).find((s) => s.names.has(id.text));
-  if (!binding) return false;
-  for (let n = decl; n; n = n.parent) if (n === binding.scope) return false;
-  return true;
+  program: ts.Program
+): ts.BinaryExpression | undefined {
+  const { sourceFile, act } = comprehensionFileOf(id, program);
+  const around = comprehensionScopesAt(id, sourceFile, act).find((s) => s.names.has(id.text));
+  return decl && around && isWithin(decl, around.scope) ? undefined : around?.names.get(id.text);
 }
 
 /** Codes for a label TypeScript rejects or flags: `let`/`yield` are reserved in strict code; unused label. */
@@ -3204,28 +3204,24 @@ function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node
 }
 
 /**
- * The names read in `expr` that a comprehension around it binds. To the
- * checker each is nothing, or (`hides`) an outer declaration of that name,
- * whose type it then gives for this one.
+ * The step (`name << e` or `name = e`) of a comprehension around `id` that
+ * binds the name `id` reads. To the checker `id` is nothing, or (`hides`) an
+ * outer variable of that name, whose type it then gives for this one.
  */
-export function namesBoundAround(
-  expr: ts.Expression,
+export function boundByComprehension(
+  id: ts.Identifier,
   program: ts.Program
-): { id: ts.Identifier; hides: boolean }[] {
-  const checker = program.getTypeChecker();
-  const { sourceFile, act } = comprehensionFileOf(expr, program);
-  const found: { id: ts.Identifier; hides: boolean }[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && isValueReference(node)) {
-      const decl = declarationNamedBy(node, checker);
-      if (isBoundByComprehension(node, decl, sourceFile, act)) {
-        found.push({ id: node, hides: decl !== undefined });
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(expr);
-  return found;
+): { step: ts.BinaryExpression; hides: boolean } | undefined {
+  if (!isValueReference(id)) return undefined;
+  const decl = declarationNamedBy(id, program.getTypeChecker());
+  const step = comprehensionStepFor(id, decl, program);
+  return step && { step, hides: decl !== undefined };
+}
+
+/** The names that the comprehensions around `node` bind for it. */
+export function namesBoundAround(node: ts.Node, program: ts.Program): ReadonlySet<string> {
+  const { sourceFile, act } = comprehensionFileOf(node, program);
+  return comprehensionNamesInScopeAt(node, sourceFile, act) ?? new Set();
 }
 
 /**
@@ -3257,8 +3253,7 @@ export function comprehensionBindSource(
     const id = withoutParentheses(next);
     if (isSyntheticNode(id) || !ts.isIdentifier(id)) break;
     const decl = declarationNamedBy(id, checker);
-    const here = comprehensionFileOf(id, program);
-    if (isBoundByComprehension(id, decl, here.sourceFile, here.act)) {
+    if (comprehensionStepFor(id, decl, program)) {
       return {
         source,
         problem:
@@ -3266,8 +3261,7 @@ export function comprehensionBindSource(
           (decl
             ? `Rename it, so that it doesn't share its name with an outer variable, and state its type: `
             : `State its type: `) +
-          // `<< (name as Box<number>)` is a syntax error: `<` and a call signature to TypeScript.
-          `\`<< (<SomeType>${id.text})\`.`,
+          `\`<< ${statedType(id)}\`.`,
       };
     }
     if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) break;
@@ -3291,6 +3285,17 @@ export function comprehensionBindSource(
     }
   }
   return { source };
+}
+
+/**
+ * `id` with a type, as it can be written after `<<`. To TypeScript, `<` and
+ * `(name as Box<number>)` begin a call signature. In a file with JSX, `<Box>`
+ * is an element, and only a second pair of parentheses is left.
+ */
+function statedType(id: ts.Identifier): string {
+  return id.getSourceFile().languageVariant === ts.LanguageVariant.JSX
+    ? `((${id.text} as SomeType))`
+    : `(<SomeType>${id.text})`;
 }
 
 /** The expression of the first `name << expr` in a comprehension's block. */
@@ -3366,7 +3371,7 @@ function isUntypedUntilExpanded(
   const { sourceFile, act } = comprehensionFileOf(expr, program);
   if (isComprehensionValueTag(expr, sourceFile, act)) return true;
   let decl = declarationNamedBy(expr, program.getTypeChecker());
-  if (isBoundByComprehension(expr, decl, sourceFile, act)) return true;
+  if (comprehensionStepFor(expr, decl, program)) return true;
   if (isBoundByMatch(expr, decl, program)) return true;
   while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
   if (!decl) return false;

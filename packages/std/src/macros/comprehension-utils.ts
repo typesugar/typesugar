@@ -7,7 +7,10 @@
 
 import * as ts from "typescript";
 import {
+  isJavaScript,
   isSyntheticNode,
+  isTypeNodeNameableAt,
+  leftmostIdentifier,
   recordUndo,
   TS9225,
   typeclassModuleOf,
@@ -17,7 +20,9 @@ import {
 import {
   BindingTypes,
   buildDottedReference,
+  comprehensionBindSource,
   getDoInstanceModule,
+  namesBoundAround,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
@@ -302,54 +307,55 @@ export function getSynthesizedTypeConstructor(fileName: string, name: string): s
 }
 
 /**
- * The checker's type for a bind expression, for instance resolution by type
- * (`resolveDoNotationInstance`'s `valueType`). Undefined for a synthetic node
- * (outside the checker's contract) or when the checker fails: resolution
- * then goes by the inferred brand alone, as it did before.
+ * What kind of value a comprehension is of, by its first bind: the brand
+ * (`Array`, `Option`), and the type, for instance resolution by type
+ * (`resolveDoNotationInstance`'s `valueType`). Undefined, and reported, when
+ * neither can be told. Without a type (a synthetic node, a call that the
+ * checker can't resolve), resolution goes by the brand alone.
  */
-export function bindTypeOf(expr: ts.Expression, typeChecker: ts.TypeChecker): ts.Type | undefined {
-  if (isSyntheticNode(expr)) return undefined;
+export function kindOfBind(
+  ctx: MacroContext,
+  bind: BindStep
+): { brand: string; type: ts.Type | undefined } | undefined {
+  // A bind of a stored comprehension is typed as that comprehension's own bind.
+  const { source, problem } = comprehensionBindSource(bind.effect, ctx.program);
+  const bindings = new BindingTypes(ctx.program, true);
+  let type: ts.Type | undefined;
+  let hiding: ts.Identifier | undefined;
   try {
-    return typeChecker.getTypeAtLocation(expr);
+    type = bindings.typeOfBind(source);
+    if (!type) hiding = bindings.hidingNameIn(source);
   } catch {
-    // inferTypeConstructor has already warned about this expression.
+    // inferTypeConstructor warns about this expression.
+  }
+  if (!type && problem) {
+    ctx.reportError(bind.effect, problem);
     return undefined;
   }
+  if (hiding) {
+    ctx.reportWarning(
+      bind.effect,
+      `The type of this bind is not known: it is taken to be what it would be with the outer '${hiding.text}', ` +
+        `which an enclosing comprehension hides. Rename one of the two, or state the type of the bind with \`as\`.`
+    );
+  }
+  const brand =
+    (type && brandOfType(type, ctx.typeChecker)) ??
+    inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
+  if (!brand) {
+    ctx.reportError(
+      bind.effect,
+      "Could not infer type constructor from expression. " +
+        "Make sure the expression has a known type (Array, Promise, Option, etc.)"
+    );
+    return undefined;
+  }
+  return { brand, type };
 }
 
-export function inferTypeConstructor(
-  expr: ts.Expression,
-  typeChecker: ts.TypeChecker,
-  sourceFile?: ts.SourceFile,
-  ctx?: Pick<MacroContext, "reportWarning">
-): string | undefined {
-  // CLAUDE.md rule 3: a macro-generated node is outside the checker's
-  // contract — use the AST-only inference for it instead of asking.
-  if (isSyntheticNode(expr)) return inferTypeConstructorFromAST(expr);
-
-  // TypeScript's checker can throw an internal TypeError when it encounters
-  // unresolvable call expressions with object-literal arguments (e.g. when the
-  // imported module can't be resolved — the call becomes an error call, and
-  // contextual typing of the object literal trips a null-ref in
-  // getContextualTypeForObjectLiteralElement).
-  // Fall back to AST-based detection if the checker fails.
-  let type: ts.Type;
-  let typeString: string;
-  try {
-    type = typeChecker.getTypeAtLocation(expr);
-    typeString = typeChecker.typeToString(type);
-  } catch (e) {
-    const fromAst = inferTypeConstructorFromAST(expr);
-    // Degrading is fine, silently degrading is not (deep review #32).
-    ctx?.reportWarning(
-      expr,
-      `do-notation: the type checker failed on this expression (${e instanceof Error ? e.message : String(e)}); ` +
-        (fromAst
-          ? `inferred '${fromAst}' from its syntax instead.`
-          : `its type constructor could not be inferred.`)
-    );
-    return fromAst;
-  }
+/** The name of the type constructor of `type`: `Option` for an `Option<number>`. */
+function brandOfType(type: ts.Type, checker: ts.TypeChecker): string | undefined {
+  const typeString = checker.typeToString(type);
 
   // Handle Array<T> or T[]
   if (type.symbol?.name === "Array" || /^[A-Za-z_]\w*\[\]$/.test(typeString)) {
@@ -381,18 +387,46 @@ export function inferTypeConstructor(
     return "AsyncIterable";
   }
 
-  // For other types, try to get the symbol name
-  if (type.symbol?.name) {
-    return type.symbol.name;
+  // For other types, the symbol's name, or the name before `<` ("Option<number>" -> "Option")
+  return type.symbol?.name || typeString.match(/^(\w+)</)?.[1];
+}
+
+export function inferTypeConstructor(
+  expr: ts.Expression,
+  typeChecker: ts.TypeChecker,
+  sourceFile?: ts.SourceFile,
+  ctx?: Pick<MacroContext, "reportWarning">
+): string | undefined {
+  // CLAUDE.md rule 3: a macro-generated node is outside the checker's
+  // contract — use the AST-only inference for it instead of asking.
+  if (isSyntheticNode(expr)) return inferTypeConstructorFromAST(expr);
+
+  // TypeScript's checker can throw an internal TypeError when it encounters
+  // unresolvable call expressions with object-literal arguments (e.g. when the
+  // imported module can't be resolved — the call becomes an error call, and
+  // contextual typing of the object literal trips a null-ref in
+  // getContextualTypeForObjectLiteralElement).
+  // Fall back to AST-based detection if the checker fails.
+  let type: ts.Type;
+  let brand: string | undefined;
+  try {
+    type = typeChecker.getTypeAtLocation(expr);
+    brand = brandOfType(type, typeChecker);
+  } catch (e) {
+    const fromAst = inferTypeConstructorFromAST(expr);
+    // Degrading is fine, silently degrading is not (deep review #32).
+    ctx?.reportWarning(
+      expr,
+      `do-notation: the type checker failed on this expression (${e instanceof Error ? e.message : String(e)}); ` +
+        (fromAst
+          ? `inferred '${fromAst}' from its syntax instead.`
+          : `its type constructor could not be inferred.`)
+    );
+    return fromAst;
   }
 
-  // Try to extract from type string (e.g., "Option<number>" -> "Option")
-  const match = typeString.match(/^(\w+)</);
-  if (match) {
-    return match[1];
-  }
+  if (brand) return brand;
 
-  // When the type is `any`, the expression might reference a macro-generated
   // When the type is `any`, the expression might call a method on a macro-generated
   // namespace (e.g., Greeter.greet() from @service). The @service macro generates the
   // namespace in the same transform pass, so the type checker doesn't know about it yet.
@@ -401,7 +435,8 @@ export function inferTypeConstructor(
   // the call. Extract the return type's type constructor from the type annotation.
   // This is generic — works for any type constructor (Effect, IO, Task, etc.), not
   // just Effect.
-  if (typeString === "any" && ts.isCallExpression(expr)) {
+  const isAny = (type.flags & ts.TypeFlags.Any) !== 0;
+  if (isAny && ts.isCallExpression(expr)) {
     const callee = expr.expression;
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
       const interfaceName = callee.expression.text;
@@ -442,7 +477,7 @@ export function inferTypeConstructor(
   // A bare identifier the checker cannot type may be a binding a macro just
   // synthesized in this pass (`DatabaseTag` from `@service`): consult the
   // live same-pass registry (docs review r3 guides-a #6).
-  if (typeString === "any" && ts.isIdentifier(expr)) {
+  if (isAny && ts.isIdentifier(expr)) {
     const sf = sourceFile ?? expr.getSourceFile?.();
     const synthesized = sf && getSynthesizedTypeConstructor(sf.fileName, expr.text);
     if (synthesized) return synthesized;
@@ -784,9 +819,10 @@ export function buildApplicativeChain(
 ): ts.Expression {
   const { factory } = ctx;
   const [first, ...others] = steps.filter((s): s is BindStep => s.kind === "bind");
+  const names = new Set(steps.map(({ name }) => name));
   let body = wrapInMapSteps(factory, steps, returnExpr);
   for (const bind of [...others].reverse()) {
-    body = createArrowFn(factory, bind.name, body, mappedTypeNode(ctx, bind.effect));
+    body = createArrowFn(factory, bind.name, body, mappedTypeNode(ctx, bind.effect, names));
   }
   body = createArrowFn(factory, first.name, body);
 
@@ -796,11 +832,36 @@ export function buildApplicativeChain(
   );
 }
 
-/** The type of what `value.map(…)` passes to its callback, or undefined when it can't be told or written here. */
-function mappedTypeNode(ctx: MacroContext, value: ts.Expression): ts.TypeNode | undefined {
+/**
+ * The type of what `value.map(…)` passes to its callback, or undefined when it
+ * can't be told or written here. `names` are those the block binds, which
+ * `typeof x` would mean in the block's output.
+ */
+function mappedTypeNode(
+  ctx: MacroContext,
+  value: ts.Expression,
+  names: ReadonlySet<string>
+): ts.TypeNode | undefined {
   const { program, sourceFile, typeChecker } = ctx;
-  const type = new BindingTypes(typeChecker).mappedFrom(value, program);
-  return type && typeToPortableTypeNode(program, typeChecker, sourceFile, type, value);
+  if (isJavaScript(sourceFile)) return undefined;
+  const type = new BindingTypes(program).mappedFrom(value);
+  const node = type && typeToPortableTypeNode(program, typeChecker, sourceFile, type, value);
+  if (!node || !isTypeNodeNameableAt(typeChecker, node, value)) return undefined;
+  const bound = new Set([...names, ...namesBoundAround(value, program)]);
+  return readsValueNamed(node, bound) ? undefined : node;
+}
+
+/** Is a value of one of `names` read in a type, by `typeof x` or the key `[x]`? */
+function readsValueNamed(node: ts.Node, names: ReadonlySet<string>): boolean {
+  if (ts.isTypeQueryNode(node) && !ts.isImportTypeNode(node.exprName)) {
+    if (names.has(leftmostIdentifier(node.exprName).text)) return true;
+  }
+  if (ts.isComputedPropertyName(node)) {
+    let key = node.expression;
+    while (ts.isPropertyAccessExpression(key)) key = key.expression;
+    if (ts.isIdentifier(key) && names.has(key.text)) return true;
+  }
+  return ts.forEachChild(node, (child) => readsValueNamed(child, names)) === true;
 }
 
 /**
