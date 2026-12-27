@@ -518,7 +518,9 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
       if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
       return;
     }
-    if (isLiteral(inner)) return;
+    // In JavaScript, parentheses may hold a cast: `/** @type {any} */ (-1)`.
+    const mayBeCast = inner !== node && (node.flags & ts.NodeFlags.JavaScriptFile) !== 0;
+    if (isLiteral(inner) && !mayBeCast) return;
     const type = checker.getTypeAtLocation(node);
     if (!types.mayHoldAny(type)) return;
     const wanted = expected ?? checker.getContextualType(node);

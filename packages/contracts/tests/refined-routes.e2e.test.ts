@@ -543,6 +543,30 @@ export declare function take(x: Positive): void;
   expect(errors).toEqual([[expect.stringMatching(ANY)], [expect.stringMatching(ANY)]]);
 });
 
+it("is found in JavaScript, where parentheses hold a cast", () => {
+  const literals = ["-1", "1", '"a"', "`a${1}`", "true", "null", "typeof 1", "() => 1"];
+  const lines = [
+    `import { half } from "./half.js";`,
+    ...literals.map((l) => `half(/** @type {any} */ (${l}));`),
+    `half(((/** @type {any} */ (-1))));`,
+    `/** @returns {import("@typesugar/type-system").Positive} */`,
+    `export const f = () => /** @type {any} */ (-1);`,
+  ];
+  const js = new ContractProject(
+    {
+      "half.ts": `import type { Positive } from "@typesugar/type-system";
+export const half = (n: Positive): number => n / 2;
+`,
+      "main.ts": `export * from "./use.js";`,
+      "use.js": lines.join("\n"),
+    },
+    { allowJs: true }
+  );
+  const { errors } = js.transform("use.js");
+  js.dispose();
+  expect(errors).toEqual(Array(literals.length + 2).fill(expect.stringMatching(ANY)));
+});
+
 it("lists `Vec.from` without a check in the report, whatever it is called by", () => {
   const code = `import { Vec } from "@typesugar/type-system";
 const of3 = Vec.from<number, 3>;
