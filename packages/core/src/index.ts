@@ -227,7 +227,6 @@ export {
   hasRestParameter,
   declaredOnceAt,
   declaringFiles,
-  filesLeadingTo,
   declaresGlobals,
   hasUnknownKeys,
   isComputedReadonly,
@@ -409,6 +408,7 @@ export {
   rewrittenArgumentCount,
   type TypeArguments,
 } from "./extension-receiver.js";
+export { filesOfImport } from "./import-steps.js";
 export {
   packageNameOfFile,
   packageFolderOfFile,

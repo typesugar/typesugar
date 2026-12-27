@@ -16,7 +16,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { types } from "util";
 import * as ts from "typescript";
-import { isRequiredGuardModule, noteMacroFiles } from "@typesugar/transformer-core";
+import { isRequiredGuardModule } from "@typesugar/transformer-core";
 import {
   globalRegistry,
   config,
@@ -356,8 +356,10 @@ interface Load {
  */
 const loads = new Map<NodeRequire, Map<string, Load>>();
 
-/** `@typesugar/std`'s macros entry, by the directories that it was looked for from. */
-const stdEntries = new Map<string, string>();
+const STD = "@typesugar/std";
+
+/** The directories that {@link STD} was loaded for. */
+const stdLoadedFor = new Set<string>();
 
 /** Why a macro module, or some of its macros, could not be loaded. */
 interface LoadFailure {
@@ -476,7 +478,7 @@ function discoverPackage(pkg: string, dirs: readonly string[]): PackageDiscovery
   const cached = manifestFieldCache.get(key);
   if (cached && !(cached.kind === "unresolved" && hasChanged(cached.watch))) return cached;
 
-  const chain = requireChain(dirs);
+  const chain = pkg === STD ? requiresForStd(dirs) : requireChain(dirs);
   let result: PackageDiscovery = {
     kind: "unresolved",
     // Taken before resolving: an install racing this lookup is seen next time.
@@ -625,13 +627,11 @@ function refusal(
  * for @typesugar/* packages that carry no macros of their own (e.g. a pure
  * runtime library), matching the old prefix-fallback's behavior for this
  * specific ordering rule.
- *
- * `files` has one of each package found, which says which copy of it that is.
  */
 function loadDiscoveredPackages(
   candidates: BareCandidate[],
   verbose?: boolean
-): { files: string[]; warnings: MacroPackageWarning[]; unapproved?: Error } {
+): { loaded: number; warnings: MacroPackageWarning[]; unapproved?: Error } {
   const { load, blocked, macrosIn, unresolved } = classifyCandidates(candidates);
   const warnings: MacroPackageWarning[] = [];
 
@@ -646,13 +646,12 @@ function loadDiscoveredPackages(
     });
   }
 
-  const files: string[] = [];
   const importers = candidates.filter(({ pkg }) => expectsMacros(pkg));
   for (const dir of new Set(importers.map((c) => c.importerDir))) {
-    const std = loadStd(verbose, dir ? [dir] : []);
-    if (std) files.push(std);
+    loadStd(verbose, dir ? [dir] : []);
   }
 
+  let loaded = 0;
   for (const { pkg, target, req, namedBy } of load) {
     const other = getBasePackageName(target) === OWN_MACROS ? otherOwnMacros(req) : undefined;
     if (other) {
@@ -663,9 +662,11 @@ function loadDiscoveredPackages(
       warnings.push({ pkg, message, descriptor: TS9708 });
       continue;
     }
-    files.push(path.join(namedBy.dir, "package.json"));
     const { failure } = tryLoadModule(target, verbose, req, namedBy);
-    if (!failure) continue;
+    if (!failure) {
+      loaded++;
+      continue;
+    }
     const { message } = failure;
     warnings.push(
       refusal(pkg, failure) ?? {
@@ -681,7 +682,7 @@ function loadDiscoveredPackages(
 
   const unapproved =
     blocked.length > 0 ? new UnapprovedMacroPackagesError(blocked, macrosIn) : undefined;
-  return { files, warnings, unapproved };
+  return { loaded, warnings, unapproved };
 }
 
 /**
@@ -704,15 +705,15 @@ export function loadMacroPackages(program: ts.Program, verbose?: boolean): void 
 
   // Load warnings are reported per importing file, as diagnostics, by
   // `loadMacroPackagesFromFile` (the factory calls it for every file).
-  const { files, unapproved } = loadDiscoveredPackages(dependencies, verbose);
+  const { loaded, unapproved } = loadDiscoveredPackages(dependencies, verbose);
   loadProjectMacroPackages(project, verbose);
 
   if (verbose) {
     const all = globalRegistry.getAll();
     console.log(`[typesugar] Total registered macros: ${all.length}`);
-    if (all.length === 0 && files.length > 0) {
+    if (all.length === 0 && loaded > 0) {
       console.warn(
-        `[typesugar] WARNING: ${files.length} macro package(s) loaded but 0 macros registered. ` +
+        `[typesugar] WARNING: ${loaded} macro package(s) loaded but 0 macros registered. ` +
           `This may indicate an ESM/CJS dual-instance issue.`
       );
     }
@@ -743,7 +744,7 @@ export function scanMacroPackages(program: ts.Program): {
  * Useful for programmatic use or testing.
  */
 export function loadMacroPackage(packageName: string, verbose?: boolean): boolean {
-  return loadPackage(packageName, verbose, requireChain([process.cwd()])) !== undefined;
+  return loadPackage(packageName, verbose, requireChain([process.cwd()]));
 }
 
 /** An import or re-export declaration with a string module specifier. */
@@ -856,18 +857,31 @@ export function loadMacroPackagesFromFile(
     }
   }
 
-  const { unapproved, warnings, files } = loadDiscoveredPackages(dependencies, verbose);
+  const { unapproved, warnings } = loadDiscoveredPackages(dependencies, verbose);
 
   if (unapproved) throw unapproved;
 
-  const own = loadProjectMacroPackages(project, verbose);
-  noteMacroFiles(sourceFile.fileName, [...own.files, ...files]);
   const result = warnings.map((w) => ({ ...w, node: importOf.get(w.pkg)! }));
-  for (const { dir, ...w } of own.warnings) {
+  for (const { dir, ...w } of loadProjectMacroPackages(project, verbose)) {
     result.push({ ...w, node: projectImportOf.get(dir)! });
   }
   return result;
 }
+
+/**
+ * The `package.json` of each macro package that the import of `specifier` in `file` reaches, with
+ * the `@typesugar/std` that is loaded for an import of typesugar's.
+ */
+globalRegistry.filesFoundFor = (specifier, file) => {
+  const reached = candidateOf(file, specifier);
+  if (!reached) return [];
+  if (reached.kind === "project") return [path.join(reached.rel.dir, "package.json")];
+  const { pkg, importerDir: dir } = reached.candidate;
+  return (expectsMacros(pkg) ? [pkg, STD] : [pkg]).flatMap((name) => {
+    const found = discoverPackage(name, dir ? [dir] : []);
+    return found.kind === "manifest" ? [path.join(found.namedBy.dir, "package.json")] : [];
+  });
+};
 
 /**
  * Reset the loaded-packages tracker. For testing only.
@@ -878,17 +892,17 @@ export function resetLoadedPackages(): void {
   ownVersions.clear();
   manifestFieldCache.clear();
   loads.clear();
-  stdEntries.clear();
+  stdLoadedFor.clear();
   projectRequireCache.clear();
   projectPackageCache.clear();
 }
 
-/** Loads `pkg` from the first of `requires` that finds it. Returns its macros entry. */
+/** Loads `pkg` from the first of `requires` that finds it. */
 function loadPackage(
   pkg: string,
   verbose: boolean | undefined,
   requires: readonly NodeRequire[]
-): string | undefined {
+): boolean {
   // Prefer the dedicated `./macros` entry (PEP-050 Case-1 isolation): macro
   // definitions import `typescript` and must NOT live in the `.` runtime entry.
   // Packages that haven't split yet have no `./macros` subpath, so we fall back
@@ -896,32 +910,35 @@ function loadPackage(
   for (const req of requires) {
     for (const target of [`${pkg}/macros`, pkg]) {
       const { entry, failure } = tryLoadModule(target, verbose, req);
-      if (!failure) return entry;
+      if (!failure) return true;
       if (entry !== undefined) break; // Its macros failed: its root is no stand-in for them.
     }
   }
   if (verbose) {
     console.log(`[typesugar] Could not load macro package: ${pkg}`);
   }
-  return undefined;
+  return false;
+}
+
+/** Load @typesugar/std's macros: the first copy that {@link requiresForStd} finds. */
+function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
+  const key = dirs.join("\0");
+  if (!stdLoadedFor.has(key) && loadPackage(STD, verbose, requiresForStd(dirs))) {
+    stdLoadedFor.add(key);
+  }
 }
 
 /**
- * Load @typesugar/std's macros: the first copy that one of `dirs` sees, else the one that
- * `typesugar` depends on. A project that installs only `typesugar` may not see its dependencies
+ * The `require`s that find @typesugar/std: those of `dirs`, else that of the `typesugar` they see,
+ * which depends on it. A project that installs only `typesugar` may not see its dependencies
  * (pnpm without hoisting, Plug'n'Play). Typesugar's own install comes last.
  */
-function loadStd(verbose: boolean | undefined, dirs: readonly string[]): string | undefined {
-  const key = dirs.join("\0");
-  const known = stdEntries.get(key);
-  if (known !== undefined) return known;
+function requiresForStd(dirs: readonly string[]): NodeRequire[] {
   const chain = requireChain(dirs);
   // Its macros are another package's (`@typesugar/macros`), so `req` is the facade's own.
   const facade = discoverPackage("typesugar", dirs);
   if (facade.kind === "manifest") chain.splice(-1, 0, facade.req);
-  const entry = loadPackage("@typesugar/std", verbose, chain);
-  if (entry !== undefined) stdEntries.set(key, entry);
-  return entry;
+  return chain;
 }
 
 /**
@@ -1000,7 +1017,13 @@ function importedBy(file: string): string[] {
       const resolved = from.resolve(fileName);
       return path.isAbsolute(resolved) ? [realPath(resolved)] : []; // Else one of Node's own.
     } catch {
-      return []; // Only for `import`, or not there.
+      if (isRelativeSpecifier(fileName)) return [];
+      // Not there, or only for `import`: then its package still says which version it is.
+      const manifests = packageJsonPaths(from, getBasePackageName(fileName));
+      return manifests
+        .filter((json) => fs.existsSync(json))
+        .slice(0, 1)
+        .map(realPath);
     }
   });
 }
@@ -1140,29 +1163,36 @@ function loadModule(
  * 1. the one whose file is running, the entry's own or one that it loads: a macro package may have
  *    its own version of a package that the project has too;
  * 2. the one that names `entry` as where its macros are;
- * 3. the first of the files that `entry` loads, whose macros it passes on. An ES module is only
- *    found here: `req` doesn't have it in its cache;
- * 4. the one that `entry` finds.
+ * 3. the first with macros of the files that `entry` loads, which it passes on. An ES module is only
+ *    found here: `req` doesn't have it in its cache.
+ *
+ * None says that they are every version's: macros for a library that knows nothing of them.
  */
 function folderOfMacros(entry: string, req: NodeRequire, namedBy?: NamingPackage): FolderOf {
+  // Such as the project's own build script, which started this.
+  const before = new Set(unfinishedModules(req));
   const notRunning = new Map<string, string | undefined>();
   return (pkg) => {
-    const isOfPackage = (file: string) => isFileOfPackage(file, pkg);
-    const running = [entry];
-    for (const module of Object.values(req.cache)) {
-      if (module && !module.loaded && module.filename) running.push(module.filename);
-    }
-    const file = running.reverse().find(isOfPackage);
+    const running = unfinishedModules(req).filter((file) => !before.has(file));
+    const file = [entry, ...running].reverse().find((f) => isFileOfPackage(f, pkg));
     if (file !== undefined) return packageFolderOfFile(file);
     if (namedBy?.name === pkg) return folderAt(namedBy.dir);
     if (!notRunning.has(pkg)) {
-      const loaded = filesLoadedBy(entry, req).find(isOfPackage);
-      const found = loaded ? undefined : resolvePackageJson(pkg, createRequire(entry));
-      const folder = loaded ? packageFolderOfFile(loaded) : found && folderAt(found.dir);
-      notRunning.set(pkg, folder);
+      const ofPackage = filesLoadedBy(entry, req).filter((f) => isFileOfPackage(f, pkg));
+      const folders = ofPackage.map(packageFolderOfFile);
+      notRunning.set(
+        pkg,
+        folders.find((folder) => folder && readPackageJson(folder)?.typesugar?.macros)
+      );
     }
     return notRunning.get(pkg);
   };
+}
+
+/** The modules that have started and not finished, in the order that they started. */
+function unfinishedModules(req: NodeRequire): string[] {
+  const modules = Object.values(req.cache).filter((module) => module && !module.loaded);
+  return modules.flatMap((module) => module?.filename ?? []);
 }
 
 /** `dir` as the registry has it: its real path, with `/` between names. */
@@ -1389,8 +1419,7 @@ function addProjectImport(
 function loadProjectMacroPackages(
   found: Map<string, ProjectImport>,
   verbose?: boolean
-): { files: string[]; warnings: Array<MacroPackageWarning & { dir: string }> } {
-  const files: string[] = [];
+): Array<MacroPackageWarning & { dir: string }> {
   const warnings: Array<MacroPackageWarning & { dir: string }> = [];
   for (const { rel, insideOnly } of found.values()) {
     const resolved = projectEntry(rel);
@@ -1405,7 +1434,6 @@ function loadProjectMacroPackages(
       });
       continue;
     }
-    files.push(path.join(rel.dir, "package.json"));
     const { failure } = tryLoadModule(resolved.entry, verbose, rel.info.req, rel.info.namedBy);
     if (!failure) continue;
     const built = insideOnly ? path.relative(rel.dir, realPath(resolved.entry)) : undefined;
@@ -1422,7 +1450,7 @@ function loadProjectMacroPackages(
       descriptor: TS9704,
     });
   }
-  return { files, warnings };
+  return warnings;
 }
 
 /** Is `file` inside directory `dir`? */

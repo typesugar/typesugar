@@ -238,7 +238,6 @@ import {
   labelsOfMacro,
 } from "./types.js";
 import {
-  isInNodeModules,
   packageFolderOfFile,
   packageNameOfFile,
   packageOfSpecifier,
@@ -415,6 +414,8 @@ class MacroRegistryImpl implements MacroRegistry {
    */
   version = 0;
 
+  filesFoundFor: MacroRegistry["filesFoundFor"] = () => [];
+
   loadFrom<T>(folderOf: FolderOf, load: () => T): T {
     const outer = this.folderNow;
     this.folderNow = folderOf;
@@ -443,9 +444,7 @@ class MacroRegistryImpl implements MacroRegistry {
       if (ofFile === undefined) continue;
       const loaded = this.loadedFolderFor(pkg, ofFile);
       folder = loaded ?? folder ?? ofFile;
-      // Not loaded and not installed: a checkout that `paths` in a tsconfig leads to. A later file
-      // may be of the installed package.
-      if (loaded || isInNodeModules(ofFile)) break;
+      if (loaded) break;
     }
     if (folder === undefined) return macro;
     const key = moduleKey(macro.kind, macro.module, macro.exportName ?? macro.name);

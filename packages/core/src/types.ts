@@ -866,11 +866,16 @@ export interface MacroRegistry {
   loadedFolders(): ReadonlySet<string>;
 
   /**
-   * The version of `macro` that `files` lead to: those that an import leads through to the macro,
-   * nearest first, and then those that the loader found for the file. Undefined when that version
-   * of its package has no such macro, or isn't loaded: the function that the import leads to is no
-   * macro then. `macro` itself when no file is one of the package's, and for a labeled-block macro:
-   * {@link getLabelMacro} says which version it is.
+   * A file of each macro package that the loader finds for an import of `specifier` in `file`. The
+   * loader sets it; without one, none is found.
+   */
+  filesFoundFor: (specifier: string, file: string) => readonly string[];
+
+  /**
+   * The version of `macro` that `files` lead to (`filesOfImport`): the first that is loaded.
+   * Undefined when that version has no such macro, or none of those that they lead to is loaded: the
+   * function that the import leads to is no macro then. `macro` itself when no file is one of the
+   * package's, and for a labeled-block macro: {@link getLabelMacro} says which version it is.
    */
   copyFor<M extends MacroDefinition>(macro: M, files: Iterable<string>): M | undefined;
 

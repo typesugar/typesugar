@@ -73,7 +73,6 @@ import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-ut
 import {
   isMacroModuleSpecifier,
   lookupMacroByName,
-  macroFilesFor,
   isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
@@ -1020,7 +1019,6 @@ export function expandDeriveDecorator(
     deriveMacroAt(ctx.typeChecker, arg.text, node, {
       suffix,
       byName: (name) => lookupMacroByName(ctx.sourceFile, name, "derive"),
-      loaded: macroFilesFor(ctx.sourceFile),
     });
 
   const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf, (arg) => [

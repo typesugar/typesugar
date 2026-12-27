@@ -2341,7 +2341,8 @@ class MacroTransformer {
           this.ctx.sourceFile,
           exported,
           name,
-          "expression"
+          "expression",
+          bindings.name
         );
         return macro ? { macro: macro as ExpressionMacro, namespaceSymbol } : undefined;
       } catch (error) {

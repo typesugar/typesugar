@@ -23,7 +23,7 @@ import {
   packageOfSpecifier,
   cloneNodeDeep,
   declaringFiles,
-  filesLeadingTo,
+  filesOfImport,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -704,7 +704,7 @@ export function moduleMatchesMacro(importedModule: string, macroModule: string):
 // file's imports, never registration order.
 //
 // Where two versions of a macro's package are installed, a name gives the one that the loader
-// found from the file (`noteMacroFiles`), and a symbol the one that its import leads through.
+// finds from the file (`filesFoundFor`), and a symbol the one that its import leads to.
 //
 // The registry and the imports these read are populated before the visitor
 // pass (macro packages register at load time; a file's import declarations
@@ -749,38 +749,41 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
   }
 }
 
-/** File → a file of each macro package that the loader found for its imports. */
-const macroFilesOf = new Map<string, readonly string[]>();
-
-/** Tells which macro packages the imports of `fileName` lead to, by a file of each. */
-export function noteMacroFiles(fileName: string, macroFiles: readonly string[]): void {
-  macroFilesOf.set(fileName, macroFiles);
-}
-
-/** What {@link noteMacroFiles} was told of `sourceFile`. */
-export function macroFilesFor(sourceFile: ts.SourceFile | undefined): readonly string[] {
-  return (sourceFile && macroFilesOf.get(sourceFile.fileName)) ?? [];
-}
-
-/** The version of `macro` that `sourceFile` sees, by {@link noteMacroFiles}. */
+/**
+ * The version of `macro` that `sourceFile` sees, by what the loader finds for its imports: for a name
+ * that no import binds.
+ */
 function copySeenBy(
   sourceFile: ts.SourceFile | undefined,
   macro: MacroDefinition | undefined
 ): MacroDefinition | undefined {
-  return macro && globalRegistry.copyFor(macro, macroFilesFor(sourceFile));
+  return macro && globalRegistry.copyFor(macro, filesFoundForImports(sourceFile));
+}
+
+function* filesFoundForImports(sourceFile: ts.SourceFile | undefined): Generator<string> {
+  for (const stmt of sourceFile?.statements ?? []) {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
+    const { moduleSpecifier } = stmt;
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) continue;
+    yield* globalRegistry.filesFoundFor(moduleSpecifier.text, sourceFile!.fileName);
+  }
 }
 
 /**
- * The files that say which version of a macro `symbol` is: those that its import leads through,
- * then what the loader found for `sourceFile`, where the import leads to no installed package.
+ * The files that say which version of a macro `symbol` is. `on` is what it is written on: the
+ * namespace in `ns.which` has the import.
  */
 function* filesSaying(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
-  symbol: ts.Symbol
+  symbol: ts.Symbol,
+  on?: ts.Expression
 ): Generator<string> {
-  yield* filesLeadingTo(typeChecker, symbol);
-  yield* macroFilesFor(sourceFile);
+  yield* filesOfImport(typeChecker, sourceFile, symbol);
+  let first = on;
+  while (first && ts.isPropertyAccessExpression(first)) first = first.expression;
+  const imported = first && typeChecker.getSymbolAtLocation(first);
+  if (imported) yield* filesOfImport(typeChecker, sourceFile, imported);
 }
 
 const warnedAmbiguous = new Set<string>();
@@ -837,7 +840,9 @@ export function fallbackNameLookupWithImports(
   ];
   const from = { module: imp.module, name: importedName };
   const macro = macroImportedFrom(sourceFile, name, kind, from, candidates, declaringModules);
-  return copySeenBy(sourceFile, macro ?? undefined);
+  if (!macro) return undefined;
+  const files = globalRegistry.filesFoundFor(imp.module, sourceFile.fileName);
+  return globalRegistry.copyFor(macro, files);
 }
 
 /**
@@ -984,7 +989,7 @@ function macroOfExportedObject(
     if (!object) continue;
     const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
     if (found) {
-      const files = filesSaying(typeChecker, sourceFile, object);
+      const files = filesSaying(typeChecker, sourceFile, object, access.expression);
       return globalRegistry.copyFor(macroOf(found)!, files);
     }
   }
@@ -1133,16 +1138,18 @@ export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
 /**
  * Core symbol resolution: follow aliases to find the original declaration,
  * then check if it comes from a known macro module, and which version of it.
+ * `on` is what the name is written on, as in `ns.which`.
  */
 export function resolveSymbolToMacro(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   symbol: ts.Symbol,
   macroName: string,
-  kind: MacroDefinition["kind"]
+  kind: MacroDefinition["kind"],
+  on?: ts.Expression
 ): MacroDefinition | undefined {
   const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
-  return macro && globalRegistry.copyFor(macro, filesSaying(typeChecker, sourceFile, symbol));
+  return macro && globalRegistry.copyFor(macro, filesSaying(typeChecker, sourceFile, symbol, on));
 }
 
 /** {@link resolveSymbolToMacro}, whichever version of the macro. */
@@ -1434,7 +1441,8 @@ export function resolveMacroFromSymbol(
     return cached;
   }
 
-  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind);
+  const on = ts.isPropertyAccessExpression(node) ? node.expression : undefined;
+  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind, on);
 
   symbolMacroCache.set(cacheKey, result ?? null);
 
