@@ -370,7 +370,8 @@ file imports it, or the module that has it.
 
 ### graphology
 
-[graphology](https://graphology.github.io)'s graphs work once the file imports their instances:
+[graphology](https://graphology.github.io)'s graphs work once the file imports their instances. Install `graphology-types` as
+well as `graphology`:
 
 ```typescript
 import { UndirectedGraph } from "graphology";
@@ -432,7 +433,7 @@ shortestPath(links, 1, 4); // [1, 2, 4]
 - **`WeightedGraphLike<G, N, E, W>`** adds `edgeWeight(g, edge)`, which `dijkstra` needs.
 
 Two nodes are the same when `Eq<N>` says so, and `Hash<N>` has to agree with it. For numbers and strings both are there. For
-nodes that are objects, derive them: `/** @derive(Eq, Hash) */`.
+nodes that are objects, derive them: `/** @derive(Eq, Hash) */`, with `import type { Eq, Hash } from "@typesugar/std";`.
 
 ### Instances by Hand
 

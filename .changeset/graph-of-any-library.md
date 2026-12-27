@@ -15,6 +15,12 @@ These calls have to be changed:
 | `dijkstraWith(g, a, b, { monoid, ord, getWeight })` | `dijkstraWith(g, a, b, getWeight)`, with `/** @impl */` on the `Monoid` and the `Ord` of the type |
 | `dijkstraWithG(g, a, b, GL, …)`                     | `dijkstra(g, a, b)`                                                                               |
 | `reachable(g, a)` where a `Set` is needed           | `new Set(reachable(g, a))`. It gives a `HashSet`, which has `has`, `size` and iteration too       |
+| `graphLike`, `weightedGraphLike`                    | `graphLike()`, `weightedGraphLike()`                                                              |
+| `graphs.map(topoSort)`                              | `graphs.map((g) => topoSort(g))`: a function needs a call to get its instances                    |
+
+The type `PathCostConfig` is gone. A `Monoid` or `Ord` for numbers that isn't the usual one (multiply, take the highest) is passed by hand after the other instances: `dijkstraWith(g, a, b, getWeight, graphLike(), eqString, hashString, product, highest)`.
+
+`dijkstraWith` and `dijkstraWithG` throw for an edge whose weight lowers a path's cost, even if the search doesn't reach that edge, as `dijkstra` does.
 
 An instance of `GraphLike` that you wrote has to be changed:
 

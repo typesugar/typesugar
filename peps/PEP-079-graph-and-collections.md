@@ -198,7 +198,7 @@ Effect has a package of its own, `@typesugar/effect`, so instances for its `Hash
 
 `MapOf` has a `MapLike` and no `PersistentMapLike`. Its type lists the keys the map has, so a `remove` that returned the same type would let `get` of the removed key compile as a value that is never `undefined`.
 
-An instance for a class isn't used for its subclasses, so graphology's six classes have a pair each: `GraphLike` and `WeightedGraphLike`. One of the pair goes when PEP-073's rule for `extends` is built (its Wave 5).
+One instance covers all of graphology's classes and any that extend them (`<G extends AbstractGraph>`). There are two, one for `GraphLike` and one for `WeightedGraphLike`, and our own `Graph` has two in the same way. One of each pair goes when PEP-073's rule for `extends` is built (its Wave 5).
 
 ## What it costs at run time
 
@@ -238,7 +238,7 @@ Until then the instances are passed by hand, and everything else here works.
 
 **May `topoSort(g)` on our own `Graph` need typesugar's transformer?** Today that call is a plain function and works in any TypeScript project.
 
-- **A. Yes (recommended).** `topoSort(g)` is like every other function with an `= implicit()` parameter. Without the transformer it throws "implicit() requires the typesugar transformer"; `topoSort(g, graphLike, eqString, hashString)` still works. What breaks: projects that use the package without the transformer. Editors without typesugar's plugin show `unknown[]` for `topoSort(g).order`, where it is `string[]` today, so they underline correct code that uses it. That includes every editor on TypeScript 7 until `typesugar lsp` exists ([PEP-071](PEP-071-typescript-7.md)). For graphs of other libraries, this is PEP-076's question D1.
+- **A. Yes (recommended).** `topoSort(g)` is like every other function with an `= implicit()` parameter. Without the transformer it throws "implicit() requires the typesugar transformer"; `topoSort(g, graphLike(), eqString, hashString)` still works. What breaks: projects that use the package without the transformer. Editors without typesugar's plugin show `unknown[]` for `topoSort(g).order`, where it is `string[]` today, so they underline correct code that uses it. That includes every editor on TypeScript 7 until `typesugar lsp` exists ([PEP-071](PEP-071-typescript-7.md)). For graphs of other libraries, this is PEP-076's question D1.
 - **B. No.** Each of the twelve functions gets a second signature for `Graph` that fills in our own instances. Nothing breaks, and the types are right in every editor. The cost is a special rule for one type: twelve overloads to keep, and an error for a wrong call that lists both.
 
 I recommend A, because the other half of the package, the state machines, is there for its checks at build time, which need the transformer already.
