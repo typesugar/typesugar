@@ -736,14 +736,15 @@ const raw: number | null = O.toNullable(opt);
 
 `(42).clamp(0, 100)` needs only the import of `clamp`. `typesugar check`, `typesugar build`, the bundler plugins and the
 editor plugin know that it is a call of that function, so no declaration adds `clamp` to `Number`. Without the import it
-is TypeScript's error, with the import to add:
+is TypeScript's error. If a file of the program already uses the package, the error names the import to add:
 
 ```
 src/main.ts(1,6): error TS2339: Property 'clamp' does not exist on type '42'.
   = help: Add `import { clamp } from "@typesugar/std"` to call its 'clamp' as a method.
 ```
 
-`typesugar fix` and the editor's quick fix add that import.
+The editor's quick fix adds that import, and so does `typesugar fix` in a file that already imports from typesugar. Elsewhere,
+`fix` [only offers it](../reference/cli.md#when-a-fix-is-only-offered).
 
 One host can't know: a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc) checks the
 source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of `Number`, `String`,

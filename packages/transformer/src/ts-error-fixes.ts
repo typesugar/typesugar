@@ -19,7 +19,7 @@ import {
   type DiagnosticFix,
 } from "@typesugar/core";
 import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
-import { moduleForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
+import { extensionForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -90,8 +90,8 @@ export function tsErrorHelp(
 ): string | undefined {
   if (NO_SUCH_PROPERTY.has(code)) {
     const name = nodeStartingAt(sourceFile, start);
-    const module = name && moduleForMethod(name, program);
-    return module && extensionImportHint(name.getText(sourceFile), module);
+    const extension = name && extensionForMethod(name, program);
+    return extension && extensionImportHint(name.getText(sourceFile), extension.module);
   }
   const isClash = CANT_BE_MERGED.has(code);
   if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
@@ -257,10 +257,11 @@ function extensionImportFixes(
   node: ts.Node,
   program: ts.Program
 ): DiagnosticFix[] {
-  const module = moduleForMethod(node, program);
-  return module
-    ? addImportFixes(program, sourceFile, [{ name: node.getText(sourceFile), module }])
-    : [];
+  const extension = extensionForMethod(node, program);
+  if (!extension) return [];
+  const { module, takesAnything } = extension;
+  const fixes = addImportFixes(program, sourceFile, [{ name: node.getText(sourceFile), module }]);
+  return takesAnything ? fixes.map((fix) => ({ ...fix, preferred: false, safe: false })) : fixes;
 }
 
 /** Is `name` read as a value anywhere in the file? */

@@ -11,6 +11,7 @@
 import * as ts from "typescript";
 import {
   addImportFixes,
+  extensionIfImported,
   extensionImportHint,
   forEachDescendant,
   globalResolutionScope,
@@ -18,10 +19,12 @@ import {
   isSyntheticNode,
   isUnchecked,
   type MacroContextImpl,
+  nameInFile,
   packageNameOfSourceFile,
   TS9062,
 } from "@typesugar/core";
 import { isGlobalAugmentationStub } from "@typesugar/macros";
+import { isAccess } from "./chain-start.js";
 
 const STD = "@typesugar/std";
 
@@ -43,35 +46,40 @@ function hasStdGlobals(program: ts.Program): boolean {
 /** Report `access`, a member that no rewrite took, if only std's declarations have it. */
 export function reportOnlyDeclared(
   ctx: MacroContextImpl,
-  { name }: ts.PropertyAccessExpression
+  access: ts.PropertyAccessExpression | ts.ElementAccessExpression
 ): void {
   const { program, sourceFile: file, typeChecker: checker } = ctx;
-  if (!hasStdGlobals(program) || isSyntheticNode(name)) return;
+  if (!hasStdGlobals(program) || isSyntheticNode(access)) return;
   if (isUnchecked(file, program.getCompilerOptions())) return;
+  const name = ts.isPropertyAccessExpression(access) ? access.name : access.argumentExpression;
+  if (!ts.isMemberName(name) && !ts.isStringLiteralLike(name)) return;
   const declared = checker.getSymbolAtLocation(name);
   if (!declared || !isGlobalAugmentationStub(declared) || !declared.declarations!.every(isOfStd)) {
     return;
   }
   const method = name.text;
-  const type = declared.declarations!.map((d) => d.parent).find(ts.isInterfaceDeclaration);
-  const error = ctx.diagnostic(TS9062).at(name).withArgs({ method, type: type?.name.text });
+  const value = checker.getNonNullableType(checker.getTypeAtLocation(access.expression));
+  const type = checker.typeToString(value);
+  const error = ctx.diagnostic(TS9062).at(name).withArgs({ method, type });
   error.note(
     "It is only declared, for a ts-patched tsc: the value has no such method when it runs."
   );
 
-  const { Value, Type, Namespace, Alias } = ts.SymbolFlags;
-  const here = checker.resolveName(method, name, Value | Type | Namespace | Alias, true);
-  const target = here && here.flags & Alias ? checker.getAliasedSymbol(here) : here;
-  if (target && !target.declarations?.some(isOfStd)) {
-    error.help(
-      `Import std's '${method}' under another name, as '${method}' is something else here.`
-    );
-  } else if (here || isInOptedOutScope(file, name, globalResolutionScope, "extensions")) {
-    error.help(`Call the function of "${STD}" instead: \`${method}(value)\`.`);
-  } else {
+  const isOff = isInOptedOutScope(file, name, globalResolutionScope, "extensions");
+  if (!isOff && extensionIfImported(program, access, STD)) {
     error.help(extensionImportHint(method, STD));
     for (const fix of addImportFixes(program, file, [{ name: method, module: STD }]))
       error.fix(fix);
+  } else {
+    const here = nameInFile(checker, method, name);
+    const target =
+      here && here.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(here) : here;
+    const isTaken = target && !target.declarations?.some(isOfStd);
+    error.help(
+      isTaken
+        ? `'${method}' is something else here. Call the function through \`import * as std from "${STD}"\`: \`std.${method}(value)\`.`
+        : `Call the function of "${STD}" instead: \`${method}(value)\`.`
+    );
   }
   error.emit();
 }
@@ -80,6 +88,6 @@ export function reportOnlyDeclared(
 export function reportOnlyDeclaredIn(ctx: MacroContextImpl): void {
   if (!hasStdGlobals(ctx.program)) return;
   forEachDescendant(ctx.sourceFile, (node) => {
-    if (ts.isPropertyAccessExpression(node)) reportOnlyDeclared(ctx, node);
+    if (isAccess(node)) reportOnlyDeclared(ctx, node);
   });
 }

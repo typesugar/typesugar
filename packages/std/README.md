@@ -20,7 +20,7 @@ pnpm add @typesugar/std
 
 ### Extension Methods (Dot Syntax)
 
-Import a function (or `import * as std from "@typesugar/std"`) and call it as a method of its first argument. typesugar writes the function call, with no runtime cost, and nothing is added to the built-in types: without the import, `(7).isEven()` is TypeScript's error TS2339, with the import to add.
+Import a function (or `import * as std from "@typesugar/std"`) and call it as a method of its first argument. typesugar writes the function call, with no runtime cost, and nothing is added to the built-in types: without the import, `(7).isEven()` is TypeScript's error TS2339.
 
 ```typescript
 import { clamp, isEven, abs, capitalize, head } from "@typesugar/std";

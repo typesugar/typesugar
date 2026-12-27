@@ -152,6 +152,7 @@ import { writtenCallsOf } from "./written-calls.js";
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
+import { isAccess } from "./chain-start.js";
 import { reportOnlyDeclared } from "./std-globals.js";
 
 /**
@@ -1962,8 +1963,8 @@ class MacroTransformer {
         }
         return accessorResult;
       }
-      reportOnlyDeclared(this.ctx, node);
     }
+    if (isAccess(node)) reportOnlyDeclared(this.ctx, node);
 
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
       const result = tryTransformHKTDeclarationFn(
