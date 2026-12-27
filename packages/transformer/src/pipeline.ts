@@ -1917,10 +1917,22 @@ export class TransformationPipeline {
   /** Add a root file to this pipeline's Program (rebuilt lazily). */
   addRootFile(fileName: string): void {
     const normalized = path.normalize(fileName);
-    if (this.fileNames.includes(normalized)) return;
-    this.fileNames = [...this.fileNames, normalized];
+    if (!this.fileNames.includes(normalized)) this.setRootFiles([...this.fileNames, normalized]);
+  }
+
+  /**
+   * The root files of this pipeline's Program (rebuilt lazily) from now on. False when they are
+   * the ones it has.
+   */
+  setRootFiles(fileNames: readonly string[]): boolean {
+    const isSame =
+      fileNames.length === this.fileNames.length &&
+      fileNames.every((fileName, i) => fileName === this.fileNames[i]);
+    if (isSame) return false;
+    this.fileNames = [...fileNames];
     this.projectFiles?.forget();
     this.resetProgram();
+    return true;
   }
 
   /**

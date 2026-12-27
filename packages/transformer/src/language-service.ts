@@ -97,6 +97,8 @@ interface TransformCacheEntry {
   from: TransformResult;
   /** For a failed result: `endedOtherwise` when it was last tried. */
   otherEnds: number;
+  /** `rootChanges` when the pipeline was last asked for it. */
+  roots: number;
   version: string;
   /**
    * Versions of the file's dependencies when it was transformed (see
@@ -370,6 +372,7 @@ function init(modules: { typescript: typeof ts }) {
     const originalHost = info.languageServiceHost;
     const boundGetScriptSnapshot = originalHost.getScriptSnapshot.bind(originalHost);
     const boundGetScriptVersion = originalHost.getScriptVersion.bind(originalHost);
+    const boundGetScriptFileNames = originalHost.getScriptFileNames.bind(originalHost);
 
     /**
      * A dependency's version for the transform cache. Imported modules use
@@ -518,6 +521,11 @@ function init(modules: { typescript: typeof ts }) {
      */
     const endedOtherwise = (failure: string | undefined): number =>
       failure === undefined ? 0 : transforms - (failures.get(failure) ?? 0);
+    /**
+     * How often the project's list of files has changed. A new file can declare a global, which files
+     * that don't import it use. The pipeline knows whether a result still holds, so it is asked.
+     */
+    let rootChanges = 0;
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -540,7 +548,9 @@ function init(modules: { typescript: typeof ts }) {
     function getPipeline(): TransformationPipeline {
       if (!pipeline) {
         const compilerOptions = info.project.getCompilerOptions();
-        const fileNames = info.project.getFileNames();
+        // The files the project names, not `info.project.getFileNames()`: those are of the
+        // program TypeScript has made so far, and it is making the first one now.
+        const fileNames = boundGetScriptFileNames();
 
         log(`Initializing pipeline with ${fileNames.length} files`);
 
@@ -715,7 +725,11 @@ function init(modules: { typescript: typeof ts }) {
             isCurrent = false;
           }
         }
-        if (isCurrent && cached.otherEnds === endedOtherwise(cached.result.failed)) {
+        if (
+          isCurrent &&
+          cached.roots === rootChanges &&
+          cached.otherEnds === endedOtherwise(cached.result.failed)
+        ) {
           return cached.result;
         }
       }
@@ -736,6 +750,7 @@ function init(modules: { typescript: typeof ts }) {
         // Tried again already, in this state of the project.
         if (cached && isCurrent && cached.from === from) {
           cached.otherEnds = endedOtherwise(from.failed);
+          cached.roots = rootChanges;
           return cached.result;
         }
         const result = editorView(from);
@@ -777,6 +792,7 @@ function init(modules: { typescript: typeof ts }) {
           result,
           from,
           otherEnds: endedOtherwise(from.failed),
+          roots: rootChanges,
           version: currentVersion,
           depVersions,
         });
@@ -1031,6 +1047,12 @@ function init(modules: { typescript: typeof ts }) {
     // Modify the original host (for the existing LS)
     originalHost.getScriptSnapshot = wrappedGetScriptSnapshot;
     originalHost.getScriptVersion = wrappedGetScriptVersion;
+    // TypeScript asks this each time it makes a program, before it asks for any file.
+    originalHost.getScriptFileNames = (): string[] => {
+      const fileNames = boundGetScriptFileNames();
+      if (pipeline?.setRootFiles(fileNames)) rootChanges++;
+      return fileNames;
+    };
 
     // The language service re-syncs its program only when the project changed,
     // and saving a file only a macro reads doesn't change it. How it asks

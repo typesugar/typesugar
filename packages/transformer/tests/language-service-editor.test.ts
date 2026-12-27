@@ -12,6 +12,7 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import init, { EXPAND_MACRO_REQUEST, SHOW_TRANSFORMED_REQUEST } from "../src/language-service.js";
+import { TransformationPipeline } from "../src/pipeline.js";
 import "@typesugar/macros";
 
 const VDIR = path.resolve(__dirname, "__virtual_editor__");
@@ -37,6 +38,8 @@ interface ProjectOptions {
   session?: ReturnType<typeof fakeSession>;
   dir?: string;
   projectName?: string;
+  /** Those of the program TypeScript has made so far: all of `files` by default. */
+  loaded?: string[];
 }
 
 function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
@@ -66,7 +69,7 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
   const project = {
     getProjectName: () => opts.projectName ?? "/editor-project/tsconfig.json",
     getCompilerOptions: settings,
-    getFileNames: () => Array.from(files.keys()),
+    getFileNames: () => opts.loaded ?? Array.from(files.keys()),
     getCurrentDirectory: () => dir,
     projectService: { logger },
     markAsDirty: vi.fn(),
@@ -108,6 +111,48 @@ describe("the editor's TypeScript", () => {
       `The editor runs TypeScript ${version}, and typesugar needs TypeScript 6 there: ` +
         "npm install --save-dev typescript@6"
     );
+  });
+});
+
+describe("the files of a project that is being opened", () => {
+  it("are all in the first program, not added one by one", () => {
+    const names = ["a", "b", "c"].map((name) => path.join(VDIR, `ed-open-${name}.ts`));
+    const files = new Map(names.map((name) => [name, FIELD_NAMES_SRC]));
+    const added = vi.spyOn(TransformationPipeline.prototype, "addRootFile");
+    // As tsserver answers until it has made a program.
+    const { proxy } = createProject(files, { loaded: ["/editor-project/tsconfig.json"] });
+    for (const name of names) proxy.getSemanticDiagnostics(name);
+    expect(added).not.toHaveBeenCalled();
+    added.mockRestore();
+  });
+});
+
+describe("a file created, renamed or deleted while the project is open", () => {
+  it("changes what a file that doesn't import it expands to", () => {
+    const at = (name: string) => path.join(VDIR, name);
+    const main = at("ed-uses-global.ts");
+    const files = new Map([
+      [
+        main,
+        `import { fieldNames } from "@typesugar/macros";\nexport const f = fieldNames<Later>();\n`,
+      ],
+    ]);
+    const session = fakeSession();
+    const { proxy } = createProject(files, { session });
+    const transformed = () => {
+      proxy.getSemanticDiagnostics(main);
+      const { response } = request(session.handlers.get(SHOW_TRANSFORMED_REQUEST)!, { file: main });
+      return (response as { transformed: string }).transformed;
+    };
+    const without = transformed();
+    expect(without).not.toContain(`["id"]`);
+    files.set(at("later.d.ts"), "interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
+    files.delete(at("later.d.ts"));
+    files.set(at("renamed.d.ts"), "interface Later { key: number }\n");
+    expect(transformed()).toContain(`["key"]`);
+    files.delete(at("renamed.d.ts"));
+    expect(transformed()).toBe(without);
   });
 });
 
