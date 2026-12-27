@@ -170,9 +170,8 @@ if (!command) {
   console.error('Usage: build-cached.mjs "<build command>"');
   process.exit(2);
 }
-if (process.env.CI) process.exit(build());
-if (process.env.TYPESUGAR_BUILD_CACHE === "0" || /(^|\s)--watch\b/.test(command))
-  process.exit(buildWithStamp());
+if (process.env.CI || /(^|\s)--watch\b/.test(command)) process.exit(build());
+if (process.env.TYPESUGAR_BUILD_CACHE === "0") process.exit(buildWithStamp());
 
 if (!fs.existsSync(installedLockfile)) {
   console.warn(
