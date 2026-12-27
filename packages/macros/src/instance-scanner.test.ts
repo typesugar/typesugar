@@ -235,6 +235,94 @@ export const untagged: Ord<boolean> = null!;
     expect(scan()).toContain("ordArray");
   });
 
+  /** What a lookup finds in the module `source` for the typeclass that `name` means `at` a namespace. */
+  function finder(source: string) {
+    const { program, typeChecker, moduleSymbol, resolvedPath } = createTestModule(source);
+    const scanner = new InstanceScanner();
+    const failures: string[] = [];
+    const file = program.getSourceFile(resolvedPath)!;
+    const find = (name?: string, at: ts.Node = file): string[] => {
+      const symbol = name && typeChecker.resolveName(name, at, ts.SymbolFlags.Type, false);
+      const wanted = name && symbol ? { name, symbol } : undefined;
+      if (name && !wanted) throw new Error(`no ${name}`);
+      const warn = (_: ts.Node, error: unknown): number => failures.push(String(error));
+      const module = [typeChecker, moduleSymbol, resolvedPath, program, warn, wanted] as const;
+      return [...scanner.scanModule(...module), ...scanner.scanNamespaceReexports(...module)].map(
+        (i) => `${i.exportName}: ${i.typeclassName}<${i.forTypeString}>`
+      );
+    };
+    return { find, failures, file };
+  }
+
+  const TWO = `import { derived } from "typesugar";
+interface Eq<A> { eq(a: A, b: A): boolean }
+interface Ord<A> { compare(a: A, b: A): number }
+`;
+
+  it.each([
+    [
+      "a function's long tag that names another typeclass than it returns",
+      `/** @impl Eq<Set<A>> */ export function made<A>(O: Ord<A>): Ord<Set<A>> { return null!; }`,
+      { Eq: [], Ord: ["made: Ord<Set<A>>"] },
+    ],
+    [
+      "an alias of one of its arguments, as what a function returns",
+      `type Second<A, B> = B;
+/** @impl */ export function made<A>(O: Ord<A>): Second<Eq<A>, Ord<Set<A>>> { return null!; }`,
+      { Eq: [], Ord: ["made: Ord<Set<A>>"] },
+    ],
+    [
+      "an alias without arguments beside a derived<...>() of another typeclass",
+      `type EqOfNumber = Eq<number>;
+/** @impl */ export const own: EqOfNumber = derived<Ord<string>>();`,
+      { Eq: ["own: Eq<number>"], Ord: [] },
+    ],
+    [
+      "a type that is no typeclass beside a derived<...>()",
+      `interface Both extends Eq<string>, Ord<string> {}
+/** @impl */ export const own: Both = derived<Ord<string>>();`,
+      { Eq: [], Ord: ["own: Ord<string>"] },
+    ],
+  ])("finds one whose typeclass its text doesn't say for sure: %s", (_, text, expected) => {
+    for (const order of [
+      ["Eq", "Ord"],
+      ["Ord", "Eq"],
+    ] as const) {
+      const { find } = finder(TWO + text);
+      const found = Object.fromEntries(order.map((name) => [name, find(name)]));
+      expect(found).toEqual(expected);
+      expect(find()).toEqual([...expected.Eq, ...expected.Ord]);
+    }
+  });
+
+  it("a name that means one typeclass in the file and another in a namespace", () => {
+    const { find, file } = finder(`${TWO}
+/** @impl */ export const outer: Eq<number> = null!;
+/** @impl Eq<string> */ export const tagged = { eq: () => true };
+export namespace In {
+  export interface Eq<A> { same(a: A): A }
+  /** @impl */ export const inner: Eq<number> = null!;
+  /** @impl Eq<string> */ export const tagged = { same: (a: string) => a };
+}
+/** @impl */ export const last: Eq<boolean> = null!;
+`);
+    const inside = file.statements.find(ts.isModuleDeclaration)!.body!;
+    const outside = ["last: Eq<boolean>", "outer: Eq<number>", "tagged: Eq<string>"];
+    expect(find("Eq").sort()).toEqual(outside);
+    expect(find("Eq", inside).sort()).toEqual(["In.inner: Eq<number>", "In.tagged: Eq<string>"]);
+  });
+
+  it("a tag that names no typeclass is reported once, whichever typeclass is asked for", () => {
+    const { find, failures } = finder(`${TWO}
+/** @impl Gone<string> */ export const lost = { eq: () => true };
+/** @impl */ export const eqNumber: Eq<number> = null!;
+`);
+    expect(find("Ord")).toEqual([]);
+    expect(failures).toEqual([expect.stringContaining("Gone")]);
+    expect([find("Eq"), find("Ord"), find()].map((all) => all.length)).toEqual([1, 0, 1]);
+    expect(failures).toHaveLength(1);
+  });
+
   it("finds multiple annotated exports", () => {
     const mod = createTestModule(`
 interface Show<A> { show(a: A): string; }
