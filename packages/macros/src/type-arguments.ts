@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { isSameType, isTypeReference } from "./same-type.js";
+import { isSameType, isTypeReference, membersOf } from "./same-type.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -112,19 +112,32 @@ export function matchTypeParameters(
     reported = true;
     report(...said);
   };
-  const walk = (d: ts.Type | undefined, a: Actual, inwards = taken, whole = a): void => {
+  const walk = (
+    d: ts.Type | undefined,
+    a: Actual,
+    inwards = taken,
+    whole = a,
+    at = depth + 1
+  ): void => {
     if (!d) return;
     const own: typeof report = (parameter, type, into, itsWhole) =>
       say(parameter, type, into, parameter === d ? whole : itsWhole);
-    matchTypeParameters(checker, d, any ?? a, own, inwards, depth + 1, within, notFollowed);
+    matchTypeParameters(checker, d, any ?? a, own, inwards, at, within, notFollowed);
   };
   if (declared.isUnionOrIntersection()) {
     const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
     const members = declared.types.filter((t) => !(t.flags & nullish));
-    // Of `A | string` against `number | string`, which member is `A`'s isn't known.
-    const own =
-      members.length === 1 && actual ? checker.getNonNullableType(actual) : actual && undefined;
-    for (const member of members) walk(member, own, taken, actual);
+    // Of `A | string` against `number | string`, which member is `A`'s isn't known. `Yield<A>`
+    // is opposite the one other `Yield`.
+    const opposite = (member: ts.Type): Actual => {
+      if (!actual) return actual;
+      if (members.length === 1) return checker.getNonNullableType(actual);
+      const same = membersOf(actual).filter(
+        (t) => isTypeReference(t) && isTypeReference(member) && t.target === member.target
+      );
+      return same.length === 1 ? same[0] : undefined;
+    };
+    for (const member of members) walk(member, opposite(member), taken, actual, depth);
     return;
   }
   if (isTypeReference(declared)) {
@@ -165,6 +178,14 @@ function hasNoTypeParameters(type: ts.Type): boolean {
   return !!(type.flags & object && type.symbol?.flags & named) && !isTypeReference(type);
 }
 
+/** The property of `type` that has the name of `property`. `getProperty` doesn't know `[Symbol.iterator]`. */
+export function sameProperty(type: ts.Type, property: ts.Symbol): ts.Symbol | undefined {
+  const { name, escapedName } = property;
+  return name.startsWith("__@")
+    ? type.getProperties().find((p) => p.escapedName === escapedName)
+    : type.getProperty(name);
+}
+
 /** {@link matchTypeParameters} for what two types' call signatures and properties hold. */
 function matchMembers(
   checker: ts.TypeChecker,
@@ -185,13 +206,15 @@ function matchMembers(
   });
   if (signatures.length > 0) return;
   for (const property of declared.getProperties()) {
-    const own = actual?.getProperty(property.name);
+    const own = actual && sameProperty(actual, property);
     walk(checker.getTypeOfSymbol(property), own ? checker.getTypeOfSymbol(own) : missing);
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    // An object literal's type has no index signature, only its properties.
-    const [first] = own || !actual ? [] : actual.getProperties();
+    // An object literal's type has no index signature, only its properties: for a number, `0` and `1`.
+    const isKey = ({ name }: ts.Symbol): boolean =>
+      !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
+    const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
 }
@@ -298,7 +321,7 @@ export interface WantedArgument {
  * (`call("a", [])`), what the instance gives only has to be able to be one.
  * Any other `null` is meant: a `Handler<Dog, null>` gives a null.
  */
-function fitsUse(
+export function fitsUse(
   checker: ts.TypeChecker,
   own: ts.Type,
   { type, fromEmpty }: Pick<WantedArgument, "fromEmpty"> & { readonly type: ts.Type },

@@ -163,8 +163,17 @@ function firstTypeFault(
 
 /** Does the type of `param`'s bound come from a module that the host can't resolve? */
 function isBoundUnresolved(checker: ts.TypeChecker, param: ts.Type): boolean {
-  const isAny = !!((boundOf(checker, param)?.flags ?? 0) & ts.TypeFlags.Any);
-  return isAny && constraintOf(param)?.kind !== ts.SyntaxKind.AnyKeyword;
+  if (!((boundOf(checker, param)?.flags ?? 0) & ts.TypeFlags.Any)) return false;
+  let written = constraintOf(param);
+  // `type Loose = any` is one that somebody wrote.
+  const seen = new Set<ts.TypeNode>();
+  while (written && ts.isTypeReferenceNode(written) && !seen.has(written)) {
+    seen.add(written);
+    let symbol = checker.getSymbolAtLocation(written.typeName);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    written = symbol?.declarations?.find(ts.isTypeAliasDeclaration)?.type;
+  }
+  return written?.kind !== ts.SyntaxKind.AnyKeyword;
 }
 
 /**
@@ -237,9 +246,10 @@ export function readGenericInstance(
     const limit = constraintOf(param);
     if (!limit || params.includes(boundOf(checker, param) as ts.TypeParameter)) continue;
     if (namesOne(checker, limit, params)) {
-      return {
-        fault: `${text(param)} extends ${limit.getText()}, which is made from another type parameter`,
-      };
+      const from = namesOne(checker, limit, [param])
+        ? "the parameter itself"
+        : "another type parameter";
+      return { fault: `${text(param)} extends ${limit.getText()}, which is made from ${from}` };
     }
   }
   return { head, params, needs };

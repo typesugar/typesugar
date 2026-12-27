@@ -52,6 +52,7 @@ import {
   bindingsFor,
   boundOf,
   coverOf,
+  isDeclaredNarrower,
   genericOtherFits,
   goalOf,
   isForBound,
@@ -487,9 +488,10 @@ function coveringOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   const { typeChecker: checker } = ctx;
-  // Both can be assigned to any bound, and say nothing about the value.
-  const { Any, Never } = ts.TypeFlags;
-  const type = goal.type && !(goal.type.flags & (Any | Never)) ? goal.type : undefined;
+  // Can be assigned to any bound, `null` without `strictNullChecks`, and say nothing about the value.
+  const { Any, Never, Null, Undefined } = ts.TypeFlags;
+  const saysNothing = !!goal.type && (goal.type.flags & (Any | Never | Null | Undefined)) !== 0;
+  const type = saysNothing ? undefined : goal.type;
   return pool.flatMap((instance): Fitting[] => {
     const { forType, generic, namesOnly } = instance.resolved;
     if (namesOnly) return [];
@@ -498,8 +500,7 @@ function coveringOf(
       const bound = type && isForBound(head) && bindingsFor(checker, head, type);
       return bound ? [{ instance, fit: 1, bound }] : [];
     }
-    const fit = coverOf(checker, tc, goal, forType, scanWarnings(ctx));
-    return fit ? [{ instance, fit }] : [];
+    return coverOf(checker, tc, goal, forType, scanWarnings(ctx)) ? [{ instance, fit: 1 }] : [];
   });
 }
 
@@ -589,6 +590,8 @@ export interface Match extends Fits {
   /** What it is for: its type, or the bound that its types meet. */
   readonly forType: ts.Type;
   readonly isAlsoFor: (type: ts.Type) => boolean;
+  /** For a bound, of two that are each also for the other's: {@link isDeclaredNarrower}. */
+  readonly isUnder?: (type: ts.Type) => boolean;
   readonly place: Place;
   readonly identity: ts.Node | string;
 }
@@ -597,11 +600,13 @@ export function matchOf(ctx: MacroContext, { instance, fit, otherFits }: Fitting
   const { resolved, typeclass, place, identity } = instance;
   const head = headOf(resolved);
   const bound = isForBound(head) ? boundOf(ctx.typeChecker, head.type) : undefined;
+  const forType = bound ?? head.type;
   return {
     fit,
     otherFits,
-    forType: bound ?? head.type,
+    forType,
     isAlsoFor: (type) => fittingFor(ctx, { typeclass, type }, instance) !== undefined,
+    isUnder: (type) => isDeclaredNarrower(ctx.typeChecker, forType, type),
     place,
     identity,
   };
@@ -612,7 +617,7 @@ export function matchOf(ctx: MacroContext, { instance, fit, otherFits }: Fitting
  * string>>` against `Eq<Pair<A, B>>`, and `Eq<S>` for each `S extends UserId` against `Eq<string>`.
  */
 function isMoreSpecific(a: Match, b: Match): boolean {
-  return b.isAlsoFor(a.forType) && !a.isAlsoFor(b.forType);
+  return b.isAlsoFor(a.forType) && (!a.isAlsoFor(b.forType) || !!a.isUnder?.(b.forType));
 }
 
 /**
@@ -626,7 +631,9 @@ export function bestOf<T>(all: readonly T[], match: (one: T) => Match): readonly
   const matches = all.map((one) => ({ one, ...match(one) }));
   const isBeaten = (m: Match): boolean =>
     matches.some((o) => fitsBetter(o, m) || (fitsAsWell(o, m) && isMoreSpecific(o, m)));
-  const matching = matches.filter((m) => !isBeaten(m));
+  const unbeaten = matches.filter((m) => !isBeaten(m));
+  // With `any` in their bounds, three can each beat the next.
+  const matching = unbeaten.length > 0 ? unbeaten : matches;
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
   // One declaration that comes through two imports is one instance.
@@ -1088,9 +1095,10 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const { origin, exportName } = instance.resolved;
     const { forType, generic } = instance.resolved;
     const isCovered = !generic && !!forType && isTypeMatch(checker, type, forType, warn);
-    const [fitting = isCovered && { instance, fit: 1 as const }] = exactOf(ctx, tc, goal, [
-      instance,
-    ]);
+    const [fitting = isCovered && { instance, fit: 1 as const }] = [
+      ...exactOf(ctx, tc, goal, [instance]),
+      ...(generic ? coveringOf(ctx, tc, goal, [instance]) : []),
+    ];
     if (!fitting || (others && !others.fitsOf(fitting))) continue;
     if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);
   }

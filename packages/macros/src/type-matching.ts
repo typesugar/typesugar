@@ -12,7 +12,13 @@
 import * as ts from "typescript";
 import { getOrCreateWeak } from "@typesugar/core";
 import type { GenericInstance } from "./generic-instance.js";
-import { enumTypeOf, isDefaultInstantiation, isTypeMatch, otherFit } from "./instance-resolver.js";
+import {
+  enumTypeOf,
+  isDefaultInstantiation,
+  isTypeMatch,
+  otherFit,
+  widened,
+} from "./instance-resolver.js";
 import type { ScannerCheckerFailure } from "./instance-scanner.js";
 import {
   indexOf,
@@ -25,6 +31,10 @@ import {
   sharedAlias,
 } from "./same-type.js";
 import {
+  fitsUse,
+  matchTypeParameters,
+  mentions as mentionsFlags,
+  sameProperty,
   typeParameterUses,
   type TypeParameterUses,
   type WantedArgument,
@@ -43,8 +53,8 @@ export function goalOf(type: ts.Type): Goal {
 }
 
 /**
- * How well an instance fits: for the type itself, for its enum, or for a wider type or a bound
- * (`S extends ZodType`) that covers it.
+ * How well an instance fits: for the type itself, for the type that a literal argument widens to, or
+ * for a wider type or a bound (`S extends ZodType`) that covers it.
  */
 export type Fit = 3 | 2 | 1;
 
@@ -98,7 +108,10 @@ export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
  * few forms in which that shows ({@link whereItIs}). A type that no member
  * mentions (`TypeGuard`'s) is not taken either.
  */
-export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): boolean {
+export function onlyTakes(
+  checker: ts.TypeChecker,
+  { symbol }: Pick<TypeclassRef, "symbol">
+): boolean {
   if (!symbol) return false;
   const bySymbol = getOrCreateWeak(takers, checker, () => new WeakMap<ts.Symbol, boolean>());
   const known = bySymbol.get(symbol);
@@ -319,11 +332,31 @@ export function boundOf(checker: ts.TypeChecker, param: ts.Type): ts.Type | unde
   return written && checker.getTypeFromTypeNode(written);
 }
 
+/**
+ * Is every value of `type` a `limit`? TypeScript also assigns a branded string to `object`, though
+ * its value is a string, and any number to an enum.
+ */
+function meets(checker: ts.TypeChecker, type: ts.Type, limit: ts.Type): boolean {
+  const isIn = (t: ts.Type, l: ts.Type): boolean => checker.isTypeAssignableTo(t, l);
+  const isEnum = (t: ts.Type): boolean => (t.flags & ts.TypeFlags.EnumLike) !== 0;
+  if (!isIn(type, limit)) return false;
+  return membersOf(type).every((t) => {
+    if (!kindOf(t)) return true;
+    const value = t.isIntersection() ? t.types.find((part) => kindOf(part))! : t;
+    return membersOf(limit).some((l) => {
+      if (!isIn(t, l)) return false;
+      if (kindOf(l)) return isEnum(value) || !isEnum(l);
+      // A brand, `{ __id: true }`, has a member. `object` and `Record<string, unknown>` have none.
+      return isIn(value, l) || l.getProperties().length > 0;
+    });
+  });
+}
+
 /** Does what each parameter stands for meet its constraint? One is free of the others, or is another. */
 function meetsConstraints(checker: ts.TypeChecker, bound: Bindings): boolean {
   for (const [param, type] of bound) {
     const limit = boundOf(checker, param);
-    if (limit && !checker.isTypeAssignableTo(type, bound.get(limit) ?? limit)) return false;
+    if (limit && !meets(checker, type, bound.get(limit) ?? limit)) return false;
   }
   return true;
 }
@@ -373,21 +406,46 @@ export function isForType(
   );
 }
 
-/** How well an instance for `own`, which isn't {@link isForType `goal`'s own}, covers it. */
+/** Does an instance for `own`, which isn't {@link isForType `goal`'s own}, cover it? */
 export function coverOf(
   checker: ts.TypeChecker,
   tc: TypeclassRef,
   { members, type }: Goal,
   own: ts.Type,
   onFailure: ScannerCheckerFailure
-): 1 | 2 | undefined {
+): boolean {
   const kind = oneKind(members);
   if (kind) {
     const isEnum = members.every((t) => enumTypeOf(checker, t) === own);
     const isWhole = (own.flags & WHOLE_PRIMITIVE) !== 0 && oneKind(membersOf(own)) === kind;
-    if ((isEnum || isWhole) && onlyTakes(checker, tc)) return isEnum ? 2 : 1;
+    if ((isEnum || isWhole) && onlyTakes(checker, tc)) return true;
   }
-  return type && isTypeMatch(checker, type, own, onFailure) ? 1 : undefined;
+  return !!type && isTypeMatch(checker, type, own, onFailure);
+}
+
+/**
+ * Is `a` declared as narrower than `b`: a class or interface that extends `b`'s, or `Kind<string>`
+ * against `Kind<any>`? TypeScript assigns each of two such types to the other if they have the same
+ * members.
+ */
+export function isDeclaredNarrower(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  if (!a.symbol || !b.symbol) return false;
+  if (a.symbol === b.symbol) {
+    return (
+      !mentionsFlags(checker, a, ts.TypeFlags.Any) && mentionsFlags(checker, b, ts.TypeFlags.Any)
+    );
+  }
+  const seen = new Set<ts.Symbol>();
+  const isUnder = (symbol: ts.Symbol): boolean => {
+    if (symbol === b.symbol) return true;
+    if (seen.has(symbol) || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
+      return false;
+    }
+    seen.add(symbol);
+    const bases = checker.getBaseTypes(checker.getDeclaredTypeOfSymbol(symbol) as ts.InterfaceType);
+    return bases.some((base) => !!base.symbol && isUnder(base.symbol));
+  };
+  return isUnder(a.symbol);
 }
 
 // ============================================================================
@@ -409,13 +467,68 @@ export function knownType(
   return bound.get(own) ?? (isFixed() ? own : undefined);
 }
 
+/** How one of the later types of a generic instance is compared with what is `asked` for. */
+interface Comparison {
+  readonly checker: ts.TypeChecker;
+  readonly params: readonly ts.Type[];
+  readonly bound: Bindings;
+  readonly asked: WantedArgument;
+  /** The typeclass's members take such a value, rather than give one. */
+  readonly taken: boolean;
+}
+
+/**
+ * Would TypeScript take an instance with `own`, a type with parameters in it, where `type` is asked
+ * for: `A[]` for a `readonly number[]`? No type can be made from `own`, so its parts are compared.
+ * True where that can't tell: `output<S>` has to be worked out.
+ */
+function mayServe(how: Comparison, own: ts.Type, type: ts.Type): boolean {
+  const { checker, params, bound, asked, taken } = how;
+  const known = knownType(checker, own, params, bound);
+  if (known) return fitsUse(checker, known, { ...asked, type }, taken);
+  const { Any, Unknown, Instantiable, Object: ObjectType, Intersection } = ts.TypeFlags;
+  if (type.flags & (Any | Unknown) || own.flags & Instantiable) return true;
+  // Each member that comes has to be one of those that are taken.
+  if (taken && type.isUnion()) return type.types.every((t) => mayServe(how, own, t));
+  if (own.isUnion()) {
+    return taken
+      ? own.types.some((o) => mayServe(how, o, type))
+      : own.types.every((o) => mayServe(how, o, type));
+  }
+  if (type.isUnion()) return type.types.some((t) => mayServe(how, own, t));
+  return (type.flags & (ObjectType | Intersection)) !== 0 && membersMayServe(how, own, type);
+}
+
+/** {@link mayServe} for two types with members: none is missing, and each parameter agrees with what is in its place. */
+function membersMayServe(how: Comparison, own: ts.Type, type: ts.Type): boolean {
+  const { checker, bound, asked, taken } = how;
+  const [needed, given] = taken ? [own, type] : [type, own];
+  const isMissing = (p: ts.Symbol): boolean =>
+    !(p.flags & ts.SymbolFlags.Optional) && !sameProperty(given, p);
+  if (needed.getProperties().some(isMissing)) return false;
+  if (needed.getCallSignatures().length > given.getCallSignatures().length) return false;
+  // `Check<A>`, which only takes an `A`, serves for a narrower type.
+  const isTaker =
+    isTypeReference(own) &&
+    isTypeReference(type) &&
+    own.target === type.target &&
+    onlyTakes(checker, own);
+  let serves = true;
+  matchTypeParameters(checker, own, type, (param, inPlace, isParameter) => {
+    const is = bound.get(param);
+    if (!is || !inPlace) return;
+    const isServed = (into: boolean): boolean =>
+      fitsUse(checker, is, { ...asked, type: inPlace }, into);
+    const into = taken !== isTaker;
+    // TypeScript lets the parameters of a method be wider or narrower.
+    serves &&= isServed(into) || (isParameter && isServed(!into));
+  });
+  return serves;
+}
+
 /**
  * How well a generic instance fits `others`, the second and later types that are asked for: `K` of
  * `SetLike<Set<K>, K>`, which is `bound` by the first. Undefined if one doesn't fit.
- *
- * No type can be made from one with a parameter in it, so `K[]` is only compared part by part.
- * Where that can't tell ({@link isComparable}), or a wider object is asked for (`readonly string[]`),
- * TypeScript has to check it.
  */
 export function genericOtherFits(
   checker: ts.TypeChecker,
@@ -424,9 +537,9 @@ export function genericOtherFits(
   bound: Bindings,
   others: readonly WantedArgument[]
 ): readonly Fit[] | undefined {
-  let uses: readonly TypeParameterUses[] | undefined;
+  let allUses: readonly TypeParameterUses[] | undefined;
   const usesOf = (i: number) => () =>
-    (uses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
+    (allUses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
   const fits = others.map((asked, i): Fit | undefined => {
     const own = rest[i];
     if (!own) return 1;
@@ -435,10 +548,12 @@ export function genericOtherFits(
     const { type, by } = asked;
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
-    if (!isComparable(checker, own, params)) return 1;
-    const { Object: ObjectType, Unknown } = ts.TypeFlags;
-    const isWide = membersOf(type).some((t) => t.flags & (ObjectType | Unknown));
-    return by !== "written" && isWide ? 1 : undefined;
+    if (by === "written" && isComparable(checker, own, params)) return undefined;
+    const seen = by === "nothing" ? [] : (usesOf(i)()?.seen ?? []);
+    const uses = seen.length > 0 ? new Set(seen.map(({ taken }) => taken)) : [false];
+    const isServed = (t: ts.Type): boolean =>
+      [...uses].every((taken) => mayServe({ checker, params, bound, asked, taken }, own, t));
+    return isServed(type) || isServed(widened(checker, asked).type!) ? 1 : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
