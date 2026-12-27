@@ -95,6 +95,22 @@ const l: number[] = convert(new Set([1, 2]));
 export const out = [s, l];`);
     expect(out).toEqual(["1,2", [1, 2]]);
   });
+  it("can have one that is worked out from the first", () => {
+    const { out } =
+      resultOf(`interface MapOf<R extends { [key in PropertyKey]: unknown }> { read<K extends keyof R>(key: K): R[K] }
+/** @impl */ function mapOfLike<R extends { [key in PropertyKey]: unknown }>(): MapLike<MapOf<R>, keyof R, R[keyof R]> {
+  return { get: (m, k) => m.read(k), same: (a, b) => a === b };
+}
+const m: MapOf<{ a: number; b: string }> = { read: (key) => ({ a: 1, b: "x" })[key] };
+export const out = [summon<MapLike<typeof m, "a" | "b", number | string>>().get(m, "b"), lookUp(m, "a" as "a" | "b")];`);
+    expect(out).toEqual(["x", 1]);
+  });
+  it("is for a tuple also where its elements have names", () => {
+    const { out } =
+      resultOf(`/** @impl */ const pair: Convert<Date, [x: number, y: number]> = { convert: () => [1, 2] };
+export const out = summon<Convert<Date, [number, number]>>().convert(new Date());`);
+    expect(out).toEqual([1, 2]);
+  });
   it("can't be what another one takes", () => {
     const main = `/** @impl */ function pair<M>(ML: MapLike<M, string, number>): Eq<Set<M>> { return ${SAME}; }`;
     expect(errorsOf(main)).toContain(
@@ -124,6 +140,12 @@ export const out = [s.parse(new Str(), 1), l.parse(new List(new Str()), [1, 2]),
     expect(typecheck({ ...lib, ...published.code })).toEqual([]);
     const code = { ...transformAll(own).code, ...published.code };
     expect(run(code, "main.ts", values).out).toEqual(["bound", true]);
+  });
+  it("is found for a class with more fields, one of several kinds", () => {
+    const { out } =
+      resultOf(`const extended = new Str() as Str & (Record<string, never> | { [x: string]: never });
+export const out = by(extended);`);
+    expect(out).toBe("bound");
   });
   it("can be object, for what isn't a primitive", () => {
     const main = `/** @impl */ function sameRef<S extends object>(): Eq<S> { return { equals: (a, b) => a === b, notEquals: (a, b) => a !== b }; }
