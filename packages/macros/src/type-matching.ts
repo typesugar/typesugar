@@ -23,6 +23,7 @@ import {
   recordOf,
   sharedAlias,
 } from "./same-type.js";
+import { holds } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** A type to find an instance for. */
@@ -37,8 +38,8 @@ export function goalOf(type: ts.Type): Goal {
 }
 
 /**
- * How well an instance fits: for the type itself, for its enum, or for a wider type or a bound
- * (`S extends ZodType`) that covers it.
+ * How well an instance fits: for the type itself, for the type that a literal argument widens to, or
+ * for a wider type or a bound (`S extends ZodType`) that covers it.
  */
 export type Fit = 3 | 2 | 1;
 
@@ -209,21 +210,58 @@ const takers = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, boolean>>();
 // Generic instances
 // ============================================================================
 
-/** Is the type parameter `param` in `t`, where {@link matchHead} would find it? */
-export function hasParameter(checker: ts.TypeChecker, t: ts.Type, param: ts.Type): boolean {
-  if (t === param) return true;
-  const parts = [
-    ...(t.aliasTypeArguments ?? []),
-    ...(isTypeReference(t) ? checker.getTypeArguments(t).slice(0, arity(t)) : []),
-  ];
-  return parts.some((part) => part !== t && hasParameter(checker, part, param));
+/**
+ * The types that `t` is made of, as {@link matchHead} compares them: `K` and `V` of `Map<K, V>`, none
+ * of `Date`. Undefined where it can't take `t` apart: `output<S>` has to be worked out, and
+ * `{ v: K }` has no name.
+ */
+function partsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
+  if (isTypeReference(t)) return argumentsOf(checker, t);
+  if (t.isUnion()) return t.types;
+  const { Object: ObjectType, Intersection, Instantiable } = ts.TypeFlags;
+  if (!(t.flags & (ObjectType | Intersection | Instantiable))) return [];
+  const { Interface, Class, Enum } = ts.SymbolFlags;
+  const isNamed = ((t.symbol?.flags ?? 0) & (Interface | Class | Enum)) !== 0;
+  return recordOf(checker, t) ?? (isNamed ? [] : undefined);
 }
 
-/** How many of a reference's type arguments its declaration has: a class or interface can carry its `this` as one more. */
-function arity(t: ts.TypeReference): number {
+/** The most types to look at in one: `type Deep<A> = A | Deep<A[]>[]` has no end. */
+const MOST_PARTS = 100;
+
+/** Is the type parameter `param` in `t`, where {@link matchHead} would find it? */
+export function hasParameter(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  param: ts.Type,
+  seen = new Set<ts.Type>()
+): boolean {
+  if (t === param) return true;
+  if (seen.has(t) || seen.size > MOST_PARTS) return false;
+  seen.add(t);
+  const parts = [...(t.aliasTypeArguments ?? []), ...(partsOf(checker, t) ?? [])];
+  return parts.some((part) => hasParameter(checker, part, param, seen));
+}
+
+/** Can {@link matchHead} take all of `t` apart, and so tell that another type isn't it? */
+export function isComparable(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  params: readonly ts.Type[]
+): boolean {
+  const seen = new Set<ts.Type>();
+  const isKnown = (part: ts.Type): boolean => {
+    if (params.includes(part) || seen.has(part)) return true;
+    seen.add(part);
+    return seen.size <= MOST_PARTS && !!partsOf(checker, part)?.every(isKnown);
+  };
+  return isKnown(t);
+}
+
+/** A reference's type arguments, without the `this` that a class or interface can carry as one more. */
+export function argumentsOf(checker: ts.TypeChecker, t: ts.TypeReference): readonly ts.Type[] {
   // TypeScript 7 gives a tuple's target no type parameters.
   const { elementFlags, typeParameters } = t.target as Partial<ts.TupleType>;
-  return (elementFlags ?? typeParameters)?.length ?? 0;
+  return checker.getTypeArguments(t).slice(0, (elementFlags ?? typeParameters)?.length ?? 0);
 }
 
 /** Walks `head` and `goal` together, and gives each of `params` the type that is opposite it. */
@@ -232,24 +270,36 @@ export function matchHead(
   head: ts.Type,
   goal: ts.Type,
   params: readonly ts.Type[],
-  bound: Bindings
+  bound: Bindings,
+  depth = 0
 ): boolean {
+  if (depth > 20) return false;
   if (params.includes(head)) {
     const before = bound.get(head);
     if (before) return isSameType(checker, before, goal);
     bound.set(head, goal);
     return true;
   }
-  if (!params.some((p) => hasParameter(checker, head, p))) return isSameType(checker, head, goal);
+  const own = params.filter((p) => hasParameter(checker, head, p));
+  if (own.length === 0) return isSameType(checker, head, goal);
+  const isMatch = (h: ts.Type, g: ts.Type) => matchHead(checker, h, g, params, bound, depth + 1);
   const all = (heads: readonly ts.Type[], goals: readonly ts.Type[]): boolean =>
-    heads.length === goals.length &&
-    heads.every((h, i) => matchHead(checker, h, goals[i], params, bound));
+    heads.length === goals.length && heads.every((h, i) => isMatch(h, goals[i]));
   const shared = sharedAlias(checker, head, goal);
   if (shared) return all(...shared);
   if (isTypeReference(head) && isTypeReference(goal)) {
     if (head.target !== goal.target && !isSameTuple(checker, head, goal)) return false;
-    const [mine, theirs] = [head, goal].map((t) => checker.getTypeArguments(t).slice(0, arity(t)));
-    return all(mine, theirs);
+    return all(argumentsOf(checker, head), argumentsOf(checker, goal));
+  }
+  if (head.isUnion()) {
+    // Which members `A` of `A | null` is opposite isn't known before `A` is, which can be a union.
+    if (!own.every((p) => bound.has(p))) return false;
+    const mine = head.types.flatMap((t) => membersOf(bound.get(t) ?? t));
+    const theirs = membersOf(goal);
+    // A union doesn't keep the `"a"` of `"a" | string`.
+    const isIn = (h: ts.Type): boolean =>
+      theirs.some((g) => isMatch(h, g)) || checker.isTypeAssignableTo(h, goal);
+    return mine.every(isIn) && theirs.every((g) => mine.some((h) => isMatch(h, g)));
   }
   const entry = recordOf(checker, head);
   const index = entry && indexOf(checker, goal);
@@ -261,13 +311,41 @@ export function constraintOf(param: ts.Type): ts.TypeNode | undefined {
   return param.symbol?.declarations?.find(ts.isTypeParameterDeclaration)?.constraint;
 }
 
+/** The type of the {@link constraintOf} a type parameter. */
+export function boundOf(checker: ts.TypeChecker, param: ts.Type): ts.Type | undefined {
+  const written = constraintOf(param);
+  return written && checker.getTypeFromTypeNode(written);
+}
+
+/**
+ * Is every value of `type` a `limit`? TypeScript also assigns a branded string to `object`, though
+ * its value is a string, and any number to an enum.
+ */
+function meets(checker: ts.TypeChecker, type: ts.Type, limit: ts.Type): boolean {
+  const isIn = (t: ts.Type, l: ts.Type): boolean => checker.isTypeAssignableTo(t, l);
+  const isEnum = (t: ts.Type): boolean => (t.flags & ts.TypeFlags.EnumLike) !== 0;
+  if (!isIn(type, limit)) return false;
+  // Every `T extends UserId` is a string.
+  const all = membersOf(type).flatMap((t) =>
+    t.flags & ts.TypeFlags.Instantiable ? membersOf(checker.getBaseConstraintOfType(t) ?? t) : [t]
+  );
+  return all.every((t) => {
+    if (!kindOf(t)) return true;
+    const value = t.isIntersection() ? t.types.find((part) => kindOf(part))! : t;
+    return membersOf(limit).some((l) => {
+      if (!isIn(t, l)) return false;
+      if (kindOf(l)) return isEnum(value) || !isEnum(l);
+      // A brand, `{ __id: true }`, has a member. `object` and `Record<string, unknown>` have none.
+      return isIn(value, l) || l.getProperties().length > 0;
+    });
+  });
+}
+
 /** Does what each parameter stands for meet its constraint? One is free of the others, or is another. */
 function meetsConstraints(checker: ts.TypeChecker, bound: Bindings): boolean {
   for (const [param, type] of bound) {
-    const written = constraintOf(param);
-    if (!written) continue;
-    const limit = checker.getTypeFromTypeNode(written);
-    if (!checker.isTypeAssignableTo(type, bound.get(limit) ?? limit)) return false;
+    const limit = boundOf(checker, param);
+    if (limit && !meets(checker, type, bound.get(limit) ?? limit)) return false;
   }
   return true;
 }
@@ -317,19 +395,49 @@ export function isForType(
   );
 }
 
-/** How well an instance for `own`, which isn't {@link isForType `goal`'s own}, covers it. */
+/** Does an instance for `own`, which isn't {@link isForType `goal`'s own}, cover it? */
 export function coverOf(
   checker: ts.TypeChecker,
   tc: TypeclassRef,
   { members, type }: Goal,
   own: ts.Type,
   onFailure: ScannerCheckerFailure
-): 1 | 2 | undefined {
+): boolean {
   const kind = oneKind(members);
   if (kind) {
     const isEnum = members.every((t) => enumTypeOf(checker, t) === own);
     const isWhole = (own.flags & WHOLE_PRIMITIVE) !== 0 && oneKind(membersOf(own)) === kind;
-    if ((isEnum || isWhole) && onlyTakes(checker, tc)) return isEnum ? 2 : 1;
+    if ((isEnum || isWhole) && onlyTakes(checker, tc)) return true;
   }
-  return type && isTypeMatch(checker, type, own, onFailure) ? 1 : undefined;
+  return !!type && isTypeMatch(checker, type, own, onFailure);
+}
+
+/**
+ * Is `a` declared as narrower than `b`: a class or interface that extends `b`'s, or `Kind<string>`
+ * against `Kind<any>`? TypeScript assigns each of two such types to the other: classes that have the
+ * same members, and anything to and from `any`.
+ */
+export function isDeclaredNarrower(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  if (isDeclaredUnder(checker, a.symbol, b.symbol)) return true;
+  if (isDeclaredUnder(checker, b.symbol, a.symbol)) return false;
+  const [isLoose, isOtherLoose] = [a, b].map((t) => holds(checker, t, ts.TypeFlags.Any));
+  return !isLoose && isOtherLoose;
+}
+
+/** Does the class or interface `symbol` extend `base`, or one that does? */
+function isDeclaredUnder(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined,
+  base: ts.Symbol | undefined
+): boolean {
+  const seen = new Set<ts.Symbol>();
+  const isUnder = (one: ts.Symbol): boolean => {
+    if (seen.has(one) || !(one.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
+      return false;
+    }
+    seen.add(one);
+    const bases = checker.getBaseTypes(checker.getDeclaredTypeOfSymbol(one) as ts.InterfaceType);
+    return bases.some((type) => type.symbol && (type.symbol === base || isUnder(type.symbol)));
+  };
+  return !!symbol && !!base && isUnder(symbol);
 }

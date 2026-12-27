@@ -6,6 +6,7 @@
 
 import * as ts from "typescript";
 import { isSameType, isTypeReference } from "./same-type.js";
+import type { Fit } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -44,13 +45,14 @@ export function mentions(
   return parts.some((part) => mentions(checker, part, flags, depth + 1));
 }
 
-/** Is `unknown` anywhere in `type`: in a type argument, a property or a signature? */
-export function holdsUnknown(
+/** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
+export function holds(
   checker: ts.TypeChecker,
   type: ts.Type,
+  flags: ts.TypeFlags,
   seen = new Set<ts.Type>()
 ): boolean {
-  if (type.flags & ts.TypeFlags.Unknown || seen.size > 100) return true;
+  if (type.flags & flags || seen.size > 100) return true;
   if (seen.has(type) || hasNoTypeParameters(type)) return false;
   seen.add(type);
   const signatures = type.getCallSignatures();
@@ -64,7 +66,7 @@ export function holdsUnknown(
           ...signatures.map((s) => s.getReturnType()),
           ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
         ];
-  return parts.some((part) => holdsUnknown(checker, part, seen));
+  return parts.some((part) => holds(checker, part, flags, seen));
 }
 
 /** Does `type` depend on a type parameter? No instance is declared for such a type. */
@@ -298,7 +300,7 @@ export interface WantedArgument {
  * (`call("a", [])`), what the instance gives only has to be able to be one.
  * Any other `null` is meant: a `Handler<Dog, null>` gives a null.
  */
-function fitsUse(
+export function fitsUse(
   checker: ts.TypeChecker,
   own: ts.Type,
   { type, fromEmpty }: Pick<WantedArgument, "fromEmpty"> & { readonly type: ts.Type },
@@ -408,6 +410,32 @@ export function instanceArgumentFits(
     }
   }
   return own.every((use) => same(use.type));
+}
+
+/** How well an instance fits one of the second and later types: `read` is what it has for it. */
+export function otherFit(
+  checker: ts.TypeChecker,
+  read: readonly ts.Type[],
+  uses: () => TypeParameterUses | undefined,
+  wanted: WantedArgument
+): Fit | undefined {
+  const isFor = (asked: WantedArgument, exact: boolean): boolean =>
+    instanceArgumentFits(checker, read, uses, asked, { exact, first: false });
+  const wide = widened(checker, wanted);
+  if (isFor(wanted, true)) return 3;
+  if (isFor(wide, true)) return 2;
+  return isFor(wide, false) || isFor(wanted, false) ? 1 : undefined;
+}
+
+/**
+ * A literal argument infers a literal type, which instances rarely name. An
+ * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
+ * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
+ */
+export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
+  const { type, by } = wanted;
+  const isOpen = by === "nothing" || by === "written";
+  return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
 /**

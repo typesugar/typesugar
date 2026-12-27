@@ -19,12 +19,12 @@ import {
   isReadable,
   isTakenApart,
   nameOf,
+  type Fitting,
   type Found,
   type Part,
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
-import type { ScopeInstance } from "./instance-resolver.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -174,7 +174,7 @@ function declaration(
   // The line writes the types, also those that the call infers.
   const asWritten = others && {
     ...others,
-    fitsOf: (i: ScopeInstance) => others.fitsOf(i, true),
+    fitsOf: (fitting: Fitting) => others.fitsOf(fitting, true),
   };
   if (!fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance)) return undefined;
   const names = namesIn(ctx, target);

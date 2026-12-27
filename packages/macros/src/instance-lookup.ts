@@ -30,7 +30,6 @@ import {
   isNamedOnly,
   isTypeMatch,
   isWorkingInstance,
-  otherFit,
   otherFits,
   scanWarnings,
   type ResolvedInstance,
@@ -46,22 +45,19 @@ import {
 } from "./instance-scanner.js";
 import { isPartOfUnion } from "./extension-imports.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
+import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
-import {
-  typeParameterUses,
-  type TypeParameterUses,
-  type WantedArgument,
-} from "./type-arguments.js";
-import { aliasUsesOf, isSameType, isTypeReference, membersOf } from "./same-type.js";
+import type { WantedArgument } from "./type-arguments.js";
+import { aliasUsesOf, isSameType } from "./same-type.js";
 import {
   bindingsFor,
+  boundOf,
   coverOf,
+  isDeclaredNarrower,
   goalOf,
-  hasParameter,
-  constraintOf,
   isForBound,
   isForType,
-  matchHead,
+  type Bindings,
   type Fit,
   type Goal,
   type InstanceHead,
@@ -203,6 +199,8 @@ export function placed(
 export interface Fitting {
   readonly instance: PlacedInstance;
   readonly fit: Fit;
+  /** What the type parameters of a generic instance stand for. */
+  readonly bound?: Bindings;
   /** How well it fits the other types of a typeclass that is applied to several. */
   readonly otherFits?: readonly Fit[];
 }
@@ -465,17 +463,20 @@ function exactOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   const { typeChecker: checker } = ctx;
-  const fits = (instance: PlacedInstance): boolean => {
+  const { type } = goal;
+  return pool.flatMap((instance): Fitting[] => {
     const { forType, writtenType, generic, namesOnly } = instance.resolved;
-    if (namesOnly) return !!goal.type && isNamedOnly(ctx, tc, instance.resolved, 0, goal.type);
     if (generic) {
       const head = headOf(instance.resolved);
-      return !!goal.type && !isForBound(head) && !!bindingsFor(checker, head, goal.type);
+      const bound = type && !isForBound(head) && bindingsFor(checker, head, type);
+      return bound ? [{ instance, fit: 3, bound }] : [];
     }
     const isFor = (t: ts.Type): boolean => isForType(checker, goal, t, scanWarnings(ctx));
-    return isFor(forType) || (!!writtenType && isFor(writtenType));
-  };
-  return pool.filter(fits).map((instance) => ({ instance, fit: 3 }));
+    const fits = namesOnly
+      ? !!type && isNamedOnly(ctx, tc, instance.resolved, 0, type)
+      : isFor(forType) || (!!writtenType && isFor(writtenType));
+    return fits ? [{ instance, fit: 3 }] : [];
+  });
 }
 
 /** The instances of `pool` for a type or a bound that covers `goal`. */
@@ -486,19 +487,19 @@ function coveringOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   const { typeChecker: checker } = ctx;
-  // Both can be assigned to any bound, and say nothing about the value.
-  const { Any, Never } = ts.TypeFlags;
-  const type = goal.type && !(goal.type.flags & (Any | Never)) ? goal.type : undefined;
+  // `null` does without `strictNullChecks`. None of these says anything about the value.
+  const { Any, Never, Null, Undefined } = ts.TypeFlags;
+  const meetsAnyBound = !!goal.type && (goal.type.flags & (Any | Never | Null | Undefined)) !== 0;
+  const type = meetsAnyBound ? undefined : goal.type;
   return pool.flatMap((instance): Fitting[] => {
     const { forType, generic, namesOnly } = instance.resolved;
     if (namesOnly) return [];
     if (generic) {
       const head = headOf(instance.resolved);
-      const isCovered = type && isForBound(head) && bindingsFor(checker, head, type);
-      return isCovered ? [{ instance, fit: 1 }] : [];
+      const bound = type && isForBound(head) && bindingsFor(checker, head, type);
+      return bound ? [{ instance, fit: 1, bound }] : [];
     }
-    const fit = coverOf(checker, tc, goal, forType, scanWarnings(ctx));
-    return fit ? [{ instance, fit }] : [];
+    return coverOf(checker, tc, goal, forType, scanWarnings(ctx)) ? [{ instance, fit: 1 }] : [];
   });
 }
 
@@ -520,7 +521,7 @@ export function fittingFor(
 function forOthers(fitting: readonly Fitting[], others?: OtherTypes): readonly Fitting[] {
   if (!others) return fitting;
   return fitting.flatMap((f) => {
-    const otherFits = others.fitsOf(f.instance.resolved);
+    const otherFits = others.fitsOf(f);
     return otherFits ? [{ ...f, otherFits }] : [];
   });
 }
@@ -588,6 +589,8 @@ export interface Match extends Fits {
   /** What it is for: its type, or the bound that its types meet. */
   readonly forType: ts.Type;
   readonly isAlsoFor: (type: ts.Type) => boolean;
+  /** {@link isDeclaredNarrower}: decides between two that are each also for the other's type. */
+  readonly isUnder?: (type: ts.Type) => boolean;
   readonly place: Place;
   readonly identity: ts.Node | string;
 }
@@ -595,12 +598,14 @@ export interface Match extends Fits {
 export function matchOf(ctx: MacroContext, { instance, fit, otherFits }: Fitting): Match {
   const { resolved, typeclass, place, identity } = instance;
   const head = headOf(resolved);
-  const bound = isForBound(head) ? constraintOf(head.type) : undefined;
+  const bound = isForBound(head) ? boundOf(ctx.typeChecker, head.type) : undefined;
+  const forType = bound ?? head.type;
   return {
     fit,
     otherFits,
-    forType: bound ? ctx.typeChecker.getTypeFromTypeNode(bound) : head.type,
+    forType,
     isAlsoFor: (type) => fittingFor(ctx, { typeclass, type }, instance) !== undefined,
+    isUnder: (type) => isDeclaredNarrower(ctx.typeChecker, forType, type),
     place,
     identity,
   };
@@ -611,7 +616,7 @@ export function matchOf(ctx: MacroContext, { instance, fit, otherFits }: Fitting
  * string>>` against `Eq<Pair<A, B>>`, and `Eq<S>` for each `S extends UserId` against `Eq<string>`.
  */
 function isMoreSpecific(a: Match, b: Match): boolean {
-  return b.isAlsoFor(a.forType) && !a.isAlsoFor(b.forType);
+  return b.isAlsoFor(a.forType) && (!a.isAlsoFor(b.forType) || !!a.isUnder?.(b.forType));
 }
 
 /**
@@ -625,7 +630,9 @@ export function bestOf<T>(all: readonly T[], match: (one: T) => Match): readonly
   const matches = all.map((one) => ({ one, ...match(one) }));
   const isBeaten = (m: Match): boolean =>
     matches.some((o) => fitsBetter(o, m) || (fitsAsWell(o, m) && isMoreSpecific(o, m)));
-  const matching = matches.filter((m) => !isBeaten(m));
+  const unbeaten = matches.filter((m) => !isBeaten(m));
+  // With `any` in their bounds, three can each beat the next.
+  const matching = unbeaten.length > 0 ? unbeaten : matches;
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
   // One declaration that comes through two imports is one instance.
@@ -800,74 +807,13 @@ export function othersOf(
   const written = wanted.map(({ type }): WantedArgument => ({ type, by: "written" }));
   return {
     types: wanted.slice(1).map((w) => w.type),
-    fitsOf: (instance, isWritten) => {
+    fitsOf: ({ instance: { resolved }, bound }, isWritten) => {
       const types = isWritten ? written : wanted;
-      return instance.generic
-        ? genericOtherFits(ctx.typeChecker, tc, instance, types)
-        : otherFits(ctx, tc, instance, types, target);
+      return resolved.generic && bound
+        ? genericOtherFits(ctx.typeChecker, tc, resolved.generic, bound, types.slice(1))
+        : otherFits(ctx, tc, resolved, types, target);
     },
   };
-}
-
-/**
- * Is `own` only made of names and type parameters, as `Map<K, V[]>` is? Then {@link matchHead} can
- * tell whether it is another type. Not `output<S>`, which has to be worked out, or `{ v: K }`.
- */
-function isWrittenOut(checker: ts.TypeChecker, own: ts.Type, params: readonly ts.Type[]): boolean {
-  const all = (types: readonly ts.Type[]): boolean =>
-    types.every((t) => t === own || isWrittenOut(checker, t, params));
-  if (params.includes(own)) return true;
-  if (own.flags & ts.TypeFlags.Instantiable) return false;
-  if (own.isUnionOrIntersection()) return all(own.types);
-  if (isTypeReference(own)) return all(checker.getTypeArguments(own));
-  const { Interface, Class, Enum } = ts.SymbolFlags;
-  const isNamed = !!own.symbol && !!(own.symbol.flags & (Interface | Class | Enum));
-  return !(own.flags & ts.TypeFlags.Object) || isNamed;
-}
-
-/** Is `own` the same type whatever `params` stand for? */
-function isWithoutParameters(
-  checker: ts.TypeChecker,
-  own: ts.Type,
-  params: readonly ts.Type[]
-): boolean {
-  return isWrittenOut(checker, own, params) && !params.some((p) => hasParameter(checker, own, p));
-}
-
-/**
- * How well a generic instance fits the second and later of the `wanted` types: `K` of
- * `SetLike<Set<K>, K>`, with what the first type gives for `K`. Undefined if one doesn't fit.
- *
- * No type can be made from one with a parameter in it (type-matching.ts), so `K[]` is only
- * compared part by part. Where it is worked out (`output<S>`), or is asked for as a wider
- * object (`readonly string[]`), TypeScript has to check it.
- */
-function genericOtherFits(
-  checker: ts.TypeChecker,
-  tc: TypeclassRef,
-  instance: ScopeInstance,
-  [first, ...others]: readonly WantedArgument[]
-): readonly Fit[] | undefined {
-  const { params } = headOf(instance);
-  const bound = first.type && bindingsFor(checker, headOf(instance), first.type);
-  if (!bound) return others.map(() => 1);
-  let uses: readonly TypeParameterUses[] | undefined;
-  const usesOf = (i: number) => () =>
-    (uses ??= typeParameterUses(checker, tc, undefined, undefined))[i + 1];
-  const fits = others.map((asked, i): Fit | undefined => {
-    const own = instance.generic?.head.rest[i];
-    if (!own) return 1;
-    const known = bound.get(own) ?? (isWithoutParameters(checker, own, params) ? own : undefined);
-    if (known) return otherFit(checker, [known], usesOf(i), asked);
-    const { type, by } = asked;
-    if (!type || !isWrittenOut(checker, own, params)) return 1;
-    const isFor = (t: ts.Type): boolean => matchHead(checker, own, t, params, new Map(bound));
-    if (isFor(type)) return 3;
-    const { Object: ObjectType, Unknown } = ts.TypeFlags;
-    const isWide = membersOf(type).some((t) => t.flags & (ObjectType | Unknown));
-    return by !== "written" && isWide ? 1 : undefined;
-  });
-  return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
 
 /**
@@ -999,11 +945,9 @@ export function withNeeds(
   search: Search,
   steps: readonly Step[] = []
 ): Found | Failure {
-  const { instance } = fitting;
-  const { generic } = instance.resolved;
-  const bound = generic && bindingsFor(ctx.typeChecker, headOf(instance.resolved), sought.type);
+  const { instance, bound } = fitting;
   const needs: Part[] = [];
-  for (const wanted of generic?.needs ?? []) {
+  for (const wanted of instance.resolved.generic?.needs ?? []) {
     const next = { typeclass: wanted.typeclass, type: bound!.get(wanted.type)! };
     const way = [...steps, { sought, by: instance, needs: next }];
     const need = lookUpPart(ctx, next, search, way);
@@ -1082,15 +1026,13 @@ function tooEarly(
  */
 export function otherTypesOf(
   { typeChecker: checker }: MacroContext,
-  { instance: { resolved }, sought }: Found
+  { instance, bound, sought }: Found
 ): readonly (ts.Type | undefined)[] {
-  if (!resolved.generic) return [];
-  const { head, params } = resolved.generic;
-  const bound = bindingsFor(checker, headOf(resolved), sought.type);
-  return head.rest.map((own, i) => {
-    const known = bound?.get(own);
+  const { generic } = instance.resolved;
+  if (!generic || !bound) return [];
+  return generic.head.rest.map((own, i) => {
+    const known = knownType(checker, own, generic.params, bound);
     if (known) return known;
-    if (isWithoutParameters(checker, own, params)) return own;
     const asked = sought.others?.types[i];
     return asked && asked.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any) ? undefined : asked;
   });
@@ -1172,10 +1114,15 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   for (const instance of all.map((i) => placed(ctx, tc, i))) {
     const { origin, exportName } = instance.resolved;
     const { forType, generic } = instance.resolved;
-    const serves =
-      exactOf(ctx, tc, goal, [instance]).length > 0 ||
-      (!generic && !!forType && isTypeMatch(checker, type, forType, warn));
-    if (!serves || (others && !others.fitsOf(instance.resolved))) continue;
+    const isCovered = !generic && !!forType && isTypeMatch(checker, type, forType, warn);
+    const [exact] = exactOf(ctx, tc, goal, [instance]);
+    const [covering] = generic
+      ? coveringOf(ctx, tc, goal, [instance])
+      : isCovered
+        ? [{ instance, fit: 1 as const }]
+        : [];
+    const fitting = exact ?? covering;
+    if (!fitting || (others && !others.fitsOf(fitting))) continue;
     if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);
   }
   return [...found.values()];

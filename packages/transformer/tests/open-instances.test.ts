@@ -37,29 +37,42 @@ import type { Convert, Kind, MapLike, Out, Schema } from "./kinds.js";
 /** @impl */ export function mapLike<K, V>(E: Eq<K>): MapLike<Map<K, V>, K, V> { return { get: (m, k) => m.get(k), same: E.equals }; }
 /** @impl */ export function listed<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
 `;
-const HEAD = `import { implicit, summon, type Eq } from "typesugar";
+const HEAD = `import { implicit, type Implicit, summon, type Eq } from "typesugar";
 import { by, convert, type Convert, Kind, List, lookUp, Loud, type MapLike, type Out, type Schema, Str } from "./kinds.js";
 import { anyKind, listed, mapLike } from "./instances.js";
 export const all = [implicit, by, convert, Kind, List, lookUp, Loud, Str, anyKind, listed, mapLike];
 `;
+const ID = `class Id { constructor(readonly id: number) {} }
+class User extends Id {}
+/** @impl */ function eqId<S extends Id>(): Eq<S> { return { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id }; }
+`;
 const SAME = "{ equals: () => true, notEquals: () => false }";
 
-const files = (main: string): Files => ({
+const files = (main: string, others: Files = {}): Files => ({
   "kinds.ts": KINDS,
   "instances.ts": INSTANCES,
+  ...others,
   "main.ts": HEAD + main,
 });
 const values = { typesugar: std, "@typesugar/std": std };
 
 /** What `main` exports as `out`, and the code it became, after a check that finds nothing. */
-function resultOf(main: string): { out: unknown; code: string } {
-  const transformed = transformAll(files(main));
+function resultOf(main: string, others?: Files): { out: unknown; code: string } {
+  const transformed = transformAll(files(main, others));
   expect(transformErrors(transformed)).toEqual({});
   expect(typecheck(transformed.code)).toEqual([]);
   return { out: run(transformed.code, "main.ts", values).out, code: transformed.code["main.ts"] };
 }
 const errorsOf = (main: string): string =>
   (transformErrors(transformAll(files(main)))["main.ts"] ?? []).join("\n");
+/** No instance, one that an argument doesn't go with, or what TypeScript says of the types. */
+const NO_FIT = /TS9001|TS9014|^main\.ts: /;
+/** TypeScript's too: it has the instance in the call, and says what is wrong with its other types. */
+function allErrorsOf(main: string): string {
+  const transformed = transformAll(files(main));
+  const own = transformErrors(transformed)["main.ts"] ?? [];
+  return [...own, ...typecheck(transformed.code)].join("\n");
+}
 
 describe("an instance for several types", () => {
   it("is found by the first, and the others agree", () => {
@@ -106,6 +119,207 @@ export const out = [s, l];`);
 const m: MapOf<{ a: number; b: string }> = { read: (key) => ({ a: 1, b: "x" })[key] };
 export const out = [summon<MapLike<typeof m, "a" | "b", number | string>>().get(m, "b"), lookUp(m, "a" as "a" | "b")];`);
     expect(out).toEqual(["x", 1]);
+  });
+  describe("with a type made from what the first gives", () => {
+    const wanted = (type: string) => `
+/** @impl */ export function first<A>(): Convert<Set<A>, A | null> { return { convert: (s) => [...s][0] ?? null }; }
+/** @impl */ export function entries<V>(): Convert<Map<string, V>, Record<string, V>> { return { convert: (m) => Object.fromEntries(m) }; }
+export const out = summon<Convert<${type}>>();`;
+    it.each([
+      "Set<string>, string | null",
+      "Set<boolean>, boolean | null",
+      "Set<string | number>, number | string | null",
+      "Set<string | null>, string | null",
+      "Map<string, number>, Record<string, number>",
+      "Map<string, number>, { [name: string]: number }",
+    ])("is for Convert<%s>", (type) => {
+      expect(resultOf(wanted(type)).out).toHaveProperty("convert");
+    });
+    it.each([
+      "Set<string>, number | null",
+      "Set<string>, string | undefined",
+      "Set<string>, string | number | null",
+      "Set<string>, string",
+      "Map<string, number>, Record<string, Date>",
+      "Map<string, number>, number",
+    ])("isn't for Convert<%s>", (type) => {
+      expect(errorsOf(wanted(type))).toContain("TS9001");
+    });
+  });
+  describe("gives a call only what TypeScript would take there", () => {
+    const main = (place: string, from: string) => `
+class Dog { constructor(readonly name = "") {} }
+class Cat extends Dog { lives = 9; }
+class Box<A> { constructor(readonly value: A) {} }
+interface Check<A> { ok(a: A): boolean }
+/** @impl */ function boxed<A>(): Convert<Box<A>, Box<A | undefined>> { return { convert: (b) => b }; }
+/** @impl */ function pack<A>(): Convert<Map<A, A>, Box<A>> { return { convert: (m) => new Box([...m.keys()][0]) }; }
+/** @impl */ function litter<S extends Dog>(): Convert<S, S[]> { return { convert: (s) => [s] }; }
+/** @impl */ function check<A>(): Convert<Promise<A>, Check<A>> { return null!; }
+/** @impl */ function first<A>(): Convert<A[], A | undefined> { return { convert: (s) => s[0] }; }
+export const out: ${place} = convert(${from});`;
+    it.each([
+      ["number | undefined", "[5]"],
+      ["number | string | undefined", "[5]"],
+      ["Box<number | undefined>", "new Box(1)"],
+      ["Box<number>", "new Map([[1, 1]])"],
+      ["Box<unknown>", "new Map([[1, 1]])"],
+      ["{ readonly value: number }", "new Map([[1, 1]])"],
+      ["Dog[]", "new Cat()"],
+      ["readonly Dog[]", "new Cat()"],
+      ["ArrayLike<Dog>", "new Cat()"],
+      ["{ readonly length: number }", "new Dog()"],
+      ["Check<Cat>", "Promise.resolve(new Dog())"],
+      // The parameter of a method can be narrower, too.
+      ["Check<Dog>", "Promise.resolve(new Cat())"],
+    ])("%s from %s", (place, from) => {
+      expect(allErrorsOf(main(place, from))).toBe("");
+    });
+    it.each([
+      ["number", "[5]"],
+      ["string | undefined", "[5]"],
+      ["Box<string | undefined>", "new Box(1)"],
+      ["Box<string>", "new Map([[1, 1]])"],
+      ["Date", "new Map([[1, 1]])"],
+      ["{ readonly value: string }", "new Map([[1, 1]])"],
+      ["Cat[]", "new Dog()"],
+      ["readonly Cat[]", "new Dog()"],
+      ["ArrayLike<Cat>", "new Dog()"],
+      ["Iterable<Cat>", "new Dog()"],
+      ["Map<Dog, Dog>", "new Dog()"],
+      ["Date[]", "new Set([1])"],
+      ["Iterable<Date>", "new Set([1])"],
+      ["() => number[]", "new Set([1])"],
+    ])("not %s from %s", (place, from) => {
+      expect(allErrorsOf(main(place, from))).toMatch(NO_FIT);
+    });
+    // Whether a value takes an `A` or gives one, however deep in it that is.
+    const made = (type: string, place: string, from: string) => `
+class Dog { constructor(readonly name = "") {} }
+class Cat extends Dog { lives = 9; }
+interface Check<A> { readonly ok: (a: A) => boolean }
+interface Holder<A> { readonly check: Check<A> }
+interface Named<N, A> { readonly name: N; readonly ok: (a: A) => boolean }
+interface Cell<A> { readonly get: () => A; readonly set: (a: A) => void }
+interface Stream<A> { each(f: (a: A) => void): void; next(): Stream<A> }
+interface Folded<A> { fold(f: (a: A, b: A) => A): A }
+interface Box<A> { readonly get: () => A }
+class Secret<A> { constructor(private readonly secret: A) {} get(): A { return this.secret; } }
+/** @impl */ function make<A>(): Convert<Promise<A>, ${type}> { return null!; }
+export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
+    it.each([
+      ["Check<A>[]", "Check<Cat>[]", "Dog"],
+      ["Holder<A>", "Holder<Cat>", "Dog"],
+      ["Named<string, A>", "Named<string, Cat>", "Dog"],
+      ["Check<Check<A>>", "Check<Check<Dog>>", "Cat"],
+      ["Cell<A>", "{ readonly get: () => Dog }", "Cat"],
+      ["Stream<A>", "Stream<Dog>", "Cat"],
+      // TypeScript makes `A` a Dog for the call, and the promise of a Cat is one of a Dog.
+      ["Cell<A>", "Cell<Dog>", "Cat"],
+      ["[A, Check<A>]", "readonly [Dog, Check<Dog>]", "Cat"],
+      ["Promise<A>", "Promise<Dog>", "Cat"],
+      ["(a: A) => void", "(a: Cat) => void", "Dog"],
+      ["Map<string, A>", "ReadonlyMap<string, Dog>", "Cat"],
+      ["Record<string, A>", "{ readonly [name: string]: Dog }", "Cat"],
+      ["{ item: A }", "Record<string, Dog>", "Cat"],
+      ["Promise<A>", "Promise<Dog | string>", "Cat"],
+      ["Promise<A>", "PromiseLike<Dog>", "Cat"],
+      ["Folded<A>", "Folded<Dog | string>", "Cat"],
+      ["AsyncIterable<A>", "AsyncIterable<unknown>", "Dog"],
+      ["A[]", "object", "Dog"],
+      ["A & { tag: 1 }", "Dog", "Cat"],
+      ["(a: A) => void", "(a: Dog, b: string) => unknown", "Dog"],
+      ["(a: A, b: A) => void", "(...all: Cat[]) => void", "Dog"],
+      ["(...all: A[]) => void", "(a: Cat, b: Cat) => void", "Dog"],
+    ])("%s is a %s, from a %s", (type, place, from) => {
+      expect(allErrorsOf(made(type, place, from))).toBe("");
+    });
+    it.each([
+      ["Check<A>[]", "Check<Dog>[]", "Cat"],
+      ["Holder<A>", "Holder<Dog>", "Cat"],
+      ["Named<string, A>", "Named<string, Dog>", "Cat"],
+      ["Check<Check<A>>", "Check<Check<Cat>>", "Dog"],
+      // For the call, TypeScript makes `A` a Cat, which the promise doesn't have.
+      ["[A, Check<A>]", "readonly [Dog, Check<Cat>]", "Dog"],
+      ["Cell<A>", "Cell<Cat>", "Dog"],
+      ["Stream<A>", "Stream<Cat>", "Dog"],
+      ["Promise<A>", "Promise<Cat>", "Dog"],
+      ["(a: A) => void", "(a: Dog) => void", "Cat"],
+      ["Map<string, A>", "ReadonlyMap<string, Cat>", "Dog"],
+      ["Record<string, A>", "{ readonly [name: string]: Cat }", "Dog"],
+      ["{ item: A }", "Record<string, Cat>", "Dog"],
+      ["Promise<A>", "PromiseLike<Cat>", "Dog"],
+      ["Folded<A>", "Folded<Cat>", "Dog"],
+      ["Box<Box<A>>", "Cell<Cell<Cat>>", "Dog"],
+      ["(a: A, b: A) => void", "(a: Dog) => void", "Dog"],
+      ["(...all: A[]) => void", "(a: Dog, b: Dog) => void", "Cat"],
+      // An interface has no index signature, and a type whose members are all optional needs one.
+      ["Holder<A>", "Record<string, unknown>", "Dog"],
+      ["A[]", "Record<string, Dog>", "Dog"],
+      ["A[]", "{ name?: string }", "Dog"],
+      ["Box<A>", "new () => unknown", "Dog"],
+      ["(a: A) => void", "{ title?: string }", "Dog"],
+      ["Box<A> & { name: string }", "Record<string, unknown>", "Dog"],
+      ["A & { tag: 1 }", "Record<string, unknown>", "Dog"],
+      ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
+    ])("%s isn't a %s, from a %s", (type, place, from) => {
+      expect(allErrorsOf(made(type, place, from))).toMatch(NO_FIT);
+    });
+    const LISTED = `/** @impl */ function elements<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
+/** @impl */ function later<A>(): Convert<A[], Promise<A>> { return { convert: async (a) => a[0] }; }
+`;
+    it.each([
+      ["a callback that gives nothing", "[new Set([1])].forEach((s) => convert(s));"],
+      ["a parameter that takes an object", "new WeakSet<object>().add(convert(new Set([1])));"],
+      [
+        "an async function",
+        "async function f(): Promise<number | null> { return convert([1]); } f();",
+      ],
+    ])("in %s", (_, code) => {
+      expect(allErrorsOf(LISTED + code)).toBe("");
+    });
+    it.each([
+      [
+        "an async function that gives nothing",
+        "async function f(): Promise<void> { return convert(new Set([1])); } f();",
+      ],
+      [
+        "what an async function gives",
+        "async function f(): Promise<string> { return convert([1]); } f();",
+      ],
+      [
+        "what is awaited",
+        "async function f() { const s: string = await convert([1]); return s; } f();",
+      ],
+    ])("not for %s, if it is another type", (_, code) => {
+      expect(allErrorsOf(LISTED + code)).toMatch(NO_FIT);
+    });
+    it("of two, the one that can be it", () => {
+      const { out } =
+        resultOf(`/** @impl */ function pairs<A>(): Convert<Set<A>, Map<A, A>> { return { convert: (s) => new Map(s.entries()) }; }
+export const out: readonly number[] = convert(new Set([1]));`);
+      expect(out).toEqual([1]);
+    });
+  });
+  it("takes a value that has more than it needs", () => {
+    const main = (from: string) => `
+class Box<A> { constructor(readonly value: A) {} }
+class Marked<A> extends Box<A> { mark = true; }
+/** @typeclass */ interface Put<C, V> { put(c: C, v: V): number }
+function put<C, V>(c: C, v: V, P: Implicit<Put<C, V>> = implicit()): number { return P.put(c, v); }
+/** @impl */ function boxes<A>(): Put<Set<A>, Box<A>> { return { put: (s, b) => s.add(b.value).size }; }
+export const out = put(new Set([1]), ${from});`;
+    expect(resultOf(main("new Marked(2)")).out).toBe(2);
+    // TypeScript makes it a set of strings and numbers for the call.
+    expect(resultOf(main(`new Marked("a")`)).out).toBe(2);
+    expect(allErrorsOf(main("new Date()"))).toMatch(NO_FIT);
+  });
+  it("reads a head that names its typeclass by import()", () => {
+    expect(
+      errorsOf(`/** @impl */ export function sizes<A>(): import("./kinds.js").Convert<Map<A, A>, { size: number; of: A }> {
+  return { convert: (m) => ({ size: m.size, of: [...m.keys()][0] }) };
+}`)
+    ).toBe("");
   });
   it("is for a tuple also where its elements have names", () => {
     const { out } =
@@ -157,6 +371,38 @@ export const out = [summon<Eq<Id>>().equals(id, id), summon<Eq<Id>>().equals(id,
     expect(resultOf(main).out).toEqual([true, false]);
     expect(errorsOf(`${main} summon<Eq<1n | "a">>();`)).toContain("TS9001");
   });
+  it("can be object, and a branded string isn't one", () => {
+    const bounded = (bound: string) => `type UserId = string & { readonly __id: true };
+/** @impl */ function own<S extends ${bound}>(): Eq<S> { return ${SAME}; }
+export const out = summon<Eq<UserId>>();`;
+    for (const bound of ["object", "Record<string, unknown>"]) {
+      expect(resultOf(bounded(bound)).code).toMatch(/out = .*\beqString\b/);
+    }
+    for (const bound of ["{ readonly __id: true }", "UserId"]) {
+      expect(resultOf(bounded(bound)).code).toMatch(/out = .*\bown\b/);
+    }
+  });
+  it("can be an enum, and a number isn't one", () => {
+    const main = `enum Color { Red, Blue }
+/** @typeclass */ interface Tag<A> { tag(a: A): string }
+/** @impl */ function color<S extends Color>(): Tag<S> { return { tag: (c) => Color[c] }; }
+export const out = summon<Tag<Color.Blue>>().tag(Color.Blue);`;
+    expect(resultOf(main).out).toBe("Blue");
+    expect(errorsOf(`${main} summon<Tag<number>>();`)).toContain("TS9001");
+  });
+  it.each([
+    ["object", "UserId"],
+    ["object", "UserId | Date"],
+    ["Color", "number"],
+  ])("can be %s, and a T extends %s isn't one", (bound, type) => {
+    const main = `enum Color { Red, Blue }
+type UserId = string & { readonly __id: true };
+/** @typeclass */ interface Tag<A> { tag(a: A): string }
+/** @impl */ function own<S extends ${bound}>(): Tag<S> { return { tag: () => "own" }; }
+export function tag<T extends ${type}>(t: T): string { return summon<Tag<T>>().tag(t); }
+export const all = Color;`;
+    expect(errorsOf(main)).toContain("TS9001");
+  });
   it("isn't for a type outside it, or one that nothing says", () => {
     expect(errorsOf("summon<Schema<Date, string>>();")).toContain("TS9001");
     expect(errorsOf("summon<Schema<Str | undefined, string>>();")).toContain("TS9001");
@@ -185,10 +431,8 @@ export const out = name(new Str());`);
     const main = `import "./own.js";
 /** @impl */ function near<S extends Kind<unknown>>(): Schema<S, Out<S>> { return { parse: null!, by: "near" }; }
 export const out = by(new ${made});`;
-    const all = { ...files(main), "own.ts": `${HEAD}/** @impl */ export ${own}` };
-    const transformed = transformAll(all);
-    expect(transformErrors(transformed)).toEqual({});
-    expect(run(transformed.code, "main.ts", values).out).toBe("own");
+    const others = { "own.ts": `${HEAD}/** @impl */ export ${own}` };
+    expect(resultOf(main, others).out).toBe("own");
   });
   it.each([
     ["narrower than the type", `S extends "s" | "m"`, `"s"`, "bounded"],
@@ -201,6 +445,74 @@ type UserId = Id & { readonly __user: true };
 /** @impl */ function bounded<${bound}>(): Eq<S> { return ${SAME}; }
 export const out = summon<Eq<${goal}>>();`);
     expect(code).toMatch(new RegExp(`out = .*\\b${used}\\b`));
+  });
+  it.each([
+    [
+      "a class without members of its own",
+      "S extends NotFound",
+      "S extends HttpError",
+      "new NotFound()",
+    ],
+    ["an enum, against number", "S extends Color", "S extends number", "Color.Red"],
+    [
+      "a type argument, against any",
+      "S extends List<string>",
+      "S extends List<any>",
+      "new List(new Str())",
+    ],
+    [
+      "a function, against one that takes any",
+      "S extends (name: string) => string",
+      "S extends (...all: any[]) => any",
+      "(name: string) => name",
+    ],
+    ["a member, against any", "S extends { a: string }", "S extends { a: any }", '{ a: "x" }'],
+    [
+      "one of an enum, against the enum",
+      "S extends Color.Red",
+      "S extends Color",
+      "Color.Red as Color.Red",
+    ],
+  ])("comes after a narrower one: %s", (_, narrow, wide, value) => {
+    const shared = `export class HttpError extends Error { status = 0; }
+export class NotFound extends HttpError {}
+export enum Color { Red, Blue }
+/** @typeclass */ export interface Tag<A> { tag(a: A): string }`;
+    const names = `import { Color, HttpError, NotFound, type Tag } from "./shared.js";
+export const some = [Color, HttpError, NotFound];`;
+    const main = `import "./narrow.js";
+${names}
+function tag<A>(a: A, T: Implicit<Tag<A>> = implicit()): string { return T.tag(a); }
+/** @impl */ function near<${wide}>(): Tag<S> { return { tag: () => "wide" }; }
+export const out = tag(${value});`;
+    const others = {
+      "shared.ts": shared,
+      "narrow.ts": `${HEAD}${names}
+/** @impl */ export function far<${narrow}>(): Tag<S> { return { tag: () => "narrow" }; }`,
+    };
+    expect(resultOf(main, others).out).toBe("narrow");
+  });
+  it("comes before one for the enum, where it is for one of its members", () => {
+    const { code } = resultOf(`enum Color { Red, Blue }
+/** @impl */ const color: Eq<Color> = ${SAME};
+/** @impl */ function red<S extends Color.Red>(): Eq<S> { return ${SAME}; }
+export const out = [summon<Eq<Color.Red>>(), summon<Eq<Color.Blue>>()];`);
+    expect(code).toMatch(/out = .*\bred\b.*\bcolor\b/);
+  });
+  it("is an error where three each beat the next, by an any in each", () => {
+    const main = `/** @impl */ function a<S extends { p: "a"; q: string; r: any }>(): Eq<S> { return ${SAME}; }
+/** @impl */ function b<S extends { p: string; q: any; r: "a" }>(): Eq<S> { return ${SAME}; }
+/** @impl */ function c<S extends { p: any; q: "a"; r: string }>(): Eq<S> { return ${SAME}; }
+class All { p = "a" as const; q = "a" as const; r = "a" as const; }
+summon<Eq<All>>();`;
+    expect(errorsOf(main)).toMatch(/TS9052/);
+    expect(errorsOf(main)).not.toContain("TS9999");
+  });
+  it("that has no tag is named where there is no instance", () => {
+    const main = `class Id { constructor(readonly id: number) {} }
+export function named<S extends Id>(): Schema<S, string> { return null!; }
+summon<Schema<Id, string>>();`;
+    expect(errorsOf(main)).toMatch(/named.*@impl/);
   });
   it("that takes as much as an instance for a wider type is decided by which is nearer", () => {
     const { code } =
@@ -222,10 +534,8 @@ by(new Str());`;
     expect(errorsOf(main)).toContain("TS9052");
   });
   it("takes what it needs", () => {
-    const { out } = resultOf(`class Id { constructor(readonly id: number) {} }
-/** @impl */ function eqId<S extends Id>(): Eq<S> { return { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id }; }
-/** @impl */ function shy<S extends Id>(E: Eq<S>): Convert<S, boolean> { return { convert: (a) => E.equals(a, a) }; }
-class User extends Id {}
+    const { out } =
+      resultOf(`${ID}/** @impl */ function shy<S extends Id>(E: Eq<S>): Convert<S, boolean> { return { convert: (a) => E.equals(a, a) }; }
 const yes: boolean = convert(new User(1));
 export const out = [yes, summon<Eq<User[]>>().equals([new User(1)], [new User(1)])];`);
     expect(out).toEqual([true, true]);
@@ -233,10 +543,7 @@ export const out = [yes, summon<Eq<User[]>>().equals([new User(1)], [new User(1)
   it("serves the fields of a derive, and methods", () => {
     const { out } = resultOf(`import { derive } from "typesugar";
 import "@typesugar/std/syntax/eq";
-class Id { constructor(readonly id: number) {} }
-/** @impl */ function eqId<S extends Id>(): Eq<S> { return { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id }; }
-class User extends Id {}
-/** @derive(Eq) */ interface Post { by: User }
+${ID}/** @derive(Eq) */ interface Post { by: User }
 const [a, b] = [new User(1), new User(1)];
 export const out = [summon<Eq<Post>>().equals({ by: a }, { by: b }), a.equals(b)];`);
     expect(out).toEqual([true, true]);
@@ -250,9 +557,13 @@ export const out = [summon<Eq<Post>>().equals({ by: a }, { by: b }), a.equals(b)
     [" extends {}", "an instance for every S that extends {} would"],
     [" extends Object", "an instance for every S that extends Object would"],
     [" extends any", "an instance for every S that extends any would"],
+    [" extends Loose", "an instance for every S that extends Loose would"],
+    [" extends (any)", "an instance for every S that extends (any) would"],
+    [" extends { next: S }", "S extends { next: S }, which is made from the parameter itself"],
     [" extends string | null", "string | null includes null or undefined"],
   ])("needs a bound that says something: S%s", (bound, why) => {
-    const main = `/** @impl */ function every<S${bound}>(): Eq<S> { return ${SAME}; }`;
+    const main = `type Loose = any;
+/** @impl */ function every<S${bound}>(): Eq<S> { return ${SAME}; }`;
     expect(errorsOf(main)).toContain(`[TS9012] This @impl tag can't work: ${why}`);
   });
 });

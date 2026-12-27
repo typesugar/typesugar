@@ -199,11 +199,17 @@ const links = new Links(new Map([[1, [2]]]));
 nodeList(links).map((n) => n + 1); // number[]: TypeScript checks nodeList(links, linksGraph)
 ```
 
-So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in a callback `(n) => …` `n` is a `number`. Give the function's parameters in any order.
+So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in a callback `(n) => …` `n` is a `number`. The parameters can be in any order.
 
 An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
 
-An editor without typesugar shows `unknown` for such a type, and so does [TS9015](/errors/TS9015) where typesugar can't write the instance into the call. Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
+An editor without typesugar's plugin shows `unknown` for such a type: `nodeList(links)` is an `unknown[]` there. Pass the instance by hand, and it shows the right types too:
+
+```typescript
+nodeList(links, linksGraph).map((n) => n + 1); // number[] in every editor
+```
+
+Where typesugar itself can't write the instance into the call, the type stays `unknown` as well, and you get a warning, [TS9015](/errors/TS9015). Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 
@@ -344,6 +350,8 @@ export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
 }
 ```
 
+The other types have to agree with the first, as far as TypeScript would take one for the other. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`: that is TS9001.
+
 **For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
 ```typescript
@@ -353,9 +361,11 @@ export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
 }
 ```
 
-The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. A value of type `any` or `never` meets no bound.
+The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
 
 An instance for a bound covers its types, as `Eq<string>` covers `"a"`. So one for the type itself comes before it, and a narrower bound comes before a wider one. A bound can also be narrower than the type of another instance: for a `UserId`, which is a string, `S extends UserId` comes before `Eq<string>`.
+
+A bound is met by what a type has, as everywhere in TypeScript, not by its class. If `class NotFound extends HttpError {}` adds no members, an instance for `S extends NotFound` also serves an `HttpError`. A private member or a brand keeps others out. TypeScript is laxer in two places where typesugar isn't: a branded string doesn't meet `S extends object`, and a plain `number` doesn't meet an enum.
 
 Another instance can't ask for one of several types yet: `K` of a `Map<K, V>` can need an `Eq<K>`, but not a `Lookup<…>`.
 

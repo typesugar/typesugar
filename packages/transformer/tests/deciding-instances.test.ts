@@ -5,8 +5,17 @@
  */
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
+import * as path from "node:path";
+import { transformCode } from "@typesugar/transformer-core";
 import { CLI_TIMEOUT } from "./cli-project.js";
-import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
+import {
+  createProgram,
+  ROOT,
+  run,
+  transformAll,
+  transformErrors,
+  typecheck,
+} from "./external-types-harness.js";
 
 const GL = `import "typesugar/required";
 import { type Eq, implicit } from "typesugar";
@@ -191,7 +200,9 @@ describe("an argument of another type than the instance has", () => {
       () => {
         const errors = errorsOf(main);
         expect(errors).toHaveLength(1);
-        expect(errors[0]).toContain(`This call passes \`${said}\` where \`linksGraph\` has`);
+        expect(errors[0]).toContain(
+          `An argument of this call has \`${said}\` where \`linksGraph\` has`
+        );
       },
       CLI_TIMEOUT
     );
@@ -238,6 +249,38 @@ export const out: number = runTo(new Old()).getTime();`;
   );
 });
 
+describe("a type with a default that is worked out", () => {
+  const SCHEMA = `import { implicit, type Implicit } from "typesugar";
+/** @typeclass */ export interface Schema<S, A> { parse(schema: S, data: unknown): A }
+export interface Standard<A> { readonly "~types"?: { readonly output: A }; validate(data: unknown): A }
+export type Output<S> = S extends Standard<infer A> ? A : S extends (data: unknown) => data is infer A ? A : unknown;
+/** @impl */ export function standard<S extends Standard<unknown>>(): Schema<S, Output<S>> { return { parse: (s, d) => s.validate(d) as Output<S> }; }
+/** @impl */ export function guard<S extends (data: unknown) => data is unknown>(): Schema<S, Output<S>> { return { parse: (s, d) => { if (s(d)) return d as Output<S>; throw d; } }; }
+export function parse<S, A = Output<S>>(schema: S, data: unknown, how: Implicit<Schema<S, A>> = implicit()): NoInfer<A> { return how.parse(schema, data); }
+`;
+  const USE = `import { type Output, parse, type Schema, type Standard } from "./schema.js";
+class OneOf<A> { constructor(readonly all: readonly A[]) {} }
+/** @impl */ function oneOf<A>(): Schema<OneOf<A>, A> { return { parse: (s, d) => { for (const a of s.all) if (a === d) return a; throw d; } }; }
+const size = new OneOf(["s", "m"] as const);
+const text: Standard<string> = { validate: (d) => "" + d };
+const isNumber = (d: unknown): d is number => typeof d === "number";
+`;
+  const read = (main: string) => transformAll({ "schema.ts": SCHEMA, "main.ts": USE + main });
+  it("is what the instance says, also where the default is unknown", () => {
+    const t = read(`const one = parse(size, "s");
+const exact: "s" | "m" = one;
+const wide: string = parse(size, "m");
+export const out = [exact, wide, parse(text, 1).length, parse(isNumber, 2).toFixed(1), parse(size, "m").toUpperCase()];`);
+    expect(transformErrors(t)).toEqual({});
+    expect(typecheck(t.code)).toEqual([]);
+    expect(run(t.code, "main.ts").out).toEqual(["s", "m", 1, "2.0", "M"]);
+  });
+  it("isn't another type than that", () => {
+    const { code } = read(`export const out: "l" = parse(size, "s");`);
+    expect(typecheck(code).join()).toContain(`'"s" | "m"' is not assignable to type '"l"'`);
+  });
+});
+
 describe("the order in which the calls get their instances doesn't matter", () => {
   it(
     "a better match that only a later round can see",
@@ -268,6 +311,20 @@ describe("a type that stays unknown", () => {
       expect(transformed.diagnostics["main.ts"].join()).toContain(
         "`syncRuns` says a type of this call"
       );
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "is reported for a program that is made without the instances, as ts-patch's tsc does",
+    () => {
+      const sources = files("export const out = nodeList(links);");
+      const program = createProgram(sources);
+      const fileName = path.join(ROOT, "main.ts");
+      const { code, diagnostics } = transformCode(sources["main.ts"], { fileName, program });
+      expect(diagnostics.map((d) => d.message).join()).toContain(
+        "`linksGraph` says a type of this call"
+      );
+      expect(code).toContain("nodeList(links, linksGraph)");
     },
     CLI_TIMEOUT
   );
