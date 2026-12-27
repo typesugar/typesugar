@@ -531,6 +531,34 @@ describe("a linked package that only an installed one imports", () => {
     install("1.0.0", ONE);
     expectNoticed(p, () => install("1.0.1", TWO));
   });
+
+  it("is imported from other types while a process runs: one new Program, not one for each file", () => {
+    const p = linked();
+    p.write("../mid/i.d.ts", ONE);
+    p.write("node_modules/dep/two.d.ts", `export * from "mid";\n${TWO}`);
+    const files = ["main.ts", "second.ts", "third.ts"];
+    for (const file of files) p.write(`src/${file}`, eqOfDep()["src/main.ts"]);
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expandAll = () => {
+      const programs = new Set();
+      const codes = files.map((file) => {
+        const { code } = pipeline.transform(path.join(p.dir, "src", file));
+        programs.add(pipeline.getProgram());
+        return code;
+      });
+      return { codes: new Set(codes), programs: programs.size };
+    };
+    const nameTypes = (types: string) => {
+      p.write("node_modules/dep/package.json", { name: "dep", version: "1.0.0", types });
+      return expandAll();
+    };
+    const one = expandAll();
+    expect(one.programs).toBe(1);
+    const two = nameTypes("two.d.ts");
+    expect(two.programs).toBe(1);
+    expect(two.codes).not.toEqual(one.codes);
+    expect(nameTypes("i.d.ts")).toEqual(one);
+  });
 });
 
 it("an install while a process runs makes one new Program, not one for each file", () => {

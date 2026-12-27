@@ -2798,6 +2798,12 @@ export class TransformationPipeline {
     return result;
   }
 
+  /**
+   * The hashes of package manifests and install lists that the Program was last dropped for. The one
+   * since then has them, whatever the record of a file says that hasn't been expanded again yet.
+   */
+  private readonly upgrades = new Map<string, string | undefined>();
+
   /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
   private dropOldProgram(fileName: string, now: CurrentState): void {
     if (!this.held) return;
@@ -2806,13 +2812,14 @@ export class TransformationPipeline {
     const dependencies = record?.dependencies ?? {};
     const ofWholeProject = record?.projectTexts !== undefined;
     const { forAll, installed, texts } = now.project(ofWholeProject);
-    const isOtherSetup =
-      key !== now.key ||
-      project.installed !== installed ||
-      Object.entries(dependencies).some(
-        ([dep, hash]) =>
-          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
-      );
+    let isOtherSetup = key !== now.key || project.installed !== installed;
+    for (const [dep, was] of Object.entries(dependencies)) {
+      if (!isManifest(dep) && !isInstallList(dep)) continue;
+      const is = this.currentDependencyHash(dep, was);
+      if (is === (this.upgrades.has(dep) ? this.upgrades.get(dep) : was)) continue;
+      this.upgrades.set(dep, is);
+      isOtherSetup = true;
+    }
     // Nobody may have reported an edit of these with invalidate().
     const isOldText =
       (ofWholeProject && project.texts !== texts) ||
