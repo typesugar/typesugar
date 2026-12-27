@@ -17,8 +17,8 @@
  * `ts.Program`, so watch/LSP rebuilds invalidate naturally), exactly like the
  * typeclass op-index. This can only see providers whose declaration files are
  * REACHABLE in the program — a package nothing imports is invisible, which is
- * why the hint keeps a small static fallback table for the well-known brands
- * (see KNOWN_DO_INSTANCE_MODULES): the split-package case (the `Effect` TYPE
+ * why the hint keeps a small table by the package that declares the type
+ * (std's DO_INSTANCE_MODULES): the split-package case (the `Effect` TYPE
  * comes from `effect`, the instances from `@typesugar/effect`) means a file
  * can reference the brand without anything pulling the provider's `.d.ts`
  * into the program.

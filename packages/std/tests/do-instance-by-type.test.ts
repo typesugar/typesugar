@@ -41,13 +41,23 @@ declare function err<E>(e: E): Err<never, E>;
 declare const flatMapResult: unknown;
 `;
 
-function expand(body: string) {
-  const result = transformShared(RESULT + body);
+/** Expand `source` beside `files`, by the path they are imported from. */
+function expandSource(source: string, files: Record<string, string> = {}) {
+  const result = transformShared(source, {
+    files: Object.fromEntries(
+      Object.entries(files).map(([name, text]) => [path.resolve(`${name}.ts`), text])
+    ),
+  });
   return {
     errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
     code: result.code,
   };
 }
+
+const expandWith = (files: Record<string, string>, body: string) =>
+  expandSource(`import "@typesugar/std/syntax/do";\n${body}`, files);
+
+const expand = (body: string) => expandSource(RESULT + body);
 
 describe("do-notation resolves a FlatMap instance by the bind's type", () => {
   it("a bind typed as the instance's own type (control)", () => {
@@ -108,18 +118,8 @@ export interface ${name}LookupF { readonly __kind__: unknown; readonly _: Option
 export declare const flatMap${name}: { flatMap: Function; map: Function };
 `;
 
-function expandWithLibraries(body: string) {
-  const result = transformShared(`import "@typesugar/std/syntax/do";\n${body}`, {
-    files: {
-      [path.resolve("__lib_a.ts")]: library("A"),
-      [path.resolve("__lib_b.ts")]: library("B"),
-    },
-  });
-  return {
-    errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
-    code: result.code,
-  };
-}
+const expandWithLibraries = (body: string) =>
+  expandWith({ __lib_a: library("A"), __lib_b: library("B") }, body);
 
 describe("an instance for a type function", () => {
   it("serves the type it makes, and each member of it, whatever the function is called", () => {
@@ -162,18 +162,6 @@ const a = seq: { x << some(1); } yield: x;`
 });
 
 describe("an instance of the brand's name", () => {
-  /** Expand `body` beside `files`, by the path they are imported from. */
-  function expandWith(files: Record<string, string>, body: string) {
-    const result = transformShared(`import "@typesugar/std/syntax/do";\n${body}`, {
-      files: Object.fromEntries(
-        Object.entries(files).map(([name, text]) => [path.resolve(`${name}.ts`), text])
-      ),
-    });
-    return {
-      errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
-      code: result.code,
-    };
-  }
   const instance = (name: string, forType: string, tc = "FlatMap") => `
 /**
  * @impl import("@typesugar/std").${tc}<${forType}>
@@ -251,6 +239,18 @@ const b = seq: { x << new Other(1); } yield: x;`
     expect(errors).toEqual([]);
     expect(code).toContain("flatMapList.map(one(1)");
     expect(code).toContain("flatMaplibStream.map(new Other(1)");
+  });
+
+  it("serves a union that is printed with the brand first, and has a member it isn't for", () => {
+    const { errors, code } = expandWith(
+      { __task: lib("Task", "libTask") },
+      `import { Task } from "./__task";
+class Retried<A> extends Task<A> { readonly times = 1; }
+declare const t: Task<number> | Retried<number>;
+const a = seq: { x << t; } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("flatMaplibTask.map(t");
   });
 
   it("is chosen by the type in a parallel group of seq: too", () => {

@@ -241,9 +241,6 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
     if (!scoped) {
-      // Provider-declared activation module (program-wide @do-instance-module
-      // index) first; the static table is the fallback for providers whose
-      // declaration files are unreachable in this program.
       const knownModule = doInstanceModuleFor(ctx, typeConstructorName, bindType);
       ctx
         .diagnostic(TS9225)
@@ -358,6 +355,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         tail,
         methods,
         typeConstructorName,
+        bindType,
         doMeta,
         true
       );
@@ -365,7 +363,15 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     }
 
     // Build the chain
-    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, doMeta);
+    const result = buildChain(
+      ctx,
+      steps,
+      returnExpr,
+      methods,
+      typeConstructorName,
+      bindType,
+      doMeta
+    );
 
     return checked(result, returnExpr);
   },
@@ -575,6 +581,7 @@ function buildChain(
   returnExpr: ts.Expression,
   methods: MethodNames,
   typeConstructor: string,
+  bindType: ts.Type | undefined,
   doMeta: DoNotationMeta,
   returnIsEffect = false
 ): ts.Expression {
@@ -646,8 +653,8 @@ function buildChain(
           STD_PAR_COMBINE,
           typeConstructor,
           undefined,
-          bindSteps[0]?.effect,
-          bindSteps[0] && bindTypeOf(bindSteps[0].effect, ctx.typeChecker)
+          bindSteps[0].effect,
+          bindType
         );
         // Ambiguous (reported): the generic chain below, not the std fallback.
         const parScoped = isAmbiguousDoNotationInstance(parFound)

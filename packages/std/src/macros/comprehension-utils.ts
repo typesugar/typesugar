@@ -699,40 +699,29 @@ function moduleResolves(ctx: MacroContext, specifier: ts.StringLiteral): boolean
 }
 
 /**
- * FALLBACK table for the TS9225 help text — consulted only when the
- * provider-declared `@do-instance-module` index (PEP-052 Wave 4,
- * `getDoInstanceModule`) finds nothing. The index is authoritative when the
- * provider's declaration files are reachable in the program; this table
- * covers the case it cannot, in principle: the brand's TYPE may come from a
- * different package than its instances (`Effect` from `effect`,
- * `flatMapEffect` from `@typesugar/effect`), so a file can reference the
- * brand while nothing pulls the provider's `.d.ts` into the program.
- * Every entry must point at a module that actually exports a
- * scanner-visible (`@impl`-tagged and `@do-instance-module`-tagged) instance
- * for the brand — a hint that recommends an import which doesn't fix the
- * error is worse than the generic message.
+ * The module with the do-notation instances for a package's types, for the
+ * TS9225 help text. `@do-instance-module` tags say it too, but only when the
+ * instances' declaration files are in the program, and `effect`'s types come
+ * without those of `@typesugar/effect`.
+ *
+ * Keyed by the package that declares the type: `effect` and `@typesugar/fp`
+ * both have an `Option`. Every module here must export a tagged instance for
+ * the package's types, or the help recommends an import that fixes nothing.
  */
-export const KNOWN_DO_INSTANCE_MODULES: Record<string, string> = {
-  Effect: "@typesugar/effect/syntax/do",
-  Option: "@typesugar/fp",
-  Either: "@typesugar/fp",
-  List: "@typesugar/fp",
-  IO: "@typesugar/fp",
+const DO_INSTANCE_MODULES: Record<string, string> = {
+  effect: "@typesugar/effect/syntax/do",
+  "@typesugar/fp": "@typesugar/fp",
 };
 
-/**
- * The module to import for a do-notation instance for a bind of `type`. The
- * package that declares the type goes first: Effect's `Option` and fp's have
- * one name and an instance each.
- */
+/** The module to import for a do-notation instance for a bind of `type`. */
 export function doInstanceModuleFor(
   ctx: MacroContext,
   brand: string,
   type: ts.Type | undefined
 ): string | undefined {
   const symbol = type && (type.aliasSymbol ?? type.getSymbol());
-  if (symbol && typeclassModuleOf(symbol) === "effect") return KNOWN_DO_INSTANCE_MODULES.Effect;
-  return getDoInstanceModule(ctx.program, brand) ?? KNOWN_DO_INSTANCE_MODULES[brand];
+  const home = symbol && typeclassModuleOf(symbol);
+  return (home && DO_INSTANCE_MODULES[home]) ?? getDoInstanceModule(ctx.program, brand);
 }
 
 /**
@@ -757,8 +746,8 @@ const STD_DO_MODULE = "@typesugar/std/syntax/do";
  * brand. Otherwise (a non-exported local of the imported module, which the
  * resolver also accepts), from its activation module:
  * std's do marker for std's own, otherwise the provider's
- * `@do-instance-module` or the static table. An instance declared in this
- * file (no `modulePath`) is already in scope and is left alone.
+ * `@do-instance-module`. An instance declared in this file (no `modulePath`)
+ * is already in scope and is left alone.
  */
 export function importSelfReceiver(
   ctx: MacroContext,
@@ -770,7 +759,7 @@ export function importSelfReceiver(
   const isStd = STD_SELF_RECEIVER_INSTANCES.has(scoped.exportName);
   if (!scoped.modulePath && !isStd) return doMeta;
   const from =
-    scoped.specifier ?? (isStd ? STD_DO_MODULE : doInstanceModuleFor(ctx, brand, undefined));
+    scoped.specifier ?? (isStd ? STD_DO_MODULE : getDoInstanceModule(ctx.program, brand));
   if (!from) return doMeta;
   const receiverId = ctx.ensureImport(scoped.exportName, from);
   return { ...doMeta, receiver: receiverId.text };
