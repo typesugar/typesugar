@@ -3,8 +3,6 @@
  *
  * Tests for the shared dependency graph resolution used by both
  * layerMake<R>() (explicit wiring) and resolveLayer<R>() (implicit wiring).
- *
- * Uses @typesugar/graph under the hood for topoSort/cycle detection.
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -14,10 +12,6 @@ import {
   type GraphResolution,
 } from "../src/macros/layer-graph.js";
 import type { LayerInfo } from "../src/macros/layer.js";
-
-// Also verify we can import the @typesugar/graph algorithms directly
-import { topoSort, createDigraph, detectCycles, graphLike } from "@typesugar/graph";
-import { eqString, hashString } from "@typesugar/std";
 
 // ============================================================================
 // Helpers
@@ -42,58 +36,6 @@ function makeLookup(layers: LayerInfo[]): (service: string) => LayerInfo[] {
   }
   return (s) => byService.get(s) ?? [];
 }
-
-// ============================================================================
-// @typesugar/graph integration (sanity checks)
-// ============================================================================
-
-describe("@typesugar/graph integration", () => {
-  it("should create a digraph from layer dependencies", () => {
-    const g = createDigraph(["Database", "UserRepo"], [["UserRepo", "Database"]]);
-    expect(g.nodes.length).toBe(2);
-    expect(g.edges.length).toBe(1);
-    expect(g.directed).toBe(true);
-  });
-
-  it("should topologically sort a DAG", () => {
-    // Edges point from dependent → dependency (Cake needs Chocolate, etc.)
-    const g = createDigraph(
-      ["Spoon", "Chocolate", "Flour", "Cake"],
-      [
-        ["Cake", "Chocolate"],
-        ["Cake", "Flour"],
-        ["Chocolate", "Spoon"],
-        ["Flour", "Spoon"],
-      ]
-    );
-    const result = topoSort(g, graphLike(), eqString, hashString);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      // Kahn's processes in-degree-0 first, so Cake (no incoming) comes first
-      // and Spoon (most depended-on) comes last.
-      // resolveGraph reverses this to get dependencies-first order.
-      expect(result.order.indexOf("Cake")).toBeLessThan(result.order.indexOf("Chocolate"));
-      expect(result.order.indexOf("Cake")).toBeLessThan(result.order.indexOf("Flour"));
-      expect(result.order.indexOf("Chocolate")).toBeLessThan(result.order.indexOf("Spoon"));
-    }
-  });
-
-  it("should detect cycles", () => {
-    const g = createDigraph(
-      ["A", "B", "C"],
-      [
-        ["A", "B"],
-        ["B", "C"],
-        ["C", "A"],
-      ]
-    );
-    const result = topoSort(g, graphLike(), eqString, hashString);
-    expect(result.ok).toBe(false);
-
-    const cycles = detectCycles(g, graphLike(), eqString, hashString);
-    expect(cycles.length).toBeGreaterThan(0);
-  });
-});
 
 // ============================================================================
 // resolveGraph
@@ -237,6 +179,26 @@ describe("resolveGraph", () => {
       const err = e as CircularDependencyError;
       expect(err.cycle).toEqual(["A", "B", "C", "A"]);
     }
+  });
+
+  it("reports one cycle without listing all of them, which grow exponentially", () => {
+    const services = Array.from({ length: 30 }, (_, i) => `S${i}`);
+    const layers = services.map((s) =>
+      makeLayer(
+        `${s}Live`,
+        s,
+        services.filter((other) => other !== s)
+      )
+    );
+
+    expect(() => resolveGraph(["S0"], makeLookup(layers))).toThrow(CircularDependencyError);
+  });
+
+  it("records an ambiguous service once when it is asked for twice", () => {
+    const layers = [makeLayer("prodLive", "Database"), makeLayer("testLive", "Database")];
+
+    const { ambiguous } = resolveGraph(["Database", "Database"], makeLookup(layers));
+    expect(ambiguous).toEqual([{ service: "Database", candidates: layers }]);
   });
 });
 

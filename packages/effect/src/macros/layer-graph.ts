@@ -89,12 +89,10 @@ export function resolveGraph(
   const selectedLayers = new Map<string, LayerInfo | null>();
   const ambiguous: { service: string; candidates: LayerInfo[] }[] = [];
   const allRequired = new Set(requiredServices);
-  const queue = [...requiredServices];
+  const queue = [...allRequired];
 
   while (queue.length > 0) {
     const service = queue.shift()!;
-    if (selectedLayers.has(service)) continue;
-
     const candidates = findLayersForService(service);
     if (candidates.length === 0) {
       selectedLayers.set(service, null);
@@ -140,19 +138,6 @@ export function resolveGraph(
   // An edge goes from a layer to what it needs, which has to come first.
   const sorted = result.order.reverse();
 
-  // Add any services that are required but have no layer (missing)
-  // so callers can report them. An ambiguous service is not missing.
-  const ambiguousServices = new Set(ambiguous.map((a) => a.service));
-  for (const service of allRequired) {
-    if (ambiguousServices.has(service)) continue;
-    if (!sorted.includes(service)) {
-      sorted.push(service);
-      if (!missing.includes(service)) {
-        missing.push(service);
-      }
-    }
-  }
-
   const unused: LayerInfo[] = [];
   if (allAvailableLayers) {
     const usedNames = new Set(resolvedLayers.map((l) => l.name));
@@ -185,10 +170,6 @@ export function resolveGraph(
  * reference, so a layer that provides several of the services is emitted once,
  * at the first of them: every entry of the layer lists all its requirements,
  * so they are already built there.
- *
- * (Previously this emitted `Layer.merge(l1, l2, l3, ...)`, but Effect 3's
- * `Layer.merge` takes exactly two layers — the rest were silently dropped —
- * and each dependency was provided "raw", leaking its own requirements.)
  */
 export function generateLayerComposition(
   ctx: MacroContext,
