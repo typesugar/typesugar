@@ -2892,14 +2892,35 @@ export class TransformationPipeline {
   getCacheKey(): string {
     const { key, project } = this.now();
     const { forAll, installed } = this.withProjectConfig(() => project());
-    // Where each leads now, not whether that has changed: the Program may have been made again since the
-    // host last asked, for one file only.
-    const imports = this.behindAll().imports.map(([file, spec, , mode]) => [
-      file,
-      spec,
-      this.leadsTo(file, spec, mode),
-    ]);
-    return `${key}-${forAll}-${installed}-${shortHash(JSON.stringify(imports))}`;
+    return `${key}-${forAll}-${installed}-${this.countArrivals()}`;
+  }
+
+  /** The imports that gave no types in the last Program (`of`), and where they led when last asked. */
+  private untyped: Record<"of" | "now", readonly ResolvedImport[]> = { of: [], now: [] };
+  private arrivals = 0;
+
+  /**
+   * How often an import that gave no types has come to lead elsewhere between two calls. While there
+   * is no Program, as after an edit, those of the last one are asked about. It only goes up: a new
+   * Program made for one file has the package that arrived, and the other files still rest on it.
+   */
+  private countArrivals(): number {
+    const latest = this.program ? this.untypedImports(this.program).all : this.untyped.of;
+    const led = new Map<string, string | null>();
+    let isMoved = false;
+    const lookAgain = (imports: readonly ResolvedImport[]): ResolvedImport[] =>
+      imports.map(([file, spec, to, mode]) => {
+        const place = placeOf(file, spec, mode);
+        let now = led.get(place);
+        if (now === undefined) led.set(place, (now = this.leadsTo(file, spec, mode)));
+        if (now !== to) isMoved = true;
+        return [file, spec, now, mode];
+      });
+    let now = lookAgain(this.untyped.now);
+    if (latest !== this.untyped.of) now = lookAgain(latest);
+    if (isMoved) this.arrivals++;
+    this.untyped = { of: latest, now };
+    return this.arrivals;
   }
 
   /**
@@ -3215,7 +3236,7 @@ export class TransformationPipeline {
   /**
    * What every file depends on, though no import of its own leads there: the
    * project's files that declare something for all with what these import, and
-   * the packages that do, and the {@link untypedImports}. Found once per Program.
+   * the packages that do, and the {@link untypedImports} of packages. Found once per Program.
    */
   private behindAll(): Behind {
     const { program } = this;
@@ -3230,32 +3251,41 @@ export class TransformationPipeline {
       const imports = own
         .flatMap((f) => this.importsOf(f))
         .filter(([, , to]) => to !== null && !isInstalled(to));
-      imports.push(...this.untypedImports(program));
       const files = new Set([...own, ...installed]);
-      behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
+      const { ofPackages } = this.untypedImports(program);
+      found = { files, imports: [...this.thatCanMove(imports), ...ofPackages] };
+      behindAllOf.set(program, found);
     }
     return found;
   }
 
   /**
    * The imports that give no types: the package they name, or its types, may be installed later.
-   * Those of linked packages, and of installed ones that no package manager's list has: every file
-   * may rest on what a package gets from another. And where the project has no list either, its own
-   * imports of packages.
+   * `ofPackages`: those of linked packages, and of installed ones that no package manager's list has.
+   * Every file may rest on what a package gets from another. `all` has the project's own imports of
+   * packages too, where the project has no list either: a file's record has its own, but a host that
+   * keeps results asks only for the key. Found once per Program.
    */
-  private untypedImports(program: ts.Program): ResolvedImport[] {
-    const unlisted = this.unlistedPackages();
-    const { own, others } = this.filesByOwner(program);
-    const isListed = installListsFor([this.projectFolder()]).length > 0;
-    const imports = [
-      ...others
-        .filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? ""))
-        .flatMap((f) => this.importsOf(f)),
-      ...(isListed ? [] : own)
-        .flatMap((f) => this.importsOf(f))
-        .filter(([, spec]) => !ts.isExternalModuleNameRelative(spec)),
-    ];
-    return imports.filter(([, spec, to]) => givesNoTypes(to) && !this.ambientModules().has(spec));
+  private untypedImports(program: ts.Program): UntypedImports {
+    let found = untypedIn.get(program);
+    if (!found) {
+      const unlisted = this.unlistedPackages();
+      const { own, others } = this.filesByOwner(program);
+      const untypedOf = (files: readonly string[]): ResolvedImport[] =>
+        files
+          .flatMap((f) => this.importsOf(f))
+          .filter(([, spec, to]) => givesNoTypes(to) && !this.ambientModules().has(spec));
+      const ofPackages = this.thatCanMove(
+        untypedOf(others.filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? "")))
+      );
+      const isListed = installListsFor([this.projectFolder()]).length > 0;
+      const ofProject = (isListed ? [] : untypedOf(own)).filter(
+        ([, spec]) => !ts.isExternalModuleNameRelative(spec)
+      );
+      found = { ofPackages, all: [...ofPackages, ...this.thatCanMove(ofProject)] };
+      untypedIn.set(program, found);
+    }
+    return found;
   }
 
   /** The files of the Program, without TypeScript's: the project's own, and those of packages. */
@@ -3414,6 +3444,10 @@ interface Behind {
 }
 
 const behindAllOf = new WeakMap<ts.Program, Behind>();
+
+/** {@link TransformationPipeline.untypedImports} */
+type UntypedImports = Record<"ofPackages" | "all", readonly ResolvedImport[]>;
+const untypedIn = new WeakMap<ts.Program, UntypedImports>();
 
 /** {@link TransformationPipeline.linkedBehindInstalled} */
 const linkedIn = new WeakMap<ts.Program, ReadonlySet<string>>();

@@ -93,7 +93,7 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
     files.set(f, text);
     versions.set(f, (versions.get(f) ?? 1) + 1);
   };
-  return { proxy, host, info, served, edit, logger, project, pluginModule };
+  return { files, proxy, host, info, served, edit, logger, project, pluginModule };
 }
 
 function request(handler: Handler, args: Record<string, unknown>) {
@@ -231,7 +231,7 @@ export const g = fieldNames<Global>();
         expanded: [...results].filter((result) => !before[1].has(result)).length,
       };
     };
-    return { ...project, workOf };
+    return { ...project, workOf, asked };
   };
 
   it("is one program, and only files that can rest on it are expanded again", async () => {
@@ -247,6 +247,26 @@ export const g = fieldNames<Global>();
     expect(write("ed-work-shared.ts", "export interface Shared { key: number }\n")).toEqual(all);
     expect(write("ed-work-global.d.ts", "interface Global { key: number }\n")).toEqual(all);
     expect(write("ed-work-more.d.ts", "interface More {}\n")).toEqual(all);
+  });
+
+  it("asks for no file but the edited one, though a package imports one that isn't there", () => {
+    const { proxy, edit, asked, files } = setup();
+    files.set(at("node_modules/through/package.json"), `{ "name": "through", "types": "i.d.ts" }`);
+    files.set(at("node_modules/through/i.d.ts"), `export * from "deep";\n`);
+    const [first] = users;
+    const text = `${user}export * from "through";\n`;
+    /** As tsserver does: it brings the program up to date, then asks for each open file. */
+    const type = (added: string) => {
+      edit(first, `${text}${added}\n`);
+      proxy.getProgram();
+      for (const name of users) proxy.getSemanticDiagnostics(name);
+    };
+    type("");
+    for (const added of ["// a", "// ab", `import "a";`]) {
+      asked.mockClear();
+      type(added);
+      expect(new Set(asked.mock.calls.map(([name]) => name))).toEqual(new Set([first]));
+    }
   });
 });
 

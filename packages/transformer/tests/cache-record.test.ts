@@ -18,15 +18,19 @@ import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
 fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+/** Where no package manager's list is above a project, nor any package: for tests that expand nothing. */
+const unlisted = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-unlisted-")));
+afterAll(() => {
+  for (const dir of [root, unlisted]) fs.rmSync(dir, { recursive: true, force: true });
+});
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();
 });
 
 let count = 0;
-function project(texts: Record<string, string>, compilerOptions: object = {}) {
-  const dir = path.join(root, `p${count++}`, "app");
+function project(texts: Record<string, string>, compilerOptions: object = {}, above = root) {
+  const dir = path.join(above, `p${count++}`, "app");
   const write = (file: string, text: string | object): void => {
     const to = path.join(dir, file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -524,26 +528,15 @@ describe("installed packages", () => {
       return p;
     };
 
+    const TYPED = { name: "deep", version: "1.0.0", types: "i.d.ts" };
     it.each([
       ["the package", () => {}],
       ["its package.json", (p: Project) => p.write("node_modules/deep/i.d.ts", ONE)],
-      [
-        "its types",
-        (p: Project) =>
-          p.write("node_modules/deep/package.json", {
-            name: "deep",
-            version: "1.0.0",
-            types: "i.d.ts",
-          }),
-      ],
+      ["its types", (p: Project) => p.write("node_modules/deep/package.json", TYPED)],
       [
         "its types, after its JavaScript",
         (p: Project) => {
-          p.write("node_modules/deep/package.json", {
-            name: "deep",
-            version: "1.0.0",
-            types: "i.d.ts",
-          });
+          p.write("node_modules/deep/package.json", TYPED);
           p.write("node_modules/deep/index.js", "");
         },
       ],
@@ -565,23 +558,33 @@ describe("installed packages", () => {
       expectNoticed(p, () => put(p, "@types/deep", "1.0.0", ONE));
     });
 
-    it.each(IMPORTERS)(
-      "the key for a host's own cache changes, for an import of %s",
-      (_, imports) => {
-        const p = withoutDeep(imports);
-        const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
-        pipeline.transform(path.join(p.dir, "src/main.ts"));
-        const key = pipeline.getCacheKey();
+    it.each([
+      ["a package", "dep"],
+      ["the project", "deep"],
+    ])("the key for a host's own cache changes, for an import of %s", (_, from) => {
+      const p = project({ "src/main.ts": `import type { Base } from "${from}";\n` }, {}, unlisted);
+      if (from === "dep") put(p, "dep", "1.0.0", `export * from "deep";\n`);
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const main = path.join(p.dir, "src/main.ts");
+      const text = fs.readFileSync(main, "utf-8");
+      pipeline.getProgram();
+      const key = pipeline.getCacheKey();
+      // Not by an edit, with the old Program gone or a new one there: every file would be asked for.
+      for (const added of ["// a comment", `import "a";`, `import "ab";`]) {
+        p.write("src/main.ts", `${text}${added}\n`);
+        pipeline.invalidate(main);
         expect(pipeline.getCacheKey()).toBe(key);
-        put(p, "deep", "1.0.0", ONE);
-        const later = pipeline.getCacheKey();
-        expect(later).not.toBe(key);
-        // Also for a host that asks only once another file has had the Program made again.
-        pipeline.invalidateAll();
         pipeline.getProgram();
-        expect(pipeline.getCacheKey()).not.toBe(key);
+        expect(pipeline.getCacheKey()).toBe(key);
       }
-    );
+      put(p, "deep", "1.0.0", ONE);
+      // Also where the Program has been made again for one file before the host asks.
+      pipeline.invalidateAll();
+      pipeline.getProgram();
+      const later = pipeline.getCacheKey();
+      expect(later).not.toBe(key);
+      expect(pipeline.getCacheKey()).toBe(later);
+    });
 
     it.each([
       ["just now", 0],
