@@ -1751,7 +1751,7 @@ Reasons:
   instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
   reported outside a function, where it runs once.
-- The function is imported: only a function declared in the same file is
+- The function is declared in another file: only one of the same file is
   specialized, since its body could use helpers private to its own module.
 - The call is written as a method (xs.sortedBy(numberOrd), an extension). For a
   hot path, declare the function in the same file and call it:

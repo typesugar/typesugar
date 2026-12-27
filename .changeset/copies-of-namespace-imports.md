@@ -1,4 +1,5 @@
 ---
+"@typesugar/core": patch
 "@typesugar/transformer": patch
 "@typesugar/transformer-core": patch
 ---

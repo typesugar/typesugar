@@ -1270,13 +1270,20 @@ import { eqId, Inner } from "./lib.js";
     expect(transformErrors(t)).toEqual({});
     expect(typecheck(t.code)).toEqual([]);
     expect(copies(t.code["main.ts"])).toEqual([]);
-    expect(t.diagnostics["main.ts"].join("\n")).toContain("the function is imported");
+    expect(t.diagnostics["main.ts"].join("\n")).toContain(
+      "the function is declared in another file"
+    );
     return run(t.code, "main.ts").out;
   }
 
   it("so its literals stay as they are", () => {
     const main = `${uses}export const out = [all.shown(1, eqId), all.shown(null, eqId)];`;
     expect(resultOf(main)).toEqual([`same in 16x+["']100012`, "-"]);
+  });
+  it("also by another name for the namespace", () => {
+    const main = `${uses}const alias = all;
+export const out = [alias.shown(null, eqId), alias.Inner.size(1, eqId)];`;
+    expect(resultOf(main)).toEqual(["-", 20]);
   });
   it("also where this file has a number at the same place", () => {
     const main = `/*${"1".repeat(1000)}*/ ${uses}export const out = [Inner.size(1, eqId), all.Inner.size(1, eqId)];`;

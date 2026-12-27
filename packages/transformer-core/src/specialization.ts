@@ -995,25 +995,21 @@ function resolveBodyFromSymbol(
 }
 
 /**
- * Was the callee brought into this file by an import: `f`, or `L.f` of `import * as L`?
- * Auto-specialization does not follow imports ({@link resolveBodyFromSymbol}),
- * so TS9602 says that instead of advising a different declaration form.
- * A checker failure here answers false (the generic message); the same
- * lookup failing in resolveAutoSpecFunctionBody has already warned.
+ * Is the function that `fnExpr` names declared in another file, so that it isn't copied
+ * ({@link resolveBodyFromSymbol})? Only words TS9602's reason, so a checker failure is a no: the
+ * same lookup has already warned in resolveAutoSpecFunctionBody.
  */
-function isImportedCallee(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
+function isFromAnotherFile(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
   if (isSyntheticNode(fnExpr)) return false;
   try {
-    const symbol = typeChecker.getSymbolAtLocation(fnExpr);
-    if (!symbol) return false;
-    if (symbol.flags & ts.SymbolFlags.Alias) return true;
-    // A namespace's member is one of these; a value's is a property or a method.
-    const { Function, Variable, Module } = ts.SymbolFlags;
-    return (
-      ts.isPropertyAccessExpression(fnExpr) &&
-      (symbol.flags & (Function | Variable | Module)) !== 0 &&
-      isImportedCallee(typeChecker, fnExpr.expression)
-    );
+    const named = typeChecker.getSymbolAtLocation(fnExpr);
+    if (!named) return false;
+    const isAlias = (named.flags & ts.SymbolFlags.Alias) !== 0;
+    const symbol = isAlias ? typeChecker.getAliasedSymbol(named) : named;
+    // Of a module that the host can't resolve, only the import is known.
+    if (!symbol.declarations?.length) return isAlias;
+    const file = ts.getOriginalNode(fnExpr).getSourceFile();
+    return symbol.declarations.every((decl) => decl.getSourceFile() !== file);
   } catch {
     return false;
   }
@@ -2016,14 +2012,14 @@ export function tryAutoSpecialize(
     warnCheckerFailure(ctx, node, `specializing the call to '${fnName}' (resolving its body)`, e)
   );
   if (!fnBody) {
-    const imported = isImportedCallee(ctx.typeChecker, node.expression);
-    if (!isQuiet() && !(imported && makesInstance(ctx, node))) {
+    const isElsewhere = isFromAnotherFile(ctx.typeChecker, node.expression);
+    if (!isQuiet() && !(isElsewhere && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
         fnName,
-        imported
-          ? `the function is imported, and only a function declared in the same file is ` +
+        isElsewhere
+          ? `the function is declared in another file, and only one of the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
           : isWrittenAsMethod(ctx.typeChecker, markerNode)
