@@ -51,6 +51,6 @@ Option 4, writing the type arguments, was not built: `topoSort<Links, number, Li
 
 ## Published functions
 
-`published/brand.ts` has a parameter `S: Implicit<Show<A>> = implicit()` in fourteen places, and `sugar.d.ts` the type. `tsc` 6.0.3 and 7.1.2 with `--declaration --emitDeclarationOnly` keep `Implicit` in all of them: functions, methods of an object literal, a class expression, a class field, a namespace and a returned object, a computed name, `satisfies`, a conditional, a list, and a function that another one returned.
+`published/brand.ts` has a parameter `S: Implicit<Show<A>> = implicit()` in thirteen places, and `sugar.d.ts` the type. `tsc` 6.0.3 and 7.1.2 with `--declaration --emitDeclarationOnly` keep `Implicit` in all of them: functions, methods of an object literal, a class expression, a class field, a namespace and a returned object, a computed name, `satisfies`, a conditional, a list, and a function that another one returned.
 
 Two other forms lose it. A plain alias, `type Implicit<T> = T`, is gone from the class expression and from the function that another one returned. A comment, `/** @implicit */`, is gone from every type that TypeScript infers.
