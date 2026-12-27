@@ -220,8 +220,6 @@ interface Pools {
   readonly near: Pool;
   /** The typeclass's package, read when it is first asked for. */
   readonly home: () => Pool;
-  /** What that exports only in a namespace, searched if nothing else fits: see {@link scanHome}. */
-  readonly namespaced: () => readonly PlacedInstance[];
 }
 
 const pools = new WeakMap<object, Map<string, Pools>>();
@@ -240,13 +238,10 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
     companions: new Map(),
   });
   let home: Pool | undefined;
-  let namespaced: readonly PlacedInstance[] | undefined;
   const read: Pools = {
     made,
     near: pool([...instancesInScope(ctx, tc), ...comingCompanions(ctx, tc)]),
-    home: known?.home ?? (() => (home ??= pool(homeInstances(ctx, tc, "exports")))),
-    namespaced:
-      known?.namespaced ?? (() => (namespaced ??= pool(homeInstances(ctx, tc, "namespaces")).all)),
+    home: known?.home ?? (() => (home ??= pool(homeInstances(ctx, tc)))),
   };
   byFile.set(key, read);
   return read;
@@ -321,17 +316,14 @@ function isLocalConstant(
 }
 
 /**
- * What the typeclass's package exports, for a file that doesn't import it. Only what it declares
- * itself: an `/instances` entry can have others.
+ * What the typeclass's package exports, also as `TC.prettyNumber`, and no import of the file
+ * brings. Only what it declares itself: an `/instances` entry can have others.
  */
-function homeInstances(
-  ctx: MacroContext,
-  tc: TypeclassRef,
-  what: "exports" | "namespaces"
-): ScopeInstance[] {
+function homeInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
   return homeModules(ctx, tc)
     .flatMap((home) => {
-      const scanned = scanHome(ctx, home, what).filter(isAutomatic);
+      const all = [...scanHome(ctx, home, "exports"), ...scanHome(ctx, home, "namespaces")];
+      const scanned = all.filter(isAutomatic);
       return asScopeInstances(ctx, scanned, tc, "module-scan", home.entry);
     })
     .filter((i) => placed(ctx, tc, i).place === 4);
@@ -450,7 +442,7 @@ export function fittingInstances(
   goal: Goal,
   { without, nearOnly = false, others, at }: Where = {}
 ): readonly Fitting[] {
-  const { near, home, namespaced } = poolsOf(ctx, tc);
+  const { near, home } = poolsOf(ctx, tc);
   const { type } = goal;
   const usable = (all: readonly Fitting[]): readonly Fitting[] =>
     forOthers(all, others).filter(
@@ -477,11 +469,7 @@ export function fittingInstances(
     const covering = some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all)));
     return [...isExact, ...usable(covering)];
   };
-  const found = inPools(nearOnly ? [near] : [near, home()]);
-  if (found.length > 0 || nearOnly) return found;
-  const own = usable(exactOf(ctx, tc, goal, namespaced()));
-  if (own.length > 0 && !others) return own;
-  return [...own, ...usable(coveringOf(ctx, tc, goal, namespaced()))];
+  return inPools(nearOnly ? [near] : [near, home()]);
 }
 
 /** What says which of several instances is used. */

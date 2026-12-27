@@ -658,3 +658,69 @@ export class Point { x = 1 }
     expect(t.errors.join("\n")).toMatch(/names no typeclass in scope here: import the typeclass/);
   });
 });
+
+describe("what the typeclass's package exports in a namespace (PEP-073, place 4)", () => {
+  it("is as near as its other exports, so the better match is taken", () => {
+    const lib = {
+      "package.json": JSON.stringify({ name: "ns-lib", version: "1.0.0", types: "index.d.ts" }),
+      "index.d.ts": `/** @typeclass */
+export interface Pretty<A> {
+  pretty(a: A): string;
+}
+/** @impl */
+export declare function prettyArray<A>(P: Pretty<A>): Pretty<A[]>;
+/** @impl */
+export declare const prettyNumber: Pretty<number>;
+export * as TC from "./instances.js";
+`,
+      "instances.d.ts": `import type { Pretty } from "./index.js";
+/** @impl */
+export declare const prettyNumbers: Pretty<number[]>;
+/** @impl */
+export declare const prettyText: Pretty<string>;
+`,
+    };
+    const { code, errors } = transformProject(
+      {
+        "main.ts": `import { summon } from "typesugar";
+import type { Pretty } from "ns-lib";
+export const exact = summon<Pretty<number[]>>().pretty([4]);
+export const made = summon<Pretty<string[]>>().pretty(["a"]);
+`,
+      },
+      { "ns-lib": lib }
+    );
+    expect(errors).toEqual([]);
+    expect(code["main.ts"]).toContain("exact = TC.prettyNumbers.pretty(");
+    expect(code["main.ts"]).toContain("prettyArray(TC.prettyText)");
+  });
+
+  it("is ambiguous with another export that fits as well", () => {
+    const lib = {
+      "package.json": JSON.stringify({ name: "ns-lib", version: "1.0.0", types: "index.d.ts" }),
+      "index.d.ts": `/** @typeclass */
+export interface Pretty<A> {
+  pretty(a: A): string;
+}
+/** @impl */
+export declare const prettyShort: Pretty<number>;
+export * as TC from "./instances.js";
+`,
+      "instances.d.ts": `import type { Pretty } from "./index.js";
+/** @impl */
+export declare const prettyLong: Pretty<number>;
+`,
+    };
+    const { errors } = transformProject(
+      {
+        "main.ts": `import { summon } from "typesugar";
+import type { Pretty } from "ns-lib";
+export const shown = summon<Pretty<number>>().pretty(4);
+`,
+      },
+      { "ns-lib": lib }
+    );
+    expect(errors.join("\n")).toMatch(/\[TS9052\] Two instances fit Pretty<number> equally well/);
+    expect(errors.join("\n")).toMatch(/prettyShort .*TC\.prettyLong /);
+  });
+});
