@@ -32,7 +32,6 @@ import {
   instancesInScope,
   isCompanionOfBlock,
   isNamedOnly,
-  isTypeMatch,
   isWorkingInstance,
   originKey,
   otherFits,
@@ -911,7 +910,7 @@ export function instancesForWhole(
  */
 export function untaggedInstances(ctx: MacroContext, sought: InstanceType): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
-  const { typeclass: tc, type, others } = sought;
+  const { typeclass: tc } = sought;
   const warn = scanWarnings(ctx);
   const scan = instanceScanner;
   const lacksTag = (i: ScannedInstance): boolean => !isAutomatic(i);
@@ -936,14 +935,9 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }
-  const goal = goalOf(type);
   const found = new Map<ts.Node | string, PlacedInstance>();
   for (const instance of all.map((i) => placed(ctx, tc, i))) {
-    const { forType, generic } = instance.resolved;
-    const serves =
-      exactOf(ctx, tc, goal, [instance]).length > 0 ||
-      (!generic && !!forType && isTypeMatch(checker, type, forType, warn));
-    if (!serves || (others && !others.fitsOf(instance.resolved))) continue;
+    if (!fittingFor(ctx, sought, instance)) continue;
     const key = originKey(instance.resolved);
     if (!found.has(key)) found.set(key, instance);
   }
