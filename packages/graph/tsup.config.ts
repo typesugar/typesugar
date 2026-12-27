@@ -11,6 +11,7 @@ export default defineConfig({
     "@typesugar/core",
     "@typesugar/std",
     "@typesugar/collections",
+    "@typesugar/typeclass",
     "graphology",
     "graphology-types",
   ],

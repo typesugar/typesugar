@@ -6,20 +6,13 @@
  * its `weight` attribute, or 1 if it has none.
  */
 
-import type Graph from "graphology";
-import type {
-  DirectedGraph,
-  MultiDirectedGraph,
-  MultiGraph,
-  MultiUndirectedGraph,
-  UndirectedGraph,
-} from "graphology";
-import type { AbstractGraph, Attributes } from "graphology-types";
+import type { AbstractGraph } from "graphology-types";
 import type { GraphLike, WeightedGraphLike } from "./typeclass.js";
 
-type Weighted<G> = WeightedGraphLike<G, string, string, number>;
+/** `Graph`, `DirectedGraph` and graphology's other classes, whatever their attributes. */
+type AnyGraph = AbstractGraph<any, any, any>;
 
-const keys: Weighted<AbstractGraph> = {
+const keys: WeightedGraphLike<AnyGraph, string, string, number> = {
   nodes: (g) => g.nodes(),
   edges: (g) => g.edges(),
   successors: (g) => (node) => (g.hasNode(node) ? g.outboundNeighbors(node) : []),
@@ -41,109 +34,16 @@ const keys: Weighted<AbstractGraph> = {
 };
 
 /** @impl */
-export function graphologyLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<Graph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
+export function graphologyLike<G extends AnyGraph>(): GraphLike<G, string, string> {
+  return keys;
 }
 
 /** @impl */
-export function graphologyWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<Graph<N, E, G>> {
-  return keys as never;
-}
-
-/** @impl */
-export function directedGraphLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<DirectedGraph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
-}
-
-/** @impl */
-export function directedGraphWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<DirectedGraph<N, E, G>> {
-  return keys as never;
-}
-
-/** @impl */
-export function undirectedGraphLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<UndirectedGraph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
-}
-
-/** @impl */
-export function undirectedGraphWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<UndirectedGraph<N, E, G>> {
-  return keys as never;
-}
-
-/** @impl */
-export function multiGraphLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<MultiGraph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
-}
-
-/** @impl */
-export function multiGraphWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<MultiGraph<N, E, G>> {
-  return keys as never;
-}
-
-/** @impl */
-export function multiDirectedGraphLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<MultiDirectedGraph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
-}
-
-/** @impl */
-export function multiDirectedGraphWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<MultiDirectedGraph<N, E, G>> {
-  return keys as never;
-}
-
-/** @impl */
-export function multiUndirectedGraphLike<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): GraphLike<MultiUndirectedGraph<N, E, G>, string, string> {
-  return keys as GraphLike<AbstractGraph, string, string> as never;
-}
-
-/** @impl */
-export function multiUndirectedGraphWeighted<
-  N extends Attributes,
-  E extends Attributes,
-  G extends Attributes,
->(): Weighted<MultiUndirectedGraph<N, E, G>> {
-  return keys as never;
+export function graphologyWeighted<G extends AnyGraph>(): WeightedGraphLike<
+  G,
+  string,
+  string,
+  number
+> {
+  return keys;
 }

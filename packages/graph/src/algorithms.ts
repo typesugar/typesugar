@@ -7,6 +7,7 @@
 import { eqNumber, eqString, hashNumber, hashString } from "@typesugar/std";
 import type { Eq, Hash, Monoid, Ord } from "@typesugar/std";
 import { HashSet, HashMap } from "@typesugar/collections";
+import { implicit, type Implicit } from "@typesugar/typeclass";
 import { adjacencyList } from "./graph.js";
 import { graphLike, type GraphLike, type WeightedGraphLike } from "./typeclass.js";
 import type { Graph, GraphEdge } from "./types.js";
@@ -35,9 +36,9 @@ function requireDirected<G, N, E>(g: G, GL: GraphLike<G, N, E>, what: string): v
  */
 export function topoSort<G, N, E>(
   g: G,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): { ok: true; order: N[] } | { ok: false; cycle: N[] } {
   requireDirected(g, GL, "topoSort");
   const successors = GL.successors(g);
@@ -139,9 +140,9 @@ function findOneCycle<N>(
  */
 export function hasCycles<G, N, E>(
   g: G,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): boolean {
   if (!GL.isDirected(g)) {
     const parent = new HashMap<N, N>(eq, hash);
@@ -183,9 +184,9 @@ export function hasCycles<G, N, E>(
 export function bfs<G, N, E>(
   g: G,
   start: N,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): N[] {
   const successors = GL.successors(g);
   const visited = new HashSet<N>(eq, hash);
@@ -212,9 +213,9 @@ export function bfs<G, N, E>(
 export function dfs<G, N, E>(
   g: G,
   start: N,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): N[] {
   const successors = GL.successors(g);
   const visited = new HashSet<N>(eq, hash);
@@ -248,9 +249,9 @@ export function dfs<G, N, E>(
 export function reachable<G, N, E>(
   g: G,
   start: N,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): HashSet<N> {
   const result = new HashSet<N>(eq, hash);
   for (const n of bfs(g, start, GL, eq, hash)) result.add(n);
@@ -262,9 +263,9 @@ export function hasPath<G, N, E>(
   g: G,
   from: N,
   to: N,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): boolean {
   if (eq.equals(from, to)) return true;
   return reachable(g, from, GL, eq, hash).has(to);
@@ -279,9 +280,9 @@ export function shortestPath<G, N, E>(
   g: G,
   from: N,
   to: N,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): N[] | null {
   if (eq.equals(from, to)) return [from];
   const successors = GL.successors(g);
@@ -333,11 +334,11 @@ export function dijkstra<G, N, E, W>(
   g: G,
   from: N,
   to: N,
-  WGL: WeightedGraphLike<G, N, E, W>,
-  eq: Eq<N>,
-  hash: Hash<N>,
-  monoid: Monoid<W>,
-  ord: Ord<W>
+  WGL: Implicit<WeightedGraphLike<G, N, E, W>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit(),
+  monoid: Implicit<Monoid<W>> = implicit(),
+  ord: Implicit<Ord<W>> = implicit()
 ): { path: N[]; weight: W } | null {
   return dijkstraWith(g, from, to, (e) => WGL.edgeWeight(g, e), WGL, eq, hash, monoid, ord);
 }
@@ -357,11 +358,11 @@ export function dijkstraWith<G, N, E, W>(
   from: N,
   to: N,
   weight: (e: E) => W,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>,
-  monoid: Monoid<W>,
-  ord: Ord<W>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit(),
+  monoid: Implicit<Monoid<W>> = implicit(),
+  ord: Implicit<Ord<W>> = implicit()
 ): { path: N[]; weight: W } | null {
   const identity = monoid.empty();
   const dist = new HashMap<N, W | null>(eq, hash);
@@ -440,9 +441,9 @@ export function dijkstraWith<G, N, E, W>(
 /** The strongly connected components (Tarjan's algorithm). */
 export function stronglyConnectedComponents<G, N, E>(
   g: G,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): N[][] {
   const successors = GL.successors(g);
   let index = 0;
@@ -523,9 +524,9 @@ export function stronglyConnectedComponents<G, N, E>(
  */
 export function detectCycles<G, N, E>(
   g: G,
-  GL: GraphLike<G, N, E>,
-  eq: Eq<N>,
-  hash: Hash<N>
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
 ): N[][] {
   requireDirected(g, GL, "detectCycles");
   // The search works on each node's position in `nodes`.
@@ -643,7 +644,12 @@ function elementaryCycles(adj: readonly number[][]): number[][] {
  *
  * Directed graphs only: throws a `TypeError` for an undirected graph.
  */
-export function isDAG<G, N, E>(g: G, GL: GraphLike<G, N, E>, eq: Eq<N>, hash: Hash<N>): boolean {
+export function isDAG<G, N, E>(
+  g: G,
+  GL: Implicit<GraphLike<G, N, E>> = implicit(),
+  eq: Implicit<Eq<N>> = implicit(),
+  hash: Implicit<Hash<N>> = implicit()
+): boolean {
   requireDirected(g, GL, "isDAG");
   return !hasCycles(g, GL, eq, hash);
 }

@@ -30,6 +30,9 @@ importers:
       '@typesugar/codec':
         specifier: workspace:*
         version: link:packages/codec
+      '@typesugar/collections':
+        specifier: workspace:*
+        version: link:packages/collections
       '@typesugar/contracts':
         specifier: workspace:*
         version: link:packages/contracts
@@ -601,6 +604,9 @@ importers:
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
+      '@typesugar/typeclass':
+        specifier: workspace:*
+        version: link:../typeclass
       typescript:
         specifier: workspace:@typesugar/typescript@*
         version: link:../typescript

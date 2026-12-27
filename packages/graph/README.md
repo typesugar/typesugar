@@ -28,8 +28,11 @@ shortestPath(g, "task-a", "task-d");
 // ["task-a", "task-b", "task-d"]
 ```
 
+The algorithms also run on [graphology](https://graphology.github.io)'s graphs, with `import "@typesugar/graph/graphology"`, and
+on a graph type of your own, with one instance of `GraphLike`.
+
 ## Documentation
 
 - [Graph Algorithms guide](https://typesugar.org/guides/graph) — full reference
 - [State machine verification](https://typesugar.org/guides/graph#state-machines)
-- [GraphLike typeclass & custom graphs](https://typesugar.org/guides/graph#graphlike-typeclass)
+- [Graphs of other libraries, and your own](https://typesugar.org/guides/graph#graphs-of-other-libraries)

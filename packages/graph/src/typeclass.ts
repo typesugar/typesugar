@@ -54,7 +54,10 @@ export const graphLike: GraphLike<Graph, string, GraphEdge> = {
   isDirected: (g) => g.directed,
 };
 
-/** An edge without a weight has weight 1. @impl */
+/**
+ * An edge without a weight has weight 1.
+ * @impl
+ */
 export const weightedGraphLike: WeightedGraphLike<Graph, string, GraphEdge, number> = {
   ...graphLike,
   edgeWeight: (_g, e) => e.weight ?? 1,

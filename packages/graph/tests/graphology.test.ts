@@ -19,14 +19,7 @@ import {
   topoSort,
   graphLike,
 } from "../src/index.js";
-import {
-  directedGraphLike,
-  graphologyLike,
-  graphologyWeighted,
-  multiDirectedGraphLike,
-  undirectedGraphLike,
-  undirectedGraphWeighted,
-} from "../src/graphology.js";
+import { graphologyLike, graphologyWeighted } from "../src/graphology.js";
 
 const strings = [eqString, hashString] as const;
 
@@ -48,7 +41,7 @@ describe("graphology", () => {
       for (const n of names) theirs.addNode(n);
       for (const [a, b] of edges) theirs.addEdge(a, b);
       const ours = directed ? createDigraph(names, edges) : createGraph(names, edges);
-      const TL = graphologyLike() as ReturnType<typeof multiDirectedGraphLike>;
+      const TL = graphologyLike<Graph>();
 
       expect(hasCycles(theirs, TL, ...strings)).toBe(hasCycles(ours, graphLike, ...strings));
       for (const a of names) {
@@ -81,12 +74,12 @@ describe("graphology", () => {
 
   it("weighs edges by their weight attribute, or by a function", () => {
     const sums = [...strings, monoidNumber, ordNumber] as const;
-    expect(dijkstra(roads, "home", "gym", undirectedGraphWeighted(), ...sums)).toEqual({
+    expect(dijkstra(roads, "home", "gym", graphologyWeighted(), ...sums)).toEqual({
       path: ["home", "school", "gym"],
       weight: 4,
     });
     const slow = (e: string) => 1 / roads.getEdgeAttribute(e, "lanes");
-    expect(dijkstraWith(roads, "home", "gym", slow, undirectedGraphLike(), ...sums)).toEqual({
+    expect(dijkstraWith(roads, "home", "gym", slow, graphologyLike(), ...sums)).toEqual({
       path: ["home", "gym"],
       weight: 0.25,
     });
@@ -114,6 +107,6 @@ describe("graphology", () => {
 
   it("a node that isn't there has no neighbours, as in our own Graph", () => {
     const g = new DirectedGraph();
-    expect(bfs(g, "x", directedGraphLike(), ...strings)).toEqual(["x"]);
+    expect(bfs(g, "x", graphologyLike(), ...strings)).toEqual(["x"]);
   });
 });

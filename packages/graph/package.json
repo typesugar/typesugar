@@ -66,6 +66,7 @@
     "@typesugar/collections": "workspace:*",
     "@typesugar/core": "workspace:*",
     "@typesugar/std": "workspace:*",
+    "@typesugar/typeclass": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
