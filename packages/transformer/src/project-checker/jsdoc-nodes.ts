@@ -62,20 +62,20 @@ export class JSDocNodes {
    */
   ofFile(file: ts.SourceFile, file7: Node7): CommentNodes {
     const nodes = new Map<number, ts.Node[]>();
-    const visit = (node: ts.Node, isInComment: boolean): void => {
-      if (isInComment) add(nodes, placeIn7(node).end, node);
-      for (const doc of (node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? []) visit(doc, true);
-      ts.forEachChild(node, (child) => visit(child, isInComment));
-    };
-    visit(file, false);
+    for (const node of allInside(file, childrenOf)) {
+      for (const comment of commentsOf(node)) {
+        for (const inside of allInside(comment, commentsAndChildrenOf)) {
+          add(nodes, placeIn7(inside).end, inside);
+        }
+      }
+    }
 
     const made = new Map<number, Node7[]>();
-    const visit7 = (node: Node7, isInMade: boolean): void => {
-      const isIn = isInMade || this.isReparsed(node);
-      if (isIn) add(made, node.end, node);
-      node.forEachChild((child) => visit7(child, isIn));
-    };
-    visit7(file7, false);
+    const outsideMade = (node: Node7) => (this.isReparsed(node) ? [] : childrenOf7(node));
+    for (const node of allInside(file7, outsideMade)) {
+      if (!this.isReparsed(node)) continue;
+      for (const inside of allInside(node, childrenOf7)) add(made, inside.end, inside);
+    }
 
     return {
       madeFrom: (node) => {
@@ -128,16 +128,45 @@ export function unreadType(file: ts.SourceFile): ts.Node | undefined {
   return known.type;
 }
 
-/** Without recursion: an expression can have thousands of terms, each inside the next. */
 function findUnreadType(file: ts.SourceFile): ts.Node | undefined {
-  const left: ts.Node[] = [file];
-  for (let node = left.pop(); node; node = left.pop()) {
-    if (ts.isJSDocFunctionType(node) || node.kind === ts.SyntaxKind.JSDocNamepathType) return node;
-    ts.forEachChild(node, (child) => void left.push(child));
-    left.push(...((node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? []));
+  for (const node of allInside<ts.Node>(file, commentsAndChildrenOf)) {
+    if (ts.isJSDocFunctionType(node) || node.kind === SyntaxKind.JSDocNamepathType) return node;
   }
   return undefined;
 }
+
+/**
+ * `root` and every node inside it, in the order of the text. Without recursion: an expression can
+ * have thousands of terms, each inside the next.
+ */
+function* allInside<Node>(root: Node, inside: (node: Node) => Node[]): Generator<Node> {
+  const left = [root];
+  for (let node = left.pop(); node; node = left.pop()) {
+    yield node;
+    for (const child of inside(node).reverse()) left.push(child);
+  }
+}
+
+function childrenOf(node: ts.Node): ts.Node[] {
+  const children: ts.Node[] = [];
+  ts.forEachChild(node, (child) => void children.push(child));
+  return children;
+}
+
+function childrenOf7(node: Node7): Node7[] {
+  const children: Node7[] = [];
+  node.forEachChild((child) => void children.push(child));
+  return children;
+}
+
+function commentsOf(node: ts.Node): readonly ts.Node[] {
+  return (node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? [];
+}
+
+const commentsAndChildrenOf = (node: ts.Node): ts.Node[] => [
+  ...commentsOf(node),
+  ...childrenOf(node),
+];
 
 export function isJSDocOverload(node: ts.Node): boolean {
   return ts.isJSDocSignature(node) && ts.isJSDocOverloadTag(node.parent);

@@ -1157,6 +1157,32 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(declared).toBe(program.getTypeChecker().getSymbolAtLocation(method)?.valueDeclaration);
   });
 
+  /** An expression that is too deep to go through by recursion. */
+  const LONG = `export const long = ${Array(5000).fill("1").join(" + ")};\n`;
+
+  it("reads a JavaScript file with a very long expression", () => {
+    const main = `import "typesugar/required";
+import { fieldNames, typeInfo } from "typesugar";
+import type { Point, Task } from "./types.js";
+export const all = [fieldNames<Point>(), typeInfo<Point>(), fieldNames<Task>(), typeInfo<Task>()];
+`;
+    const types = `${LONG}
+export class Point { x = 1; name = "a"; }
+/**
+ * @typedef {object} Task
+ * @property {() => void} done
+ */
+`;
+    const dir = makeProject({ "main.ts": main, "types.js": types }, { allowJs: true });
+    const result = pipelineOf(dir).transform(path.join(dir, "src/main.ts"));
+    process.env.TYPESUGAR_CHECKER = "built-in";
+    const six = createPipeline(path.join(dir, "tsconfig.json"), {});
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('["x", "name"]');
+    expect(result.code).toContain('["done"]');
+    expect(result.code).toBe(six.transform(path.join(dir, "src/main.ts")).code);
+  });
+
   it.each([
     ["a property without its name", "function(): void"],
     ["a property without its name", "module:foo"],
@@ -1169,9 +1195,7 @@ import { fieldNames, typeInfo } from "typesugar";
 import type { Task } from "./types.js";
 export const task = [fieldNames<Task>(), typeInfo<Task>()];
 `;
-    // An expression that is too deep to go through by recursion.
-    const long = `export const long = ${Array(5000).fill("1").join(" + ")};\n`;
-    const files = { "main.ts": text, "types.js": types("() => void"), "long.js": long };
+    const files = { "main.ts": text, "types.js": types("() => void"), "long.js": LONG };
     // Without `checkJs`, 7 doesn't report the type that it can't read.
     const dir = makeProject(files, { allowJs: true });
     const [main, js] = ["main.ts", "types.js"].map((name) => path.join(dir, "src", name));

@@ -138,7 +138,7 @@ export default defineConfig({ checker: "project" });
   `function(string): number` or `module:name`. Write `(a: string) => number` and `import("name").Type`
   instead.
 - **7 reads three types in a JavaScript comment as other ones:** `import("x")` without `typeof`, and a value's
-  name used as a type, are `any`; `...string` is `string[]`. Write `typeof import("x")` and `typeof value`.
+  name used as a type, are `any`; `...string` is `string[]`. Write `typeof import("x")`, `typeof value` and `string[]`.
 
 typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. It does
 so for the check of the expanded code too, whatever `checker` is. With `"project"`, on a machine with more than
