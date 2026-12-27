@@ -99,7 +99,8 @@ type Answer =
 
 /**
  * How often a call can be found to be one of another function, or to need other instances: that of
- * `x = x.flip()` in a loop could go on.
+ * `x = x.flip()` in a loop could go on. A check that finds fewer such calls than the last one doesn't
+ * count.
  */
 const MAX_CHANGES = 4;
 
@@ -151,6 +152,8 @@ interface FileSearch {
 export class FunctionCalls {
   private readonly files = new Map<string, KnownFile>();
   private isPrepared = false;
+  /** What the last {@link check} found. */
+  private lastDoubts: readonly string[] = [];
 
   constructor(
     private readonly isProjectFile: (file: ts.SourceFile) => boolean,
@@ -193,7 +196,22 @@ export class FunctionCalls {
       for (const one of outer) one.ask(true);
       open = inner;
     }
-    if (!hasChanged()) for (const { calls, search } of searches) calls.check(search);
+    if (!hasChanged()) this.check(searches);
+  }
+
+  /**
+   * Has the calls asked again that seem to need other instances now. A type can hide that it wasn't
+   * known, and calls that are asked at once can rest on each other: each time, the next one of a chain
+   * gets the right instance. If the same ones seem to need the same again, they don't.
+   */
+  private check(searches: readonly FileSearch[]): void {
+    const doubts = searches.flatMap(({ calls, search }) => calls.doubtsIn(search));
+    const texts = doubts.map((doubt) => doubt.text).sort();
+    const last = this.lastDoubts;
+    this.lastDoubts = texts;
+    if (texts.join("\n") === last.join("\n")) return;
+    const areFewer = texts.length < last.length;
+    for (const doubt of doubts) doubt.takeOut(areFewer);
   }
 
   private callsOf(program: ts.Program, file: ts.SourceFile): CallsOfFile | undefined {
@@ -261,6 +279,28 @@ interface CallInstances {
   readonly argumentTypes: readonly (string | undefined)[];
 }
 
+/** A call that seems to need other instances than it has. */
+interface Doubt {
+  /** The call, what it seems to need, and the types that it got its instances by. */
+  readonly text: string;
+  /** Takes the instances out, for it to be asked again. That counts as a change unless it `isFree`. */
+  takeOut(isFree: boolean): void;
+}
+
+/** What is known of a call that had its instances taken out. */
+interface TakenOut {
+  /**
+   * The places in its arguments that were still unknown when every call had its instances. No call can
+   * say them, so it doesn't wait for them.
+   */
+  readonly neverKnown: readonly string[];
+  /**
+   * The types of its arguments that it was asked by too early. A type can hide that it isn't known yet:
+   * `typeof a === "string"` makes a `string` of the `unknown` that a call without its instance gives.
+   */
+  readonly wrongTypes: string | undefined;
+}
+
 /** What a call asks for, whether its text has the types or not. */
 function wantedText(all: readonly WrittenInstance[]): string {
   return all.map((one) => textOf({ ...one, hasTypes: true })).join(", ");
@@ -274,16 +314,8 @@ class CallsOfFile {
   private readonly changeCounts = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
   private readonly instances = new Map<FillableCall, CallInstances>();
-  /**
-   * The places in the arguments of a call that were still unknown when every call had its instances. No
-   * call can say them, so the call doesn't wait for them.
-   */
-  private readonly neverKnown = new Map<FillableCall, readonly string[]>();
-  /**
-   * What a call seemed to need when its instances were last taken out, and the types that it had got
-   * them by. If both are the same again, it doesn't need it.
-   */
-  private readonly askedAgainFor = new Map<FillableCall, string>();
+  /** The calls that had their instances taken out, as of the last time. */
+  private readonly takenOut = new Map<FillableCall, TakenOut>();
   /** The calls that the next text has written in another way than the last one. */
   private changed = new Set<FillableCall>();
   private text: CallText;
@@ -412,14 +444,19 @@ class CallsOfFile {
       if (isDecided || this.changed.has(call)) continue;
       const node = this.nodeOf(call, search);
       if (!node || !search.mayAsk(node)) continue;
-      const never = this.neverKnown.get(call) ?? [];
       open.push({
         node,
-        isReady: unknownPlaces(search.checker, node).every((place) => never.includes(place)),
+        isReady: this.isReady(call, node, search),
         ask: (last) => this.ask(call, node, search, last),
       });
     }
     return open;
+  }
+
+  private isReady(call: FillableCall, node: FillableCall, { checker }: CallSearch): boolean {
+    const { neverKnown = [], wrongTypes } = this.takenOut.get(call) ?? {};
+    if (unknownPlaces(checker, node).some((place) => !neverKnown.includes(place))) return false;
+    return wrongTypes === undefined || wrongTypes !== argumentTexts(checker, node).join("; ");
   }
 
   private ask(call: FillableCall, node: FillableCall, search: CallSearch, last = false): void {
@@ -430,18 +467,18 @@ class CallsOfFile {
     found.forEach((one, i) => {
       if ((all[i] ?? NO_INSTANCE) === NO_INSTANCE) all[i] = one;
     });
-    // Without a new one, the types that it got the others by stay, for `check`.
+    // Without a new one, the types that it got the others by stay, for `doubtsIn`.
     if (all.every((one, i) => one === before[i])) return;
     this.instances.set(call, { all, argumentTypes });
     this.changed.add(call);
   }
 
   /**
-   * Takes the instances out of a call that seems to need others now, for it to be asked again. It can
-   * be wrong about that: an instance in a call says something of its types too. And a type can hide that
-   * it wasn't known, as the name of a class does for its members.
+   * The calls that seem to need other instances now than they have. They can be wrong about that: an
+   * instance in a call says something of its types too.
    */
-  check(search: CallSearch): void {
+  doubtsIn(search: CallSearch): Doubt[] {
+    const doubts: Doubt[] = [];
     for (const [call, { all, argumentTypes }] of this.instances) {
       const node = this.nodeOf(call, search);
       if (!node || !this.canChange(call)) continue;
@@ -449,14 +486,19 @@ class CallsOfFile {
       const types = argumentTexts(search.checker, node);
       const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
-      const now = [needs, ...types, "by", ...argumentTypes].join("; ");
-      if (now === this.askedAgainFor.get(call)) continue;
-      this.askedAgainFor.set(call, now);
-      this.neverKnown.set(call, unknownPlaces(search.checker, node));
-      this.instances.delete(call);
-      this.count(call);
-      this.changed.add(call);
+      doubts.push({
+        text: [this.base.fileName, call.pos, needs, ...types, "by", ...argumentTypes].join("; "),
+        takeOut: (isFree) => {
+          const neverKnown = unknownPlaces(search.checker, node);
+          const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
+          this.takenOut.set(call, { neverKnown, wrongTypes });
+          this.instances.delete(call);
+          if (!isFree) this.count(call);
+          this.changed.add(call);
+        },
+      });
     }
+    return doubts;
   }
 
   /** Writes the types of the instances of `call`, where TypeScript has made one of other types. */
@@ -584,8 +626,10 @@ function asksOf(program: ts.Program, file: ts.SourceFile): readonly FillableCall
   const mayAsk = asker(program);
   const checker = program.getTypeChecker();
   // A function that such a call gives is known once that has its instance.
-  const isUnknown = (name: ts.Node): boolean =>
-    !!(checker.getTypeAtLocation(name).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+  const isUnknown = (name: ts.Node): boolean => {
+    const type = checker.getTypeAtLocation(name);
+    return type.getCallSignatures().length === 0 && type.getConstructSignatures().length === 0;
+  };
   return [...callsByName(file).values()].filter(
     (call) => mayAsk(call) || isUnknown(calledFunctionName(call)!)
   );
@@ -613,42 +657,68 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
 }
 
 /**
- * Has TypeScript work out the calls around a variable that gets its type from what is put in it, in
- * their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
+ * Has TypeScript work out the calls that go with a variable which gets its type from what is put in it,
+ * in their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
  * says nothing, if it is asked about the second call before it knows the first.
  */
 function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
-  for (const call of callsAroundUntyped(file)) checker.getResolvedSignature(call);
+  for (const call of callsWithUntyped(file)) checker.getResolvedSignature(call);
 }
 
-const aroundUntyped = new WeakMap<ts.SourceFile, readonly ts.CallLikeExpression[]>();
+const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.CallLikeExpression>>();
 
-/** The calls in the blocks that declare such a variable: `const xs = []`, or `let xs`. */
-function callsAroundUntyped(file: ts.SourceFile): readonly ts.CallLikeExpression[] {
-  let calls = aroundUntyped.get(file);
+/**
+ * The calls in the statements that use such a variable. Not all calls around it: that took a build with
+ * many files out of memory.
+ */
+function callsWithUntyped(file: ts.SourceFile): ReadonlySet<ts.CallLikeExpression> {
+  let calls = withUntyped.get(file);
   if (!calls) {
-    const blocks = new Set<ts.Node>();
+    /** The names of the variables, by the function that they are in. */
+    const names = new Map<ts.Node, Set<string>>();
     forEachDescendant(file, (node) => {
-      if (ts.isVariableStatement(node) && node.declarationList.declarations.some(isUntyped)) {
-        blocks.add(node.parent);
-      }
+      if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
+      const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
+      names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
     });
+    const statements = new Set<ts.Node>();
+    for (const [around, own] of names) {
+      forEachWithin(around, (node) => {
+        if (ts.isIdentifier(node) && own.has(node.text)) {
+          statements.add(ts.findAncestor(node, ts.isStatement) ?? around);
+        }
+      });
+    }
     const found = new Set<ts.CallLikeExpression>();
-    for (const block of blocks) {
-      forEachDescendant(block, (node) => {
-        // A function in it doesn't change what the variable holds here.
-        if (node !== block && ts.isFunctionLike(node)) return false;
+    for (const statement of statements) {
+      forEachWithin(statement, (node) => {
         if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
       });
     }
-    aroundUntyped.set(file, (calls = [...found]));
+    withUntyped.set(file, (calls = found));
   }
   return calls;
 }
 
-function isUntyped({ name, type, initializer: value }: ts.VariableDeclaration): boolean {
-  if (type || !ts.isIdentifier(name)) return false;
-  return !value || (ts.isArrayLiteralExpression(value) && value.elements.length === 0);
+/** Calls `fn` for what is in `root`, but not in a function there: that doesn't change what a variable holds here. */
+function forEachWithin(root: ts.Node, fn: (node: ts.Node) => void): void {
+  forEachDescendant(root, (node) => {
+    if (node !== root && ts.isFunctionLike(node)) return false;
+    fn(node);
+  });
+}
+
+/** Does TypeScript give the variable the type of what is put in it, as for `const xs = []` and `let x`? */
+function isUntyped({ name, type, initializer, parent }: ts.VariableDeclaration): boolean {
+  if (type || !ts.isIdentifier(name) || !ts.isVariableDeclarationList(parent)) return false;
+  let value = initializer;
+  while (value && ts.isParenthesizedExpression(value)) value = value.expression;
+  if (!value) return !ts.isForInStatement(parent.parent) && !ts.isForOfStatement(parent.parent);
+  return (
+    value.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(value) && value.text === "undefined") ||
+    (ts.isArrayLiteralExpression(value) && value.elements.length === 0)
+  );
 }
 
 const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();

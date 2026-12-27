@@ -850,7 +850,15 @@ function nextIn<A, R>(o: { ctx: unknown; a: A }, N: Next<A, R> = implicit()): R 
 const box = <A>(a: A) => ({ ctx, a: new Box(a) });
 function kindOf<A, R>(ctx: unknown, a: A[], f: (r: R) => void, K: Kind<Box<A>, R> = implicit()): R { return K.kind(new Box(a[0]!)); }
 /** @impl */ const kindOfNum: Kind<Box<"num">, "num"> = { kind: () => "num" };
+/** @typeclass */ interface One<A, R> { one(a: A): R }
+/** @impl */ const oneNum: One<Box<1>, "num"> = { one: () => "num" };
+/** @impl */ const oneFunction: One<Box<() => number>, "num"> = { one: () => "num" };
+/** @impl */ function oneAny<A>(): One<Box<A>, "any"> { return { one: () => "any" }; }
+function kindOne<A, R>(a: A, K: One<A, R> = implicit()): R { return K.one(a); }
 const bx = <A>(a: A) => new Box(a);
+function byId<T extends { id: number }>(x: T): T { return x; }
+const hasId = (x: unknown): x is { id: number } => !!x;
+function withFirst<C, A, B>(c: C, f: (a: A) => B, F: First<C, A> = implicit()): B { return f(F.first(c)); }
 function kindBy<T, A, R>(t: T, f: (t: T) => A, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
 type Make<T, A> = (t: T) => A;
 function kindMade<T, A, R>(t: T, f: Make<T, A>, K: Kind<A, R> = implicit()): R { return K.kind(f(t)); }
@@ -858,7 +866,7 @@ function kindIn<T, A, R>(t: T, o: { make(t: T): A }, K: Kind<A, R> = implicit())
 function kindBoxed<T, A = Box<T>, R = unknown>(t: T, K: Kind<A, R> = implicit()): R { return K.kind(new Box(t) as never); }
 declare const ctx: any;
 const nums: number[] = [1];
-export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kindOfNum];
+export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kindOfNum, oneNum, oneFunction, oneAny];
 `;
     it.each([
       // What the callback of a call returns decides its instance, and rests on another call.
@@ -894,9 +902,47 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       "pushed(); function pushed() { const xs = []; xs.push(first(nums)); return kind(new Box(xs[0]!)); }",
       "two(); function two() { const xs = []; xs.push(first(nums)); xs.push(next(ctx, new Box(xs[0]!))); return kind(new Box(xs[1]!)); }",
       "late(); function late() { let xs; xs = []; xs[0] = first(nums); xs[1] = next(ctx, new Box(xs[0]!)); return kind(new Box(xs[1]!)); }",
+      ...[
+        "const xs = ([]);",
+        "let xs = null; xs = [];",
+        "let xs = undefined; xs = [];",
+        "for (let xs = [], i = 0; ; i++)",
+      ].map(
+        (start) =>
+          `two(); function two() { ${start} { xs.push(first(nums)); xs.push(next(ctx, new Box(xs[0]!))); return kind(new Box(xs[1]!)); } }`
+      ),
+      "nested(); function nested() { { var xs = []; } xs.push(first(nums)); { xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!)); }",
       "byHand(); function byHand() { const xs = []; xs.push(first(nums, arrFirst())); xs.push(next(ctx, new Box(xs[0]!), nextNum)); return kind(new Box(xs[1]!)); }",
+      // `unknown` without `null` and `undefined` is `{}`, and `object` where its `typeof` is.
+      ...[
+        "const a = first(first([[1]]))!; const b = first([a])!;",
+        "const a = first(first([[1]])) ?? 0; const b = first([a]) ?? 0;",
+      ].map((code) => `kind(new Box(b)); ${code}`),
+      "ifThere(); function ifThere() { const a = first(first([[1]])); if (!a) return 'num'; const b = first([a]); if (!b) return 'num'; return kind(new Box(b)); }",
+      "ofObject(); function ofObject() { const a = first(first([[{ a: 1, b: 1, c: 1, d: 1, e: 1 }]])); if (typeof a !== 'object') return 'num'; const b = first([a]); if (typeof b !== 'object') return 'num'; return next(ctx, new Box(b)); }",
+      // A string or a function that a check makes of it looks like a real type.
+      "ofString(); function ofString() { const a = first(first([[1 as 1 | 's']])); if (typeof a !== 'number') return 'num'; const b = first([a]); if (typeof b !== 'number') return 'num'; return kindOne(new Box(b)); }",
+      "ofFunction(); function ofFunction() { const a = first(first([[(): number => 1]])); if (typeof a !== 'function') return 'num'; const b = first([a]); if (typeof b !== 'function') return 'num'; return kindOne(new Box(b)); }",
+      // So does what a function with a constraint, or a type guard, makes of it.
+      "kind(new Box(b.v)); const a = first(first([[{ id: 1, v: 1 }]])); const b = first([byId(first([byId(a)]))]);",
+      "guarded(first(first([[{ id: 1, v: 1 }]]))); function guarded<T>(a: T) { if (!hasId(a)) return 'num'; const b = first([a]); return kind(new Box(b.id)); }",
+      // And calls that wait for each other, where one still has the wrong instance when the other is asked again.
+      "kind(new Box(first(first([[byId(b)]])).v)); const a = first(first([[{ id: 1, v: 1 }]])); const b = withFirst(first([[byId(a)]]), (x) => first([x]));",
+      ...[2, 8].map((count) => {
+        const all = (at: number) => Array.from({ length: at }, (_, i) => `p${i}: byId(d${i})`);
+        const values = Array.from({ length: count }, (_, i) => i + 1).map(
+          (at) => `const d${at} = first([{ v: byId(d${at - 1}), ${all(at - 1).join(", ")} }]).v;`
+        );
+        return `kind(new Box(byId(d${count}).v)); const d0 = first(first([[{ id: 1, v: 1 }]])); ${values.join(" ")}`;
+      }),
       // The function is what another call gives.
       "o.pick(new Box(1)); const o = { pick: first([kind]) };",
+      ...[
+        "const f = first([kind])!;",
+        "const f = first([kind]) ?? kind;",
+        "const f = first([kind]); if (!f) return 'num';",
+        "const f = first([kind]); if (typeof f !== 'function') return 'num';",
+      ].map((code) => `narrowed(); function narrowed() { ${code} return f(new Box(1)); }`),
       "destructured(new Box(first(nums))); const { kind: destructured } = first([{ kind }]);",
       "first([new Kinds()]).kind(new Box(first(nums)))",
       "kind(new Box(new Made(1).v)); const Made = first([class { constructor(readonly v: number) {} }]);",
@@ -905,6 +951,14 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       expect(
         errorsOf(`${KINDS}${rest}\nexport const r_ = ${call}; export const r: "num" = r_;`)
       ).toEqual([]);
+    });
+    it("an array in a file without such calls", () => {
+      const plain = `interface Reader<C, R> { read(from: C): R }
+function head<A>(): Reader<A[], A> { return { read: (xs) => xs[0]! }; }
+function read<C, R>(from: C, by: Reader<C, R>): R { return by.read(from); }
+export function last() { const xs = []; xs.push(1); xs.push(read([xs[0]!], head())); return xs[1]!; }`;
+      const main = `import { last } from "./plain.js"; export const r: "num" = kind(new Box(last()));`;
+      expect(errorsOf(main.replace(";", ";" + KINDS), { "plain.ts": plain })).toEqual([]);
     });
   });
 });

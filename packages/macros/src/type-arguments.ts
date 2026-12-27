@@ -48,23 +48,23 @@ export function mentions(
 
 /** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
 export function holds(checker: ts.TypeChecker, type: ts.Type, flags: ts.TypeFlags): boolean {
-  return !placesOf(checker, type, flags).next().done;
+  return !placesOf(checker, type, (part) => (part.flags & flags) !== 0).next().done;
 }
 
 /**
- * Where in `type` one of `flags` is, by the numbers of the parts: `.1.0` for the `unknown` in
+ * Where in `type` one that `test` takes is, by the numbers of the parts: `.1.0` for the `unknown` in
  * `{ v: number; w: Box<unknown> }`. They are the same in another program, but for the order of a union.
  * Ends with `more` where `type` has more parts than are looked at.
  */
 export function* placesOf(
   checker: ts.TypeChecker,
   type: ts.Type,
-  flags: ts.TypeFlags
+  test: (part: ts.Type) => boolean
 ): Generator<string, void> {
   let count = 0;
   /** A type can hold itself, so not into one of those that it is `inside`. */
   function* walk(one: ts.Type, place: string, inside: readonly ts.Type[]): Generator<string, void> {
-    if (one.flags & flags) return yield place;
+    if (test(one)) return yield place;
     if (inside.includes(one) || hasNoTypeParameters(one)) return;
     if (++count > 100) return yield "more";
     const within = [...inside, one];
