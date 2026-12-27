@@ -653,7 +653,7 @@ export function transitiveClosure(graph: Graph): Graph {
   const done = new Set<string>();
   for (const nodeId of nodeIds) {
     const reached = reach(nodeId, successors, eqString, hashString);
-    // `reachable` includes the start node itself (the empty path). Keep it only
+    // `reach` includes the start node itself (the empty path). Keep it only
     // if a non-empty path returns to it: a directed edge p -> u from some p
     // reachable from u (p === u is a self-loop). For an undirected graph only
     // an explicit self-loop counts — walking an edge back is not a cycle.

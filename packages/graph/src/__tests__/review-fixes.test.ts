@@ -8,6 +8,7 @@ import {
   generic,
   createDigraph,
   createGraph,
+  dfs,
   dijkstra,
   shortestPath,
   hasCycles,
@@ -16,7 +17,6 @@ import {
   detectCycles,
   transitiveClosure,
   parseDigraph,
-  graphLike,
   type GraphLike,
 } from "./on-graph.js";
 
@@ -169,13 +169,7 @@ describe("FMG-13: deep graphs do not overflow the stack", () => {
       ]
     );
     // a -> b -> d -> c -> e (c already visited when a's second child comes up)
-    expect(generic.dfs(g, "a", graphLike(), eqString, hashString)).toEqual([
-      "a",
-      "b",
-      "d",
-      "c",
-      "e",
-    ]);
+    expect(dfs(g, "a")).toEqual(["a", "b", "d", "c", "e"]);
   });
 });
 

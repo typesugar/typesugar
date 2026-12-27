@@ -268,6 +268,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a sentence", `/** Dev only. @cfgAttr("nope") */`, "cfgAttr"],
     ["another tag", `/** @pure @effect("io") */`, "effect"],
     ["a bullet", `/**\n * - @effect("io") writes\n */`, "effect"],
+    ["a bullet that is a star", `/**\n * * @effect("io") writes\n */`, "effect"],
     ["a sentence above a reference", `/**\n * Like @effect("io")\n * @see f\n */`, "effect"],
     ["the text of a parameter", `/** @param x like @effect("io") */`, "effect"],
     ["code in backticks", `/** Like \`g\`: @effect("io") */`, "effect"],
