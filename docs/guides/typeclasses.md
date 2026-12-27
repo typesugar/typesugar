@@ -317,14 +317,21 @@ export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
 
 The other types have to agree with the first, as far as TypeScript would take one for the other. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`: that is TS9001.
 
-**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+**For every type under a bound.** `Parser<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
 ```typescript
+/** @typeclass */
+interface Parser<S, A> {
+  parse(schema: S, value: unknown): A;
+}
+
 /** @impl */
-export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+export function zodParser<S extends ZodType>(): Parser<S, output<S>> {
   return { parse: (schema, value) => schema.parse(value) };
 }
 ```
+
+`@typesugar/validate` has [one like it](./validate.md#schemas) for the schemas of every library.
 
 The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. A value of type `any` or `never` meets no bound.
 
