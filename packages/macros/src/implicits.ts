@@ -1038,7 +1038,7 @@ function unlessUndefined(
   instance: ts.Expression
 ): ts.Expression {
   return factory.createConditionalExpression(
-    factory.createStrictEquality(given, factory.createIdentifier("undefined")),
+    factory.createStrictEquality(given, factory.createVoidZero()),
     undefined,
     instance,
     undefined,
