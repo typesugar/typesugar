@@ -135,6 +135,15 @@ export function shown<A>(a: A, S: Show<A> = auto()): string { return S.show(a); 
     });
     expect(lib).toContain('S?: import("@typesugar/macros").Implicit<Show<A>>');
   });
+  it("name it also for a constant that stands for `implicit`", () => {
+    const { "lib.d.ts": lib } = declarationsOf({
+      "lib.ts": `import { implicit } from "@typesugar/macros";
+const auto = implicit;
+/** @typeclass */ export interface Show<A> { show(a: A): string }
+export function shown<A>(a: A, S: Show<A> = auto()): string { return S.show(a); }`,
+    });
+    expect(lib).toContain('S?: import("@typesugar/macros").Implicit<Show<A>>');
+  });
   it("stay as they are for a parameter that has the type already", () => {
     const { "lib.d.ts": lib } = declarationsOf({
       "lib.ts": `import { implicit, type Implicit } from "typesugar";
@@ -215,17 +224,38 @@ const shows: Shows = { show: (a, S) => S!.show(a) };
 export const out = shown(1) + shows.show(2) + over(3);`;
     expect(outOf(main)).toBe("#1#2#3");
   });
+  it("in a function that only says it by the type passes the caller's instance on", () => {
+    const main = `import { type Implicit } from "typesugar";
+function byType(a: number, S?: Implicit<Show<number>>): string { return lib.shown(a); }
+function over<A>(a: A, S?: Implicit<Show<A>>): string;
+function over<A>(a: A, S?: Implicit<Show<A>>): string { return lib.shown(a); }
+const mine: Show<number> = { show: (n) => "mine" + n };
+export const out = [byType(1), byType(1, mine), over(2), over(2, mine)];`;
+    expect(outOf(main)).toEqual(["#1", "mine1", "#2", "mine2"]);
+  });
+  it("with a spread that may have the instance", () => {
+    const main = `const mine: Show<number> = { show: (n) => "mine" + n };
+const wrap = (...args: Parameters<typeof lib.shown<number>>): string => lib.shown(...args);
+export const out = [wrap(1), wrap(1, mine)];`;
+    expect(outOf(main)).toEqual(["#1", "mine1"]);
+  });
+  it("for a parameter whose type only its default says", () => {
+    expect(outOf("export const out = lib.untyped();")).toBe("#1");
+  });
   it("without an instance is an error", () => {
     expect(errorsOf('shown({ bark: "wuff" } as Dog);')).toContain("Show<Dog>");
   });
-  it.each(["orUndefined()", "untyped()", "aliased(1)"])(
+  it.each([
+    ["orUndefined()", "can't be filled"],
+    ["aliased(1)", "TS9001"],
+  ])(
     "for a parameter that can't be filled in is an error, as in one project: %s",
-    (call) => {
+    (call, error) => {
       const inside = transformErrors(transformAll({ "lib.ts": `${LIB}\n${call};` }))["lib.ts"];
-      expect(inside?.join()).toContain("TS9001");
-      const outside = errorsOf(`import { aliased, orUndefined, untyped } from "./lib.js";
-void [aliased, orUndefined, untyped]; ${call};`);
-      expect(outside).toContain("TS9001");
+      expect(inside?.join()).toContain(error);
+      const outside = errorsOf(`import { aliased, orUndefined } from "./lib.js";
+void [aliased, orUndefined]; ${call};`);
+      expect(outside).toContain(error);
     }
   );
   it("that passes undefined is an error", () => {

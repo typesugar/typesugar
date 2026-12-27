@@ -1342,20 +1342,35 @@ export const r = () => new Job().run();
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
   });
 
-  it.each([
-    ["of a call's result", "[number, number?]"],
-    ["that may pass the instance", "[number, number?, Show<number>?]"],
-  ])("a spread %s that leaves two or more parameters open is an error", (what, type) => {
-    const spread = what === "of a call's result" ? "args()" : "list";
+  it("a spread that may pass the instance, and what comes before it", () => {
+    const r = results(`${HEAD}
+const o = { f(a: number, b = 7, S: Show<number> = implicit(), c = 8): string { return S.show(a) + "," + b + "," + c; } };
+const wrap = (...args: [number, number?, Show<number>?, number?]): string => o.f(...args);
+export const r = [wrap(1), wrap(2, 3), wrap(4, 5, { show: () => "mine" }, 6)];
+`);
+    expect(r).toEqual(["num:1,7,8", "num:2,3,8", "mine,5,6"]);
+  });
+
+  it("a spread of a call's result that leaves two or more parameters open is an error", () => {
     const t = transform({
       "main.ts": `${HEAD}
 function f(a: number, b?: number, S: Show<number> = implicit()): string { return S.show(a); }
-const list: ${type} = [1];
-const args = (): ${type} => list;
-export const r = f(...${spread});
+const args = (): [number, number?] => [1];
+export const r = f(...args());
 `,
     });
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
+  });
+
+  it("nothing for the parameters after the instance", () => {
+    const r = results(`${HEAD}
+const o = {
+  rest(S: Show<number> = implicit(), ...xs: number[]): string { return xs.map((x) => S.show(x)).join(); },
+  count(S: Show<number> = implicit(), n = 1): string { return S.show(arguments.length); },
+};
+export const r = [o.rest(), o.count()];
+`);
+    expect(r).toEqual(["", "num:1"]);
   });
 });
 

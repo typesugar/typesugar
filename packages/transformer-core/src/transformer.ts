@@ -795,7 +795,7 @@ class MacroTransformer {
         ts.isFunctionExpression(node) ||
         ts.isMethodDeclaration(node) ||
         ts.isConstructorDeclaration(node)) &&
-      hasImplicitParams(node)
+      hasImplicitParams(node, this.ctx.typeChecker)
     ) {
       return this.visitImplicitParamsFunction(node);
     }
