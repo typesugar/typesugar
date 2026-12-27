@@ -2647,7 +2647,7 @@ export function summonInstanceExpression(
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
   //    or imported-module `@impl` value for this typeclass +
   //    concrete type. Registry-free — the file brings the instance into scope
-  //    by importing (or defining) it. Registry shape (CLAUDE.md): resolveInstance
+  //    by importing (or defining) it. Registry shape (CLAUDE.md): findForArguments
   //    reads the live same-pass `getSynthesized` table alongside the pass-start
   //    scan, so same-pass `@derive` companions are visible.
   if (isSyntheticNode(innerType)) {
@@ -2674,7 +2674,7 @@ export function summonInstanceExpression(
         typeclass,
         wanted,
         again,
-        canDerive: !isAliased && canBeDerived(typeclass),
+        keepsMissing: !isAliased && canBeDerived(typeclass),
         derive,
         askedIn,
         // remove-in 0.7.0: this, with TS9054

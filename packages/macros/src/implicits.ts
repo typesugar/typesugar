@@ -946,7 +946,8 @@ function instanceFor(
       wanted,
       again,
       result,
-      canDerive: isOpen || canBeDerived(typeclass),
+      // One for a type that nothing says is an error of its own, below.
+      keepsMissing: isOpen || canBeDerived(typeclass),
       derive,
       askedIn,
       notes: [forParameter],

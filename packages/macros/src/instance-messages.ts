@@ -422,16 +422,6 @@ function untaggedOnTheWay(ctx: MacroContext, { sought, steps }: Failure): Failur
   return untaggedText(ctx, sought);
 }
 
-/** Where `sought` could come from: a value without a tag, another module, or the caller of `at`. */
-function elsewhereText(
-  ctx: MacroContext,
-  sought: InstanceType,
-  at: ts.Node,
-  askedIn?: AskedIn
-): FailureText {
-  return withRemedy(ctx, untaggedText(ctx, sought), sought, at, askedIn);
-}
-
 /** `text`, or if that has nothing to do about it, what else gives `sought`. */
 function withRemedy(
   ctx: MacroContext,
@@ -836,13 +826,19 @@ export interface NoInstance {
   readonly nearAdvice?: string;
 }
 
-/** TS9001 for {@link NoInstance}, where {@link reportFailure} is for a lookup that found something. */
+/**
+ * TS9001 for {@link NoInstance}: the use tried to derive one, or has no type to derive one for.
+ * {@link reportFailure} is for the rest.
+ */
 export function reportNoInstance(ctx: MacroContext, at: ts.Node, none: NoInstance): void {
   const { typeclass, type, typeName, allTypes, derivation, attempts, forParameter } = none;
   const { sought, askedIn, unread = [] } = none;
   const { name } = typeclass;
   const what = `${name}<${allTypes}>`;
-  const elsewhere = sought ? elsewhereText(ctx, sought, at, askedIn) : { notes: [] };
+  // Where it could come from: a value without a tag, another module, or the caller of `at`.
+  const elsewhere = sought
+    ? withRemedy(ctx, untaggedText(ctx, sought), sought, at, askedIn)
+    : { notes: [] };
   const remedy = derivationRemedy(ctx, typeclass, derivation, none.derive);
   const wholes = type ? instancesForWhole(ctx, { typeclass, type }) : [];
   const nearAdvice = none.nearAdvice ?? (type && nearInstanceAdvice(ctx, name, type));

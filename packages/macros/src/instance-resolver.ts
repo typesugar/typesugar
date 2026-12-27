@@ -1695,9 +1695,13 @@ export function isWorkingInstance(
 // The typeclass's own package (implicit scope of the typeclass)
 // ============================================================================
 
+/** The file that declares the typeclass. */
+export const declaringFile = ({ symbol }: TypeclassRef): ts.SourceFile | undefined =>
+  symbol && declaringFiles(symbol)[0];
+
 /** The package that declares the typeclass. */
-export function declaringPackage({ symbol }: TypeclassRef): string | undefined {
-  const declaring = symbol && declaringFiles(symbol)[0];
+export function declaringPackage(tc: TypeclassRef): string | undefined {
+  const declaring = declaringFile(tc);
   return declaring && packageNameOfSourceFile(declaring);
 }
 
@@ -1736,7 +1740,7 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name && tc.symbol ? moduleAt(ctx, name, declaringFiles(tc.symbol)[0]) : [];
+  return name ? moduleAt(ctx, name, declaringFile(tc)) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */

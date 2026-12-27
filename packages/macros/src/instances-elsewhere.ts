@@ -9,7 +9,6 @@
 
 import * as ts from "typescript";
 import {
-  declaringFiles,
   getOrCreateWeak,
   importOf,
   isOwnSourceFile,
@@ -36,12 +35,14 @@ import {
   type AskingContext,
   asScopeInstances,
   askingContext,
+  declaringFile,
   importedModules,
   scanWarnings,
   type ImportMapEntry,
   type ScopeInstance,
 } from "./instance-resolver.js";
 import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import { EXACT } from "./type-matching.js";
 import { instanceTypeclassRef, sameTypeclassRef } from "./typeclass-identity.js";
 
 /** What is sought, in the types of another program that has the same files. */
@@ -87,7 +88,7 @@ export function shippedInstance(
   type: ts.Type
 ): PlacedInstance | undefined {
   const all = onlyOnce(exportedBy(ctx, typeclass, entriesOf(ctx, typeclass)));
-  const exact = all.filter((i) => fittingFor(ctx, { typeclass, type }, i)?.fit === 3);
+  const exact = all.filter((i) => fittingFor(ctx, { typeclass, type }, i)?.fit === EXACT);
   return exact.length === 1 ? exact[0] : undefined;
 }
 
@@ -109,9 +110,7 @@ export function instanceOfOtherCopy(
   { typeclass, type }: InstanceType
 ): OfOtherCopy | undefined {
   const { program, typeChecker: checker, sourceFile } = ctx;
-  const homeOf = (tc: TypeclassRef): ts.SourceFile | undefined =>
-    tc.symbol && declaringFiles(tc.symbol)[0];
-  const home = homeOf(typeclass);
+  const home = declaringFile(typeclass);
   const packageName = home && packageNameOfSourceFile(home);
   if (!packageName) return undefined;
   const folder = packageFolderOf(program, home);
@@ -128,7 +127,7 @@ export function instanceOfOtherCopy(
   for (const { scanned, entry } of all) {
     for (const given of scanned.filter(isAutomatic)) {
       const other = instanceTypeclassRef(given);
-      const otherHome = homeOf(other);
+      const otherHome = declaringFile(other);
       if (!otherHome || other.name !== typeclass.name || sameTypeclassRef(other, typeclass))
         continue;
       if (packageNameOfSourceFile(otherHome) !== packageName) continue;
@@ -215,7 +214,7 @@ function instancesOf(ctx: AskingContext, tc: TypeclassRef, file: ts.SourceFile):
 
 /** The entries of the package that declares `tc`, as far as the file can import them. */
 function entriesOf({ program, sourceFile }: AskingContext, tc: TypeclassRef): Entry[] {
-  const [declaring] = tc.symbol ? declaringFiles(tc.symbol) : [];
+  const declaring = declaringFile(tc);
   if (!declaring) return [];
   return packageEntriesOf(program, declaring).flatMap((specifier) => {
     const fileName =
