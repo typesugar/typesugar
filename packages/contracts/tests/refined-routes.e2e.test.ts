@@ -546,9 +546,12 @@ export declare function take(x: Positive): void;
 it("is found in JavaScript, where parentheses hold a cast", () => {
   const literals = ["-1", "1", '"a"', "`a${1}`", "true", "null", "typeof 1", "() => 1"];
   const lines = [
-    `import { half } from "./half.js";`,
+    `import { half, halves, halfOf } from "./half.js";`,
     ...literals.map((l) => `half(/** @type {any} */ (${l}));`),
     `half(((/** @type {any} */ (-1))));`,
+    `halves(/** @type {any} */ ([-1]));`,
+    `halfOf(/** @type {any} */ ({ n: -1 }));`,
+    `halfOf({ n: /** @type {any} */ (-1) });`,
     `/** @returns {import("@typesugar/type-system").Positive} */`,
     `export const f = () => /** @type {any} */ (-1);`,
   ];
@@ -556,6 +559,8 @@ it("is found in JavaScript, where parentheses hold a cast", () => {
     {
       "half.ts": `import type { Positive } from "@typesugar/type-system";
 export const half = (n: Positive): number => n / 2;
+export const halves = (ns: Positive[]): number[] => ns.map(half);
+export const halfOf = (at: { n: Positive }): number => half(at.n);
 `,
       "main.ts": `export * from "./use.js";`,
       "use.js": lines.join("\n"),
@@ -564,7 +569,7 @@ export const half = (n: Positive): number => n / 2;
   );
   const { errors } = js.transform("use.js");
   js.dispose();
-  expect(errors).toEqual(Array(literals.length + 2).fill(expect.stringMatching(ANY)));
+  expect(errors).toEqual(Array(literals.length + 5).fill(expect.stringMatching(ANY)));
 });
 
 it("lists `Vec.from` without a check in the report, whatever it is called by", () => {

@@ -46,11 +46,10 @@ const TRIVIA = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
  * A name on a block, or on an object literal or type: a file may import a
  * label under any name, so its imports decide (labelExpressionSyntaxOf).
  */
-const LABEL_ON_BLOCK = new RegExp(
-  // From a name's start only: else a long run of letters is tried from each of them.
-  String.raw`(?<![\p{ID_Continue}$])[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`,
-  "u"
-);
+const NAME_ON_BLOCK = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`;
+// From a name's start only: else a long run of letters is tried from each of them.
+const LABEL_ON_BLOCK = new RegExp(String.raw`(?<![\p{ID_Continue}$])${NAME_ON_BLOCK}`, "u");
+const RETURNED_BLOCK = new RegExp(String.raw`\breturn\b${TRIVIA}${NAME_ON_BLOCK}`, "u");
 
 /** `yield:` in a generator is TS9223, in statement position too. */
 const YIELD_LABEL = /\byield\s*:/;
@@ -58,6 +57,17 @@ const YIELD_LABEL = /\byield\s*:/;
 /** Can `code` contain what the rewrite handles at all (a cheap text pre-filter)? */
 export function mayContainLabelExpression(code: string): boolean {
   return YIELD_LABEL.test(code) || LABEL_ON_BLOCK.test(code);
+}
+
+/**
+ * Can `file` have a block that the rewrite changes or reports? Cheaper than its labels, each a
+ * question about a module. Such a block doesn't parse, but for one on the line after a `return`.
+ */
+export function mayHaveLabelExpression(program: ts.Program, file: ts.SourceFile): boolean {
+  return (
+    mayContainLabelExpression(file.text) &&
+    (program.getSyntacticDiagnostics(file).length > 0 || RETURNED_BLOCK.test(file.text))
+  );
 }
 
 const NO_LABELS: LabelExpressionSyntax = new Map();

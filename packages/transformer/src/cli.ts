@@ -50,18 +50,11 @@ import {
 } from "./diagnostic-sets.js";
 import { initHasher, keepOutOfGit, removeUnusedFiles } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
-import {
-  labelExpressionSyntaxOf,
-  mayContainLabelExpression,
-  labelExpressionHints,
-} from "./label-expression-gate.js";
+import { labelExpressionHints } from "./label-expression-gate.js";
 import {
   keepParsedFiles,
-  rewriteLabelExpressions,
   rewriteProgramTexts,
-  type TextRewrite,
   type TextRewrites,
-  writeProgramCalls,
   WrittenFiles,
 } from "./program-texts.js";
 import {
@@ -1298,22 +1291,16 @@ function watch(options: CliOptions): void {
     reportedErrors += reportDiagnostics(diagnostics);
   };
 
-  // The comprehension rewrite of each file as last read, so diagnostics map
-  // back to the positions as written, as in `build`. Updated on every read,
-  // which is how the watch program sees an edit. Keyed by canonical name:
-  // on a case-insensitive file system watch re-reads a changed file by its
-  // lower-cased path, while diagnostics carry the name as first read.
+  // The key of a file by its name. On a case-insensitive file system watch re-reads a changed
+  // file by its lower-cased path, while diagnostics carry the name as first read.
   const canonical = (fileName: string): string => {
     const resolved = path.resolve(fileName);
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
-  const comprehensionRewrites = new Map<string, TextRewrite>();
-  // Those of the current program's files with calls of extensions written as calls of
-  // functions, which the types of the whole program decide: made anew for each one.
-  let callRewrites: TextRewrites = new Map();
-  const rewrites: Pick<TextRewrites, "get"> = {
-    get: (key) => callRewrites.get(key) ?? comprehensionRewrites.get(key),
-  };
+  // The rewrites of the current program's files, so diagnostics map back to the positions as
+  // written, as in `build`. Other files decide them too: made anew for each program.
+  let programRewrites: TextRewrites = new Map();
+  const rewrites: Pick<TextRewrites, "get"> = { get: (key) => programRewrites.get(key) };
   const hktSources = new Map<string, string>();
   const texts = new WrittenTexts(rewrites, hktSources, canonical);
 
@@ -1517,17 +1504,7 @@ function watch(options: CliOptions): void {
     const kinds = preprocessForProgram(fileName, source);
     if (kinds === undefined) hktSources.delete(canonical(fileName));
     else hktSources.set(canonical(fileName), source);
-    const hkt = kinds ?? source;
-    // Expression-position labeled blocks, as `build` rewrites them
-    // (program-texts.ts).
-    comprehensionRewrites.delete(canonical(fileName));
-    if (!mayContainLabelExpression(hkt) || !/\.[cm]?[jt]sx?$/.test(fileName)) return hkt;
-    const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
-    const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
-    const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
-    if (!rewrite) return hkt;
-    comprehensionRewrites.set(canonical(fileName), rewrite);
-    return rewrite.source;
+    return kinds ?? source;
   }
 
   /** The output as last written, by file. */
@@ -1730,17 +1707,16 @@ function watch(options: CliOptions): void {
     };
     const served = new Map<string, string>();
     const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
-    const written = writeProgramCalls(
-      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
+    const written = rewriteProgramTexts(
+      create(writtenFiles.begin(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
       canonical,
-      comprehensionRewrites,
       (found, old) => {
         for (const [key, { source }] of found) served.set(key, source);
         return create(writtenFiles.serving(hostObj, served), old);
       },
       options.verbose
     );
-    callRewrites = written.rewrites;
+    programRewrites = written.rewrites;
     return makeBuilder(written.program, hostObj, oldProgram, errors);
   };
 
@@ -1761,8 +1737,11 @@ function watch(options: CliOptions): void {
     const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (context) => {
       const transform = macroFactory(context);
       return (sourceFile) => {
-        const { result, files } = collectFileDependencies(() => transform(sourceFile));
+        const { result, files, ofWholeProject } = collectFileDependencies(() =>
+          transform(sourceFile)
+        );
         recordReads(sourceFile.fileName, files);
+        if (ofWholeProject) crossFileEmitter.restsOnProject(sourceFile.fileName);
         return result;
       };
     };

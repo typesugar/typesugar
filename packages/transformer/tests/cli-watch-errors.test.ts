@@ -626,9 +626,13 @@ export const text = told("a");
   }, 60_000);
 
   // The method's file doesn't see the package's entry, which decides what can be imported from it.
-  it.each([{}, { asks7: true as const }])(
-    "after a linked package exports the function of an @opaque method: %j",
-    async (typescript) => {
+  it.each([
+    { equals: "E: Eq<A> = implicit()" },
+    { equals: "E: Eq<A> = implicit()", asks7: true as const },
+    { equals: "E?: Eq<A>" },
+  ])(
+    "after a linked package exports the function of an @opaque method, or doesn't any more: %j",
+    async ({ equals, ...typescript }) => {
       begin({}, { ...typescript, files: {} });
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
@@ -644,8 +648,8 @@ export const text = told("a");
 import type { Eq } from "@typesugar/std";
 /** @opaque readonly A[] */
 export interface Money<A> { total(x: A): boolean }
-export function total<A>(self: Money<A>, x: A, E: Eq<A> = implicit()): boolean {
-  return E.equals(x, x);
+export function total<A>(self: Money<A>, x: A, ${equals}): boolean {
+  return E !== undefined && E.equals(x, x);
 }
 `
       );
@@ -671,9 +675,71 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
       await step(false);
       inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
       await step(true);
+      inLib("index.ts", `export { type Money } from "./money.js";\n`);
+      await step(false);
     },
     60_000
   );
+
+  it("after another file's import says where an installed @opaque type's functions come from", async () => {
+    begin({}, { files: {} });
+    fs.mkdirSync(at("node_modules"));
+    const install = (name: string, types: string): void => {
+      const folder = at(`node_modules/${name}`);
+      fs.mkdirSync(folder);
+      const manifest = { name, version: "1.0.0", type: "module", types: "index.d.ts" };
+      fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+      fs.writeFileSync(path.join(folder, "index.d.ts"), types);
+      fs.writeFileSync(path.join(folder, "index.js"), "");
+    };
+    install(
+      "money",
+      `/** @opaque number */
+export interface Money { doubled(): number }
+export declare function doubled(self: Money): number;
+`
+    );
+    install("till", `import type { Money } from "money";\nexport declare const cash: Money;\n`);
+    write("use.ts", `${GUARD}import { cash } from "till";\nexport const all = cash.doubled();\n`);
+    const beside = (first: string): void => write("beside.ts", `${first}export const one = 1;\n`);
+    beside("");
+    watch = new Watch();
+    const call = async (): Promise<string> => {
+      await watch!.asCheck();
+      return outputs()["use.js"];
+    };
+    expect(await call()).toContain("cash.doubled()");
+    beside(`import "money";\n`);
+    expect(await call()).toContain("doubled(cash)");
+    beside("");
+    expect(await call()).toContain("cash.doubled()");
+  }, 60_000);
+
+  it("after a module gives a label another name", async () => {
+    begin({}, { files: {} });
+    const labels = (name: string): void =>
+      write(
+        "labels.ts",
+        `export { ${name}, flatMapArray, parCombineArray } from "@typesugar/std/syntax/do";\n`
+      );
+    labels("seq");
+    write(
+      "use.ts",
+      `${GUARD}import { seq, flatMapArray, parCombineArray } from "./labels.js";
+export const list = seq: { a << [1, 2] } yield: { a + 1 };
+export const plain: string = 1;
+`
+    );
+    watch = new Watch();
+    await watch.expect(["use.ts TS2322"]);
+    labels("par as seq");
+    await watch.expect(["use.ts TS2322"]);
+    labels("seq as other");
+    // Without the label the text doesn't parse, and then TypeScript's watch says only that.
+    expect(codes(await watch.settled())).toContain("use.ts TS1005");
+    labels("seq");
+    await watch.expect(["use.ts TS2322"]);
+  }, 60_000);
 
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {

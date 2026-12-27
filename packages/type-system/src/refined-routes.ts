@@ -502,24 +502,29 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
   const flows = (node: ts.Expression | undefined, expected?: ts.Type): void => {
     if (!node || ts.isSpreadElement(node) || ts.isOmittedExpression(node)) return;
     const inner = unwrap(node);
+    // In JavaScript, parentheses may hold a cast: `/** @type {any} */ (-1)`.
+    const mayBeCast = inner !== node && (node.flags & ts.NodeFlags.JavaScriptFile) !== 0;
+    const isCastToAny = mayBeCast && isAny(checker.getTypeAtLocation(node));
     // A literal's own parts are looked at one by one, but not what it spreads.
     // Without a contextual type, `expected` is all that says what they should be.
     const isAlone = expected !== undefined && !checker.getContextualType(inner);
-    if (ts.isArrayLiteralExpression(inner) && !inner.elements.some(ts.isSpreadElement)) {
+    if (
+      !isCastToAny &&
+      ts.isArrayLiteralExpression(inner) &&
+      !inner.elements.some(ts.isSpreadElement)
+    ) {
       const elements = isAlone
         ? membersOf(expected).flatMap((w) => listOf(types.elementOf(w)))
         : [];
       if (isAlone) for (const element of inner.elements) placed(element, elements);
       return;
     }
-    if (ts.isObjectLiteralExpression(inner)) {
+    if (!isCastToAny && ts.isObjectLiteralExpression(inner)) {
       if (!isAlone && !inner.properties.some(ts.isSpreadAssignment)) return;
       const wanted = expected ?? checker.getContextualType(node);
       if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
       return;
     }
-    // In JavaScript, parentheses may hold a cast: `/** @type {any} */ (-1)`.
-    const mayBeCast = inner !== node && (node.flags & ts.NodeFlags.JavaScriptFile) !== 0;
     if (isLiteral(inner) && !mayBeCast) return;
     const type = checker.getTypeAtLocation(node);
     if (!types.mayHoldAny(type)) return;

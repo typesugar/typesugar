@@ -20,7 +20,9 @@
  *   block: a fact can rest on others further down;
  * - it used a fact, and a file on the way back to it from its imports has changed:
  *   a promise doesn't hold in a function that the promising one calls;
- * - a name in it may lead elsewhere: a file is gone, or the options are others;
+ * - a name in it may lead elsewhere: a file is gone, the options are others, or an import
+ *   somewhere makes the functions of a library's `@opaque` type importable, or no longer does;
+ * - a macro looked at every file of the project for it, and any has changed in any way;
  * - a macro reported something in it, and a file it imports, directly or not, has
  *   changed in any way: the cause may be gone;
  * - it imports, directly or not, a file that has changed in any way and that an
@@ -40,6 +42,7 @@ import * as ts from "typescript";
 import {
   TS9705,
   crossFileReadsOf,
+  getProgramTypeRewrites,
   usedDirectivesIn,
   type CrossFileReads,
   isLinkedSource,
@@ -60,7 +63,7 @@ interface Changes {
   readonly typed: ReadonlySet<string>;
   /** As `declared`, but for the types that come from bodies. */
   readonly stated: ReadonlySet<string>;
-  /** A file is gone or the options are others: any name may lead elsewhere. */
+  /** A file is gone, or the options or {@link libraryTypesOf} are others: any name may lead elsewhere. */
   readonly isReshaped: boolean;
 }
 
@@ -69,6 +72,8 @@ interface Expansion {
   reads?: CrossFileReads;
   /** Did a macro report something in it, or find an error that a directive accepts? */
   hasErrors: boolean;
+  /** Did a macro look at every file of the project (`recordProjectRead`)? */
+  restsOnProject: boolean;
   diagnostics: ts.Diagnostic[];
 }
 
@@ -90,6 +95,7 @@ export class CrossFileEmitter {
     | {
         readonly options: ts.CompilerOptions;
         readonly files: ReadonlyMap<string, ts.SourceFile>;
+        readonly libraryTypes: string;
       }
     | undefined;
   /**
@@ -108,13 +114,19 @@ export class CrossFileEmitter {
   around(macros: ts.TransformerFactory<ts.SourceFile>): ts.TransformerFactory<ts.SourceFile>[] {
     const begin: ts.TransformerFactory<ts.SourceFile> = () => (file) => {
       this.finish();
-      const expansion: Expansion = { hasErrors: false, diagnostics: [] };
+      const expansion: Expansion = { hasErrors: false, restsOnProject: false, diagnostics: [] };
       this.current = { file, expansion };
       this.expansions.set(file.fileName, expansion);
       this.emitted.add(file.fileName);
       return file;
     };
     return [begin, macros];
+  }
+
+  /** Of the file being expanded: any change in the project makes that expansion out of date. */
+  restsOnProject(fileName: string): void {
+    const expansion = this.expansions.get(fileName);
+    if (expansion) expansion.restsOnProject = true;
   }
 
   /** What was reported since `begin` is about the file it began. */
@@ -218,7 +230,7 @@ export class CrossFileEmitter {
       this.expansions.get(file.fileName)!.reads = crossFileReadsOf(program, file);
     }
     for (const name of this.expansions.keys()) if (!files.has(name)) this.expansions.delete(name);
-    this.last = { options, files };
+    this.last = { options, files, libraryTypes: libraryTypesOf(program) };
   }
 
   /**
@@ -233,7 +245,11 @@ export class CrossFileEmitter {
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
     const before = this.last.files;
-    const changes = changesBetween(this.last, { files, options });
+    const changes = changesBetween(this.last, {
+      files,
+      options,
+      libraryTypes: libraryTypesOf(program),
+    });
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
     const typed = this.otherTypes(changes, files, program.getTypeChecker());
@@ -266,7 +282,8 @@ export class CrossFileEmitter {
       if (!expansion) return isAlone(file);
       if (isAnywhere || (isAlone(file) && text.has(fileName))) return true;
       if (some(typed, filesBehind(fileName)) || some(erased, filesBehind(fileName))) return true;
-      const { reads, hasErrors } = expansion;
+      const { reads, hasErrors, restsOnProject } = expansion;
+      if (restsOnProject) return true; // Something has changed, or this wouldn't be asked.
       if ((hasErrors || isExpanded?.(file)) && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
@@ -310,7 +327,15 @@ function some(names: ReadonlySet<string>, within: ReadonlySet<string>): boolean 
 interface Emitted {
   readonly options: ts.CompilerOptions;
   readonly files: ReadonlyMap<string, ts.SourceFile>;
+  readonly libraryTypes: string;
 }
+
+/** The `@opaque` types of libraries, each with the module that its functions are imported from. */
+const libraryTypesOf = (program: ts.Program): string =>
+  getProgramTypeRewrites(program)
+    .filter((entry) => program.getSourceFile(entry.declarationFile)?.isDeclarationFile)
+    .map((entry) => `${entry.declarationFile} ${entry.typeName} ${entry.sourceModule}`)
+    .join("\n");
 
 function changesBetween(before: Emitted, now: Emitted): Changes {
   const text = new Set<string>();
@@ -326,7 +351,9 @@ function changesBetween(before: Emitted, now: Emitted): Changes {
     if (!old || statedText(old) !== statedText(file)) stated.add(name);
   }
   const isGone = [...before.files.keys()].some((name) => !now.files.has(name));
-  return { text, declared, typed, stated, isReshaped: isGone || before.options !== now.options };
+  const isReshaped =
+    isGone || before.options !== now.options || before.libraryTypes !== now.libraryTypes;
+  return { text, declared, typed, stated, isReshaped };
 }
 
 /**
