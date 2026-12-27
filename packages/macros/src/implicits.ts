@@ -83,6 +83,7 @@ import {
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
@@ -1106,9 +1107,6 @@ export const summonAllMacro = defineExpressionMacro({
       typeArgs.length === 1 && ts.isTupleTypeNode(typeArgs[0])
         ? typeArgs[0].elements.map((e) => (ts.isNamedTupleMember(e) ? e.type : e))
         : typeArgs;
-
-    const { summonInstanceExpression } =
-      require("./typeclass.js") as typeof import("./typeclass.js");
 
     const summonedExprs: ts.Expression[] = [];
     let failed = false;
