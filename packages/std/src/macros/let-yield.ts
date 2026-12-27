@@ -298,6 +298,12 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         ? undefined
         : built;
 
+    const flatMap = { ...scoped, doMeta };
+    // Without a `yield:`, one bind alone is the result as it is.
+    if (doMeta.style === "static" && (continuation || steps.length > 1)) {
+      reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
+    }
+
     // Handle yield expression or implicit return
     let returnExpr: ts.Expression;
     if (continuation) {
@@ -341,17 +347,14 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         methods,
         typeConstructorName,
         kind,
-        { ...scoped, doMeta },
+        flatMap,
         true
       );
       return checked(chain);
     }
 
     // Build the chain
-    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, {
-      ...scoped,
-      doMeta,
-    });
+    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, flatMap);
 
     return checked(result, returnExpr);
   },
@@ -568,7 +571,6 @@ function buildChain(
   const { factory } = ctx;
   const { doMeta } = flatMap;
   const bindType = kind.type;
-  if (doMeta.style === "static") reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
 
   if (steps.length === 0) {
     return returnExpr;
@@ -671,7 +673,7 @@ function buildChain(
         //    straight into the surrounding chain (docs review r3 guides-a #1).
         const stdBuilder = getStdParCombineBuilder(ctx, typeConstructor, bindType);
         if (stdBuilder && parFound && !isAmbiguousDoNotationInstance(parFound)) {
-          warnParCombineWithoutAll(ctx, step.node, parFound);
+          warnParCombineWithoutAll(ctx, step.node, step.steps, parFound);
         }
         if (!stdBuilder && doMeta.style === "static") {
           reportBindsNotTaken(ctx, "FlatMap", flatMap, step.steps);

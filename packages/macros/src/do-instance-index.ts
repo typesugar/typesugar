@@ -66,6 +66,6 @@ export function getDoInstanceModule(
   return instancesWithModule(program).find(
     (inst) =>
       (type && instanceCoversType(checker, inst, type, brand)) ??
-      brandMatchesForType(baseTypeName(inst.forTypeString), brand)
+      brandMatchesForType(inst.forTypeString, brand)
   )?.homeModule;
 }

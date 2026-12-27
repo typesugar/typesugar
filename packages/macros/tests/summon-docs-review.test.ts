@@ -178,3 +178,41 @@ ${use}
     expect(errors.join("\n")).toContain("`eqDate` is for Date, which has no `zone`");
   });
 });
+
+describe("an instance whose @impl tag names its type through a namespace", () => {
+  const SHOW = `import { summon } from "typesugar";
+/** @typeclass */
+interface Show<A> { show(a: A): string }
+namespace Shapes { export class Point { constructor(readonly x: number) {} } }
+class Point { constructor(readonly y: number) {} }
+/** @impl Show<Shapes.Point> */
+const shown = { show: (p) => "at " + p.x };
+`;
+
+  it("is found for that type", () => {
+    const { errors, logs } = transformAndRun(
+      `${SHOW}console.log(summon<Show<Shapes.Point>>().show(new Shapes.Point(1)));`
+    );
+    expect(errors).toEqual([]);
+    expect(logs).toEqual(["at 1"]);
+  });
+
+  it("isn't for another type of the same name", () => {
+    const { errors } = transformAndRun(`${SHOW}summon<Show<Point>>();`);
+    expect(errors.join()).toContain("TS9001");
+  });
+
+  it("isn't the instance that a companion of that name has", () => {
+    const { errors, logs } = transformAndRun(`import { implicit, type Eq } from "typesugar";
+/** @derive(Eq) */
+class Point { constructor(readonly y: number) {} }
+namespace Shapes { export class Point { constructor(readonly x: number) {} } }
+/** @impl Eq<Shapes.Point> */
+const anyPoint = { equals: (a: any, b: any): boolean => true, notEquals: (a: any, b: any): boolean => false };
+const same = <T,>(a: T, b: T, E: Eq<T> = implicit()): boolean => E.equals(a, b);
+console.log(same(new Point(1), new Point(2)));
+console.log(same(new Shapes.Point(1), new Shapes.Point(2)));`);
+    expect(errors).toEqual([]);
+    expect(logs).toEqual([false, true]);
+  });
+});

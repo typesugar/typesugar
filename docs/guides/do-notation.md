@@ -577,7 +577,7 @@ This is how the built-in instances achieve zero-cost output: `par:` over Promise
 
 `all` gets the values of the binds, and so do the functions of a `FlatMap` with `style=static`, so the instance has to be for every type that a bind can have. With `@impl ParCombine<Task>` in `par:`, or `@impl FlatMap<Task>` in `seq:`, a bind typed `Task<number> | Failed` is the error [TS9235](../errors/TS9235.md): declare the instance for the union (`type Loading = Task<number> | Failed`, `@impl ParCombine<Loading>`), or turn a `Failed` into a `Task` in the bind.
 
-An instance with `all=` can be in scope without being used: it is for a tag, such as `ResultF`, and the binds go by the name of an alias, or their alias has a `FlatMap` of its own. The binds are then usually chained, which keeps only the first error. One for `Array`, `Promise` or another built-in type isn't used without `all=`: `par:` has its own output for those. The warning [TS9234](../errors/TS9234.md) names the instance and says how to have it used.
+An instance with `all=` can be in scope without being used: it is for a tag, such as `ResultF`, and the binds go by the name of an alias, or their alias has a `FlatMap` of its own. The binds are then usually chained, which keeps only the first error. One for `Array`, `Promise`, `Iterable` or `AsyncIterable` isn't used without `all=`: `par:` has its own output for those. The warning [TS9234](../errors/TS9234.md) names the instance and says how to have it used.
 
 ### How It Works Under the Hood
 

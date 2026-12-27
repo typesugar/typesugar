@@ -174,17 +174,14 @@ export function resolveDottedNameAt(
 }
 
 /** What `parts` lead to from `symbol`, each an export of the one before it. */
-function memberOf(
+export function memberOf(
   checker: ts.TypeChecker,
   symbol: ts.Symbol | undefined,
   parts: readonly string[]
 ): ts.Symbol | undefined {
   for (const part of parts) {
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    // The checker's own look-up, for what `export *` passes on.
-    symbol =
-      symbol?.exports?.get(ts.escapeLeadingUnderscores(part)) ??
-      (symbol && checker.tryGetMemberInModuleExports(part, symbol));
+    symbol = symbol && checker.tryGetMemberInModuleExports(part, symbol);
   }
   return symbol;
 }

@@ -1282,6 +1282,7 @@ Fix one of:
 2. Declare an instance in this file:
      /** @impl FlatMap<MyType> */
      const flatMapMyType = { map: ..., flatMap: ... };
+   A union or an object type needs a name for that: type MyType<A> = Ok<A> | Err;
 3. For a third-party monad, import any module that exports its
    @impl-annotated instance.`,
   seeAlso: "https://typesugar.org/errors/TS9225",
@@ -1583,10 +1584,10 @@ export const TS9234: DiagnosticDescriptor = {
   messageTemplate:
     "This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds",
   explanation: `A par: block combines its binds with the ParCombine instance for their type.
-One is in scope that may be meant for them, but nothing says that it is, so it
-isn't used. The binds are then combined in another way, mostly one after another
-through a FlatMap instance. That stops at the first failure, so a ParCombine that
-collects every error has no effect:
+One is in scope that may be meant for them, but its tags don't say so, or don't
+say how, so it isn't used. The binds are then combined in another way, mostly one
+after another through a FlatMap instance. That stops at the first failure, so a
+ParCombine that collects every error has no effect:
 
   type Result<T, E> = Ok<T> | Err<E>;
   type Checked = Ok<number> | Err<string[]>;
@@ -1603,14 +1604,17 @@ It happens in three cases:
   an alias (Checked). A tag says nothing about the type that it stands for.
 - The binds' type is an alias with a FlatMap instance of its own, and the
   ParCombine is for the class that every member of the alias is.
-- The instance is for a built-in type, such as Array, and has no all= in its
-  @do-methods tag. par: then uses its own output for that type.
+- The instance is for Array, Promise, Iterable or AsyncIterable, and has no all=
+  in its @do-methods tag. par: then uses its own output for that type.
 
 Fix one of:
 1. To combine the binds, declare the ParCombine for their type:
      /** @impl ParCombine<Checked> ... */
    A ParCombine for the union that the alias is made of (Result) works too.
-2. To run them one after another, write them in seq:, without par:.`,
+2. To run them one after another, write them in seq:, without par:.
+3. For a built-in type, say what combines the binds, or remove the instance:
+     /** @impl ParCombine<Array>
+      *  @do-methods all=all map=map style=static receiver=mine */`,
   seeAlso: "https://typesugar.org/errors/TS9234",
 };
 export const TS9235: DiagnosticDescriptor = {

@@ -200,9 +200,28 @@ export class BindingTypes {
       return type && checker.getNonNullableType(type);
     }
     const type = checker.getTypeAtLocation(e);
-    if (this.isKnown(type) && !this.boundNameIn(e, true)) return type;
+    if (this.isKnown(type) && !this.boundNameIn(e, true) && !this.guessesOverload(e)) return type;
     const followed = this.followed(e);
     return followed && this.isKnown(followed) ? followed : undefined;
+  }
+
+  /**
+   * Has the checker chosen between overloads in `node` by a bound name, whose type it doesn't
+   * know? It takes the first: `Failed` for `load(t)`, with `load(x: string): Failed` and then
+   * `load(x: number): Task<User>`. Told only for `constructorOnly`, by the type constructors.
+   */
+  private guessesOverload(node: ts.Node): boolean {
+    if (!this.constructorOnly || ts.isTypeNode(node)) return false;
+    if (ts.isCallOrNewExpression(node)) {
+      const callee = this.checker.getTypeAtLocation(node.expression);
+      const [made, ...others] = signaturesFor(node, callee).map((signature) => {
+        const type = returned(signature);
+        return type.aliasSymbol ?? type.getSymbol();
+      });
+      const differ = others.some((other) => other !== made);
+      if (differ && node.arguments?.some((argument) => this.boundNameIn(argument))) return true;
+    }
+    return ts.forEachChild(node, (child) => this.guessesOverload(child)) === true;
   }
 
   private isKnown(type: ts.Type): boolean {

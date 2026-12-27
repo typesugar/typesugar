@@ -827,8 +827,8 @@ function doInstanceModuleFor(
 function nameOfType(type: ts.Type): string | undefined {
   if (type.aliasSymbol) return type.aliasSymbol.name;
   const [symbol, ...others] = new Set((type.isUnion() ? type.types : [type]).map((t) => t.symbol));
-  // TypeScript's own names for what has none: `__type`, `__object`, `__function`.
-  return others.length > 0 || symbol?.escapedName.toString().startsWith("__")
+  // TypeScript's own names for what has none: `__type`, `__object`. A `__Task` of the user is `___Task`.
+  return others.length > 0 || /^__(?!_)/.test(String(symbol?.escapedName))
     ? undefined
     : symbol?.name;
 }
@@ -842,11 +842,16 @@ export function reportNoInstance(
   type: ts.Type | undefined
 ): void {
   const module = doInstanceModuleFor(ctx, brand, type);
+  const { typeChecker: checker } = ctx;
   const name = type ? nameOfType(type) : brand;
+  const isPrimitive = type && [type, ...(type.isUnion() ? type.types : [])].every((t) => !t.symbol);
   const report = ctx
     .diagnostic(TS9225)
     .at(bind)
-    .withArgs({ typeclass, brand: name ?? ctx.typeChecker.typeToString(type!) });
+    .withArgs({
+      typeclass,
+      brand: name ?? checker.typeToString(checker.getBaseTypeOfLiteralType(type!)),
+    });
   if (isNamesake(ctx, brand, type)) {
     report.note(`This '${brand}' isn't the built-in type of that name.`);
   }
@@ -856,14 +861,20 @@ export function reportNoInstance(
         ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
         : name
           ? `Import a module exporting an @impl ${typeclass}<${name}> instance, or declare one in this file.`
-          : `Give the type a name, \`type Name = …\`, and declare an @impl ${typeclass}<Name> instance for it.`
+          : isPrimitive
+            ? "No instance can be for it. `name = value`, with `=` for `<<`, binds a plain value."
+            : `Give the type a name, \`type Name = …\`, and declare an @impl ${typeclass}<Name> instance for it.`
     )
     .emit();
 }
 
+/** One bind alone has nothing to combine, so no `ParCombine` is missed (TS9234). */
+const combines = (steps: readonly (BindStep | MapStep)[]) =>
+  steps.filter((step) => step.kind === "bind").length > 1;
+
 /**
  * Warn when `par:` found no `ParCombine` for its binds, of `kind`, and one in scope may be meant for
- * them (TS9234). One bind alone has nothing to combine.
+ * them (TS9234).
  */
 export function warnParCombinePassedOver(
   ctx: MacroContext,
@@ -871,7 +882,7 @@ export function warnParCombinePassedOver(
   steps: readonly (BindStep | MapStep)[],
   { brand, type }: BindKind
 ): void {
-  if (!type || steps.filter((s) => s.kind === "bind").length < 2) return;
+  if (!type || !combines(steps)) return;
   const found = parCombinePassedOver(ctx, brand, type);
   if (!found) return;
   const { instance, namedType } = found;
@@ -893,10 +904,12 @@ export function warnParCombinePassedOver(
 export function warnParCombineWithoutAll(
   ctx: MacroContext,
   at: ts.Node,
-  { exportName, modulePath }: ResolvedDoNotationInstance
+  steps: readonly (BindStep | MapStep)[],
+  { exportName, declaredIn }: ResolvedDoNotationInstance
 ): void {
-  const file = modulePath ? ctx.program.getSourceFile(modulePath) : ctx.sourceFile;
-  if (modulePath && file && packageNameOfSourceFile(file) === STD_PAR_COMBINE.module) return;
+  if (!combines(steps) || !declaredIn) return;
+  const isLocal = declaredIn === ctx.sourceFile;
+  if (!isLocal && packageNameOfSourceFile(declaredIn) === STD_PAR_COMBINE.module) return;
   ctx
     .diagnostic(TS9234)
     .at(at)
@@ -918,6 +931,7 @@ export function reportBindsNotTaken(
   instance: ResolvedDoNotationInstance,
   steps: readonly ComprehensionStep[]
 ): void {
+  if (!instance.takes) return;
   const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
   for (const step of steps) {
     if (step.kind !== "bind") continue;
