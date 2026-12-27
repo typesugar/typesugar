@@ -93,6 +93,8 @@ One `Monoid` and one `Ord` belong to a type. For a different one in one call, su
 
 ## Collections
 
+`@typesugar/collections` is marked as frozen, fixes only ([PEP-048](PEP-048-package-triage.md)). This PEP takes that mark off.
+
 ### The hierarchy
 
 ```text
