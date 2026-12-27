@@ -12,20 +12,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { hasPluginBuild, TsServer, writePluginProbe } from "./tsserver-harness.js";
+import {
+  COMPILER_OPTIONS,
+  hasPluginBuild,
+  TsServer,
+  writeMacroPackage,
+  writePluginProbe,
+} from "./tsserver-harness.js";
 
-const TSCONFIG = {
-  compilerOptions: {
-    target: "ES2022",
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
-    types: [],
-  },
-  include: ["src"],
-};
+const TSCONFIG = { compilerOptions: COMPILER_OPTIONS, include: ["src"] };
 
 describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
   let root: string;
@@ -48,36 +43,18 @@ describe.skipIf(!hasPluginBuild)("tsserver: a saved read file", () => {
       "junction"
     );
     // The program must have what is in the file. Data stays a call there, so the macro makes a cast.
-    const macro = "node_modules/text-macros";
-    write(
-      `${macro}/package.json`,
-      JSON.stringify({
-        name: "text-macros",
-        version: "1.0.0",
-        exports: {
-          ".": { types: "./index.d.ts", default: "./macros.cjs" },
-          "./macros": "./macros.cjs",
-        },
-        typesugar: { macros: "./macros" },
-      })
-    );
-    write(`${macro}/index.d.ts`, "export declare function textOf(file: string): string;\n");
-    write(
-      `${macro}/macros.cjs`,
-      `const fs = require("fs"), path = require("path");
-       exports.__typesugar_macros__ = [{ kind: "expression", name: "textOf", module: "text-macros", description: "",
-         expand(ctx, call, [name]) {
-           const file = path.resolve(path.dirname(ctx.sourceFile.fileName), name.text), f = ctx.factory;
-           ctx.addDependency(file);
-           if (!fs.existsSync(file)) { ctx.reportError(call, "textOf: no " + file); return call; }
-           const value = f.createStringLiteral(fs.readFileSync(file, "utf-8"));
-           return f.createAsExpression(value, f.createLiteralTypeNode(f.createStringLiteral(value.text)));
-         } }];`
-    );
-    write(
-      ".typesugarrc.json",
-      JSON.stringify({ security: { allowedMacroPackages: ["text-macros"] } })
-    );
+    writeMacroPackage(root, {
+      name: "text-macros",
+      macro: "textOf",
+      types: "export declare function textOf(file: string): string;\n",
+      expand: `expand(ctx, call, [name]) {
+        const file = path.resolve(path.dirname(ctx.sourceFile.fileName), name.text), f = ctx.factory;
+        ctx.addDependency(file);
+        if (!fs.existsSync(file)) { ctx.reportError(call, "textOf: no " + file); return call; }
+        const value = f.createStringLiteral(fs.readFileSync(file, "utf-8"));
+        return f.createAsExpression(value, f.createLiteralTypeNode(f.createStringLiteral(value.text)));
+      }`,
+    });
     write("tsconfig.json", JSON.stringify(TSCONFIG));
     write("src/mode.txt", "one");
     main = write(

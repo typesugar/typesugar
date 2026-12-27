@@ -61,8 +61,8 @@ import {
   type ResolvedInstance,
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
+import type { InstanceUse, MethodBefore } from "./instance-use.js";
 import { withoutTags } from "./supposed.js";
-import type { WantedArgument } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================
@@ -225,37 +225,18 @@ function isBetter(
 // Uses
 // ============================================================================
 
-/** What a `summon` or an `implicit()` asked for, and got. */
-export interface Asked {
-  readonly typeclass: TypeclassRef;
-  readonly wanted: readonly WantedArgument[];
-  readonly result: ForArguments;
+type Asked = Pick<InstanceUse, "typeclass" | "wanted" | "again" | "before">;
+
+/** TS9054 for what is `asked` at `at`, which got `result`. */
+export function reportOtherInstance(
+  ctx: MacroContext,
+  at: ts.Node,
+  asked: Asked,
+  result: ForArguments,
   /** The instances that TS9053 has named as the ones not used. */
-  readonly known: readonly PlacedInstance["identity"][];
-  readonly exclude?: string;
-  readonly target?: ts.Type;
-  readonly isWidened?: boolean;
-  /** Looks for it again. */
-  readonly again: () => ForArguments;
-  /** For a method of the instance: `extend(x).show()` and `x.show()`. */
-  readonly method?: PreviousMethod;
-}
-
-/** What 0.5 did for a call of a method. */
-export interface PreviousMethod {
-  /** `show()` */
-  readonly text: string;
-  /** The typeclasses that it looked for, in turn. */
-  readonly typeclasses: readonly TypeclassRef[];
-  /** The type that it looked for: of an `"a"`, `extend` looked for a `string` only. */
-  readonly type: ts.Type;
-  /** The import that it called without a lookup. */
-  readonly imported?: NamedInstance;
-}
-
-/** TS9054 for a `summon` or an `implicit()` at `at`. */
-export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked): void {
-  const { typeclass, wanted, result, known, target, method } = asked;
+  known: readonly PlacedInstance["identity"][] = []
+): void {
+  const { typeclass, wanted, before: { target, method } = {} } = asked;
   const { previous, now } = previousFor(ctx, at, asked, result);
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
@@ -281,14 +262,7 @@ export function reportOtherInstance(ctx: MacroContext, at: ts.Node, asked: Asked
 function previousFor(
   ctx: MacroContext,
   at: ts.Node,
-  {
-    typeclass,
-    wanted,
-    exclude,
-    target,
-    isWidened,
-    method,
-  }: Omit<Asked, "again" | "result" | "known">,
+  { typeclass, wanted, before: { exclude, target, isWidened, method } = {} }: Asked,
   result: ForArguments
 ): { readonly now?: Found; readonly previous?: PlacedInstance } {
   const found = result.kind === "found" ? result.found : undefined;
@@ -330,7 +304,7 @@ function previousFor(
 function previousOfMethod(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclasses, type, imported }: PreviousMethod,
+  { typeclasses, type, imported }: MethodBefore,
   now: Found
 ): PlacedInstance | undefined {
   const { typeclass } = now.sought;

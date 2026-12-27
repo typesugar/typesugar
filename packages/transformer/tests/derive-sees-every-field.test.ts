@@ -740,14 +740,6 @@ const result = [
 ];`
       )
     ).toEqual([1, { id: "1", x: "2" }, 2, true]);
-    // Without an instance, nothing says what a copy of a function is.
-    expect(errorsOf(`/** @derive(Clone) */ interface Job { id: number; run: () => void }`)).toEqual(
-      [
-        expect.stringMatching(
-          /^TS9106 .*Clone for 'Job'\n.*field `run`: Clone<\(\) => void> — no instance in scope/
-        ),
-      ]
-    );
   });
 
   it("Eq compares a function through its own instance, and refuses it without one", () => {

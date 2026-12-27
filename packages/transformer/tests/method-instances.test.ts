@@ -648,7 +648,7 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
   it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
     const main = (imports: string): string =>
       `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
-    const errors = said({ "main.ts": main("") });
+    const errors = said({ "main.ts": main('import "@typesugar/std";') });
     expect(errors).toHaveLength(2);
     expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
     expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
@@ -657,6 +657,10 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
 void [fractionalNumber, semigroupNumber];`;
     const { code } = transformAll({ "main.ts": main(named) });
     expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
+    // `typesugar` exports the Semigroup and the Monoid, not the Group, and none that has a div.
+    const own = transformAll({ "main.ts": main("") });
+    expect(own.code["main.ts"]).toContain("semigroupNumber.combine(5, 3)");
+    expect(own.diagnostics["main.ts"]).toEqual([expect.stringContaining("method 'div'")]);
   });
 
   it("two that a type derives are two", () => {
@@ -821,6 +825,15 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
     }
   );
 
+  // The literal's base type makes it the whole union.
+  it.each([true, false])("is for a union with a literal in it: syntax %s", (isActive) => {
+    const text = `const f = (v: "a" | number): string[] => [v.who(), extend(v).who(), given(v)];
+function given<A>(a: A, N: Name<A> = implicit()): string { return N.who(a); }
+const v = 1 as "a" | number;
+export const is = [...f("a"), ...f(1), summon<Name<string | number>>().who(v)];`;
+    expect(shows(files(text, isActive))).toEqual(Array(7).fill("either"));
+  });
+
   it.skipIf(!hasBuild)("the same in typesugar check", { timeout: CLI_TIMEOUT }, async () => {
     const texts: Files = {};
     const expected: string[] = [];
@@ -841,6 +854,156 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
     const { output } = await project("union", texts).cli("check");
     const errors = foundLines(output);
     expect(errors).toEqual(expected.sort());
+  });
+});
+
+describe("an imported function of the method's name, beside an import that offers the method", () => {
+  // Neither comes before the other: the call is ambiguous, whatever tag the instance has.
+  it.each([
+    [
+      "a bare tag",
+      "/** @impl */ export const eqP: Eq<P> = { equals: () => true, notEquals: () => false };",
+    ],
+    [
+      "a long tag",
+      "/** @impl Eq<P> */ export const eqP = { equals: (a: P, b: P) => a === b, notEquals: (a: P, b: P) => a !== b };",
+    ],
+    [
+      "derived<...>()",
+      `import { derived } from "typesugar";\nexport const eqP = derived<Eq<P>>();`,
+    ],
+  ])("is an error: %s", (_, instance) => {
+    const errors = said({
+      "p.ts": `import type { Eq } from "@typesugar/std";
+export interface P { x: number }
+${instance}
+export function equals(a: P, b: P): boolean { return a.x - b.x < 1; }`,
+      "main.ts": `import { equals, eqP, type P } from "./p.js";
+const p: P = { x: 1 };
+export const is = [p.equals(p), equals(p, p), eqP.equals(p, p)];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+
+  it("is an error for one of std's functions that make an instance", () => {
+    const errors = said({
+      "util.ts": `export const equals = (a: number[], b: number[]): string => "util" + a + b;`,
+      "main.ts": `import { eqArray, eqNumber } from "@typesugar/std";
+import { equals } from "./util.js";
+export const is = [eqArray(eqNumber).equals([1], [1]), [1].equals([1])];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+});
+
+describe("a value that may have the method as an entry", () => {
+  const PACKAGES_EQ = { ...PACKAGES, "@typesugar/std/syntax/eq": {} };
+  /**
+   * `call` of a method of `x`, which has the type `type`. There is a `Label` for a `Shape`, and
+   * one for a record of what has one.
+   */
+  const files = (type: string, call: string): Files => ({
+    "main.ts": `import "typesugar/required";
+import { extend } from "typesugar";
+import "@typesugar/std/syntax/eq";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+interface Shape { side: number }
+/** @impl */ const shapeLabel: Label<Shape> = { label: () => "shape" };
+/** @impl */ function labelOf<A>(L: Label<A>): Label<Record<string, A>> { return { label: () => "of" }; }
+void [shapeLabel, labelOf];
+const own = (): string => "own";
+export const call = (x: ${type}): unknown => ${call};
+export const is = [call({ label: own, equals: own } as never)];`,
+  });
+  const CALLS = ["x.label()", "extend(x).label()"];
+
+  // By the type of the value: the keys that `label` can be, and what can be called.
+  it.each([
+    "Record<string, any>",
+    "Record<string, () => string>",
+    "Record<string, (() => string) | (() => number)>",
+    "Record<string, Function>",
+    "{ [k: `la${string}`]: () => string }",
+    "{ [k: string]: any; side2?: number }",
+    "{ [k: number]: string; [k: string]: any }",
+  ])("is left alone: %s", (type) => {
+    for (const call of CALLS) {
+      const { code, diagnostics } = transformAll(files(type, call));
+      expect(diagnostics["main.ts"]).toEqual([]);
+      expect(run(code, "main.ts", PACKAGES_EQ).is).toEqual(["own"]);
+    }
+  });
+
+  const saidOf = (type: string): string[][] =>
+    CALLS.map((call) => transformAll(files(type, call)).diagnostics["main.ts"]);
+
+  it.each(["number", "string | (() => string)", "unknown", "never"])(
+    "has the error of its instance where an entry can't be called: Record<string, %s>",
+    (value) => {
+      const missing = [expect.stringContaining("[TS9001] No instance found for `Label<Record<")];
+      expect(saidOf(`Record<string, ${value}>`)).toEqual([missing, missing]);
+    }
+  );
+
+  it.each(["Record<number, any>", "{ [k: symbol]: any }", "{ [k: `data-${string}`]: any }"])(
+    "has none by that name: %s",
+    (type) => {
+      const [own, extended] = saidOf(type);
+      // `x.label()` is TypeScript's error.
+      expect(own).toEqual([]);
+      expect(extended).toEqual([expect.stringContaining("has no method 'label'")]);
+    }
+  );
+
+  it("is left alone where the value is a type parameter, `this`, or `any`", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { extend } from "typesugar";
+import "@typesugar/std/syntax/eq";
+type Lib = Record<string, any>;
+class C { [k: string]: any; go() { return [this.equals(1), extend(this).equals(1)]; } }
+const own = (n: unknown): string => "own" + (n === 1);
+const f = (lib: Lib) => [lib.equals(1), extend(lib).equals(1)];
+const g = (lib: Lib, other: Lib) => lib.equals(other);
+const h = <T extends Lib>(lib: T) => [lib.equals(1), extend(lib).equals(1)];
+const i = (lib: any) => lib.equals(1);
+const lib = { equals: own };
+export const is = [f(lib), g(lib, lib), h(lib), i(lib), Object.assign(new C(), lib).go()].flat();`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([]);
+    const is = run(code, "main.ts", PACKAGES_EQ).is;
+    expect(is).toEqual(["owntrue", "owntrue", "ownfalse", ...Array(5).fill("owntrue")]);
+  });
+
+  it("is left alone where an instance is only for a union that the type is a part of", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { extend } from "typesugar";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+/** @impl */ export const either: Label<Record<string, any> | string> = { label: () => "either" };
+const f = (x: Record<string, any>) => [x.label(), extend(x).label()];
+export const is = f({ label: () => "own" });`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([]);
+    expect(run(code, "main.ts").is).toEqual(["own", "own"]);
+  });
+
+  it("has an instance that fits, and two that tie are an error", () => {
+    const main = (rest: string): Files => ({
+      "main.ts": `import { extend } from "typesugar";
+/** @typeclass */ interface Label<A> { label(a: A): string }
+/** @typeclass */ interface Name<A> { label(a: A): string }
+type Row = Record<string, any>;
+/** @impl */ const labelRow: Label<Row> = { label: (r) => "row " + Object.keys(r).join() };
+${rest}
+const row: Row = { a: 1 };
+export const is = [row.label(), extend(row).label()];`,
+    });
+    const alone = transformAll(main(""));
+    expect(alone.diagnostics["main.ts"]).toEqual([]);
+    expect(run(alone.code, "main.ts").is).toEqual(["row a", "row a"]);
+    const tied = transformAll(main(`/** @impl */ const nameRow: Name<Row> = { label: () => "" };`));
+    expect(tied.diagnostics["main.ts"]).toEqual(
+      Array(2).fill(expect.stringContaining("Ambiguous method 'label'"))
+    );
   });
 });
 

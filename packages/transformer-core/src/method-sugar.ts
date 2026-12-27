@@ -17,11 +17,11 @@ import {
   firstForMethod,
   hasMethodInstance,
   instanceForMethod,
-  getMethodCandidates,
   isBuiltinMethodReceiver,
   isExportedAsType,
+  mayHoldMethod,
   methodInstanceReference,
-  previousMethod,
+  methodBefore,
   receiverTypes,
   reportNearInstance,
   reportAmbiguousMethod,
@@ -228,6 +228,7 @@ export function tryResolveTypeclassMethod(
   if (!chosen) {
     const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
     reportChange();
+    if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
     if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
       reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     }
@@ -237,7 +238,8 @@ export function tryResolveTypeclassMethod(
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    instance = methodInstanceReference(ctx, matched, node, previousMethod(ctx, use));
+    // remove-in 0.7.0: `methodBefore`, with TS9054
+    instance = methodInstanceReference(ctx, matched, node, methodBefore(ctx, use));
   } else {
     reportChange();
     instance = companionExpression(ctx, node, methodName, matched);
@@ -360,7 +362,8 @@ export function rewrittenSugarCall(
   if (activatedCandidates(ctx, methodName).length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
-  const chosen = chosenInstances(ctx, call, { method: methodName }, views);
+  const use = { method: methodName, receiver: { type: receiverType } };
+  const chosen = chosenInstances(ctx, call, use, views);
   if (!chosen) return undefined;
   const [instance, another] = chosen.instances;
   // An error, which the call's own rewrite reports.
@@ -465,7 +468,7 @@ function isPlainReference(e: ts.Expression): boolean {
 function chosenInstances(
   ctx: MacroContextImpl,
   call: ts.CallExpression,
-  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  use: Omit<MethodUse, "at">,
   views: readonly ReceiverView[]
 ) {
   return firstForMethod(

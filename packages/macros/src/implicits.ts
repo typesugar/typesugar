@@ -86,7 +86,7 @@ import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicit
 import type { ScannedInstance } from "./instance-scanner.js";
 import { derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { useInstance } from "./instance-use.js";
-import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
+import { declareInstanceFix, instanceTypeNodeAt } from "./instance-fixes.js";
 import {
   calledName,
   filledArguments,
@@ -914,8 +914,16 @@ export function transformImplicitsCall(
       const types =
         wanted[0].by === "written" ? [concreteTsType] : typesToTry(ctx.typeChecker, concreteTsType);
       const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
-      const use = { typeclass, wanted, target, isWidened: true, again, canDerive: true, derive };
-      const used = useInstance(ctx, callExpr, { ...use, notes: [forParameter] });
+      const used = useInstance(ctx, callExpr, {
+        typeclass,
+        wanted,
+        again,
+        canDerive: true,
+        derive,
+        notes: [forParameter],
+        // remove-in 0.7.0: this, with TS9054
+        before: { target, isWidened: true },
+      });
       if (!used) return undefined;
       if ("expression" in used) {
         newArgs.push(used.expression);
@@ -961,8 +969,13 @@ export function transformImplicitsCall(
           )
         );
       };
-      const untagged = () => untaggedText(ctx, sought);
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, fix, untagged);
+      warnDerivedInPlace(ctx, callExpr, {
+        typeclass: typeclassName,
+        type: concreteType,
+        isInitializer: false,
+        fix,
+        untagged: () => untaggedText(ctx, sought),
+      });
       newArgs.push(derived);
       continue;
     }

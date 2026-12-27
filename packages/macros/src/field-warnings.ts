@@ -244,7 +244,7 @@ function partGets({ again }: FieldReport, field: string, { found }: BroughtIn): 
 }
 
 /** What the derive would do for a field without the import, and how to have that. */
-function insteadOf(
+function insteadText(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   use: FieldUse,
@@ -300,7 +300,7 @@ function reportBroughtIn(
     typeclass.name === "Eq"
       ? `${isOne ? "compares" : "compare"} with`
       : `${isOne ? "is" : "are"} ${handledBy(typeclass)}`;
-  const all = uses.map((use) => ({ use, ...insteadOf(ctx, typeclass, use, report) }));
+  const all = uses.map((use) => ({ use, ...insteadText(ctx, typeclass, use, report) }));
   const [{ not }] = all;
   const builder = ctx
     .diagnostic(TS9053)

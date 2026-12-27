@@ -113,6 +113,7 @@ const note: Note = { text: "note", own: () => "own" };
 const untyped: any = "untyped";
 const missing = undefined as string | undefined;
 const byName: Record<string, () => string> = { first: () => "first" };
+const noNames = undefined as Record<string, () => string> | undefined;
 const counts: Record<string, number> = { first: 1 };
 const dashed: { [key: \`data-\${string}\`]: any } = {};
 const part: string | number = Math.random() > 2 ? "part" : 1;
@@ -127,6 +128,7 @@ export const call = () => ${call};`);
       ["extend(dashed).first()", "has no method 'first'"],
       ["extend(part).toUpperCase()", "'string | number' has no method 'toUpperCase'"],
       ["extend(missing).trim()", "check the value first"],
+      ["extend(noNames).first()", "check the value first"],
       ["extend(untyped).label()", "typesugar can't tell the type of the value"],
       ["extend(untyped).shout()", "typesugar can't tell the type of the value"],
       ["extend(note as any).nosuch()", "typesugar can't tell the type of the value"],

@@ -19,6 +19,7 @@ import {
   type MacroContext,
   type OfferedMethod,
 } from "@typesugar/core";
+import { mayHoldMethod } from "./extension-imports.js";
 import {
   bestOf,
   findForArguments,
@@ -33,15 +34,16 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { listed, reportFailure } from "./instance-messages.js";
-import type { ResolvedInstance } from "./instance-resolver.js";
-import { useInstance } from "./instance-use.js";
+import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js";
+import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
-import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
+// remove-in 0.7.0: this, with TS9054
+import { reportOtherInstance } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
-import { getMethodCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
+import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
 export interface MethodInstance {
@@ -112,7 +114,7 @@ function bestMethods<T extends FromTypeclass>(
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
     const best = bestOf(ctx, fitting, matchAmongTypeclasses);
-    return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
+    return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
   const loose = all.filter(({ result }) => result && hasMethodInstance({ result }));
@@ -124,6 +126,21 @@ function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
   const { identity } = match!;
   const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
   return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
+}
+
+/**
+ * In place 4, the package of a typeclass that a module of the file's imports exports is nearer than
+ * one that is in the program for another file: what a method is doesn't depend on that file.
+ * `extend(x).m()` asks all the typeclasses of the program. `x.m()` asks those whose syntax or
+ * instance the file imports, so it seldom asks one that the file can't reach.
+ */
+function withoutOutOfReach<T extends FromTypeclass>(
+  ctx: AskingContext,
+  tied: readonly T[]
+): readonly T[] {
+  if (tied[0].match!.place !== 4) return tied;
+  const inReach = tied.filter(({ typeclass }) => isExportedToFile(ctx, typeclass));
+  return inReach.length > 0 ? inReach : tied;
 }
 
 /**
@@ -160,6 +177,13 @@ function basesWith(ctx: AskingContext, { symbol }: TypeclassRef, method: string)
     const typeclass = { name: base.symbol.name, symbol: base.symbol };
     return [typeclass, ...basesWith(ctx, typeclass, method)];
   });
+}
+
+/** Is there no instance, and not two, or one that comes too late? */
+function isNone({ result }: FromTypeclass): boolean {
+  if (result?.kind !== "none") return false;
+  const { failure } = result;
+  return !["ambiguous", "early"].includes(failure.why) && !isLater(failure);
 }
 
 function isLater(failure: Failure): boolean {
@@ -266,18 +290,22 @@ export function typeclassesOfMethodFor(
 /**
  * What the call gets: what `find` gives for the first of the `views` of the receiver that has any.
  * Several if they fit equally well ({@link bestMethods}). The one place that says which
- * typeclasses are asked, for which types and in which order.
+ * typeclasses are asked, for which types and in which order. Nothing, and no error, where one can't
+ * be made and the value may have the method itself.
  */
 export function firstForMethod<V extends { readonly type: ts.Type }, T extends FromTypeclass>(
   ctx: AskingContext,
-  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  use: Omit<MethodUse, "at">,
   views: readonly V[],
   find: (typeclass: TypeclassRef, type: ts.Type) => T | undefined
 ): { readonly view: V; readonly instances: readonly T[] } | undefined {
+  const { method, receiver } = use;
   for (const view of views) {
     for (const typeclasses of typeclassesOfMethod(ctx, use, view.type)) {
-      const all = typeclasses.flatMap((typeclass) => find(typeclass, view.type) ?? []);
-      if (all.length > 0) return { view, instances: bestMethods(ctx, all, use.method) };
+      const all = typeclasses
+        .flatMap((typeclass) => find(typeclass, view.type) ?? [])
+        .filter((one) => !isNone(one) || !mayHoldMethod(ctx.typeChecker, receiver.type, method));
+      if (all.length > 0) return { view, instances: bestMethods(ctx, all, method) };
     }
   }
   return undefined;
@@ -294,6 +322,7 @@ export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
 export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
   if (instancesForMethod(ctx, use).length > 0) return true;
+  if (mayHoldMethod(ctx.typeChecker, use.receiver.type, use.method)) return false;
   const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
   // The error of reportOnlyForWhole.
   return typeclasses.some((tc) => !!failureForPart(ctx, tc, use.receiver.type, use.at));
@@ -373,16 +402,16 @@ export function reportMethodChange(ctx: MacroContext, use: MethodUse): void {
   const [instance] = instancesForMethod(ctx, use);
   if (!instance) return;
   const { typeclass, type, result } = instance;
-  const asked = asUse(ctx, typeclass, type, use.at, previousMethod(ctx, use));
-  reportOtherInstance(ctx, use.at, { ...asked, result, known: [] });
+  const before = { method: methodBefore(ctx, use) };
+  reportOtherInstance(ctx, use.at, { ...asUse(ctx, typeclass, type, use.at), before }, result);
 }
 
 // remove-in 0.7.0: this, with TS9054
 /** What 0.5 did for `x.m()`: it called an import with a long tag, or looked where the syntax is active. */
-export function previousMethod(
+export function methodBefore(
   { program, sourceFile }: MacroContext,
   { method, receiver: { type }, offers }: Pick<MethodUse, "method" | "receiver" | "offers">
-): PreviousMethod {
+): MethodBefore {
   const active = activatedMethodTypeclasses(program, sourceFile);
   const typeclasses = getTypeclassesDeclaringMethod(program, method)
     .map((c) => c.typeclass)
@@ -398,11 +427,11 @@ export function methodInstanceReference(
   ctx: MacroContext,
   { typeclass, type, result }: MethodInstance,
   at: ts.CallExpression,
-  /** What it was in 0.5. */
-  previous: PreviousMethod
+  // remove-in 0.7.0: this, with TS9054
+  method: MethodBefore
 ): ts.Expression | undefined {
-  const use = asUse(ctx, typeclass, type, at, previous);
-  const used = useInstance(ctx, at, { ...use, result, derive: derivationForFix(ctx) });
+  const use = { ...asUse(ctx, typeclass, type, at), result, derive: derivationForFix(ctx) };
+  const used = useInstance(ctx, at, { ...use, before: { method } });
   return used && "expression" in used ? used.expression : undefined;
 }
 
@@ -411,11 +440,10 @@ function asUse(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   type: ts.Type,
-  at: ts.Node,
-  method: PreviousMethod
-) {
+  at: ts.Node
+): Pick<InstanceUse, "typeclass" | "wanted" | "again"> {
   const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at);
-  return { typeclass, wanted: askedFor(ctx, type).wanted, again, isWidened: true, method };
+  return { typeclass, wanted: askedFor(ctx, type).wanted, again };
 }
 
 // Built-in container/global types whose native methods (map/filter/then/...) must

@@ -178,7 +178,7 @@ The functions:
 3. the other exports of the modules it imports
 4. the package that declares the typeclass
 
-**An instance that the typeclass's package declares is always in place 4**, whichever import brings it, unless the file imports it by name. So it makes no difference whether `Eq` is imported from `typesugar`, which re-exports the type without std's instances, or from `@typesugar/std`. What the package exports in a namespace, `TC.eqMoney`, is in place 4 like its other exports. A typeclass that the project declares for itself has no place 4.
+**An instance that the typeclass's package declares is always in place 4**, whichever import brings it, unless the file imports it by name. So it makes no difference whether `Eq` is imported from `typesugar`, which re-exports the type without std's instances, or from `@typesugar/std`. What the package exports in a namespace, `TC.eqMoney`, is in place 4 like its other exports, so two instances for one type, `eqMoney` and `alt.eqMoney`, are TS9052. A typeclass that the project declares for itself has no place 4.
 
 A type's own companion, `Money.Eq`, is found through the type, and is as near as the type's name is. If the file doesn't have the name, it counts as place 4. That of a type declared in a function, or in another block, is usable only where the type's name can be read. There it competes as any other instance does.
 
@@ -266,9 +266,11 @@ The winner is final. If one of its requirements is missing, that is an error, an
 
 **A method has the rule from Wave 1**: `a.equals(b)` and `extend(a).equals(b)` run the instance that `summon` gives for the type of `a`, or give its error. That an instance is imported says only that `a` has the method. With `/** @extension */` on the import, the call is one of that object.
 
-**The rule also holds across typeclasses.** If several have a method of one name and an instance for the type, their instances are compared as those of one typeclass are: the best match, then the nearest, and an error for two that are equal in both. `a.m()` compares the typeclasses whose methods the file has, and `extend(a).m()` all in the program. A method that overrides an inherited one is the inherited method: if a tie has the instance of the typeclass that declares the method first, and the others all extend that typeclass, that instance is called. So for a type with a `Semigroup` and a `Monoid`, `p.combine(q)` runs the `Semigroup`'s.
+**The rule also holds across typeclasses.** If several have a method of one name and an instance for the type, their instances are compared as those of one typeclass are: the best match, then the nearest, and an error for two that are equal in both. `a.m()` compares the typeclasses whose methods the file has, and `extend(a).m()` all in the program. In place 4, a typeclass that a module the file imports exports, under any name, is nearer than one that the file can't reach: what another file imports doesn't change a call. A method that overrides an inherited one is the inherited method: if a tie has the instance of the typeclass that declares the method first, and the others all extend that typeclass, that instance is called. So for a type with a `Semigroup` and a `Monoid`, `p.combine(q)` runs the `Semigroup`'s.
 
 **An instance for a union isn't one for a part of it**, for a method as for `summon`: a `Name<string | number>` gives `"a"` no method. A value that is narrowed from the union is looked up by its declared type too, as an operand is.
+
+**An entry that can be the method is the value's own.** `lib.equals(1)` on a `Record<string, any>`, or on a type parameter that extends one, is no error if no instance can be made: TypeScript takes the call, and so does `extend(lib).equals(1)`. An entry counts if its key can be the name (not ``[key: `data-${string}`]``) and its value can be called. An instance that fits still runs.
 
 Two exceptions are left. The import of an instance of a higher-kinded typeclass, `Functor<OptionF>`, is called itself, even if the file has a nearer one, because no type of a value says what it is for. And where `summon` finds nothing and derives a copy (TS9009), a method is an error.
 
@@ -612,6 +614,8 @@ It is built with Wave 5, as operators get the common lookup there, and Wave 5 st
 
 ### The other derives
 
+**Wave 2's first commit changes no behaviour: a method that an instance offers is no longer passed around as an extension.** An import can be an `@extension`, which is the function to call, or an instance, which only says that there is such a method while the lookup finds what runs. Today both are a `StandaloneExtensionInfo`, and an optional field `offers` tells them apart. A reader that doesn't test it writes a call of the wrong function. They become one list whose items are either an extension or an offer, told apart by a `kind`, so that such a reader doesn't compile. It stays one list, because the two are compared with each other: for the "ambiguous" error, and for one declaration that is imported twice. The readers are `chooseExtensionMatch` and `extensionImportUses`, `scanImportsForExtension` with the cache in `transformer.ts`, `rewriting.ts`, `method-sugar.ts`, `function-calls.ts`, `left-method-calls.ts`, `rewritten-syntax.ts` and the suppression rules. [#355](https://github.com/typesugar/typesugar/pull/355) changes some of them too and goes in first.
+
 Wave 2's instances for containers:
 
 |         | Array                                  | `Set`                         | `Map`                                 | `Record`           |
@@ -623,6 +627,13 @@ Wave 2's instances for containers:
 | `Ord`   | `ordArray`                             | None                          | None                                  | None               |
 
 `Json` and `Debug` give what a derive on `main` writes, since [#312](https://github.com/typesugar/typesugar/pull/312). What a derived `Json` refuses there stays refused, such as `Set<string> | string[]`. A set, map or record has no order that everyone would expect, so `@derive(Ord)` on a type with one stays TS9106 until someone writes the `Ord`.
+
+### Special cases that can become general
+
+Two rules hold for a fixed list today, and no wave replaces them:
+
+- **Built-in types keep their own methods.** `isBuiltinMethodReceiver` lists 19 global types, such as `Array` and `Map`, whose methods no active typeclass syntax replaces. The general rule would be: a type that TypeScript's default library declares.
+- **`Eq` and `Hash` have to agree.** TS9109 knows std's two typeclasses. A tag on a typeclass could say which other one it has to agree with, for a user's own pair too.
 
 ## Risks
 

@@ -137,7 +137,22 @@ console.log(1);
   });
 });
 
-// An editor has no expansion to look in.
+/** The imports of `main` that are used, by the source alone: an editor has no expansion to look in. */
+function usedIn(lib: string, main: string): string[] {
+  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
+  dirs.push(dir);
+  const file = path.join(dir, "src", "main.ts");
+  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
+  const program = ts.createProgram([file], options);
+  const { asFunction, asMember } = extensionImportUses({
+    checker: program.getTypeChecker(),
+    program,
+    sourceFile: program.getSourceFile(file)!,
+    warn: (_, message) => expect.fail(message),
+  });
+  return [...asFunction, ...asMember].map((name) => name.text);
+}
+
 it("an extension of what a method of `extend(x)` returns is used, by the source alone", () => {
   const lib = `import { type Show } from "typesugar";
 /** @derive(Show) */
@@ -152,19 +167,7 @@ export function quiet(self: string): string { return self; }
 import { loud, point, quiet, show } from "./lib.js";
 extend(point).show().loud();
 `;
-  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
-  const file = path.join(dir, "src", "main.ts");
-  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
-  const program = ts.createProgram([file], options);
-  const uses = extensionImportUses({
-    checker: program.getTypeChecker(),
-    program,
-    sourceFile: program.getSourceFile(file)!,
-    warn: (_, message) => expect.fail(message),
-  });
-  const used = [...uses.asFunction].map((name) => name.text);
-  expect(["loud", "quiet"].map((name) => used.includes(name))).toEqual([true, false]);
-  fs.rmSync(dir, { recursive: true, force: true });
+  expect(usedIn(lib, main)).toEqual(["loud", "show"]);
 });
 
 it("a generic instance is used by a method that it offers, by the source alone", () => {
@@ -177,19 +180,7 @@ export interface Box<A> { a: A }
 declare const box: Box<number>;
 box.show();
 `;
-  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
-  const file = path.join(dir, "src", "main.ts");
-  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
-  const program = ts.createProgram([file], options);
-  const uses = extensionImportUses({
-    checker: program.getTypeChecker(),
-    program,
-    sourceFile: program.getSourceFile(file)!,
-    warn: (_, message) => expect.fail(message),
-  });
-  const names = Object.values(uses).flatMap((all) => [...all].map((name) => name.text));
-  expect(["showBox", "cloneBox"].map((name) => names.includes(name))).toEqual([true, false]);
-  fs.rmSync(dir, { recursive: true, force: true });
+  expect(usedIn(lib, main)).toEqual(["showBox"]);
 });
 
 it("each generic instance that offers a method is used, whichever the lookup takes", () => {
@@ -202,17 +193,5 @@ export interface Box<A> { a: A }
 declare const box: Box<number>;
 box.equals(box);
 `;
-  const dir = makeProject({ "src/lib.ts": lib, "src/main.ts": main });
-  const file = path.join(dir, "src", "main.ts");
-  const options = { module: ts.ModuleKind.NodeNext, strict: true, types: [] };
-  const program = ts.createProgram([file], options);
-  const uses = extensionImportUses({
-    checker: program.getTypeChecker(),
-    program,
-    sourceFile: program.getSourceFile(file)!,
-    warn: (_, message) => expect.fail(message),
-  });
-  const names = Object.values(uses).flatMap((all) => [...all].map((name) => name.text));
-  expect(["eqBox", "ordBox"].map((name) => names.includes(name))).toEqual([true, true]);
-  fs.rmSync(dir, { recursive: true, force: true });
+  expect(usedIn(lib, main)).toEqual(["eqBox", "ordBox"]);
 });

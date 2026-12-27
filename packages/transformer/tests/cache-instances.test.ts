@@ -153,6 +153,18 @@ import type { Label } from "lib/tc";
 export const i = summon<Label<string>>();
 `;
 
+/** An installed package with a `show` of its own for numbers, which only another file imports. */
+const PRETTY: Texts = {
+  "src/other.ts": 'export { other } from "pretty";\n',
+  "node_modules/pretty/package.json": { name: "pretty", version: "1.0.0", types: "index.d.ts" },
+  "node_modules/pretty/index.d.ts": `/** @typeclass */ export interface Pretty<A> { show(a: A): string }
+${TAG}export declare const prettyNumber: Pretty<number>;
+export declare const other: number;
+`,
+};
+const extendOf = (from: string, imports = ""): string =>
+  `import { extend } from "${from}";\n${imports}export const l = extend(5).show();\n`;
+
 /** Functions for `METHOD` to call as methods. */
 const OPS: Texts = {
   "src/ops.ts": `import { implicit } from "typesugar";
@@ -670,6 +682,30 @@ export const l = extend("a").of();
     edit: { "src/other.ts": "/** @typeclass */ export interface Tag<A> { of(a: A): string }\n" },
     before: "there is no extension 'of'",
     after: "there is no Tag instance",
+  },
+  "the file starts to import the other package that has the method, for `extend(x).m()`": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar") },
+    edit: { "src/main.ts": extendOf("typesugar", 'import "pretty";\n') },
+    before: "showNumber.show(5)",
+    after: "Ambiguous method 'show'",
+  },
+  "the file stops to import it": {
+    files: { ...PRETTY, "src/main.ts": extendOf("typesugar", 'import "pretty";\n') },
+    edit: { "src/main.ts": extendOf("typesugar") },
+    before: "Ambiguous method 'show'",
+    after: "showNumber.show(5)",
+  },
+  "a module two files away starts to export the typeclass, for `extend(x).m()`": {
+    files: {
+      ...PRETTY,
+      "src/main.ts": extendOf("./sugar.js", 'import "./types.js";\n'),
+      "src/sugar.ts": 'export { extend } from "typesugar";\n',
+      "src/types.ts": 'export * from "./more.js";\n',
+      "src/more.ts": "export {};\n",
+    },
+    edit: { "src/more.ts": 'export type { Pretty as Nice } from "pretty";\n' },
+    before: "Ambiguous method 'show'",
+    after: "prettyNumber.show(5)",
   },
   // Declarations that no import leads to.
   "a file adds an instance to a module": {

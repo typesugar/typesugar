@@ -32,7 +32,8 @@ export interface CrossFileReads {
   readonly used: ReadonlySet<string>;
   /**
    * They declare something that was looked at, and only another declaration there
-   * could matter: a called function without a `requires:`, or one that never returns.
+   * could matter: a called function without a `requires:`, one that never returns, or
+   * an import or export that says which module a name can be imported from.
    */
   readonly seen: ReadonlySet<string>;
   /**
@@ -93,7 +94,7 @@ export function startCrossFileReads(program: ts.Program, reader: ts.SourceFile):
 
 /**
  * Record that the file being expanded read `source`. "used": it rests on what
- * `source` says. "seen": something declared there was looked at and says nothing.
+ * `source` says. "seen": only another declaration there could matter ({@link CrossFileReads.seen}).
  */
 export function recordCrossFileRead(
   program: ts.Program,

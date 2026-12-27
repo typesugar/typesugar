@@ -36,7 +36,9 @@ import {
   isWorkingInstance,
   originKey,
   otherFits,
-  scanHome,
+  firstOfEach,
+  homeExports,
+  homeNamespaces,
   scanWarnings,
   type ByAllArguments,
   type ForArgumentsOptions,
@@ -342,9 +344,8 @@ function isLocalConstant(
 function homeInstances(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
   return homeModules(ctx, tc)
     .flatMap((home) => {
-      const all = [...scanHome(ctx, home, "exports"), ...scanHome(ctx, home, "namespaces")];
-      const scanned = all.filter(isAutomatic);
-      return asScopeInstances(ctx, scanned, tc, "module-scan", home.entry);
+      const all = [...homeExports(ctx, home, tc), ...homeNamespaces(ctx, home, tc)];
+      return asScopeInstances(ctx, all.filter(isAutomatic), tc, "module-scan", home);
     })
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
@@ -358,7 +359,7 @@ function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): Plac
     if (!symbol || !file || file === sourceFile || !checker.getSymbolAtLocation(file)) return [];
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
-      .scanCompanions(checker, symbol, file.fileName, program, warn)
+      .scanCompanions(checker, symbol, file.fileName, program, warn, tc)
       .filter((i) => isAutomatic(i) && i.exportName.includes("."));
     const companions = asScopeInstances(ctx, scanned, tc, "module-scan");
     const nameOf = (exported: ts.Symbol): string | undefined =>
@@ -525,9 +526,7 @@ export function bestOf<T>(
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
   // One declaration that comes through two imports is one instance.
-  const apart = new Map<ts.Node | string, T>();
-  for (const { identity, one } of nearest) if (!apart.has(identity)) apart.set(identity, one);
-  return [...apart.values()];
+  return firstOfEach(nearest, (m) => m.identity).map((m) => m.one);
 }
 
 /** {@link bestOf} the instances of one typeclass. With a `tie`, `best` is only the first. */
@@ -902,7 +901,7 @@ export function instancesForWhole(
       parts.some((part) => isPartOfUnion(checker, part, resolved.forType)) &&
       isReadable(ctx, resolved, at)
   );
-  return [...new Map(all.map((i) => [i.identity, i])).values()];
+  return firstOfEach(all, (i) => i.identity);
 }
 
 /**
@@ -918,29 +917,25 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   const functionsOf = (module: ts.Symbol): ScannedInstance[] =>
     checker.getExportsOfModule(module).flatMap((exported) => {
       const decl = aliased(checker, exported).declarations?.find(ts.isFunctionDeclaration);
-      return decl ? scan.scanFunction(checker, decl, exported.name, program, warn) : [];
+      return (decl && scan.scanFunction(checker, decl, exported.name, program, warn)) ?? [];
     });
   const own = [
-    ...scan.scanLocalFile(checker, sourceFile, program, warn),
+    ...scan.scanLocalFile(checker, sourceFile, program, warn, tc),
     ...sourceFile.statements.flatMap((s) =>
       ts.isFunctionDeclaration(s) && s.name
-        ? scan.scanFunction(checker, s, s.name.text, program, warn)
+        ? (scan.scanFunction(checker, s, s.name.text, program, warn) ?? [])
         : []
     ),
   ];
   const all = asScopeInstances(ctx, own.filter(lacksTag), tc, "local-scope");
-  for (const { entry, module } of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
-    const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn);
+  for (const entry of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
+    const { module, resolvedPath } = entry;
+    const theirs = scan.scanModule(checker, module, resolvedPath, program, warn, tc);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }
-  const found = new Map<ts.Node | string, PlacedInstance>();
-  for (const instance of all.map((i) => placed(ctx, tc, i))) {
-    if (!fittingFor(ctx, sought, instance)) continue;
-    const key = originKey(instance.resolved);
-    if (!found.has(key)) found.set(key, instance);
-  }
-  return [...found.values()];
+  const found = all.map((i) => placed(ctx, tc, i)).filter((i) => !!fittingFor(ctx, sought, i));
+  return firstOfEach(found, (i) => originKey(i.resolved));
 }
 
 // ============================================================================
@@ -970,9 +965,8 @@ export function broughtIn(
 ): BroughtIn[] {
   if (isTakenApart(found) || seen.has(found)) return [];
   seen.add(found);
-  const { sought, instance, needs } = found;
+  const { sought, needs } = found;
   const rest = needs.flatMap((need) => broughtIn(ctx, need, searchWithout, found, seen));
-  if (instance.place !== 3) return rest;
   const instead = insteadOf(found, goalOf(sought.type), (without) =>
     lookUpPart(ctx, sought, searchWithout(without))
   );

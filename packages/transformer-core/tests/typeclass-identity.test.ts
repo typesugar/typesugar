@@ -779,3 +779,74 @@ import type { Hash } from "hash-lib";`;
     expect(apart(imports, "Eq, Hash", {}, packages)).toEqual([]);
   });
 });
+
+describe("two typeclasses of packages with a method of one name (PEP-073, place 4)", () => {
+  const pkg = (name: string, typeclass: string, instance: string): Record<string, string> => ({
+    "package.json": JSON.stringify({ name, version: "1.0.0", types: "index.d.ts" }),
+    "index.d.ts": `/** @typeclass */
+export interface ${typeclass}<A> { shown(a: A): string }
+/** @impl */
+export declare const ${instance}: ${typeclass}<number>;
+export declare const other: number;
+`,
+  });
+  const PACKAGES = {
+    "one-lib": pkg("one-lib", "One", "oneNumber"),
+    "two-lib": pkg("two-lib", "Two", "twoNumber"),
+  };
+  /** `main.ts`, with these imports. Another file, before it, imports both packages. */
+  const extended = (imports: string, more: Record<string, string> = {}) => {
+    const { code, errors } = transformProject(
+      {
+        "a.ts": `import { other } from "one-lib";
+import { other as another } from "two-lib";
+export const all = [other, another];
+`,
+        "main.ts": `import { extend } from "typesugar";
+${imports}
+export const text = extend(5).shown();
+`,
+        ...more,
+      },
+      PACKAGES
+    );
+    return { main: code["main.ts"], errors: errors.join("\n") };
+  };
+
+  it.each<[string, string, string, Record<string, string>?]>([
+    ["a type of the package", `import type { One } from "one-lib"; export type O = One<1>;`, "one"],
+    ["nothing by name", `import "two-lib";`, "two"],
+    [
+      "the typeclass under another name, two files away",
+      `import type { Nice } from "./types.js"; export type N = Nice<1>;`,
+      "two",
+      {
+        "types.ts": `export * from "./more.js";\n`,
+        "more.ts": `export type { Two as Nice } from "two-lib";\n`,
+      },
+    ],
+    [
+      "an alias of the typeclass",
+      `import "./types.js";`,
+      "one",
+      { "types.ts": `import type { One } from "one-lib";\nexport type Mine<A> = One<A>;\n` },
+    ],
+  ])("the one that an import of the file exports is nearer: %s", (_, imports, name, more) => {
+    const { main, errors } = extended(imports, more);
+    expect(errors).toBe("");
+    expect(main).toContain(`text = ${name}Number.shown(5)`);
+  });
+
+  it.each<[string, string, Record<string, string>?]>([
+    ["both", `import "one-lib"; import "two-lib";`],
+    ["neither", ""],
+    [
+      "only another typeclass of the same name",
+      `import "./types.js";`,
+      { "types.ts": `/** @typeclass */\nexport interface One<A> { print(a: A): string }\n` },
+    ],
+  ])("they are ambiguous where the imports export %s", (_, imports, more) => {
+    const { errors } = extended(imports, more);
+    expect(errors).toMatch(/Ambiguous method 'shown' for type 'number': the instances of/);
+  });
+});

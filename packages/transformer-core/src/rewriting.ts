@@ -42,9 +42,8 @@ import {
   reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
-  entriesNamed,
-  hasOwnMember,
   hasOwnMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
@@ -698,13 +697,8 @@ export function reportNothingExtends(
     );
     return;
   }
-  if (type.getProperty(method)) return;
   const isMaybe = checker.getNonNullableType(type) !== type;
-  // An entry that is a method, or may be one (of type `any`), is no error either.
-  const isAny = (entry: ts.Type): boolean => (entry.flags & ts.TypeFlags.Any) !== 0;
-  const hasEntry =
-    hasOwnMember(checker, type, method) || entriesNamed(checker, type, method).some(isAny);
-  if (hasEntry && !isMaybe) return;
+  if (type.getProperty(method) || (!isMaybe && mayHoldMethod(checker, type, method))) return;
   const typeText = checker.typeToString(type);
   // Any file can declare a typeclass with this method, also one that no import leads to.
   recordProjectRead();
@@ -853,7 +847,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    if (hasOwnMember(checker, part, methodName)) return "yes";
+    if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&

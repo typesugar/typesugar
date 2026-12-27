@@ -168,24 +168,159 @@ export function showArray<A>(elementShow: { show: (a: A) => string }) {
 
   it("caches results and clearCache forces re-scan", () => {
     const mod = createTestModule(`
-/** @impl("Eq<number>") */
-export const eqNumber = { eq: (a: number, b: number): boolean => a === b };
+interface Eq<A> { eq(a: A, b: A): boolean }
+/** @impl */
+export const eqNumber: Eq<number> = { eq: (a, b) => a === b };
     `);
 
     const scanner = new InstanceScanner();
-    const first = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
-    const second = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
-
-    // Same reference — cache hit
-    expect(second).toBe(first);
+    const scan = () => scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    const [first] = scan();
+    expect(first.exportName).toBe("eqNumber");
+    // The same object: read once
+    expect(scan()[0]).toBe(first);
 
     scanner.clearCache();
-    const third = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    const [again] = scan();
+    expect(again).not.toBe(first);
+    expect(again).toEqual(first);
+  });
 
-    // Different reference — re-scanned
-    expect(third).not.toBe(first);
-    // But same content
-    expect(third).toEqual(first);
+  it("reads only the instances of the typeclass that is asked for, by its declaration", () => {
+    const mod = createTestModule(`
+import type { Eq as Other } from "./other";
+interface Eq<A> { eq(a: A, b: A): boolean }
+interface Ord<A> { compare(a: A, b: A): number }
+type EqOf<A> = Eq<A[]>;
+type Same<T> = T;
+/** @impl */ export const eqNumber: Eq<number> = null!;
+/** @impl Eq<string> */ export const eqString = { eq: (a: string, b: string) => a === b };
+/** @impl */ export function eqArray<A>(E: Eq<A>): EqOf<A> { return null!; }
+/** @impl */ export function eqSet<A>(E: Eq<A>): Same<Eq<Set<A>>> { return null!; }
+/** @impl */ export const other: Other<number> = null!;
+/** @impl */ export const ordNumber: Ord<number> = null!;
+/** @impl Ord<string> */ export const ordString = { compare: () => 0 };
+/** @impl */ export function ordArray<A>(O: Ord<A>): Ord<A[]> { return null!; }
+export const untagged: Ord<boolean> = null!;
+    `);
+    const { typeChecker: checker, moduleSymbol, resolvedPath, program } = mod;
+    const eq = checker.resolveName(
+      "Eq",
+      program.getSourceFile(resolvedPath),
+      ts.SymbolFlags.Type,
+      false
+    )!;
+
+    const asked: string[] = [];
+    const counting: ts.TypeChecker = {
+      ...checker,
+      getTypeFromTypeNode: (node) => {
+        asked.push(node.getText());
+        return checker.getTypeFromTypeNode(node);
+      },
+      getTypeAtLocation: (node) => {
+        asked.push(node.getText());
+        return checker.getTypeAtLocation(node);
+      },
+    };
+    const scanner = new InstanceScanner();
+    const scan = (wanted?: { name: string; symbol: ts.Symbol }) =>
+      scanner
+        .scanModule(counting, moduleSymbol, resolvedPath, program, undefined, wanted)
+        .map((i) => i.exportName)
+        .sort();
+
+    expect(scan({ name: "Eq", symbol: eq })).toEqual(["eqArray", "eqNumber", "eqSet", "eqString"]);
+    expect(asked.filter((text) => /Ord|Other/.test(text))).toEqual([]);
+    expect(scan()).toContain("ordArray");
+  });
+
+  /** What a lookup finds in the module `source` for the typeclass that `name` means `at` a namespace. */
+  function finder(source: string) {
+    const { program, typeChecker, moduleSymbol, resolvedPath } = createTestModule(source);
+    const scanner = new InstanceScanner();
+    const failures: string[] = [];
+    const file = program.getSourceFile(resolvedPath)!;
+    const find = (name?: string, at: ts.Node = file): string[] => {
+      const symbol = name && typeChecker.resolveName(name, at, ts.SymbolFlags.Type, false);
+      const wanted = name && symbol ? { name, symbol } : undefined;
+      if (name && !wanted) throw new Error(`no ${name}`);
+      const warn = (_: ts.Node, error: unknown): number => failures.push(String(error));
+      const module = [typeChecker, moduleSymbol, resolvedPath, program, warn, wanted] as const;
+      return [...scanner.scanModule(...module), ...scanner.scanNamespaceReexports(...module)].map(
+        (i) => `${i.exportName}: ${i.typeclassName}<${i.forTypeString}>`
+      );
+    };
+    return { find, failures, file };
+  }
+
+  const TWO = `import { derived } from "typesugar";
+interface Eq<A> { eq(a: A, b: A): boolean }
+interface Ord<A> { compare(a: A, b: A): number }
+`;
+
+  it.each([
+    [
+      "a function's long tag that names another typeclass than it returns",
+      `/** @impl Eq<Set<A>> */ export function made<A>(O: Ord<A>): Ord<Set<A>> { return null!; }`,
+      { Eq: [], Ord: ["made: Ord<Set<A>>"] },
+    ],
+    [
+      "an alias of one of its arguments, as what a function returns",
+      `type Second<A, B> = B;
+/** @impl */ export function made<A>(O: Ord<A>): Second<Eq<A>, Ord<Set<A>>> { return null!; }`,
+      { Eq: [], Ord: ["made: Ord<Set<A>>"] },
+    ],
+    [
+      "an alias without arguments beside a derived<...>() of another typeclass",
+      `type EqOfNumber = Eq<number>;
+/** @impl */ export const own: EqOfNumber = derived<Ord<string>>();`,
+      { Eq: ["own: Eq<number>"], Ord: [] },
+    ],
+    [
+      "a type that is no typeclass beside a derived<...>()",
+      `interface Both extends Eq<string>, Ord<string> {}
+/** @impl */ export const own: Both = derived<Ord<string>>();`,
+      { Eq: [], Ord: ["own: Ord<string>"] },
+    ],
+  ])("finds one whose typeclass its text doesn't say for sure: %s", (_, text, expected) => {
+    for (const order of [
+      ["Eq", "Ord"],
+      ["Ord", "Eq"],
+    ] as const) {
+      const { find } = finder(TWO + text);
+      const found = Object.fromEntries(order.map((name) => [name, find(name)]));
+      expect(found).toEqual(expected);
+      expect(find()).toEqual([...expected.Eq, ...expected.Ord]);
+    }
+  });
+
+  it("a name that means one typeclass in the file and another in a namespace", () => {
+    const { find, file } = finder(`${TWO}
+/** @impl */ export const outer: Eq<number> = null!;
+/** @impl Eq<string> */ export const tagged = { eq: () => true };
+export namespace In {
+  export interface Eq<A> { same(a: A): A }
+  /** @impl */ export const inner: Eq<number> = null!;
+  /** @impl Eq<string> */ export const tagged = { same: (a: string) => a };
+}
+/** @impl */ export const last: Eq<boolean> = null!;
+`);
+    const inside = file.statements.find(ts.isModuleDeclaration)!.body!;
+    const outside = ["last: Eq<boolean>", "outer: Eq<number>", "tagged: Eq<string>"];
+    expect(find("Eq").sort()).toEqual(outside);
+    expect(find("Eq", inside).sort()).toEqual(["In.inner: Eq<number>", "In.tagged: Eq<string>"]);
+  });
+
+  it("a tag that names no typeclass is reported once, whichever typeclass is asked for", () => {
+    const { find, failures } = finder(`${TWO}
+/** @impl Gone<string> */ export const lost = { eq: () => true };
+/** @impl */ export const eqNumber: Eq<number> = null!;
+`);
+    expect(find("Ord")).toEqual([]);
+    expect(failures).toEqual([expect.stringContaining("Gone")]);
+    expect([find("Eq"), find("Ord"), find()].map((all) => all.length)).toEqual([1, 0, 1]);
+    expect(failures).toHaveLength(1);
   });
 
   it("finds multiple annotated exports", () => {
