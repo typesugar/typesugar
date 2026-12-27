@@ -519,11 +519,11 @@ Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
 
-With the transformer, `summon<Get<string>>()` and a parameter `get: Get<A> = implicit()` find the instance: one each for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`. Some instances have to be passed or named:
+With the transformer, `summon<Get<string>>()` gives `Get.string`, and a parameter `get: Get<A> = implicit()` is filled in. That works for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`. In three cases you have to help:
 
-- **`int`, `dateOnly`, `uuid` and `json`** aren't found. The first three are a second instance for their type, and `json` is for `unknown`.
-- **An instance of your own for one of the six types.** A file that imports `Get` has `Get.string` as an instance it imports by name. Yours for `string` comes first only if the file declares it. Imported by name, it is TS9052, two instances for one type; from `import "./mine.js"`, `Get.string` is used without a message.
-- **A `Buffer`.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, and the instance is for `Buffer`. Write the type at the call: `bind<Buffer>(Buffer.from("a"))`.
+- **`int`, `dateOnly`, `uuid` and `json` are never chosen for you.** `Get.int` is for `number`, as `Get.number` is, and only one can be the default; `Get.json` is for `unknown`. Pass the one you want: `Read.column("age", Get.int)`.
+- **Your own instance for one of the six types, such as a `Get<string>` that trims, is only used in the file that declares it.** In another file that imports `Get`, pass it by hand. If you import it by name and don't pass it, you get an error (TS9052). If you only write `import "./mine.js"`, `Get.string` is used and nothing tells you.
+- **For a `Buffer` value, say `Buffer` at the call.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, which TypeScript treats as another type. With `function bind<A>(value: A, put: Put<A> = implicit())`, write `bind<Buffer>(bytes)`; `bind(bytes)` is an error.
 
 ### Get/Put Combinators
 

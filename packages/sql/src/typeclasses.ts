@@ -111,7 +111,6 @@ export type SqlTypeName =
  * ```
  */
 export interface Get<A> {
-  /** `"Meta"` for a {@link Meta}, which is a `Get` too. */
   /** Read a value from a column, returning null if the value is null */
   readonly get: (value: unknown) => A | null;
   /** Read a value, throwing if null */
@@ -387,7 +386,6 @@ export namespace Get {
  * ```
  */
 export interface Put<A> {
-  /** `"Meta"` for a {@link Meta}, which is a `Put` too. */
   /** Convert a value to its SQL representation */
   readonly put: (value: A) => unknown;
   /** The SQL type this Put writes to */
@@ -592,7 +590,6 @@ export namespace Meta {
  * ```
  */
 export interface Read<A> {
-  /** `"Codec"` for a {@link Codec}, which is a `Read` too. */
   /** Read a row, returning null if any required field is missing */
   readonly read: (row: SqlRow) => A | null;
   /** Read a row, throwing on missing fields */
@@ -775,7 +772,6 @@ export namespace Read {
  * ```
  */
 export interface Write<A> {
-  /** `"Codec"` for a {@link Codec}, which is a `Write` too. */
   /** Convert a value to an array of SQL parameters in column order */
   readonly write: (value: A) => readonly unknown[];
   /** The column names in parameter order */
