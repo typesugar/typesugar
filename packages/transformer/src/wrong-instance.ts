@@ -6,15 +6,16 @@
  * code TypeScript has the real types, so two questions tell such an error:
  *
  * 1. Has what the macros chose the instance by another type there than they saw?
- * 2. Did TypeScript check the call there at all? It doesn't know a derived method, nor which one
- *    `extend(x)` or `summon<Eq<V>>()` stands for. Then only the expansion tells of a wrong argument.
+ * 2. Did TypeScript check the call there, so did it find the function that the macros call? It doesn't
+ *    know a derived method, nor which one `extend(x)` or `summon<Eq<V>>()` stands for. Then only the
+ *    expansion tells of a wrong argument.
  *
  * An error about a type that the expansion lost is none of these: what a comprehension gives is an
  * `Either<unknown, number>` in it, for an `Either<string, number>`.
  */
 
 import * as ts from "typescript";
-import { hasTypeclassTag } from "@typesugar/macros";
+import { getOperatorString, hasTypeclassTag } from "@typesugar/macros";
 import {
   type CheckWithDerivedCodeResult,
   withInstanceAdvice,
@@ -33,20 +34,20 @@ const OF_ARGUMENT_COUNT = new Set([2554, 2555]);
 interface AboutArgument extends ts.Diagnostic {
   /** The function that is called there ({@link functionCalled}). */
   readonly called: string | undefined;
-  /** The type that the argument has there. Without one, the error is about how many there are. */
-  readonly argumentType?: string;
+  /** The type that the argument has there. Undefined: the error is about how many there are. */
+  readonly argumentType: string | undefined;
 }
 
-const isAboutArgument = (d: ts.Diagnostic): d is AboutArgument => "called" in d;
+const isAboutArgument = (d: ts.Diagnostic): d is AboutArgument => "argumentType" in d;
 
-/** As TypeScript writes it: a type of one program is never one of another. */
+/** The type of `node` as TypeScript writes it: a type of one program is never one of another. */
 function typeText(checker: ts.TypeChecker, node: ts.Node): string {
   const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType;
   const type = checker.getTypeAtLocation(node);
-  // After `x?.`, it isn't `undefined`.
+  // What follows `x?.` only runs with an `x` that is there.
   const { parent } = node;
-  const isSure = ts.isOptionalChain(parent) && parent.expression === node;
-  return checker.typeToString(isSure ? checker.getNonNullableType(type) : type, undefined, flags);
+  const isThere = ts.isOptionalChain(parent) && parent.expression === node;
+  return checker.typeToString(isThere ? checker.getNonNullableType(type) : type, undefined, flags);
 }
 
 /**
@@ -62,6 +63,13 @@ function functionCalled(checker: ts.TypeChecker, call: Call): string | undefined
     if (name) names.unshift(name.getText());
   }
   return [decl.getSourceFile().fileName, ...names].join("\0");
+}
+
+/** The operands of an operator that a typeclass can have. */
+function operandsOf(node: ts.Node): readonly ts.Expression[] | undefined {
+  if (ts.isPrefixUnaryExpression(node)) return [node.operand];
+  const isOperator = ts.isBinaryExpression(node) && getOperatorString(node.operatorToken.kind);
+  return isOperator ? [node.left, node.right] : undefined;
 }
 
 /** The call that has `node` in its arguments, and the argument. */
@@ -86,8 +94,12 @@ export function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.
   const given = isOfTooFew ? undefined : givenIn(node);
   const call = isOfTooFew ? ts.findAncestor(callee, ts.isCallOrNewExpression) : given?.call;
   if (!call) return d;
-  const argumentType = isOfCount || !given ? undefined : typeText(checker, given.argument);
-  const about: AboutArgument = { ...d, called: functionCalled(checker, call), argumentType };
+  const argument = isOfCount ? undefined : given?.argument;
+  const about: AboutArgument = {
+    ...d,
+    called: functionCalled(checker, call),
+    argumentType: argument && typeText(checker, argument),
+  };
   return about;
 }
 
@@ -104,29 +116,21 @@ export function adviseOnWrongInstance(
   const { file, start } = d;
   if (!file || start === undefined || !placeOf(file, start)) return undefined;
 
-  /** `node` of the source in the program with the derived code. */
-  const derived = <N extends ts.Node>(
-    node: N
-  ): { node: N; checker: ts.TypeChecker } | undefined => {
-    const place = placeOf(file, node.getStart(file))!;
-    let same = deepestNodeAt(place.file, place.start);
-    while (same.kind !== node.kind || same.getText(place.file) !== node.getText(file)) {
-      if (!same.parent || ts.isStatement(same)) return undefined;
-      same = same.parent;
-    }
-    return { node: same as N, checker: place.checker };
-  };
-  const typeOf = (node: ts.Node): string | undefined => {
-    const now = derived(node);
-    return now && typeText(now.checker, now.node);
+  /** `node` of the source in the program with the derived code. In an expression, that can be longer. */
+  const derived = <N extends ts.Expression>(node: N): { node: N; checker: ts.TypeChecker } => {
+    const { file: sf, start: from, checker } = placeOf(file, node.getStart(file))!;
+    const to = placeOf(file, node.end)!.start;
+    let same = deepestNodeAt(sf, from);
+    while (same.end < to) same = same.parent;
+    return { node: same as N, checker };
   };
   /** Did the macros see another type for `value`, or for what it is read from? */
   const sawAnother = (
-    value: ts.Node,
-    counts: (value: ts.Node) => boolean = () => true
+    value: ts.Expression,
+    counts: (value: ts.Expression) => boolean = () => true
   ): boolean => {
-    const type = typeOf(value);
-    if (type !== undefined && type !== typeText(source, value) && counts(value)) return true;
+    const { node, checker } = derived(value);
+    if (typeText(checker, node) !== typeText(source, value) && counts(value)) return true;
     const isFrom =
       ts.isPropertyAccessExpression(value) ||
       ts.isElementAccessExpression(value) ||
@@ -134,8 +138,8 @@ export function adviseOnWrongInstance(
     return isFrom && sawAnother(value.expression, counts);
   };
   /** An instance, or a method of one, by the interface it is declared in. */
-  const isInstance = (value: ts.Node): boolean => {
-    const { node, checker } = derived(value)!;
+  const isInstance = (value: ts.Expression): boolean => {
+    const { node, checker } = derived(value);
     const { declarations = [] } = checker.getTypeAtLocation(node).getSymbol() ?? {};
     return declarations.some((of) => ts.findAncestor(of, hasTypeclassTag));
   };
@@ -143,38 +147,39 @@ export function adviseOnWrongInstance(
 
   const node = deepestNodeAt(file, start);
   for (let n = node; startsHere(n) && !ts.isSourceFile(n); n = n.parent) {
-    if ([n, ...subjectsOf(n)].some((value) => sawAnother(value, isInstance))) {
+    if (subjectsOf(n).some((value) => ts.isExpression(value) && sawAnother(value, isInstance))) {
       return withInstanceAdvice(d);
     }
   }
   if (!isAboutArgument(d)) return undefined;
 
   const { called, argumentType } = d;
+  /** Is it the argument? Not one of a type that got lost. */
+  const isArgumentOfError = (n: ts.Expression): boolean => {
+    const { node, checker } = derived(n);
+    return typeText(checker, node) === argumentType;
+  };
   for (let n = node; n.parent && !ts.isStatement(n); n = n.parent) {
     const { parent } = n;
-    if (ts.isBinaryExpression(parent) || ts.isPrefixUnaryExpression(parent)) {
+    const operands = operandsOf(parent);
+    if (operands) {
       // It can be about the other one, at the operator's place: the macros put them in variables first.
-      const operands = ts.isBinaryExpression(parent) ? [parent.left, parent.right] : [n];
-      if (!startsHere(skipParentheses(n)) || !operands.some((o) => typeOf(o) === argumentType)) {
-        continue;
-      }
+      if (!operands.some(isArgumentOfError)) continue;
       // With an annotation too, it would have that error.
       const at = parent.getStart(file);
       if (diagnostics.some((r) => r.start === at && r.file?.fileName === file.fileName)) continue;
-      if (operands.some((o) => sawAnother(o))) return withOperatorAdvice(d);
-      continue;
+      return operands.some((o) => sawAnother(o)) ? withOperatorAdvice(d) : d;
     }
     const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === n;
     const call = isReceiver && isCallee(parent) ? parent.parent : parent;
-    if (!ts.isCallOrNewExpression(call)) continue;
+    if (!ts.isCallOrNewExpression(call) || !ts.isExpression(n)) continue;
     const isArgument = parent === call && call.expression !== n;
     if (
       argumentType === undefined ||
-      typeOf(n) === argumentType ||
+      isArgumentOfError(n) ||
       (isGenerated && call.expression === n)
     ) {
       const now = derived(call);
-      if (!now) return undefined;
       const known = functionCalled(now.checker, now.node);
       // One that TypeScript knows took the arguments: the macros chose by them too.
       const chosenBy = [call.expression, ...((known && call.arguments) || [])];
@@ -184,8 +189,4 @@ export function adviseOnWrongInstance(
     if (isArgument) return undefined;
   }
   return undefined;
-}
-
-function skipParentheses(node: ts.Node): ts.Node {
-  return ts.isParenthesizedExpression(node) ? skipParentheses(node.expression) : node;
 }

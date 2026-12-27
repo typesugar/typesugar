@@ -811,6 +811,50 @@ function key(x: A | string) { return typeof x === "string" ? { a: 1 } : x.a; }
 export const keys = [/*!TS2345 operator*/key(A(1)) === key(A(2)), /*!TS2345 operator*/key(A(1)) < key(A(2))];
 export const sum: number = /*!TS2345 operator*/key(A(1)) + key(A(2));
 `,
+  // Only the right overload says so. The code has a test for `?.`, also where the macros see no need.
+  "missing-by-overload.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq";
+import "@typesugar/std/syntax/eq/ops";
+/** @derive(Eq, Destructure) */
+export interface A { a: number }
+function next(x: string): A;
+function next(x: A): A | undefined;
+function next(x: A | string) { return typeof x === "string" ? { a: 1 } : undefined; }
+const a: A = { a: 1 }, maybe = [a].find((x) => x.a > 1);
+export const same = [a === /*!TS2345 operator*/next(A(1)), a.equals(/*!TS2345*/next(A(1)))];
+export const optional = [maybe?.equals(/*!TS2345*/next(A(1))), next(A(1))?.equals(a)];
+`,
+  // TypeScript says of `*` only that it is for numbers.
+  "typed-operand.ts": `import type { Destructure } from "@typesugar/std";
+/** @typeclass */
+export interface Scale<A> {
+  /** @op * */
+  times(a: A, by: 1 | 2): A;
+}
+/** @derive(Destructure) */
+export interface V { n: number }
+/** @impl Scale<V> */
+export const scaleV: Scale<V> = { times: (a, by) => ({ n: a.n * by }) };
+const v: V = V(1);
+export const scaled: V[] = [v * 2, v * /*!TS2345*/3];
+`,
+  // With the derived code, the call is longer.
+  "around-type.ts": `import type { Destructure, Eq } from "@typesugar/std";
+import { implicit } from "typesugar";
+/** @derive(Eq, Destructure) */
+export interface A { a: number }
+/** @derive(Eq, Destructure) */
+export interface B { b: number }
+function pick(x: A): A;
+function pick(x: B): B;
+function pick(x: A | B) { return x; }
+const same = <T>(make: () => number, x: T, y: T, eq: Eq<T> = implicit()) => make() > 0 && eq.equals(x, y);
+export const given = /*!TS2345 another type*/same(() => {
+  /** @derive(Destructure) */
+  interface Local { n: number }
+  return Local(1).n;
+}, pick(B(1)), pick(B(2)));
+`,
   // TypeScript doesn't know these functions, nor for which type the macros called them.
   "given.ts": `import type { Destructure, Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq";
@@ -823,7 +867,7 @@ function pick(x: A): A;
 function pick(x: B): B;
 function pick(x: A | B) { return x; }
 export const x = pick(B(1));
-const y = pick(B(2)), b: B = { b: 1 };
+const y = pick(B(2)), a: A = { a: 1 }, b: B = { b: 1 };
 const isSame = <T>(x: T, y: T, eq: Eq<T> = implicit()) => eq.equals(x, y);
 const eqOfX = summon<Eq<typeof x>>();
 const maybe = [x].find(() => true);
@@ -834,22 +878,22 @@ export const elements = isSame([/*!TS2741 another type*/x], [y]);
 export const tooFew = b./*!TS2554*/equals();
 export const tooMany = b.equals(b, /*!TS2554*/b);
 export const part = [b.equals({ /*!TS2322*/b: B(1) }), b.equals({ /*!TS2322*/b: "1" })];
-export const other = [b.equals({ /*!TS2353*/c: 1 }), b.equals(/*!TS2345*/{}), b.equals(/*!TS2345*/[])];
+export const other = [b.equals({ /*!TS2353*/c: 1 }), b.equals(/*!TS2345*/{}), b.equals(/*!TS2345*/[]), extend(b).equals(/*!TS2345*/a)];
 `,
   // Both have `Sized`'s own methods: a derived instance has its own.
   "given-with-type.ts": `import type { Destructure } from "@typesugar/std";
 import * as sugar from "typesugar";
 import { extend, implicit, summon } from "typesugar";
 /** @typeclass */
-export interface Sized<T> { fits(x: T, y: T): boolean; readonly none: T }
+export interface Sized<T> { fits(x: T, y: T): boolean; more(x: T): T; readonly none: T }
 /** @derive(Destructure) */
 export interface A { a: number }
 /** @derive(Destructure) */
 export interface B { b: number }
 /** @impl Sized<A> */
-export const sizedA: Sized<A> = { fits: (x, y) => x.a > y.a, none: { a: 0 } };
+export const sizedA: Sized<A> = { fits: (x, y) => x.a > y.a, more: (x) => x, none: { a: 0 } };
 /** @impl Sized<B> */
-export const sizedB: Sized<B> = { fits: (x, y) => x.b > y.b, none: { b: 0 } };
+export const sizedB: Sized<B> = { fits: (x, y) => x.b > y.b, more: (x) => x, none: { b: 0 } };
 /** @extension */
 export function self<T extends object>(x: T): T { return x; }
 function pick(x: A): A;
@@ -867,8 +911,10 @@ export const given = [fits(/*!TS2345 another type*/x, y), fits(x, y, /*!TS2345 a
 export const /*!TS2322 another type*/assigned: Sized<B> = summon<Sized<typeof x>>();
 export const all: { of: Sized<B> } = { /*!TS2322 another type*/of: sugar.summon<Sized<typeof x>>() };
 export const made = (/*!TS2322 another type*/of: Sized<B> = ofX): Sized<B> => of;
+export const /*!TS2322 another type*/alone: Sized<B>["fits"] = fitsX;
 export function get(): Sized<B> { /*!TS2322 another type*/return ofX; }
 export const none = [ofX.none./*!TS2339 another type*/b, summon<Sized<typeof x>>().none./*!TS2339 another type*/b];
+export const from = [ofX["none"]./*!TS2339 another type*/b, ofX.more(ofX.none)./*!TS2339 another type*/b];
 export const right = [summon<Sized<B>>().fits(b, b), fits(b, b), fits(b, b, sizedB), extend(b).fits(b), sizedB.none.b];
 export { ofX };
 `,
@@ -900,6 +946,13 @@ export interface Sum { n: number }
 /** @impl Neg<Sum> */
 export const negSum: Neg<Sum> = { neg: (a) => ({ n: -a.n }) };
 export const less = [1].map(Sum).map((v) => /*!TS2736 operator*/-v);
+export interface Debt { owed: number }
+/** @impl Neg<Debt> */
+export const negDebt: Neg<Debt> = { neg: (a) => ({ owed: -a.owed }) };
+function pick(x: Debt): Debt;
+function pick(x: Sum): Sum;
+function pick(x: Debt | Sum) { return x; }
+export const picked = -/*!TS2345 operator*/pick(Sum(1));
 `,
   // These places have no name for the type.
   "far.ts": `import type { Destructure, Eq } from "@typesugar/std";
@@ -1062,12 +1115,15 @@ const keepV: Keep<V> = { keep: (it) => it };
 const sizes = [sizeOf(sum), sizeOf(sum, V(1)), both(p), both(new Held(V(5))), sizeOf(keepV.keep(sum, V(1)))];
 const typed = { e: pair.e, v: V(2) };
 const ofTyped = summon<Eq<typeof typed>>();
-const same = [pair.e === sum, pair.e !== sum, pair.equals(p), pair.equals({ e: sum, v: V(3) }), ofTyped.equals({ e: sum, v: V(2) }, typed)];
+function held(by: { s: string }): { e: Either<string, number>; by: { s: string } };
+function held(by: V): { e: Either<string, number>; by: V };
+function held<T>(by: T) { return { e: parse(2), by }; }
+const same = [held(V(1)).e === sum, pair.e === sum, pair.e !== sum, pair.equals(p), pair.equals({ e: sum, v: V(3) }), ofTyped.equals({ e: sum, v: V(2) }, typed)];
 console.log(JSON.stringify([sizes, same]));
 `,
     prints: [
       [2, 3, 4, 7, 2],
-      [true, false, true, false, true],
+      [true, true, false, true, false, true],
     ],
   },
   // The same, in a call that is an argument, beside another.
