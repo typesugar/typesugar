@@ -22,7 +22,6 @@ import type {
   DiagnosticSuppressionRule,
   LabelBinding,
   TypeRewriteEntry,
-  TypeclassRef,
 } from "@typesugar/core";
 import {
   TypeclassRefSet,
@@ -32,7 +31,6 @@ import {
   isSyntheticNode,
   linkedType,
   rewrittenArgumentCount,
-  globalResolutionScope,
   ResolutionScopeTracker,
   scanImportsForScope,
   isInOptedOutScope,
@@ -42,12 +40,7 @@ import {
   packageNameOfFile,
   packageOfSpecifier,
 } from "@typesugar/core";
-import { getTypeclassesForMethod } from "./typeclass.js";
-import {
-  getOperatorCandidates,
-  getTypeclassesDeclaringMethod,
-  type MethodCandidate,
-} from "./typeclass-index.js";
+import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { askingContext, type AskingContext } from "./instance-resolver.js";
 import { isInstanceCall } from "./method-instance.js";
@@ -65,7 +58,6 @@ import {
 } from "./extension-imports.js";
 import { reportCheckerFailure } from "./checker-failure.js";
 import {
-  derivedTypeclassesAt,
   exportsGeneratedValue,
   isDerivedValueExport,
   isDerivedValueName,
@@ -81,11 +73,7 @@ import {
   rewrittenOperandType,
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
-import {
-  activatedMethodTypeclasses,
-  activatedOperatorTypeclasses,
-  operatorActivation,
-} from "./syntax-activation.js";
+import { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 
 /**
  * Create the ExtensionMethodCall diagnostic suppression rule.
@@ -237,24 +225,7 @@ function isRewrittenMethodCall(
     return true;
   }
 
-  // 3. Typeclass instance method (derived / @impl): e.g. `p.equals(q)` is
-  // rewritten by the transformer to `Point.Eq.equals(p, q)`. Suppress the
-  // pre-transform TS2339 when the method belongs to a typeclass whose
-  // method syntax is active here (as the rewrite requires) and that the
-  // receiver's type derives.
-  if (
-    resolveTypeclassInstanceMethod(
-      propertyName,
-      receiverType,
-      checker,
-      sourceFile,
-      context?.program
-    )
-  ) {
-    return true;
-  }
-
-  // 4. The method of an instance that `summon` finds: `n.equals(m)` for
+  // 3. The method of an instance that `summon` finds: `n.equals(m)` for
   // `n: number` is rewritten to `eqNumber.equals(n, m)` when Eq method
   // syntax is active AND an Eq<number> instance is in scope.
   return resolveInstanceMethod(propertyName, receiverType, call, sourceFile, context?.program);
@@ -350,88 +321,6 @@ function resolveInstanceMethod(
     reportCheckerFailure("ExtensionMethodCall", `lookup of the instance failed: ${e}`);
     return false;
   }
-}
-
-/**
- * The typeclasses declaring `methodName`. With the program, every
- * `@typeclass` in it (plus the built-in seed), read from the declarations
- * as the rewrite reads them (method-sugar.ts: `getMethodCandidates`): the
- * standard definitions alone missed a typeclass the file defines itself, so
- * its `.show()` was a TS2339 under `typesugar check` although the transform
- * rewrites it. Without the program, the standard definitions.
- */
-function typeclassesForMethod(
-  methodName: string,
-  program: ts.Program | undefined
-): MethodCandidate[] | undefined {
-  // Without a program, std's typeclasses, by (module, name).
-  if (!program) {
-    return getTypeclassesForMethod(methodName)?.map((e) => ({
-      typeclass: { module: "@typesugar/std", name: e.typeclass },
-      method: e.method,
-    }));
-  }
-  const found = getTypeclassesDeclaringMethod(program, methodName);
-  return found.length > 0 ? found : undefined;
-}
-
-/**
- * Whether `tc`'s method syntax is active in `sourceFile`, as the rewrite
- * decides it (method-sugar.ts): an activation import, or the typeclass
- * defined in the file, by identity. The transformer leaves the method call as
- * written otherwise, so its TS2339 is real.
- */
-function isMethodSyntaxActive(
-  sourceFile: ts.SourceFile,
-  tc: TypeclassRef,
-  program: ts.Program | undefined
-): boolean {
-  // `typesugar check` filters diagnostics BEFORE it runs the transform, so
-  // the global scope may not have this file yet: with the program, the
-  // activation is computed the way the transform pass computes it.
-  if (program && activatedMethodTypeclasses(program, sourceFile).has(tc)) return true;
-  return (
-    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tc) ||
-    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tc)
-  );
-}
-
-/**
- * Check whether `methodName` is a typeclass method that the receiver's type
- * derives — i.e. the transformer will rewrite `recv.methodName(...)` to the
- * companion call `Type.TC.methodName(recv, ...)`.
- *
- * This is decided from the AST (the receiver type's declaration carries a
- * `@derive(...)` decorator or `@derive` JSDoc tag), NOT from the
- * instance registry: `typesugar check` runs with `noEmit`, so the transformer
- * never runs and the registry is empty at diagnostic-filter time. The annotation
- * is always present in the source, so it is the reliable signal — and it works
- * for both the decorator and JSDoc trigger forms.
- */
-function resolveTypeclassInstanceMethod(
-  methodName: string,
-  receiverType: ts.Type,
-  checker: ts.TypeChecker,
-  sourceFile: ts.SourceFile,
-  program: ts.Program | undefined
-): boolean {
-  const candidates = typeclassesForMethod(methodName, program);
-  if (!candidates) return false;
-  const active = new TypeclassRefSet(
-    candidates.map((c) => c.typeclass).filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
-  );
-  if (active.size === 0) return false;
-
-  const symbol = receiverType.getSymbol() ?? receiverType.aliasSymbol;
-  const declarations = symbol?.getDeclarations();
-  if (!declarations) return false;
-
-  for (const decl of declarations) {
-    for (const derived of derivedTypeclassesAt(checker, decl, program)) {
-      if (active.has(derived.typeclass)) return true;
-    }
-  }
-  return false;
 }
 
 /**

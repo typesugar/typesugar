@@ -336,7 +336,7 @@ export {
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  receiverTypes,
+  receiverViews,
   reportAmbiguousMethod,
   reportExtensionCall,
   reportMethodChange,
