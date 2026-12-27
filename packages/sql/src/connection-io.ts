@@ -47,7 +47,7 @@
 // value import here would be a runtime import cycle.
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
 import { Read, SqlRow } from "./meta.js";
-import { Queryable } from "./queryable.js";
+import type { Queryable, SelfRunningQueryable } from "./queryable.js";
 import {
   type Identifier,
   Query,
@@ -157,7 +157,7 @@ export type ConnectionOp<A> =
   | {
       readonly _tag: "ExecuteQueryable";
       readonly query: unknown;
-      readonly queryable: Queryable<unknown>;
+      readonly queryable: Queryable<unknown> | SelfRunningQueryable<unknown>;
     }
   | { readonly _tag: "Transact"; readonly cio: ConnectionIO<A> }
   | {
@@ -296,11 +296,22 @@ export class ConnectionIO<A> {
   // Static Constructors
   // --------------------------------------------------------------------------
 
+  // remove-in 0.7.0: this overload, for what `QueryableCompanion.make` gives
+  /** @deprecated Give the instance `toSql` instead of `execute`. */
+  static fromQueryable<Q, A = unknown>(
+    query: Q,
+    queryable: SelfRunningQueryable<Q>
+  ): ConnectionIO<A>;
   /**
-   * Lift an ORM-specific query (like Kysely or Drizzle query builder)
-   * into a ConnectionIO operation.
+   * Lift a query that another library has built into a program. The Transactor runs it like
+   * any other, in the same transaction.
+   *
+   * ```typescript
+   * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQuery());
+   * ```
    */
-  static fromQueryable<Q, A = unknown>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
+  static fromQueryable<Q, A = SqlRow[]>(query: Q, queryable: Queryable<Q>): ConnectionIO<A>;
+  static fromQueryable<Q, A>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
     return new ConnectionIO({
       _tag: "ExecuteQueryable",
       query,
@@ -733,8 +744,14 @@ export class Transactor {
         }
       }
 
-      case "ExecuteQueryable":
-        return await op.queryable.execute(op.query, session.own ?? session);
+      case "ExecuteQueryable": {
+        // remove-in 0.7.0: `execute`, and `own` in session.ts
+        if ("execute" in op.queryable) {
+          return await op.queryable.execute(op.query, session.own ?? session);
+        }
+        const { sql, params } = op.queryable.toSql(op.query);
+        return await session.query(sql, params);
+      }
 
       case "Transact":
         return await inTransaction(session, tx, (inner) => this.interpret(op.cio, session, inner));

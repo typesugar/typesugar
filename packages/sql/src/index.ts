@@ -203,7 +203,9 @@ export { select, SelectBuilder } from "./query-builder.js";
 // ============================================================================
 
 export type { Queryable } from "./queryable.js";
+// remove-in 0.7.0: both. The type is here so that a declaration file can name what `make` gives.
 export { Queryable as QueryableCompanion } from "./queryable.js";
+export type { SelfRunningQueryable } from "./queryable.js";
 
 // ============================================================================
 // Runtime Helper (used by the sql macro)

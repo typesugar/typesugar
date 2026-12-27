@@ -48,6 +48,9 @@ There is an entry for each driver: `@typesugar/sql/pg`, `/mysql2`, `/better-sqli
 `/node-sqlite` and `/pglite`. For another one, or for a test, write a
 [`Connection` instance](https://typesugar.org/guides/sql#another-driver-or-a-test-double).
 
+Queries built with Kysely or Drizzle run in the same programs:
+[`@typesugar/sql/kysely` and `/drizzle`](https://typesugar.org/guides/sql#queryable-queries-from-other-libraries).
+
 A `Transactor` writes placeholders as its driver's database reads them. Outside one they are
 Postgres-style (`$1, $2, …`) unless you ask: `fragment.render("sqlite")` gives `?`.
 
