@@ -12,22 +12,27 @@
 import * as ts from "typescript";
 import { assignmentTargets, forEachDescendant } from "@typesugar/core";
 import type { FillableCall } from "@typesugar/macros";
+import { isNameOf } from "./import-resolution.js";
 
-const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<FillableCall>>();
+const withUntyped = new WeakMap<ts.SourceFile, ReadonlySet<ts.Identifier | FillableCall>>();
 
 /**
- * The calls in the statements that use such a variable. Not all calls around it: that took a build with
- * many files out of memory.
+ * Where `file` uses such a variable, and the calls in the statements that do, in their order. Not all calls
+ * around it: that took a build with many files out of memory.
  */
-export function callsWithUntyped(file: ts.SourceFile): ReadonlySet<FillableCall> {
-  let calls = withUntyped.get(file);
-  if (!calls) {
-    const statements = usesOfUntyped(file).map(
+export function usesWithCalls(file: ts.SourceFile): ReadonlySet<ts.Identifier | FillableCall> {
+  let found = withUntyped.get(file);
+  if (!found) {
+    const uses = usesOfUntyped(file);
+    const names = new Set<ts.Node>(uses.map(({ use }) => use));
+    const isUse = (node: ts.Node): node is ts.Identifier => names.has(node);
+    const statements = uses.map(
       ({ use, around }) => ts.findAncestor(use, ts.isStatement) ?? around
     );
-    withUntyped.set(file, (calls = callsWithin(statements)));
+    found = allWithin(statements, (node) => isUse(node) || isCall(node));
+    withUntyped.set(file, found);
   }
-  return calls;
+  return found;
 }
 
 const inLoops = new WeakMap<ts.SourceFile, ReadonlySet<FillableCall>>();
@@ -48,22 +53,22 @@ export function callsInLoops(file: ts.SourceFile): ReadonlySet<FillableCall> {
       return found;
     });
     const startsStatement = (call: FillableCall): boolean =>
-      ts.findAncestor(call, ts.isStatement)?.getStart(file) === wholeValue(call).getStart(file);
-    calls = new Set([...callsWithin(loops)].filter((call) => !startsStatement(call)));
+      ts.findAncestor(call, ts.isStatement)?.getStart(file) === call.getStart(file);
+    calls = new Set([...allWithin(loops, isCall)].filter((call) => !startsStatement(call)));
     inLoops.set(file, calls);
   }
   return calls;
 }
 
 /** Where the variables of `file` are named whose types are those of what is put in them, with the function around each. */
-function usesOfUntyped(file: ts.SourceFile): readonly { use: ts.Node; around: ts.Node }[] {
+function usesOfUntyped(file: ts.SourceFile): readonly { use: ts.Identifier; around: ts.Node }[] {
   const names = new Map<ts.Node, Set<string>>();
   forEachDescendant(file, (node) => {
     if (!ts.isVariableDeclaration(node) || !isUntyped(node)) return;
     const around = ts.findAncestor(node, ts.isFunctionLike) ?? file;
     names.set(around, (names.get(around) ?? new Set()).add(node.name.getText(file)));
   });
-  const uses: { use: ts.Node; around: ts.Node }[] = [];
+  const uses: { use: ts.Identifier; around: ts.Node }[] = [];
   for (const [around, own] of names) {
     forEachWithin(around, (node) => {
       if (ts.isIdentifier(node) && own.has(node.text)) uses.push({ use: node, around });
@@ -72,11 +77,18 @@ function usesOfUntyped(file: ts.SourceFile): readonly { use: ts.Node; around: ts
   return uses;
 }
 
-function callsWithin(roots: readonly ts.Node[]): ReadonlySet<FillableCall> {
-  const found = new Set<FillableCall>();
+function isCall(node: ts.Node): node is FillableCall {
+  return ts.isCallExpression(node) || ts.isNewExpression(node);
+}
+
+function allWithin<T extends ts.Node>(
+  roots: readonly ts.Node[],
+  isSought: (node: ts.Node) => node is T
+): ReadonlySet<T> {
+  const found = new Set<T>();
   for (const root of new Set(roots)) {
     forEachWithin(root, (node) => {
-      if (ts.isCallExpression(node) || ts.isNewExpression(node)) found.add(node);
+      if (isSought(node)) found.add(node);
     });
   }
   return found;
@@ -96,18 +108,23 @@ function isUntyped(node: ts.VariableDeclaration): boolean {
   if (type || !ts.isIdentifier(name) || !ts.isVariableDeclarationList(parent)) return false;
   if (!initializer)
     return !ts.isForInStatement(parent.parent) && !ts.isForOfStatement(parent.parent);
-  return isNothing(withoutParentheses(initializer)) || startsAsArray(node);
+  return isNothing(withoutParentheses(initializer));
 }
 
 function startsAsArray({ initializer }: ts.VariableDeclaration): boolean {
-  const value = initializer && withoutParentheses(initializer);
-  return !!value && ts.isArrayLiteralExpression(value) && value.elements.length === 0;
+  return !!initializer && isEmptyArray(withoutParentheses(initializer));
 }
 
+function isEmptyArray(value: ts.Expression): boolean {
+  return ts.isArrayLiteralExpression(value) && value.elements.length === 0;
+}
+
+/** Is it `null`, `undefined` or `[]`, which say nothing of what else a variable gets? */
 function isNothing(value: ts.Expression): boolean {
   return (
     value.kind === ts.SyntaxKind.NullKeyword ||
-    (ts.isIdentifier(value) && value.text === "undefined")
+    (ts.isIdentifier(value) && value.text === "undefined") ||
+    isEmptyArray(value)
   );
 }
 
@@ -120,59 +137,77 @@ type Ignored = "never" | "never[]" | "Record<string, never>";
 
 /**
  * The values that TypeScript has to ignore for `calls` to say nothing of such a variable. Those are more
- * than the calls, because it makes `any` of a `never` that is used: all of `next(x).value`, and what is
- * read from a variable that gets nothing else, as `ys[0]` in `ys.push(next(xs[0])); xs.push(ys[0])`.
+ * than the calls, because it makes `any` of a `never` that is used. So it is all of `next(x).value` in
+ * `x = next(x).value`, and `ys[0].v` in `ys.push(next(xs[0])); xs.push(ys[0].v)`, as `ys` gets nothing else.
  */
 export function ignoredValues(
   file: ts.SourceFile,
   calls: ReadonlySet<ts.Expression>
 ): ReadonlyMap<ts.Expression, Ignored> {
   const ignored = new Map<ts.Expression, Ignored>();
-  const ignore = (value: ts.Expression): void => {
-    const whole = wholeValue(value);
-    ignored.set(whole, ignoredAs(whole));
-  };
-  calls.forEach(ignore);
   const functions = [...calls].map((call) => ts.findAncestor(call, ts.isFunctionLike) ?? file);
   for (const around of new Set(functions)) {
     const variables = variablesOf(around);
     const empty = namesWithout(variables, calls);
-    const visit = (node: ts.Node): void => {
-      if (calls.has(node as ts.Expression) || ts.isFunctionLike(node) || ts.isTypeNode(node)) {
-        return;
+    for (const value of [...variables.values()].flatMap(({ values }) => values)) {
+      for (const one of alternatives(value)) {
+        const ignore = (part: ts.Expression): unknown =>
+          ignored.set(part, ignoredAs(part === one ? value : part));
+        if (hasOneOf(one, calls)) ignore(one);
+        else {
+          // Not all of it: `{ at: xs.indexOf(n), n }` can be what says the type of `n`.
+          for (const name of namedIn(one, empty)) {
+            const reads = readsFrom(name, one);
+            const { isArray } = variables.get(name.text)!;
+            // What `xs[0]` and `xs.indexOf(n)` are is known then.
+            if (isArray && reads.length < 2) ignored.set(name, "never[]");
+            else ignore(reads.at(-1) ?? name);
+          }
+        }
       }
-      if (ts.isIdentifier(node) && empty.has(node.text)) {
-        if (variables.get(node.text)!.isArray) ignored.set(node, "never[]");
-        else ignore(node);
-      } else if (ts.isConditionalExpression(node)) {
-        // Its condition can say more of the variable: `x === undefined ? n : next(x)`.
-        visit(node.whenTrue);
-        visit(node.whenFalse);
-      } else if (ts.isPropertyAccessExpression(node)) visit(node.expression);
-      else if (ts.isPropertyAssignment(node)) visit(node.initializer);
-      else if (!ts.isShorthandPropertyAssignment(node)) ts.forEachChild(node, visit);
-    };
-    for (const { values } of variables.values()) values.forEach(visit);
+    }
+  }
+  // Such as the one in `x += next(x)`, which gives `x` something else.
+  for (const call of calls) {
+    if (!ts.findAncestor(call, (node) => ignored.has(node as ts.Expression))) {
+      ignored.set(call, ignoredAs(call));
+    }
   }
   return ignored;
 }
 
-/** `next(x).value!` for `next(x)`: all that is read from it in place. */
-function wholeValue(value: ts.Expression): ts.Expression {
-  let whole = value;
-  while (readFrom(whole.parent) === whole) whole = whole.parent as ts.Expression;
-  return whole;
+/** What in `whole` reads from `node`, from the inside: `node.a` and `f(node.a).b()` in `[f(node.a).b()]`. */
+function readsFrom(node: ts.Expression, whole: ts.Expression): readonly ts.Expression[] {
+  const reads: ts.Expression[] = [];
+  for (let at: ts.Node = node; at !== whole; at = at.parent) {
+    const { parent } = at;
+    const isMember = ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent);
+    if ((!isMember && !ts.isCallExpression(parent)) || parent.expression !== at) continue;
+    // A method and its call are one.
+    if (!isMember && reads.at(-1) === at) reads.pop();
+    reads.push(parent);
+  }
+  return reads;
 }
 
-/** `a` for `a.b`, `a[0]`, `a()`, `a!` and `(a)`. */
-function readFrom(node: ts.Node): ts.Expression | undefined {
-  return ts.isPropertyAccessExpression(node) ||
-    ts.isElementAccessExpression(node) ||
-    ts.isCallExpression(node) ||
-    ts.isNonNullExpression(node) ||
-    ts.isParenthesizedExpression(node)
-    ? node.expression
-    : undefined;
+function hasOneOf(value: ts.Expression, calls: ReadonlySet<ts.Expression>): boolean {
+  let isIn = false;
+  forEachWithin(value, (node) => {
+    isIn ||= calls.has(node as ts.Expression);
+  });
+  return isIn;
+}
+
+/** Where `value` uses the variables `names`. Not for `xs.length`: for TypeScript that says nothing of what is in `xs`. */
+function namedIn(value: ts.Expression, names: ReadonlySet<string>): readonly ts.Identifier[] {
+  const found: ts.Identifier[] = [];
+  forEachWithin(value, (node) => {
+    if (!ts.isIdentifier(node) || !names.has(node.text) || isNameOf(node, node.parent)) return;
+    const isLength =
+      ts.isPropertyAccessExpression(node.parent) && node.parent.name.text === "length";
+    if (!isLength) found.push(node);
+  });
+  return found;
 }
 
 function ignoredAs(value: ts.Expression): Ignored {
@@ -217,6 +252,7 @@ function variablesOf(around: ts.Node): ReadonlyMap<string, Variable> {
       for (const name of namesIn(node.name)) put(name, undefined);
     } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const { expression: array, name } = node.expression;
+      // The two methods by which TypeScript gives such an array a type.
       if (!ts.isIdentifier(array) || (name.text !== "push" && name.text !== "unshift")) return;
       for (const arg of node.arguments) put(array, ts.isSpreadElement(arg) ? arg.expression : arg);
     }
@@ -267,25 +303,20 @@ function namesWithout(
   calls: ReadonlySet<ts.Expression>
 ): ReadonlySet<string> {
   const empty = new Set([...variables].flatMap(([name, { hasOther }]) => (hasOther ? [] : [name])));
-  const isEmpty = (value: ts.Expression): boolean => {
-    let isIn = false;
-    forEachWithin(value, (node) => {
-      isIn ||= calls.has(node as ts.Expression) || (ts.isIdentifier(node) && empty.has(node.text));
-    });
-    return isIn;
-  };
   let size: number;
   do {
     size = empty.size;
     for (const name of empty) {
       const values = variables.get(name)!.values.flatMap(alternatives);
-      if (!values.every(isEmpty)) empty.delete(name);
+      const rests = (v: ts.Expression): boolean =>
+        hasOneOf(v, calls) || namedIn(v, empty).length > 0;
+      if (!values.every(rests)) empty.delete(name);
     }
   } while (empty.size < size);
   return empty;
 }
 
-/** What `value` can be, without `null` and `undefined`: `a` and `b` for `c ? a : b`. */
+/** What `value` can be, but for nothing: `a` and `b` for `c ? a : b`, and `a` for `a ?? null`. */
 function alternatives(value: ts.Expression): readonly ts.Expression[] {
   if (ts.isParenthesizedExpression(value)) return alternatives(value.expression);
   if (ts.isConditionalExpression(value)) {

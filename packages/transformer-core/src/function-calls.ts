@@ -79,7 +79,7 @@ import {
 } from "./rewriting.js";
 import { encodeMappings, type SourceSegment } from "./source-map-utils.js";
 import { isDirective, isJavaScript } from "./transformer-utils.js";
-import { callsInLoops, callsWithUntyped, ignoredValues } from "./untyped-variables.js";
+import { callsInLoops, ignoredValues, usesWithCalls } from "./untyped-variables.js";
 import { recordWrittenCalls, type WrittenChain } from "./written-calls.js";
 
 /** The function that a call is written as one of. */
@@ -720,12 +720,16 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
 }
 
 /**
- * Has TypeScript work out the calls that go with a variable which gets its type from what is put in it,
- * in their order. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))` it gives `any` for `xs[1]`, and
- * says nothing, if it is asked about the second call before it knows the first.
+ * Has TypeScript work out the variables that get their types from what is put in them, and the calls that
+ * go with those, in the order that its own check has. For `const xs = []; xs.push(f(1)); xs.push(f(xs[0]))`
+ * it gives `any` for `xs[1]`, and says nothing, if it is asked about the second call before it knows the
+ * first. For `for (const x of xs) next.push(f(x)); xs = next;` it reports `next`, if the call is asked first.
  */
 function resolveInOrder(checker: ts.TypeChecker, file: ts.SourceFile): void {
-  for (const call of callsWithUntyped(file)) checker.getResolvedSignature(call);
+  for (const node of usesWithCalls(file)) {
+    if (ts.isIdentifier(node)) checker.getTypeAtLocation(node);
+    else checker.getResolvedSignature(node);
+  }
 }
 
 const callsAt = new WeakMap<ts.SourceFile, ReadonlyMap<number, FillableCall>>();
@@ -1200,9 +1204,11 @@ class CallText {
 
   /** `next(x)` as `(next(x) as never)`, for the type `never`. */
   private writtenAs(value: ts.Expression, type: string): Change {
+    // `{ x }` is `{ x: (x as never) }`.
+    const key = ts.isShorthandPropertyAssignment(value.parent) ? `${value.getText()}: ` : "";
     const [open, close] = isJavaScript(this.base)
-      ? [`/** @type {${type}} */ (`, ")"]
-      : ["(", ` as ${type})`];
+      ? [`${key}/** @type {${type}} */ (`, ")"]
+      : [`${key}(`, ` as ${type})`];
     const start = value.getStart(this.base);
     const { end } = value;
     const change: Change = {

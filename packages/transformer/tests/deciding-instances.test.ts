@@ -928,7 +928,26 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
         "class Later<A, R> { r: R; constructor(a: A, N: Next<A, R> = implicit()) { this.r = N.next(a); } } const xs = []; for (const n of nums) { xs.push(n); xs.push(new Later(new Box(xs[0]!)).r); } return kind(new Box(xs[1]!));",
         "let x; x = nums[0]!; for (const n of nums) ({ v: x } = { v: n > 1 ? n : next(ctx, new Box(x)) }); return kind(new Box(x));",
         "const xs = []; for (const n of nums) { xs.push(n); xs.push(...[next(ctx, new Box(xs[0]!))]); } return kind(new Box(xs[1]!));",
+        ...[
+          "idOf(NEXT).valueOf()",
+          "(n > 1 ? NEXT : NEXT).valueOf()",
+          "(NEXT satisfies unknown).valueOf()",
+          "[NEXT][0]!.valueOf()",
+          "{ v: NEXT }.v.valueOf()",
+          "...(n > 1 ? [NEXT] : [NEXT])",
+        ].map(
+          (value) =>
+            `const idOf = <T>(x: T) => x; const xs = []; for (const n of nums) { xs.push(n); xs.push(${value.replaceAll("NEXT", "next(ctx, new Box(xs[0]!))")}); } return kind(new Box(xs[1]!));`
+        ),
+        // While another value has a variable in it, and says the type itself.
+        "const xs = []; for (const n of nums) { xs.push({ at: xs.length, n }); xs.push({ at: n, n: next(ctx, new Box(xs[0]!.n)) }); } return kind(new Box(xs[1]!.n));",
+        "const xs = []; let v; for (const n of nums) { xs.push({ v, n }); v = next(ctx, new Box(xs[0]!.n)); } return v === undefined ? 'num' : kind(new Box(v));",
+        "const xs = [], ys = []; for (const n of nums) { xs.push(Math.max(n, ys.length).valueOf()); ys.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(ys[0]!));",
+        "const xs = []; let v; for (const n of nums) { xs.push({ v: n }.v); xs.push(n + (v ? 1 : 0)); v = next(ctx, new Box(xs[0]!)); } return v === undefined ? 'num' : kind(new Box(v));",
         // By way of another variable.
+        "const xs = [], ys = []; xs.push(nums[0]!); for (const n of nums) { if (n > 5) break; ys.push({ v: next(ctx, new Box(xs[0]!)) }); xs.push(ys[0]!.v); } return kind(new Box(xs[1]!));",
+        "let a, b = []; a = nums[0]!; for (const n of nums) { b.push(next(ctx, new Box(a))); a = b[0]! + n; b = []; } return kind(new Box(a));",
+        "let level = []; level.push(nums[0]!); while (level.length < 3) { const deeper = []; for (const x of level) deeper.push(x, next(ctx, new Box(x))); level = deeper; } return kind(new Box(level[1]!));",
         "let x, y; x = nums[0]!; for (const n of nums) { y = next(ctx, new Box(x)); x = y === undefined ? n : y; } return kind(new Box(x));",
         ...["next(ctx, new Box(xs[0]!))", "Number(next(ctx, new Box(xs[0]!)))"].flatMap((call) =>
           [
