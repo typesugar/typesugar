@@ -60,8 +60,8 @@
 // SQL Types
 // ============================================================================
 
-/** A row from a SQL result set */
-export type SqlRow = Record<string, unknown>;
+import type { SqlRow } from "./row.js";
+export type { SqlRow };
 
 /** SQL type names for documentation and validation */
 export type SqlTypeName =
@@ -318,6 +318,8 @@ const _getBuffer: Get<Buffer> = makeGet(
   (v: unknown) => {
     if (v === null) return null;
     if (Buffer.isBuffer(v)) return v;
+    // node:sqlite and PGlite give plain bytes.
+    if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
     if (typeof v === "string") {
       return Buffer.from(v.replace(/^\\x/, ""), "hex");
     }

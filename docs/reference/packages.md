@@ -752,7 +752,10 @@ sql`...`; // tagged template
 (Query, Update, Fragment);
 ConnectionIO;
 Transactor;
+(Connection, ConnectionPool); // typeclasses: a driver's client, a driver's pool
 ```
+
+Instances for drivers: `@typesugar/sql/pg`, `/mysql2`, `/better-sqlite3`, `/node-sqlite`, `/pglite`. For query builders: `/kysely`, `/drizzle`.
 
 **Inspired by:** Scala Doobie
 
