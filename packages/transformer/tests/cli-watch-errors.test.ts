@@ -334,7 +334,7 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     120_000
   );
 
-  it("after files are gone, when the system says nothing of their folder", async () => {
+  it("after files are gone or back, when the system says nothing of their folder", async () => {
     begin({ noEmit: true });
     // macOS can lose that, for a folder that is watched while the watchers of others begin or stop.
     const silent = path.join(dir, "silent.cjs");
@@ -349,6 +349,8 @@ fs.watch = (at, options, ...rest) =>
     fs.rmSync(at("again.ts"));
     fs.rmSync(at("name.ts"));
     expect(codes(await watch.settled())).toEqual([IMPURE]);
+    write("name.ts", FILES["name.ts"]);
+    expect(codes(await watch.settled())).toEqual([IMPURE, NAME]);
   }, 120_000);
 
   it.each(MODES)(

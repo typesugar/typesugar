@@ -1500,6 +1500,19 @@ function watch(options: CliOptions): void {
       if (isIts) callback(directory);
     }
   };
+  // Nothing watches a file that is gone, but the folder it was in. So look whether it is back, too.
+  const gone = new Map<string, string>();
+  let lookingForGone: NodeJS.Timeout | undefined;
+  const lookForGone = (): void => {
+    for (const [key, fileName] of gone) {
+      if (!ts.sys.fileExists(fileName)) continue;
+      gone.delete(key);
+      if (!sourceWatchers.has(key)) listAgain(fileName);
+    }
+    if (gone.size > 0) return;
+    clearInterval(lookingForGone);
+    lookingForGone = undefined;
+  };
 
   // Serve HKT-preprocessed text to the watch program, exactly as `build`
   // does — with the raw ts.sys, `F<A>` on a type parameter is TS2315 in watch.
@@ -1520,7 +1533,10 @@ function watch(options: CliOptions): void {
       sourceWatchers.set(canonical(fileName), callback);
       const onChange: ts.FileWatcherCallback = (name, kind, ...rest) => {
         callback(name, kind, ...rest);
-        if (kind === ts.FileWatcherEventKind.Deleted) listAgain(name);
+        if (kind !== ts.FileWatcherEventKind.Deleted) return;
+        listAgain(name);
+        gone.set(canonical(name), name);
+        lookingForGone ??= setInterval(lookForGone, 500);
       };
       const watcher = ts.sys.watchFile!(fileName, onChange, pollingInterval, options);
       return {
