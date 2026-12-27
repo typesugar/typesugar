@@ -431,7 +431,7 @@ Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `Promise`                        | `Promise.all([...]).then(([a,b,c]) => expr)`                                     |
 | `AsyncIterable`                  | Collect each via async iteration, then `Promise.all`                             |
-| `Array`                          | Cartesian product via `.reduce().map()`                                          |
+| `Array`                          | Cartesian product: `as.flatMap(a => bs.map(b => expr))`                          |
 | `Iterable`                       | Collect to arrays, then cartesian product                                        |
 | `Effect`                         | `Effect.map(Effect.all([...]), ([a,b,c]) => expr)`                               |
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |
