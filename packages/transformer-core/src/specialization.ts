@@ -957,7 +957,11 @@ function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
 // Function body resolution
 // ---------------------------------------------------------------------------
 
-/** The body, in this file: a copy of another file's could use what only that file has. */
+/**
+ * The body of the function `node` names, if it is declared in `node`'s file. Another file's isn't
+ * copied: its literals would be printed from this file's text. An imported name has no body here,
+ * but `L.f` of `import * as L` is the function itself, so the file is compared.
+ */
 function resolveBodyFromSymbol(
   typeChecker: ts.TypeChecker,
   node: ts.Node,
@@ -971,7 +975,6 @@ function resolveBodyFromSymbol(
 
     const file = ts.getOriginalNode(node).getSourceFile();
     for (const decl of declarations) {
-      // `import` makes an alias, which has no body, but `L` of `import * as L` leads to `L.f` itself.
       if (decl.getSourceFile() !== file) continue;
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
@@ -1004,20 +1007,16 @@ function isImportedCallee(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): b
     const symbol = typeChecker.getSymbolAtLocation(fnExpr);
     if (!symbol) return false;
     if (symbol.flags & ts.SymbolFlags.Alias) return true;
+    // A namespace's member is one of these; a value's is a property or a method.
+    const { Function, Variable, Module } = ts.SymbolFlags;
     return (
       ts.isPropertyAccessExpression(fnExpr) &&
-      isNamespace(typeChecker, fnExpr.expression) &&
+      (symbol.flags & (Function | Variable | Module)) !== 0 &&
       isImportedCallee(typeChecker, fnExpr.expression)
     );
   } catch {
     return false;
   }
-}
-
-function isNamespace(typeChecker: ts.TypeChecker, e: ts.Expression): boolean {
-  let symbol = typeChecker.getSymbolAtLocation(e);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = typeChecker.getAliasedSymbol(symbol);
-  return ((symbol?.flags ?? 0) & ts.SymbolFlags.Module) !== 0;
 }
 
 /**

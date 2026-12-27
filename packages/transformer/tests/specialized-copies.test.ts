@@ -1251,41 +1251,51 @@ export const all = attempt(flaky, retry);`);
   expect(r.exports.all).toBe(3);
 });
 
-describe("code of another file", () => {
+describe("a function called through a namespace of another file isn't copied", () => {
   const lib = `export interface Same<A> { equals(a: A, b: A): boolean }
+export const eqId: Same<number> = { equals: (a, b) => a === b };
 export function shown<A>(a: A | null, E: Same<A>): string {
   // a comment
   return a === null ? "-" : (E.equals(a, a) ? \`same \${"in"} \${0x10}\` : "other") + /x+["']/g.source + 1_000 + 12n;
 }
 export namespace Inner {
-  export const shown = <A>(a: A, E: Same<A>): string => (E.equals(a, a) ? "same" : "other");
-}
+  export const size = <A>(a: A, E: Same<A>): number => (E.equals(a, a) ? 20 : 30);
+}`;
+  const uses = `import * as all from "./lib.js";
+import { eqId, Inner } from "./lib.js";
+`;
+  /** What `main` exports as `out`, after a check. */
+  function resultOf(main: string): unknown {
+    const t = transformAll({ "lib.ts": lib, "main.ts": main });
+    expect(transformErrors(t)).toEqual({});
+    expect(typecheck(t.code)).toEqual([]);
+    expect(copies(t.code["main.ts"])).toEqual([]);
+    expect(t.diagnostics["main.ts"].join("\n")).toContain("the function is imported");
+    return run(t.code, "main.ts").out;
+  }
+
+  it("so its literals stay as they are", () => {
+    const main = `${uses}export const out = [all.shown(1, eqId), all.shown(null, eqId)];`;
+    expect(resultOf(main)).toEqual([`same in 16x+["']100012`, "-"]);
+  });
+  it("also where this file has a number at the same place", () => {
+    const main = `/*${"1".repeat(1000)}*/ ${uses}export const out = [Inner.size(1, eqId), all.Inner.size(1, eqId)];`;
+    expect(resultOf(main)).toEqual([20, 20]);
+  });
+});
+
+it("a method of another file's instance keeps its literals where it is copied", () => {
+  const lib = `export interface Same<A> { equals(a: A, b: A): boolean }
 export const words: Same<string> = {
   /* a comment */
   equals: (a, b) => "x" + a === 'x' + b && 0x10 === 16 && /[a-z"]+/i.test("ABC") && \`t\${1_000}\` === "t1000" && 5n > 4n,
 };`;
-  const uses = `import * as all from "./lib.js";
-import { Inner, type Same, words } from "./lib.js";
-const eqId: Same<number> = { equals: (a, b) => a === b };
-function same<A>(a: A, b: A, E: Same<A>): boolean { return E.equals(a, b); }
-export const shown = [all.shown(1, eqId), all.shown(null, eqId), all.shown("a", all.words)];
-export const inner = [Inner.shown(1, eqId), all.Inner.shown("a", words)];
-export const sames = [same("a", "a", words), same("a", "b", all.words)];`;
-  // The text of the wrong file is a number at every offset, which is JavaScript too.
-  it.each([
-    ["", uses],
-    [", in a file whose text would do as well", `/* ${"1".repeat(2000)} */\n${uses}`],
-  ])("keeps its literals%s", (_, main) => {
-    const t = transformAll({ "lib.ts": lib, "main.ts": main });
-    expect(transformErrors(t)).toEqual({});
-    expect(typecheck(t.code)).toEqual([]);
-    const { shown, inner, sames } = run(t.code, "main.ts");
-    const same = `same in 16x+["']100012`;
-    expect(shown).toEqual([same, "-", same]);
-    expect(inner).toEqual(["same", "same"]);
-    expect(sames).toEqual([true, false]);
-    // Its functions aren't copied, and what an instance does is.
-    expect(copies(t.code["main.ts"]).join()).toMatch(/^function __typesugar___same_\w+$/);
-    expect(t.diagnostics["main.ts"].join("\n")).toContain("the function is imported");
-  });
+  const main = `/*${"1".repeat(1000)}*/ import * as all from "./lib.js";
+function same<A>(a: A, b: A, E: all.Same<A>): boolean { return E.equals(a, b); }
+export const out = [same("a", "a", all.words), same("a", "b", all.words)];`;
+  const t = transformAll({ "lib.ts": lib, "main.ts": main });
+  expect(transformErrors(t)).toEqual({});
+  expect(typecheck(t.code)).toEqual([]);
+  expect(copies(t.code["main.ts"])).toHaveLength(1);
+  expect(run(t.code, "main.ts").out).toEqual([true, false]);
 });
