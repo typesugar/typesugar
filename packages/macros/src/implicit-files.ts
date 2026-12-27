@@ -5,7 +5,8 @@
  *
  * It goes by imports: a file that has `implicit` or `Implicit` under another name gets it from one
  * that names it, also through others. Not followed yet: a global alias of the type, which
- * another file has without an import (`declare global { type Given<T> = Implicit<T> }`).
+ * another file has without an import (`declare global { type Given<T> = Implicit<T> }`). A call of
+ * such a function gets no instance, and nothing says so.
  */
 
 import * as ts from "typescript";
