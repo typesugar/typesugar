@@ -359,6 +359,12 @@ No runtime overhead.
 - Logical operators (`&&`, `||`)
 - Ternary operator (`? :`)
 
+### Values Without a Type Yet
+
+An operator needs the types of its operands before the macros run. What you make from a derived constructor, as in `Point(1) + Point(2)`, has none then: see [Values Made from a Derived One](./derive.md#values-made-from-a-derived-one).
+
+Nor does a unary operator know the type that another operator gives: `-(a + b)` stays as written, is `NaN`, and isn't reported. Write `const sum: Vec2 = a + b;`, then `-sum`.
+
 ## Best Practices
 
 ### Do

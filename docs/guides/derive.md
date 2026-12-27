@@ -688,6 +688,44 @@ Money.Eq.equals({ cents: 1 }, { cents: 1 }); // true
 
 `export default Money;` on a line of its own does the same, and so does `export = Money` in CommonJS. In the output, the default export is a statement of its own, `export { Money as default };`, because TypeScript doesn't merge a namespace with a declaration that is the default export.
 
+## Values Made from a Derived One
+
+The macros run before a companion or a constructor has a type: give what you make from one a type before you use an operator or an extension on it:
+
+```typescript
+import type { Destructure, Semigroup } from "@typesugar/std";
+import "@typesugar/std/syntax/semigroup/ops";
+
+/** @derive(Semigroup, Destructure) */
+interface Point {
+  x: number;
+}
+
+const a: Point = Point(1);
+const b: Point = Point(2);
+a + b; // { x: 3 }
+
+Point(1) + Point(2); // an error, which says to write the two lines above
+```
+
+`typesugar check` and `build` report such a use, because it would throw or give a wrong value:
+
+| Without a type on the value                                         | Why it is an error                                     |
+| ------------------------------------------------------------------- | ------------------------------------------------------ |
+| `Point(1) < Point(2)`, `Point(1).norm()`                            | The operator or the extension stays as written         |
+| `pick(Size(1)) === pick(Size(2))`, where `pick` has overloads       | It gets the instance of the first overload's type      |
+| `a === points.find((p) => p.x > 5)`, where `points` is `[Point(1)]` | The operator has no test for the value that is missing |
+
+Some uses aren't found yet, so give these values a type too:
+
+- an operator on a name that a comprehension or a `match` arm gives such a value: `x === a` after `x << Promise.resolve(Point(1))`
+- arrays of two types for one `= implicit()` parameter: `isSame([a], [pick(Size(2))])`
+- a `match` on such a value that leaves out a variant, which throws at that variant
+
+The editor doesn't report an operator that stays as written, and has a warning for an extension that does.
+
+The companion is a value with the name of the type. Another value of that name beside it (`const Point = 1`, an imported `Point`) is an error. It also hides one from further out: with a derived `Map`, `new Map()` in that file is an error, and `new globalThis.Map()` is the global one.
+
 ## See Expanded Code
 
 To see what `@derive` generates:
