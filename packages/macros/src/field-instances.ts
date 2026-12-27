@@ -697,6 +697,11 @@ export function lastMissed(type: ts.Type): Failure | undefined {
   return missed?.sought.type === type ? missed : undefined;
 }
 
+/** For a field that the derive can't handle in place, when {@link fieldInstance} found none for `type`. */
+export function missedField(type: ts.Type): FieldFailure {
+  return new FieldFailure(progress.field, lastMissed(type)!);
+}
+
 // ============================================================================
 // Lookups of other types by the derives that use no generic instances yet
 // ============================================================================

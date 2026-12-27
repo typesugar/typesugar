@@ -108,6 +108,7 @@ import {
   isFieldFailure,
   isHandledInPlace,
   lastMissed,
+  missedField,
   ownInstance,
   ownKinds,
   recordFound,
@@ -308,8 +309,7 @@ export interface GenericDerivation {
 
   /**
    * The strategy (Clone's) reads the type itself, so no type is refused for
-   * what `meta` leaves out. Only `@derive` refuses a function field, going by
-   * the text of its type. @internal
+   * what `meta` leaves out. @internal
    */
   readonly readsType?: boolean;
 
@@ -996,11 +996,6 @@ function deriveViaGeneric(
     }
   }
 
-  if (node && types && strategy.readsType && meta.kind === "product") {
-    const failedFields = uncopiedFunctions(ctx, typeclass, types.self);
-    if (failedFields.length > 0) return { expression: null, trace, failedFields };
-  }
-
   // Step 3: Check all fields have the required instances (product types only —
   // sum types are checked per variant during code generation)
   const failedFields: FailedField[] = [];
@@ -1634,56 +1629,6 @@ function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
       .some((t) => holdsFunction(ctx, t, depth + 1));
   }
   return isFunctionType(type) || isLibFunction(ctx, type);
-}
-
-/**
- * The fields whose type is written with a function that `Clone` has no instance
- * for. `derived<Clone<T>>()` shares it between the copies; `@derive` asks.
- */
-function uncopiedFunctions(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): FailedField[] {
-  const lookUp = (t: ts.Type): Failure | undefined =>
-    fieldInstance(ctx, tc, t, { probe: true }) ? undefined : lastMissed(t);
-  const failureOf = ({ name, type: whole, optional }: DataProperty): FailedField | undefined => {
-    const t = ctx.typeChecker.getNonNullableType(whole);
-    const part = functionIn(ctx, t);
-    try {
-      // First the type as written: one for `Fn | null` copies a field of that type.
-      if (part && fieldInstance(ctx, tc, whole, { probe: true, optional })) return undefined;
-      const failure = part && lookUp(t) && lookUp(part);
-      if (!failure) return undefined;
-      const sought = { typeclass: tc, type: t };
-      const steps = part === t ? [] : [{ sought, needs: failure.sought }];
-      return failedField(ctx, { field: name, failure: { ...failure, steps } });
-    } catch (e) {
-      if (isFieldFailure(e)) return failedField(ctx, e);
-      throw e;
-    }
-  };
-  return [...dataProperties(ctx, type, false, true), ...functionProperties(ctx, type)].flatMap(
-    (p) => inField(p.name, () => failureOf(p)) ?? []
-  );
-}
-
-/** A function in a value of `type`: itself, in a container or in an object without a name. */
-function functionIn(ctx: MacroContext, type: ts.Type, depth = 0): ts.Type | undefined {
-  const checker = ctx.typeChecker;
-  if (isFunctionType(type) || isLibFunction(ctx, type)) return type;
-  if (depth > 5) return undefined;
-  const isWritten =
-    !type.aliasSymbol && !!type.symbol && !!(type.symbol.flags & ts.SymbolFlags.TypeLiteral);
-  // TypeScript 7 fails when it is asked for the arguments of a type that isn't generic: `Date`.
-  const parts = type.isUnion()
-    ? type.types
-    : isTypeReference(type) && (checker.isTupleType(type) || isLibType(ctx, type))
-      ? checker.getTypeArguments(type)
-      : isWritten
-        ? type.getProperties().map((p) => checker.getTypeOfSymbol(p))
-        : [];
-  for (const part of parts) {
-    const found = functionIn(ctx, part, depth + 1);
-    if (found) return found;
-  }
-  return undefined;
 }
 
 /** The lib's `Function`, which has no signature. */
@@ -2915,9 +2860,8 @@ registerBuiltinDerivation("Hash", {
 // Clone derivation via Generic: field-wise, like Rust's #[derive(Clone)]
 // ============================================================================
 //
-// Each field is cloned through its own Clone: primitives (and functions) are
-// copied as they are, arrays and tuples element by element, Date/Map/Set into
-// new ones, a type with a Clone instance in scope (`@impl`, or a `@derive`
+// Each field is cloned through its own Clone: primitives are copied as they
+// are, arrays and tuples element by element, Date/Map/Set into new ones, a type with a Clone instance in scope (`@impl`, or a `@derive`
 // companion) through that instance, and any other object type or
 // discriminated union structurally, by these same rules, in place. `any`,
 // `unknown`, `object` and type parameters name no type to clone by, so they
@@ -3157,9 +3101,12 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
       ? cloneInstanceCall(g, t, x)
       : undefined;
   }
-  // Functions are shared, like Rc, if they have no instance.
-  if (isFunctionType(t) || isLibFunction(ctx, t))
-    return cloneInstanceCall(g, t, x, { isNew: true });
+  // Nothing in a function says what a copy of it is: only an instance can.
+  if (isFunctionType(t) || isLibFunction(ctx, t)) {
+    const copy = cloneInstanceCall(g, t, x, { isNew: true });
+    if (!copy) throw missedField(t);
+    return copy;
+  }
 
   // Arrays and tuples: element-wise, through the element type's Clone.
   const elem = arrayElementType(ctx, t);
@@ -3226,6 +3173,11 @@ function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string 
   return cloneProduct(g, t, x, path);
 }
 
+/** Refuses a function without an instance among `types`, which the copy shares with the original. */
+function refuseFunctions(g: CloneGen, types: readonly ts.Type[], x: string, path: string): void {
+  for (const t of types) if (holdsFunction(g.ctx, t)) cloneValue(g, t, x, path);
+}
+
 /** Warns that a `t`, which is `what`, is shared by the copy and the original. */
 function warnByReference(g: CloneGen, t: ts.Type, what: string): void {
   const type = g.ctx.typeChecker.typeToString(t);
@@ -3264,6 +3216,7 @@ function cloneTuple(
       : null;
   if (fn === undefined) return `${x}.slice() as ${cast}`;
   if (fn === null) {
+    refuseFunctions(g, elems, x, path);
     cloneWarn(
       g,
       `a tuple with optional or rest elements of different types ('${checker.typeToString(t)}') ` +
@@ -3338,6 +3291,7 @@ function cloneUnion(g: CloneGen, t: ts.UnionType, x: string, path: string): stri
     const helper = cloneSumHelper(g, t, path);
     if (helper) return helperCall(g, helper, x);
   }
+  refuseFunctions(g, objs, x, path);
   cloneWarn(
     g,
     `values of type '${ctx.typeChecker.typeToString(t)}' (a union of object types with no ` +
@@ -3725,7 +3679,7 @@ function freshHelpers(): Pick<
 
 /**
  * A `Clone` for a type inside a container that nothing fits: copies it as a field
- * of that type. Not for a function, which has no copy.
+ * of that type. Not for a function, which has no copy without an instance.
  */
 function cloneApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | undefined {
   const outer = deriveState.cloneGen;
