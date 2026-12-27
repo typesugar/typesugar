@@ -310,7 +310,6 @@ export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
 export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
   if (instancesForMethod(ctx, use).length > 0) return true;
-  if (mayHoldMethod(ctx.typeChecker, use.receiver.type, use.method)) return false;
   const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
   // The error of reportOnlyForWhole.
   return typeclasses.some((tc) => !!failureForPart(ctx, tc, use.receiver.type, use.at));

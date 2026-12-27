@@ -270,7 +270,7 @@ The winner is final. If one of its requirements is missing, that is an error, an
 
 **An instance for a union isn't one for a part of it**, for a method as for `summon`: a `Name<string | number>` gives `"a"` no method. A value that is narrowed from the union is looked up by its declared type too, as an operand is.
 
-**An entry that can be the method is the value's own.** `lib.equals(1)` on a `Record<string, any>`, or on a type parameter that extends one, is no error if no instance can be made: TypeScript takes the call, and so does `extend(lib).equals(1)`. An entry counts if its key can be the name (not ``[key: `data-${string}`]``) and its value can be called. An instance that fits still runs.
+**An entry that can be the method is the value's own.** `lib.equals(1)` on a `Record<string, any>`, or on a type parameter that extends one, is no error where no instance can be made: TypeScript takes the call, and so does `extend(lib).equals(1)`. That includes a generic instance that fits, an `Eq<Record<string, V>>`, where its part, here an `Eq<any>`, is missing. An entry counts if its key can be the name (not ``[key: `data-${string}`]``) and its value can be called. An instance that fits still runs. One that is only for a union with the type, two that tie and one that comes too late are the error that `summon` gives, whatever entries the type has.
 
 Two exceptions are left. The import of an instance of a higher-kinded typeclass, `Functor<OptionF>`, is called itself, even if the file has a nearer one, because no type of a value says what it is for. And where `summon` finds nothing and derives a copy (TS9009), a method is an error.
 

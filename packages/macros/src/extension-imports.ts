@@ -540,7 +540,7 @@ export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: strin
 /**
  * May a value of `type` have a method `name` as an entry, `lib.equals(1)` for a
  * `Record<string, any>`? TypeScript takes the call, so it is no error that no instance and no
- * extension fits.
+ * extension fits. Asked last: an instance that is there and can't be used is the error of `summon`.
  */
 export function mayHoldMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const entries = entriesNamed(checker, type, name);

@@ -194,10 +194,9 @@ export function tryResolveTypeclassMethod(
         isLeft: true,
       });
     }
+    if (reportOnlyForWhole(ctx, typeclasses, receiverType, at)) return undefined;
     if (mayHoldMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
-    if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
-      reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
-    }
+    reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     return undefined;
   }
 
