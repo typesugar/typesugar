@@ -1413,7 +1413,7 @@ export class TransformationPipeline {
       fileExists: options.fileExists,
     });
 
-    // Fire-and-forget hasher init (fallback works fine if not ready)
+    // Not waited for: a hash that is made before it has loaded uses the fallback.
     initHasher().catch(() => {
       /* ignore - fallback available */
     });
@@ -1421,7 +1421,7 @@ export class TransformationPipeline {
 
   /**
    * Create a pipeline with async initialization.
-   * Use this for optimal hashing performance (xxhash64 vs DJB2 fallback).
+   * Use this for optimal hashing performance (xxhash64 instead of its fallback).
    */
   static async create(
     compilerOptions: ts.CompilerOptions,
@@ -1497,6 +1497,8 @@ export class TransformationPipeline {
       return cached;
     }
 
+    this.dropOldProgram(normalizedFileName, now);
+
     // Check disk cache if in-memory missed
     if (this.diskCache) {
       // Read again, as in checkCache: nobody reports an edited declaration file.
@@ -1553,25 +1555,8 @@ export class TransformationPipeline {
       }
     }
 
-    // The Program was made when what every file rests on was something else.
-    if (this.held) {
-      const { forAll, installed } = now.project();
-      const { key, project } = this.held;
-      const isOtherSetup = key !== now.key || project.installed !== installed;
-      if (isOtherSetup || project.forAll !== forAll) this.resetProgram();
-      // TypeScript would take over where a package's import led.
-      if (isOtherSetup) this.oldProgram = null;
-    }
-
     // Ensure program exists (lazy creation)
     this.ensureProgram();
-
-    // The file changed since the Program was built (no invalidate() call):
-    // rebuild, or the transformer would see the old AST and types.
-    if (this.isOldInProgram(normalizedFileName)) {
-      this.resetProgram();
-      this.ensureProgram();
-    }
 
     // Get preprocessed content from host
     const preprocessStart = PROFILING_ENABLED ? performance.now() : 0;
@@ -2806,24 +2791,33 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    if (!this.cache.holds(fileName, contentHash, now)) {
-      // Something this file's output depends on changed. The Program may have been made since,
-      // for another file that depends on it. What else it was made with, transformFile compares.
-      const { dependencies } = old.record;
-      const isUpgraded = Object.entries(dependencies).some(
-        ([dep, hash]) =>
-          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
-      );
-      const files = [fileName, ...Object.keys(dependencies)];
-      if (isUpgraded || files.some((file) => this.isOldInProgram(file))) this.resetProgram();
-      // TypeScript would take over where the package's import led.
-      if (isUpgraded) this.oldProgram = null;
-      return null;
-    }
+    if (!this.cache.holds(fileName, contentHash, now)) return null;
     const { result } = old;
     if (result.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
       return null;
     return result;
+  }
+
+  /** Drop the Program if it was made when something that the output of `fileName` rests on was another. */
+  private dropOldProgram(fileName: string, now: CurrentState): void {
+    if (!this.held) return;
+    const { key, project } = this.held;
+    const { forAll, installed } = now.project();
+    const dependencies = this.cache.getTransformed(fileName)?.record.dependencies ?? {};
+    const isOtherSetup =
+      key !== now.key ||
+      project.installed !== installed ||
+      Object.entries(dependencies).some(
+        ([dep, hash]) =>
+          (isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, hash) !== hash
+      );
+    // Nobody may have reported an edit of these with invalidate().
+    const files = [fileName, ...Object.keys(dependencies)];
+    if (isOtherSetup || project.forAll !== forAll || files.some((f) => this.isOldInProgram(f))) {
+      this.resetProgram();
+    }
+    // TypeScript would take over where a package's import led.
+    if (isOtherSetup) this.oldProgram = null;
   }
 
   /** How things are now, for a record to be compared with. Its key is taken once. */

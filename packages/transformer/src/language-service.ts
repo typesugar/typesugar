@@ -736,7 +736,7 @@ function init(modules: { typescript: typeof ts }) {
       if (cached && isCurrent) {
         for (const [dep, version] of cached.depVersions) {
           if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
-            // A file on disk can change without a sign of it (`stampAfterRead`).
+            // Each time: a file that changed while a macro read it has no version to compare (`stampAfterRead`).
             if (version.startsWith("file:")) p.invalidate(dep);
             else reportEdit(dep);
             isCurrent = false;
