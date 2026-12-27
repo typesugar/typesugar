@@ -24,6 +24,17 @@ shortestPath(g, "task-a", "task-d");
 // ["task-a", "task-b", "task-d"]
 ```
 
+## Setup: the Transformer
+
+`topoSort(g)` and the other algorithms need [typesugar's transformer](/getting-started/), which fills in how to read the graph and compare
+its nodes. Without it the call compiles, and throws when it runs: `implicit() requires the typesugar transformer`.
+
+- **To have the build fail instead**, make `import "typesugar/required";` the file's first import.
+- **To do without the transformer**, pass the instances: `topoSort(g, graphLike(), eqString, hashString)`. See [Instances by Hand](#instances-by-hand).
+
+An editor without [typesugar's plugin](/getting-started/editor-setup) shows `unknown[]` for the `order` of `topoSort(g)`. `typesugar check` and
+the build have the right type, `string[]`.
+
 ## Graph Construction
 
 ### DSL
@@ -127,7 +138,7 @@ dfs(g, "a"); // ["a", "b", "d", "e", "c"]
 hasPath(g, "a", "e"); // true
 ```
 
-With the transformer, an imported algorithm can also be called as a method:
+An imported algorithm can also be called as a method:
 
 ```typescript
 g.hasPath("a", "e"); // compiles to hasPath(g, "a", "e")
@@ -440,8 +451,21 @@ nodes that are objects, derive them: `/** @derive(Eq, Hash) */`, with `import ty
 The instances are the last parameters. Passing them works without the transformer, and picks another one for a call:
 
 ```typescript
-import { eqNumber, hashNumber } from "@typesugar/std";
+import { dijkstra, graphLike, shortestPath, weightedGraphLike } from "@typesugar/graph";
+import {
+  eqNumber,
+  eqString,
+  hashNumber,
+  hashString,
+  monoidNumber,
+  ordNumber,
+} from "@typesugar/std";
 
+// This package's `Graph`
+shortestPath(g, "a", "d", graphLike(), eqString, hashString);
+dijkstra(g, "a", "d", weightedGraphLike(), eqString, hashString, monoidNumber, ordNumber);
+
+// The `Links` above
 shortestPath(links, 1, 4, linksGraph, eqNumber, hashNumber);
 ```
 
