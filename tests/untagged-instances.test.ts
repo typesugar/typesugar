@@ -40,6 +40,18 @@ const PASSED_ONLY: Reasons = {
     "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
   "packages/graph/src/algorithms.ts#numberMonoid":
     "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
+  "packages/collections/src/deprecated.ts#arraySeq": "deprecated; arraySeqOf gives the instance",
+  "packages/collections/src/immutable.ts#list":
+    "private to the file, whose listSeqOf gives it for each type of element",
+  "packages/collections/src/instances.ts#indexed":
+    "private to the file, whose functions give it for each type of element",
+  ...each(
+    "packages/graph/src/typeclass.ts",
+    "graphLike weightedGraphLike",
+    "passed: the package's functions don't ask for an instance"
+  ),
+  "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
+    "passed, to those functions of @typesugar/graph",
   // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
   ...["get", "put", "meta"]
     .map((kind) =>
@@ -392,7 +404,7 @@ function instancesInBuilds(entries: readonly Entry[]): BuiltInstance[] {
       const target =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
       const decl = target.declarations?.find(ts.isFunctionDeclaration);
-      return decl ? scanner.scanFunction(checker, decl, exported.name, program) : [];
+      return (decl && scanner.scanFunction(checker, decl, exported.name, program)) ?? [];
     });
     for (const instance of [...scanner.scanModule(checker, module, file, program), ...functions]) {
       const { typeclass, typeclassName, exportName, origin } = instance;
