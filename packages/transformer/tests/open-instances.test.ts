@@ -110,6 +110,11 @@ export const used = [readonlyOf, stringOf];`);
   });
   it("and only for the type itself in summon, as nothing compares what that gives", () => {
     expect(errorsOf("summon<Convert<Set<number>, readonly number[]>>();")).toContain("TS9001");
+    const runs =
+      "/** @impl */ function runs<A>(): Convert<Set<A>, { run(): A }> { return { convert: (s) => ({ run: () => [...s][0] }) }; }";
+    expect(errorsOf(`${runs}\nsummon<Convert<Set<number>, { run(): string }>>();`)).toContain(
+      "TS9001"
+    );
   });
   it("is less specific than one for the types themselves", () => {
     const { out } =
@@ -279,9 +284,21 @@ export const from = Box;`;
       expect(code["main.ts"]).toContain(`= ${used}())`);
     });
     it("or an error that names both, where only a function's type tells them apart", () => {
-      expect(errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"))).toContain(
-        "TS9052"
-      );
+      const errors = errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"));
+      expect(errors).toMatch(/TS9052.*one.*two/s);
+    });
+    it("also where the typeclass only has a Partial of the type", () => {
+      const main = `
+/** @typeclass */ interface Lens<A, B> { pick(a: A): Partial<B> }
+class Table<A> { constructor(readonly row: A) {} }
+interface User { name: string }
+interface Keyed { id: string }
+/** @impl */ function own<A>(): Lens<Table<A>, A> { return { pick: (t) => t.row }; }
+/** @impl */ function keyed<A>(): Lens<Table<A>, Keyed> { return { pick: () => ({ id: "k" }) }; }
+function lens<A, B>(a: A, b: B, L: Lens<A, B> = implicit()): Partial<B> { return L.pick(a); }
+const user = { name: "ann", age: 3 }, key = { id: "x" };
+export const out = [lens(new Table<User>({ name: "bob" }), user), lens(new Table<User>(user), key)];`;
+      expect(resultOf(main).out).toEqual([{ name: "bob" }, { id: "k" }]);
     });
     it("and a null argument chooses none", () => {
       const main = `${SEVERAL}

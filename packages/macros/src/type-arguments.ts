@@ -209,6 +209,8 @@ export interface TypeParameterUse {
 /** How the members of a typeclass use one of its type parameters. */
 export interface TypeParameterUses {
   readonly seen: readonly TypeParameterUse[];
+  /** A member uses it in a way that isn't followed (`Partial<A>`, `keyof A`), and isn't in `seen`. */
+  readonly isPart: boolean;
   /**
    * When a member may use the type parameter in a way that isn't followed
    * (`Partial<A>`, `keyof A`): whether TypeScript itself takes the instance
@@ -259,9 +261,10 @@ export function typeParameterUses(
           (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
-    if (!instance || !target) return { seen };
+    const isPart = !all;
+    if (!instance || !target) return { seen, isPart };
     const isTaken = () => checker.isTypeAssignableTo(instance, target);
-    return all ? { seen, isTaken } : { seen, isTaken, assignable: isTaken() };
+    return { seen, isPart, isTaken, assignable: isPart ? isTaken() : undefined };
   });
 }
 
@@ -270,8 +273,6 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   if (ts.isIdentifier(node)) return checker.getSymbolAtLocation(node) === type.symbol;
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
-
-const isWritten = (by: WantedArgument["by"]): boolean => by === "written" || by === "summon";
 
 /**
  * The types to look for an instance for, the first first. Literal arguments infer a literal type
@@ -282,7 +283,7 @@ export function typesToTry(
   checker: ts.TypeChecker,
   { by, type }: WantedArgument & { readonly type: ts.Type }
 ): readonly ts.Type[] {
-  return isWritten(by) ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
 }
 
 /** A typeclass argument that a call asks for. */
@@ -294,9 +295,13 @@ export interface WantedArgument {
    * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    * `"written"`: someone wrote it, as a type argument or in the type of the parameter to fill.
-   * `"summon"`: the same, in `summon<Conv<Date, "a">>()`. Nothing compares what that gives with it.
    */
-  readonly by: "call" | "any" | "nothing" | "written" | "summon";
+  readonly by: "call" | "any" | "nothing" | "written";
+  /**
+   * TypeScript won't compare the instance with the type, as it does for an argument, so it has to be
+   * this type: in `summon<Conv<Date, "a">>()`, and in a line that a message suggests.
+   */
+  readonly unchecked?: boolean;
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
   /**
@@ -448,7 +453,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || isWritten(by);
+  const isOpen = by === "nothing" || by === "written";
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
