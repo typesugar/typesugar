@@ -8,6 +8,11 @@ import type { MacroContext } from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
 import type { TryDerive } from "./instance-fixes.js";
 import { isOnlyMissing, type ForArguments, type NotFound } from "./instance-lookup.js";
+import {
+  buildImportedReference,
+  buildModuleReferenceAt,
+  reportAmbiguousScopeHits,
+} from "./instance-resolver.js";
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
 import { reportOtherInstance, type Asked } from "./previous-answers.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -30,7 +35,12 @@ export function useInstance(
   use: InstanceUse
 ): { readonly expression: ts.Expression } | NotFound | undefined {
   const { typeclass, wanted, again, result = again(), canDerive, derive, notes } = use;
-  if (result.kind === "ambiguous") return undefined;
+  if (result.kind === "ambiguous") {
+    const { typeChecker } = ctx;
+    const names = wanted.map(({ type }) => (type ? typeChecker.typeToString(type) : "unknown"));
+    reportAmbiguousScopeHits(ctx, at, typeclass.name, names.join(", "), result.hits);
+    return undefined;
+  }
   const known =
     result.kind === "found" ? reportBroughtInParts(ctx, at, result.found, result.without) : [];
   // remove-in 0.7.0: this call, with TS9054, and what `reportBroughtInParts` gives for it
@@ -38,7 +48,14 @@ export function useInstance(
   if (result.kind === "found") {
     return { expression: buildFound(ctx, result.found, { at, within: at }) };
   }
-  if (result.kind === "whole") return { expression: result.reference() };
+  if (result.kind === "whole") {
+    const { exportName, importSpecifier } = result.resolved;
+    return {
+      expression: importSpecifier
+        ? buildImportedReference(ctx, exportName, importSpecifier)
+        : buildModuleReferenceAt(ctx, exportName, at),
+    };
+  }
   const { failure } = result;
   if (canDerive && isOnlyMissing(failure)) return result;
   const [{ type = failure.sought.type }, ...rest] = wanted;

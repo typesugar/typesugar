@@ -140,6 +140,8 @@ import { tagAgreement } from "./tag-agreement.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
+  type AskingContext,
+  isExpansion,
   resolveInstance,
   followTypeclassSymbol,
   typeclassKeyName,
@@ -2862,11 +2864,13 @@ function derivedOutcomesFor(of: object): Map<ts.VariableDeclaration, DerivedOutc
  * const in another file that hasn't been transformed yet counts: that file
  * reports its own failure.
  */
-function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): boolean {
+function derivedCallSucceeds(ctx: AskingContext, decl: ts.VariableDeclaration): boolean {
   const tried = derivedOutcomesFor(keptBy(ctx.program));
   const known = derivedOutcomesFor(ctx.program).get(decl) ?? tried.get(decl);
   if (known) return known !== "failed";
   if (decl.getSourceFile().fileName !== ctx.sourceFile.fileName) return true;
+  // Nothing derives before the expansion, which says what fails.
+  if (!isExpansion(ctx)) return true;
   const call = derivedCallOf(decl);
   const typeArg = call?.typeArguments?.length === 1 ? call.typeArguments[0] : decl.type;
   if (

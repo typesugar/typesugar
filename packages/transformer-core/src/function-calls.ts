@@ -30,12 +30,12 @@ import {
   linkedType,
   type ChainLink,
   type MacroDefinition,
-  type MacroContext,
   type OfferedMethod,
   type RawSourceMap,
   skipNonNull,
 } from "@typesugar/core";
 import {
+  type AskingContext,
   askingContext,
   assignedType,
   chooseExtensionMatch,
@@ -414,7 +414,7 @@ class CallSearch {
   private readonly checker: ts.TypeChecker;
   private readonly calls: ExtensionCalls;
   private readonly macros = new Map<string, MacroDefinition | null>();
-  private asking: MacroContext | undefined;
+  private asking: AskingContext | undefined;
 
   constructor(
     readonly program: ts.Program,

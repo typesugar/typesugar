@@ -469,7 +469,7 @@ function isCandidate(inst: ScannedInstance): boolean {
  *   for `"assignable"` ones; {@link findNearInstances} names them in errors.
  */
 export function resolveInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassArg,
   forType: ts.Type,
   scanner: InstanceScanner = defaultScanner,
@@ -591,7 +591,7 @@ export function reportNearInstance(
  * chain typing and the diagnostic filter, so all three decide alike.
  */
 export function resolveOperatorInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassArg,
   forType: ts.Type,
   useSite: ts.Node
@@ -650,7 +650,7 @@ function scopeNodeOf(node: ts.Node): ts.Node {
  * undefined. Only real nodes reach the checker (CLAUDE.md).
  */
 export function resolveDictionaryInScope(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassArg,
   typeParam: ts.Type,
   useSite: ts.Node
@@ -789,7 +789,7 @@ function aliasArgumentForTypeclass(
 }
 
 function resolveInStages(
-  ctx: MacroContext,
+  ctx: AskingContext,
   ref: TypeclassRef,
   forType: ts.Type,
   scanner: InstanceScanner,
@@ -842,7 +842,7 @@ const reportedScanFailures = new WeakMap<ts.Program, WeakMap<ts.SourceFile, Set<
  * trace), at the node when it is in this file, else at the file, naming the
  * other file.
  */
-export function scanWarnings(ctx: MacroContext): ScannerCheckerFailure {
+export function scanWarnings(ctx: AskingContext): ScannerCheckerFailure {
   const early = askedEarly.get(ctx);
   if (early) return (...failure) => void early.push(failure);
   const warn = scanFailureWarnings(ctx);
@@ -856,21 +856,27 @@ const unsaidFailures = new WeakMap<
   ts.Program,
   WeakMap<ts.SourceFile, Parameters<ScannerCheckerFailure>[]>
 >();
-const askedEarly = new WeakMap<MacroContext, Parameters<ScannerCheckerFailure>[]>();
+const askedEarly = new WeakMap<AskingContext, Parameters<ScannerCheckerFailure>[]>();
+
+/** What a lookup reads and says: an expansion's own context, or {@link askingContext}'s. */
+export type AskingContext = Pick<
+  MacroContext,
+  "program" | "typeChecker" | "sourceFile" | "reportWarning"
+>;
 
 /**
  * A context that only asks which instances there are, for code that decides before `sourceFile` is
  * expanded. What a scan has to warn of is kept for the expansion, as each is made only once.
  */
-export function askingContext(program: ts.Program, sourceFile: ts.SourceFile): MacroContext {
+export function askingContext(program: ts.Program, sourceFile: ts.SourceFile): AskingContext {
   const byFile = getOrCreateWeak(unsaidFailures, program, () => new WeakMap());
-  const ctx = {
+  const ctx: AskingContext = {
     program,
     typeChecker: program.getTypeChecker(),
     sourceFile,
     // The expansion asks the same again, and says what failed.
     reportWarning: () => {},
-  } as unknown as MacroContext;
+  };
   askedEarly.set(
     ctx,
     getOrCreateWeak(byFile, sourceFile, () => [])
@@ -878,7 +884,12 @@ export function askingContext(program: ts.Program, sourceFile: ts.SourceFile): M
   return ctx;
 }
 
-function scanFailureWarnings(ctx: MacroContext): ScannerCheckerFailure {
+/** Is `ctx` that of an expansion, which can derive too, and not one that {@link askingContext} made? */
+export function isExpansion(ctx: AskingContext): ctx is MacroContext {
+  return !askedEarly.has(ctx);
+}
+
+function scanFailureWarnings(ctx: AskingContext): ScannerCheckerFailure {
   return (node, error, what, kind) => {
     const sf = isSyntheticNode(node) ? undefined : node.getSourceFile?.();
     // Once per (node, what) per file: one resolution asks again for every
@@ -906,7 +917,7 @@ function scanFailureWarnings(ctx: MacroContext): ScannerCheckerFailure {
 }
 
 function resolveFromLocalScope(
-  ctx: MacroContext,
+  ctx: AskingContext,
   ref: TypeclassRef,
   forType: ts.Type,
   forTypeString: string,
@@ -1426,7 +1437,7 @@ function defaultImportOf(entry: ImportMapEntry): NamedImportBinding | undefined 
 }
 
 function resolveFromImports(
-  ctx: MacroContext,
+  ctx: AskingContext,
   ref: TypeclassRef,
   forType: ts.Type,
   forTypeString: string,
@@ -1587,7 +1598,7 @@ export function importedModules(
  * same-pass table is read at each call. A `derived<...>()` whose derivation fails is still in the list:
  * see {@link isWorkingInstance}.
  */
-export function instancesInScope(ctx: MacroContext, tc: TypeclassRef): readonly ScopeInstance[] {
+export function instancesInScope(ctx: AskingContext, tc: TypeclassRef): readonly ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
   const warn = scanWarnings(ctx);
   const read = (
@@ -1608,7 +1619,7 @@ export function instancesInScope(ctx: MacroContext, tc: TypeclassRef): readonly 
 
 /** Not a `derived<...>()` constant whose derivation failed. */
 export function isWorkingInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   instance: Partial<Pick<ScannedInstance, "detectedVia" | "origin">>
 ): boolean {
   const { detectedVia, origin } = instance;
@@ -1632,7 +1643,7 @@ export function declaringPackage({ symbol }: TypeclassRef): string | undefined {
  * Undefined for a typeclass of the project's own: its instances are as near as
  * any other of the project.
  */
-export function homeOf({ sourceFile }: MacroContext, tc: TypeclassRef): string | undefined {
+export function homeOf({ sourceFile }: AskingContext, tc: TypeclassRef): string | undefined {
   const declaring = declaringPackage(tc);
   return declaring === packageNameOfSourceFile(sourceFile) ? undefined : declaring;
 }
@@ -1649,7 +1660,7 @@ export function homeOf({ sourceFile }: MacroContext, tc: TypeclassRef): string |
  * of the packages that it does import: with pnpm and only `typesugar`
  * installed, `typesugar/instances` has what `@typesugar/std` declares.
  */
-export function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly ImportedModule[] {
+export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   if (!homeOf(ctx, tc)) return [];
   const own = declaringModule(ctx, tc);
   if (own.length > 0) return own;
@@ -1660,14 +1671,14 @@ export function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly Impor
 }
 
 /** The entry of the package that declares the typeclass, if the file can import it. */
-export function declaringModule(ctx: MacroContext, tc: TypeclassRef): readonly ImportedModule[] {
+export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
   return name ? moduleAt(ctx, name, tc.symbol?.declarations?.[0]?.getSourceFile()) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */
 function moduleAt(
-  { typeChecker, program, sourceFile }: MacroContext,
+  { typeChecker, program, sourceFile }: AskingContext,
   specifier: string,
   member?: ts.SourceFile
 ): readonly ImportedModule[] {
@@ -1684,7 +1695,7 @@ function moduleAt(
  * (`export * as TC from "./instances"`).
  */
 export function scanHome(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { entry: { specifier, resolvedPath }, module }: ImportedModule,
   what: "exports" | "namespaces"
 ): readonly ScannedInstance[] {
@@ -1859,14 +1870,9 @@ function filterMatches(
 
 /** What {@link findInstanceForArguments} found. */
 export type ByAllArguments =
-  | {
-      readonly kind: "whole";
-      readonly resolved: ResolvedInstance;
-      /** The code that names it. */
-      readonly reference: () => ts.Expression;
-    }
-  /** Two fit equally well: reported, unless it was asked quietly. */
-  | { readonly kind: "ambiguous" }
+  | { readonly kind: "whole"; readonly resolved: ResolvedInstance }
+  /** Two fit equally well. */
+  | { readonly kind: "ambiguous"; readonly hits: readonly ScopeHit[] }
   | NoneRead;
 
 export interface NoneRead {
@@ -1880,15 +1886,13 @@ export interface ForArgumentsOptions {
   readonly exclude?: string;
   /** The type of the parameter to fill. */
   readonly target?: ts.Type;
-  /** Only asks: `ambiguous` isn't reported. */
-  readonly isQuiet?: boolean;
 }
 
 /**
  * The in-scope instance of `tc` applied to the `wanted` arguments. For a
  * typeclass with one type parameter, only among the instances {@link
  * resolveInstance} can't compare: the scanner has no type for a tag that is
- * more than a name. `ambiguous` (reported) when two fit equally well.
+ * more than a name.
  *
  * One whose arguments are the wanted types is preferred to one that only
  * serves for them ({@link instanceArgumentFits}).
@@ -1897,11 +1901,10 @@ export interface ForArgumentsOptions {
  * {@link findScannedInScope}, which reads the live same-pass table too.
  */
 export function findInstanceForArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
-  at: ts.Node,
-  { target, exclude, isQuiet = false }: ForArgumentsOptions = {}
+  { target, exclude }: ForArgumentsOptions = {}
 ): ByAllArguments {
   const { typeChecker: checker, program } = ctx;
   const unread = new Set<ScannedInstance>();
@@ -1954,25 +1957,13 @@ export function findInstanceForArguments(
   const wide = wanted.map((type) => widened(checker, type));
   const hit = find(wanted, true) ?? find(wide, true) ?? find(wide, false);
   if (!hit) return { kind: "none", unread: [...unread] };
-  if (isAmbiguous(hit)) {
-    const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
-    if (!isQuiet && !supposed()) {
-      reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
-    }
-    return { kind: "ambiguous" };
-  }
-  const { exportName } = hit.instance;
-  const resolved = resolvedHit(ctx, tc, hit);
-  const reference = () =>
-    hit.specifier
-      ? buildImportedReference(ctx, exportName, hit.specifier)
-      : buildModuleReferenceAt(ctx, exportName, at);
-  return { kind: "whole", resolved, reference };
+  if (isAmbiguous(hit)) return { kind: "ambiguous", hits: hit.ambiguous };
+  return { kind: "whole", resolved: resolvedHit(ctx, tc, hit) };
 }
 
 /** A hit of {@link findScannedInScope}, as the other lookups give one. */
 function resolvedHit(
-  { typeChecker }: MacroContext,
+  { typeChecker }: AskingContext,
   { name: typeclassName }: TypeclassRef,
   { instance, specifier }: ScopeHit
 ): ResolvedInstance {
@@ -2248,7 +2239,7 @@ function baseTypeName(s: string): string {
  * reference to one from here would not be bound, so a caller never emits it.
  */
 function findScannedInScope(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   match: (inst: ScannedInstance) => boolean,
   scanner: InstanceScanner = defaultScanner
@@ -2319,7 +2310,7 @@ function findScannedInScope(
 }
 
 /** One instance the shared scope walk found, and where. */
-interface ScopeHit {
+export interface ScopeHit {
   instance: ScannedInstance;
   modulePath?: string;
   specifier?: string;
@@ -2349,8 +2340,8 @@ function isAmbiguous(
 }
 
 /** "Ambiguous FlatMap instance for 'Box': boxA, boxB (./b). Import exactly one ..." */
-function reportAmbiguousScopeHits(
-  ctx: MacroContext,
+export function reportAmbiguousScopeHits(
+  ctx: Pick<MacroContext, "reportError">,
   at: ts.Node | undefined,
   tcName: string,
   typeName: string,

@@ -323,7 +323,7 @@ function previousFor(
   };
   const byAll = (): PlacedInstance | undefined => {
     const before = withoutTags(ctx.program, () =>
-      findInstanceForArguments(ctx, typeclass, wanted, at, { target, exclude })
+      findInstanceForArguments(ctx, typeclass, wanted, { target, exclude })
     );
     if (before.kind !== "whole" || !isReadable(ctx, before.resolved, at)) return undefined;
     const previous = placedAs(ctx, typeclass, before.resolved);

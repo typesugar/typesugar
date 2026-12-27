@@ -21,7 +21,6 @@ import type {
   DiagnosticSuppressionContext,
   DiagnosticSuppressionRule,
   LabelBinding,
-  MacroContext,
   TypeRewriteEntry,
   TypeclassRef,
 } from "@typesugar/core";
@@ -53,7 +52,7 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { askingContext } from "./instance-resolver.js";
+import { askingContext, type AskingContext } from "./instance-resolver.js";
 import { isInstanceCall } from "./method-instance.js";
 import {
   chooseExtensionMatch,
@@ -4008,7 +4007,7 @@ function anyOverloadAccepts(
  * callee isn't overloaded, or the choice can't be told.
  */
 function overloadReturnTypeWithRewrittenArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4287,7 +4286,7 @@ function isLiteralOrFunction(e: ts.Expression): boolean {
 
 /** Is there an operator in `node` that the transform rewrites? */
 function containsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.Node,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -4309,7 +4308,7 @@ function containsRewritten(
  * doesn't. By assignability, through the checker.
  */
 function fitsAsRewritten(
-  ctx: MacroContext,
+  ctx: AskingContext,
   value: ts.Expression,
   target: ts.Type,
   activated: TypeclassRefSet,

@@ -10,6 +10,7 @@
  */
 
 import * as ts from "typescript";
+import type { AskingContext } from "./instance-resolver.js";
 import {
   sameTypeclassRef,
   TypeclassRefSet,
@@ -55,19 +56,19 @@ export interface MethodInstance {
  * copy in its place, which goes in 2.0. Reports nothing: that is for {@link methodInstanceReference}.
  */
 export function instanceForMethod(
-  ctx: MacroContext,
+  ctx: AskingContext,
   typeclass: TypeclassRef,
   type: ts.Type,
   at: ts.Node
 ): MethodInstance | undefined {
-  const result = lookUpFor(ctx, typeclass, type, at, true);
+  const result = lookUpFor(ctx, typeclass, type, at);
   if (result.kind === "none" && isOnlyMissing(result.failure) && !isLater(result.failure)) {
     return undefined;
   }
   return { typeclass, type, result, match: matchOfResult(ctx, result) };
 }
 
-function matchOfResult(ctx: MacroContext, result: ForArguments): Match | undefined {
+function matchOfResult(ctx: AskingContext, result: ForArguments): Match | undefined {
   if (result.kind === "found") return matchOf(result.found);
   if (result.kind !== "none") return undefined;
   const { failure } = result;
@@ -101,7 +102,7 @@ type FromTypeclass = Pick<MethodInstance, "typeclass" | "match"> &
  * where that doesn't settle it, which is an error.
  */
 function bestMethods<T extends FromTypeclass>(
-  ctx: MacroContext,
+  ctx: AskingContext,
   all: readonly T[],
   method: string
 ): readonly T[] {
@@ -133,7 +134,7 @@ function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
  * called, if all the others extend that one. By the declarations, not by a name.
  */
 function withoutOverrides<T extends FromTypeclass>(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tied: readonly T[],
   method: string
 ): readonly T[] {
@@ -150,7 +151,7 @@ function withoutOverrides<T extends FromTypeclass>(
 }
 
 /** What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`) and has `method` from. */
-function basesWith(ctx: MacroContext, { symbol }: TypeclassRef, method: string): TypeclassRef[] {
+function basesWith(ctx: AskingContext, { symbol }: TypeclassRef, method: string): TypeclassRef[] {
   const { typeChecker: checker } = ctx;
   if (!symbol) return [];
   const type = checker.getDeclaredTypeOfSymbol(symbol);
@@ -180,7 +181,7 @@ export interface Receiver {
  * An operand has the same two.
  */
 export function receiverTypes(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { type, expression }: Receiver
 ): readonly ts.Type[] {
   if (!expression) return [type];
@@ -211,12 +212,12 @@ export function reportOnlyForWhole(
 
 /** That error: about `string` for an instance for `string | number`, about `"a"` for `"a" | "b"`. */
 function failureForPart(
-  ctx: MacroContext,
+  ctx: AskingContext,
   typeclass: TypeclassRef,
   type: ts.Type,
   at: ts.Node
 ): Failure | undefined {
-  const result = lookUpFor(ctx, typeclass, type, at, true);
+  const result = lookUpFor(ctx, typeclass, type, at);
   if (result.kind !== "none" || !isOnlyMissing(result.failure)) return undefined;
   const { failure } = result;
   return [...askedFor(ctx, type).types]
@@ -243,7 +244,7 @@ export interface MethodUse {
  * and the like.
  */
 function typeclassesOfMethod(
-  { program, sourceFile }: MacroContext,
+  { program, sourceFile }: AskingContext,
   { method, offers, isExtend }: Pick<MethodUse, "method" | "offers" | "isExtend">,
   type: ts.Type
 ): readonly (readonly TypeclassRef[])[] {
@@ -257,7 +258,7 @@ function typeclassesOfMethod(
 
 /** All of them, for the `types` that the receiver is looked at with. */
 export function typeclassesOfMethodFor(
-  ctx: MacroContext,
+  ctx: AskingContext,
   use: Pick<MethodUse, "method" | "offers" | "isExtend">,
   types: readonly ts.Type[]
 ): readonly TypeclassRef[] {
@@ -270,7 +271,7 @@ export function typeclassesOfMethodFor(
  * typeclasses are asked, for which types and in which order.
  */
 export function firstForMethod<V extends { readonly type: ts.Type }, T extends FromTypeclass>(
-  ctx: MacroContext,
+  ctx: AskingContext,
   use: Pick<MethodUse, "method" | "offers" | "isExtend">,
   views: readonly V[],
   find: (typeclass: TypeclassRef, type: ts.Type) => T | undefined
@@ -285,7 +286,7 @@ export function firstForMethod<V extends { readonly type: ts.Type }, T extends F
 }
 
 /** What the call gets of the instances that `summon` finds: nothing, one, or several. Reports nothing. */
-export function instancesForMethod(ctx: MacroContext, use: MethodUse): readonly MethodInstance[] {
+export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly MethodInstance[] {
   const views = receiverTypes(ctx, use.receiver).map((type) => ({ type }));
   const find = (typeclass: TypeclassRef, type: ts.Type) =>
     instanceForMethod(ctx, typeclass, type, use.at);
@@ -293,7 +294,7 @@ export function instancesForMethod(ctx: MacroContext, use: MethodUse): readonly 
 }
 
 /** Does typesugar write the call, or report why it can't? Then TypeScript's TS2339 is wrong. */
-export function isInstanceCall(ctx: MacroContext, use: MethodUse): boolean {
+export function isInstanceCall(ctx: AskingContext, use: MethodUse): boolean {
   if (instancesForMethod(ctx, use).length > 0) return true;
   const typeclasses = typeclassesOfMethodFor(ctx, use, receiverTypes(ctx, use.receiver));
   // The error of reportOnlyForWhole.
@@ -332,18 +333,17 @@ export function writtenInstance({ result }: MethodInstance): string | undefined 
 }
 
 function lookUpFor(
-  ctx: MacroContext,
+  ctx: AskingContext,
   typeclass: TypeclassRef,
   type: ts.Type,
-  at: ts.Node,
-  isQuiet: boolean
+  at: ts.Node
 ): ForArguments {
   const { wanted, types } = askedFor(ctx, type);
-  return findForArguments(ctx, typeclass, wanted, types, at, { isQuiet });
+  return findForArguments(ctx, typeclass, wanted, types, at);
 }
 
 /** `"a"`, and then `string`, as for an argument of a call with an `= implicit()` parameter. */
-function askedFor(ctx: MacroContext, type: ts.Type) {
+function askedFor(ctx: AskingContext, type: ts.Type) {
   const wanted: readonly WantedArgument[] = [{ type, by: "written" }];
   return { wanted, types: [type, ctx.typeChecker.getBaseTypeOfLiteralType(type)] };
 }
@@ -361,7 +361,10 @@ export function hasMethodInstance({ result }: Pick<MethodInstance, "result">): b
 }
 
 /** The constant that the call is of. Undefined for an instance that a function makes, and for an error. */
-export function constantForMethod(ctx: MacroContext, use: MethodUse): ResolvedInstance | undefined {
+export function constantForMethod(
+  ctx: AskingContext,
+  use: MethodUse
+): ResolvedInstance | undefined {
   const [instance, another] = instancesForMethod(ctx, use);
   return instance && !another ? constantOf(instance) : undefined;
 }
@@ -395,12 +398,11 @@ export function previousMethod(
  */
 export function methodInstanceReference(
   ctx: MacroContext,
-  { typeclass, type, result: asked }: MethodInstance,
+  { typeclass, type, result }: MethodInstance,
   at: ts.CallExpression,
   /** What it was in 0.5. */
   previous: PreviousMethod
 ): ts.Expression | undefined {
-  const result = asked.kind === "ambiguous" ? lookUpFor(ctx, typeclass, type, at, false) : asked;
   const use = asUse(ctx, typeclass, type, at, previous);
   const used = useInstance(ctx, at, { ...use, result, derive: derivationForFix(ctx) });
   return used && "expression" in used ? used.expression : undefined;
@@ -421,7 +423,7 @@ function asUse(
   at: ts.Node,
   method: PreviousMethod
 ) {
-  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at, true);
+  const again = (): ForArguments => lookUpFor(ctx, typeclass, type, at);
   return { typeclass, wanted: askedFor(ctx, type).wanted, again, isWidened: true, method };
 }
 

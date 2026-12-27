@@ -721,7 +721,7 @@ function instanceNameInScope(
     type && wanted.length === 1 ? findInstance(ctx, typeclass, type, { useSite: at }) : undefined;
   if (own && isFound(own)) return foundText(own);
   if (own?.why === "ambiguous") return nameOf(own.candidates[0]);
-  const found = findInstanceForArguments(ctx, typeclass, wanted, at);
+  const found = findInstanceForArguments(ctx, typeclass, wanted);
   return found.kind === "whole" ? found.resolved.exportName : undefined;
 }
 

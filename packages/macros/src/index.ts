@@ -336,7 +336,7 @@ export {
   type Receiver,
 } from "./method-instance.js";
 export type { Place } from "./instance-lookup.js";
-export { askingContext } from "./instance-resolver.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,

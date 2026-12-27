@@ -12,6 +12,7 @@
  */
 
 import * as ts from "typescript";
+import type { AskingContext } from "./instance-resolver.js";
 import type { MacroContext } from "@typesugar/core";
 import {
   getOrCreateWeak,
@@ -112,7 +113,7 @@ function headOf({ forType, generic }: ScopeInstance): InstanceHead {
  * std's `eqString`, and `const eqMoney = Money.Eq` is what the derive on `Money`
  * makes. Followed through the checker, from what the sources declare.
  */
-function standsFor(ctx: MacroContext, tc: TypeclassRef, node: ts.Node, depth = 0): ts.Node {
+function standsFor(ctx: AskingContext, tc: TypeclassRef, node: ts.Node, depth = 0): ts.Node {
   const { typeChecker: checker, program } = ctx;
   const value = ts.isVariableDeclaration(node) ? node.initializer : undefined;
   if (!value || depth > 20) return node;
@@ -135,7 +136,7 @@ function standsFor(ctx: MacroContext, tc: TypeclassRef, node: ts.Node, depth = 0
 }
 
 /** The type that `node` names, for an interface whose companion isn't made yet. */
-function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Symbol | undefined {
+function typeNamed({ typeChecker: checker }: AskingContext, node: ts.Node): ts.Symbol | undefined {
   if (!ts.isIdentifier(node)) return undefined;
   const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
   const symbol = checker.resolveName(node.text, node, meaning, false);
@@ -143,7 +144,7 @@ function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Sy
 }
 
 /** `resolved` with what decides between it and others. */
-function placed(ctx: MacroContext, tc: TypeclassRef, resolved: ScopeInstance): PlacedInstance {
+function placed(ctx: AskingContext, tc: TypeclassRef, resolved: ScopeInstance): PlacedInstance {
   const { origin, source } = resolved;
   const isOf = (home: string | undefined, node: ts.Node | string | undefined): boolean => {
     const file = typeof node === "object" ? node.getSourceFile() : undefined;
@@ -237,7 +238,7 @@ interface Pools {
 
 const pools = new WeakMap<object, Map<string, Pools>>();
 
-function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
+function poolsOf(ctx: AskingContext, tc: TypeclassRef): Pools {
   const { program, sourceFile } = ctx;
   const byFile = getOrCreateWeak(pools, keptBy(program), () => new Map<string, Pools>());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(tc)}`;
@@ -268,7 +269,7 @@ export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedI
 }
 
 /** The companions that the file's `@derive` tags will make, and haven't yet: in its functions too. */
-function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
+function comingCompanions(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
   const coming = instanceScanner
     .scanAllDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
@@ -278,7 +279,7 @@ function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] 
 
 /** Has this pass made the companion? Two functions can each have a type of one name. */
 function isMade(
-  { sourceFile, program }: MacroContext,
+  { sourceFile, program }: AskingContext,
   { exportName, origin }: Pick<ScannedInstance, "exportName" | "origin">
 ): boolean {
   return instanceScanner
@@ -292,7 +293,7 @@ function isMade(
  * place, or in code that has none, only what the top of the file can read.
  */
 export function isReadable(
-  { typeChecker: checker }: MacroContext,
+  { typeChecker: checker }: AskingContext,
   resolved: ResolvedInstance,
   at: ts.Node | undefined
 ): boolean {
@@ -310,14 +311,14 @@ export function isReadable(
 }
 
 /** Will a `@derive` of the file make `instance`, later in this pass? */
-function isComing(ctx: MacroContext, { resolved }: PlacedInstance): boolean {
+function isComing(ctx: AskingContext, { resolved }: PlacedInstance): boolean {
   const { source, detectedVia } = resolved;
   return source === "local-scope" && detectedVia === "derived" && !isMade(ctx, resolved);
 }
 
 /** Is it a constant of the file, which has no value until the file gets there? */
 function isLocalConstant(
-  { sourceFile }: MacroContext,
+  { sourceFile }: AskingContext,
   { resolved: { source, origin } }: PlacedInstance
 ): boolean {
   return (
@@ -332,7 +333,7 @@ function isLocalConstant(
  * What the typeclass's package exports, also as `TC.prettyNumber`, and no import of the file
  * brings. Only what it declares itself: an `/instances` entry can have others.
  */
-function homeInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
+function homeInstances(ctx: AskingContext, tc: TypeclassRef): ScopeInstance[] {
   return homeModules(ctx, tc)
     .flatMap((home) => {
       const all = [...scanHome(ctx, home, "exports"), ...scanHome(ctx, home, "namespaces")];
@@ -343,7 +344,7 @@ function homeInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
 }
 
 /** `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. */
-function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): PlacedInstance[] {
+function companionsOf(ctx: AskingContext, tc: TypeclassRef, type: ts.Type): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
   const symbols = new Set([type.aliasSymbol, type.symbol]);
   return [...symbols].flatMap((symbol) => {
@@ -375,7 +376,7 @@ function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): Place
 
 /** The instances of `pool` for `goal` itself. */
 function exactOf(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   goal: Goal,
   pool: readonly PlacedInstance[]
@@ -395,7 +396,7 @@ function exactOf(
 
 /** The instances of `pool` for a type that covers `goal`. */
 function coveringOf(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   goal: Goal,
   pool: readonly PlacedInstance[]
@@ -410,7 +411,7 @@ function coveringOf(
 
 /** `instance` with how well it fits `sought`, if it does. */
 export function fittingFor(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { typeclass, type, others }: InstanceType,
   instance: PlacedInstance
 ): Fitting | undefined {
@@ -450,7 +451,7 @@ export interface Where {
  * where there are other types: one that only covers this type can be better for those.
  */
 export function fittingInstances(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   goal: Goal,
   { without, nearOnly = false, others, at }: Where = {}
@@ -505,7 +506,7 @@ export function matchOf({ instance, fit, otherFits }: Fitting): Match {
  * the instances of several typeclasses that have a method of one name.
  */
 export function bestOf<T>(
-  { typeChecker: checker }: MacroContext,
+  { typeChecker: checker }: AskingContext,
   all: readonly T[],
   match: (one: T) => Match
 ): readonly T[] {
@@ -528,7 +529,7 @@ export function bestOf<T>(
 
 /** {@link bestOf} the instances of one typeclass. With a `tie`, `best` is only the first. */
 export function choose(
-  ctx: MacroContext,
+  ctx: AskingContext,
   fitting: readonly Fitting[]
 ): { best: Fitting; tie?: readonly PlacedInstance[] } {
   const [best, ...more] = bestOf(ctx, fitting, matchOf);
@@ -652,7 +653,7 @@ export function eitherOf(a: Without | undefined, b: Without | undefined): Withou
 
 /** The instance of `tc` for a value of type `type` in `ctx`'s file, or why there is none. */
 export function findInstance(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   type: ts.Type,
   { without, useSite, others }: LookupOptions = {}
@@ -675,7 +676,7 @@ export interface NotFound extends NoneRead {
 
 /** The second and later of the `wanted` types, if there are any. */
 export function othersOf(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   target: ts.Type | undefined
@@ -696,12 +697,12 @@ export function othersOf(
  * type to compare, only a tag that is more than a name.
  */
 export function findForArguments(
-  ctx: MacroContext,
+  ctx: AskingContext,
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   types: readonly ts.Type[],
   at: ts.Node,
-  { exclude, target, isQuiet }: ForArgumentsOptions = {}
+  { exclude, target }: ForArgumentsOptions = {}
 ): ForArguments {
   const others = othersOf(ctx, tc, wanted, target);
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
@@ -712,13 +713,13 @@ export function findForArguments(
     if (!isOnlyMissing(found)) return { kind: "none", failure: found, unread: [] };
     failure = found;
   }
-  const byAll = findInstanceForArguments(ctx, tc, wanted, at, { target, exclude, isQuiet });
+  const byAll = findInstanceForArguments(ctx, tc, wanted, { target, exclude });
   return byAll.kind === "none" ? { ...byAll, failure: failure! } : byAll;
 }
 
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */
 export function lookUp(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   search: Search,
   steps: readonly Step[] = []
@@ -733,7 +734,7 @@ export function lookUp(
 }
 
 function lookUpNew(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   search: Search,
   steps: readonly Step[]
@@ -747,7 +748,7 @@ function lookUpNew(
  * of `sought`'s type, which can be some of its members.
  */
 export function bestFor(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   goal: Goal,
   { without, at, levels }: Search,
@@ -763,7 +764,7 @@ export function bestFor(
 
 /** `steps` came by `sought` before, or go on without an end. */
 export function unendingFailure(
-  { typeChecker: checker }: MacroContext,
+  { typeChecker: checker }: AskingContext,
   sought: InstanceType,
   steps: readonly Step[],
   /** The levels there were before `steps`. */
@@ -778,7 +779,7 @@ export function unendingFailure(
 
 /** Why no instance fits `sought`. */
 export function nothingFits(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   steps: readonly Step[],
   at: ts.Node | undefined
@@ -795,7 +796,7 @@ export function nothingFits(
 
 /** The instance chosen for `sought`, with one for each parameter of a generic one. */
 export function withNeeds(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   fitting: Fitting,
   search: Search,
@@ -817,7 +818,7 @@ export function withNeeds(
 
 /** {@link lookUp}, for a requirement: what nothing fits, a derive may take apart. */
 function lookUpPart(
-  ctx: MacroContext,
+  ctx: AskingContext,
   sought: InstanceType,
   search: Search,
   steps: readonly Step[] = []
@@ -830,7 +831,7 @@ function lookUpPart(
 
 /** The alias that ends the walk from the type, if an instance is for a use of it. */
 function unfollowedAlias(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { typeclass, type }: InstanceType,
   at: ts.Node | undefined
 ): ts.Symbol | undefined {
@@ -851,7 +852,7 @@ function unfollowedAlias(
  * `implicit()` derive a copy of it, as they did.
  */
 function tooEarly(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { sought, instance, needs }: Found,
   useSite: ts.Node,
   steps: readonly Step[] = [],
@@ -892,7 +893,7 @@ export function foundText(part: Pick<Found, "instance" | "needs"> | TakenApart):
 
 /** The instances for a union that the sought type is only a part of: `Eq<string | number>`, for a `string`. */
 export function instancesForWhole(
-  ctx: MacroContext,
+  ctx: AskingContext,
   { typeclass: tc, type }: InstanceType,
   at?: ts.Node
 ): PlacedInstance[] {
