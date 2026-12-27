@@ -61,6 +61,7 @@ import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { buildFound } from "./instance-emission.js";
 import {
+  findDeciding,
   findForArguments,
   findInstance,
   foundText,
@@ -104,7 +105,7 @@ import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { reportOtherInstance } from "./previous-answers.js";
-import { reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
+import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   insideImplicitType,
@@ -900,10 +901,14 @@ function instanceFor(
   let failure: Failure | undefined;
   try {
     const types = typesToTry(ctx.typeChecker, wanted[0]);
-    const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+    // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
+    const isRefused =
+      decidingArguments(callExpr).length > 0 ? isRefusedCall(ctx.typeChecker, callExpr) : undefined;
+    const find = isRefused === false ? findDeciding : findForArguments;
+    const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
-    if (reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
     const { found } = result;
     if (found && rest.length > 0) {
       reportUnknownResult(ctx, { call: callExpr, param, request, found });

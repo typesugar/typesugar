@@ -271,6 +271,65 @@ export const out: number = runTo(new Old()).getTime();`;
   );
 });
 
+describe("a lone instance for the first type goes in, and TypeScript says whether it fits", () => {
+  const BOX = `class Box<A> { constructor(readonly value: A) {} }
+type Listed<A, Name> = A[];
+interface Fill<T, R> { fill(t: T): Partial<R> }
+/** @impl */ function listed<A>(): Runs<Box<A>, Listed<A, "a">> { return { run: (b) => [b.value] }; }
+/** @impl */ function filled<A>(): Fill<Box<A>, A> { return { fill: (b) => b.value as Partial<A> }; }
+function runOr<C, R>(c: C, other: R, R: Runs<C, R> = implicit()): R { return R.run(c) ?? other; }
+function fill<T, R>(t: T, full: R, F: Fill<T, R> = implicit()): Partial<R> { return { ...full, ...F.fill(t) }; }
+function readonlyOf(b: Box<number>, R: Runs<Box<number>, readonly number[]> = implicit()) { return R.run(b); }
+const box = new Box(1);
+`;
+  const USES = `const named = new Box<{ name: string }>({ name: "a" });
+export const all = [readonlyOf, fill, runOr, named];
+`;
+  it.each([
+    ["a null argument", "runOr(box, null)", [1]],
+    ["an alias that ignores a parameter", 'runOn<Box<number>, Listed<number, "b">>(box)', [1]],
+    [
+      "a typeclass that gives a Partial",
+      'fill(named, { name: "b", age: 1 })',
+      { name: "a", age: 1 },
+    ],
+    ["a wider type argument", "runOn<Box<number>, readonly number[]>(box)", [1]],
+    ["a wider type in the parameter", "readonlyOf(box)", [1]],
+  ])(
+    "%s",
+    (_, call, out) => {
+      expect(outOf(`${BOX}${USES}export const out = ${call};`)).toEqual(out);
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "a type argument that it isn't for",
+    () => {
+      const errors = errorsOf(`${BOX}export const out = runOn<Box<number>, Date>(box);`);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("TS9001");
+    },
+    CLI_TIMEOUT
+  );
+  // With a second one for a `Box`, these can't be told apart, or only the other is for the call.
+  it.each([
+    "runOr(box, null)",
+    'runOn<Box<number>, Listed<number, "b">>(box)',
+    "runOn<Box<number>, readonly number[]>(box)",
+  ])(
+    "never the wrong one of two: %s",
+    (call) => {
+      const text = `${BOX}/** @impl */ function text<A>(): Runs<Box<A>, string> { return { run: () => "wrong" }; }
+export const out = ${call};
+export const used = [runOr, readonlyOf];`;
+      const errors = errorsOf(text);
+      if (errors.length > 0) expect(errors.join()).toContain("TS9052");
+      else expect(outOf(text)).toEqual([1]);
+    },
+    CLI_TIMEOUT
+  );
+});
+
 describe("a type with a default that is worked out", () => {
   const SCHEMA = `import { implicit, type Implicit } from "typesugar";
 /** @typeclass */ export interface Schema<S, A> { parse(schema: S, data: unknown): A }

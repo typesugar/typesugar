@@ -55,3 +55,5 @@ export const other: boolean = has(links, /*!TS9014*/"one");
 export const missing: number = total(links, (link) => link./*!TS2339*/minutes);
 export const late: number = total(links, /*!TS9014*/(date: Date) => date.getTime());
 export const forgotten = () => /*!TS2554*/tag(links);
+export const written = () => /*!TS9001*/nodeList<Links, string, Link>(links);
+export const wider = () => nodeList<Links, number | string, Link>(links);

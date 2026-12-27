@@ -6,12 +6,7 @@
 import * as ts from "typescript";
 import { type MacroContext, TS9014, TS9015 } from "@typesugar/core";
 import type { ImplicitRequest } from "./implicits.js";
-import {
-  decidingArguments,
-  type FillableCall,
-  valueParameters,
-  writtenArguments,
-} from "./implicit-params.js";
+import { type FillableCall, valueParameters, writtenArguments } from "./implicit-params.js";
 import { findDeciding, type Found, foundText, otherTypesOf } from "./instance-lookup.js";
 import { matchTypeParameters, typeclassArguments } from "./type-arguments.js";
 
@@ -36,7 +31,7 @@ function typesOf(
 
 /**
  * Reports the argument that has another type than the instance which was written into `call` for
- * `param`, where TypeScript refuses the call with it.
+ * `param`, in a call that TypeScript refuses ({@link isRefusedCall}).
  */
 export function reportRefusedCall(
   ctx: MacroContext,
@@ -45,14 +40,13 @@ export function reportRefusedCall(
   request: ImplicitRequest,
   types: readonly ts.Type[]
 ): boolean {
-  if (decidingArguments(call).length === 0 || !isRefusedCall(ctx.typeChecker, call)) return false;
   const { typeclass, wanted, target } = request;
   const { found } = findDeciding(ctx, typeclass, wanted, types, call, { target });
   return !!found && reportOtherArgument(ctx, { call, param, request, found });
 }
 
-/** Doesn't TypeScript take an argument of `call`, with the instances that are written in it? */
-function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
+/** Is there an argument of `call` that TypeScript doesn't take, one of the instances in it included? */
+export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
   const params = checker.getResolvedSignature(call)?.getParameters() ?? [];
   return (call.arguments ?? []).some((arg, i) => {
     const type = checker.getTypeAtLocation(arg);

@@ -93,9 +93,8 @@ function decidingInstance(
 ): Deciding {
   const { typeclass, target } = request;
   const wanted = knownWithout(ctx.typeChecker, call, decl, request);
-  const [first, ...others] = wanted;
-  // Where all are written, an instance has nothing to say: `summon`'s rules hold.
-  if (others.every(({ by }) => by === "written")) return undefined;
+  // For one type, no call gets a type from the instance.
+  if (wanted.length < 2) return undefined;
   const { typeChecker: checker } = ctx;
   const { entries, assumed } = findInImplicitScope(checker, implicitScopeAt(checker, call), {
     ...request,
@@ -106,7 +105,7 @@ function decidingInstance(
     const isMeant = !other && !assumed && implicitParamSymbol(ctx, entry, call) !== "shadowed";
     return isMeant ? { parameter: entry.name } : undefined;
   }
-  const types = typesToTry(checker, first);
+  const types = typesToTry(checker, wanted[0]);
   const how = { target, isQuiet: true };
   const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, how);
   if (found) return { instance: found.instance.resolved, needs: found.needs.length };
