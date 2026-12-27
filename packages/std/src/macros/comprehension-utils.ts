@@ -908,6 +908,7 @@ export function warnParCombineWithoutAll(
   { exportName, declaredIn }: ResolvedDoNotationInstance
 ): void {
   if (!combines(steps) || !declaredIn) return;
+  // The user's own, also in a file of std's package, such as its tests.
   const isLocal = declaredIn === ctx.sourceFile;
   if (!isLocal && packageNameOfSourceFile(declaredIn) === STD_PAR_COMBINE.module) return;
   ctx
@@ -932,7 +933,7 @@ export function reportBindsNotTaken(
   steps: readonly ComprehensionStep[]
 ): void {
   if (!instance.takes) return;
-  const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
+  const bindings = new BindingTypes(ctx.program, { constructorOnly: true, withoutGuesses: true });
   for (const step of steps) {
     if (step.kind !== "bind") continue;
     const { effect } = step;

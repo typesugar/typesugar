@@ -403,6 +403,20 @@ const a = seq: { x << new own.Task(1); } yield: x;`)
 });
 
 describe("an instance for a tag in the namespace of its type", () => {
+  // As before one that is only named after the type.
+  it("is taken before a tag that is named after it", () => {
+    const { errors, code } = expandWith(
+      {},
+      `interface Task<A> { run(): A }
+declare namespace Task { namespace Internal { interface F { readonly type: unknown } } }
+interface TaskF { readonly _tag: "Task" }
+declare const t: Task<number>;${staticInstance("FlatMap<Task.Internal.F>", "one")}${staticInstance("FlatMap<TaskF>", "two")}
+const s = seq: { a << t; b << t; } yield: { a + b };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("one.flatMap(t");
+  });
+
   it.each(["TypeLambda", "F", "Tag"])("Task.%s", (tag) => {
     const { errors, code } = expandWith(
       {},
@@ -418,6 +432,22 @@ const p = par: { a << Task.of(1); b << Task.of(2); } yield: { a + b };`
     expect(code).toContain("one.flatMap(Task.of(1)");
     expect(code).toContain("every.all([");
   });
+});
+
+// `a` has no type yet, so the checker guesses which overload it is, and the instance is found by that.
+it("a nested first bind that calls an overload with a bound name still finds its instance", () => {
+  const { errors, code } = expandWith(
+    {},
+    `declare class None { n: 1 }
+declare class Some<A> { a: A }
+type Option<A> = None | Some<A>;
+declare const v: Option<number>;
+declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;
+declare function map<A, B>(f: (a: A) => B, o: Option<A>): None;${staticInstance("FlatMap<Option>", "option")}
+const s = seq: { a << v; b << (seq: { c << map(a, (x) => x); d << v; } yield: { [c, d] }); } yield: { b };`
+  );
+  expect(errors).toEqual([]);
+  expect(code).toContain("option.flatMap(map(a,");
 });
 
 describe("what TS9225 calls a type", () => {
@@ -1171,20 +1201,32 @@ const p = ${binds}${binds.endsWith(";") ? "" : " yield: { [a, b] };"}`
   });
 
   // To the checker `a` has no type yet, so it takes the first overload.
-  it.each(["b << load(a)", "x = load(a); b << x"])(
-    "not for an overload that a bound name decides: %s",
-    (bind) => {
-      const { errors } = expandWith(
-        {},
-        `${TASK}${ONE}
+  it.each([
+    ["Failed", "Task<number>", "b << load(a)"],
+    ["Failed", "Task<number>", "x = load(a); b << x"],
+    ["Failed | Late", "Task<number> | Retried<number>", "b << load(a)"],
+  ])("not for an overload that a bound name decides, %s or %s: %s", (first, second, bind) => {
+    const { errors } = expandWith(
+      {},
+      `${TASK}${ONE}
 type Loading = Task<number>;
-declare function load(x: string): Failed;
-declare function load(x: number): Task<number>;
+declare class Late { at: string }
+declare function load(x: string): ${first};
+declare function load(x: number): ${second};
 const p = seq: { a << Task.load(); ${bind}; } yield: { [a, b] };`
-      );
-      expect(errors).toEqual([]);
-    }
-  );
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it("not for the only bind without a yield:, which is the result as it is", () => {
+    const { errors } = expandWith(
+      {},
+      `${TASK}${ONE}
+type Loading = Task<number> | Failed;
+const p = seq: { n = 6; b << Task.load(); };`
+    );
+    expect(errors).toEqual([]);
+  });
 
   // A method is called on the value: TypeScript reports it on the output.
   it("not for a FlatMap whose methods are the values' own", () => {

@@ -770,8 +770,7 @@ export class InstanceScanner {
       // a `Foo<Y>` instance that was never declared. `forTypeString` is NOT
       // borrowed: it's the tag's own declared type name (e.g. "Point" in
       // `@impl Numeric<Point>`), which name-based scope lookups
-      // (`findScannedInScope`'s `baseTypeName(inst.forTypeString) === typeName`
-      // match) key on directly — overwriting it with the annotation's often
+      // (`findInstanceInScopeByName`) key on directly — overwriting it with the annotation's often
       // *wider* bound (e.g. `Numeric<any>`) would silently break that match
       // even though the tag unambiguously names "Point".
       const sameTypeclass =

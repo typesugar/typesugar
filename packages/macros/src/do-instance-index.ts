@@ -27,7 +27,7 @@
  */
 
 import * as ts from "typescript";
-import { baseTypeName, brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
+import { brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
 import { STD_FLATMAP, STD_PAR_COMBINE, isSameTypeclass } from "./typeclass-identity.js";
 

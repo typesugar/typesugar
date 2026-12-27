@@ -300,7 +300,8 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     const flatMap = { ...scoped, doMeta };
     // Without a `yield:`, one bind alone is the result as it is.
-    if (doMeta.style === "static" && (continuation || steps.length > 1)) {
+    const effects = steps.filter((s) => s.kind === "bind" || s.kind === "parallel-group");
+    if (doMeta.style === "static" && (continuation || effects.length > 1)) {
       reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
     }
 

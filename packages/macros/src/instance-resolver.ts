@@ -2014,9 +2014,8 @@ export function findInstanceInScopeByName(
   const tcName = ref.name;
   const match = (inst: ScannedInstance): boolean =>
     isSameTypeclass(inst, ref) &&
-    // `Eq<A.Point>` isn't for the `Point` whose companion a path names.
-    typeNameParts(inst.forTypeString).length === 1 &&
-    baseTypeName(inst.forTypeString) === typeName;
+    // Not `Eq<A.Point>`: that isn't the `Point` whose companion a path names.
+    typeNameParts(inst.forTypeString).join(".") === typeName;
   const hit = findScannedInScope(ctx, match, scanner);
   // Two in-scope instances: none is meant more than the other.
   if (!hit || isAmbiguous(hit)) return undefined;
@@ -2030,7 +2029,7 @@ function typeNameParts(s: string): string[] {
 }
 
 /** The name a type string starts with, without a qualifier: `Ord` for `Ord<number>` and `Std.Ord`. */
-export function baseTypeName(s: string): string {
+function baseTypeName(s: string): string {
   return typeNameParts(s).at(-1)!;
 }
 
@@ -2174,7 +2173,7 @@ function reportAmbiguousScopeHits(
 
 /**
  * Whether an instance's declared type-constructor name serves an inferred
- * do-notation brand. Three spellings match brand `B`:
+ * do-notation brand. Four spellings match brand `B`:
  *
  * - `B` itself (`@impl FlatMap<Task>`);
  * - the HKT-tag convention `BF` (`@impl FlatMap<OptionF>` — the same
@@ -2182,11 +2181,11 @@ function reportAmbiguousScopeHits(
  *   fp tags keep working without retagging;
  * - the tag convention `_BTag` (std's bare `@impl` beside
  *   `flatMapArray: FlatMap<_ArrayTag>`);
- * - a type in the namespace `B`, as Effect has them (`@impl FlatMap<Option.OptionTypeLambda>`).
+ * - a type in a namespace `B`, as Effect has them (`@impl FlatMap<Option.OptionTypeLambda>`).
  */
 export function brandMatchesForType(forTypeString: string, brand: string): boolean {
-  const [name, namespace] = typeNameParts(forTypeString).reverse();
-  return name === brand || nameInTag(name) === brand || namespace === brand;
+  const parts = typeNameParts(forTypeString);
+  return parts.includes(brand) || nameInTag(parts.at(-1)!) === brand;
 }
 
 /** `Task` in the name of a tag, `TaskF` or `_TaskTag`. */
@@ -2364,12 +2363,12 @@ function resolveDoNotationInstanceUncached(
     valueType && instanceCoversType(ctx.typeChecker, inst, valueType, name);
   const find = (match: (inst: ScannedInstance) => boolean) =>
     findScannedInScope(ctx, (inst) => isSameTypeclass(inst, tc) && match(inst), scanner);
-  // Exact brand spelling wins over the `BF`/`_BTag` conventions, so a
+  // Exact brand spelling, of a namespace too, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
-    find((inst) => baseTypeName(inst.forTypeString) === name && ok(inst)) ??
+    find((inst) => typeNameParts(inst.forTypeString).includes(name) && ok(inst)) ??
     find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
   // name, not the brand, which may be what the bind calls: `Task` in `Task.load()`.
