@@ -235,22 +235,8 @@ describe("resolveGraph", () => {
     } catch (e) {
       expect(e).toBeInstanceOf(CircularDependencyError);
       const err = e as CircularDependencyError;
-      expect(err.cycle.length).toBeGreaterThan(2);
+      expect(err.cycle).toEqual(["A", "B", "C", "A"]);
     }
-  });
-
-  it("should expose the raw @typesugar/graph Graph", () => {
-    const layers = [
-      makeLayer("dbLive", "Database"),
-      makeLayer("userRepoLive", "UserRepo", ["Database"]),
-    ];
-
-    const resolution = resolveGraph(["UserRepo"], makeLookup(layers));
-
-    expect(resolution.rawGraph).toBeDefined();
-    expect(resolution.rawGraph.directed).toBe(true);
-    expect(resolution.rawGraph.nodes.length).toBe(2);
-    expect(resolution.rawGraph.edges.length).toBe(1);
   });
 });
 
@@ -296,7 +282,6 @@ describe("formatDebugTree", () => {
       missing: [],
       graph: new Map(),
       unused: [],
-      rawGraph: createDigraph([], []),
       ambiguous: [],
     };
     const tree = formatDebugTree(resolution);
