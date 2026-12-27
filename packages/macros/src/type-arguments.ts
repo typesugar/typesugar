@@ -271,6 +271,8 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
 
+const isWritten = (by: WantedArgument["by"]): boolean => by === "written" || by === "summon";
+
 /**
  * The types to look for an instance for, the first first. Literal arguments infer a literal type
  * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for: then its base type. One that is
@@ -280,7 +282,7 @@ export function typesToTry(
   checker: ts.TypeChecker,
   { by, type }: WantedArgument & { readonly type: ts.Type }
 ): readonly ts.Type[] {
-  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+  return isWritten(by) ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
 }
 
 /** A typeclass argument that a call asks for. */
@@ -446,7 +448,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || by === "written" || by === "summon";
+  const isOpen = by === "nothing" || isWritten(by);
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 
