@@ -126,6 +126,8 @@ interface Found {
   /** The typeclass and its argument, as the scanner reads them. */
   typeclass: string;
   argument: string;
+  /** Whether a file that has {@link imports} can write the argument. */
+  nameable: boolean;
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
@@ -198,6 +200,12 @@ function longTags({ program, files }: Sources): { id: string; answer: TagAgreeme
   );
 }
 
+/** Whether an annotation's argument is a namespace's type: `Eq<BigDecimal.BigDecimal>`. */
+function isQualified(annotation: ts.TypeNode): boolean {
+  const argument = ts.isTypeReferenceNode(annotation) && annotation.typeArguments?.[0];
+  return !!argument && ts.isTypeReferenceNode(argument) && ts.isQualifiedName(argument.typeName);
+}
+
 function instanceConstants({ program, files }: Sources): Found[] {
   const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
@@ -235,6 +243,9 @@ function instanceConstants({ program, files }: Sources): Found[] {
           name: exportName,
           typeclass: typeclassName,
           argument: forTypeString,
+          // Not the tag type of a do-notation instance, which isn't exported, nor a
+          // type of a library's namespace: `BigDecimal.BigDecimal`.
+          nameable: !argument.startsWith("_") && !isQualified(annotated),
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
@@ -251,11 +262,11 @@ function instanceConstants({ program, files }: Sources): Found[] {
 
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
-  // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, argument }: Found) =>
-    argument.startsWith("_")
-      ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${argument}>`;
+  // What the file can't name is read off the constant.
+  const type = ({ name, importedAs, argument, nameable }: Found) =>
+    nameable
+      ? `${importedAs}<${argument}>`
+      : `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -435,7 +446,7 @@ describe("the instances that typesugar's packages declare", () => {
   const SUMMONED: [pkg: string, atLeast: number][] = [
     ["std", 71],
     ["sql", 10],
-    ["effect", 6],
+    ["effect", 21],
     ["fp", 5],
     ["math", 6],
     ["validate", 1],
