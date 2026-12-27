@@ -152,11 +152,13 @@ A library or a user can write the same argument by hand, and it means the same. 
 If an argument is of another type than the instance has, TypeScript's message can be about the wrong one of the two. For `dijkstra(links, "a", "b")`, where the nodes are numbers, it says that `"b"` isn't assignable to `"a"`. So typesugar reports it instead:
 
 ```
-error TS9014: This call passes `string` where `linksGraph` has `number`
+error TS9014: This call has `string` where `linksGraph` has `number`
   = note: linksGraph is the GraphLike<Links, number, Link> for this call
 ```
 
 That is the one message for such a call: TS9001 is only for a call that no instance is there for.
+
+**For a generic instance, TypeScript's yes isn't enough.** With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, it takes `put(numbers, "text", setSink())`: it makes `A` a `string | number`. It refuses `put(numbers, "text", setSink<number>())`. The first type says that `A` is `number`, so typesugar compares the call's other types with that, and reports TS9014 where neither fits the other.
 
 **Where nothing can be written, typesugar says so.** A call that still changes after four rounds, one where another variable has the instance's name, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a warning (TS9015) names the instance and says to pass it by hand.
 
