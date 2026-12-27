@@ -34,6 +34,7 @@ import {
   TS9705,
   TS9706,
   TS9707,
+  TS9708,
   TS9224,
   TS9228,
   isInOptedOutScope,
@@ -3002,10 +3003,9 @@ export class TransformationPipeline {
     }
 
     // Not a result with a diagnostic about what an entry's dependencies don't list:
-    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707).
-    const isOfOtherFiles = result.diagnostics.some(
-      ({ code }) => code === TS9705.code || code === TS9704.code || code === TS9707.code
-    );
+    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707, TS9708).
+    const ofOtherFiles: readonly unknown[] = [TS9705.code, TS9704.code, TS9707.code, TS9708.code];
+    const isOfOtherFiles = result.diagnostics.some(({ code }) => ofOtherFiles.includes(code));
     if (!this.diskCache || !canBeOnDisk || notCacheable.length > 0 || isOfOtherFiles) return;
     const { checked } = result;
     this.diskCache.set(fileName, {

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { config, globalRegistry } from "@typesugar/core";
+import { config, globalRegistry, TS9708 } from "@typesugar/core";
+import { checkMacroPackages } from "../src/doctor.js";
 import { createPipeline } from "../src/pipeline.js";
 import { resetLoadedPackages } from "../src/macro-loader.js";
 
@@ -221,5 +222,74 @@ export const theirs = onlyIn_nested();
     });
     expect(code[own]).toContain('mine = "own"');
     expect(code[own]).toContain("theirs = onlyIn_nested()");
+  });
+
+  it("doctor names the versions, and where they are", () => {
+    write("src/own.ts", `import { which } from "${pkg}";\nexport const called = which();\n`);
+    write(
+      "src/nested.ts",
+      `import { which } from "@typesugar/fixture-lib-${count}";\nexport const called = which();\n`
+    );
+    write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, include: ["src"] });
+    const { check, loaded } = checkMacroPackages(root);
+    expect(check.status).toBe("warn");
+    expect(check.message).toContain(
+      `${pkg}: 1.0.0-own in node_modules/${pkg}, ` +
+        `1.0.0-nested in node_modules/@typesugar/fixture-lib-${count}/node_modules/${pkg}`
+    );
+    expect(loaded.filter(({ name }) => name === pkg)).toHaveLength(2);
+  });
+});
+
+describe("another version of @typesugar/macros than the transformer's", () => {
+  const importing = `import { comptime } from "typesugar";\nexport const x = comptime(() => 40 + 2);\n`;
+
+  /** `typesugar`, with `version` of the package that has its macros. */
+  function installTypesugar(version: string): void {
+    write("node_modules/typesugar/package.json", {
+      name: "typesugar",
+      version,
+      typesugar: { macros: "@typesugar/macros" },
+      types: "./index.d.ts",
+    });
+    write("node_modules/typesugar/index.d.ts", `export { comptime } from "@typesugar/macros";\n`);
+    write("node_modules/@typesugar/macros/package.json", {
+      name: "@typesugar/macros",
+      version,
+      main: "./index.cjs",
+      types: "./index.d.ts",
+    });
+    write(
+      "node_modules/@typesugar/macros/index.d.ts",
+      "export declare function comptime<T>(f: () => T): T;\n"
+    );
+    write("node_modules/@typesugar/macros/index.cjs", `globalThis.olderMacrosRan = true;\n`);
+  }
+
+  function build() {
+    write("src/a.ts", importing);
+    write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, include: ["src"] });
+    return createPipeline(path.join(root, "tsconfig.json"), {}).transform(
+      path.join(root, "src/a.ts")
+    );
+  }
+
+  it("is a warning on the import, and that version doesn't run", () => {
+    installTypesugar("0.0.1");
+    const { code, diagnostics } = build();
+    expect(code).toContain("x = 42");
+    expect(diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
+      [TS9708.code, "warning"],
+    ]);
+    expect(diagnostics[0].message).toMatch(
+      /'typesugar' comes with version 0\.0\.1 of @typesugar\/macros here, .* is version \d+\.\d+\.\d+/
+    );
+    expect("olderMacrosRan" in globalThis).toBe(false);
+  });
+
+  it("is none where the versions are the same", () => {
+    const own = path.join(import.meta.dirname, "../../macros/package.json");
+    installTypesugar(JSON.parse(fs.readFileSync(own, "utf-8")).version);
+    expect(build().diagnostics).toEqual([]);
   });
 });

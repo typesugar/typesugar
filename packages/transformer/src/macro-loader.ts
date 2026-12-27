@@ -21,6 +21,7 @@ import {
   config,
   TS9704,
   TS9707,
+  TS9708,
   type DiagnosticDescriptor,
   type MacroDefinition,
   type MacroRegistry,
@@ -30,6 +31,7 @@ import {
   packageNameOfFile,
 } from "@typesugar/core";
 import { useEngineTypeScript } from "./macro-typescript.js";
+import { readPackageJson } from "./project-packages.js";
 import { installListsOf } from "./result-record.js";
 
 const _require = createRequire(import.meta.url);
@@ -574,7 +576,10 @@ export interface MacroPackageWarning {
   pkg: string;
   /** Human-readable explanation, naming the package. */
   message: string;
-  /** TS9704, or TS9707 for a package with a macro that doesn't say its `module`. */
+  /**
+   * TS9704, TS9707 for a package with a macro that doesn't say its `module`, or TS9708 for one that
+   * leads to other macros than those that run.
+   */
   descriptor: DiagnosticDescriptor;
 }
 
@@ -635,6 +640,15 @@ function loadDiscoveredPackages(
   }
 
   for (const { pkg, target, req } of load) {
+    const other = getBasePackageName(target) === OWN_MACROS ? otherOwnMacros(req) : undefined;
+    if (other) {
+      const message = TS9708.messageTemplate
+        .replace("{package}", () => pkg)
+        .replace("{imported}", () => other.imported)
+        .replace("{running}", () => other.running);
+      warnings.push({ pkg, message, descriptor: TS9708 });
+      continue;
+    }
     const { entry, failure } = tryLoadModule(target, verbose, req);
     if (entry) loaded.push(entry);
     if (!failure) continue;
@@ -852,6 +866,7 @@ export function loadMacroPackagesFromFile(
 export function resetLoadedPackages(): void {
   loadedEntries.clear();
   ownMacros = undefined;
+  ownVersions.clear();
   manifestFieldCache.clear();
   loads.clear();
   stdEntries.clear();
@@ -921,8 +936,28 @@ export function installedMacroFiles(): readonly string[] {
   return [...loadedFiles.keys()].filter(inNodeModules);
 }
 
-/** Note what the entries have loaded by now: a macro may load something when it first runs. */
-function noteLoadedFiles(): void {
+/** A version of a macro package that was loaded. */
+export interface LoadedMacroPackage {
+  readonly name: string;
+  readonly version: string;
+  readonly folder: string;
+}
+
+/** The macro packages that were loaded, those that another one brought too, by name. */
+export function loadedMacroPackages(): readonly LoadedMacroPackage[] {
+  const folders = new Set([...noteLoadedFiles()].map(packageFolderOfFile));
+  const packages: LoadedMacroPackage[] = [];
+  for (const folder of folders) {
+    // It can be gone: uninstalled since it was loaded.
+    const json = folder === undefined ? undefined : readPackageJson(folder);
+    if (folder === undefined || json?.name === undefined || !json.typesugar?.macros) continue;
+    packages.push({ name: json.name, version: json.version ?? "(no version)", folder });
+  }
+  return packages.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Note, and return, what the entries have loaded by now: a macro may load something when it first runs. */
+function noteLoadedFiles(): ReadonlySet<string> {
   const seen = new Set<string>();
   const pending = [...entries].map(([file, req]) => ({ file, req }));
   while (pending.length > 0) {
@@ -941,6 +976,7 @@ function noteLoadedFiles(): void {
       pending.push({ file: next, req });
     }
   }
+  return seen;
 }
 
 function importedBy(file: string): string[] {
@@ -965,6 +1001,27 @@ const PARTIAL_LOAD = "some of its macros conflict with registered ones: ";
  */
 const OWN_MACROS = "@typesugar/macros";
 let ownMacros: Load | undefined;
+
+/** The version of {@link OWN_MACROS} that each `require` finds. */
+const ownVersions = new Map<NodeRequire, string | undefined>();
+
+function ownVersion(req: NodeRequire): string | undefined {
+  if (!ownVersions.has(req)) {
+    const version = resolvePackageJson(OWN_MACROS, req)?.data.version;
+    ownVersions.set(req, typeof version === "string" ? version : undefined);
+  }
+  return ownVersions.get(req);
+}
+
+/**
+ * The versions, if `req` finds another one of {@link OWN_MACROS} than the transformer runs. The
+ * editor extension has them in its bundle, where none is found: it isn't what builds the project.
+ */
+function otherOwnMacros(req: NodeRequire): { imported: string; running: string } | undefined {
+  const imported = ownVersion(req);
+  const running = ownVersion(_require);
+  return imported && running && imported !== running ? { imported, running } : undefined;
+}
 
 /** require() `target` and register its macros. */
 function tryLoadModule(target: string, verbose: boolean | undefined, req: NodeRequire): Load {
@@ -1026,14 +1083,14 @@ function loadModule(target: string, verbose: boolean | undefined, req: NodeRequi
       if (conflicts.length > 0) return fail({ message: `${PARTIAL_LOAD}${conflicts.join("; ")}` });
       if (verbose) {
         console.log(
-          `[typesugar] Loaded ${loaded.__typesugar_macros__.length} macros from ${target} (convention)`
+          `[typesugar] Loaded ${loaded.__typesugar_macros__.length} macros from ${target} (convention): ${entry}`
         );
       }
     } else if (verbose) {
       // Side-effect registration: many packages register macros as a side
       // effect of being imported (via globalRegistry.register() calls at
       // module scope). The require() above already triggered this.
-      console.log(`[typesugar] Loaded macro package: ${target}`);
+      console.log(`[typesugar] Loaded macro package: ${target}: ${entry}`);
     }
     // Not when some of its macros failed: every file that imports it says so.
     loadedEntries.add(entry);

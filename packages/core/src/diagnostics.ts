@@ -1938,6 +1938,24 @@ from before that: delete the file that the error names, and build the package ag
   seeAlso: "https://typesugar.org/errors/TS9707",
 };
 
+export const TS9708: DiagnosticDescriptor = {
+  code: 9708,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros",
+  explanation: `Where a project has two versions of a macro package, each file runs the macros of the version
+that it imports. \`@typesugar/macros\`, which has the macros of the \`typesugar\` package, is the
+exception: its macros are part of the transformer. So this file is checked against the types of one
+version, and its macros are expanded by another.
+
+Solutions:
+1. Run the typesugar that is installed in the project, with \`npx typesugar\`, not a global one
+2. Install one version of typesugar and all \`@typesugar/*\` packages. \`typesugar doctor --verbose\`
+   lists the versions that are loaded, and where they are`,
+  seeAlso: "https://typesugar.org/errors/TS9708",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -2224,6 +2242,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9705, TS9705],
   [9706, TS9706],
   [9707, TS9707],
+  [9708, TS9708],
 
   // Operator System (9800-9899)
   [9800, TS9800],
