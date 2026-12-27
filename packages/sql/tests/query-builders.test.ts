@@ -3,12 +3,19 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { PGlite } from "@electric-sql/pglite";
 import { Kysely, PostgresDialect, SqliteDialect } from "kysely";
-import { eq, gt } from "drizzle-orm";
+import { eq, gt, sql as drizzleSql } from "drizzle-orm";
 import { drizzle as drizzlePg } from "drizzle-orm/pglite";
 import { drizzle as drizzleLite } from "drizzle-orm/better-sqlite3";
 import { integer, pgTable, text } from "drizzle-orm/pg-core";
 import { integer as int, sqliteTable, text as txt } from "drizzle-orm/sqlite-core";
-import { ConnectionIO, Transactor, sql, type Queryable, type SqlRow } from "../src/index.js";
+import {
+  ConnectionIO,
+  QueryableCompanion,
+  Transactor,
+  sql,
+  type Queryable,
+  type SqlRow,
+} from "../src/index.js";
 import { betterSqlite3 } from "../src/drivers/better-sqlite3.js";
 import { pglite } from "../src/drivers/pglite.js";
 import { kyselyQuery } from "../src/query-builders/kysely.js";
@@ -128,4 +135,36 @@ describe("an instance of one's own", () => {
     const program = ConnectionIO.fromQueryable({ table: "sqlite_master" }, table);
     expect((await xa.run(program.map((rows) => rows[0].n))) as number).toBeGreaterThan(0);
   });
+});
+
+it("refuses a Drizzle placeholder without a value, rather than send the placeholder", async () => {
+  const query = liteDb
+    .select()
+    .from(onLite)
+    .where(eq(onLite.id, drizzleSql.placeholder("id")));
+  const insert = pgDb.insert(onPg).values({ id: 9, fullName: drizzleSql.placeholder("name") });
+  const onLiteXa = Transactor.fromConnection(lite, betterSqlite3);
+  const onPgXa = Transactor.fromConnection(pg, pglite);
+  await expect(
+    onLiteXa.run(ConnectionIO.fromQueryable(query.toSQL(), drizzleQuery))
+  ).rejects.toThrow('No value for placeholder "id"');
+  await expect(
+    onPgXa.run(ConnectionIO.fromQueryable(insert.toSQL(), drizzleQuery))
+  ).rejects.toThrow('No value for placeholder "name"');
+});
+
+// remove-in 0.7.0: with `make`
+it("calls a deprecated instance's `execute` as its method", async () => {
+  const logged: string[] = [];
+  const own = Object.assign(
+    QueryableCompanion.make(async function (this: unknown, query: string) {
+      (this as { log(line: string): void }).log(query);
+      return 1;
+    }),
+    { log: (line: string) => logged.push(line) }
+  );
+  const xa = Transactor.fromConnection(lite, betterSqlite3);
+  const program: ConnectionIO<unknown> = ConnectionIO.fromQueryable("SELECT 1", own);
+  expect(await xa.run(program)).toBe(1);
+  expect(logged).toEqual(["SELECT 1"]);
 });

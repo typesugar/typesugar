@@ -1097,16 +1097,37 @@ const findUsers = ConnectionIO.fromQueryable(query.toSQL(), drizzleQuery);
 // ConnectionIO<SqlRow[]>
 ```
 
-Three things differ from running the query with the library itself:
+What differs from running the query with the library itself:
 
-- **The rows are as the driver gives them**, objects by column name. Drizzle's own mapping doesn't run,
-  so a column `full_name` is `full_name`, not `fullName`, and two joined columns with the same name
-  need an alias. Kysely's plugins change the query but not its result.
+- **The rows are as the driver gives them**, objects by column name. Kysely's plugins change the query
+  but not its result.
 - **Their type is `SqlRow[]`.** Decode them with a `Read`, as in
   `.map((rows) => rows.map(ReadUser.unsafeRead))`.
 - **A statement without `RETURNING` gives `[]`**, not the number of rows it changed.
 
 Build the query for the database that the `Transactor` runs on: its placeholders are sent as they are.
+
+Drizzle changes more between the database and your code, and none of that happens here:
+
+- **Names.** The keys of `select({ … })` aren't in the SQL. A column `full_name` is `full_name`, not
+  `fullName`; `select({ lo: min(a.x), hi: min(b.x) })` gives columns named by the database, which in
+  Postgres are both `min`, so one is lost. Two joined columns with the same name collide too. Name
+  such a column in the SQL: `min(a.x).as("lo")`.
+- **Values.** Drizzle converts a value both when it writes it and when it reads it, and here only the
+  writing happens:
+
+  | Drizzle column                           | What you get                                                                      |
+  | ---------------------------------------- | --------------------------------------------------------------------------------- |
+  | `timestamp()` in Postgres                | **The wrong time**, unless the process runs in UTC: written as UTC, read as local |
+  | `integer({ mode: "timestamp" })`, SQLite | Seconds, a number. `new Date(…)` and `Get.date` take it for milliseconds          |
+  | `integer({ mode: "boolean" })`, SQLite   | `0` or `1`                                                                        |
+  | `text({ mode: "json" })`, SQLite         | The JSON text                                                                     |
+  | `date()` in Postgres                     | A `Date`, not a string                                                            |
+
+  `timestamp({ withTimezone: true })` is right both ways.
+
+- **`sql.placeholder(…)`** isn't filled in, so the program fails. Put the value itself in the query.
+- **`db.query.….findMany()`** gives its nested rows as JSON arrays, by position. Run those with Drizzle.
 
 ### Another Library
 

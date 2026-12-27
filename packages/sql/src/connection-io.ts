@@ -296,6 +296,12 @@ export class ConnectionIO<A> {
   // Static Constructors
   // --------------------------------------------------------------------------
 
+  // remove-in 0.7.0: this overload, for what `QueryableCompanion.make` gives
+  /** @deprecated Give the instance `toSql` instead of `execute`. */
+  static fromQueryable<Q, A = unknown>(
+    query: Q,
+    queryable: Queryable<Q> & Required<Pick<Queryable<Q>, "execute">>
+  ): ConnectionIO<A>;
   /**
    * Lift a query that another library has built into a program. The Transactor runs it like
    * any other, in the same transaction.
@@ -304,7 +310,8 @@ export class ConnectionIO<A> {
    * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQuery());
    * ```
    */
-  static fromQueryable<Q, A = SqlRow[]>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
+  static fromQueryable<Q, A = SqlRow[]>(query: Q, queryable: Queryable<Q>): ConnectionIO<A>;
+  static fromQueryable<Q, A>(query: Q, queryable: Queryable<Q>): ConnectionIO<A> {
     return new ConnectionIO({
       _tag: "ExecuteQueryable",
       query,
@@ -736,8 +743,9 @@ export class Transactor {
 
       case "ExecuteQueryable": {
         // remove-in 0.7.0: `execute`, and `own` in session.ts
-        const { execute } = op.queryable;
-        if (execute) return await execute(op.query, session.own ?? session);
+        if (op.queryable.execute) {
+          return await op.queryable.execute(op.query, session.own ?? session);
+        }
         const { sql, params } = op.queryable.toSql(op.query);
         return await session.query(sql, params);
       }
