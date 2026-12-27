@@ -130,7 +130,6 @@ import {
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
-  reportUnreachableOpaqueMethod,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
 } from "./rewriting.js";
@@ -1695,13 +1694,15 @@ class MacroTransformer {
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
+      let reportUnreachable: (() => void) | undefined;
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,
         this.visit.bind(this),
         this.resolveMacroFromSymbol.bind(this),
         this.resolveExtensionFromImports.bind(this),
-        node
+        node,
+        (report) => (reportUnreachable = report)
       );
       if (opaqueResult !== undefined) {
         if (this.expansionTracker) {
@@ -1764,12 +1765,7 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
-      reportUnreachableOpaqueMethod(
-        this.ctx,
-        this.resolveMacroFromSymbol.bind(this),
-        this.resolveExtensionFromImports.bind(this),
-        node
-      );
+      reportUnreachable?.();
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),

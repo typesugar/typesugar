@@ -120,14 +120,11 @@ export interface TypeRewriteEntry {
   readonly matchesUnderlying?: (typeText: string) => boolean;
 
   /**
-   * Where a consumer imports the companion functions from. Either a module
-   * specifier the provider chose (a package subpath such as
-   * `@typesugar/fp/data/option`, which module resolution maps to the
-   * declaring file), or the absolute path of the declaring source file, from
-   * which the transformer computes a specifier per consumer by module
-   * resolution (the consumer's own import of that file, a relative path, or
-   * the subpath another package's `exports` resolves to it). Never a
-   * specifier guessed from a file path.
+   * Where a consumer imports the companion functions from. Either the absolute path of the
+   * declaring file, from which the transformer computes a specifier per consumer by module
+   * resolution (the consumer's own import of that file, a relative path, or a module of the
+   * file's package that exports the function), which is what the built-in providers give; or a
+   * package specifier that a provider of its own chose, such as `@typesugar/fp/data/option`.
    *
    * @example "@typesugar/fp/data/option"
    */
@@ -149,12 +146,6 @@ export interface TypeRewriteEntry {
    * The transformer rewrites `x.method(args)` to `fn(x, args)`.
    */
   readonly methods?: ReadonlyMap<string, string>;
-
-  /**
-   * Methods with a companion function that no file can import: the project doesn't have the
-   * package, or the package doesn't export it. A call of one is an error (TS9228).
-   */
-  readonly unreachableMethods?: ReadonlySet<string>;
 
   /**
    * Constructor name → rewrite rule.

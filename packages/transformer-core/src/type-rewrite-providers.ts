@@ -10,8 +10,8 @@
  * - an `@adt` type alias in one of the program's own source files;
  * - an `@opaque`-tagged type alias or interface in a published `.d.ts`
  *   (e.g. `@typesugar/fp`'s `dist/data/option.d.ts`, whose JSDoc keeps the
- *   `@opaque A | null` tag), with its companion functions imported from the
- *   package subpath that declares them.
+ *   `@opaque A | null` tag). Which module a file imports its companion functions
+ *   from is decided for that file (`module-specifier.ts`).
  *
  * Nothing here is keyed by a type name: the index stores each entry under its
  * declaration node, and a value's type is resolved to that node through the
@@ -25,12 +25,9 @@
  */
 
 import * as ts from "typescript";
-import * as path from "path";
 import {
   OPAQUE_IDENTITY_TAG,
   ResolutionScopeTracker,
-  collectedFrom,
-  getOrCreateWeak,
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
@@ -47,7 +44,6 @@ import {
   isProjectSource,
   keepWithTags,
   mentions,
-  fileOfModule,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -55,7 +51,6 @@ import {
   opaqueTagType,
 } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
-import { packageEntriesFrom, packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases
@@ -140,19 +135,12 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
     const dtsFile = declaration.getSourceFile();
     const underlying = dtsOpaqueTagType(declaration);
     if (!underlying) return undefined;
-    // Where the consumer imports the companion functions from: a package specifier, or the
-    // file itself, for a relative path to it. The methods of a .d.ts that has neither (its
-    // package's `exports` leaves it out) can't be rewritten: calls of them are reported (TS9228).
-    const sourceModule =
-      packageSpecifierFor(program, dtsFile) ??
-      (reachedByPath(program).has(dtsFile) ? dtsFile.fileName : undefined);
-    // Everything else is read from the file, what it imports, and what tags name.
-    const what = `@opaque at ${declaration.pos} from ${sourceModule ?? "nowhere"}`;
+    // It is read from the file, what it imports, and what tags name.
+    const what = `@opaque at ${declaration.pos}`;
     const found = keepWithTags(program, what, dtsFile.fileName, () => {
       const typeSymbol = program.getTypeChecker().getSymbolAtLocation(declaration.name);
       return (
-        typeSymbol &&
-        deriveDtsOpaqueRewrite(declaration, underlying, typeSymbol, dtsFile, sourceModule, program)
+        typeSymbol && deriveDtsOpaqueRewrite(declaration, underlying, typeSymbol, dtsFile, program)
       );
     });
     if (found?.warning) console.warn(found.warning);
@@ -179,7 +167,6 @@ function deriveDtsOpaqueRewrite(
   underlying: string,
   typeSymbol: ts.Symbol,
   dtsFile: ts.SourceFile,
-  sourceModule: string | undefined,
   program: ts.Program
 ): { entry: TypeRewriteEntry; warning?: string } {
   const checker = program.getTypeChecker();
@@ -254,12 +241,10 @@ function deriveDtsOpaqueRewrite(
   const entry: TypeRewriteEntry = {
     typeName: declaration.name.text,
     underlyingTypeText: underlying,
-    // With no module to import from, there is nothing that would be imported.
-    sourceModule: sourceModule ?? dtsFile.fileName,
+    sourceModule: dtsFile.fileName,
     declarationFile: dtsFile.fileName,
-    methods: methods.size > 0 && sourceModule ? methods : undefined,
-    unreachableMethods: methods.size > 0 && !sourceModule ? new Set(methods.keys()) : undefined,
-    constructors: constructors.size > 0 && sourceModule ? constructors : undefined,
+    methods: methods.size > 0 ? methods : undefined,
+    constructors: constructors.size > 0 ? constructors : undefined,
     accessors:
       value?.reads === "representation" ? new Map([["value", { kind: "identity" }]]) : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.
@@ -302,240 +287,6 @@ function leadingTag(node: ts.Node, name: string): string | undefined {
       .getJSDocTags(parsed.statements[0]!)
       .find((t) => t.tagName.text === name && isJSDocTagAtLineStart(t));
     if (tag) return ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
-  }
-  return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// .d.ts file → the package specifier consumers import it by
-// ---------------------------------------------------------------------------
-
-/**
- * A project file's import of a package entry (`import ... from "@typesugar/fp"`),
- * and the `.d.ts` files reachable from that entry by relative re-exports.
- */
-interface PackageImport {
-  readonly importer: ts.SourceFile;
-  readonly specifier: string;
-  readonly moduleSymbol: ts.Symbol;
-  readonly reachable: ReadonlySet<ts.SourceFile>;
-}
-
-/**
- * Does the module `barrel` export every function `dtsFile` exports, under the
- * same name and resolving (aliases followed) to the same symbol?
- */
-function barrelExportsCompanions(
-  program: ts.Program,
-  barrel: ts.Symbol,
-  dtsFile: ts.SourceFile
-): boolean {
-  const checker = program.getTypeChecker();
-  const own = getModuleExportSymbols(checker, dtsFile);
-  const functions = [...own].filter(([, symbol]) =>
-    (symbol.declarations ?? []).some(ts.isFunctionDeclaration)
-  );
-  if (functions.length === 0) return false;
-  const viaBarrel = new Map<string, ts.Symbol>();
-  try {
-    for (const exported of checker.getExportsOfModule(barrel)) {
-      let target = exported;
-      if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
-      viaBarrel.set(exported.getName(), target);
-    }
-  } catch {
-    return false;
-  }
-  return functions.every(([name, symbol]) => viaBarrel.get(name) === symbol);
-}
-
-/**
- * Per program: every package entry a project file imports by a bare
- * specifier. Built once per program from every project file's imports, so it
- * doesn't depend on which file is transformed first.
- */
-const packageImportsByProgram = new WeakMap<ts.Program, PackageImport[]>();
-const specifiersByProgram = new WeakMap<ts.Program, Map<ts.SourceFile, string | undefined>>();
-
-/**
- * The specifier consumers import the companions of an `@opaque` type in
- * `dtsFile` from, decided by module resolution (PR #116 review): a subpath of
- * the file's package that resolves to it from a project file that imports the
- * package (the `exports` key, e.g. `@typesugar/fp/data/option`, or the path
- * in a package without `exports`), checked by a `ts.resolveModuleName` round
- * trip. Failing that (no file system, or the file is exported under no
- * subpath of its own), the entry specifier whose relative re-exports reach it
- * (its barrel), provided it exports the type's companion functions themselves. A
- * package that no project file imports is looked for in the same two ways from the
- * project. Undefined for a `.d.ts` that no package specifier reaches.
- *
- * The companions live in the module that declares the type, and a library
- * can't expose same-named companions (Option.map vs Either.map) from one
- * entry, so the declaring module's own subpath comes first.
- */
-function packageSpecifierFor(program: ts.Program, dtsFile: ts.SourceFile): string | undefined {
-  let cache = specifiersByProgram.get(program);
-  if (!cache) {
-    cache = new Map();
-    specifiersByProgram.set(program, cache);
-  }
-  if (cache.has(dtsFile)) return cache.get(dtsFile);
-  let imports = packageImportsByProgram.get(program);
-  if (!imports) {
-    imports = collectPackageImports(program);
-    packageImportsByProgram.set(program, imports);
-  }
-  let result: string | undefined;
-  const reaching = imports.filter((i) => i.reachable.has(dtsFile));
-  const pkg = packageOf(program, dtsFile.fileName);
-  const samePackage = pkg
-    ? imports.filter((i) => {
-        const entry = [...i.reachable][0];
-        return entry !== undefined && packageOf(program, entry.fileName)?.root === pkg.root;
-      })
-    : [];
-  for (const { importer } of [...reaching, ...samePackage]) {
-    result = packageSpecifierResolvingTo(program, importer, dtsFile);
-    if (result) break;
-  }
-  // The barrel fallback only when the barrel really exports the type's
-  // companions: every function `dtsFile` exports must be exported by the
-  // barrel under the same name, resolving to the same declaration. A root
-  // entry that re-exports only the type (`export type { Option }`) or another
-  // type's same-named `map` is no place to import Option's `map` from.
-  result ??= reaching.find((i) =>
-    barrelExportsCompanions(program, i.moduleSymbol, dtsFile)
-  )?.specifier;
-  result ??= unimportedPackageSpecifier(program, dtsFile);
-  cache.set(dtsFile, result);
-  return result;
-}
-
-/**
- * The specifier for a package that no project file imports: the values come from another package,
- * whose types name this one. Undefined when the project can't import it either, as when only
- * the other package has it installed.
- */
-function unimportedPackageSpecifier(
-  program: ts.Program,
-  dtsFile: ts.SourceFile
-): string | undefined {
-  const checker = program.getTypeChecker();
-  // What a name resolves to is the same for all the files of a package.
-  const importers = new Map<string | undefined, ts.SourceFile>();
-  for (const file of program.getSourceFiles()) {
-    if (!isProjectSource(program, file)) continue;
-    const root = packageOf(program, file.fileName)?.root;
-    if (!importers.has(root)) importers.set(root, file);
-  }
-  for (const importer of importers.values()) {
-    const own = packageSpecifierResolvingTo(program, importer, dtsFile);
-    if (own) return own;
-    for (const { specifier, file } of packageEntriesFrom(program, importer, dtsFile)) {
-      const module = checker.getSymbolAtLocation(file);
-      if (module && barrelExportsCompanions(program, module, dtsFile)) return specifier;
-    }
-  }
-  return undefined;
-}
-
-const reachedByPathByProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
-
-/**
- * The `.d.ts` files that relative imports lead to from the project's sources: a hand-written
- * `types.d.ts` beside its JavaScript, or what a referenced project was built to.
- */
-function reachedByPath(program: ts.Program): ReadonlySet<ts.SourceFile> {
-  return getOrCreateWeak(reachedByPathByProgram, program, () => {
-    const reached = new Set<ts.SourceFile>();
-    const stack = program.getSourceFiles().filter((file) => isProjectSource(program, file));
-    while (stack.length > 0) {
-      const file = stack.pop()!;
-      for (const { text } of collectedFrom(file).imports ?? []) {
-        if (!text.startsWith(".")) continue;
-        const target = resolveRelativeDts(file.fileName, text, program);
-        if (!target || reached.has(target)) continue;
-        reached.add(target);
-        stack.push(target);
-      }
-    }
-    return reached;
-  });
-}
-
-function collectPackageImports(program: ts.Program): PackageImport[] {
-  const out: PackageImport[] = [];
-  const checker = program.getTypeChecker();
-  for (const sourceFile of program.getSourceFiles()) {
-    if (!isProjectSource(program, sourceFile)) continue;
-    for (const stmt of sourceFile.statements) {
-      if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
-      const spec = stmt.moduleSpecifier;
-      if (!spec || !ts.isStringLiteral(spec)) continue;
-      // Relative imports are the project's own files (the source providers).
-      if (spec.text.startsWith(".") || spec.text.startsWith("/")) continue;
-      let moduleSymbol: ts.Symbol | undefined;
-      let entryFile: ts.SourceFile | undefined;
-      try {
-        moduleSymbol = checker.getSymbolAtLocation(spec);
-        entryFile = fileOfModule(moduleSymbol);
-      } catch {
-        entryFile = undefined;
-      }
-      if (!moduleSymbol || !entryFile?.isDeclarationFile) continue;
-      out.push({
-        importer: sourceFile,
-        specifier: spec.text,
-        moduleSymbol,
-        reachable: new Set(reExportedDtsFiles(entryFile, program)),
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * `entry` and every .d.ts of the program reachable from it via *relative*
- * re-exports (`export ... from "./x"`). Relative-only keeps the walk inside the
- * package; another package's files are mapped when a project file imports it.
- * Only files in the program matter: a type no file of the program declares is
- * never a value's type.
- */
-function reExportedDtsFiles(entry: ts.SourceFile, program: ts.Program): ts.SourceFile[] {
-  const out: ts.SourceFile[] = [];
-  const seen = new Set<string>();
-  const stack: ts.SourceFile[] = [entry];
-  while (stack.length > 0) {
-    const file = stack.pop()!;
-    if (seen.has(file.fileName)) continue;
-    seen.add(file.fileName);
-    if (!file.isDeclarationFile) continue;
-    out.push(file);
-    // As the program collected them: a file's statements may not be parsed yet (PEP-072).
-    for (const { parent, text } of collectedFrom(file).imports ?? []) {
-      if (!parent || !ts.isExportDeclaration(parent) || !text.startsWith(".")) continue;
-      const target = resolveRelativeDts(file.fileName, text, program);
-      if (target && !seen.has(target.fileName)) stack.push(target);
-    }
-  }
-  return out;
-}
-
-function resolveRelativeDts(
-  fromFile: string,
-  specifier: string,
-  program: ts.Program
-): ts.SourceFile | undefined {
-  const dir = path.dirname(fromFile);
-  const base = specifier.replace(/\.[cm]?js$/, "");
-  for (const candidate of [
-    `${base}.d.ts`,
-    `${base}.d.mts`,
-    `${base}.d.cts`,
-    `${base}/index.d.ts`,
-  ]) {
-    const found = program.getSourceFile(path.resolve(dir, candidate));
-    if (found) return found;
   }
   return undefined;
 }

@@ -244,6 +244,7 @@ export {
 export {
   collectedFrom,
   fileImported,
+  fileRead,
   fileNameImported,
   modulesDeclaredIn,
 } from "./program-internals.js";

@@ -100,7 +100,6 @@ import {
   type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
-  isLinkedSource,
   type TypeArguments,
   linkedType,
   recordProjectRead,
@@ -110,7 +109,7 @@ import {
 import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
-import { moduleSpecifierFor, whyUnreachable } from "./module-specifier.js";
+import { moduleSpecifierFor, whyUnreachable, type Unreachable } from "./module-specifier.js";
 import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
@@ -2261,12 +2260,8 @@ function isAbsolutePath(p: string): boolean {
 
 /**
  * The module specifier the file being transformed imports `entry`'s companion
- * function `name` from, by module resolution (PR #116 review): this file's own
- * import of the declaring file; else the entry's `sourceModule` when it is a
- * package specifier that resolves to the declaring file from here; else the
- * subpath of another package whose `exports` resolves to it; else, for a
- * project source, a relative path in this file's import style. See
- * {@link moduleSpecifierFor}.
+ * function `name` from, by module resolution. Undefined when it can't import
+ * it. See {@link moduleSpecifierFor}.
  */
 export function companionModuleSpecifier(
   ctx: RewriteScope,
@@ -2341,6 +2336,14 @@ function writtenReceiverType(
   return sugaredReceiverTypeOf(ctx, resolveExtensionFromImports, call).type;
 }
 
+/** The function that a method of an `@opaque` type is a call of. */
+interface Companion {
+  readonly entry: TypeRewriteEntry;
+  readonly name: string;
+  /** Is the value of the erased type itself, not a branded or constrained one or a union? */
+  readonly isOfType: boolean;
+}
+
 /**
  * The companion function that `.methodName()` on a value of `receiverType` is a call of, for an
  * `@opaque` type. Matched by the declarations the type resolves to, not by name: an unrelated
@@ -2352,14 +2355,7 @@ export function companionFor(
   methodName: string,
   /** Is that the type of the value itself, so that it has the brand that the type has? */
   isOfValue = true
-):
-  | {
-      readonly entry: TypeRewriteEntry;
-      readonly name: string;
-      /** Is it the erased type itself, not a branded or constrained one or a union? */
-      readonly isOfType: boolean;
-    }
-  | undefined {
+): Companion | undefined {
   const entries = getMemberRewrites(
     scope.program,
     receiverType,
@@ -2402,13 +2398,18 @@ export function tryRewriteOpaqueMethodCall(
   visit: VisitFn,
   resolveMacroFromSymbol: ResolveMacroFn,
   resolveExtensionFromImports: ResolveExtensionFn,
-  node: ts.CallExpression
+  node: ts.CallExpression,
+  /**
+   * Given the report for a call whose function this file can't import. Left in the code it throws,
+   * so make the report once every other rewrite of a method call has declined it.
+   */
+  onUnreachable?: (report: () => void) => void
 ): ts.Expression | undefined {
   if (!ts.isPropertyAccessExpression(node.expression)) return undefined;
 
   const guarded = checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node);
   if (!guarded) return undefined;
-  const { methodName, receiver } = guarded;
+  const { propAccess, methodName, receiver } = guarded;
 
   // Cheap pre-filter: no checker call unless some entry has this method.
   if (!programTypeRewrites(ctx).some((e) => e.methods?.has(methodName))) return undefined;
@@ -2475,15 +2476,9 @@ export function tryRewriteOpaqueMethodCall(
   // identifier IT RETURNS (which may be a conflict-safe alias), matching the
   // pattern already used by method-sugar.ts / tryRewriteTypeclassOperator.
   const companionModule = companionModuleSpecifier(ctx, entry, standaloneFnName);
-  const declaredIn = entry.declarationFile && ctx.program.getSourceFile(entry.declarationFile);
-  if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
-    recordProjectRead(); // An entry of the package can export it later, which this file doesn't see.
-    ctx.reportError(
-      node,
-      `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +
-        `module that it imports exports it, nor does an entry of the package of '${typeName}' that ` +
-        `it could import and the project loads. Export it next to '${typeName}', or import a module that exports it.`
-    );
+  const declaredIn = ctx.program.getSourceFile(entry.declarationFile);
+  if (!companionModule && declaredIn) {
+    onUnreachable?.(() => reportUnreachable(ctx, propAccess, companion, declaredIn));
     return undefined;
   }
   const resolvedFnName = companionModule
@@ -2520,84 +2515,78 @@ export function tryRewriteOpaqueMethodCall(
   }
 }
 
-/**
- * Report `x.method(...)` on an `@opaque` type of a `.d.ts` whose companion function no file can
- * import: left in the code, it throws. Call it only after every method-call rewrite has declined.
- */
-export function reportUnreachableOpaqueMethod(
+/** Report a method whose function, declared in `target`, this file can't import. */
+function reportUnreachable(
   ctx: MacroContextImpl,
-  resolveMacroFromSymbol: ResolveMacroFn,
-  resolveExtensionFromImports: ResolveExtensionFn,
-  node: ts.CallExpression
+  { name: member }: ts.PropertyAccessExpression,
+  { entry: { typeName }, name }: Companion,
+  target: ts.SourceFile
 ): void {
-  if (!ts.isPropertyAccessExpression(node.expression)) return;
-  const method = node.expression.name.text;
-  const isUnreachable = (e: TypeRewriteEntry) => e.unreachableMethods?.has(method) === true;
-  if (!programTypeRewrites(ctx).some(isUnreachable)) return;
-  if (!checkMethodCallDispatchGuards(ctx, resolveMacroFromSymbol, node)) return;
-  if (!isProgramNode(node.expression.expression)) return;
-
-  let entry: TypeRewriteEntry | undefined;
-  try {
-    const type = writtenReceiverType(ctx, resolveExtensionFromImports, node as MethodCall);
-    if (type) [entry] = getMemberRewrites(ctx.program, type, method, isUnreachable);
-  } catch (error) {
-    ctx.reportWarning(
-      node,
-      `typesugar didn't check whether '.${method}()' is left in the code: the receiver type could not be resolved (${error}).`
-    );
-    return;
-  }
-  if (!entry || acceptsError(ctx.sourceFile, node.expression.name.getStart(ctx.sourceFile))) return;
   recordProjectRead(); // An import in another file can lead to the function later.
-  const { why, help } = unreachableFunction(ctx, entry, method);
+  if (acceptsError(ctx.sourceFile, member.getStart(ctx.sourceFile))) return;
+  const unreachable = whyUnreachable(ctx.program, ctx.sourceFile, target);
+  const { why, help } = explained(unreachable, name, typeName, target.fileName);
   ctx
     .diagnostic(TS9228)
-    .at(node.expression.name)
-    .withArgs({ member: method, kind: "@opaque", type: entry.typeName })
-    .note(`typesugar can't import the function that '.${method}()' becomes: ${why}`)
+    .at(member)
+    .withArgs({ member: member.text, kind: "@opaque", type: typeName })
+    .note(`typesugar can't import '${name}', the function that '.${member.text}()' becomes: ${why}`)
     .help(...help)
     .emit();
 }
 
-/** Why no import leads to the function that `method` of `entry` becomes, and what to do about it. */
-function unreachableFunction(
-  ctx: MacroContextImpl,
-  { declarationFile, typeName }: TypeRewriteEntry,
-  method: string
+/** Why a file can't import the function `name` of the type `typeName`, and what to do about it. */
+function explained(
+  unreachable: Unreachable,
+  name: string,
+  typeName: string,
+  declaredIn: string
 ): { why: string; help: string[] } {
-  const declaredIn = ctx.program.getSourceFile(declarationFile);
-  const { because, library } = declaredIn
-    ? whyUnreachable(ctx.program, ctx.sourceFile, declaredIn)
-    : { because: "no-package" as const, library: "" };
-  switch (because) {
+  switch (unreachable.because) {
     case "node10":
       return {
-        why: `"moduleResolution": "node10" doesn't read the "exports" of '${library}'`,
+        why: `"moduleResolution": "node10" doesn't read the "exports" of '${unreachable.library}'`,
         help: [
           `In tsconfig.json, set "module" and "moduleResolution" to "nodenext" or "node16" (both fit a CommonJS project)`,
           `Or set "moduleResolution" to "bundler", which works with "module": "commonjs" from TypeScript 6 on`,
-          `If '.${method}()' is still an error or fails at run time after that, no entry of '${library}' exports its function: tell its author`,
         ],
       };
     case "not-installed":
       return {
-        why: `it is in '${library}', which this project can't import`,
-        help: [`Add '${library}' to the dependencies in package.json, and install it`],
+        why: `it is in '${unreachable.library}', which isn't installed for this file`,
+        help: [`Add '${unreachable.library}' to the dependencies in package.json, and install it`],
       };
-    case "other-copy":
+    case "other-copy": {
+      const { library, root, installed } = unreachable;
       return {
-        why: `this project has another copy of '${library}' than the one that '${typeName}' comes from`,
-        help: [`Install one version of '${library}' for this project and the packages it uses`],
+        why: `'${typeName}' comes from the copy of '${library}' in '${root}', and this file would import the one in '${installed}'`,
+        help: [`Install one copy of '${library}' for this project and the packages it uses`],
       };
-    case "not-exported":
+    }
+    case "not-for-format": {
+      const { library, isCommonJS } = unreachable;
+      const [has, wants] = isCommonJS ? ["a CommonJS", "an ES"] : ["an ES", "a CommonJS"];
       return {
-        why: `no entry of '${library}' exports it`,
-        help: [`Ask the author of '${library}' to export '${method}' next to '${typeName}'`],
+        why: `the "exports" of '${library}' have nothing for ${has} module, which this file is`,
+        help: [
+          `Make this file ${wants} module, by its extension or the "type" in package.json`,
+          `Or ask the author of '${library}' for an entry that ${has} module can import`,
+        ],
       };
+    }
+    case "not-exported": {
+      const { library } = unreachable;
+      return {
+        why: `no entry of '${library}' that this project loads exports it`,
+        help: [
+          `Export '${name}' next to '${typeName}' from an entry of '${library}', or ask its author to`,
+          `If another module exports it, import that one in this file`,
+        ],
+      };
+    }
     case "no-package":
       return {
-        why: `no import of this project leads to '${declarationFile}', which declares it`,
+        why: `no relative import of this project leads to '${declaredIn}', which declares it`,
         help: [`Import '${typeName}' from that file by a relative path`],
       };
   }
@@ -2898,11 +2887,17 @@ export function keptConstructorsOf(
     return undefined;
   }
   const f = ctx.factory;
-  const nameOf = (name: string): { as: string; imports: KeptImport[] } => {
+  /** `value`, checked as `written` with the constructor `name`; as it is where that can't be imported. */
+  const eraseFrom = (
+    value: ts.Expression,
+    name: string,
+    written: (constructor: ts.Identifier, value: ts.Expression) => ts.Expression
+  ): ts.Expression => {
     const module = companionModuleSpecifier(ctx, entry, name);
-    if (!module) return { as: name, imports: [] };
+    if (!module) return value;
     const as = checkedAlias(ctx.sourceFile, name, module);
-    return { as, imports: [{ name, as, module }] };
+    const kept = (v: ts.Expression): ts.Expression => written(f.createIdentifier(as), v);
+    return eraseTo(f, value, kept, { imports: [{ name, as, module }] });
   };
   const all = [...entry.constructors];
   const identity = all.find(([, c]) => c.kind === "identity")?.[0];
@@ -2910,20 +2905,14 @@ export function keptConstructorsOf(
     identity:
       identity === undefined
         ? undefined
-        : (value) => {
-            const { as, imports } = nameOf(identity);
-            const kept = (v: ts.Expression): ts.Expression =>
-              f.createCallExpression(f.createIdentifier(as), undefined, [v]);
-            return eraseTo(f, value, kept, { imports });
-          },
+        : (value) =>
+            eraseFrom(value, identity, (some, v) => f.createCallExpression(some, undefined, [v])),
     constant: (value) => {
       const found = all.find(
         ([, c]) =>
           c.kind === "constant" && isSameConstant(buildConstantExpression(f, c.value), value)
       );
-      if (!found) return value;
-      const { as, imports } = nameOf(found[0]);
-      return eraseTo(f, value, () => f.createIdentifier(as), { imports });
+      return found ? eraseFrom(value, found[0], (none) => none) : value;
     },
   };
 }

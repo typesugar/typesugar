@@ -3,15 +3,26 @@
  *
  * Given a published .d.ts with `@opaque` types and companion functions, the
  * per-Program type-rewrite index derives each type's entry from its
- * declaration, with the companions imported from the package subpath that
- * declares them.
+ * declaration, and a file that calls a method imports the companion from a
+ * module that exports it.
  */
 
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import * as path from "path";
 import { getProgramTypeRewrites, type TypeRewriteEntry } from "@typesugar/core";
+import { moduleSpecifierFor } from "../src/module-specifier.js";
 import { ensureTypeRewriteProviders } from "../src/type-rewrite-providers.js";
+
+/** What the program's source file imports the companion `name` of `entry` by. */
+const importOf = (program: ts.Program, entry: TypeRewriteEntry, name: string) =>
+  moduleSpecifierFor(
+    program,
+    program.getSourceFile("/test/source.ts")!,
+    program.getSourceFile(entry.declarationFile)!,
+    name,
+    entry.sourceModule
+  );
 
 /** The program's entries for declarations named `typeName` (test inspection only). */
 function entriesNamed(program: ts.Program, typeName: string): TypeRewriteEntry[] {
@@ -118,7 +129,7 @@ export function getOrElse<A>(opt: Option<A>, defaultValue: () => A): A;
     expect(entry).toBeDefined();
     expect(entry!.typeName).toBe("Option");
     expect(entry!.underlyingTypeText).toBe("A | null");
-    expect(entry!.sourceModule).toBe("my-lib");
+    expect(importOf(program, entry!, "map")).toBe("my-lib");
     expect(entry!.transparent).toBe(false);
 
     // Methods: functions whose first param is Option<A>
@@ -241,7 +252,7 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
       }
     );
     const entry = entryNamed(program, "Option");
-    expect(entry!.sourceModule).toBe("my-lib");
+    expect(importOf(program, entry!, "map")).toBe("my-lib");
     expect(entry!.declarationFile).toBe("/test/node_modules/my-lib/data/option.d.ts");
     expect(entry!.methods?.get("map")).toBe("map");
   });
@@ -256,9 +267,8 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
     });
     const entry = entryNamed(program, "Option");
     expect(entry!.underlyingTypeText).toBe("A | null");
-    expect(entry!.sourceModule).toBe("/test/types.d.ts");
+    expect(importOf(program, entry!, "map")).toBe("./types");
     expect([...entry!.methods!.keys()]).toEqual(["map"]);
-    expect(entry!.unreachableMethods).toBeUndefined();
   });
 
   it("companions are recognised by type identity, not by name", () => {
