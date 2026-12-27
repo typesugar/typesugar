@@ -327,7 +327,8 @@ export function kindOfBind(
     if (type) brand = brandOfType(type, ctx.typeChecker);
     else hiding = bindings.hidingNameIn(source);
   } catch (error) {
-    brand = brandWithoutChecker(source, error, ctx);
+    // `""`: none, and the checker isn't asked again.
+    brand = brandWithoutChecker(source, error, ctx) ?? "";
   }
   if (!type && problem) {
     ctx.reportError(bind.effect, problem);

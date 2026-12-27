@@ -70,13 +70,13 @@ function f() {
 console.log(f().value);`,
     "8",
   ],
-  // No instance of `Numeric` is for a Date, so TypeScript's type of `-` holds.
+  // No instance of `Numeric` is for a Date, so TypeScript's types of `+` and `-` hold.
   "native-operator": [
     `${WITH_BOX}import "@typesugar/std/syntax/numeric/ops";
 const [start, end] = [new Date(1), new Date(4)];
-const r = par: { a << Box.of(1); b << Box.of(+end - +start); c << Box.of(end > start); } yield: { a + b.toFixed(0) + c };
+const r = par: { a << Box.of(1); b << Box.of(+end - +start); c << Box.of(end > start); d << Box.of(end + "!"); } yield: { a + b.toFixed(0) + c + (d.length > 1) };
 console.log(r.value);`,
-    "13true",
+    "13truetrue",
   ],
   "box-of-any": [
     `${WITH_BOX}const json: Box<any> = Box.of(JSON.parse("3"));
