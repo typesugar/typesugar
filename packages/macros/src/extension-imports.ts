@@ -147,17 +147,17 @@ function offersOf(
   // No type of a value names what a `Functor<OptionF>` is for: such an import is called itself.
   if (!program || own.some((tc) => isHktTypeclass(program, tc))) return undefined;
   // As `extend(x).equals(y)`, which asks for an `Eq`. A type can have only an `Ord`.
-  const typeclasses = new TypeclassRefSet([
-    ...own.flatMap((tc) => declaringTypeclass(env, tc, method) ?? []),
-    ...own,
-  ]);
+  const typeclasses = new TypeclassRefSet(
+    own.flatMap((tc) => declaringTypeclass(env, tc, method) ?? [])
+  );
+  const inheriting = own.filter((tc) => !typeclasses.has(tc));
   // remove-in 0.7.0: `imported`, with TS9054. In 0.5 only a long tag offered the methods.
   const origin = instances.find(({ origin: from }) => from && hasLongTag(from))?.origin;
   const imported =
     origin && ts.isVariableDeclaration(origin)
       ? { exportName: ident.text, declaration: origin }
       : undefined;
-  return { typeclasses: [...typeclasses], imported };
+  return { typeclasses: [...typeclasses], inheriting, imported };
 }
 
 /** The generic instance that `ident` imports: a function with an `@impl` tag. */
@@ -310,10 +310,14 @@ export function findImportedExtensionMatches(
     if (clause.name) consider(clause.name, importSource, tagged);
   }
   if (matches.length === 0) matches.push(...forWhole);
-  // Of two that offer it, the call is decided by the first, and 0.5 called the first with a long tag.
+  // The lookup decides between all that offer it. 0.5 called the first with a long tag.
   const offers = matches.flatMap(({ ext }) => ext.offers ?? []);
-  const imported = offers.find((o) => o.imported)?.imported;
-  for (const { ext } of matches) if (ext.offers) ext.offers = { ...ext.offers, imported };
+  const all: OfferedMethod = {
+    typeclasses: [...new TypeclassRefSet(offers.flatMap((o) => o.typeclasses))],
+    inheriting: [...new TypeclassRefSet(offers.flatMap((o) => o.inheriting))],
+    imported: offers.find((o) => o.imported)?.imported,
+  };
+  for (const { ext } of matches) if (ext.offers) ext.offers = all;
   return matches;
 }
 
@@ -408,7 +412,8 @@ export function isBuiltInMethod(checker: ts.TypeChecker, name: string): boolean 
 /**
  * The match the rewrite uses among `matches` (all the imports that provide one
  * call, or all the file's own `@extension` declarations that do, in source
- * order): the only one; the first when they share a qualifier; the
+ * order): the only one; the first when they share a qualifier, or when all are
+ * instances that only offer the method; the
  * bare function when every match is the same function reached two ways
  * (`import { head }` and `import * as std`). Otherwise the call is ambiguous:
  * the rewrite reports an error and uses the first. The one rule for this,
@@ -419,6 +424,8 @@ export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext
   matches: readonly M[]
 ): { match: M | undefined; ambiguous: boolean } {
   if (matches.length <= 1) return { match: matches[0], ambiguous: false };
+  // Instances that only offer the method: the lookup says which one is called.
+  if (matches.every((m) => m.ext.offers)) return { match: matches[0], ambiguous: false };
   if (new Set(matches.map((m) => m.ext.qualifier ?? "")).size === 1) {
     return { match: matches[0], ambiguous: false };
   }
@@ -1305,7 +1312,7 @@ function importedInstances(
  * serves only receivers of its own instance type, compared by identity
  * (CLAUDE.md "Deciding what a type is"): the same type, or the same symbol
  * after alias resolution with identical type arguments. A literal receiver
- * (`Color.Red`, `3`) is widened by the checker to its base type first.
+ * (`Color.Red`, `3`) counts as one of its base type too.
  * A receiver can be NARROWED from a union: for `@impl Describe<Shape>` with
  * `type Shape = Circle | Square`, `t.describe()` where
  * `if (t.kind === "circle")` made `t` a `Circle` ({@link isPartOfUnion}).
@@ -1331,17 +1338,18 @@ function partServed(
   // `any`: asked for every value ({@link hasExtensionNamed}).
   if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return "all";
   const checker = env.checker;
-  const receiver = widenLiteralType(checker, receiverType);
+  // As the lookup asks: for `"a"` itself, and then for a `string`.
+  const receivers = [...new Set([receiverType, widenLiteralType(checker, receiverType)])];
   const isForAll = instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
     const { forType } = wholeInstance(inst);
-    return forType !== undefined && isSameTypeByIdentity(checker, receiver, forType, 0);
+    return !!forType && receivers.some((r) => isSameTypeByIdentity(checker, r, forType, 0));
   });
   if (isForAll) return "all";
   const isForPart = instances
     .map((inst) => wholeInstance(inst).forType)
-    .some((forType) => forType && isPartOfUnion(checker, receiver, forType));
+    .some((forType) => forType && receivers.some((r) => isPartOfUnion(checker, r, forType)));
   return isForPart ? "part" : undefined;
 }
 

@@ -90,8 +90,10 @@ import { typeclassArguments } from "./type-arguments.js";
 import { buildFound, writtenType } from "./instance-emission.js";
 import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
 import {
-  offeredInstance,
+  instancesForMethod,
+  reportAmbiguousMethod,
   type Receiver,
+  writtenInstance,
   methodInstanceReference,
   type MethodInstance,
 } from "./method-instance.js";
@@ -3371,9 +3373,9 @@ function extendWithoutMethodMessage(
 }
 
 /**
- * What `extend(value).method()` gets for a `value` of type `valueType`: the instance that `summon`
- * gives, of the first typeclass that declares the method and has one. Undefined when none
- * has: the call is then what `value.method()` is. `call` is where it is asked for: a `@derive`
+ * What `extend(value).method()` gets: the instance that `summon` gives, of all the typeclasses
+ * that declare the method. Several if that is ambiguous ({@link instancesForMethod}), and none if
+ * the call is what `value.method()` is. `call` is where it is asked for: a `@derive`
  * further down in the file counts if its instance is there when the call runs. Reports nothing.
  */
 export function instanceExtended(
@@ -3381,10 +3383,10 @@ export function instanceExtended(
   value: Receiver,
   method: string,
   call: ts.CallExpression
-): MethodInstance | undefined {
+): readonly MethodInstance[] {
   const candidates = getTypeclassesDeclaringMethod(ctx.program, method);
   const typeclasses = candidates.map((c) => c.typeclass);
-  return offeredInstance(ctx, { typeclasses }, value, call);
+  return instancesForMethod(ctx, { typeclasses }, value, method, call);
 }
 
 export const extendMacro = defineExpressionMacro({
@@ -3452,17 +3454,24 @@ export const extendMacro = defineExpressionMacro({
     }
 
     // Find which typeclass provides this method (op-index, scope-based; PEP-052).
-    // Multiple typeclasses can declare a method with the same name, so a
-    // candidate is only accepted once an INSTANCE for the value's type is
-    // actually resolved in scope — otherwise the first (arbitrary-order) match
-    // would blindly win. The emitted call references that resolved instance
+    // Multiple typeclasses can declare a method with the same name: the best match of
+    // their instances is taken, and then the nearest. The emitted call references that instance
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
-    const found = valueType && instanceExtended(ctx, { type: valueType, expression: value }, methodName, callExpr);
     if (valueType) {
       const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
       const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
       const text = `${methodName}()`;
+      const receiver = { type: valueType, expression: value };
+      const [found, ...tied] = instanceExtended(ctx, receiver, methodName, callExpr);
+      if (tied.length > 0) {
+        const named = [found, ...tied].map((one) => ({
+          typeclass: one.typeclass,
+          name: writtenInstance(one),
+        }));
+        reportAmbiguousMethod(ctx, callExpr, methodName, found.type, named, true);
+        return callExpr;
+      }
       if (found) {
         const typeclasses = candidates.map((c) => c.typeclass);
         const previous = { text, typeclasses, type };

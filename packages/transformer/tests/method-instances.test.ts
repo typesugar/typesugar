@@ -3,6 +3,8 @@
  * `summon<Show<T>>().show(x)` run the same one, or give the same error. The tables run what
  * the build writes: each instance shows its own name.
  */
+import { execFileSync } from "node:child_process";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
 import * as syntax from "@typesugar/std/syntax/show";
@@ -502,6 +504,156 @@ const x: number = 3, ps: P[] = [];
     expect(shows({ "main.ts": main })).toEqual(["#3", "#3", "ps"]);
     const both = `import "@typesugar/std/syntax/show";\n${main}`;
     expect(shows({ "main.ts": both })).toEqual(["#3", "#3", "ps"]);
+  });
+});
+
+describe("several typeclasses with a method of one name: the best match, then the nearest", () => {
+  const JOIN = `import "typesugar/required";
+export interface P { a: string }
+export interface Box<A> { value: A }
+/** @typeclass */ export interface Join<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinEmpty<A> extends Join<A> { join(a: A, b: A): string; none(): A }
+/** @typeclass */ export interface JoinBack<A> extends JoinEmpty<A> { join(a: A, b: A): string; back(a: A): A }
+/** @typeclass */ export interface JoinWhole<A> extends JoinEmpty<A> { whole(a: A): A }
+/** @typeclass */ export interface Glue<A> { join(a: A, b: A): string }
+export const by = (name: string): any => ({ join: () => name });`;
+  const ACTIVE = `const on = true;
+/** @syntax-methods Join */ export const __typesugar_syntax_methods_Join = on;
+/** @syntax-methods JoinEmpty */ export const __typesugar_syntax_methods_JoinEmpty = on;
+/** @syntax-methods JoinBack */ export const __typesugar_syntax_methods_JoinBack = on;
+/** @syntax-methods JoinWhole */ export const __typesugar_syntax_methods_JoinWhole = on;
+/** @syntax-methods Glue */ export const __typesugar_syntax_methods_Glue = on;
+export type { Glue, Join, JoinBack, JoinEmpty, JoinWhole } from "./join.js";`;
+  const TYPES =
+    "type Box, type Glue, type Join, type JoinBack, type JoinEmpty, type JoinWhole, type P";
+  const instance = (name: string, type: string): string =>
+    `/** @impl */ export const ${name}: ${type} = by("${name}");\n`;
+  const LIB =
+    instance("far", "Join<P>") +
+    instance("farGlue", "Glue<P>") +
+    instance("farEmpty", "JoinEmpty<P>");
+  /** `own` in the file, and `imports` of `LIB`; what `p.join(p)` and `extend(p).join(p)` run. */
+  const files = (own: string, imports = "", p = `{ a: "" } as P`): Files => ({
+    "join.ts": JOIN,
+    "syntax.ts": ACTIVE,
+    "lib.ts": `import { by, ${TYPES} } from "./join.js";\n${LIB}`,
+    "main.ts": `${HEAD}import { by, ${TYPES} } from "./join.js";
+${imports ? `import { ${imports} } from "./lib.js";\nvoid [${imports}];` : `import "./syntax.js";`}
+void by;
+${own}
+const p = ${p};
+export const is = [
+  p.join(p),
+  extend(p).join(p),
+];`,
+  });
+  const ambiguous = (typeclasses: string, calls: string): string[] =>
+    [", or import only one of them", ""].map(
+      (last) =>
+        `error: Ambiguous method 'join' for type 'P': the instances of ${typeclasses} fit equally ` +
+        `well. Call the one that you mean: ${calls}${last}.`
+    );
+  const near = instance("near", "Join<P>");
+  const glue = instance("glue", "Glue<P>");
+
+  it("two that are as good and as near are an error, which says what to call", () => {
+    expect(said(files(near + glue))).toEqual(
+      ambiguous("Join and Glue", "near.join(...) or glue.join(...)")
+    );
+    // Two imports, without the syntax.
+    const [method, extended] = said(files("", "farGlue, far"));
+    expect(method).toContain("Call the one that you mean: farGlue.join(...) or far.join(...), or");
+    expect(extended).toContain("Call the one that you mean: far.join(...) or farGlue.join(...).");
+  });
+
+  it("the nearest: the file's own before an import, of whichever typeclass", () => {
+    const own = instance("own", "JoinEmpty<P>");
+    for (const [text, name] of [
+      [glue, "glue"],
+      [own, "own"],
+    ]) {
+      const texts = files(`import "./syntax.js";\n${text}`, "far");
+      const { code, diagnostics } = transformAll(texts);
+      expect(run(code, "main.ts", PACKAGES).is).toEqual([name, name]);
+      // In 0.5, `extend` took the first typeclass that had one.
+      const changed = `This join\\(\\) now uses ${name}. typesugar 0.5 used far`;
+      expect(diagnostics["main.ts"]).toEqual(Array(2).fill(expect.stringMatching(changed)));
+    }
+  });
+
+  it("the best match first: a constant for the type before a generic instance", () => {
+    const generic = `/** @impl */ function box<A>(): Join<Box<A>> { return by("box"); }\n`;
+    const own = generic + instance("boxNumber", "Glue<Box<number>>");
+    const box = (value: string, type: string): Files =>
+      files(own, "", `{ value: ${value} } as Box<${type}>`);
+    expect(shows(box("1", "number"))).toEqual(["boxNumber", "boxNumber"]);
+    expect(shows(box(`""`, "string"))).toEqual(["box", "box"]);
+  });
+
+  it("a method that overrides an inherited one is that one: the first typeclass's instance runs", () => {
+    const empty = instance("empty", "JoinEmpty<P>");
+    const back = instance("back", "JoinBack<P>");
+    expect(shows(files(back + empty + near))).toEqual(["near", "near"]);
+    expect(shows(files("", "farEmpty, far"))).toEqual(["far", "far"]);
+    // By the declarations, not by a name.
+    const renamed = files(back + instance("mine", "J<P>"));
+    renamed["main.ts"] = renamed["main.ts"].replace("type Join,", "type Join as J,");
+    expect(shows(renamed)).toEqual(["mine", "mine"]);
+    // Only where that instance is one of them.
+    expect(said(files(back + empty))).toEqual(
+      ambiguous("JoinEmpty and JoinBack", "empty.join(...) or back.join(...)")
+    );
+    // Another typeclass that has nothing to do with it.
+    expect(said(files(empty + near + glue))).toEqual(
+      ambiguous("Join, JoinEmpty and Glue", "near.join(...) or empty.join(...) or glue.join(...)")
+    );
+  });
+
+  it("the combine of a type with a Semigroup and a Monoid that differ is the Semigroup's", () => {
+    const main = `${HEAD.replace("type Show, ", "type Monoid, type Semigroup, type Show, ")}
+import "@typesugar/std/syntax/semigroup";
+import "@typesugar/std/syntax/monoid";
+interface P { a: number }
+/** @impl */ const monoidP: Monoid<P> = { combine: () => ({ a: 0 }), empty: () => ({ a: 0 }) };
+/** @impl */ const semigroupP: Semigroup<P> = { combine: (x, y) => ({ a: x.a + y.a }) };
+const p: P = { a: 1 };
+export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
+    expect(shows({ "main.ts": main })).toEqual([{ a: 2 }, { a: 2 }, { a: 0 }]);
+  });
+
+  it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
+    const main = (imports: string): string =>
+      `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
+    const errors = said({ "main.ts": main("") });
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
+    expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
+    expect(errors[1]).toContain("numericNumber.div(...) or integralNumber.div(...)");
+    const named = `import { fractionalNumber, semigroupNumber } from "@typesugar/std";
+void [fractionalNumber, semigroupNumber];`;
+    const { code } = transformAll({ "main.ts": main(named) });
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
+  });
+
+  it("two that a type derives are two", () => {
+    const { diagnostics } = transformAll({
+      "main.ts": `${HEAD}import "@typesugar/std/syntax/semigroup";
+/** @typeclass */ interface Comb<A> { combine(a: A, b: A): A }
+/** @derive(Semigroup) */ interface P { a: number }
+import type { Semigroup } from "typesugar";
+/** @impl */ const combP: Comb<P> = { combine: (a) => a };
+const p: P = { a: 1 };
+void combP;
+export const is = p.combine(p);`,
+    });
+    expect(diagnostics["main.ts"].filter((d) => d.startsWith("error"))).toEqual([
+      expect.stringContaining("Call the one that you mean: P.Semigroup.combine(...) or combP"),
+    ]);
+  });
+
+  it("an import with another method of the name doesn't hide what is active, nor the other way", () => {
+    const own = `import "./syntax.js";\n${near}`;
+    expect(shows(files(own, "farGlue"))).toEqual(["near", "near"]);
   });
 
   it("an Eq has the call of equals, where the import is an Ord", () => {

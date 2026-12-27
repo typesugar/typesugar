@@ -553,34 +553,54 @@ export function fittingInstances(
   return [...own, ...usable(coveringOf(ctx, tc, goal, namespaced()))];
 }
 
+/** What says which of several instances is used. */
+export interface Match extends Fits {
+  readonly head: InstanceHead;
+  readonly isGeneric: boolean;
+  readonly place: Place;
+  readonly identity: ts.Node | string;
+}
+
+export function matchOf({ instance, fit, otherFits }: Fitting): Match {
+  const { resolved, place, identity } = instance;
+  return { fit, otherFits, head: headOf(resolved), isGeneric: !!resolved.generic, place, identity };
+}
+
 /**
  * The best match, then the nearest. One is a better match if it is at least as
  * good for every type that the typeclass is applied to, and better for one.
- * With a `tie`, none is, those are equally near, and `best` is only the first.
+ * Several where none is, and those are equally near. The one rule, also for
+ * the instances of several typeclasses that have a method of one name.
  */
-export function choose(
+export function bestOf<T>(
   { typeChecker: checker }: MacroContext,
+  all: readonly T[],
+  match: (one: T) => Match
+): readonly T[] {
+  if (all.length < 2) return all;
+  const matches = all.map((one) => ({ one, ...match(one) }));
+  const isBeaten = (m: Match): boolean =>
+    matches.some(
+      (o) =>
+        fitsBetter(o, m) ||
+        (o !== m && m.isGeneric && !fitsBetter(m, o) && isMoreSpecific(checker, o.head, m.head))
+    );
+  const matching = matches.filter((m) => !isBeaten(m));
+  const place = Math.min(...matching.map((m) => m.place));
+  const nearest = matching.filter((m) => m.place === place);
+  // One declaration that comes through two imports is one instance.
+  const apart = new Map<ts.Node | string, T>();
+  for (const { identity, one } of nearest) if (!apart.has(identity)) apart.set(identity, one);
+  return [...apart.values()];
+}
+
+/** {@link bestOf} the instances of one typeclass. With a `tie`, `best` is only the first. */
+export function choose(
+  ctx: MacroContext,
   fitting: readonly Fitting[]
 ): { best: Fitting; tie?: readonly PlacedInstance[] } {
-  const heads = new Map(fitting.map((f) => [f, headOf(f.instance.resolved)]));
-  const isBeaten = (f: Fitting): boolean =>
-    fitting.some(
-      (o) =>
-        fitsBetter(o, f) ||
-        (o !== f &&
-          !!f.instance.resolved.generic &&
-          !fitsBetter(f, o) &&
-          isMoreSpecific(checker, heads.get(o)!, heads.get(f)!))
-    );
-  const matching = fitting.filter((f) => !isBeaten(f));
-  const place = Math.min(...matching.map((f) => f.instance.place));
-  const nearest = matching.filter((f) => f.instance.place === place);
-  if (nearest.length === 1) return { best: nearest[0] };
-  // One declaration that comes through two imports is one instance.
-  const apart = new Map<ts.Node | string, Fitting>();
-  for (const f of nearest) if (!apart.has(f.instance.identity)) apart.set(f.instance.identity, f);
-  const tie = apart.size > 1 ? [...apart.values()].map((f) => f.instance) : undefined;
-  return { best: nearest[0], tie };
+  const [best, ...more] = bestOf(ctx, fitting, matchOf);
+  return { best, tie: more.length > 0 ? [best, ...more].map((f) => f.instance) : undefined };
 }
 
 // ============================================================================
@@ -950,13 +970,13 @@ export function instancesForWhole(
 ): PlacedInstance[] {
   const { typeChecker: checker } = ctx;
   const { near, home } = poolsOf(ctx, tc);
-  const part = checker.getBaseTypeOfLiteralType(type);
-  if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return [];
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return [];
+  const parts = [type, checker.getBaseTypeOfLiteralType(type)];
   const all = [...near.all, ...home().all].filter(
     ({ resolved }) =>
       !resolved.generic &&
       !resolved.namesOnly &&
-      isPartOfUnion(checker, part, resolved.forType) &&
+      parts.some((part) => isPartOfUnion(checker, part, resolved.forType)) &&
       isReadable(ctx, resolved, at)
   );
   return [...new Map(all.map((i) => [i.identity, i])).values()];

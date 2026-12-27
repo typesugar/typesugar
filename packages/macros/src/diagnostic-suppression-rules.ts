@@ -56,9 +56,9 @@ import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { askingContext } from "./instance-resolver.js";
 import {
   instanceForMethod,
+  instancesForMethod,
   isBuiltinMethodReceiver,
   isOnlyForWhole,
-  offeredInstance,
   receiverTypes,
 } from "./method-instance.js";
 import {
@@ -861,7 +861,7 @@ function resolveExtensionFromImports(
     const ctx = askingContext(program, sourceFile);
     const receiver = { type: receiverType, expression: receiverOf(call) };
     if (
-      !offeredInstance(ctx, offers, receiver, call) &&
+      instancesForMethod(ctx, offers, receiver, methodName, call).length === 0 &&
       !offers.typeclasses.some((tc) => isOnlyForWhole(ctx, tc, receiverType, call))
     ) {
       return false;

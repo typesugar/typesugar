@@ -1,40 +1,50 @@
 /**
  * The instance whose method `extend(x).m()` and `x.m()` call: the one that `summon` gives for the
  * type of `x` (PEP-073, "Finding one"). A `Functor<OptionF>` is for no type of a value: only its
- * import gives a method, which calls that import (extension-imports.ts). The macro, the rewrite of a method, the walks that work
- * out what a call returns and the rules that hide TypeScript's errors all ask here, so none
- * of them can have another answer.
+ * import gives a method, which calls that import (extension-imports.ts). The macro, the rewrite of
+ * a method, the walks that work out what a call returns and the rules that hide TypeScript's
+ * errors all ask here, so none of them can have another answer.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): `findForArguments`, which reads
  * what the sources declare and the live table of the companions that this pass has made.
  */
 
 import * as ts from "typescript";
-import type { MacroContext, OfferedMethod } from "@typesugar/core";
+import {
+  sameTypeclassRef,
+  TypeclassRefSet,
+  type MacroContext,
+  type OfferedMethod,
+} from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
 import {
+  bestOf,
   findForArguments,
+  fittingFor,
+  foundText,
   instancesForWhole,
   isOnlyMissing,
+  matchOf,
   type Failure,
   type ForArguments,
-  type Place,
+  type Match,
+  type PlacedInstance,
 } from "./instance-lookup.js";
-import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
+import { listed, reportBroughtInParts, reportFailure } from "./instance-messages.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
 import type { WantedArgument } from "./type-arguments.js";
-import type { TypeclassRef } from "./typeclass-identity.js";
-import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
+import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
+import { getMethodCandidates, getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
 export interface MethodInstance {
   readonly typeclass: TypeclassRef;
   readonly type: ts.Type;
   readonly result: ForArguments;
-  /** How near the instance is, or the one that the error is about. */
-  readonly place: Place;
+  /** How well the instance fits, or the one that the error is about. None is known by its type here. */
+  readonly match: Match | undefined;
 }
 
 /**
@@ -53,39 +63,106 @@ export function instanceForMethod(
   const { found, reference, ambiguous, failure } = result;
   const isRefused = failure && (!isOnlyMissing(failure) || isLater(failure));
   if (!found && !reference && !ambiguous && !isRefused) return undefined;
-  return { typeclass, type, result, place: found?.instance.place ?? placeOfFailure(failure) };
+  return { typeclass, type, result, match: matchOfResult(ctx, result) };
 }
 
-function placeOfFailure(failure: Failure | undefined): Place {
-  if (!failure) return 1;
-  const { why, steps } = failure;
-  const tied = why === "ambiguous" ? failure.candidates[0] : undefined;
-  return (steps.length > 0 ? steps[0].by : tied)?.place ?? 1;
+function matchOfResult(ctx: MacroContext, { found, failure }: ForArguments): Match | undefined {
+  if (found) return matchOf(found);
+  if (!failure) return undefined;
+  const [step] = failure.steps;
+  const sought = step?.sought ?? failure.sought;
+  const instance = step?.by ?? instanceOf(failure);
+  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: 3 });
+}
+
+/** The instance that `failure` is about. */
+function instanceOf(failure: Failure): PlacedInstance | undefined {
+  switch (failure.why) {
+    case "ambiguous":
+      return failure.candidates[0];
+    case "early":
+      return failure.by;
+    case "missing":
+      return failure.later;
+    default:
+      return undefined;
+  }
+}
+
+/** What one of several typeclasses gives for the method. */
+type FromTypeclass = Pick<MethodInstance, "typeclass" | "match"> &
+  Partial<Pick<MethodInstance, "result">>;
+
+/**
+ * Which of `all` the call of `method` is of, where several typeclasses have a method of that name:
+ * the best match, then the nearest, as for the instances of one typeclass ({@link bestOf}). Several
+ * where that doesn't settle it, which is an error.
+ */
+export function bestMethods<T extends FromTypeclass>(
+  ctx: MacroContext,
+  all: readonly T[],
+  method: string
+): readonly T[] {
+  const fitting = all.filter((one) => one.match);
+  if (fitting.length > 0) {
+    const best = bestOf(ctx, fitting, matchAmongTypeclasses);
+    return best.length > 1 ? withoutOverrides(ctx, best, method) : best;
+  }
+  // Instances that only a tag says the type of. Of errors about no instance, one is enough.
+  const loose = all.filter(({ result }) => result && hasMethodInstance({ result }));
+  return loose.length > 0 ? loose : all.slice(0, 1);
+}
+
+/** The `Eq` and the `Ord` that a type derives stand for its one declaration: they are two instances here. */
+function matchAmongTypeclasses({ typeclass, match }: FromTypeclass): Match {
+  const { identity } = match!;
+  const isDerived =
+    typeof identity === "object" &&
+    (ts.isClassLike(identity) ||
+      ts.isInterfaceDeclaration(identity) ||
+      ts.isTypeAliasDeclaration(identity) ||
+      ts.isEnumDeclaration(identity));
+  return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
 }
 
 /**
- * Of what several typeclasses with one method give, the nearest: a `Show` that the file declares
- * itself comes before std's, whose own instances fit nearly every type.
+ * A member that overrides an inherited one is the inherited method: the `combine` of a `Monoid`,
+ * which extends `Semigroup`. So of `tied`, the instance of the typeclass that declares it first is
+ * called, if all the others extend that one. By the declarations, not by a name.
  */
-export function nearestOf<T extends { readonly place: Place }>(found: readonly T[]): readonly T[] {
-  const nearest = Math.min(...found.map((f) => f.place));
-  return found.filter((f) => f.place === nearest);
+function withoutOverrides<T extends FromTypeclass>(
+  ctx: MacroContext,
+  tied: readonly T[],
+  method: string
+): readonly T[] {
+  const bases = new Map(tied.map((one) => [one, basesWith(ctx, one.typeclass, method)]));
+  const first = tied.find(
+    (one) =>
+      bases.get(one)!.length === 0 &&
+      tied.every(
+        (other) =>
+          other === one || bases.get(other)!.some((base) => sameTypeclassRef(base, one.typeclass))
+      )
+  );
+  return first ? [first] : tied;
+}
+
+/** What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`) and has `method` from. */
+function basesWith(ctx: MacroContext, { symbol }: TypeclassRef, method: string): TypeclassRef[] {
+  const { typeChecker: checker } = ctx;
+  if (!symbol) return [];
+  const type = checker.getDeclaredTypeOfSymbol(symbol);
+  if (!type.isClassOrInterface()) return [];
+  return checker.getBaseTypes(type).flatMap((base) => {
+    const [own] = checker.getTypeArguments(base as ts.TypeReference);
+    if (!own || own !== type.typeParameters?.[0] || !base.getProperty(method)) return [];
+    const typeclass = { name: base.symbol.name, symbol: base.symbol };
+    return [typeclass, ...basesWith(ctx, typeclass, method)];
+  });
 }
 
 function isLater(failure: Failure): boolean {
   return failure.why === "missing" && !!failure.later;
-}
-
-/** {@link instanceForMethod} for the first of the `typeclasses` that has the nearest one. */
-export function firstInstanceForMethod(
-  ctx: MacroContext,
-  typeclasses: readonly TypeclassRef[],
-  type: ts.Type,
-  at: ts.Node
-): MethodInstance | undefined {
-  return nearestOf(
-    typeclasses.flatMap((typeclass) => instanceForMethod(ctx, typeclass, type, at) ?? [])
-  )[0];
 }
 
 /** The value whose method is called. */
@@ -121,8 +198,8 @@ export function reportOnlyForWhole(
   at: ts.Node
 ): boolean {
   for (const typeclass of typeclasses) {
-    const { failure } = lookUpFor(ctx, typeclass, type, at, true);
-    if (!failure || !isOnlyForWhole(ctx, typeclass, type, at)) continue;
+    const failure = failureForPart(ctx, typeclass, type, at);
+    if (!failure) continue;
     reportMissing(ctx, at, { typeclass, type: failure.sought.type }, failure);
     return true;
   }
@@ -136,26 +213,95 @@ export function isOnlyForWhole(
   type: ts.Type,
   at: ts.Node
 ): boolean {
+  return failureForPart(ctx, typeclass, type, at) !== undefined;
+}
+
+/** That error: about `string` for an instance for `string | number`, about `"a"` for `"a" | "b"`. */
+function failureForPart(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  type: ts.Type,
+  at: ts.Node
+): Failure | undefined {
   const { failure } = lookUpFor(ctx, typeclass, type, at, true);
-  return (
-    !!failure &&
-    isOnlyMissing(failure) &&
-    instancesForWhole(ctx, failure.sought, at).length > 0
+  if (!failure || !isOnlyMissing(failure)) return undefined;
+  return [...askedFor(ctx, type).types]
+    .reverse()
+    .map((part) => ({ ...failure, sought: { ...failure.sought, type: part } }))
+    .find(({ sought }) => instancesForWhole(ctx, sought, at).length > 0);
+}
+
+/** The typeclasses that have the method of a call. */
+export interface MethodTypeclasses {
+  readonly typeclasses: readonly TypeclassRef[];
+  /** Those that only inherit it: for a type with an `Ord` and no `Eq`. */
+  readonly inheriting?: readonly TypeclassRef[];
+}
+
+/**
+ * The typeclasses whose `method` a call `x.m()` can be of: what the file's imports offer, and what
+ * is `active` in it. A method that is only active is never one of an array, a `Map` and the like.
+ */
+export function typeclassesOfMethod(
+  ctx: MacroContext,
+  method: string,
+  type: ts.Type,
+  offers: OfferedMethod | undefined,
+  active: Iterable<TypeclassRef>
+): MethodTypeclasses {
+  const own = isBuiltinMethodReceiver(type) ? [] : getMethodCandidates(ctx.program, active, method);
+  const all = [...(offers?.typeclasses ?? []), ...own.map((c) => c.typeclass)];
+  return { typeclasses: [...new TypeclassRefSet(all)], inheriting: offers?.inheriting };
+}
+
+/**
+ * What the call `at` of `method` on the receiver gets of the `typeclasses`: nothing, one, or
+ * several that fit equally well ({@link bestMethods}). Reports nothing.
+ */
+export function instancesForMethod(
+  ctx: MacroContext,
+  { typeclasses, inheriting = [] }: MethodTypeclasses,
+  receiver: Receiver,
+  method: string,
+  at: ts.Node
+): readonly MethodInstance[] {
+  for (const type of receiverTypes(ctx, receiver)) {
+    for (const some of [typeclasses, inheriting]) {
+      const all = some.flatMap((typeclass) => instanceForMethod(ctx, typeclass, type, at) ?? []);
+      if (all.length > 0) return bestMethods(ctx, all, method);
+    }
+  }
+  return [];
+}
+
+/** The error for a call of `method` that several instances fit equally well, with how to choose one. */
+export function reportAmbiguousMethod(
+  ctx: MacroContext,
+  at: ts.Node,
+  method: string,
+  type: ts.Type,
+  /** By the typeclass, how to write the instance, if it can be written. */
+  tied: readonly { readonly typeclass: TypeclassRef; readonly name: string | undefined }[],
+  /** `extend` looks at every typeclass of the program, whatever the file imports. */
+  isExtend: boolean
+): void {
+  const { typeChecker: checker } = ctx;
+  const typeText = checker.typeToString(checker.getBaseTypeOfLiteralType(type));
+  const typeclasses = listed([...new Set(tied.map((t) => t.typeclass.name))]);
+  const calls = tied.flatMap(({ name }) => (name ? [`${name}.${method}(...)`] : []));
+  const last = isExtend ? [] : ["import only one of them"];
+  const ways = [...(calls.length > 0 ? [calls.join(" or ")] : []), ...last];
+  ctx.reportError(
+    at,
+    `Ambiguous method '${method}' for type '${typeText}': the instances ` +
+      `of ${typeclasses} fit equally well. Call the one that you mean: ${ways.join(", or ")}.`
   );
 }
 
-/** What `x.m()` calls where an import offers the method. */
-export function offeredInstance(
-  ctx: MacroContext,
-  { typeclasses }: OfferedMethod,
-  receiver: Receiver,
-  at: ts.Node
-): MethodInstance | undefined {
-  for (const type of receiverTypes(ctx, receiver)) {
-    const found = firstInstanceForMethod(ctx, typeclasses, type, at);
-    if (found) return found;
-  }
-  return undefined;
+/** How to write the instance: `eqMoney`, `Money.Eq` or `eqSet(eqMoney)`. */
+export function writtenInstance({ result }: MethodInstance): string | undefined {
+  const { found, whole } = result;
+  return found ? foundText(found) : (whole?.localName ?? whole?.exportName);
 }
 
 function lookUpFor(
@@ -182,34 +328,36 @@ export function constantOf({ result }: MethodInstance): ResolvedInstance | undef
 }
 
 /** Is there an instance, and not only an error that says why there is none? */
-export function hasMethodInstance({ result }: MethodInstance): boolean {
+export function hasMethodInstance({ result }: Pick<MethodInstance, "result">): boolean {
   return !!result.found || !!result.reference;
 }
 
 /**
- * The constant that `x.m()` calls where an import offers the method. Undefined for an instance that
- * a function makes, and for an error.
+ * The constant that the call `at` of `method` is of. Undefined for an instance that a function
+ * makes, and for an error.
  */
-export function constantOffered(
+export function constantForMethod(
   ctx: MacroContext,
-  offers: OfferedMethod,
+  typeclasses: MethodTypeclasses,
   receiver: Receiver,
+  method: string,
   at: ts.Node
 ): ResolvedInstance | undefined {
-  const instance = offeredInstance(ctx, offers, receiver, at);
-  return instance && constantOf(instance);
+  const [instance, another] = instancesForMethod(ctx, typeclasses, receiver, method, at);
+  return instance && !another ? constantOf(instance) : undefined;
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** TS9054 at `at`, for a call of a method that is written with its {@link constantOffered}. */
-export function reportOfferedChange(
+/** TS9054 at `at`, for a call of `method` that is written with its {@link constantForMethod}. */
+export function reportMethodChange(
   ctx: MacroContext,
-  offers: OfferedMethod,
+  typeclasses: MethodTypeclasses,
   receiver: Receiver,
+  method: string,
   at: ts.Node,
   previous: PreviousMethod
 ): void {
-  const instance = offeredInstance(ctx, offers, receiver, at);
+  const [instance] = instancesForMethod(ctx, typeclasses, receiver, method, at);
   if (instance) reportChange(ctx, instance, at, instance.result, [], previous);
 }
 

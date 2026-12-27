@@ -403,7 +403,7 @@ export function failureText(
  */
 export function forWholeNotes(ctx: MacroContext, sought: InstanceType): string[] {
   const { typeChecker: checker } = ctx;
-  const part = checker.typeToString(checker.getBaseTypeOfLiteralType(sought.type));
+  const part = checker.typeToString(sought.type);
   return instancesForWhole(ctx, sought).map((whole) => {
     const all = checker.typeToString(whole.resolved.forType);
     return `${nameOf(whole)} (${placeOf(whole)}) is for ${all}, not for ${part} alone`;

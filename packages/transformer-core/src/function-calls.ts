@@ -39,7 +39,9 @@ import {
   askingContext,
   assignedType,
   chooseExtensionMatch,
-  constantOffered,
+  activatedMethodTypeclasses,
+  constantForMethod,
+  typeclassesOfMethod,
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
@@ -502,7 +504,7 @@ class CallSearch {
       return undefined;
     const { qualifier, offers } = ext;
     if (offers) {
-      const root = this.nameOffered(offers, { type, expression: receiver }, call.at);
+      const root = this.nameOffered(offers, { type, expression: receiver }, call);
       return root === undefined ? undefined : { root, member: call.method, offers };
     }
     return qualifier === undefined
@@ -515,9 +517,16 @@ class CallSearch {
    * another constant that is nearer. TypeScript then knows what the call gives. One that a function
    * makes, or that a `@derive` of the program does, is for the transformer to write.
    */
-  private nameOffered(offers: OfferedMethod, receiver: Receiver, at: ts.Node): string | undefined {
-    this.asking ??= askingContext(this.program, this.file);
-    const constant = constantOffered(this.asking, offers, receiver, at);
+  private nameOffered(
+    offers: OfferedMethod,
+    receiver: Receiver,
+    { method, at }: ExtensionCallSite
+  ): string | undefined {
+    const { program, file } = this;
+    const ctx = (this.asking ??= askingContext(program, file));
+    const active = activatedMethodTypeclasses(program, file);
+    const typeclasses = typeclassesOfMethod(ctx, method, receiver.type, offers, active);
+    const constant = constantForMethod(ctx, typeclasses, receiver, method, at);
     if (!constant) return undefined;
     const { source, localName, exportName, importSpecifier, typeOnlyImport } = constant;
     const isImport = source === "explicit-import" && localName && !typeOnlyImport;

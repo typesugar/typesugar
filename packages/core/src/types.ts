@@ -947,8 +947,10 @@ export interface StandaloneExtensionInfo {
 
 /** See {@link StandaloneExtensionInfo.offers}. */
 export interface OfferedMethod {
-  /** The typeclasses of the instance. */
+  /** The typeclasses that declare the method, of the instances of all such imports. */
   readonly typeclasses: readonly TypeclassRef[];
+  /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
+  readonly inheriting: readonly TypeclassRef[];
   /** The import that 0.5 called. */
   readonly imported?: {
     readonly exportName: string;

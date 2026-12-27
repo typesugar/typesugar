@@ -314,19 +314,23 @@ export {
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
+  bestMethods,
   constantOf,
-  constantOffered,
+  constantForMethod,
   hasMethodInstance,
   instanceForMethod,
+  instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  nearestOf,
-  offeredInstance,
   previousMethod,
   receiverTypes,
-  reportOfferedChange,
+  reportAmbiguousMethod,
+  reportMethodChange,
   reportOnlyForWhole,
+  typeclassesOfMethod,
+  writtenInstance,
   type MethodInstance,
+  type MethodTypeclasses,
   type Receiver,
 } from "./method-instance.js";
 export type { Place } from "./instance-lookup.js";
