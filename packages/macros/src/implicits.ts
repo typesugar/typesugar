@@ -605,6 +605,20 @@ export function implicitRequests(
     };
     return !!(actual.flags & Never) || !from.some(hasUnknown);
   };
+  /**
+   * The type that a value has for `parameter`, where `actual` is another type of the same shape: an instance
+   * for `Feet` that is in the call (deciding-instances.ts) can make TypeScript call a `Metres` that.
+   */
+  const ownType = (parameter: ts.Type, actual: ts.Type): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
+    const types = evidence(parameter).from.flatMap(({ declared, arg }) =>
+      declared === parameter ? [checker.getTypeAtLocation(arg)] : []
+    );
+    if (types.includes(actual)) return undefined;
+    return types.find(
+      (type) => checker.isTypeAssignableTo(type, actual) && checker.isTypeAssignableTo(actual, type)
+    );
+  };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
     const node = typeclassNodeOf(params[index], checker);
@@ -631,7 +645,9 @@ export function implicitRequests(
         const empty = said.empty && (fromEmpty || mentions(checker, type, Any | Unknown | Never));
         return { type, ...said, empty, fromEmpty };
       };
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) return wants(actual);
+      if (actual && !(actual.flags & ts.TypeFlags.Any)) {
+        return wants(ownType(parameter, actual) ?? actual);
+      }
       const given = explicit(parameter) ?? bound().get(parameter);
       if (given) return wants(given);
       // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
@@ -1157,7 +1173,10 @@ export function transformImplicitsCall(
   for (let i = providedArgs; i <= lastFilledIn; i++) {
     const given = written?.[i];
     if (!isFilledIn[i]) {
-      if (!written && isRequiredArgument(params[i], ctx.typeChecker)) return undefined;
+      const symbol = signature?.getParameters()[i];
+      if (!written && isRequiredArgument(ctx.typeChecker, callExpr, params[i], symbol)) {
+        return undefined;
+      }
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
