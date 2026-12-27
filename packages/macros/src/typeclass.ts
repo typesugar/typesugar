@@ -1676,8 +1676,7 @@ export const implAttribute = defineAttributeMacro({
       // A generic type-level function (`EitherF<E>`) is not the data type to
       // expand into: `EitherF<A>` is not `Either<?, A>` (turf case study,
       // round 2). It is a valid HKT argument; handle it as a `*F` name below.
-      const isTypeFunction = resolution?.isTypeFunction === true;
-      if (isTypeFunction) resolution = undefined;
+      if (resolution?.isTypeFunction) resolution = undefined;
       if (resolution) {
         // Auto-register the base type as an HKT expansion
         if (!registered) {
@@ -1702,7 +1701,7 @@ export const implAttribute = defineAttributeMacro({
       }
       // A type function that isn't named after its data type (`LookupF` for
       // `Option<A>`) is as valid; there is no data type to expand it into.
-      if (!resolution && (isTypeFunction || namesTypeFunction(ctx, resolvedBase))) {
+      if (!resolution && namesTypeFunction(ctx, resolvedBase)) {
         expandable = false;
       } else if (!resolution && !registered) {
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();

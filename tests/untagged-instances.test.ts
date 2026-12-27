@@ -126,14 +126,12 @@ interface Found {
   /** The typeclass and its argument, as the scanner reads them. */
   typeclass: string;
   argument: string;
-  /** Whether a file that has {@link imports} can write the argument. */
-  nameable: boolean;
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
-  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
-  imports: string[];
-  /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
+  /** Its `import type { … }` line. */
+  importLine: string;
+  /** The name in that line: sql exports its older `Meta` as `LegacyMeta`. */
   importedAs: string;
 }
 
@@ -200,21 +198,15 @@ function longTags({ program, files }: Sources): { id: string; answer: TagAgreeme
   );
 }
 
-/** Whether an annotation's argument is a namespace's type: `Eq<BigDecimal.BigDecimal>`. */
-function isQualified(annotation: ts.TypeNode): boolean {
-  const argument = ts.isTypeReferenceNode(annotation) && annotation.typeArguments?.[0];
-  return !!argument && ts.isTypeReferenceNode(argument) && ts.isQualifiedName(argument.typeName);
-}
-
 function instanceConstants({ program, files }: Sources): Found[] {
   const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
-  /** The name that the package `dir` exports `is` under. */
-  const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
+  /** The name that the package `dir` exports `type` under. */
+  const exportedName = (dir: string, type: ts.Symbol): string | undefined => {
     const index = program.getSourceFile(path.join(root, "packages", dir, "src/index.ts"));
     const module = index && checker.getSymbolAtLocation(index);
-    return (module ? checker.getExportsOfModule(module) : []).find((e) =>
-      is(e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e)
+    return (module ? checker.getExportsOfModule(module) : []).find(
+      (e) => (e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e) === type
     )?.name;
   };
 
@@ -231,30 +223,19 @@ function instanceConstants({ program, files }: Sources): Found[] {
         ) {
           return [];
         }
-        const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
-        const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const [argument] = forTypeString.split("<");
-        // fp has instances for type-system's `ArrayF`.
-        const owner = [from, "type-system"].find((dir) =>
-          exportedName(dir, ({ name }) => name === argument)
-        );
+        const home = relative(typeclassFile.fileName).split("/")[1];
+        const importedAs = exportedName(home, typeclass) ?? typeclassName;
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
           argument: forTypeString,
-          // Not the tag type of a do-notation instance, which isn't exported, nor a
-          // type of a library's namespace: `BigDecimal.BigDecimal`.
-          nameable: !argument.startsWith("_") && !isQualified(annotated),
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
           importedAs,
-          imports: [
-            `import type { ${importedAs} } from "@typesugar/${home}";`,
-            ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
-          ],
+          importLine: `import type { ${importedAs} } from "@typesugar/${home}";`,
         };
       })
   );
@@ -262,15 +243,13 @@ function instanceConstants({ program, files }: Sources): Found[] {
 
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
-  // What the file can't name is read off the constant.
-  const type = ({ name, importedAs, argument, nameable }: Found) =>
-    nameable
-      ? `${importedAs}<${argument}>`
-      : `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`;
+  // Read off the constant: some aren't exported, and others are in a library's namespace.
+  const type = ({ name, importedAs }: Found) =>
+    `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer T> ? T : never>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
-    ...new Set(constants.flatMap(({ imports }) => imports)),
+    ...new Set(constants.map(({ importLine }) => importLine)),
     ...constants.map((c, i) => `export const got${i} = summon<${type(c)}>();`),
   ].join("\n");
   const file = path.join(root, "tests/__summon.ts");

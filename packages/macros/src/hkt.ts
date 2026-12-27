@@ -155,24 +155,8 @@ function resolveTypeConstructorViaTypeCheckerUncached(
 ): TypeConstructorResolution | undefined {
   const checker = ctx.typeChecker;
   const { base, fixedArgs } = parseTypeConstructor(typeNameStr);
-  let symbol = checker.resolveName(base, ctx.sourceFile, ts.SymbolFlags.Type, false);
+  const symbol = typeNamed(ctx, base);
   if (!symbol) return undefined;
-
-  // An imported name (`import type { Option } from "./data/option.js"`)
-  // resolves to the import alias, whose only declaration is the
-  // ImportSpecifier — follow it to the real declaration.
-  if (symbol.flags & ts.SymbolFlags.Alias) {
-    try {
-      symbol = checker.getAliasedSymbol(symbol);
-    } catch (error) {
-      ctx.reportWarning(
-        ctx.sourceFile,
-        `typesugar could not resolve the import of '${base}' for @impl: the type checker ` +
-          `failed (${error}).`
-      );
-      return undefined;
-    }
-  }
 
   // Get the type and its declarations to find type parameters
   const declarations = symbol.getDeclarations();
@@ -194,41 +178,52 @@ function resolveTypeConstructorViaTypeCheckerUncached(
   const holeIndex = arity - 1; // Convention: hole is always the last param
   const holeName = typeParams[holeIndex].name.text;
 
-  let isTypeFunction = false;
-  try {
-    isTypeFunction = typeFunctionResult(checker.getDeclaredTypeOfSymbol(symbol)) !== undefined;
-  } catch (error) {
-    // Treated as a data type constructor, as before — said so (CLAUDE.md: a
-    // caught checker failure that degrades leaves a visible trace). Once per
-    // (program, name): the resolution is memoized.
-    isTypeFunction = false;
-    ctx.reportWarning(
-      ctx.sourceFile,
-      `typesugar treated '${base}' as a data type (not a type-level function) for @impl: ` +
-        `the type checker failed reading it (${error}).`
-    );
-  }
-
   return {
     baseType: base,
     fixedArgs,
     arity,
     holeName,
-    isTypeFunction,
+    isTypeFunction: isTypeFunction(ctx, symbol),
   };
 }
 
+/** The declaration that the type `name` has in this file, through an import. */
+function typeNamed(ctx: MacroContext, name: string): ts.Symbol | undefined {
+  const symbol = ctx.typeChecker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Type, false);
+  if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) return symbol;
+  try {
+    return ctx.typeChecker.getAliasedSymbol(symbol);
+  } catch (error) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `typesugar could not resolve the import of '${name}' for @impl: the type checker ` +
+        `failed (${error}).`
+    );
+    return undefined;
+  }
+}
+
+function isTypeFunction(ctx: MacroContext, symbol: ts.Symbol): boolean {
+  try {
+    const type = ctx.typeChecker.getDeclaredTypeOfSymbol(symbol);
+    return typeFunctionResult(type) !== undefined;
+  } catch (error) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `typesugar treated '${symbol.name}' as a data type (not a type-level function) for @impl: ` +
+        `the type checker failed reading it (${error}).`
+    );
+    return false;
+  }
+}
+
 /**
- * Whether `name` means a type-level function without parameters in this file:
+ * Whether `name` means a type-level function in this file, with type parameters or without:
  * `interface LookupF { __kind__: unknown; _: Option<this["__kind__"]> }`.
- * Decided by the declaration the file's scope gives, and its two members.
  */
 export function namesTypeFunction(ctx: MacroContext, name: string): boolean {
-  const checker = ctx.typeChecker;
-  let symbol = checker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Type, false);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  if (!symbol) return false;
-  return typeFunctionResult(checker.getDeclaredTypeOfSymbol(symbol)) !== undefined;
+  const symbol = typeNamed(ctx, name);
+  return !!symbol && isTypeFunction(ctx, symbol);
 }
 
 // ============================================================================
