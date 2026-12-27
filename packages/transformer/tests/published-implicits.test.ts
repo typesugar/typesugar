@@ -57,6 +57,7 @@ export const listed = [<A>(a: A, S: Show<A> = implicit()): string => S.show(a)] 
 type Auto<A> = Implicit<Show<A>>;
 export function brackets(S: (Implicit<Show<number>>) = implicit()): string { return S.show(1); }
 export function orNull(S: null | Implicit<Show<number>> = implicit()): string { return S!.show(1); }
+export function maybe(S: Show<number> | null = implicit()): string { return S === null ? "null" : S.show(1); }
 export function nullAt(S: Implicit<Show<number>> | null = implicit(), more = 1): string { return S === null ? "null" : S.show(more); }
 export function aliased<A>(a: A, S: Auto<A> = implicit()): string { return S.show(a); }
 export function orUndefined(S: Show<number> | undefined = implicit()): string { return S!.show(1); }
@@ -152,6 +153,19 @@ ${before}
 export function shown<A>(a: A, S: Show<A> = ${init}): string { return S.show(a); }`,
     });
     expect(lib).toContain('S?: import("@typesugar/macros").Implicit<Show<A>>');
+  });
+  it("keep the null of a type that has it", () => {
+    expect(dts).toContain('S?: import("typesugar").Implicit<Show<number> | null> | null');
+    expect(outOf("export const out = lib.maybe(null);")).toBe("null");
+  });
+  it("leave a parameter alone that has its type from where the function is", () => {
+    const { "lib.d.ts": lib } = declarationsOf({
+      "lib.ts": `import { implicit, type Implicit } from "typesugar";
+/** @typeclass */ export interface Show<A> { show(a: A): string }
+type Print = (a: number, S?: Implicit<Show<number>>) => string;
+export const print: Print = (a, S = implicit()) => S!.show(a);`,
+    });
+    expect(lib).toContain("print: Print");
   });
   it("stay as they are for a parameter that has the type already", () => {
     const { "lib.d.ts": lib } = declarationsOf({
