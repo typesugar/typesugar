@@ -244,7 +244,8 @@ In these places nothing says so, and a default that is left out throws when it r
 
 - `print.apply(…)`, `print.bind(…)()` and a tagged template;
 - what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
-- a method that is called by way of an interface which doesn't show `S`;
+- a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
+- a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
 - a function inside another value, or in an array that is spread (`[...[print]]`).
 
 ### Lists of Mixed Types {#mixed-lists}

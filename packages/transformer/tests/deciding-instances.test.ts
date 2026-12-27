@@ -941,6 +941,9 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
         ),
         // While another value has a variable in it, and says the type itself.
         "const xs = []; for (const n of nums) { xs.push({ at: xs.length, n }); xs.push({ at: n, n: next(ctx, new Box(xs[0]!.n)) }); } return kind(new Box(xs[1]!.n));",
+        "const xs = []; for (const n of nums) { xs.push({ at: xs.length, n }.n); xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!));",
+        "const xs = []; let v; for (const n of nums) { xs.push(n); v = next(ctx, new Box(xs[0]!)); xs.push(v as NonNullable<typeof v>); } return kind(new Box(xs[1]!));",
+        "let x; x = nums[0]!; for (const n of nums) ({ x = next(ctx, new Box(x)) } = n > 1 ? { x: n } : {}); return kind(new Box(x));",
         "const xs = []; let v; for (const n of nums) { xs.push({ v, n }); v = next(ctx, new Box(xs[0]!.n)); } return v === undefined ? 'num' : kind(new Box(v));",
         "const xs = [], ys = []; for (const n of nums) { xs.push(Math.max(n, ys.length).valueOf()); ys.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(ys[0]!));",
         "const xs = []; let v; for (const n of nums) { xs.push({ v: n }.v); xs.push(n + (v ? 1 : 0)); v = next(ctx, new Box(xs[0]!)); } return v === undefined ? 'num' : kind(new Box(v));",

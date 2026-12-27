@@ -1205,7 +1205,9 @@ class CallText {
   /** `next(x)` as `(next(x) as never)`, for the type `never`. */
   private writtenAs(value: ts.Expression, type: string): Change {
     // `{ x }` is `{ x: (x as never) }`.
-    const key = ts.isShorthandPropertyAssignment(value.parent) ? `${value.getText()}: ` : "";
+    const { parent } = value;
+    const isKey = ts.isShorthandPropertyAssignment(parent) && parent.name === value;
+    const key = isKey ? `${value.getText()}: ` : "";
     const [open, close] = isJavaScript(this.base)
       ? [`${key}/** @type {${type}} */ (`, ")"]
       : [`${key}(`, ` as ${type})`];

@@ -94,10 +94,14 @@ function allWithin<T extends ts.Node>(
   return found;
 }
 
-/** Calls `fn` for what is in `root`, but not in a function there: that doesn't change what a variable holds here. */
+/**
+ * Calls `fn` for what is in `root`, but not in a type, or in a function there: that doesn't change what a
+ * variable holds here.
+ */
 function forEachWithin(root: ts.Node, fn: (node: ts.Node) => void): void {
   forEachDescendant(root, (node) => {
-    if (node !== root && ts.isFunctionLike(node)) return false;
+    const isType = ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node);
+    if (node !== root && (isType || ts.isFunctionLike(node))) return false;
     fn(node);
   });
 }
@@ -157,11 +161,10 @@ export function ignoredValues(
         else {
           // Not all of it: `{ at: xs.indexOf(n), n }` can be what says the type of `n`.
           for (const name of namedIn(one, empty)) {
-            const reads = readsFrom(name, one);
-            const { isArray } = variables.get(name.text)!;
-            // What `xs[0]` and `xs.indexOf(n)` are is known then.
-            if (isArray && reads.length < 2) ignored.set(name, "never[]");
-            else ignore(reads.at(-1) ?? name);
+            const read = readFrom(name, one);
+            const isWholeArray = read === name && variables.get(name.text)!.isArray;
+            if (isWholeArray) ignored.set(name, "never[]");
+            else ignore(read);
           }
         }
       }
@@ -176,18 +179,18 @@ export function ignoredValues(
   return ignored;
 }
 
-/** What in `whole` reads from `node`, from the inside: `node.a` and `f(node.a).b()` in `[f(node.a).b()]`. */
-function readsFrom(node: ts.Expression, whole: ts.Expression): readonly ts.Expression[] {
-  const reads: ts.Expression[] = [];
+/** All that `whole` reads from `node`: `f(node.a).b()` in `[f(node.a).b()]`, and `node` where that is all. */
+function readFrom(node: ts.Expression, whole: ts.Expression): ts.Expression {
+  let read = node;
   for (let at: ts.Node = node; at !== whole; at = at.parent) {
     const { parent } = at;
-    const isMember = ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent);
-    if ((!isMember && !ts.isCallExpression(parent)) || parent.expression !== at) continue;
-    // A method and its call are one.
-    if (!isMember && reads.at(-1) === at) reads.pop();
-    reads.push(parent);
+    const isRead =
+      ts.isPropertyAccessExpression(parent) ||
+      ts.isElementAccessExpression(parent) ||
+      ts.isCallExpression(parent);
+    if (isRead && parent.expression === at) read = parent;
   }
-  return reads;
+  return read;
 }
 
 function hasOneOf(value: ts.Expression, calls: ReadonlySet<ts.Expression>): boolean {
@@ -198,14 +201,17 @@ function hasOneOf(value: ts.Expression, calls: ReadonlySet<ts.Expression>): bool
   return isIn;
 }
 
-/** Where `value` uses the variables `names`. Not for `xs.length`: for TypeScript that says nothing of what is in `xs`. */
+/** Where `value` reads the variables `names`. Not `xs.length`, which says nothing of what is in `xs`. */
 function namedIn(value: ts.Expression, names: ReadonlySet<string>): readonly ts.Identifier[] {
   const found: ts.Identifier[] = [];
   forEachWithin(value, (node) => {
     if (!ts.isIdentifier(node) || !names.has(node.text) || isNameOf(node, node.parent)) return;
-    const isLength =
-      ts.isPropertyAccessExpression(node.parent) && node.parent.name.text === "length";
-    if (!isLength) found.push(node);
+    const { parent } = node;
+    if (ts.isPropertyAccessExpression(parent) && parent.name.text === "length") return;
+    const isAssigned = ts.findAncestor(node, (n) =>
+      n === value.parent ? "quit" : assignmentTargets(n).includes(node)
+    );
+    if (!isAssigned) found.push(node);
   });
   return found;
 }
