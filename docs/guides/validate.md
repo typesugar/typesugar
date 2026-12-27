@@ -66,7 +66,7 @@ try {
 } catch (e) {
   if (!(e instanceof ValidationFailedError)) throw e;
   console.error(e.message); // Validation failed: $.age: expected number
-  console.error(e.errors); // [{ path: "$.age", message: "expected number" }]
+  console.error(e.errors); // [{ path: ["age"], message: "expected number" }]
 }
 ```
 
@@ -79,7 +79,8 @@ typia use). Use it in files that also import `@typesugar/testing`'s `assert`; se
 Collect all validation errors instead of failing fast:
 
 ```typescript
-import { validate } from "@typesugar/validate";
+import { type List, isValid } from "@typesugar/fp";
+import { type ValidationError, formatPath, validate } from "@typesugar/validate";
 
 const validateUser = validate<User>();
 
@@ -91,17 +92,18 @@ const result = validateUser(data);
 if (isValid(result)) {
   console.log("Valid user:", result.value.name);
 } else {
-  // every failing path is reported, e.g. { path: "$.age", message: "expected number" }
+  // every problem is reported, e.g. { path: ["age"], message: "expected number" }
   for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) {
-    console.error(e.head.path, e.head.message);
+    console.error(formatPath(e.head.path), e.head.message); // $.age expected number
   }
 }
 ```
 
-In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `$.amount.cents`. A type combined only with `null` or `undefined` reports its own errors. For any other union, or an unknown tag, one error names the whole union.
+In a union whose members have a tag, a required property with different literal values in each, the errors come from the member the tag selects: `{ kind: "paid", amount: { cents: "1" } }` is reported at `["amount", "cents"]`. A type combined only with `null` or `undefined` reports its own errors. For any other union, or an unknown tag, one error names the whole union.
 
-(`isValid` and `List` come from `@typesugar/fp`. `Validated` values are plain
-data — there is no `.fold` method.)
+A `path` is an array of keys, empty for the checked value itself. `formatPath` writes it as text: `["tags", 1]` is `$.tags[1]`. Don't put the array itself in a template string: `${e.path}` gives `tags,1`.
+
+(`Validated` values are plain data — there is no `.fold` method.)
 
 ### Checking a Value Directly
 
@@ -120,6 +122,32 @@ const result = validate<User>(data); // ValidatedNel<ValidationError, User>
 ```
 
 Passing more than one argument is a compile-time error.
+
+## Routers and Form Libraries
+
+`validate<T>()` gives a function that is also a [Standard Schema](https://standardschema.dev), the interface that Zod, Valibot and ArkType schemas have. So a library that accepts those accepts it too. In Hono:
+
+```typescript
+import { Hono } from "hono";
+import { sValidator } from "@hono/standard-validator";
+import { validate } from "@typesugar/validate";
+
+const app = new Hono().post("/users", sValidator("json", validate<User>()), (c) => {
+  const user = c.req.valid("json"); // User
+  return c.text(user.name);
+});
+```
+
+In TanStack Form, each error appears at its field:
+
+```typescript
+const form = useForm({
+  defaultValues: { name: "", age: 0 },
+  validators: { onChange: validate<User>() },
+});
+```
+
+The schema's input and output types are both `T`, because a check doesn't change the value. `is<T>()` and `assert<T>()` aren't Standard Schemas: one gives no errors, the other throws them.
 
 ## Using validate and testing together
 
@@ -196,7 +224,7 @@ const user = nativeSchema.parse(isUser, data);
 const result = nativeSchema.safeParse(isUser, data);
 ```
 
-A type guard only answers yes or no, so an invalid value gives one error, `{ path: "$", message: "Validation failed" }`. Use `validate<T>()` to get an error for each problem.
+A type guard only answers yes or no, so an invalid value gives one error, `{ path: [], message: "Validation failed" }`. Use `validate<T>()` to get an error for each problem.
 
 ### Library-Agnostic Validation
 
@@ -261,7 +289,7 @@ const mySchema = makeSchema<MySchemaF>(
     try {
       return Valid(schema.parse(data));
     } catch (e) {
-      return invalidNel({ path: "$", message: String(e) });
+      return invalidNel({ path: [], message: String(e) });
     }
   }
 );
@@ -274,7 +302,7 @@ const myNativeSchema = makeNativeSchema(
   },
   (validator, data) => {
     if (validator(data)) return Valid(data);
-    return invalidNel({ path: "$", message: "Validation failed" });
+    return invalidNel({ path: [], message: "Validation failed" });
   }
 );
 ```
@@ -313,12 +341,12 @@ method bodies to inline. `typesugar expand` says so at the call
 
 ### Macros
 
-| Macro             | Description                                                                     |
-| ----------------- | ------------------------------------------------------------------------------- |
-| `is<T>()`         | Generate a type guard `(x: unknown) => x is T`                                  |
-| `assert<T>()`     | Generate an assertion `(x: unknown) => T` that throws a `ValidationFailedError` |
-| `assertType<T>()` | Alias of `assert<T>()`                                                          |
-| `validate<T>()`   | Generate a validator returning `ValidatedNel<ValidationError, T>`               |
+| Macro             | Description                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------- |
+| `is<T>()`         | Generate a type guard `(x: unknown) => x is T`                                                     |
+| `assert<T>()`     | Generate an assertion `(x: unknown) => T` that throws a `ValidationFailedError`                    |
+| `assertType<T>()` | Alias of `assert<T>()`                                                                             |
+| `validate<T>()`   | Generate a validator returning `ValidatedNel<ValidationError, T>`, which is also a Standard Schema |
 
 Each macro also takes the value to check as its one argument: `is<T>(x)` returns
 a boolean that narrows `x`, `assert<T>(x)` and `assertType<T>(x)` return `x` typed
@@ -326,18 +354,20 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ### Types
 
-| Type                    | Description                                                |
-| ----------------------- | ---------------------------------------------------------- |
-| `Schema<F>`             | Typeclass for validation libraries                         |
-| `NativeSchema`          | Specialized Schema for native validators                   |
-| `Validator<A>`          | Type guard function `(x: unknown) => x is A`               |
-| `ValidationError`       | Error with `path` and `message` fields                     |
-| `ValidationFailedError` | Thrown by `assert<T>()`; `errors` is a `ValidationError[]` |
+| Type                    | Description                                                  |
+| ----------------------- | ------------------------------------------------------------ |
+| `Schema<F>`             | Typeclass for validation libraries                           |
+| `NativeSchema`          | Specialized Schema for native validators                     |
+| `Validator<A>`          | Type guard function `(x: unknown) => x is A`                 |
+| `ValidationError`       | A problem: `path`, an array of keys, and `message`           |
+| `StandardValidator<A>`  | What `validate<A>()` gives: a function and a Standard Schema |
+| `ValidationFailedError` | Thrown by `assert<T>()`; `errors` is a `ValidationError[]`   |
 
 ### Functions
 
 | Function                                                                                  | Description                                     |
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `formatPath(path)`                                                                        | A path as text: `$.tags[1]`                     |
 | `nativeSchema`                                                                            | Pre-built Schema instance for native validators |
 | `makeSchema<F>(parse, safeParse)`                                                         | Create a Schema instance                        |
 | `makeNativeSchema(parse, safeParse)`                                                      | Create a NativeSchema instance                  |

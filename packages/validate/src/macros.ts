@@ -1126,14 +1126,20 @@ function tupleInfo(g: Gen, ref: ts.TypeReference): TupleShape | { why: string } 
 // Error-reporting layer
 // ============================================================================
 
-function errorPush(f: ts.NodeFactory, pathExpr: ts.Expression, message: string): ts.Statement {
+/** The keys that lead to a value, as the elements of an array literal. */
+type Path = readonly ts.Expression[];
+
+function errorPush(f: ts.NodeFactory, path: Path, message: string): ts.Statement {
   return f.createExpressionStatement(
     f.createCallExpression(
       f.createPropertyAccessExpression(f.createIdentifier("errors"), "push"),
       undefined,
       [
         f.createObjectLiteralExpression([
-          f.createPropertyAssignment(f.createIdentifier("path"), pathExpr),
+          f.createPropertyAssignment(
+            f.createIdentifier("path"),
+            f.createArrayLiteralExpression(path)
+          ),
           f.createPropertyAssignment(f.createIdentifier("message"), f.createStringLiteral(message)),
         ]),
       ]
@@ -1141,19 +1147,11 @@ function errorPush(f: ts.NodeFactory, pathExpr: ts.Expression, message: string):
   );
 }
 
-function appendPath(
-  f: ts.NodeFactory,
-  pathExpr: ts.Expression,
-  suffix: ts.Expression
-): ts.Expression {
-  return f.createBinaryExpression(pathExpr, ts.SyntaxKind.PlusToken, suffix);
-}
-
 function predCheck(
   g: Gen,
   type: ts.Type,
   x: ts.Expression,
-  pathExpr: ts.Expression,
+  path: Path,
   label: string,
   optional = false
 ): ts.Statement[] {
@@ -1162,7 +1160,7 @@ function predCheck(
   if (p.kind === ts.SyntaxKind.TrueKeyword) return [];
   const kind = classify(g, type, optional);
   const message = kind.k === "typeof" ? `expected ${kind.tag}` : `expected ${typeStr(g, type)}`;
-  return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, pathExpr, message)], true))];
+  return [f.createIfStatement(not(f, p), f.createBlock([errorPush(f, path, message)], true))];
 }
 
 /** A call to the function that holds the checks of a type in `g.shared`. */
@@ -1170,8 +1168,8 @@ function hoistedChecks(
   g: Gen,
   type: ts.Type,
   x: ts.Expression,
-  pathExpr: ts.Expression,
-  body: (v: ts.Identifier, path: ts.Identifier) => ts.Statement[]
+  path: Path,
+  body: (v: ts.Identifier, path: Path) => ts.Statement[]
 ): ts.Statement[] {
   const f = g.ctx.factory;
   let name = g.checkHelpers.get(type);
@@ -1180,7 +1178,7 @@ function hoistedChecks(
     // Registered before the body is built, which may refer to it.
     g.checkHelpers.set(type, name);
     const v = f.createUniqueName("v");
-    const path = f.createUniqueName("path");
+    const parent = f.createUniqueName("path");
     g.helpers.push(
       f.createFunctionDeclaration(
         undefined,
@@ -1189,17 +1187,21 @@ function hoistedChecks(
         undefined,
         [
           helperParam(f, v, f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)),
-          helperParam(f, path, f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)),
+          helperParam(f, parent, keysType(f)),
           helperParam(f, f.createIdentifier("errors"), errorsType(f)),
         ],
         f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-        f.createBlock(body(v, path), true)
+        f.createBlock(body(v, [f.createSpreadElement(parent)]), true)
       )
     );
   }
   return [
     f.createExpressionStatement(
-      f.createCallExpression(name, undefined, [x, pathExpr, f.createIdentifier("errors")])
+      f.createCallExpression(name, undefined, [
+        x,
+        f.createArrayLiteralExpression(path),
+        f.createIdentifier("errors"),
+      ])
     ),
   ];
 }
@@ -1264,15 +1266,14 @@ function taggedChecks(
   type: ts.Type,
   tag: UnionTag,
   x: ts.Expression,
-  pathExpr: ts.Expression,
+  path: Path,
   label: string
 ): ts.Statement[] {
   const f = g.ctx.factory;
-  const noMatch = () =>
-    f.createBlock([errorPush(f, pathExpr, `expected ${typeStr(g, type)}`)], true);
+  const noMatch = () => f.createBlock([errorPush(f, path, `expected ${typeStr(g, type)}`)], true);
   const select = tag.members.reduceRight<ts.Statement>((otherwise, member) => {
     const matches = member.values.map((v) => strictEq(f, memberAccess(g, x, tag.name), v));
-    const details = checks(g, member.type, x, pathExpr, label);
+    const details = checks(g, member.type, x, path, label);
     return f.createIfStatement(or(f, matches), f.createBlock(details, true), otherwise);
   }, noMatch());
   return [f.createIfStatement(not(f, isObjectExpr(f, x)), noMatch(), select)];
@@ -1282,7 +1283,7 @@ function checks(
   g: Gen,
   type: ts.Type,
   x: ts.Expression,
-  pathExpr: ts.Expression,
+  path: Path,
   label: string,
   optional = false
 ): ts.Statement[] {
@@ -1295,34 +1296,31 @@ function checks(
     const rest = nonNullish(kind.members);
     const nullish = kind.members.filter((m) => !rest.includes(m));
     if (rest.length === 1 && nullish.length === 0) {
-      return checks(g, rest[0], x, pathExpr, label);
+      return checks(g, rest[0], x, path, label);
     }
     let details: ts.Statement[] | undefined;
     if (rest.length === 1 && isStructural(classify(g, rest[0]))) {
-      details = checks(g, rest[0], x, pathExpr, label);
+      details = checks(g, rest[0], x, path, label);
     } else {
       const tag = findTag(g, rest);
       if (tag) {
-        const tagged = (v: ts.Expression, path: ts.Expression) =>
-          taggedChecks(g, type, tag, v, path, label);
-        details = g.shared.has(type)
-          ? hoistedChecks(g, type, x, pathExpr, tagged)
-          : tagged(x, pathExpr);
+        const tagged = (v: ts.Expression, path: Path) => taggedChecks(g, type, tag, v, path, label);
+        details = g.shared.has(type) ? hoistedChecks(g, type, x, path, tagged) : tagged(x, path);
       }
     }
-    if (!details) return predCheck(g, type, x, pathExpr, label, optional);
+    if (!details) return predCheck(g, type, x, path, label, optional);
     if (nullish.length === 0) return details;
     const absent = nullish.map((n) => pred(g, n, x, label));
     return [f.createIfStatement(not(f, or(f, absent)), f.createBlock(details, true))];
   }
 
   if (!isStructural(kind) || kind.k === "collection" || g.tooDeep || g.depth > MAX_DEPTH) {
-    return predCheck(g, type, x, pathExpr, label, optional);
+    return predCheck(g, type, x, path, label, optional);
   }
   g.depth++;
   try {
-    if (!g.shared.has(type)) return structuralChecks(g, type, kind, x, pathExpr, label);
-    return hoistedChecks(g, type, x, pathExpr, (v, path) =>
+    if (!g.shared.has(type)) return structuralChecks(g, type, kind, x, path, label);
+    return hoistedChecks(g, type, x, path, (v, path) =>
       structuralChecks(g, type, kind, v, path, label)
     );
   } finally {
@@ -1335,7 +1333,7 @@ function structuralChecks(
   type: ts.Type,
   kind: Exclude<StructuralKind, { k: "collection" }>,
   x: ts.Expression,
-  pathExpr: ts.Expression,
+  path: Path,
   label: string
 ): ts.Statement[] {
   const f = g.ctx.factory;
@@ -1345,15 +1343,7 @@ function structuralChecks(
       g,
       kind.elem,
       f.createElementAccessExpression(asArray(f, x), i),
-      appendPath(
-        f,
-        pathExpr,
-        f.createBinaryExpression(
-          f.createStringLiteral("["),
-          ts.SyntaxKind.PlusToken,
-          f.createBinaryExpression(i, ts.SyntaxKind.PlusToken, f.createStringLiteral("]"))
-        )
-      ),
+      [...path, i],
       label + "[]"
     );
     const elseBlock =
@@ -1380,7 +1370,7 @@ function structuralChecks(
     return [
       f.createIfStatement(
         not(f, isArrayExpr(g, x)),
-        f.createBlock([errorPush(f, pathExpr, "expected array")], true),
+        f.createBlock([errorPush(f, path, "expected array")], true),
         elseBlock
       ),
     ];
@@ -1389,7 +1379,7 @@ function structuralChecks(
   if (kind.k === "tuple") {
     const t = tupleInfo(g, kind.ref);
     if ("why" in t) {
-      return predCheck(g, type, x, pathExpr, label);
+      return predCheck(g, type, x, path, label);
     }
     const shape: ts.Expression[] = [
       isArrayExpr(g, x),
@@ -1415,7 +1405,7 @@ function structuralChecks(
         g,
         el.type,
         ex,
-        appendPath(f, pathExpr, f.createStringLiteral(`[${idx}]`)),
+        [...path, f.createNumericLiteral(idx)],
         `${label}[${idx}]`,
         el.optional
       );
@@ -1441,7 +1431,7 @@ function structuralChecks(
         f.createIfStatement(
           not(f, restPred),
           f.createBlock(
-            [errorPush(f, pathExpr, `expected rest elements of ${typeStr(g, restType)}`)],
+            [errorPush(f, path, `expected rest elements of ${typeStr(g, restType)}`)],
             true
           )
         )
@@ -1450,7 +1440,7 @@ function structuralChecks(
     return [
       f.createIfStatement(
         not(f, and(f, shape)),
-        f.createBlock([errorPush(f, pathExpr, `expected ${typeStr(g, type)}`)], true),
+        f.createBlock([errorPush(f, path, `expected ${typeStr(g, type)}`)], true),
         inner.length > 0 ? f.createBlock(inner, true) : undefined
       ),
     ];
@@ -1467,7 +1457,7 @@ function structuralChecks(
       g,
       propType,
       acc,
-      appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name))),
+      [...path, f.createStringLiteral(prop.name)],
       label + memberLabel(prop.name),
       mayBeAbsent(type, prop)
     );
@@ -1478,7 +1468,7 @@ function structuralChecks(
         ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
         : c;
     if (needsKeyTest(g, prop, propType)) {
-      const propPath = appendPath(f, pathExpr, f.createStringLiteral(memberLabel(prop.name)));
+      const propPath = [...path, f.createStringLiteral(prop.name)];
       inner.push(
         f.createIfStatement(
           not(f, hasKey(g, source, prop.name)),
@@ -1493,23 +1483,7 @@ function structuralChecks(
   const indexes = indexChecks(g, type);
   if (indexes.length > 0) {
     const k = f.createUniqueName("k");
-    const keyPath = appendPath(
-      f,
-      pathExpr,
-      f.createBinaryExpression(
-        f.createStringLiteral("["),
-        ts.SyntaxKind.PlusToken,
-        f.createBinaryExpression(
-          f.createCallExpression(
-            f.createPropertyAccessExpression(globalRef(g, "JSON"), "stringify"),
-            undefined,
-            [k]
-          ),
-          ts.SyntaxKind.PlusToken,
-          f.createStringLiteral("]")
-        )
-      )
-    );
+    const keyPath = [...path, k];
     const perKey = indexes.flatMap(({ type: valueType, covers }) => {
       const member = f.createElementAccessExpression(asRecord(g, source), k);
       const c = checks(g, valueType, member, keyPath, label + "[key]");
@@ -1530,7 +1504,7 @@ function structuralChecks(
     f.createIfStatement(
       not(f, containerExpr(g, type, kind, x)),
       f.createBlock(
-        [errorPush(f, pathExpr, kind.callable ? "expected function" : "expected object")],
+        [errorPush(f, path, kind.callable ? "expected function" : "expected object")],
         true
       ),
       inner.length > 0 ? f.createBlock(inner, true) : undefined
@@ -1579,19 +1553,31 @@ function valueParam(f: ts.NodeFactory): ts.ParameterDeclaration {
   );
 }
 
-/** `{ path: string; message: string }[]` */
-function errorsType(f: ts.NodeFactory): ts.TypeNode {
-  const field = (name: string) =>
-    f.createPropertySignature(
-      undefined,
-      name,
-      undefined,
-      f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)
-    );
-  return f.createArrayTypeNode(f.createTypeLiteralNode([field("path"), field("message")]));
+/** `(string | number)[]`. Not `PropertyKey[]`: a file can have its own type of that name. */
+function keysType(f: ts.NodeFactory): ts.TypeNode {
+  return f.createArrayTypeNode(
+    f.createParenthesizedType(
+      f.createUnionTypeNode([
+        f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
+        f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword),
+      ])
+    )
+  );
 }
 
-/** `const errors: { path: string; message: string }[] = [];` */
+/** `{ path: (string | number)[]; message: string }[]` */
+function errorsType(f: ts.NodeFactory): ts.TypeNode {
+  const field = (name: string, type: ts.TypeNode) =>
+    f.createPropertySignature(undefined, name, undefined, type);
+  return f.createArrayTypeNode(
+    f.createTypeLiteralNode([
+      field("path", keysType(f)),
+      field("message", f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)),
+    ])
+  );
+}
+
+/** `const errors: { path: (string | number)[]; message: string }[] = [];` */
 function errorsDecl(f: ts.NodeFactory): ts.Statement {
   return f.createVariableStatement(
     undefined,
@@ -1643,7 +1629,7 @@ function topPred(g: Gen, typeNode: ts.TypeNode, type: ts.Type, x: ts.Expression)
 /** Top-level checks, honouring nullish alternatives lost without strictNullChecks. */
 function topChecks(g: Gen, typeNode: ts.TypeNode, type: ts.Type, x: ts.Expression): ts.Statement[] {
   const f = g.ctx.factory;
-  const c = checks(g, type, x, f.createStringLiteral("$"), "$");
+  const c = checks(g, type, x, [], "$");
   const skip = declaredNullish(g, typeNode).map((v) => strictEq(f, x, v));
   return skip.length > 0 && c.length > 0
     ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
@@ -1782,7 +1768,16 @@ export const validateMacro = defineExpressionMacro({
         true
       )
     );
-    return applyToArgument(ctx, withHelpers(g, arrow), args);
+    const check = withHelpers(g, arrow);
+    if (args.length > 0) return applyToArgument(ctx, check, args);
+    // The function itself can be handed to whatever takes a Standard Schema. The type is written
+    // out: inferred from the function it is `T | undefined`, as `Invalid` has `value?: undefined`.
+    const standard = f.createCallExpression(
+      ctx.ensureImport("asStandard", VALIDATE_MODULE),
+      [target.typeNode],
+      [check]
+    );
+    return applyToArgument(ctx, ctx.markPure(standard), args);
   },
 });
 

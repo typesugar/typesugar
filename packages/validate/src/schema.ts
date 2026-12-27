@@ -134,7 +134,7 @@ export const nativeSchema: NativeSchema = {
     if (validator(data)) {
       return Valid(data);
     }
-    return invalidNel({ path: "$", message: "Validation failed" });
+    return invalidNel({ path: [], message: "Validation failed" });
   },
 };
 

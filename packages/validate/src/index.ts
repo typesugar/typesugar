@@ -47,13 +47,10 @@ export function assertType(..._args: unknown[]): unknown {
 }
 
 /**
- * `validate<T>()` returns a validator producing
- * `ValidatedNel<ValidationError, T>`; `validate<T>(value)` validates `value`
- * immediately.
+ * `validate<T>()` returns a validator producing `ValidatedNel<ValidationError, T>`,
+ * which is also a Standard Schema; `validate<T>(value)` validates `value` immediately.
  */
-export function validate<T>(): (
-  value: unknown
-) => import("@typesugar/fp").ValidatedNel<import("./types").ValidationError, T>;
+export function validate<T>(): import("./standard").StandardValidator<T>;
 export function validate<T>(
   value: unknown
 ): import("@typesugar/fp").ValidatedNel<import("./types").ValidationError, T>;
@@ -63,4 +60,5 @@ export function validate(..._args: unknown[]): unknown {
 
 export * from "./types";
 export * from "./errors";
+export * from "./standard";
 export * from "./schema";
