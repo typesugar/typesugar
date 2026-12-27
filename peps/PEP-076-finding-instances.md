@@ -137,7 +137,7 @@ nodeList(links, linksGraph);
 4. TypeScript infers and checks. The types of `const nodes = …` are right here and in every file that imports `nodes`. A call that only gets its type now (`nodeList(load())`, `const a = nodeList(g); has(h, a[0])`) is looked at in another round.
 5. The transformer drops the written argument, and fills in all implicit parameters as before, now with the right types. **The output is what it is today.**
 
-A type parameter with a default counts as open too: for `get<A, B = null>(a: A, on: Reads<A, B> = implicit())`, an instance `Reads<Dog, string>` says that `B` is `string`.
+A type parameter with a default counts as open too: for `get<A, B = null>(a: A, on: Reads<A, B> = implicit())`, an instance `Reads<Dog, string>` says that `B` is `string`. An instance for the default's own type, `Reads<Dog, null>`, comes first.
 
 Positions in errors and source maps still point at your code. A plain `undefined` stands in for a parameter that isn't decided this way: `repeats(links, linksGraph)` needs none, and `late(g, undefined, linksGraph)` has one for an `Eq<N>` that comes first and is found in step 5.
 
