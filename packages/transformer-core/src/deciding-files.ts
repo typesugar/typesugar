@@ -9,7 +9,7 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant } from "@typesugar/core";
+import { declaresForOthers, forEachDescendant } from "@typesugar/core";
 import { takesDecidingInstance } from "@typesugar/macros";
 import { importedFile, importsOf } from "./module-imports.js";
 
@@ -40,7 +40,7 @@ let rounds = 0;
 
 function findFiles(program: ts.Program): FilesThatMayAsk {
   const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
-  const globals = files.filter(declaresGlobally);
+  const globals = files.filter(declaresForOthers);
   const imports = new Map(files.map((file) => [file, importedFiles(program, file)]));
   const importers = new Map<ts.SourceFile, ts.SourceFile[]>(files.map((file) => [file, []]));
   imports.forEach((all, file) => all.forEach((imported) => importers.get(imported)?.push(file)));
@@ -82,17 +82,6 @@ function importedFiles(program: ts.Program, file: ts.SourceFile): Files {
     const name = importedFile(program, file, specifier);
     return (name !== undefined && program.getSourceFile(name)) || [];
   });
-}
-
-/** Has `file` something for files that don't import it: a script, `declare global`, `declare module`, `export as namespace`? */
-function declaresGlobally(file: ts.SourceFile): boolean {
-  if (!ts.isExternalModule(file)) return true;
-  return file.statements.some(
-    (st) =>
-      ts.isNamespaceExportDeclaration(st) ||
-      (ts.isModuleDeclaration(st) &&
-        (ts.isStringLiteral(st.name) || !!(st.flags & ts.NodeFlags.GlobalAugmentation)))
-  );
 }
 
 const functionsOf = new WeakMap<ts.SourceFile, readonly ts.SignatureDeclaration[]>();
