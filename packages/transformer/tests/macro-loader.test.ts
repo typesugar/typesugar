@@ -280,12 +280,12 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
       { typesugar: { macros: "./macros" } },
       {
         "macros.js": macrosJs([
-          {
+          ...["first definition", "second definition"].map((description) => ({
             kind: "expression",
             name: "pep060Taken",
             module: "@typesugar/fixture-idc",
-            description: "second definition",
-          },
+            description,
+          })),
           {
             kind: "expression",
             name: "pep060After",
@@ -412,13 +412,6 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   });
 
   it("a genuine conflict is reported, and the package's later macros still register", () => {
-    globalRegistry.register({
-      kind: "expression",
-      name: "pep060Taken",
-      module: "@typesugar/fixture-idc",
-      description: "first definition",
-      expand: (_ctx, call) => call,
-    });
     const warnings = load(["@typesugar/fixture-idc"]);
     expect(warnings.join("\n")).toMatch(/fixture-idc.*'pep060Taken'.*already registered/s);
     expect(
