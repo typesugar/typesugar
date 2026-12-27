@@ -308,6 +308,53 @@ describe("checkExpandedProgram: policy 5, unused bindings", () => {
   });
 });
 
+describe("checkExpandedProgram: policy 5, an import that a macro added", () => {
+  const files = { "/p/lib.ts": "export const used = 1;\nexport const helper = 1;\n" };
+  const options = { noUnusedLocals: true };
+  const lines = (...text: string[]) => text.join("\n") + "\n";
+  const own = 'import { used } from "./lib";';
+  const added = 'import { helper } from "./lib";';
+  const call = "export const v = mac(0);";
+
+  it("is no error, though the checked text has the macro's call and so no use of it", () => {
+    const { reported, dropped } = run({
+      a: lines(own, DECL, call, "export const w = used;"),
+      b: lines(own, added, DECL, call, "export const w = used;"),
+      // The printer maps an added line to the end of the one before it.
+      pairs: [[own.length + 1 + "import { ".length, own.length - 1]],
+      options,
+      files,
+    });
+    expect(reported).toEqual([]);
+    expect(dropped.map((x) => x.split(":")[0])).toEqual(["import-added-by-a-macro"]);
+  });
+
+  it("the user's own import that nothing uses is still one", () => {
+    const a = lines(own, DECL, call);
+    const { reported } = run({
+      a,
+      b: lines(own, added, DECL, call),
+      pairs: same(own, a, "import", "used"),
+      options,
+      files,
+    });
+    expect(reported.map((r) => r.split("@")[0])).toEqual(["TS6133"]);
+  });
+
+  it("the user's own import whose use a macro removed is none, as before", () => {
+    const a = lines(own, DECL, "export const v = mac(used);");
+    const { reported, dropped } = run({
+      a,
+      b: lines(own, DECL, "export const v = 0;"),
+      pairs: same(own, a, "import", "used"),
+      options,
+      files,
+    });
+    expect(reported).toEqual([]);
+    expect(dropped.map((x) => x.split(":")[0])).toEqual(["unused-binding-used-as-written"]);
+  });
+});
+
 describe("checkExpandedProgram: policy 5, an import a JSDoc @derive tag activates", () => {
   it("is used as written (F23), though nothing in B references it", () => {
     const a =
