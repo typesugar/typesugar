@@ -106,7 +106,7 @@
     "macros": "./macros"
   },
   "scripts": {
-    "build": "tsup && tsc -p tsconfig.build.json && node scripts/emit-dcts.mjs",
+    "build": "node ../../scripts/build-cached.mjs \"tsup && tsc -p tsconfig.build.json && node scripts/emit-dcts.mjs\"",
     "build:watch": "tsup --watch",
     "build:dts": "tsc -p tsconfig.build.json && node scripts/emit-dcts.mjs",
     "clean": "rm -rf dist",

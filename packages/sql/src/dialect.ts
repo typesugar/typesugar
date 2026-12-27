@@ -8,8 +8,8 @@
  * Transactors) goes through ONE function, {@link renderFragment}, and takes the
  * placeholder style from a {@link SqlDialect}. The default everywhere is
  * **Postgres** (`$1, $2, …`), which is what the docs always showed. MySQL and
- * SQLite use `?`. Pass a dialect (object or name) to the renderer, or set it once
- * on the Transactor: `Transactor.fromPool(pool, { dialect: "mysql" })`.
+ * SQLite use `?`. Pass a dialect (object or name) to the renderer. A Transactor takes
+ * it from its driver's instance.
  *
  * Identifiers are never parameterised (no SQL driver supports that), so:
  *
@@ -42,6 +42,8 @@ export interface SqlDialect {
   quoteIdentPart(part: string): string;
   /** The LIMIT to write before an OFFSET that has none, for a dialect that needs one. */
   readonly noLimit?: string;
+  /** Set if ROLLBACK is an error when no transaction is open. */
+  readonly idleRollbackFails?: boolean;
 }
 
 /** PostgreSQL — `$1, $2, …` placeholders, `"double quoted"` identifiers. */
@@ -65,6 +67,7 @@ export const sqlite: SqlDialect = {
   placeholder: () => "?",
   quoteIdentPart: (p) => `"${p.replace(/"/g, '""')}"`,
   noLimit: "-1",
+  idleRollbackFails: true,
 };
 
 /** Built-in dialects by name. */
