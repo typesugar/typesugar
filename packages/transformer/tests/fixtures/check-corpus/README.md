@@ -69,6 +69,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
 | `extension-methods.ts`   | none; TypeScript is given the function calls (helper module `logger.ts`) | `check-build-agreement.test.ts` |
 | `extension-objects.ts`   | none; the same                                             | new (PEP-070)                           |
+| `deciding-instances.ts`  | none; types that only an instance says (TS9014)            | new (PEP-076)                           |
 | `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |

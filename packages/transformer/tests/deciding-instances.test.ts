@@ -5,8 +5,17 @@
  */
 import { describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
+import * as path from "node:path";
+import { transformCode } from "@typesugar/transformer-core";
 import { CLI_TIMEOUT } from "./cli-project.js";
-import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
+import {
+  createProgram,
+  ROOT,
+  run,
+  transformAll,
+  transformErrors,
+  typecheck,
+} from "./external-types-harness.js";
 
 const GL = `import "typesugar/required";
 import { type Eq, implicit } from "typesugar";
@@ -268,6 +277,20 @@ describe("a type that stays unknown", () => {
       expect(transformed.diagnostics["main.ts"].join()).toContain(
         "`syncRuns` says a type of this call"
       );
+    },
+    CLI_TIMEOUT
+  );
+  it(
+    "is reported for a program that is made without the instances, as ts-patch's tsc does",
+    () => {
+      const sources = files("export const out = nodeList(links);");
+      const program = createProgram(sources);
+      const fileName = path.join(ROOT, "main.ts");
+      const { code, diagnostics } = transformCode(sources["main.ts"], { fileName, program });
+      expect(diagnostics.map((d) => d.message).join()).toContain(
+        "`linksGraph` says a type of this call"
+      );
+      expect(code).toContain("nodeList(links, linksGraph)");
     },
     CLI_TIMEOUT
   );
