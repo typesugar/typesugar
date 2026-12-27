@@ -6,6 +6,7 @@
 import * as path from "node:path";
 import * as ts from "typescript";
 import { isProjectSource, isSyntheticNode } from "@typesugar/core";
+import { importedFile, importsOf } from "@typesugar/transformer-core";
 import type { Api, Sync } from "./api.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
@@ -108,7 +109,7 @@ function rootsWithRuntime(program: ts.Program): string[] {
     ...first.typeReferenceDirectives.map(
       (r) => typesOf(r, first)?.resolvedTypeReferenceDirective?.resolvedFileName
     ),
-    ...implied(first).map((specifier) => targetOf(program, first, specifier)),
+    ...implied(first).map((specifier) => importedFile(program, first, specifier)),
   ].flatMap((name) => program.getSourceFile(name ?? "") ?? []);
   // Of a package installed twice, 7 loads one copy. As a root file it would be a second one.
   const added = loaded.filter((file) => !(file as { redirectInfo?: unknown }).redirectInfo);
@@ -137,7 +138,7 @@ function otherResolutions(
   const imports = program.getSourceFiles().flatMap((file) =>
     moduleNamesOf(file).map((specifier) => {
       const mode = program.getModeForUsageLocation(file, specifier);
-      return { file, name: specifier.text, mode, target: targetOf(program, file, specifier) };
+      return { file, name: specifier.text, mode, target: importedFile(program, file, specifier) };
     })
   );
   const asked = imports.filter(({ file }) => !notLoaded.has(file));
@@ -162,26 +163,6 @@ function otherResolutions(
   }
   return [...others.values()];
 }
-
-/** The file that an import leads typesugar to. */
-function targetOf(
-  program: ts.Program,
-  file: ts.SourceFile,
-  specifier: ts.StringLiteralLike
-): string | undefined {
-  const internal = program as unknown as {
-    getResolvedModule(
-      file: ts.SourceFile,
-      name: string,
-      mode: ts.ResolutionMode
-    ): { resolvedModule?: ts.ResolvedModule } | undefined;
-  };
-  const mode = program.getModeForUsageLocation(file, specifier);
-  return internal.getResolvedModule(file, specifier.text, mode)?.resolvedModule?.resolvedFileName;
-}
-
-const importsOf = (file: ts.SourceFile): readonly ts.StringLiteralLike[] =>
-  (file as unknown as { imports: readonly ts.StringLiteralLike[] }).imports;
 
 /** `declare module "./other"` and `declare global` in a module. */
 const augmentationsOf = (file: ts.SourceFile): readonly (ts.StringLiteral | ts.Identifier)[] =>

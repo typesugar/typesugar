@@ -203,6 +203,8 @@ So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in 
 
 An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
 
+A generic instance is held to your value's type in the same way. With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, `put(numbers, "a")` is checked as `put(numbers, "a", setSink<number>())`. That needs a type which the file can name. For one that it can't, such as a type that its module doesn't export or a class expression, and in a JavaScript file, TypeScript works out the `A` from all the arguments and can take a wider one, as it does for `put(numbers, "a", setSink())` by hand. So give the type a name, and export it.
+
 An editor without typesugar's plugin shows `unknown` for such a type: `nodeList(links)` is an `unknown[]` there. Pass the instance by hand, and it shows the right types too:
 
 ```typescript
@@ -352,7 +354,7 @@ export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
 
 The first type finds the instance, and TypeScript checks the others at the call. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`. Where several instances are for the first type, the one that can give what the call needs is used: one that makes a `Map` isn't used for a list. If only the types in their functions differ, as for a `Promise<A>` and a `Promise<A[]>`, that is TS9052, and you pass the one you mean.
 
-`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`.
+`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. It has to be a type with a name: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
 
 **For every type under a bound.** `Parser<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 

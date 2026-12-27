@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { argumentType } from "@typesugar/core";
 import { isSameType, isTypeReference } from "./same-type.js";
 import type { Fit } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -178,11 +179,16 @@ function matchMembers(
   const missing = actual === undefined ? undefined : null;
   const signatures = declared.getCallSignatures();
   signatures.forEach((d, n) => {
-    const a = actual?.getCallSignatures()[n];
+    const a = actual ? signatureLike(d, actual.getCallSignatures(), n) : undefined;
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
       const own = a?.getParameters()[i];
-      walk(checker.getTypeOfSymbol(p), own && checker.getTypeOfSymbol(own), !taken);
+      const isList = isRestParameter(p) && !!own && isRestParameter(own);
+      // A `(...xs: number[]) => void` takes a `number` there. A `...args: Args` has no such part.
+      const part = isList ? undefined : argumentType(checker, d, i);
+      if (part) walk(part, a && argumentType(checker, a, i), !taken);
+      else
+        walk(checker.getTypeOfSymbol(p), isList ? checker.getTypeOfSymbol(own) : undefined, !taken);
     });
   });
   if (signatures.length > 0) return;
@@ -192,10 +198,34 @@ function matchMembers(
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    // An object literal's type has no index signature, only its properties.
-    const [first] = own || !actual ? [] : actual.getProperties();
+    // An object literal's type has no index signature, only its properties. Those of any other type aren't
+    // elements: the `length` of a `{ length: number }` says nothing of the `A` of an `A[]`.
+    const isKey = ({ name }: ts.Symbol) =>
+      !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
+    const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
+}
+
+/**
+ * The one of `given` that says what a function has where `declared`, number `n` of its type, has a type
+ * parameter. None where that depends on the call: it has several, or type parameters that `declared` hasn't.
+ */
+function signatureLike(
+  declared: ts.Signature,
+  given: readonly ts.Signature[],
+  n: number
+): ts.Signature | undefined {
+  // `Show<A>` and `Show<number>`: one method, however many signatures it has.
+  if (given[n]?.declaration && given[n].declaration === declared.declaration) return given[n];
+  const typeParameters = (s: ts.Signature): number => s.getTypeParameters()?.length ?? 0;
+  const isOne = given.length === 1 && typeParameters(given[0]) === typeParameters(declared);
+  return isOne ? given[0] : undefined;
+}
+
+/** Is it a `...xs`? */
+export function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
+  return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
 }
 
 /** One place where a typeclass's members use one of its type parameters. */
@@ -209,6 +239,8 @@ export interface TypeParameterUse {
 /** How the members of a typeclass use one of its type parameters. */
 export interface TypeParameterUses {
   readonly seen: readonly TypeParameterUse[];
+  /** A member uses it in a way that isn't followed (`Partial<A>`, `keyof A`), and isn't in `seen`. */
+  readonly isPart: boolean;
   /**
    * When a member may use the type parameter in a way that isn't followed
    * (`Partial<A>`, `keyof A`): whether TypeScript itself takes the instance
@@ -259,9 +291,10 @@ export function typeParameterUses(
           (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
       ) === true;
     const all = seen.length > 0 ? followed : !symbol.declarations?.some(members);
-    if (!instance || !target) return { seen };
+    const isPart = !all;
+    if (!instance || !target) return { seen, isPart };
     const isTaken = () => checker.isTypeAssignableTo(instance, target);
-    return all ? { seen, isTaken } : { seen, isTaken, assignable: isTaken() };
+    return { seen, isPart, isTaken, assignable: isPart ? isTaken() : undefined };
   });
 }
 
@@ -270,8 +303,6 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   if (ts.isIdentifier(node)) return checker.getSymbolAtLocation(node) === type.symbol;
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
-
-const isWritten = (by: WantedArgument["by"]): boolean => by === "written" || by === "summon";
 
 /**
  * The types to look for an instance for, the first first. Literal arguments infer a literal type
@@ -282,7 +313,7 @@ export function typesToTry(
   checker: ts.TypeChecker,
   { by, type }: WantedArgument & { readonly type: ts.Type }
 ): readonly ts.Type[] {
-  return isWritten(by) ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
 }
 
 /** A typeclass argument that a call asks for. */
@@ -294,9 +325,13 @@ export interface WantedArgument {
    * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    * `"written"`: someone wrote it, as a type argument or in the type of the parameter to fill.
-   * `"summon"`: the same, in `summon<Conv<Date, "a">>()`. Nothing compares what that gives with it.
    */
-  readonly by: "call" | "any" | "nothing" | "written" | "summon";
+  readonly by: "call" | "any" | "nothing" | "written";
+  /**
+   * TypeScript won't compare the instance with the type, as it does for an argument, so it has to be
+   * this type: in `summon<Conv<Date, "a">>()`, and in a line that a message suggests.
+   */
+  readonly unchecked?: boolean;
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
   /**
@@ -448,7 +483,7 @@ export function otherFit(
  */
 export function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
   const { type, by } = wanted;
-  const isOpen = by === "nothing" || isWritten(by);
+  const isOpen = by === "nothing" || by === "written";
   return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
 }
 

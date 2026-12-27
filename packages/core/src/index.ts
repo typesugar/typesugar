@@ -284,6 +284,7 @@ export {
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
+  argumentType,
   type JsValueContext,
 } from "./ast-utils.js";
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
