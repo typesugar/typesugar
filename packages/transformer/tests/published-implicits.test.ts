@@ -16,7 +16,7 @@ import {
   typecheck,
 } from "./external-types-harness.js";
 
-const LIB = `import { implicit } from "typesugar";
+const LIB = `import { implicit, type Implicit } from "typesugar";
 /** @typeclass */ export interface Show<A> { show(a: A): string }
 export interface Dog { bark: string }
 /** @impl */ export const showNumber: Show<number> = { show: (n) => "#" + n };
@@ -54,6 +54,13 @@ export const odd = { [name]: <A>(a: A, S: Show<A> = implicit()): string => S.sho
 export const Kept = class { at<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); } };
 export const typed = (<A>(a: A, S: Show<A> = implicit()): string => S.show(a)) satisfies Function;
 export const listed = [<A>(a: A, S: Show<A> = implicit()): string => S.show(a)] as const;
+type Auto<A> = Implicit<Show<A>>;
+export function brackets(S: (Implicit<Show<number>>) = implicit()): string { return S.show(1); }
+export function orNull(S: null | Implicit<Show<number>> = implicit()): string { return S!.show(1); }
+export function aliased<A>(a: A, S: Auto<A> = implicit()): string { return S.show(a); }
+export function orUndefined(S: Show<number> | undefined = implicit()): string { return S!.show(1); }
+export function untyped(S = implicit<Show<number>>()): string { return S.show(1); }
+export class Inlined { ops = { of<A>(a: A, S: Show<A> = implicit()) { return shown(a, S) + shown(a, S); } }; }
 export class Fields { ops = { show<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); } }; }
 export function make() { return { show<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); } }; }
 export namespace ns { export const ops = make(); }
@@ -111,17 +118,13 @@ const errorsOf = (main: string, declarations = dts): string => {
 
 describe("the declarations", () => {
   it("say which parameters are filled in", () => {
-    const written = LIB.match(/= implicit\(\)/g) ?? [];
-    const declared = dts.match(/import\("typesugar"\)\.Implicit<|\bimplicit\b/g) ?? [];
     expect(dts).toContain('shown<A>(a: A, S?: import("typesugar").Implicit<Show<A>>): string;');
     expect(dts).toContain("/** Shows it. */");
-    // Three more: `ns.ops` and `laterNumber` have theirs from a call, and `Walker` has a property.
-    expect(declared.length, dts).toBe(written.length + 3);
   });
-  it("say it as often when the project has TypeScript 7.1", () => {
+  it("say it of the same ones when the project has TypeScript 7.1", () => {
     const { "lib.d.ts": by7 } = declarationsOf({ "lib.ts": LIB }, true);
-    const count = (text: string) => text.split("Implicit<").length;
-    expect(count(by7), by7).toBe(count(dts));
+    const having = (text: string) => text.match(/\w+\??: [^,;(]*Implicit<\w+/g);
+    expect(having(by7)).toEqual(having(dts));
   });
   it("name the package that the project has it from", () => {
     const { "lib.d.ts": lib } = declarationsOf({
@@ -169,6 +172,9 @@ describe("a call of a published function", () => {
     ["what one returned to the library", "lib.laterNumber()", "#1"],
     ["one whose body has inlined calls", "lib.twice(1)", "#1#1"],
     ["a method whose body has inlined calls", "lib.twices.of(1)", "#1#1"],
+    ["one in a field whose body has inlined calls", "new lib.Inlined().ops.of(1)", "#1#1"],
+    ["one with brackets around its type", "lib.brackets()", "#1"],
+    ["one that can also be null", "lib.orNull()", "#1"],
     ["a function under another name", "lib.renamed(1)", "#1"],
     ["the default export", "def(1)", "#1"],
     ["one passed by hand", 'lib.shown(1, { show: () => "mine" })', "mine"],
@@ -212,6 +218,16 @@ export const out = shown(1) + shows.show(2) + over(3);`;
   it("without an instance is an error", () => {
     expect(errorsOf('shown({ bark: "wuff" } as Dog);')).toContain("Show<Dog>");
   });
+  it.each(["orUndefined()", "untyped()", "aliased(1)"])(
+    "for a parameter that can't be filled in is an error, as in one project: %s",
+    (call) => {
+      const inside = transformErrors(transformAll({ "lib.ts": `${LIB}\n${call};` }))["lib.ts"];
+      expect(inside?.join()).toContain("TS9001");
+      const outside = errorsOf(`import { aliased, orUndefined, untyped } from "./lib.js";
+void [aliased, orUndefined, untyped]; ${call};`);
+      expect(outside).toContain("TS9001");
+    }
+  );
   it("that passes undefined is an error", () => {
     expect(errorsOf("shown(1, undefined);")).toContain("undefined is passed for 'S'");
     expect(errorsOf("first(undefined, 1);")).toContain("undefined is passed for 'S'");

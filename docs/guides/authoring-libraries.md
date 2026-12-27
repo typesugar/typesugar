@@ -282,7 +282,7 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `typesugar build` and `withTypesugar({ dts: true })` declare it as
    `S?: import("typesugar").Implicit<Show<A>>`, which says that a call gets its instance. If
    something else makes your declarations (plain `tsc`, a ts-patched `tsc`, tsup's own `dts`,
-   `typesugar watch`), write the type in the source:
+   `typesugar watch` with TypeScript 6), write the type in the source:
    `S: Implicit<Show<A>> = implicit()`. Without it a user's call leaves the instance out, and
    `implicit()` throws.
 

@@ -42,8 +42,8 @@ export function reportUnfilledDefaults(
     if (problem === "overloaded") {
       ctx.reportError(
         callExpr,
-        `${what}The overload that is called doesn't have it to fill in, only the implementation ` +
-          `has '= implicit()', where it throws. Write ` +
+        `${what}The overload that is called doesn't say that calls fill it in. Only the ` +
+          `implementation has '= implicit()', where it throws. Write ` +
           `'${param.name.getText()}?: Implicit<${param.type?.getText() ?? "…"}>' in the overload, ` +
           `or pass the instance explicitly.`
       );

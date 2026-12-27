@@ -183,8 +183,7 @@ export {
   implicitPackage,
   isImplicitDefault,
   isImplicitParameter,
-  mayUseImplicit,
-  typeclassNodeOf,
+  lacksImplicitType,
   valueParameters,
 } from "./implicit-params.js";
 export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
