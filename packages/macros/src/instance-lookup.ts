@@ -18,12 +18,14 @@ import {
   importOf,
   isSyntheticNode,
   packageNameOfSourceFile,
-  packageModule,
 } from "@typesugar/core";
 import {
   asScopeInstances,
   companionAssignedBefore,
+  declaringPackage,
   findInstanceForArguments,
+  homeModules,
+  homeOf,
   importedModules,
   instancesInScope,
   isCompanionOfBlock,
@@ -31,6 +33,7 @@ import {
   isTypeMatch,
   isWorkingInstance,
   otherFits,
+  scanHome,
   scanWarnings,
   type ByAllArguments,
   type ForArgumentsOptions,
@@ -138,22 +141,6 @@ function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Sy
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
-/** The package that declares the typeclass. */
-function declaringPackage({ symbol }: TypeclassRef): string | undefined {
-  const declaring = symbol?.declarations?.[0]?.getSourceFile();
-  return declaring && packageNameOfSourceFile(declaring);
-}
-
-/**
- * The package that declares the typeclass, whose instances are defaults.
- * Undefined for a typeclass of the project's own: its instances are as near as
- * any other of the project.
- */
-function homeOf({ sourceFile }: MacroContext, tc: TypeclassRef): string | undefined {
-  const declaring = declaringPackage(tc);
-  return declaring === packageNameOfSourceFile(sourceFile) ? undefined : declaring;
-}
-
 /** `resolved` with what decides between it and others. */
 export function placed(
   ctx: MacroContext,
@@ -233,7 +220,7 @@ interface Pools {
   readonly near: Pool;
   /** The typeclass's package, read when it is first asked for. */
   readonly home: () => Pool;
-  /** Searched if nothing else fits: see {@link namespacedInstances}. */
+  /** What that exports only in a namespace, searched if nothing else fits: see {@link scanHome}. */
   readonly namespaced: () => readonly PlacedInstance[];
 }
 
@@ -257,9 +244,9 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
   const read: Pools = {
     made,
     near: pool([...instancesInScope(ctx, tc), ...comingCompanions(ctx, tc)]),
-    home: known?.home ?? (() => (home ??= pool(homeInstances(ctx, tc)))),
+    home: known?.home ?? (() => (home ??= pool(homeInstances(ctx, tc, "exports")))),
     namespaced:
-      known?.namespaced ?? (() => (namespaced ??= pool(namespacedInstances(ctx, tc)).all)),
+      known?.namespaced ?? (() => (namespaced ??= pool(homeInstances(ctx, tc, "namespaces")).all)),
   };
   byFile.set(key, read);
   return read;
@@ -333,85 +320,20 @@ function isLocalConstant(
   );
 }
 
-/** A module that has the instances of a typeclass's package. */
-interface HomeModule {
-  readonly specifier: string;
-  readonly file: ts.SourceFile;
-  readonly module: ts.Symbol;
-}
-
 /**
- * The typeclass's package, or where the file can't import that, each
- * `<package>/instances` of the packages that it does import: with pnpm and only
- * `typesugar` installed, `typesugar/instances` has what `@typesugar/std` declares.
+ * What the typeclass's package exports, for a file that doesn't import it. Only what it declares
+ * itself: an `/instances` entry can have others.
  */
-function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly HomeModule[] {
-  const home = homeOf(ctx, tc);
-  if (!home) return [];
-  const read = (specifier: string, member?: ts.SourceFile): HomeModule[] => {
-    const file = packageModule(ctx.program, specifier, ctx.sourceFile, member);
-    const module = file && ctx.typeChecker.getSymbolAtLocation(file);
-    if (!module) return [];
-    return [{ specifier, file, module }];
-  };
-  const own = read(home, tc.symbol?.declarations?.[0]?.getSourceFile());
-  if (own.length > 0) return own;
-  const packages = importedModules(ctx).flatMap(
-    ({ entry }) => /^(?:@[^/]+\/)?[^./@][^/]*/.exec(entry.specifier)?.[0] ?? []
-  );
-  return [...new Set(packages)].flatMap((name) => read(`${name}/instances`));
-}
-
-/** What the typeclass's package exports, for a file that doesn't import it. */
-function homeInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
-  const { typeChecker, program } = ctx;
-  const imported = importedModules(ctx).map(({ entry }) => entry.resolvedPath);
-  return homeModules(ctx, tc)
-    .filter(({ file }) => !imported.includes(file.fileName))
-    .flatMap((home) => {
-      const { file, module } = home;
-      const warn = scanWarnings(ctx);
-      const scanned = instanceScanner.scanModule(typeChecker, module, file.fileName, program, warn);
-      return fromPackage(ctx, tc, home, scanned);
-    });
-}
-
-/** What the typeclass's package exports only as `TC.prettyNumber`: `export * as TC from "./instances"`. */
-function namespacedInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
-  const { typeChecker, program } = ctx;
-  const warn = scanWarnings(ctx);
-  return homeModules(ctx, tc).flatMap((home) => {
-    const { specifier, file, module } = home;
-    try {
-      const { fileName } = file;
-      const scanned = instanceScanner.scanNamespaceReexports(
-        typeChecker,
-        module,
-        fileName,
-        program,
-        warn
-      );
-      return fromPackage(ctx, tc, home, scanned);
-    } catch (e) {
-      ctx.reportWarning(
-        ctx.sourceFile,
-        `typesugar could not search ${specifier}'s namespace exports for a ${tc.name} ` +
-          `instance (${e instanceof Error ? e.message : String(e)}); they were skipped.`
-      );
-      return [];
-    }
-  });
-}
-
-/** Those of `scanned` that the typeclass's own package declares: an `/instances` entry can have others. */
-function fromPackage(
+function homeInstances(
   ctx: MacroContext,
   tc: TypeclassRef,
-  { specifier: importSpecifier }: HomeModule,
-  scanned: readonly ScannedInstance[]
+  what: "exports" | "namespaces"
 ): ScopeInstance[] {
-  return asScopeInstances(ctx, scanned.filter(isAutomatic), tc, "module-scan")
-    .map((i) => ({ ...i, importSpecifier }))
+  return homeModules(ctx, tc)
+    .flatMap((home) => {
+      const scanned = scanHome(ctx, home, what).filter(isAutomatic);
+      return asScopeInstances(ctx, scanned, tc, "module-scan", home.entry);
+    })
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
 
@@ -996,18 +918,10 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     ),
   ];
   const all = asScopeInstances(ctx, own.filter(lacksTag), tc, "local-scope");
-  for (const { entry, module } of importedModules(ctx)) {
+  for (const { entry, module } of [...importedModules(ctx), ...homeModules(ctx, tc)]) {
     const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
-  }
-  for (const { specifier, file, module } of homeModules(ctx, tc)) {
-    const theirs = scan.scanModule(checker, module, file.fileName, program, warn);
-    const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
-    const importSpecifier = specifier;
-    all.push(
-      ...asScopeInstances(ctx, scanned, tc, "module-scan").map((i) => ({ ...i, importSpecifier }))
-    );
   }
   const goal = goalOf(type);
   const found = new Map<ts.Node | string, PlacedInstance>();

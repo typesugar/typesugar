@@ -510,7 +510,7 @@ export class InstanceScanner {
    * namespaces deep; a module reached twice is scanned once. Kept apart from
    * {@link scanModule} (which every import scan uses): a package's namespaces
    * can hold another typeclass family's same-named instances, so this is only
-   * for the typeclass's home package (`resolveFromTypeclassHome`). Namespaces
+   * for the typeclass's home package (`scanHome`). Namespaces
    * are followed by symbol (each alias's target module), not by name. A
    * checker failure propagates: the caller, which has a MacroContext, reports
    * it (CLAUDE.md caught-failure rule).

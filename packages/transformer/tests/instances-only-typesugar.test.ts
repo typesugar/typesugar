@@ -236,3 +236,22 @@ export type { Item, Label };
     }
   });
 });
+
+describe.skipIf(!hasBuild)("an error, with only typesugar installed", () => {
+  it(
+    "names std's instance for a type that differs in an optional field",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const app = project("stamps", {
+        "src/index.ts": `import "typesugar/required";
+import { summon, type Eq } from "typesugar";
+export interface Stamp extends Date { label?: string }
+export const eqStamp = summon<Eq<Stamp>>();
+`,
+      });
+      const { status, said } = await app.build();
+      expect(status).not.toBe(0);
+      expect(said).toContain("`eqDate` is for Date, which has no `label`");
+    }
+  );
+});

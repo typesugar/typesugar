@@ -47,11 +47,12 @@ import {
   soughtText,
 } from "./instance-messages.js";
 import {
+  declaringModule,
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
   resolveDoNotationInstance,
-  resolveFromTypeclassHome,
+  resolveInModules,
   resolveInstance,
   resolveOperatorInstance,
   type InstanceMatch,
@@ -127,7 +128,8 @@ export function previousAnswer(
   const { typeclass: tc, type } = sought;
   const look = (t: ts.Type): ResolutionResult =>
     resolveInstance(ctx, tc, t, undefined, exclude, useSite, match) ??
-    (tc.symbol && !isNearOnly ? resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result : undefined);
+    // 0.5 didn't look in the `/instances` of other packages.
+    (isNearOnly ? undefined : resolveInModules(ctx, declaringModule(ctx, tc), tc, t));
   const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
   const answer = withoutTags(
     ctx.program,
