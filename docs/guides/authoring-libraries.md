@@ -277,6 +277,20 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    resolve from the module that declares the constructor, as `@typesugar/fp` ships
    `destructureSome` next to `Some`; give each a `@destructure` tag so consumers'
    patterns are inlined ([Custom Extractors](./pattern-matching.md#custom-extractors)).
+6. **Let the declarations say which parameters are filled in.** A `.d.ts` has no default values,
+   so `S: Show<A> = implicit()` can't be told there from any other optional parameter.
+   `typesugar build` and `withTypesugar({ dts: true })` declare it as
+   `S?: import("typesugar").Implicit<Show<A>>`, which says that a call gets its instance. If
+   something else makes your declarations (plain `tsc`, a ts-patched `tsc`, tsup's own `dts`,
+   `typesugar watch` with TypeScript 6), write the type in the source:
+   `S: Implicit<Show<A>> = implicit()`. Without it a user's call leaves the instance out, and
+   `implicit()` throws.
+
+7. **Make an old overload generic when you add one for any type.** With
+   `connect(pool: Pool): Db` before `connect<C>(c: C, on?: Implicit<Connection<C>>): Db`,
+   TypeScript doesn't simply take the first that fits. It first looks for one whose parameter is
+   a strict supertype, and only the second is that for a pool whose type lacks an optional member or
+   has an `any` in it, so the call is TS9001. `connect<P extends Pool>(pool: P): Db` keeps the calls that it had.
 
 ### What is erased
 

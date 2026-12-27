@@ -23,7 +23,7 @@
  */
 
 import * as ts from "typescript";
-import { withParentheses } from "@typesugar/core";
+import { pathsTo, withParentheses } from "@typesugar/core";
 
 /**
  * A `before` transformer, for every host that emits JavaScript with
@@ -195,29 +195,13 @@ function syntaxOf(n: ts.Node): ts.Expression | undefined {
 
 /** The writes with an assertion around their target, the other places, and every node around them. */
 function pathsToAssertedTargets(sourceFile: ts.SourceFile): Set<ts.Node> {
-  const path = new Set<ts.Node>();
-  // Iterative, with the nodes around the current one: a generated tree has no
-  // parent links.
-  const around: ts.Node[] = [];
-  const stack: Array<ts.Node | "leave"> = [sourceFile];
-  while (stack.length > 0) {
-    const n = stack.pop()!;
-    if (n === "leave") {
-      around.pop();
-      continue;
-    }
-    around.push(n);
-    stack.push("leave");
+  return pathsTo(sourceFile, (n) => {
     const target = writeTargetOf(n);
     const syntax = syntaxOf(n);
-    if (
-      (target && isAsserted(target)) ||
-      (syntax && isHidden(syntax)) ||
+    return (
+      (target !== undefined && isAsserted(target)) ||
+      (syntax !== undefined && isHidden(syntax)) ||
       withParentheses(n) !== n
-    ) {
-      for (let i = around.length - 1; i >= 0 && !path.has(around[i]); i--) path.add(around[i]);
-    }
-    ts.forEachChild(n, (c) => void stack.push(c));
-  }
-  return path;
+    );
+  });
 }

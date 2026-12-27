@@ -857,4 +857,20 @@ export const flatMapTask = {};
     expect(getDoInstanceModule(t.program, "Task")).toBe("my-lib/syntax/do");
     expect(getDoInstanceModule(t.program, "Unknown")).toBeUndefined();
   });
+
+  it("reads the type from the annotation beside a bare @impl", () => {
+    const provider = `
+import type { FlatMap } from "@typesugar/std";
+interface TaskF { readonly _tag: "Task" }
+/**
+ * @impl
+ * @do-instance-module my-lib/syntax/do
+ */
+export const flatMapTask: FlatMap<TaskF> = {} as never;
+`;
+    const files = { "provider.ts": provider, "main.ts": `import "./provider.js"; export {};` };
+    const t = createResolverContext(files, "main.ts");
+    expect(getDoInstanceModule(t.program, "TaskF")).toBe("my-lib/syntax/do");
+    expect(getDoInstanceModule(t.program, "Task")).toBe("my-lib/syntax/do");
+  });
 });

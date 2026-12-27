@@ -676,7 +676,7 @@ describe("every checker failure in a scan is reported, once (CLAUDE.md caught-fa
   });
 
   it("a re-export whose alias can't be followed", () => {
-    expect(scanWith(`const n = 1;\nexport { n as m };`, "getAliasedSymbol")).toEqual([
+    expect(scanWith(`interface n {}\nexport { n as m };`, "getAliasedSymbol")).toEqual([
       "the re-export 'm' (read as declared): Error: start < 0",
     ]);
   });
@@ -690,7 +690,7 @@ export const eqB = derived<Eq<string>>();
 `;
     expect(scanWith(src, "getTypeFromTypeNode", "local")).toEqual([
       "the type of the instance 'eqA' (matched by name only): Error: start < 0",
-      "the type of the derived instance 'eqB': Error: start < 0",
+      "the type of the instance 'eqB' (matched by name only): Error: start < 0",
     ]);
   });
 

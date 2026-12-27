@@ -221,7 +221,7 @@ function argumentType(
 }
 
 // =============================================================================
-// forEachDescendant — whole-tree walks without one stack frame per level
+// Whole-tree walks without one stack frame per level
 // =============================================================================
 
 /**
@@ -244,6 +244,33 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
     });
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
+}
+
+/**
+ * The nodes under `root` that pass `test`, and every node around one: all that a copy of `root`
+ * with those changed has to rebuild. A node that a macro used in two places counts in both.
+ */
+export function pathsTo(root: ts.Node, test: (node: ts.Node) => boolean): Set<ts.Node> {
+  const around = new Map<ts.Node, ts.Node[]>();
+  const found: ts.Node[] = [];
+  const stack: ts.Node[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (test(node)) found.push(node);
+    ts.forEachChild(node, (child) => {
+      const parents = around.get(child);
+      if (parents) return void parents.push(node);
+      around.set(child, [node]);
+      stack.push(child);
+    });
+  }
+  const paths = new Set<ts.Node>();
+  for (let node = found.pop(); node; node = found.pop()) {
+    if (paths.has(node)) continue;
+    paths.add(node);
+    found.push(...(around.get(node) ?? []));
+  }
+  return paths;
 }
 
 // =============================================================================

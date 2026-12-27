@@ -59,6 +59,13 @@ function isDoTypeclass(
   return !!ref && (sameTypeclassRef(ref, STD_FLATMAP) || sameTypeclassRef(ref, STD_PAR_COMBINE));
 }
 
+/** The type beside a bare `@impl` tag, which says what a long tag would: `FlatMap<EffectF>`. */
+function annotationOf(stmt: ts.Statement): string | undefined {
+  return ts.isVariableStatement(stmt)
+    ? stmt.declarationList.declarations[0]?.type?.getText()
+    : undefined;
+}
+
 /**
  * Map from declared type-constructor name (as written in the `@impl` tag,
  * e.g. "Effect", "OptionF") to the declared activation-module specifier.
@@ -83,7 +90,8 @@ function buildIndex(program: ts.Program): Map<string, string> {
           continue;
         }
         const comment =
-          typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
+          (typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment)) ||
+          (tagName === "impl" && annotationOf(stmt));
         if (!comment) continue;
         if (tagName === "do-instance-module") {
           moduleSpecifier = comment.trim();

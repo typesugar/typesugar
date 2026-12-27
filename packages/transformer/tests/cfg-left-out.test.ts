@@ -26,6 +26,10 @@ const LEFT_OUT: Record<string, string> = {
   /** @impl Eq<User> */ const never: Eq<User> = { equals: () => false, notEquals: () => true };
   return never.equals(admin, admin);
 }`,
+  "an instance that the file would share": `() => {
+  /** @derive(Eq) */ interface Row { ids: Set<User>; at: Map<string, User | null> }
+  return summon<Eq<Set<User>>>().equals(new Set([admin]), new Set()) && summon<Eq<Row[]>>().equals([], []);
+}`,
   "a type with a constructor and an extractor": `() => {
   /** @derive(Destructure) */ class Point { constructor(public id: number) {} }
   return match(new Point(1) as Point).case({ id }).then(id).else(0);
@@ -41,6 +45,7 @@ export const order = compare(admin, admin);
 export const named = match(admin).case({ id }).then(id).else(0);
 export const text = summon<Show<number>>().show(Some(2).map((n) => n * 2).getOrElse(() => 0));
 export const two = comptime(() => 2);
+export const sets = summon<Eq<Set<string>>>().equals(new Set(["a"]), new Set());
 export const strings = summon<Ord<string>>().compare("a", "b");
 `;
 

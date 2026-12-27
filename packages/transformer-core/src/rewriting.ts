@@ -13,9 +13,11 @@ import {
   isKindAnnotation,
   transformHKTDeclaration,
   getOperatorCandidates,
+  getTypeclassesDeclaringMethod,
   resolveInstance,
   reportNearInstance,
   resolveOperatorInstance,
+  reportOtherUse,
   resolveDictionaryInScope,
   companionAssignedBefore,
   scanWarnings,
@@ -43,7 +45,13 @@ import {
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
+  constantOf,
+  hasMethodInstance,
+  activatedMethodTypeclasses,
   instanceExtended,
+  instancesForMethod,
+  typeclassesOfMethod,
+  type MethodInstance,
   isMadeWithSugar,
   sugaredReceiverType,
   sugaredType,
@@ -64,6 +72,7 @@ import {
   isLabelValueWrapper,
   MacroContextImpl,
   globalRegistry,
+  recordProjectRead,
   tagParts,
   type MacroDefinition,
   buildStandaloneExtensionCall,
@@ -351,9 +360,12 @@ export function tryRewriteExtensionMethod(
 
   const existingProp = receiverType.getProperty(methodName);
   const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
-  /** An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. */
+  /**
+   * An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. A
+   * method that an instance offers is for the lookup of `summon` (method-sugar.ts).
+   */
   const notOwnQualifier = (ext: StandaloneExtensionInfo | undefined) =>
-    ext && !(receiverText && ext.qualifier === receiverText) ? ext : undefined;
+    ext && !ext.offers && !(receiverText && ext.qualifier === receiverText) ? ext : undefined;
 
   // This file's own `@extension` declarations, checked by identity at the
   // call (CLAUDE.md "Resolving things a macro just generated": derived from
@@ -485,9 +497,6 @@ function signaturesOf(
   return type.getCallSignatures();
 }
 
-/** By program: may a function in it have an `= implicit()` parameter? One of a package has none. */
-const mayHaveImplicit = new WeakMap<ts.Program, boolean>();
-
 /**
  * Report a call written as a method that leaves an `= implicit()` parameter, or passes what
  * isn't an instance. Which instance goes
@@ -501,15 +510,7 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  const { program, typeChecker: checker } = ctx;
-  let isPossible = mayHaveImplicit.get(program);
-  if (isPossible === undefined) {
-    isPossible = program
-      .getSourceFiles()
-      .some((file) => !file.isDeclarationFile && file.text.includes("implicit"));
-    mayHaveImplicit.set(program, isPossible);
-  }
-  if (!isPossible) return;
+  const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
@@ -524,7 +525,7 @@ function reportUnfilledImplicit(
   const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
   ctx.reportError(
     at,
-    `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
+    `'.${name.text}()' leaves '${left.getText()}' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
       `with what. ` +
       (isUnknown
@@ -657,6 +658,69 @@ export function reportUnrewrittenSugaredReceiverCall(
 }
 
 /**
+ * Report `node`, the `x.method()` that is left of `extend(x).method()` when no instance and no
+ * extension is found, unless `x` has the method itself: the call fails when it runs. TypeScript's
+ * error for it is hidden, as only typesugar knows which methods there are after `extend()`. A
+ * method of `x` that doesn't fit the call is an error of TypeScript's. Call it only after every
+ * method-call rewrite has declined without an error.
+ */
+export function reportNothingExtends(
+  ctx: MacroContextImpl,
+  resolveExtensionFromImports: ResolveExtensionFn,
+  node: ts.CallExpression
+): void {
+  const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
+  const { typeChecker: checker } = ctx;
+  const method = name.text;
+  // The call as written: `node` can be a new one, which starts before its comments and line breaks.
+  const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+  let value: ts.Expression = receiver;
+  // `extend(a ?? b).m()` is `(a ?? b).m()` by now.
+  while (ts.isParenthesizedExpression(value)) value = value.expression;
+  const text = isProgramNode(value) ? sourceTextOf(value) : "...";
+  const call = `extend(${text}).${method}()`;
+  // The checker can't be asked about a value that a macro made (CLAUDE.md).
+  const type = isProgramNode(value)
+    ? typeOfExpression(ctx, resolveExtensionFromImports)(value)
+    : undefined;
+  if (!type || !ctx.isTypeReliable(type)) {
+    ctx.reportError(
+      at,
+      `${call}: typesugar can't tell the type of the value, so it can't choose the instance or the ` +
+        `extension that '${method}' is of. Give the value a variable of its own, with a type ` +
+        `annotation, or call the function that you mean. If the value has a method '${method}' ` +
+        `itself, call that without extend().`
+    );
+    return;
+  }
+  const isName = ({ keyType }: ts.IndexInfo): boolean =>
+    (keyType.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)) === 0;
+  if (type.getProperty(method) || checker.getIndexInfosOfType(type).some(isName)) return;
+  const typeText = checker.typeToString(type);
+  // Any file can declare a typeclass with this method, also one that no import leads to.
+  recordProjectRead();
+  // Two modules can each declare a `Show`: the message says the name once.
+  const names = getTypeclassesDeclaringMethod(ctx.program, method).map((c) => c.typeclass.name);
+  const typeclasses = [...new Set(names)];
+  const missing =
+    typeclasses.length > 0
+      ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
+        `'${method}' that takes it`
+      : `there is no extension '${method}' in scope that takes it`;
+  const isMaybe = checker.getNonNullableType(type) !== type;
+  ctx.reportError(
+    at,
+    `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +
+      `it runs. ` +
+      (isMaybe ? `If it is the null or undefined in the type, check the value first. ` : "") +
+      `Import the instance or the extension that you mean` +
+      (typeclasses.length > 0
+        ? `, or declare the instance (@derive(${typeclasses[0]}) on the type, or @impl).`
+        : `.`)
+  );
+}
+
+/**
  * Report that `node` (`recv.method(...)`) stays a method call because the type of
  * its receiver can't be told, when an extension of that name is in scope: the
  * call may be meant for it, and TypeScript says nothing about a method of an
@@ -681,6 +745,8 @@ function reportUnknownReceiver(
   /** The part of the receiver that has no type. */
   { unknown, isAny, mayHaveOwn, declared }: Partial<Exclude<SugaredType, KnownType>>
 ): void {
+  // Always an error, which `reportNothingExtends` reports.
+  if (isExtendFallbackCall(node)) return;
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const checker = ctx.typeChecker;
   const env = extensionImportEnv(ctx);
@@ -854,14 +920,25 @@ function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): Rewritten
   const { expression: extended, name } = call.expression;
   const value = extendedValue(checker, extended);
   if (!value) return undefined;
-  const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(value));
-  const found = instanceExtended(ctx, type, name.text, call);
-  if (!found) return undefined;
-  const { typeclass, instance } = found;
-  if (instance.kind === "ambiguous") return {};
-  const { origin, localName: qualifier } = instance;
+  const receiver = { type: checker.getTypeAtLocation(value), expression: value };
+  const [found, another] = instanceExtended(ctx, receiver, name.text, call);
+  if (another) return {};
+  return found && callOfInstance(ctx, call, found, checker.getBaseTypeOfLiteralType(found.type));
+}
+
+/** What a call of a method of `instance` is, for a value of type `type`. */
+function callOfInstance(
+  ctx: MacroContextImpl,
+  call: MethodCall,
+  instance: MethodInstance,
+  type: ts.Type
+): RewrittenCall {
+  const { typeChecker: checker } = ctx;
+  const { name } = call.expression;
+  if (!hasMethodInstance(instance)) return {};
+  const { origin, localName: qualifier } = constantOf(instance) ?? {};
   if (!qualifier || !origin || !ts.isVariableDeclaration(origin)) {
-    return { type: returnedByMethod(ctx, typeclass, name.text, type) };
+    return { type: returnedByMethod(ctx, instance.typeclass, name.text, type) };
   }
   return {
     signatures: extensionCallSignatures(
@@ -910,6 +987,19 @@ function rewrittenExtensionCall(
   );
   const ext = match?.ext ?? resolveExtensionFromImports(call, methodName, receiverType);
   if (!ext) return undefined;
+  if (ext.offers) {
+    const receiver = { type: receiverType, expression: call.expression.expression };
+    const active = activatedMethodTypeclasses(ctx.program, ctx.sourceFile);
+    const from = typeclassesOfMethod(ctx, methodName, receiverType, ext.offers, active);
+    const [instance, another] = instancesForMethod(ctx, from, receiver, methodName, call);
+    if (!instance) return undefined;
+    if (another) return {};
+    // The import's own signatures say as much, if the instance is for the same type.
+    const constant = constantOf(instance);
+    if (constant?.localName !== ext.qualifier) {
+      return callOfInstance(ctx, call, instance, instance.type);
+    }
+  }
   const sym = extensionSymbol(checker, ext, call);
   if (!sym) return undefined;
   // The overload choice is shared with the ExtensionImport rule.
@@ -1387,6 +1477,17 @@ export function tryRewriteTypeclassOperator(
     };
   }
 
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const reportChange = (): void =>
+    reportOtherUse(ctx, node.operatorToken, node, {
+      text: opString,
+      candidates,
+      types: [leftType, ...typesToTry()],
+      ...nativeComparison(node),
+      fits: (candidate, { forType }) =>
+        !candidates[candidate].rightOperandIsSelf ||
+        ctx.typeChecker.isTypeAssignableTo(rightType, forType),
+    });
   if (!matched) {
     if (
       reportDerivedWithoutInstance(ctx, node, opString, typeName, candidates, [
@@ -1399,6 +1500,7 @@ export function tryRewriteTypeclassOperator(
     const use = `'${opString}' on '${typeName}'`;
     const types = [leftType, ...typesToTry()];
     if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
+    reportChange();
     return hintIfInactiveMatch();
   }
 
@@ -1434,6 +1536,7 @@ export function tryRewriteTypeclassOperator(
     }
   }
 
+  reportChange();
   if (verbose) {
     console.log(
       `[typesugar] Rewriting operator: ${typeName} ${opString} → ` +
@@ -1567,6 +1670,30 @@ function reportDerivedWithoutInstance(
     }
   }
   return false;
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** What `===` and its kind do without an instance, and how to write that on purpose. */
+function nativeComparison({ operatorToken, left, right }: ts.BinaryExpression): {
+  native?: string;
+  keep?: string;
+} {
+  const { kind } = operatorToken;
+  const isNot =
+    kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+    kind === ts.SyntaxKind.ExclamationEqualsToken;
+  if (
+    !isNot &&
+    kind !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    kind !== ts.SyntaxKind.EqualsEqualsToken
+  ) {
+    return {};
+  }
+  const same = `${isNot ? "!" : ""}Object.is(${sourceTextOf(left)}, ${sourceTextOf(right)})`;
+  return {
+    native: "compares references",
+    keep: `If it is meant to compare references, write ${same}`,
+  };
 }
 
 /** Operators whose native result on a nullish operand is a boolean, never a throw. */
@@ -1830,9 +1957,13 @@ export function tryRewriteTypeclassUnaryOperator(
     }
     matched = { typeclass: candidate.typeclass, method: candidate.method, resolved: result };
   }
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const reportChange = (): void =>
+    reportOtherUse(ctx, node, node, { text: opString, candidates, types: [operandType] });
   if (!matched) {
     const use = `'${opString}' on '${typeName}'`;
     if (reportNearInstance(ctx, node, use, candidates, [operandType])) return undefined;
+    reportChange();
     if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
@@ -1854,6 +1985,7 @@ export function tryRewriteTypeclassUnaryOperator(
     return undefined;
   }
 
+  reportChange();
   if (verbose) {
     console.log(
       `[typesugar] Rewriting unary operator: ${opString}${typeName} → ` +

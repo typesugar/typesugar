@@ -60,6 +60,7 @@ export type {
   DeriveFieldInfo,
   DeriveVariantInfo,
   StandaloneExtensionInfo,
+  OfferedMethod,
 } from "./types.js";
 
 // Standalone extension call builder (which extension a call uses is decided
@@ -142,6 +143,7 @@ export {
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
+  packageVersionOfSourceFile,
   registerProgramHost,
   resolveModuleFileName,
   resolveModuleInProgram,
@@ -263,6 +265,7 @@ export {
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
+  pathsTo,
   jsValueToExpression,
   numberToExpression,
   bigintToExpression,
@@ -376,6 +379,7 @@ export {
   canUseCrossFileFacts,
   startCrossFileReads,
   recordCrossFileRead,
+  packageModule,
   recordExpanded,
   crossFileReadsOf,
   type CrossFileReads,
@@ -479,6 +483,7 @@ export {
 // A type as a type node a given file can contain (declaration annotations,
 // match()'s scrutinee assertion)
 export {
+  importOf,
   typeToPortableTypeNode,
   portableTypeNode,
   PORTABLE_NODE_BUILDER_FLAGS,
