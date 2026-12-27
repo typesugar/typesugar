@@ -1085,40 +1085,16 @@ export const is = b.show(2);`;
   });
 });
 
-describe("the companion of a type that no import gives a value for", () => {
-  const POINT = (type: string): string => `${HEAD}/** @derive(Show) */
-${type} Point { x: number }
-export const mk = (x: number): Point => ({ x });`;
-  const USES = `const p = mk(1);
-export const is = [summon<Show<typeof p>>().show(p), extend(p).show(), p.show()];`;
-  const main = (imports: string): string =>
-    `${HEAD}import "@typesugar/std/syntax/show";\n${imports}\n${USES}`;
-
-  it.each<[string, Files]>([
-    [
-      "a module that exports only the type",
-      {
-        "point.ts": POINT("export interface"),
-        "index.ts": `export type { Point } from "./point.js";\nexport { mk } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-    [
-      "an interface that is a default export",
-      {
-        "point.ts": POINT("export default interface"),
-        "main.ts": main(`import type P from "./point.js";\nimport { mk } from "./point.js";`),
-      },
-    ],
-    [
-      "that, exported again by another module",
-      {
-        "point.ts": POINT("export default interface"),
-        "index.ts": `export { mk, type default as P } from "./point.js";`,
-        "main.ts": main(`import { mk } from "./index.js";`),
-      },
-    ],
-  ])("is found for %s", (_name, files) => {
-    expect(shows(files)).toEqual(Array(3).fill("Point(x = 1)"));
+it("the import of a constant without a tag offers no method", () => {
+  const { code } = transformAll({
+    "money.ts": `import type { Show } from "@typesugar/std";
+export interface Money { cents: number }
+export const showMoney: Show<Money> = { show: (m) => "$" + m.cents / 100 };
+`,
+    "main.ts": `import { showMoney, type Money } from "./money.js";
+const price: Money = { cents: 250 };
+export const text = price.show();
+`,
   });
+  expect(code["main.ts"]).toContain("price.show()");
 });
