@@ -19,8 +19,8 @@ let pkg: string;
 let count = 0;
 /** The folder of a macro package that has a version of its own. */
 let lib: string;
-/** `paths` of the tsconfig. */
-let paths: Record<string, string[]> | undefined;
+/** Of the tsconfig, beside {@link COMPILER_OPTIONS}. */
+let options: { paths?: Record<string, string[]>; module?: string };
 
 function write(rel: string, content: string | object): void {
   const file = path.join(root, rel);
@@ -134,7 +134,7 @@ const COMPILER_OPTIONS = {
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-copies-")));
   pkg = `@typesugar/fixture-copies-${++count}`;
-  paths = undefined;
+  options = {};
   resetLoadedPackages();
   config.reset();
   write("package.json", { name: "app", version: "1.0.0", type: "module" });
@@ -166,7 +166,7 @@ afterEach(() => {
 /** The code of each of `files`, in a program that has them in this order. */
 function expand(files: Record<string, string>): Record<string, string> {
   for (const [file, text] of Object.entries(files)) write(file, text);
-  const compilerOptions = { ...COMPILER_OPTIONS, paths };
+  const compilerOptions = { ...COMPILER_OPTIONS, ...options };
   write("tsconfig.json", { compilerOptions, files: Object.keys(files) });
   const projectChecker = process.env.TYPESUGAR_CHECKER === "project";
   const pipeline = createPipeline(path.join(root, "tsconfig.json"), { projectChecker });
@@ -603,7 +603,7 @@ export interface P { x: number }
         "types/fixture.d.ts",
         "export declare function which(): string;\nexport interface Named<A> { readonly of: A }\n"
       );
-      paths = { [pkg]: ["./types/fixture.d.ts"] };
+      options.paths = { [pkg]: ["./types/fixture.d.ts"] };
       const all = `${called(pkg)}${derives()}`;
       const [mine, theirs] = both(workspace, all, all);
       for (const line of ['called = "own"', 'derivedBy = "own"']) expect(mine).toContain(line);
@@ -613,7 +613,8 @@ export interface P { x: number }
     });
   });
 
-  it("a checkout of the package that `paths` leads to: the version that the file finds", () => {
+  /** `paths` leads the package to a folder that nothing is loaded from, with another version. */
+  function leadToCheckout(): void {
     write("checkout/package.json", { name: pkg, version: "2.0.0" });
     write(
       "checkout/index.ts",
@@ -623,7 +624,11 @@ export function mark(target: unknown, context?: unknown): void {}
 export interface Named<A> { readonly of: A }
 `
     );
-    paths = { [pkg]: ["./checkout/index.ts"] };
+    options.paths = { [pkg]: ["./checkout/index.ts"] };
+  }
+
+  it("a checkout of the package that `paths` leads to: the version that the file finds", () => {
+    leadToCheckout();
     const code = expand({
       "src/user.ts": usesAll("./through.js").replace(/import ".*\/syntax";/, ""),
       "src/through.ts": `export { which, tag } from "${pkg}";\nexport * from "${pkg}";\n`,
@@ -635,6 +640,67 @@ export interface Named<A> { readonly of: A }
     for (const line of written("own", false).slice(0, -1)) {
       expect(code["src/user.ts"]).toContain(line);
     }
+  });
+
+  it.each([
+    ["`export *`", (from: string) => `export * from "${from}";`, "* as all"],
+    ["`export * as`", (from: string) => `export * as all from "${from}";`, "{ all }"],
+  ])("also in a namespace of a project file that has %s", (_, passOn, imported) => {
+    leadToCheckout();
+    const code = expand({
+      "src/through.ts": passOn(pkg),
+      "src/user.ts": `import ${imported} from "./through.js";\nexport const called = all.which();\n`,
+    });
+    expect(code["src/user.ts"]).toContain('called = "own"');
+  });
+
+  it("also with `import x = require(…)`", () => {
+    leadToCheckout();
+    options.module = "CommonJS";
+    const code = expand({
+      "src/user.cts": `import all = require("${pkg}");\nexport const called = all.which();\n`,
+      [own]: called(pkg),
+    });
+    expect(code["src/user.cts"]).toContain('called = "own"');
+  });
+
+  it("two namespaces that lead to one checkout, from files that find other versions", () => {
+    leadToCheckout();
+    const code = expand({
+      "packages/other/src/again.ts": `export * from "${pkg}";\n`,
+      [workspace]: called(pkg),
+      [own]: `import * as mine from "${pkg}";
+import * as theirs from "../packages/other/src/again.js";
+export const byMine = mine.which();
+export const byTheirs = theirs.which();
+`,
+    });
+    expect(code[own]).toContain('byMine = "own"');
+    expect(code[own]).toContain('byTheirs = "workspace"');
+  });
+
+  it("a @typesugar/std that isn't loaded, through a typesugar package without macros", () => {
+    pkg = "@typesugar/std";
+    installVersion("node_modules", "own", EXPORTS);
+    installVersion(`${lib}/node_modules`, "nested", EXPORTS);
+    const name = `@typesugar/fixture-lib-${count}`;
+    write(`${lib}/package.json`, { name, version: "1.0.0", types: "./index.d.ts" });
+    write(`${lib}/index.d.ts`, `export * from "${pkg}";\n`);
+    const code = expand({ [own]: called(pkg), [nested]: called(name) });
+    expect(code[own]).toContain('called = "own"');
+    expect(code[nested]).toContain("called = which()");
+  });
+
+  it("the loader is asked once about each import of a file, however many tags it has", () => {
+    const tags = Array.from({ length: 20 }, (_, i) => `/** @mark */\nexport function f${i}() {}\n`);
+    const imports = ["a", "b", "c"].map((name) => `import "./${name}.js";\n`);
+    for (const name of ["a", "b", "c"]) write(`src/${name}.ts`, "export {};\n");
+    const asked = vi.spyOn(globalRegistry, "filesFoundFor");
+    const text = `${imports.join("")}import { mark } from "${pkg}";\n${tags.join("")}`;
+    const code = expand({ [own]: text });
+    expect(code[own]).toContain('byf19 = "own"');
+    expect(asked.mock.calls.filter(([specifier]) => specifier === "./a.js")).toHaveLength(1);
+    asked.mockRestore();
   });
 
   it("a build script of a project with the package's name is no file of that version", () => {

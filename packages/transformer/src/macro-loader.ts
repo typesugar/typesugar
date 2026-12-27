@@ -356,9 +356,7 @@ interface Load {
  */
 const loads = new Map<NodeRequire, Map<string, Load>>();
 
-const STD = "@typesugar/std";
-
-/** The directories that {@link STD} was loaded for. */
+/** The directories that `@typesugar/std` was loaded for. */
 const stdLoadedFor = new Set<string>();
 
 /** Why a macro module, or some of its macros, could not be loaded. */
@@ -478,7 +476,7 @@ function discoverPackage(pkg: string, dirs: readonly string[]): PackageDiscovery
   const cached = manifestFieldCache.get(key);
   if (cached && !(cached.kind === "unresolved" && hasChanged(cached.watch))) return cached;
 
-  const chain = pkg === STD ? requiresForStd(dirs) : requireChain(dirs);
+  const chain = requireChain(dirs);
   let result: PackageDiscovery = {
     kind: "unresolved",
     // Taken before resolving: an install racing this lookup is seen next time.
@@ -868,19 +866,14 @@ export function loadMacroPackagesFromFile(
   return result;
 }
 
-/**
- * The `package.json` of each macro package that the import of `specifier` in `file` reaches, with
- * the `@typesugar/std` that is loaded for an import of typesugar's.
- */
+/** The `package.json` of the macro package that the import of `specifier` in `file` reaches. */
 globalRegistry.filesFoundFor = (specifier, file) => {
   const reached = candidateOf(file, specifier);
   if (!reached) return [];
   if (reached.kind === "project") return [path.join(reached.rel.dir, "package.json")];
   const { pkg, importerDir: dir } = reached.candidate;
-  return (expectsMacros(pkg) ? [pkg, STD] : [pkg]).flatMap((name) => {
-    const found = discoverPackage(name, dir ? [dir] : []);
-    return found.kind === "manifest" ? [path.join(found.namedBy.dir, "package.json")] : [];
-  });
+  const found = discoverPackage(pkg, dir ? [dir] : []);
+  return found.kind === "manifest" ? [path.join(found.namedBy.dir, "package.json")] : [];
 };
 
 /**
@@ -920,25 +913,19 @@ function loadPackage(
   return false;
 }
 
-/** Load @typesugar/std's macros: the first copy that {@link requiresForStd} finds. */
-function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
-  const key = dirs.join("\0");
-  if (!stdLoadedFor.has(key) && loadPackage(STD, verbose, requiresForStd(dirs))) {
-    stdLoadedFor.add(key);
-  }
-}
-
 /**
- * The `require`s that find @typesugar/std: those of `dirs`, else that of the `typesugar` they see,
- * which depends on it. A project that installs only `typesugar` may not see its dependencies
+ * Load @typesugar/std's macros: the first copy that one of `dirs` sees, else the one that
+ * `typesugar` depends on. A project that installs only `typesugar` may not see its dependencies
  * (pnpm without hoisting, Plug'n'Play). Typesugar's own install comes last.
  */
-function requiresForStd(dirs: readonly string[]): NodeRequire[] {
+function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
+  const key = dirs.join("\0");
+  if (stdLoadedFor.has(key)) return;
   const chain = requireChain(dirs);
   // Its macros are another package's (`@typesugar/macros`), so `req` is the facade's own.
   const facade = discoverPackage("typesugar", dirs);
   if (facade.kind === "manifest") chain.splice(-1, 0, facade.req);
-  return chain;
+  if (loadPackage("@typesugar/std", verbose, chain)) stdLoadedFor.add(key);
 }
 
 /**

@@ -20,17 +20,19 @@ interface Origins {
  * leads through. Then, for each `import` and `export` on the way, what the loader finds for it, which
  * decides where `paths` in a tsconfig leads TypeScript to files that nothing was loaded from.
  *
- * `from` is the file that uses `symbol`.
+ * `from` is the file that uses `symbol`, and `member` what it reads from it: `which`, of the namespace
+ * in `ns.which`.
  */
 export function* filesOfImport(
   checker: ts.TypeChecker,
   from: ts.SourceFile,
-  symbol: ts.Symbol
+  symbol: ts.Symbol,
+  member?: string
 ): Generator<string> {
   // Without the files' syntax, and enough nearly always.
   yield* filesLeadingTo(checker, symbol);
   if (!(symbol.flags & ts.SymbolFlags.Alias)) return;
-  const steps = [...importSteps(checker, from, symbol)];
+  const steps = [...importSteps(checker, from, symbol, member)];
   for (const { files } of steps) yield* files;
   for (const specifier of steps.flatMap((step) => step.specifiers)) {
     yield* globalRegistry.filesFoundFor(specifier.text, specifier.getSourceFile().fileName);
@@ -51,12 +53,13 @@ function* filesLeadingTo(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<
 /**
  * What an import binds, followed to its declaration: at each step the name that
  * it is exported by there, and the modules it is known to come from. Those that
- * pass it on with `export *` count too.
+ * pass it on with `export *` count too, for a namespace those of its `member`.
  */
 export function* importSteps(
   checker: ts.TypeChecker,
   from: ts.SourceFile,
-  binding: ts.Symbol
+  binding: ts.Symbol,
+  member?: string
 ): Generator<Origins & { readonly name: string }> {
   let { name } = binding;
   const seen = new Set<ts.Symbol>();
@@ -71,10 +74,11 @@ export function* importSteps(
       // A default export has no name but the one it is imported by.
       if (exported !== "default") name = exported;
       const declaredIn = isHere ? undefined : packageNameOfFile(file.fileName);
+      const taken = written?.name ?? member;
       const { modules, files, specifiers } =
-        written?.name === undefined
-          ? { modules: [], files: [], specifiers: written ? [written.specifier] : [] }
-          : originsOf(checker, written.specifier, written.name);
+        written && taken !== undefined
+          ? originsOf(checker, written.specifier, taken)
+          : { modules: [], files: [], specifiers: [] };
       if (declaredIn !== undefined) modules.push(declaredIn);
       if (!isHere) files.push(file.fileName);
       yield { name, modules, files, specifiers };
@@ -119,12 +123,17 @@ function originsOf(
 }
 
 /**
- * The module and name of `import { name as x } from "module"`, and of an `export` like it. `* as x`
- * has no name.
+ * The module and name of `import { name as x } from "module"`, and of an `export` like it. A
+ * namespace, `* as x` or `import x = require("module")`, has no name.
  */
 function writtenImport(
   decl: ts.Declaration
 ): { specifier: ts.StringLiteral; name?: string } | undefined {
+  if (ts.isImportEqualsDeclaration(decl)) {
+    const { moduleReference: from } = decl;
+    const isModule = ts.isExternalModuleReference(from) && ts.isStringLiteral(from.expression);
+    return isModule ? { specifier: from.expression } : undefined;
+  }
   let statement: ts.ImportDeclaration | ts.ExportDeclaration;
   let name: string | undefined;
   if (ts.isImportClause(decl)) {

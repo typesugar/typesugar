@@ -33,6 +33,7 @@ import {
   inactiveExtensionImportTags,
   type ExtensionImportEnv,
 } from "@typesugar/macros";
+import { safeGetNodeText } from "./transformer-utils.js";
 
 // ---------------------------------------------------------------------------
 // Import tracking
@@ -757,21 +758,35 @@ function copySeenBy(
   sourceFile: ts.SourceFile | undefined,
   macro: MacroDefinition | undefined
 ): MacroDefinition | undefined {
-  return macro && globalRegistry.copyFor(macro, filesFoundForImports(sourceFile));
-}
-
-function* filesFoundForImports(sourceFile: ts.SourceFile | undefined): Generator<string> {
-  for (const stmt of sourceFile?.statements ?? []) {
-    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
-    const { moduleSpecifier } = stmt;
-    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) continue;
-    yield* globalRegistry.filesFoundFor(moduleSpecifier.text, sourceFile!.fileName);
-  }
+  return macro && globalRegistry.copyFor(macro, sourceFile ? filesFoundForImports(sourceFile) : []);
 }
 
 /**
- * The files that say which version of a macro `symbol` is. `on` is what it is written on: the
- * namespace in `ns.which` has the import.
+ * What {@link filesFoundForImports} gave, as every tag asks for it. It holds until another macro is
+ * loaded: what the loader once found stays, and a package that is installed later gets loaded.
+ */
+const foundForImports = new WeakMap<
+  ts.SourceFile,
+  { readonly version: number | undefined; readonly files: readonly string[] }
+>();
+
+function filesFoundForImports(sourceFile: ts.SourceFile): readonly string[] {
+  const { version } = globalRegistry as { version?: number };
+  const known = foundForImports.get(sourceFile);
+  if (known && known.version === version) return known.files;
+  const files = sourceFile.statements.flatMap((stmt) => {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) return [];
+    const { moduleSpecifier } = stmt;
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return [];
+    return globalRegistry.filesFoundFor(moduleSpecifier.text, sourceFile.fileName);
+  });
+  foundForImports.set(sourceFile, { version, files });
+  return files;
+}
+
+/**
+ * The files that say which version of a macro `symbol` is. `on` is what it is written on, as in
+ * `ns.which`: the imports are those of `ns`.
  */
 function* filesSaying(
   typeChecker: ts.TypeChecker,
@@ -780,10 +795,14 @@ function* filesSaying(
   on?: ts.Expression
 ): Generator<string> {
   yield* filesOfImport(typeChecker, sourceFile, symbol);
-  let first = on;
-  while (first && ts.isPropertyAccessExpression(first)) first = first.expression;
-  const imported = first && typeChecker.getSymbolAtLocation(first);
-  if (imported) yield* filesOfImport(typeChecker, sourceFile, imported);
+  let member = symbol.name;
+  for (let at = on; at; ) {
+    const imported = typeChecker.getSymbolAtLocation(at);
+    if (imported) yield* filesOfImport(typeChecker, sourceFile, imported, member);
+    if (!ts.isPropertyAccessExpression(at)) return;
+    member = at.name.text;
+    at = at.expression;
+  }
 }
 
 const warnedAmbiguous = new Set<string>();
@@ -1434,14 +1453,20 @@ export function resolveMacroFromSymbol(
   // shares the checker's single `unknownSymbol` — so `Nullable<string>` and
   // `Readonly<{a:1}>` used to share one cache slot, and the second was
   // expanded by the first's macro (docs review W#23).
-  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}`;
+  //
+  // And by what the name is written on, if a module exports it: two namespaces may lead to two
+  // versions of one macro.
+  const { Property, Method, Accessor } = ts.SymbolFlags;
+  const isMember = (symbol.flags & (Property | Method | Accessor)) !== 0;
+  const on = ts.isPropertyAccessExpression(node) && !isMember ? node.expression : undefined;
+  const written = on ? safeGetNodeText(on, sourceFile) : "";
+  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}:${written}`;
   if (symbolMacroCache.has(cacheKey)) {
     const cached = symbolMacroCache.get(cacheKey) ?? undefined;
     if (cached && onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
     return cached;
   }
 
-  const on = ts.isPropertyAccessExpression(node) ? node.expression : undefined;
   const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind, on);
 
   symbolMacroCache.set(cacheKey, result ?? null);

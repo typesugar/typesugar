@@ -264,7 +264,8 @@ a pnpm workspace package's own `node_modules` is used for its files.
 
 A project can have two versions of your package, for example where another macro package depends
 on an older one. Then each file runs the macros of the version that it imports, also through a
-package that re-exports them. Two copies with one version number count as one, as they do for
+package that re-exports them. A version is known by the `typesugar.macros` field of its
+`package.json`. Two copies with one version number count as one, as they do for
 TypeScript. A JSDoc tag runs the version that the loader finds for the file,
 whichever package its name is imported from. If a version's macros weren't loaded, its functions
 are ordinary calls in the files that import them. The macros of `@typesugar/macros`, which come
