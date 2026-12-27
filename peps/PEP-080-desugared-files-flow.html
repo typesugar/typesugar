@@ -300,7 +300,7 @@
           inputs: "Each value in a place with a type. In every file, not only in desugared ones.",
           outputs: "Nothing, or TS9018.",
           decisions:
-            "D1: an error with a fix, a function that typesugar writes when it builds, or neither.",
+            "D1: an error with a fix, a function that typesugar writes when it builds, or only what PEP-076's Wave 4 reports.",
           checks:
             "<code>const own = labelOf</code> and <code>satisfies</code> lose nothing, and stay as they are.",
         },
@@ -374,7 +374,7 @@
           inputs: "What the place calls the function with.",
           outputs: "An ordinary function, with a call that typesugar fills in.",
           decisions:
-            "Only the error for an overloaded function, one that uses <code>this</code>, and a class.",
+            "No fix for an overloaded function, one that uses <code>this</code>, a class, a generic place, or a function inside a value.",
           checks: "Each fix that is offered is applied, and its result runs.",
         },
         {

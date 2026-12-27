@@ -68,7 +68,12 @@ These were run on Wave 4 (TS9018 where the function is named), with `Labeller` f
 | `const g: (a: number, L: Label<number>) => string = labelOf`, and the same in a value | works             | nothing     |
 | `wrap(labelOf<number>)`, with `wrap<T extends (...a: any[]) => any>(f: T): T`         | works             | nothing     |
 
-An instance parameter that is required, in a small stand-in without typesugar: TypeScript refuses `F`, an argument, `pipe`, `table`, `[labelOf]` and `() => labelOf`, and also `satisfies`. It takes `const own = labelOf` and `(...args: any[]) => string`.
+An instance parameter that is required, in a small stand-in without typesugar:
+
+| TypeScript refuses                                                                                                                                       | TypeScript accepts                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| A loss: `F`, an argument, `map(labelOf)`, `pipe`, `table`, `[labelOf]`, `() => labelOf`, a `Map`, a `Record`, and `run`, whose parameter is a `Labeller` | A loss: `(...args: any[]) => string`, `labelOf as F`, `table as { label: F }`                          |
+| Safe: `satisfies`, a place with `L?: Implicit<…>`                                                                                                        | Safe: `const own = labelOf`, an overload without an instance, a place that passes the instance, `wrap` |
 
 `export const applied = labelOf<number>` is published as `(a: number, L?: Implicit<Label<number>>) => string`.
 
