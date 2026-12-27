@@ -86,7 +86,7 @@ import {
   type ScannedInstance,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-import { bindingsFor, isPartOfUnion, isSameTypeByIdentity } from "./type-matching.js";
+import { bindingsFor, isPartOfUnion, isSameTypeByIdentity, typesToTry } from "./type-matching.js";
 import {
   getTypeclassesDeclaringMethod,
   isHktTypeclass,
@@ -1469,8 +1469,7 @@ function partServed(
   // `any`: asked for every value ({@link hasExtensionNamed}).
   if (instances.length === 0 || receiverType.flags & ts.TypeFlags.Any) return "all";
   const checker = env.checker;
-  // As the lookup asks: for `"a"` itself, and then for a `string`.
-  const receivers = [...new Set([receiverType, widenLiteralType(checker, receiverType)])];
+  const receivers = typesToTry(checker, receiverType);
   const isForAll = instances.some((inst) => {
     const tc = instanceTypeclassRef(inst);
     if (env.program && isHktTypeclass(env.program, tc)) return true;
@@ -1482,11 +1481,4 @@ function partServed(
     .map((inst) => wholeInstance(inst).forType)
     .some((forType) => forType && receivers.some((r) => isPartOfUnion(checker, r, forType)));
   return isForPart ? "part" : undefined;
-}
-
-/** A literal type (or a union of literals) widened to its base type by the checker. */
-function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
-  const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
-  if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
-  return checker.getBaseTypeOfLiteralType(t);
 }

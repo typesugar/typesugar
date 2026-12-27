@@ -821,6 +821,15 @@ export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
     }
   );
 
+  // The literal's base type makes it the whole union.
+  it.each([true, false])("is for a union with a literal in it: syntax %s", (isActive) => {
+    const text = `const f = (v: "a" | number): string[] => [v.who(), extend(v).who(), given(v)];
+function given<A>(a: A, N: Name<A> = implicit()): string { return N.who(a); }
+const v = 1 as "a" | number;
+export const is = [...f("a"), ...f(1), summon<Name<string | number>>().who(v)];`;
+    expect(shows(files(text, isActive))).toEqual(Array(7).fill("either"));
+  });
+
   it.skipIf(!hasBuild)("the same in typesugar check", { timeout: CLI_TIMEOUT }, async () => {
     const texts: Files = {};
     const expected: string[] = [];
