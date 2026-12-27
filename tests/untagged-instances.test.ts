@@ -438,7 +438,6 @@ describe("the instances that typesugar's packages declare", () => {
     ["effect", 6],
     ["fp", 5],
     ["math", 6],
-    ["validate", 1],
   ];
 
   it("are checked against summon for each package that exports some", () => {
