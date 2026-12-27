@@ -13,4 +13,4 @@ Macros ask the type checker fewer questions. The checks of refined types only lo
 
 In a project on TypeScript 7.1 or later, typesugar starts `tsc` with four threads on a machine with more than four cores, unless you set `GOMAXPROCS`.
 
-For macro authors, `@typesugar/core` has `declaringFiles(symbol)`: the files that declare a symbol. Reading `symbol.declarations` makes `checker: "project"` parse those files, and this doesn't.
+For macro authors, `@typesugar/core` has `declaringFiles(symbol)`: the files that declare a symbol. Reading `symbol.declarations` makes `checker: "project"` parse those files, and this doesn't. `receiverMatchesFirstParam` no longer takes a location, its fourth argument until now, and a `MacroRegistry` has a method `hasKind(kind)`.
