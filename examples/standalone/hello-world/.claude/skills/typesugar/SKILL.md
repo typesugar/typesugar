@@ -43,6 +43,8 @@ in `fixes` before you apply it.
 | `tsc --noEmit` errors but the build is fine      | Raw `tsc` sees the code before expansion (e.g. `TS1206`)                                       | Use `typesugar check` instead              |
 | `@derive(Eq)` does nothing                       | `Eq` isn't imported in that file                                                               | The build's warning                        |
 | Instance "not found" for a type in another file  | Instances are found by scope: the one you mean must be **imported**                            | The error's trace                          |
+| "has no @impl tag, so nothing uses it by itself" | A constant's type alone doesn't make it an instance                                            | `typesugar fix` adds the tag               |
+| TS9054                                           | The code uses another instance than with typesugar 0.5                                         | The warning's help: change it, or keep it  |
 | TS9009                                           | `summon` or `implicit()` derived an instance in place, which is deprecated                     | Declare it with `derived<…>()`             |
 
 ## Set-up
@@ -77,6 +79,9 @@ Then run `npx typesugar doctor`, and don't call it done until it is green.
 - A type you don't own (a library's): declare its instance once, in a module of your own,
   and import that module where it's used:
   `export const cloneFeature = derived<Clone<Feature>>();`.
+- An instance of a generic type is a function with the tag, whose parameters are the instances
+  it needs: `/** @impl */ export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { … }`.
+- To choose between two for one type, tag one. The others can be passed by hand.
 - `/** @typeclass */` on an interface declares a new typeclass.
 - A tag passes only literals, directly after its name: `/** @cfgAttr("debug") */`. For any
   other argument, use a decorator on a class or class member, or a function call.

@@ -68,12 +68,13 @@ export function rewrittenSyntax(
       const tag = n === body ? undefined : macroTag(n);
       const what = tag ? `the tag '@${tag.tagName.text}'` : rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
-      if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
+      const isCall = ts.isCallExpression(n) || ts.isNewExpression(n);
+      if (!found && isCall && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
         found =
           callee &&
-          `its body calls ${callee}() without its = implicit() argument, which the specialized ` +
-            `copy could not pass on`;
+          `its body calls ${callee} without its = implicit() argument, which the ` +
+            `specialized copy could not pass on`;
       }
     } catch (error) {
       onCheckerFailure?.(n, error);

@@ -136,7 +136,10 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   TypeScript's inference (built once, in 2026-12, and dropped: it gave other instances than the
   function call for some calls). It moves the user's own text and adds only the function's name,
   the brackets and the comma, a test for a `?.` (`chain-start.ts`), and an import for a method of
-  an `@opaque` type. It finds the calls in the AST and types of the program before. A macro that
+  an `@opaque` type. For the same reason it adds the instance that says a type which nothing else in
+  a call does: `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). Each round chooses
+  that again from the call's arguments and place (`deciding-instances.ts`), never from the instance
+  that is written there, so the order of the rounds doesn't matter. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
@@ -204,7 +207,8 @@ everything the derivation reads is written by the user, not by a macro.
 
 **What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
 changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
-variable (`recordAnswer`), every file of the project (`recordProjectRead`), and anything that can't be
+variable (`recordAnswer`), every file of the project (`recordProjectRead`), a package's module that no
+import of the file may lead to (`packageModule`, which finds it and records that), and anything that can't be
 asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
 whole config is in the cache's key.
 

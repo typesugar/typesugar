@@ -222,12 +222,23 @@ export const point: Conv<Point, string> = { conv: (a) => "point" + a.x };
     expect(r).toBe("point1");
   });
 
-  it.each([
-    ["a type of the same shape", "interface Wanted { x: number } interface Given { x: number }"],
-    ["a subtype", "interface Wanted { x: number } interface Given extends Wanted { y: number }"],
-  ])("two type parameters: an instance for %s isn't used", (_what, types) => {
+  it("two type parameters: an instance for a type with the same fields is used, as for one", () => {
     const t = transform({
-      "main.ts": `${CONV}${types}
+      "main.ts": `${CONV}interface Wanted { x: number }
+interface Given { x: number }
+/** @impl Conv<Given, string> */
+export const given: Conv<Given, string> = { conv: (a) => "given" + a.x };
+const w: Wanted = { x: 1 };
+export const r = conv<Wanted, string>(w);
+`,
+    });
+    expect(t.errors).toEqual([]);
+  });
+
+  it("two type parameters: an instance for a subtype isn't used", () => {
+    const t = transform({
+      "main.ts": `${CONV}interface Wanted { x: number }
+interface Given extends Wanted { y: number }
 /** @impl Conv<Given, string> */
 export const given: Conv<Given, string> = { conv: (a) => "given" + a.x };
 const w: Wanted = { x: 1 };
@@ -411,19 +422,27 @@ export const r = [f({ v: p }), f({ v: (n: number) => "=" + n })];
     expect(r).toEqual(["1/a", "fn=1"]);
   });
 
-  it("an instance whose members take any type is used only when its tag can be read", () => {
-    const t = transform({
-      "main.ts": `${HEAD}
+  const ITEMS = (tag: string) => `${HEAD}
 interface Item { x: number }
-/** @impl Show<Item[]> */
+/** @impl Show<${tag}> */
 export const items = { show: (a: any) => "items" };
 function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
-export const r = f([true]);
-`,
-    });
+`;
+
+  it("an instance whose members take any type is for the one that its tag names", () => {
+    expect(results(`${ITEMS("Item[]")}export const r = f([{ x: 1 }] as Item[]);`)).toBe("items");
+    const t = transform({ "main.ts": `${ITEMS("Item[]")}export const r = f([true]);` });
     expect(t.errors).toHaveLength(1);
     expect(t.errors[0]).toContain("No instance found for `Show<boolean[]>`");
-    expect(t.messages).toContain("const items: Show<Item[]>");
+    expect(t.messages).not.toContain("Annotate it");
+  });
+
+  it("and is named if its tag can't be compared", () => {
+    const t = transform({
+      "main.ts": `${ITEMS('Item["x"][]')}export const r = f([1]);`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.messages).toContain("Annotate it: const items: Show<Item[");
   });
 
   it("two type parameters: a literal in a tag tells instances apart", () => {
@@ -592,7 +611,7 @@ export const r = [fail(1, "s"), fail(1, new Error("x"))];
   it("an instance annotated with an alias is for what the alias stands for", () => {
     const r = results(`${CONV}
 type FromText<B> = Conv<string, B>;
-export const same: FromText<string> = { conv: (s) => "same:" + s };
+/** @impl */ export const same: FromText<string> = { conv: (s) => "same:" + s };
 /** @impl Conv<string, number> */
 export const size: FromText<number> = { conv: (s) => s.length };
 const s: string = "abc";
@@ -603,7 +622,7 @@ export const r = [n, t];
     const t = transform({
       "main.ts": `${HEAD}
 type ShowList<A> = Show<A[]>;
-export const flags: ShowList<boolean> = { show: (a) => "flags:" + a.length };
+/** @impl */ export const flags: ShowList<boolean> = { show: (a) => "flags:" + a.length };
 function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 export const r = [f([true]), () => f(true)];
 `,
@@ -650,8 +669,8 @@ export const r = [a, b];
       "main.ts": `${wide}export const r: string | null | undefined = conv(1);\n`,
     });
     expect(t.errors).toHaveLength(1);
-    expect(t.errors[0]).toContain(
-      "Ambiguous Conv instance for 'number, string | null | undefined'"
+    expect(t.errors[0]).toMatch(
+      /TS9052.*Two instances fit Conv<number, string \| null \| undefined> equally well/
     );
   });
 
@@ -1323,20 +1342,35 @@ export const r = () => new Job().run();
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
   });
 
-  it.each([
-    ["of a call's result", "[number, number?]"],
-    ["that may pass the instance", "[number, number?, Show<number>?]"],
-  ])("a spread %s that leaves two or more parameters open is an error", (what, type) => {
-    const spread = what === "of a call's result" ? "args()" : "list";
+  it("a spread that may pass the instance, and what comes before it", () => {
+    const r = results(`${HEAD}
+const o = { f(a: number, b = 7, S: Show<number> = implicit(), c = 8): string { return S.show(a) + "," + b + "," + c; } };
+const wrap = (...args: [number, number?, Show<number>?, number?]): string => o.f(...args);
+export const r = [wrap(1), wrap(2, 3), wrap(4, 5, { show: () => "mine" }, 6)];
+`);
+    expect(r).toEqual(["num:1,7,8", "num:2,3,8", "mine,5,6"]);
+  });
+
+  it("a spread of a call's result that leaves two or more parameters open is an error", () => {
     const t = transform({
       "main.ts": `${HEAD}
 function f(a: number, b?: number, S: Show<number> = implicit()): string { return S.show(a); }
-const list: ${type} = [1];
-const args = (): ${type} => list;
-export const r = f(...${spread});
+const args = (): [number, number?] => [1];
+export const r = f(...args());
 `,
     });
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
+  });
+
+  it("nothing for the parameters after the instance", () => {
+    const r = results(`${HEAD}
+const o = {
+  rest(S: Show<number> = implicit(), ...xs: number[]): string { return xs.map((x) => S.show(x)).join(); },
+  count(S: Show<number> = implicit(), n = 1): string { return S.show(arguments.length); },
+};
+export const r = [o.rest(), o.count()];
+`);
+    expect(r).toEqual(["", "num:1"]);
   });
 });
 
@@ -1559,7 +1593,7 @@ export const r = [f(1), f(1, showNumber)];
 `,
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("The overload that is called doesn't have '= implicit()'");
+    expect(errors[0]).toContain("The overload that is called doesn't say that calls fill it in");
   });
 
   it.each([

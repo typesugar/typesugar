@@ -36,7 +36,8 @@ export interface LabeledBlockExpansion {
   discarded: boolean;
 }
 
-const errorCount = (ctx: MacroContextImpl) =>
+/** How many errors have been reported in the file so far? */
+export const errorCount = (ctx: MacroContextImpl): number =>
   ctx.getDiagnostics().filter((d) => d.severity === "error").length;
 
 /**

@@ -44,11 +44,13 @@
 import * as ts from "typescript";
 import {
   booleanLiteralValue,
+  isJSDocTagAtLineStart,
   isSyntheticNode,
   type MacroContext,
   type TypeclassRef,
 } from "@typesugar/core";
 import {
+  reportOtherNamed,
   resolveTypeclassNameAt,
   sameTypeclassRef,
   typeclassRefFromTypeName,
@@ -166,6 +168,8 @@ function isFieldName(s: string): boolean {
 // ---------------------------------------------------------------------------
 
 interface DestructureInstance {
+  /** Only one with an `@impl` tag is used by itself (PEP-073). */
+  isTagged: boolean;
   /** The constructor the instance is for (`Some`), alias-resolved. */
   target: ts.Symbol;
   exportName: string;
@@ -214,7 +218,10 @@ function jsDocTagText(tag: ts.JSDocTag): string {
 const IMPL_DESTRUCTURE_TAG =
   /^((?:import\(\s*["'][^"']+["']\s*\)\.)?[A-Za-z_$][\w$.]*)\s*<\s*typeof\s+([A-Za-z_$][\w$]*)/;
 
-/** The `typeof X` symbol of a `Destructure<typeof X, ...>` annotation or `@impl` tag. */
+/**
+ * The `typeof X` symbol of a `Destructure<typeof X, ...>`: in the annotation, or in the
+ * `@impl` tag.
+ */
 function instanceTarget(
   checker: ts.TypeChecker,
   program: ts.Program,
@@ -286,8 +293,10 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
         target = undefined;
       }
       if (!target) continue;
-      const tag = ts.getJSDocTags(stmt).find((t) => t.tagName.text === "destructure");
+      const tags = ts.getJSDocTags(stmt);
+      const tag = tags.find((t) => t.tagName.text === "destructure");
       out.push({
+        isTagged: tags.some((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t)),
         target,
         exportName: decl.name.text,
         declaration: decl,
@@ -321,6 +330,14 @@ export function nodeCache<V>() {
 }
 
 const resolvedCache = nodeCache<{ def?: ExtractorDef }>();
+
+/** The names whose only instance has no `@impl` tag, with the name of that instance. */
+const untaggedNames = nodeCache<string>();
+
+/** The instance that `name` would stand for if it had an `@impl` tag, when there is no other. */
+export function untaggedExtractor(ctx: MacroContext, name: ts.Identifier): string | undefined {
+  return untaggedNames.get(ctx.program, name);
+}
 
 /** Names whose instance lookup already reported an error (a bad descriptor). */
 const reportedNames = nodeCache<true>();
@@ -383,14 +400,15 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
     if (!files.includes(sf) && !ctx.program.isSourceFileDefaultLibrary(sf)) files.push(sf);
   }
 
-  const matches: DestructureInstance[] = [];
-  for (const file of files) {
-    for (const inst of instancesIn(ctx, file, name)) {
-      if (inst.target === target && !matches.includes(inst)) matches.push(inst);
-    }
-  }
-  if (matches.length === 0) return undefined;
+  const declared = files
+    .flatMap((file) => instancesIn(ctx, file, name))
+    .filter((inst) => inst.target === target);
+  const matches = declared.filter((inst) => inst.isTagged);
   const inst = matches[0];
+  if (declared[0] && !inst) untaggedNames.set(ctx.program, name, declared[0].exportName);
+  // remove-in 0.7.0: this call, with TS9054. 0.5 used the first one, tagged or not.
+  if (declared[0]?.isTagged === false) reportOther(ctx, name, target, declared[0], inst);
+  if (!inst) return undefined;
   if (matches.length > 1) {
     ctx.reportWarning(
       name,
@@ -409,6 +427,28 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
   }
   if (inst.descriptor) return withPayloadTyping(ctx, name, inst.descriptor, inst);
   return { kind: "custom", zeroArg: false, instance: (c) => instanceReference(c, name, inst) };
+}
+
+// remove-in 0.7.0: this function, with TS9054
+/** TS9054 for the pattern of `name`, where typesugar 0.5 used `previous`. */
+function reportOther(
+  ctx: MacroContext,
+  name: ts.Identifier,
+  target: ts.Symbol,
+  previous: DestructureInstance,
+  now: DestructureInstance | undefined
+): void {
+  const call = ts.isCallExpression(name.parent) && name.parent.expression === name;
+  const count = call ? (name.parent as ts.CallExpression).arguments.length : 0;
+  // An error says it: only `X(v)` with a class is a pattern without an instance.
+  if (!now && call && (count > 1 || target.flags & ts.SymbolFlags.Function)) return;
+  reportOtherNamed(ctx, name, {
+    text: call ? `${name.text}(...)` : name.text,
+    typeclass: STD_DESTRUCTURE,
+    previous,
+    now,
+    native: call ? `tests for the class ${name.text}` : "matches every value",
+  });
 }
 
 // ---------------------------------------------------------------------------

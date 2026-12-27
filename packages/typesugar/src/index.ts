@@ -73,6 +73,7 @@ export {
   derived,
   extend,
   implicit,
+  type Implicit,
   // Extension method decorator
   extension,
   // Extension registration

@@ -95,6 +95,65 @@ function xOf(a: P | string): string;
 function xOf(a: P | string): unknown { return typeof a === "string" ? a : a.name; }
 `;
 
+/** Instances that only the rules of scope and of the best match tell apart. */
+const PICKED_OPS = `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+/** @typeclass */ export interface Handler<In, Out> { run(a: In): Out }
+export interface Dog { bark: string }
+export class Tag { constructor(readonly id: number) {} }
+/** @impl */ export const bark: Handler<Dog, string> = { run: (a) => a.bark };
+/** @impl */ export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
+  return { equals: (a, b) => a.size === b.size && [...a].every((x) => [...b].some((y) => E.equals(x, y))), notEquals: () => false };
+}
+export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+export function get<A, B>(self: A, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function getOr<A, B = null>(self: A, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function call<A, B>(self: A, b: B, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function list<A, B = null>(self: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function done<A, B>(self: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(self); }
+`;
+const PICKED_LOOSE = `import type { Eq } from "typesugar";
+import { Tag } from "./ops.js";
+export const tags: Eq<Tag> = { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id };
+export const upper: Eq<string> = { equals: (a, b) => a.toUpperCase() === b.toUpperCase(), notEquals: () => false };
+`;
+const PICKED_HEAD = `import { type Eq, implicit } from "typesugar";
+import { call, Dog, done, eqSet, get, getOr, list, same, Tag } from "./ops.js";
+import { tags, upper } from "./loose.js";
+void [eqSet, tags, upper];
+const dog: Dog = { bark: "woof" };
+/** @impl */ const setOfNumbers: Eq<Set<number>> = { equals: (a, b) => a.size > 9 || a === b, notEquals: () => false };
+`;
+const PICKED: readonly (readonly [method: string, call: string])[] = [
+  // A generic instance, one for just this type, and one that is nearer.
+  [`new Set(["a"]).same(new Set(["a"]))`, `same(new Set(["a"]), new Set(["a"]))`],
+  ["new Set([true]).same(new Set([true]))", "same(new Set([true]), new Set([true]))"],
+  [
+    "new Set([new Set([true])]).same(new Set([new Set([true])]))",
+    "same(new Set([new Set([true])]), new Set([new Set([true])]))",
+  ],
+  ["new Set([1]).same(new Set([1]))", "same(new Set([1]), new Set([1]))"],
+  [
+    "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()",
+    "((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true])); })()",
+  ],
+  // One without a tag, for a type that has none and for one that has.
+  ["new Tag(1).same(new Tag(1))", "same(new Tag(1), new Tag(1))"],
+  [`"a".same("A")`, `same("a", "A")`],
+  // Where a `null` comes from.
+  ["dog.get()", "get(dog)"],
+  ["dog.getOr()", "getOr(dog)"],
+  ["dog.call(null)", "call(dog, null)"],
+  ["dog.call([])", "call(dog, [])"],
+  ["dog.list([])", "list(dog, [])"],
+  ["dog.done((b: null) => {})", "done(dog, (b: null) => {})"],
+  ["((x: null) => x)(dog.get())", "((x: null) => x)(get(dog))"],
+  [
+    "(() => { const one: null = dog.get(); return one; })()",
+    "(() => { const one: null = get(dog); return one; })()",
+  ],
+];
+
 /** A call as a method, and the call of the function that it is. */
 const CALLS: readonly (readonly [method: string, call: string])[] = [
   ["p.same(q)", "same(p, q)"],
@@ -175,6 +234,105 @@ const CALLS: readonly (readonly [method: string, call: string])[] = [
   [`(comptime(() => "a")).shown()`, `shown((comptime(() => "a")))`],
 ];
 
+describe("the instance of a call that is written as a method", () => {
+  const rows = PICKED.flatMap(([m, c], i) => [
+    `export const m${i} = () => ${m};`,
+    `export const c${i} = () => ${c};`,
+  ]);
+  const firstRow = PICKED_HEAD.split("\n").length;
+  const { code, located } = transformAll({
+    "ops.ts": PICKED_OPS,
+    "loose.ts": PICKED_LOOSE,
+    "main.ts": PICKED_HEAD + rows.join("\n"),
+  });
+  const printed = code["main.ts"].split(/^export const (?=[mc]\d+ = )/m);
+  const bodyOf = (name: string): string =>
+    printed.find((text) => text.startsWith(`${name} = `))!.slice(name.length + 3);
+  // TS9009 is said once per type in a file, so only the first of the two has it.
+  const saidOf = (row: number): string[] =>
+    located["main.ts"]
+      .filter((d) => d.line === firstRow + row && !d.message.includes("TS9009"))
+      .map((d) => d.message);
+
+  const wrongIn = (row: number): string[] =>
+    located["main.ts"]
+      .filter((d) => d.line === firstRow + row && d.severity !== "info")
+      .map((d) => d.message.match(/TS\d+/)![0]);
+
+  it.each(PICKED.map(([method, call], i) => [method, call, i] as const))("%s", (_m, _c, i) => {
+    expect(bodyOf(`m${i}`)).toBe(bodyOf(`c${i}`));
+    expect(saidOf(2 * i)).toEqual(saidOf(2 * i + 1));
+  });
+
+  it("is the best match, then the nearest, else an error", () => {
+    const table = PICKED.map(([method], i) => [
+      method,
+      wrongIn(2 * i).join() || bodyOf(`m${i}`).replace(/;?\s*$/, ""),
+    ]);
+    expect(Object.fromEntries(table)).toMatchInlineSnapshot(`
+      {
+        ""a".same("A")": "TS9054",
+        "(() => { const one: null = dog.get(); return one; })()": "() => (() => { const one: null = get(dog, bark); return one; })()",
+        "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()": "() => ((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true]), E); })((eqSet_eqBoolean ??= eqSet(eqBoolean)))",
+        "((x: null) => x)(dog.get())": "() => ((x: null) => x)(get(dog, bark))",
+        "dog.call([])": "TS9014",
+        "dog.call(null)": "() => call(dog, null, bark)",
+        "dog.done((b: null) => {})": "TS9014",
+        "dog.get()": "() => get(dog, bark)",
+        "dog.getOr()": "() => getOr(dog, bark)",
+        "dog.list([])": "() => list(dog, [], bark)",
+        "new Set(["a"]).same(new Set(["a"]))": "() => same(new Set(["a"]), new Set(["a"]), (eqSet_eqString ??= eqSet(eqString)))",
+        "new Set([1]).same(new Set([1]))": "() => same(new Set([1]), new Set([1]), setOfNumbers)",
+        "new Set([new Set([true])]).same(new Set([new Set([true])]))": "() => same(new Set([new Set([true])]), new Set([new Set([true])]), (eqSet_eqSet_eqBoolean ??= eqSet(eqSet(eqBoolean))))",
+        "new Set([true]).same(new Set([true]))": "() => same(new Set([true]), new Set([true]), (eqSet_eqBoolean ??= eqSet(eqBoolean)))",
+        "new Tag(1).same(new Tag(1))": "TS9009",
+      }
+    `);
+  });
+
+  it.each([
+    "(() => { const one: null = dog.get(); return one; })()",
+    "((x: null) => x)(dog.get())",
+  ])("says its types to TypeScript, which reports %s", (method) => {
+    const { code } = transformAll({
+      "ops.ts": PICKED_OPS,
+      "loose.ts": PICKED_LOOSE,
+      "main.ts": `${PICKED_HEAD}export const m = () => ${method};`,
+    });
+    expect(typecheck(code).filter((e) => e.includes("to type 'null'"))).toHaveLength(1);
+  });
+
+  // What follows is called on what the method returns, so the walk before the expansion and the
+  // `extend` macro have to mean the same instance.
+  it.each([
+    ["with a tag, the instance's method", "/** @impl */ ", "loud(labelPoint.label(point))"],
+    ["without one, the function of that name", "", "pad(label(point))"],
+  ])("after `extend()` too: %s", (_, tag, expected) => {
+    const [last] = expected.split("(");
+    const { code, diagnostics } = transformAll({
+      "ops.ts": `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export interface Point { x: number }
+export const point: Point = { x: 1 };
+${tag}export const labelPoint: Label<Point> = { label: (p) => "p" + p.x };
+export function label(self: Point): number { return self.x; }
+export function pad(self: number): string { return "0" + self; }
+export function loud(self: string): string { return self + "?"; }
+`,
+      "main.ts": `import { extend } from "typesugar";
+import { label, labelPoint, loud, pad, point } from "./ops.js";
+const above = () => extend(point).label().${last}();
+export const r = extend(point).label().${last}();
+void [above, label, labelPoint, loud, pad];
+`,
+    });
+    const said = diagnostics["main.ts"].filter((d) => d.startsWith("error"));
+    expect(said).toEqual([]);
+    expect(code["main.ts"]).toContain(`above = () => ${expected}`);
+    expect(code["main.ts"]).toContain(`r = ${expected}`);
+    expect(diagnostics["main.ts"].some((d) => d.includes("TS9054"))).toBe(tag === "");
+  });
+});
+
 describe("= implicit() in a call that is written as a method", () => {
   const asRow = (written: string, name: string) => `export const ${name} = () => ${written};\n`;
   const lineOfRow = HEAD.split("\n").length;
@@ -230,7 +388,7 @@ describe("= implicit() in a call that is written as a method", () => {
     ["p.same(q, maybe)", "same(p, q, maybe)", "what is passed for 'E' may be undefined"],
     ["p.given()", "given(p)", "'S' is not filled in here, so its default throws"],
     ["p.pre()", "pre(p)", "Its default does more than call typesugar's implicit()"],
-    ["p.over2()", "over2(p)", "The overload that is called doesn't have '= implicit()'"],
+    ["p.over2()", "over2(p)", "The overload that is called doesn't say that calls fill it in"],
   ])("%s says what the function call says, alone in its file", (method, call, message) => {
     const ops = `import { type Eq, type Show, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);

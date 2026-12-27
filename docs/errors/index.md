@@ -15,7 +15,7 @@ compiler.
 | Code | Severity | Message |
 | --- | --- | --- |
 | [TS9001](./TS9001.md) | Error | `` No instance found for `{typeclass}<{type}>` `` |
-| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const declaration` |
+| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const or function declaration` |
 | [TS9003](./TS9003.md) *(reserved)* | Error | `@impl requires explicit type annotation (e.g., Typeclass<Type>)` |
 | [TS9004](./TS9004.md) *(reserved)* | Error | `@impl type must be a generic type reference (e.g., Show<Point>)` |
 | [TS9005](./TS9005.md) | Error | `summon requires a type argument: summon<Typeclass<Type>>()` |
@@ -27,6 +27,8 @@ compiler.
 | [TS9011](./TS9011.md) | Error | `derived<{typeclass}<{type}>>(): instances for generic types are not supported yet` |
 | [TS9012](./TS9012.md) | Error | `This @impl tag can't work: {reason}` |
 | [TS9013](./TS9013.md) | Warning | `removeComments drops the @impl tags of {count} from the .d.ts files, {first} first` |
+| [TS9014](./TS9014.md) | Error | `` This call passes `{said}` where `{instance}` has `{has}` `` |
+| [TS9015](./TS9015.md) | Warning | `` `{instance}` says a type of this call that TypeScript doesn't know, and has as `unknown` `` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |
