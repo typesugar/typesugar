@@ -663,11 +663,35 @@ export const say = { __typesugarLabel: "say" } as const;
     expect(code["src/user.ts"]).toContain('called = "own"');
   });
 
-  it("also with `import x = require(…)`", () => {
+  it.each([
+    ["a variable", "const copy = all;\nexport const called = copy.which();"],
+    ["a parameter", "export function f(copy: typeof all) {\n  const called = copy.which();\n}"],
+    ["its function", "import copy = all.which;\nexport const called = copy();"],
+    ["a dynamic import", "const copy = await import(PKG);\nexport const called = copy.which();"],
+    ["a file", `import { passed } from "./passed.js";\nexport const called = passed.which();`],
+  ])("also through a copy of a namespace: %s", (_, text) => {
+    leadToCheckout();
+    const user = `import * as all from PKG;\n${text}\n`.replaceAll("PKG", `"${pkg}"`);
+    const passed = `import * as all from "${pkg}";\nexport const passed = all;\n`;
+    const code = expand({
+      "src/passed.ts": passed,
+      "packages/other/src/passed.ts": passed,
+      [own]: user,
+      [workspace]: user,
+    });
+    expect(code[own]).toContain('called = "own"');
+    expect(code[workspace]).toContain('called = "workspace"');
+  });
+
+  it.each([
+    ["`import x = require(…)`", ""],
+    ["`export =`", "./through.cjs"],
+  ])("also with %s", (_, through) => {
     leadToCheckout();
     options.module = "CommonJS";
     const code = expand({
-      "src/user.cts": `import all = require("${pkg}");\nexport const called = all.which();\n`,
+      "src/through.cts": `import all = require("${pkg}");\nexport = all;\n`,
+      "src/user.cts": `import all = require("${through || pkg}");\nexport const called = all.which();\n`,
       [own]: called(pkg),
     });
     expect(code["src/user.cts"]).toContain('called = "own"');
@@ -691,12 +715,47 @@ export const say = { __typesugarLabel: "say" } as const;
     expect(code[workspace]).toContain('saidBy = "workspace"');
   });
 
+  it("a label whose syntax module is in another macro package than its macro", () => {
+    const syntax = `@typesugar/fixture-syntax-${count}`;
+    write(`node_modules/${syntax}/package.json`, {
+      name: syntax,
+      version: "1.0.0",
+      typesugar: { macros: "./macros.cjs" },
+      types: "./index.d.ts",
+    });
+    write(
+      `node_modules/${syntax}/index.d.ts`,
+      `/** @syntax-labels tell */\nexport declare const tell: {};\n`
+    );
+    write(
+      `node_modules/${syntax}/macros.cjs`,
+      `const expand = (ctx) => ctx.factory.createStringLiteral("syntax");
+exports.__typesugar_macros__ = [{ kind: "expression", name: "other", module: "${syntax}", expand }];
+`
+    );
+    const macros = macrosOf("own")
+      .replace(`about.module + "/syntax"`, `"${syntax}"`)
+      .replace(`label: "say"`, `label: "tell"`);
+    write(`node_modules/${pkg}/macros.cjs`, macros + EXPORTS);
+    const code = expand({
+      "src/loads.ts": called(pkg),
+      "src/through.ts": `/** @syntax-labels tell */\nexport { tell } from "${syntax}";\n`,
+      [own]: `import { tell } from "./through.js";\ntell: {\n  1;\n}\nexport {};\n`,
+    });
+    expect(code[own]).toContain('saidBy = "own"');
+  });
+
   it("a checkout of a macro package that passes on a version of its own: the installed one's", () => {
     // `lib` passes on its nested version; `paths` leads to a checkout of it, with a third version.
     const name = `@typesugar/fixture-lib-${count}`;
     installVersion("checkout/node_modules", "unloaded", REGISTERS);
-    write("checkout/package.json", { name, version: "2.0.0" });
-    write("checkout/index.d.ts", `export { which } from "${pkg}";\n`);
+    write("checkout/package.json", {
+      name,
+      version: "2.0.0",
+      typesugar: { macros: "./macros.cjs" },
+    });
+    write("checkout/index.d.ts", `export * from "./inner.js";\n`);
+    write("checkout/inner.d.ts", `export { which } from "${pkg}";\n`);
     write(
       "checkout/syntax.d.ts",
       `/** @syntax-labels say */\nexport { say } from "${pkg}/syntax";\n`
@@ -721,6 +780,34 @@ say: {
     expect(code[nested]).toContain('called = "nested"');
     expect(code[nested]).toContain('inNamespace = "nested"');
     expect(code[nested]).toContain('saidBy = "nested"');
+  });
+
+  it("a checkout of a macro package that is installed under another name", () => {
+    const alias = `@typesugar/fixture-alias-${count}`;
+    fs.cpSync(path.join(root, lib), path.join(root, "node_modules", alias), { recursive: true });
+    installVersion("checkout/node_modules", "unloaded", REGISTERS);
+    write("checkout/package.json", { name: `@typesugar/fixture-lib-${count}`, version: "2.0.0" });
+    write("checkout/index.d.ts", `export { which } from "${pkg}";\n`);
+    options.paths = { [alias]: ["./checkout/index.d.ts"] };
+    const code = expand({ [own]: called(pkg), [nested]: called(alias) });
+    expect(code[own]).toContain('called = "own"');
+    expect(code[nested]).toContain('called = "nested"');
+  });
+
+  it("a library that has another version of a macro package on the way, without macros", () => {
+    // lib (macros) → plain → its own lib, without macros → its own version of the package.
+    const name = `@typesugar/fixture-lib-${count}`;
+    const plain = `node_modules/fixture-plain-${count}`;
+    write(`${lib}/index.d.ts`, `export * from "fixture-plain-${count}";\n`);
+    write(`${plain}/package.json`, { name: `fixture-plain-${count}`, types: "./index.d.ts" });
+    write(`${plain}/index.d.ts`, `export * from "${name}";\n`);
+    const old = `${plain}/node_modules/${name}`;
+    write(`${old}/package.json`, { name, version: "0.1.0", types: "./index.d.ts" });
+    write(`${old}/index.d.ts`, `export * from "${pkg}";\n`);
+    installVersion(`${old}/node_modules`, "old", EXPORTS);
+    const code = expand({ [own]: called(pkg), [nested]: called(name) });
+    expect(code[own]).toContain('called = "own"');
+    expect(code[nested]).toContain("called = which()");
   });
 
   it("a package that is linked to another loaded version while a pipeline runs on", () => {

@@ -29,7 +29,8 @@
  * Shape (CLAUDE.md, "Resolving things a macro just generated"): derived from
  * the file's import declarations, which no macro synthesizes, and from the
  * registry, which is filled before the pass; recomputed per scan, with the
- * per-module export lists cached by module SourceFile and registry version.
+ * per-module export lists cached by module SourceFile, registry version and
+ * what the loader finds for the import.
  */
 
 import * as ts from "typescript";
@@ -172,8 +173,8 @@ interface ModuleLabels {
 }
 
 /**
- * Labels a syntax module exports, cached per checker, module file and registry version. Per
- * checker, since they can come from other modules, by `export * from`.
+ * Labels a syntax module exports, cached per checker, module file, registry version and what the
+ * loader finds. Per checker, since they can come from other modules, by `export * from`.
  */
 const syntaxModuleLabelCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, ModuleLabels>>();
 
@@ -223,12 +224,9 @@ export function moduleExportsLabel(
 ): boolean {
   const module = checker.getSymbolAtLocation(moduleSpecifier);
   // Unresolved: its labels were read by the exact specifier, which has all of the macro's.
-  if (!module) return true;
+  if (!module || !ts.isStringLiteral(moduleSpecifier)) return true;
   const exported = checker.tryGetMemberInModuleExports(label, module);
-  const from = ts.isStringLiteral(moduleSpecifier)
-    ? moduleSpecifier
-    : moduleSpecifier.getSourceFile();
-  const found = exported && labelAlongAliasChain(checker, exported, registry, from);
+  const found = exported && labelAlongAliasChain(checker, exported, registry, moduleSpecifier);
   return found?.macro === macro && found.exportName === label;
 }
 

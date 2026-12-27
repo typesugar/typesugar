@@ -2,7 +2,8 @@
 
 import * as ts from "typescript";
 import { declaringFiles } from "./checker-internals.js";
-import { packageNameOfFile } from "./package-identity.js";
+import { packageFolderOfFile, packageNameOfFile } from "./package-identity.js";
+import { collectedFrom } from "./program-internals.js";
 import { globalRegistry } from "./registry.js";
 
 /** Where something comes from. */
@@ -36,9 +37,9 @@ export function* filesOfImport(
     yield* filesLeadingTo(checker, namespace.symbol);
     read.unshift(namespace);
   }
-  const imported = read.filter((one) => one.symbol.flags & ts.SymbolFlags.Alias);
   yield* filesOfSteps(
-    imported.flatMap((one) => [...importSteps(checker, from, one.symbol, one.member)])
+    checker,
+    read.flatMap((one) => [...stepsTo(checker, from, one.symbol, one.member)])
   );
 }
 
@@ -49,39 +50,101 @@ export function* filesOfSideEffectImport(
   exported: ts.Symbol
 ): Generator<string> {
   yield* filesLeadingTo(checker, exported);
-  yield* filesOfSteps([
+  yield* filesOfSteps(checker, [
     originsOf(checker, specifier, exported.name),
     ...importSteps(checker, specifier.getSourceFile(), exported),
   ]);
 }
 
 /** The files of `steps`, which are in the order that the import leads through them. */
-function* filesOfSteps(steps: readonly Origins[]): Generator<string> {
+function* filesOfSteps(checker: ts.TypeChecker, steps: readonly Origins[]): Generator<string> {
   for (const { files } of steps) yield* files;
-  /** Package → the file that the loader found for it. */
+  /** The folder of a package that TypeScript reads → the file that the loader found instead. */
   const installed = new Map<string, string>();
   for (const specifier of steps.flatMap((step) => step.specifiers)) {
     const writtenIn = specifier.getSourceFile().fileName;
     const found = [...globalRegistry.filesFoundFor(specifier.text, writtenIn)];
     // A checkout may see versions of its own, that nothing loads. The installed package, for which
     // TypeScript reads the checkout, sees those that are loaded.
-    const instead = installed.get(packageNameOfFile(writtenIn) ?? "");
-    if (instead !== undefined && !ts.isExternalModuleNameRelative(specifier.text)) {
+    const here = packageFolderOfFile(writtenIn);
+    const instead = here && installed.get(here);
+    if (instead && !ts.isExternalModuleNameRelative(specifier.text)) {
       found.push(...globalRegistry.filesFoundFor(specifier.text, instead));
     }
-    for (const file of found) installed.set(packageNameOfFile(file) ?? "", file);
+    const module = checker.getSymbolAtLocation(specifier);
+    for (const { fileName } of module && found.length > 0 ? declaringFiles(module) : []) {
+      const folder = packageFolderOfFile(fileName);
+      if (folder && folder !== here) installed.set(folder, found[found.length - 1]);
+    }
     yield* found;
   }
 }
 
-function* filesLeadingTo(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<string> {
+/** `symbol`, and what each alias stands for. */
+function* aliasesOf(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<ts.Symbol> {
   const seen = new Set<ts.Symbol>();
-  const next = (s: ts.Symbol): ts.Symbol | undefined =>
-    s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
-  let at: ts.Symbol | undefined = next(symbol) ?? symbol;
-  for (; at && !seen.has(at); at = next(at)) {
+  for (let at: ts.Symbol | undefined = symbol; at && !seen.has(at); ) {
     seen.add(at);
+    yield at;
+    const isAlias: boolean = (at.flags & ts.SymbolFlags.Alias) !== 0;
+    at = isAlias ? checker.getImmediateAliasedSymbol(at) : undefined;
+  }
+}
+
+function* filesLeadingTo(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<string> {
+  for (const at of aliasesOf(checker, symbol)) {
+    // An import is declared in the file that uses it, which says nothing.
+    if (at === symbol && at.flags & ts.SymbolFlags.Alias) continue;
     for (const { fileName } of declaringFiles(at)) yield fileName;
+  }
+}
+
+/**
+ * {@link importSteps}, and before them those of the namespaces that `symbol` is taken from where it is
+ * no import: `import w = ns.which`, and a value that is a namespace, as in `const n = ns`.
+ */
+function* stepsTo(
+  checker: ts.TypeChecker,
+  from: ts.SourceFile,
+  symbol: ts.Symbol,
+  member: string | undefined
+): Generator<Origins> {
+  for (const at of aliasesOf(checker, symbol)) {
+    for (const decl of at.getDeclarations() ?? []) {
+      if (ts.isImportEqualsDeclaration(decl)) {
+        yield* stepsToQualifiedName(checker, from, decl.moduleReference);
+      }
+    }
+    const isValue = (at.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property)) !== 0;
+    if (isValue && member !== undefined) yield* stepsToValue(checker, at, member);
+  }
+  if (symbol.flags & ts.SymbolFlags.Alias) yield* importSteps(checker, from, symbol, member);
+}
+
+function* stepsToQualifiedName(
+  checker: ts.TypeChecker,
+  from: ts.SourceFile,
+  name: ts.ModuleReference
+): Generator<Origins> {
+  if (!ts.isQualifiedName(name)) return;
+  yield* stepsToQualifiedName(checker, from, name.left);
+  const namespace = checker.getSymbolAtLocation(name.left);
+  if (namespace) yield* stepsTo(checker, from, namespace, name.right.text);
+}
+
+/** For a value whose type is a module: the imports of that module in the file that declares the value. */
+function* stepsToValue(
+  checker: ts.TypeChecker,
+  value: ts.Symbol,
+  member: string
+): Generator<Origins> {
+  const decl = value.valueDeclaration;
+  const module = decl && checker.getTypeOfSymbolAtLocation(value, decl).symbol;
+  if (!module || !(module.flags & ts.SymbolFlags.ValueModule)) return;
+  for (const specifier of collectedFrom(decl.getSourceFile()).imports ?? []) {
+    if (ts.isStringLiteral(specifier) && checker.getSymbolAtLocation(specifier) === module) {
+      yield originsOf(checker, specifier, member);
+    }
   }
 }
 
@@ -89,17 +152,18 @@ function* filesLeadingTo(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<
  * What an import binds, followed to its declaration: at each step the name that
  * it is exported by there, and the modules it is known to come from. Those that
  * pass it on with `export *` count too, for a namespace those of its `member`.
+ *
+ * `passed` are the modules that led to `binding`.
  */
 export function* importSteps(
   checker: ts.TypeChecker,
   from: ts.SourceFile,
   binding: ts.Symbol,
-  member?: string
+  member?: string,
+  passed?: ReadonlySet<ts.Symbol>
 ): Generator<Origins & { readonly name: string }> {
   let { name } = binding;
-  const seen = new Set<ts.Symbol>();
-  for (let symbol: ts.Symbol | undefined = binding; symbol && !seen.has(symbol); ) {
-    seen.add(symbol);
+  for (const symbol of aliasesOf(checker, binding)) {
     for (const decl of symbol.getDeclarations() ?? []) {
       const written = writtenImport(decl);
       const file = decl.getSourceFile();
@@ -112,20 +176,18 @@ export function* importSteps(
       const taken = written?.name ?? member;
       const { modules, files, specifiers } =
         written && taken !== undefined
-          ? originsOf(checker, written.specifier, taken)
+          ? originsOf(checker, written.specifier, taken, new Set(passed))
           : { modules: [], files: [], specifiers: [] };
       if (declaredIn !== undefined) modules.push(declaredIn);
       if (!isHere) files.push(file.fileName);
       yield { name, modules, files, specifiers };
     }
-    const isAlias: boolean = (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-    symbol = isAlias ? checker.getImmediateAliasedSymbol(symbol) : undefined;
   }
 }
 
 /**
  * The module that `specifier` names, and those that it gets its export `name`
- * from by `export * from "…"`, for which TypeScript has no alias to follow. Any
+ * from by `export = x`, or by `export * from "…"`, for which TypeScript has no alias to follow. Any
  * of them may have a name that nothing declares: one may not resolve.
  */
 function originsOf(
@@ -153,6 +215,14 @@ function originsOf(
     modules.push(...names.filter((p) => p !== undefined), ...origins.modules);
     files.push(...origins.files);
     specifiers.push(...origins.specifiers);
+  }
+  const assigned = module.exports?.get(ts.InternalSymbolName.ExportEquals);
+  if (assigned) {
+    for (const step of importSteps(checker, specifier.getSourceFile(), assigned, name, seen)) {
+      modules.push(...step.modules);
+      files.push(...step.files);
+      specifiers.push(...step.specifiers);
+    }
   }
   return { modules, files, specifiers };
 }

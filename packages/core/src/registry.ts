@@ -685,7 +685,9 @@ class MacroRegistryImpl implements MacroRegistry {
     files: Iterable<string> = []
   ): LabelMacro | undefined {
     const copies = this.labelIdentities.get(labelKey(pkg, exportName));
-    return copies && this.copyIn(copies, this.folderFor(pkg, files));
+    if (!copies) return undefined;
+    // The macro may be in another package than the syntax module that exports the label.
+    return this.copyIn(copies, this.folderFor(packageOfMacro(copies[0]) ?? pkg, files));
   }
 
   getLabelMacrosForSyntaxModule(specifier: string): readonly LabelMacro[] {
