@@ -20,8 +20,9 @@
  */
 export const __typesugar_syntax_labels_effect_do = true;
 
-export { flatMapEffect, parCombineEffect } from "../index.js";
 export {
+  flatMapEffect,
+  parCombineEffect,
   flatMapEffectOption,
   flatMapEffectEither,
   flatMapEffectStream,

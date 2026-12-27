@@ -1,15 +1,44 @@
 /**
- * std's do-notation for Effect's `Option`, `Either`, `Stream` and `STM`.
+ * std's do-notation for `Effect` and Effect's `Option`, `Either`, `Stream` and `STM`.
  *
- * The generated code calls these instances themselves (`receiver=` names the
- * instance), so it works under any name the file imports `Option` by.
+ * For `Effect` the generated code calls Effect's functions, such as
+ * `Effect.flatMap(fa, f)`. For the others it calls the instance (`receiver=`
+ * names it), so it works under any name the file imports `Option` by.
  *
  * @module
  */
 
-import { Either, Option, STM, Stream } from "effect";
+import type { FlatMap, ParCombine } from "@typesugar/std";
+import { Effect, Either, Option, STM, Stream } from "effect";
 // Read by the `@impl` tags.
-import type { EffectEitherF, EffectOptionF, STMF, StreamF } from "./hkt.js";
+import type { EffectEitherF, EffectF, EffectOptionF, STMF, StreamF } from "./hkt.js";
+
+/**
+ * `seq:` over `Effect` calls `Effect.flatMap(fa, f)`, which keeps the error
+ * and requirement types.
+ *
+ * @impl import("@typesugar/std").FlatMap<EffectF>
+ * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
+ * @do-instance-module @typesugar/effect/syntax/do
+ */
+export const flatMapEffect: FlatMap<EffectF> = {
+  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => Effect.map(fa as Effect.Effect<A>, f),
+  flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown =>
+    Effect.flatMap(fa as Effect.Effect<A>, f as (a: A) => Effect.Effect<B>),
+};
+
+/**
+ * `par:` over `Effect` joins independent effects with `Effect.all`.
+ *
+ * @impl import("@typesugar/std").ParCombine<EffectF>
+ * @do-methods map=map all=all style=static receiver=Effect
+ * @do-instance-module @typesugar/effect/syntax/do
+ */
+export const parCombineEffect: ParCombine<EffectF> = {
+  all: (effects: readonly unknown[]): unknown => Effect.all(effects as Effect.Effect<unknown>[]),
+  map: (combined: unknown, f: (results: unknown[]) => unknown): unknown =>
+    Effect.map(combined as Effect.Effect<unknown[]>, f),
+};
 
 /**
  * `seq:` stops at the first `None`.

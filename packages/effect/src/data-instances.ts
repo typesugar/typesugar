@@ -17,10 +17,12 @@
 import { BigDecimal, DateTime, Duration, Hash as EffectHash, Option } from "effect";
 import {
   hashBigInt,
+  hashBy,
   hashNumber,
   makeEq,
   makeHash,
   makeOrd,
+  powFrac,
   type Eq,
   type Fractional,
   type Hash,
@@ -41,9 +43,7 @@ export const eqEffectBigDecimal: Eq<BigDecimal.BigDecimal> = makeEq(BigDecimal.E
 export const ordEffectBigDecimal: Ord<BigDecimal.BigDecimal> = makeOrd(BigDecimal.Order);
 
 /** @impl */
-export const hashEffectBigDecimal: Hash<BigDecimal.BigDecimal> = makeHash((a) =>
-  EffectHash.hash(a)
-);
+export const hashEffectBigDecimal: Hash<BigDecimal.BigDecimal> = makeHash(EffectHash.hash);
 
 const one = BigDecimal.fromBigInt(1n);
 const zero = BigDecimal.fromBigInt(0n);
@@ -57,13 +57,7 @@ function power(base: BigDecimal.BigDecimal, exponent: BigDecimal.BigDecimal) {
       `BigDecimal pow: the exponent must be a whole number, got ${BigDecimal.format(exponent)}`
     );
   }
-  let result = one;
-  let square = base;
-  for (let left = Math.abs(n); left > 0; left = Math.floor(left / 2)) {
-    if (left % 2 === 1) result = BigDecimal.multiply(result, square);
-    if (left > 1) square = BigDecimal.multiply(square, square);
-  }
-  return n < 0 ? BigDecimal.unsafeDivide(one, result) : result;
+  return powFrac(base, n, numericEffectBigDecimal, fractionalEffectBigDecimal);
 }
 
 /**
@@ -107,10 +101,10 @@ export const fractionalEffectBigDecimal: Fractional<BigDecimal.BigDecimal> = {
 // ============================================================================
 
 /** @impl */
-export const eqEffectDuration: Eq<Duration.Duration> = makeEq((a, b) => Duration.Equivalence(a, b));
+export const eqEffectDuration: Eq<Duration.Duration> = makeEq(Duration.Equivalence);
 
 /** @impl */
-export const ordEffectDuration: Ord<Duration.Duration> = makeOrd((a, b) => Duration.Order(a, b));
+export const ordEffectDuration: Ord<Duration.Duration> = makeOrd(Duration.Order);
 
 /**
  * Durations of one length hash alike, whether Effect stores them in milliseconds or nanoseconds.
@@ -137,27 +131,26 @@ export const monoidEffectDuration: Monoid<Duration.Duration> = {
 // `DateTime.unsafeMakeZoned` return
 // ============================================================================
 
-const sameInstant = makeEq<DateTime.DateTime>((a, b) => DateTime.Equivalence(a, b));
-const byInstant = makeOrd<DateTime.DateTime>((a, b) => DateTime.Order(a, b));
-const hashInstant = makeHash<DateTime.DateTime>((a) => hashNumber.hash(DateTime.toEpochMillis(a)));
+/** @impl */
+export const eqEffectDateTime: Eq<DateTime.DateTime> = makeEq(DateTime.Equivalence);
+/** @impl */
+export const eqEffectUtc: Eq<DateTime.Utc> = eqEffectDateTime;
+/** @impl */
+export const eqEffectZoned: Eq<DateTime.Zoned> = eqEffectDateTime;
 
 /** @impl */
-export const eqEffectDateTime: Eq<DateTime.DateTime> = sameInstant;
+export const ordEffectDateTime: Ord<DateTime.DateTime> = makeOrd(DateTime.Order);
 /** @impl */
-export const eqEffectUtc: Eq<DateTime.Utc> = sameInstant;
+export const ordEffectUtc: Ord<DateTime.Utc> = ordEffectDateTime;
 /** @impl */
-export const eqEffectZoned: Eq<DateTime.Zoned> = sameInstant;
+export const ordEffectZoned: Ord<DateTime.Zoned> = ordEffectDateTime;
 
 /** @impl */
-export const ordEffectDateTime: Ord<DateTime.DateTime> = byInstant;
+export const hashEffectDateTime: Hash<DateTime.DateTime> = hashBy(
+  DateTime.toEpochMillis,
+  hashNumber
+);
 /** @impl */
-export const ordEffectUtc: Ord<DateTime.Utc> = byInstant;
+export const hashEffectUtc: Hash<DateTime.Utc> = hashEffectDateTime;
 /** @impl */
-export const ordEffectZoned: Ord<DateTime.Zoned> = byInstant;
-
-/** @impl */
-export const hashEffectDateTime: Hash<DateTime.DateTime> = hashInstant;
-/** @impl */
-export const hashEffectUtc: Hash<DateTime.Utc> = hashInstant;
-/** @impl */
-export const hashEffectZoned: Hash<DateTime.Zoned> = hashInstant;
+export const hashEffectZoned: Hash<DateTime.Zoned> = hashEffectDateTime;

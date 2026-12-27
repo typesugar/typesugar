@@ -20,14 +20,7 @@
  * @module
  */
 
-import { Effect } from "effect";
-import type { Context, Layer, Scope } from "effect";
-// std's do-notation typeclasses: the instances below are THEIR instances, by
-// declaration (PEP-060 item 13). Without this import the `@impl FlatMap<EffectF>`
-// tag in the bundled `.d.ts` names nothing, and std's `seq:`/`par:` would not
-// find these instances.
-import type { FlatMap, ParCombine } from "@typesugar/std";
-import type { EffectF } from "./hkt.js";
+import type { Context, Effect, Layer, Scope } from "effect";
 
 // ============================================================================
 // Runtime Placeholders (replaced by the macros at compile time)
@@ -238,71 +231,12 @@ export * from "./do-instances.js";
 
 export { EffectExt, OptionExt, EitherExt } from "./extensions.js";
 
-// ============================================================================
-// Effect FlatMap Instance (for @typesugar/std do-notation)
-// ============================================================================
-
 // remove-in 1.0.0: _EffectTag
 /**
- * What the two instances below were annotated with.
+ * What `flatMapEffect` and `parCombineEffect` were annotated with.
  *
- * @deprecated Use {@link EffectF}.
+ * @deprecated Use `EffectF`.
  */
 export interface _EffectTag {
   readonly _tag: "Effect";
 }
-
-/**
- * FlatMap instance for Effect-TS.
- *
- * Delegates to Effect.map and Effect.flatMap from the Effect module.
- * This enables the generic `seq:/yield:` syntax from @typesugar/std.
- *
- * Effect is imported statically from the 'effect' peer dependency (the
- * package's typeclass instances already require it; a lazy CJS `require`
- * threw under ESM).
- *
- * The instance is typed as `any` to work around HKT type complexity.
- * Runtime behavior is correct - Effect.map and Effect.flatMap are called
- * with the appropriate arguments.
- */
-/**
- * FlatMap instance for Effect (PEP-052 scope resolution — bring it into
- * scope with `import "@typesugar/effect/syntax/do"`).
- *
- * Static-call emission (`Effect.flatMap(fa, f)`, not `fa.flatMap(f)`)
- * preserves E (error) and R (requirements) type inference.
- *
- * @impl FlatMap<EffectF>
- * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
- * @do-instance-module @typesugar/effect/syntax/do
- */
-export const flatMapEffect: FlatMap<EffectF> = {
-  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => {
-    return Effect.map(fa as Effect.Effect<A>, f);
-  },
-  flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown => {
-    return Effect.flatMap(fa as Effect.Effect<A>, f as (a: A) => Effect.Effect<B>);
-  },
-};
-
-/**
- * ParCombine instance for Effect (PEP-052 Wave 3). Joins independent effects
- * with `Effect.all` — `par:` blocks emit
- * `Effect.map(Effect.all([a, b]), ([a, b]) => ...)` via the metadata below.
- * (Before this instance existed, `par:` over Effect fell back to the
- * applicative chain and emitted `.map(...).ap(...)` calls Effect doesn't
- * have.)
- *
- * @impl ParCombine<EffectF>
- * @do-methods map=map all=all style=static receiver=Effect
- * @do-instance-module @typesugar/effect/syntax/do
- */
-export const parCombineEffect: ParCombine<EffectF> = {
-  all: (effects: readonly unknown[]): unknown => {
-    return Effect.all(effects as Effect.Effect<unknown>[]);
-  },
-  map: (combined: unknown, f: (results: unknown[]) => unknown): unknown => {
-    return Effect.map(combined as Effect.Effect<unknown[]>, f);
-  },
-};

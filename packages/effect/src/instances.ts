@@ -20,24 +20,11 @@ import type { ChunkF, EffectOptionF } from "./hkt.js";
 // Effect
 // ============================================================================
 
-const mapEffect = <A, E, R, B>(fa: Effect.Effect<A, E, R>, f: (a: A) => B) => Effect.map(fa, f);
-
-const flatMapEffect = <A, B, E, R>(
-  fa: Effect.Effect<A, E, R>,
-  f: (a: A) => Effect.Effect<B, E, R>
-) => Effect.flatMap(fa, f);
-
-/** Runs `fab` first, then `fa`. */
-const apEffect = <A, B, E, R>(
-  fab: Effect.Effect<(a: A) => B, E, R>,
-  fa: Effect.Effect<A, E, R>
-): Effect.Effect<B, E, R> => Effect.zipWith(fab, fa, (f, a) => f(a));
-
 /** Functor for `Effect<A, E, R>`, with `E` and `R` fixed. */
 export function effectFunctor<E = never, R = never>() {
   return {
     map: <A, B>(fa: Effect.Effect<A, E, R>, f: (a: A) => B): Effect.Effect<B, E, R> =>
-      mapEffect(fa, f),
+      Effect.map(fa, f),
   };
 }
 
@@ -45,10 +32,11 @@ export function effectFunctor<E = never, R = never>() {
 export function effectApply<E = never, R = never>() {
   return {
     ...effectFunctor<E, R>(),
+    /** Runs `fab` first, then `fa`. */
     ap: <A, B>(
       fab: Effect.Effect<(a: A) => B, E, R>,
       fa: Effect.Effect<A, E, R>
-    ): Effect.Effect<B, E, R> => apEffect(fab, fa),
+    ): Effect.Effect<B, E, R> => Effect.zipWith(fab, fa, (f, a) => f(a)),
   };
 }
 
@@ -74,7 +62,7 @@ export function effectMonad<E = never, R = never>() {
     flatMap: <A, B>(
       fa: Effect.Effect<A, E, R>,
       f: (a: A) => Effect.Effect<B, E, R>
-    ): Effect.Effect<B, E, R> => flatMapEffect(fa, f),
+    ): Effect.Effect<B, E, R> => Effect.flatMap(fa, f),
   };
 }
 
@@ -145,7 +133,7 @@ export const effectOptionFunctor = {
 
 /** @impl import("@typesugar/fp").Monad<EffectOptionF> */
 export const effectOptionMonad = {
-  map: <A, B>(fa: Option.Option<A>, f: (a: A) => B): Option.Option<B> => Option.map(fa, f),
+  ...effectOptionFunctor,
   ap: <A, B>(fab: Option.Option<(a: A) => B>, fa: Option.Option<A>): Option.Option<B> =>
     Option.ap(fab, fa),
   pure: <A>(a: A): Option.Option<A> => Option.some(a),
