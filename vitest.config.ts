@@ -72,7 +72,8 @@ export default defineConfig({
 
     poolOptions: {
       forks: {
-        maxForks: 2,
+        // CI runners have 4 cores and 16 GB. Many tests wait for a CLI they started.
+        maxForks: process.env.CI ? 3 : 2,
         minForks: 1,
         execArgv: ["--max-old-space-size=2048"],
       },
