@@ -523,12 +523,12 @@ function init(modules: { typescript: typeof ts }) {
       failure === undefined ? 0 : transforms - (failures.get(failure) ?? 0);
     /**
      * How often something has changed that files may rest on without importing it: the project's list
-     * of files, or which of them declare globals. The pipeline knows whether a result still holds, so
-     * it is asked.
+     * of files, which of them declare globals, or what is installed. The pipeline knows whether a
+     * result still holds, so it is asked.
      */
     let changesForAll = 0;
-    /** The pipeline's `filesForAll` at the last count. */
-    let filesForAll: string | undefined;
+    /** The pipeline's `getCacheKey()` at the last count. */
+    let keyForAll: string | undefined;
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -590,6 +590,9 @@ function init(modules: { typescript: typeof ts }) {
           },
         };
         pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
+        for (const fileName of fileNames) {
+          reported.set(path.normalize(fileName), boundGetScriptVersion(fileName) ?? "");
+        }
       }
       return pipeline;
     }
@@ -1071,14 +1074,12 @@ function init(modules: { typescript: typeof ts }) {
     // them may rest on an edit of the last.
     originalHost.getScriptFileNames = (): string[] => {
       const fileNames = boundGetScriptFileNames();
-      for (const fileName of fileNames) {
-        if (pipeline && reported.has(fileName)) reportEdit(fileName);
-        else reported.set(fileName, boundGetScriptVersion(fileName) ?? "");
-      }
       if (pipeline) {
-        const isOther = pipeline.setRootFiles(fileNames) || pipeline.filesForAll !== filesForAll;
-        if (isOther) changesForAll++;
-        ({ filesForAll } = pipeline);
+        for (const fileName of fileNames) reportEdit(path.normalize(fileName));
+        const isOtherList = pipeline.setRootFiles(fileNames);
+        const key = pipeline.getCacheKey();
+        if (isOtherList || key !== keyForAll) changesForAll++;
+        keyForAll = key;
       }
       return fileNames;
     };

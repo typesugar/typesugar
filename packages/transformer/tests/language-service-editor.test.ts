@@ -136,13 +136,12 @@ describe("a file changed while the project is open", () => {
   const at = (name: string) => path.join(VDIR, name);
   const main = at("ed-uses-global.ts");
   /** A project whose `main` uses a global `Later`, and its expanded text now. */
-  const setup = (others: Iterable<readonly [string, string]> = []) => {
+  const setup = () => {
     const files = new Map([
       [
         main,
         `import { fieldNames } from "@typesugar/macros";\nexport const f = fieldNames<Later>();\n`,
       ],
-      ...others,
     ]);
     const session = fakeSession();
     const { proxy, edit } = createProject(files, { session });
@@ -170,9 +169,10 @@ describe("a file changed while the project is open", () => {
   it.each([
     ["an empty file", ""],
     ["a module", "export {};\n"],
-  ])("counts once %s declares a global, and until it doesn't", (_, text) => {
+  ])("makes a global count from when %s declares it until it stops", (_, text) => {
     const later = at("becomes-global.ts");
-    const { edit, transformed } = setup([[later, text]]);
+    const { edit, transformed } = setup();
+    edit(later, text);
     const without = transformed();
     edit(later, "interface Later { id: number }\n");
     expect(transformed()).toContain(`["id"]`);

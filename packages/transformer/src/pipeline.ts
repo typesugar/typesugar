@@ -1863,11 +1863,6 @@ export class TransformationPipeline {
     return results;
   }
 
-  /** Another text once another set of files declares something for files that don't import them. */
-  get filesForAll(): string {
-    return this.withProjectConfig(() => this.project().forAll);
-  }
-
   /**
    * Invalidate cache for a file and its dependents
    */
@@ -2827,7 +2822,10 @@ export class TransformationPipeline {
     if (isOtherSetup) this.oldProgram = null;
   }
 
-  /** How things are now, for a record to be compared with. Its key is taken once. */
+  /**
+   * How things are now, for a record to be compared with. Its key is taken once, and the project
+   * looked at again once.
+   */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
     let hasLookedAgain = false;
@@ -2836,8 +2834,10 @@ export class TransformationPipeline {
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
       leadsTo: this.leadsTo,
       project: (lookAgain) => {
-        if (lookAgain && !hasLookedAgain) this.projectFiles?.forget();
-        hasLookedAgain ||= !!lookAgain;
+        if (lookAgain && !hasLookedAgain) {
+          this.projectFiles?.forget();
+          hasLookedAgain = true;
+        }
         return this.project();
       },
       answer: (question, name) => {
@@ -2871,12 +2871,13 @@ export class TransformationPipeline {
   }
 
   /**
-   * A key for a host that keeps results between processes by its own means, such as
-   * webpack's cache: it changes with whatever every file's result rests on.
+   * A key for a host that keeps results by its own means, such as webpack's cache or the
+   * editor plugin: it changes with whatever every file's result rests on.
    */
   getCacheKey(): string {
-    const { forAll, installed } = this.project();
-    return `${this.now().key}-${forAll}-${installed}`;
+    const { key, project } = this.now();
+    const { forAll, installed } = this.withProjectConfig(() => project());
+    return `${key}-${forAll}-${installed}`;
   }
 
   /**
