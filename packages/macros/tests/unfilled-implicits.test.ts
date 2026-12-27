@@ -97,7 +97,8 @@ describe("programHasImplicits", () => {
 
   it("asks nothing about a declaration file that can't have one", () => {
     const program = programOf({
-      "sugar.d.ts": SUGAR,
+      // Not SUGAR, a script: what that declares, every file has without an import.
+      "sugar.d.ts": `export declare function implicit<T>(): T; export type Implicit<S> = S;`,
       "other.d.ts": `export interface Other<A> { a: A } export declare function f(o: Other<1>): 1;`,
       "a.ts": `import { f } from "./other"; f({ a: 1 });`,
     });
