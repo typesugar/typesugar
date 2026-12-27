@@ -14,6 +14,8 @@ let counter = 0;
 
 export interface Expanded {
   code: string;
+  /** What the type check and the `.d.ts` files are made from. */
+  checked: string;
   errors: string[];
   warnings: string[];
 }
@@ -25,6 +27,7 @@ export function expand(src: string): Expanded {
   const diags = (r.diagnostics ?? []) as Array<{ message: string; severity: string }>;
   return {
     code: r.code,
+    checked: r.checked?.code ?? r.code,
     errors: diags.filter((d) => d.severity === "error").map((d) => d.message),
     warnings: diags.filter((d) => d.severity !== "error").map((d) => d.message),
   };

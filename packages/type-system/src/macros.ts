@@ -26,6 +26,7 @@ import {
   MacroContext,
   AttributeTarget,
   assignmentTargets,
+  checkAsWritten,
   isConstVariable,
   fileImportsModule,
   isJSDocTagAtLineStart,
@@ -55,6 +56,11 @@ import {
  */
 const TYPE_SYSTEM_MODULE = "@typesugar/type-system";
 
+/** The call compiles to `value`, and has the type of the call for the type check and the `.d.ts`. */
+function erasedTo(ctx: MacroContext, value: ts.Expression): ts.Expression {
+  return checkAsWritten(ctx.factory.createPartiallyEmittedExpression(value));
+}
+
 // ============================================================================
 // Newtype Macros — Erase wrap/unwrap at compile time
 // ============================================================================
@@ -74,7 +80,7 @@ export const wrapMacro = defineExpressionMacro({
       return callExpr;
     }
     // wrap<UserId>(42) => 42
-    return args[0];
+    return erasedTo(ctx, args[0]);
   },
 });
 
@@ -93,7 +99,7 @@ export const unwrapMacro = defineExpressionMacro({
       return callExpr;
     }
     // unwrap(userId) => userId
-    return args[0];
+    return erasedTo(ctx, args[0]);
   },
 });
 
@@ -112,13 +118,15 @@ export const newtypeCtorMacro = defineExpressionMacro({
     const factory = ctx.factory;
     const vIdent = ctx.generateUniqueName("v");
     const param = factory.createParameterDeclaration(undefined, undefined, vIdent);
-    return factory.createArrowFunction(
-      undefined,
-      undefined,
-      [param],
-      undefined,
-      factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-      factory.createIdentifier(vIdent.text)
+    return checkAsWritten(
+      factory.createArrowFunction(
+        undefined,
+        undefined,
+        [param],
+        undefined,
+        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        factory.createIdentifier(vIdent.text)
+      )
     );
   },
 });
@@ -396,16 +404,9 @@ export const packExistsMacro = defineExpressionMacro({
     // `packExists(openConnection())` opened a connection per use). Keeping it
     // in argument position (rather than a `const` inside an IIFE body) also
     // keeps any `await`/`yield` in the witness in its original function.
-    //
-    // Typed like the runtime `packExists` (turf case study, round 2): `use`
-    // is `<R>(f: (witness: typeof w) => R): R` (no name needed: `w` is typed
-    // by the argument), and the whole is asserted to the call's own type
-    // (`Exists<W>`, whose phantom `__exists_brand__` no literal has) when
-    // that type has a name at the call site. Both are erased.
     const factory = _ctx.factory;
     const fIdent = _ctx.generateUniqueName("f");
     const wIdent = _ctx.generateUniqueName("w");
-    const rType = () => factory.createTypeReferenceNode("R");
     const packer = factory.createArrowFunction(
       undefined,
       undefined,
@@ -413,107 +414,30 @@ export const packExistsMacro = defineExpressionMacro({
       undefined,
       factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
       factory.createParenthesizedExpression(
-        factory.createObjectLiteralExpression(
-          [
-            factory.createPropertyAssignment(
-              factory.createIdentifier("use"),
-              factory.createArrowFunction(
-                undefined,
-                [factory.createTypeParameterDeclaration(undefined, "R")],
-                [
-                  factory.createParameterDeclaration(
-                    undefined,
-                    undefined,
-                    fIdent,
-                    undefined,
-                    factory.createFunctionTypeNode(
-                      undefined,
-                      [
-                        factory.createParameterDeclaration(
-                          undefined,
-                          undefined,
-                          "witness",
-                          undefined,
-                          factory.createTypeQueryNode(factory.createIdentifier(wIdent.text))
-                        ),
-                      ],
-                      rType()
-                    )
-                  ),
-                ],
-                rType(),
-                factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-                factory.createCallExpression(factory.createIdentifier(fIdent.text), undefined, [
-                  factory.createIdentifier(wIdent.text),
-                ])
-              )
-            ),
-          ],
-          false
-        )
+        factory.createObjectLiteralExpression([
+          factory.createPropertyAssignment(
+            factory.createIdentifier("use"),
+            factory.createArrowFunction(
+              undefined,
+              undefined,
+              [factory.createParameterDeclaration(undefined, undefined, fIdent)],
+              undefined,
+              factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+              factory.createCallExpression(factory.createIdentifier(fIdent.text), undefined, [
+                factory.createIdentifier(wIdent.text),
+              ])
+            )
+          ),
+        ])
       )
     );
-    const packed = factory.createCallExpression(
-      factory.createParenthesizedExpression(packer),
-      undefined,
-      [args[0]]
+    return checkAsWritten(
+      factory.createCallExpression(factory.createParenthesizedExpression(packer), undefined, [
+        args[0],
+      ])
     );
-    const existsType = callTypeNodeAt(_ctx, callExpr);
-    return existsType
-      ? factory.createParenthesizedExpression(factory.createAsExpression(packed, existsType))
-      : packed;
   },
 });
-
-/**
- * The type of `call` (a real node) as a type node that means that type where
- * the call is: the checker's node builder, kept only when every name it uses
- * resolves there — the outermost one to the very symbol the type is (by
- * identity, not by name) — and it has no `import("...")` type. Otherwise
- * undefined: an unresolvable assertion would be an error of its own.
- */
-function callTypeNodeAt(ctx: MacroContext, call: ts.CallExpression): ts.TypeNode | undefined {
-  if (isSyntheticNode(call)) return undefined;
-  const checker = ctx.typeChecker;
-  try {
-    const type = checker.getTypeAtLocation(call);
-    const node = checker.typeToTypeNode(type, call, ts.NodeBuilderFlags.NoTruncation);
-    if (!node || !ts.isTypeReferenceNode(node)) return undefined;
-    const resolve = (name: string, meaning: ts.SymbolFlags): ts.Symbol | undefined => {
-      let s = checker.resolveName(name, call, meaning, false);
-      if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
-      return s;
-    };
-    const leftmost = (n: ts.EntityName): ts.Identifier =>
-      ts.isIdentifier(n) ? n : leftmost(n.left);
-    const typeMeaning = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace | ts.SymbolFlags.Alias;
-    if (!ts.isIdentifier(node.typeName)) return undefined;
-    const outer = resolve(node.typeName.text, typeMeaning);
-    if (!outer || outer !== (type.aliasSymbol ?? type.symbol)) return undefined;
-    let ok = true;
-    const visit = (n: ts.Node): void => {
-      if (!ok) return;
-      if (ts.isImportTypeNode(n)) ok = false;
-      else if (ts.isTypeReferenceNode(n) && !resolve(leftmost(n.typeName).text, typeMeaning)) {
-        ok = false;
-      } else if (
-        ts.isTypeQueryNode(n) &&
-        !resolve(leftmost(n.exprName).text, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      ) {
-        ok = false;
-      }
-      ts.forEachChild(n, visit);
-    };
-    visit(node);
-    return ok ? node : undefined;
-  } catch (error) {
-    ctx.reportWarning(
-      call,
-      `packExists: the result's type couldn't be read (${String(error)}); it is left unasserted`
-    );
-    return undefined;
-  }
-}
 
 /**
  * useExists macro — at compile time, inlines the continuation call.
@@ -538,10 +462,12 @@ export const useExistsMacro = defineExpressionMacro({
 
     // Generate: args[0].use(args[1])
     const factory = _ctx.factory;
-    return factory.createCallExpression(
-      factory.createPropertyAccessExpression(args[0], "use"),
-      undefined,
-      [args[1]]
+    return checkAsWritten(
+      factory.createCallExpression(
+        factory.createPropertyAccessExpression(args[0], "use"),
+        undefined,
+        [args[1]]
+      )
     );
   },
 });
@@ -581,9 +507,8 @@ export const opaqueModuleMacro = defineExpressionMacro({
 // the refinement's own method (`Positive.refine(5)`).
 
 /**
- * `unsafeRefine<T>(value)` compiles to `value`, asserted as `T` so that the
- * expanded program still type-checks. Without a type argument there is no type
- * to write down, and the call (an identity function) stays.
+ * `unsafeRefine<T>(value)` compiles to `value`. Without a type argument the call (an identity
+ * function) stays.
  */
 export const unsafeRefineMacro = defineExpressionMacro({
   name: "unsafeRefine",
@@ -599,18 +524,7 @@ export const unsafeRefineMacro = defineExpressionMacro({
       ctx.reportError(callExpr, "unsafeRefine() expects exactly one argument");
       return callExpr;
     }
-    const type = callExpr.typeArguments?.[0];
-    if (!type) return callExpr;
-    const { factory } = ctx;
-    return factory.createParenthesizedExpression(
-      factory.createAsExpression(
-        factory.createAsExpression(
-          args[0],
-          factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
-        ),
-        type
-      )
-    );
+    return callExpr.typeArguments ? erasedTo(ctx, args[0]) : callExpr;
   },
 });
 

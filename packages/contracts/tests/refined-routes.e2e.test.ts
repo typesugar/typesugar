@@ -562,7 +562,7 @@ describe("unsafeRefine", () => {
   it("compiles to its argument where the type is written, and is an identity function", () => {
     const { code, errors } = project.transform("erased.ts");
     expect(errors).toEqual([]);
-    expect(code).toMatch(/port = \(?80 as unknown as Port/);
+    expect(code).toMatch(/port = \(?80\)?;/);
     const m = project.load("erased.ts");
     expect(m.port).toBe(80);
     expect(m.kept).toBe(-1);
