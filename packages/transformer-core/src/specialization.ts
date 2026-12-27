@@ -1969,8 +1969,7 @@ export function tryAutoSpecialize(
   if (instanceArgs.length === 0) {
     // A package's instance is passed, also when its source could be read, and
     // its compiled dist has no method bodies at all. Say so instead of
-    // silently keeping dictionary passing (validate `nativeSchema`, fp
-    // `optionFunctor`).
+    // silently keeping dictionary passing (fp's `optionFunctor`).
     if (outOfReach.length > 0 && !isQuiet() && !makesInstance(ctx, node)) {
       const fn = ts.isIdentifier(node.expression)
         ? node.expression.text

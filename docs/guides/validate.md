@@ -1,6 +1,6 @@
 # Validation
 
-Macros that turn a TypeScript type into a run-time check for data you don't trust: a type guard (`is`), an assertion (`assert`), or a validator that reports every problem (`validate`). `parse` does the same with a schema you already have, from Zod, Valibot or any other library.
+Macros that turn a TypeScript type into a run-time check for data you don't trust: a type guard (`is`), an assertion (`assert`), or a validator that reports every problem (`validate`). `parse` does the same with a schema you already have, from Zod, Valibot or another library.
 
 ## Quick Start
 
@@ -176,7 +176,7 @@ assertion for tests. As with `assert`, the import decides which one a call uses.
 
 ## Schemas of Other Libraries {#schemas}
 
-`parse` checks a value with a schema of any validation library, or with a type guard. The result has the schema's type:
+`parse` checks a value with a schema of any library that implements [Standard Schema](https://standardschema.dev), or with a type guard. The result has the schema's type:
 
 ```typescript
 import { is, parse, safeParse } from "@typesugar/validate";
@@ -195,15 +195,17 @@ const user = parse(is<User>(), data); // User
 | `parseAsync(schema, data)`     | A promise of the value, for a schema that checks asynchronously, or one that may |
 | `safeParseAsync(schema, data)` | A promise of the `ValidatedNel`                                                  |
 
-| Schema                                                                                                                     | Good to know                                                                      |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Zod, Valibot, ArkType, decoders, `validate<T>()`, and any other library with [Standard Schema](https://standardschema.dev) | Nothing to set up                                                                 |
-| yup                                                                                                                        | Always asynchronous, so use `parseAsync`                                          |
-| joi                                                                                                                        | Stops at the first error, unless the schema has `.options({ abortEarly: false })` |
-| Effect Schema                                                                                                              | Pass `Schema.toStandardSchemaV1(schema)`                                          |
-| A type guard: `is<T>()`, your own, or Ajv's `compile<T>`                                                                   | Says only yes or no: one error, "Validation failed", with the path `[]`           |
+Zod, Valibot, ArkType, decoders and `validate<T>()` need nothing more. For others:
 
-`parse` and `safeParse` throw a `TypeError` for a schema that turns out to be asynchronous.
+| Schema                                                   | Good to know                                                                                                                              |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| yup                                                      | Always asynchronous, so use `parseAsync`                                                                                                  |
+| joi                                                      | Write `Joi.object<User>(…)`, or the result is `any`. It stops at the first error, unless the schema has `.options({ abortEarly: false })` |
+| Effect Schema                                            | Pass `Schema.standardSchemaV1(schema)`; in Effect 4, `Schema.toStandardSchemaV1(schema)`                                                  |
+| A type guard: `is<T>()`, your own, or Ajv's `compile<T>` | Says only yes or no: one error, "Validation failed", with the path `[]`. It has to answer at once                                         |
+| Zod, with asynchronous checks of your own                | Use Zod's own `parseAsync`. Through the standard, Zod 4 runs each of them twice, and one that throws ends a Node.js process               |
+
+`parse` and `safeParse` throw a `TypeError` for a schema that answers with a promise.
 
 ### In Your Own Functions
 
@@ -271,9 +273,7 @@ const isUser = (value: unknown): value is User => {
 
 (Parentheses trimmed.) A recursive type, or a larger type used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
 
-`is<T>()` imports nothing. `validate<T>()` and `assert<T>()` import a few lines from `@typesugar/validate` when they run: what makes the function a Standard Schema, and the error class. So for those two, list the package in `dependencies`, not `devDependencies`. `validate<T>(value)` imports nothing.
-
-`parse` and the functions beside it call the library that the schema comes from. What typesugar adds is choosing how to call it, when your code is compiled.
+`is<T>()` imports nothing. `validate<T>()` and `assert<T>()` import a few lines from `@typesugar/validate` when they run: what makes the function a Standard Schema, and the error class. `validate<T>(value)` imports nothing. `parse` and the three functions beside it are ordinary functions: they need this package, and the schema's library, when they run. If you use any of these, list the package in `dependencies`, not `devDependencies`.
 
 ## API Reference
 
@@ -303,14 +303,14 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ### Functions
 
-| Function                                    | Description                                                    |
-| ------------------------------------------- | -------------------------------------------------------------- |
-| `parse(schema, data)`, `parseAsync`         | The value, or throws a `ValidationFailedError`                 |
-| `safeParse(schema, data)`, `safeParseAsync` | The value, or every problem                                    |
-| `standardSchema()`                          | The `Schema` instance for every Standard Schema. Calls find it |
-| `guardSchema()`                             | The `Schema` instance for every type guard. Calls find it      |
-| `formatPath(path)`                          | A path as text: `$.tags[1]`                                    |
-| `asStandard(check)`                         | A checking function of your own as a `StandardValidator`       |
+`parse`, `safeParse`, `parseAsync` and `safeParseAsync` are [above](#schemas).
+
+| Function            | Description                                                    |
+| ------------------- | -------------------------------------------------------------- |
+| `standardSchema()`  | The `Schema` instance for every Standard Schema. Calls find it |
+| `guardSchema()`     | The `Schema` instance for every type guard. Calls find it      |
+| `formatPath(path)`  | A path as text: `$.tags[1]`                                    |
+| `asStandard(check)` | A checking function of your own as a `StandardValidator`       |
 
 ## What gets checked
 

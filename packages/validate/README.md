@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Validation guide](https://typesugar.org/guides/validate). The microsite is the canonical reference; this README is a quickstart.
 
-Checks made from your types when the code is compiled: type guards, assertions, and validators that report every problem. `parse` does the same with a schema of Zod, Valibot or any other library.
+Checks made from your types when the code is compiled: type guards, assertions, and validators that report every problem.
 
 ## Installation
 

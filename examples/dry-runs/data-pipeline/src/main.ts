@@ -99,14 +99,7 @@ const rawRecords: unknown[] = [
 
 type ParseError = { recordIndex: number; message: string };
 
-const isSale = is<{
-  id: number;
-  region: string;
-  product: string;
-  amount: number;
-  quantity: number;
-  date: string;
-}>();
+const isSale = is<SalesRecord>();
 
 function parseRecord(raw: unknown, index: number): Either<ParseError, SalesRecord> {
   if (typeof raw !== "object" || raw === null) {

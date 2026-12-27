@@ -304,7 +304,7 @@ typesugar is type-first: define types, generate validators. Zod is schema-first.
 
 1. **Keep Zod for external data**: API responses, form inputs
 2. **Use typesugar for internal types**: Domain models, configs
-3. **Gradually migrate**: Replace schemas with types + validators. `parse(schema, data)` from `@typesugar/validate` takes [a Zod schema or `is<User>()`](../guides/validate.md#schemas), so the calls stay as they are
+3. **Gradually migrate**: Replace schemas with types + validators. First change `UserSchema.parse(data)` to [`parse(UserSchema, data)`](../guides/validate.md#schemas). Then each schema can become `is<User>()` on its own, and its calls stay as they are
 4. **Use refinement types**: For validated data guarantees
 
 ## When to Use Each

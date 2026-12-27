@@ -9,11 +9,6 @@
 - [ ] [2026-02-21] `@validate` attribute macro — decorator on functions that auto-generates validation for all parameters based on their types (including refined types), as a cross-cutting concern
 - [ ] [2026-02-21] Compose with `@typesugar/contracts` — when both `@validate` and `@contract` are on the same function, `@validate` should check structural shape and refinements, while `@contract` handles semantic pre/postconditions; avoid duplicating checks
 
-### Schema Typeclass Integration
-
-- [ ] [2026-02-21] Bridge `Schema` typeclass to refined types — `Schema.parse()` should automatically validate refinements on the output type
-- [ ] [2026-02-21] Zod/Valibot adapter should map `Refined<number, "Positive">` to `z.number().positive()` automatically
-
 ### Depth and Coverage
 
 - [ ] [2026-02-21] Recursive array element validation — currently only checks `Array.isArray()`, should recurse into element types
