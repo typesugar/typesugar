@@ -528,54 +528,66 @@ export interface User { id: Id; name: string }
     });
   }
 
-  it("asks again about what it was asked before an edit, in one message", () => {
-    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = Math.max(${i}, 1);`);
-    const main = (added = "", first = uses[0]) => [first, ...uses.slice(1), added].join("\n");
-    const dir = makeProject({ "main.ts": main(), "other.ts": "export const other = 1;\n" });
+  /** The programs of a project, each made from the last one after an edit, as `watch` makes them. */
+  function edits(dir: string) {
     const configFile = path.join(dir, "tsconfig.json");
-    inProject(configFile, () => {
-      const { options, fileNames } = readTsConfig(configFile);
-      const api = startApi(runnableTypeScript(configFile) as never, dir) as Api;
-      const failures = new Failures(api);
-      const ask = vi.spyOn(failures, "ask");
-      let last: { program: ts.Program; as: Opened } | undefined;
-      /** Asks about one place in each statement. */
-      const askedAfter = (text: string): { types: string[]; messages: number } => {
-        fs.writeFileSync(path.join(dir, "src/main.ts"), text);
+    const { options, fileNames } = readTsConfig(configFile);
+    const api = inProject(configFile, () =>
+      startApi(runnableTypeScript(configFile) as never, dir)
+    ) as Api;
+    let last: { program: ts.Program; as: Opened } | undefined;
+    const next = (failures = new Failures(api)) =>
+      inProject(configFile, () => {
         const host = createProjectHost(options);
         const { getSourceFile } = host;
         host.getSourceFile = (name, ...rest) => {
           const old = last?.program.getSourceFile(name);
           return old && old.text === host.readFile(name) ? old : getSourceFile(name, ...rest);
         };
-        const program = ts.createProgram(fileNames, options, host, last?.program);
-        const as = openProgram(program, configFile, api, last?.as) as Opened;
         const before = last?.program;
-        const checker = createChecker(program, api, as.program7, failures, { before });
+        const program = ts.createProgram(fileNames, options, host, before);
+        const as = openProgram(program, configFile, api, last?.as) as Opened;
         last = { program, as };
-        ask.mockClear();
-        const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
-        const six = program.getTypeChecker();
-        const types = file.statements.filter(ts.isVariableStatement).flatMap((statement, i) => {
-          const { name, initializer } = statement.declarationList.declarations[0];
-          const node = i % 4 ? name : (initializer as ts.CallExpression).arguments[0];
-          const type = checker.typeToString(checker.getTypeAtLocation(node));
-          expect(type).toBe(six.typeToString(six.getTypeAtLocation(node)));
-          return type;
-        });
-        const about = ask.mock.calls.filter(([what]) => /AtLocation|about a file/.test(what));
-        return { types, messages: about.length };
-      };
-      const first = askedAfter(main());
-      const more = "export const more = Math.min(1, 2);";
-      const added = askedAfter(main(more));
-      const changed = askedAfter(main(more, `export const text = String("a");`));
-      expect(first.types).toHaveLength(40);
-      expect(added.types).toHaveLength(41);
-      expect(changed.types[0]).toBe('"a"');
-      expect(added.messages).toBeLessThan(first.messages);
-      expect(changed.messages).toBeLessThan(first.messages);
-    });
+        const checker = createChecker(program, api, as.program7, failures, { before });
+        const sourceFile = (name: string) => program.getSourceFile(path.join(dir, "src", name))!;
+        return { program, host, checker, sourceFile };
+      });
+    return { api, options, fileNames, next };
+  }
+
+  it("asks again about what it was asked before an edit, in one message", () => {
+    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = Math.max(${i}, 1);`);
+    const main = (added = "", first = uses[0]) => [first, ...uses.slice(1), added].join("\n");
+    const dir = makeProject({ "main.ts": main(), "other.ts": "export const other = 1;\n" });
+    const { api, next } = edits(dir);
+    const failures = new Failures(api);
+    const ask = vi.spyOn(failures, "ask");
+    /** Asks about one place in each statement. */
+    const askedAfter = (text: string): { types: string[]; messages: number } => {
+      fs.writeFileSync(path.join(dir, "src/main.ts"), text);
+      const { program, checker, sourceFile } = next(failures);
+      ask.mockClear();
+      const six = program.getTypeChecker();
+      const statements = sourceFile("main.ts").statements.filter(ts.isVariableStatement);
+      const types = statements.map((statement, i) => {
+        const { name, initializer } = statement.declarationList.declarations[0];
+        const node = i % 4 ? name : (initializer as ts.CallExpression).arguments[0];
+        const type = checker.typeToString(checker.getTypeAtLocation(node));
+        expect(type).toBe(six.typeToString(six.getTypeAtLocation(node)));
+        return type;
+      });
+      const about = ask.mock.calls.filter(([what]) => /AtLocation|about a file/.test(what));
+      return { types, messages: about.length };
+    };
+    const first = askedAfter(main());
+    const more = "export const more = Math.min(1, 2);";
+    const added = askedAfter(main(more));
+    const changed = askedAfter(main(more, `export const text = String("a");`));
+    expect(first.types).toHaveLength(40);
+    expect(added.types).toHaveLength(41);
+    expect(changed.types[0]).toBe('"a"');
+    expect(added.messages).toBeLessThan(first.messages);
+    expect(changed.messages).toBeLessThan(first.messages);
   });
 
   it("doesn't keep the programs from before an edit, nor their expanded ones", async () => {
@@ -584,29 +596,22 @@ export interface User { id: Id; name: string }
     const configFile = path.join(dir, "tsconfig.json");
     const main = path.join(dir, "src/main.ts");
     const before: WeakRef<ts.Program>[] = [];
-    const { options, fileNames } = readTsConfig(configFile);
-    const api = inProject(configFile, () => startApi(runnableTypeScript(configFile) as never, dir));
+    const { options, fileNames, next } = edits(dir);
     const makeExpanded = projectProgramMaker(configFile)!;
-    let last: { program: ts.Program; as: Opened } | undefined;
-    const edit = (n: number) =>
-      inProject(configFile, () => {
-        fs.writeFileSync(main, text(n));
-        const host = createProjectHost(options);
-        const program = ts.createProgram(fileNames, options, host, last?.program);
-        const as = openProgram(program, configFile, api as Api, last?.as) as Opened;
-        const failures = new Failures(api as Api);
-        const given = { before: last?.program };
-        const checker = createChecker(program, api as Api, as.program7, failures, given);
-        checker.getTypeAtLocation(program.getSourceFile(main)!.statements[0]);
-        const { program: expanded } = makeExpanded({
+    const edit = (n: number): void => {
+      fs.writeFileSync(main, text(n));
+      const { program, host, checker, sourceFile } = next();
+      checker.getTypeAtLocation(sourceFile("main.ts").statements[0]);
+      const { program: expanded } = inProject(configFile, () =>
+        makeExpanded({
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
           expandedText: () => undefined,
           withoutDirectives: () => false,
-        });
-        expect(expanded.getSemanticDiagnostics()).toEqual([]);
-        before.push(new WeakRef(program), new WeakRef(expanded));
-        last = { program, as };
-      });
+        })
+      );
+      expect(expanded.getSemanticDiagnostics()).toEqual([]);
+      before.push(new WeakRef(program), new WeakRef(expanded));
+    };
     for (let n = 1; n <= 5; n++) {
       edit(n);
       await new Promise((resolve) => setImmediate(resolve)); // what a WeakRef gave is kept until then
@@ -615,7 +620,7 @@ export interface User { id: Id; name: string }
     runInNewContext("gc")();
     // Those of the last two edits can still be needed.
     expect(before.slice(0, 6).filter((ref) => ref.deref())).toHaveLength(0);
-    expect(last?.program.getSourceFile(main)?.text).toBe(text(5));
+    expect(before.at(-2)?.deref()?.getSourceFile(main)?.text).toBe(text(5));
   });
 
   it.each([
@@ -763,7 +768,7 @@ export const none = { missing };
       return types;
     };
     const types = typesBy(checker);
-    const about = ask.mock.calls.filter(([what]) => /AtLocation|Shorthand|a file/.test(what));
+    const about = ask.mock.calls.filter(([what]) => /Shorthand|a file/.test(what));
     expect(types).toEqual(typesBy(program.getTypeChecker()));
     expect(types.slice(-3)).toEqual(["id: any", "text: string | undefined", "missing: nothing"]);
     expect(types).toHaveLength(82);
@@ -779,23 +784,16 @@ export const none = { missing };
       { "a.ts": "export {};\ndeclare global { interface Shared { id: boolean } }\n" },
     ];
     const dir = makeProject({ "main.ts": using, "a.ts": versions[0]["a.ts"] });
-    const configFile = path.join(dir, "tsconfig.json");
-    inProject(configFile, () => {
-      const { options, fileNames } = readTsConfig(configFile);
-      const api = startApi(runnableTypeScript(configFile) as never, dir) as Api;
-      let last: Opened | undefined;
-      const seen = versions.map((version) => {
-        fs.writeFileSync(path.join(dir, "src/a.ts"), version["a.ts"]);
-        const program = ts.createProgram(fileNames, options, createProjectHost(options));
-        last = openProgram(program, configFile, api, last) as Opened;
-        const checker = createChecker(program, api, last.program7, new Failures(api));
-        const { statements } = program.getSourceFile(path.join(dir, "src/main.ts"))!;
-        const [{ name }] = (statements[0] as ts.VariableStatement).declarationList.declarations;
-        const id = checker.getTypeAtLocation(name).getProperty("id");
-        return id && checker.typeToString(checker.getTypeOfSymbol(id));
-      });
-      expect(seen).toEqual([undefined, "number", "string", "boolean"]);
+    const { next } = edits(dir);
+    const seen = versions.map((version) => {
+      fs.writeFileSync(path.join(dir, "src/a.ts"), version["a.ts"]);
+      const { checker, sourceFile } = next();
+      const [statement] = sourceFile("main.ts").statements;
+      const [{ name }] = (statement as ts.VariableStatement).declarationList.declarations;
+      const id = checker.getTypeAtLocation(name).getProperty("id");
+      return id && checker.typeToString(checker.getTypeOfSymbol(id));
     });
+    expect(seen).toEqual([undefined, "number", "string", "boolean"]);
   });
 
   it("describes types, symbols and signatures as TypeScript 6's does", () => {

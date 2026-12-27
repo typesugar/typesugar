@@ -74,6 +74,8 @@ interface Report {
   readonly errors: number;
 }
 
+const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
+
 let dir: string;
 /** Whose checker the macros of the watch ask. `check`, which it is compared with, has TypeScript 6's. */
 let checker: "built-in" | "project";
@@ -83,7 +85,7 @@ const write = (name: string, text: string): void => fs.writeFileSync(at(name), t
 /** Without `with7`, on this repo's TypeScript. */
 function begin(
   options: Record<string, unknown>,
-  { proveAtCompileTime = true, with7 = false, asks7 = false } = {}
+  { proveAtCompileTime = true, with7 = false, asks7 = false, files = FILES } = {}
 ): void {
   checker = asks7 ? "project" : "built-in";
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-watch-errors-")));
@@ -110,7 +112,7 @@ function begin(
     JSON.stringify({ contracts: { proveAtCompileTime } })
   );
   fs.mkdirSync(path.join(dir, "src"));
-  for (const [name, text] of Object.entries(FILES)) write(name, text);
+  for (const [name, text] of Object.entries(files)) write(name, text);
 }
 
 function reportIn(output: string): Report {
@@ -127,11 +129,19 @@ function reportIn(output: string): Report {
 }
 
 const checked = new Map<string, Promise<Report>>();
+/** What is written or installed, and not the project's. */
+const NOT_FILES = ["node_modules", "out", "info.json"];
+/** The project's files, with their texts. */
+function filesIn(folder: string): [string, string][] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    if (NOT_FILES.includes(entry.name)) return [];
+    const file = path.join(folder, entry.name);
+    return entry.isFile() ? [[file, fs.readFileSync(file, "utf8")]] : filesIn(file);
+  });
+}
 /** What `typesugar check` finds in the files as they are; each state of a project is checked once. */
 function check(...args: string[]): Promise<Report> {
-  const names = fs.readdirSync(path.join(dir, "src")).sort();
-  const files = names.filter((f) => f.endsWith(".ts"));
-  const key = JSON.stringify([dir, args, files.map((f) => [f, fs.readFileSync(at(f), "utf8")])]);
+  const key = JSON.stringify([args, filesIn(dir)]);
   let report = checked.get(key);
   if (!report) {
     report = new Promise((resolve) =>
@@ -196,6 +206,20 @@ class Watch {
     return report;
   }
 
+  /** Its report, which has to be what `check` finds. */
+  async asCheck(...args: string[]): Promise<Report> {
+    const [report, fresh] = await Promise.all([this.settled(), check(...args)]);
+    expect(report).toEqual(fresh);
+    return report;
+  }
+
+  /** The same, with these errors: each as `file TScode`. */
+  async expect(expected: string[], ...args: string[]): Promise<Report> {
+    const report = await this.asCheck(...args);
+    expect(codes(report)).toEqual(expected);
+    return report;
+  }
+
   async stop(): Promise<void> {
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     const exited = new Promise((resolve) => this.child.once("exit", resolve));
@@ -218,9 +242,8 @@ afterEach(async () => {
  * A project whose `use.ts` has a macro call that becomes `(null! as import("../gen/hidden").H)`.
  * Nothing else leads to `gen`. Its files are `gen`, and `deep.ts`.
  */
-function beginWithHidden(gen: Record<string, string>, ...typescript: BeginWith): void {
-  begin({ noEmit: true, rootDir: "." }, ...typescript);
-  for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+function beginWithHidden(gen: Record<string, string>, typescript: Typescript): void {
+  begin({ noEmit: true, rootDir: "." }, { ...typescript, files: {} });
   const writeAll = (folder: string, texts: Record<string, string>): void => {
     fs.mkdirSync(path.join(dir, folder));
     for (const [name, text] of Object.entries(texts)) {
@@ -254,9 +277,7 @@ exports.__typesugar_macros__ = [{ kind: "expression", name: "typed", module: "ty
   write("use.ts", `${GUARD}import { typed } from "typed";\nexport const s: string = typed().v;\n`);
   write("deep.ts", "export type D = string;\n");
 }
-type BeginWith = [NonNullable<Parameters<typeof begin>[1]>];
 
-const codes = ({ found }: Report): string[] => found.map((f) => f.replace(/\(.*\)/, ""));
 const CALL = "call.ts TS9901";
 const NAME = "name.ts TS9001";
 const IMPURE = "impure.ts TS9999";
@@ -299,8 +320,7 @@ describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
   ])(
     "in the source of a linked package: %j",
     async ({ args, ...typescript }: { args: string[]; with7?: boolean; asks7?: boolean }) => {
-      begin({ noUnusedLocals: true }, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({ noUnusedLocals: true }, { ...typescript, files: {} });
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
       fs.mkdirSync(at("node_modules"));
@@ -316,20 +336,14 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
       fs.writeFileSync(path.join(lib, "index.ts"), text);
       write("app.ts", `export { isSame } from "lib";\n`);
       watch = new Watch(args);
-      const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
-        expect(codes(report)).toEqual(expected);
-        expect(report).toEqual(fresh);
-        checked.clear(); // it is kept for the files of `src`
-      };
-      await step([]);
+      await watch.expect([]);
       const broken = `${text}export const wrong: string = 1;\nsummon<Eq<RegExp>>();\n`;
       fs.writeFileSync(path.join(lib, "index.ts"), broken);
-      await step(["index.ts TS2322", "index.ts TS9001"]);
+      await watch.expect(["index.ts TS2322", "index.ts TS9001"]);
       write("app.ts", `export { list } from "lib";\n`);
-      await step(["index.ts TS2322", "index.ts TS9001"]);
+      await watch.expect(["index.ts TS2322", "index.ts TS9001"]);
       fs.writeFileSync(path.join(lib, "index.ts"), text);
-      await step([]);
+      await watch.expect([]);
     },
     120_000
   );
@@ -360,9 +374,7 @@ fs.watch = (at, options, ...rest) =>
       watch = new Watch(args);
       let before = outputs();
       const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
-        expect(codes(report)).toEqual(expected);
-        expect(report).toEqual(fresh);
+        const report = await watch!.expect(expected, ...args);
         if (options.noEmitOnError && report.errors > 0) expect(outputs()).toEqual(before);
         before = outputs();
       };
@@ -414,8 +426,7 @@ fs.watch = (at, options, ...rest) =>
   it.each([{ with7: true as const }, { asks7: true as const }])(
     "after edits that other files see: %j",
     async (typescript) => {
-      begin({ noEmit: true, lib: ["ES2022"], types: [] }, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({ noEmit: true, lib: ["ES2022"], types: [] }, { ...typescript, files: {} });
       const app = `${GUARD}import { summon, type Eq } from "typesugar";
 import type { Shape } from "./shape";
 export const same = summon<Eq<Shape>>();
@@ -426,44 +437,38 @@ export const same = summon<Eq<Shape>>();
       fs.mkdirSync(at("shape"));
       write("shape/index.ts", shape);
       watch = new Watch();
-      const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-        checked.clear(); // it is kept for the files of `src` itself
-        expect(report).toEqual(fresh);
-        expect(codes(report)).toEqual(expected);
-      };
       const STAMP = "alone.ts TS2339";
-      await step([STAMP, STAMP]);
+      await watch.expect([STAMP, STAMP]);
 
       // A script's globals, and those that a module adds.
       write("script.ts", "interface Date { stamp: number }\n");
-      await step(["alone.ts TS2339"]);
+      await watch.expect(["alone.ts TS2339"]);
       write("adds.ts", "export {};\ndeclare global { interface Array<T> { newest: T } }\n");
-      await step([]);
+      await watch.expect([]);
       write("script.ts", "interface Date { stamp: number; stamp: string }\n");
-      await step(["script.ts TS2300", "script.ts TS2300", "script.ts TS2717"]);
+      await watch.expect(["script.ts TS2300", "script.ts TS2300", "script.ts TS2717"]);
       fs.rmSync(at("script.ts"));
-      await step([STAMP]);
+      await watch.expect([STAMP]);
 
       // `./shape` leads to another file, whose type has no instance.
       write("shape.ts", `export interface Shape { f: () => void; g: symbol }\n`);
-      await step([STAMP, "app.ts TS9001"]);
+      await watch.expect([STAMP, "app.ts TS9001"]);
       fs.rmSync(at("shape.ts"));
-      await step([STAMP]);
+      await watch.expect([STAMP]);
       // The instance goes, and comes back.
       write("shape/index.ts", "export interface Shape { x: RegExp }\n");
-      await step([STAMP, "app.ts TS9001"]);
+      await watch.expect([STAMP, "app.ts TS9001"]);
       write("shape/index.ts", shape);
-      await step([STAMP]);
+      await watch.expect([STAMP]);
 
       // Syntax that needs a global type the project's `lib` doesn't have.
       write("uses.ts", "export {};\n");
-      await step([STAMP]);
+      await watch.expect([STAMP]);
       write(
         "uses.ts",
         "export function f(x: { [Symbol.dispose](): void }) { using é = x; return é; }\n"
       );
-      await step(["TS2318", STAMP, "uses.ts TS2550"]);
+      await watch.expect(["TS2318", STAMP, "uses.ts TS2550"]);
     },
     90_000
   );
@@ -519,8 +524,7 @@ export function all(x: Set<number>): Set<number> {
   it.each([{}, { with7: true as const }, { asks7: true as const }])(
     "after an edit behind a module that only an @impl tag names: %j",
     async (typescript) => {
-      begin({}, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({}, { ...typescript, files: {} });
       const base = (
         more: string
       ): string => `${GUARD}import type { Kind } from "@typesugar/type-system";
@@ -544,24 +548,18 @@ export const arrays = { of: <A>(a: A): A[] => [a] };
 `
       );
       watch = new Watch();
-      const step = async (expected: string[]): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-        expect(report).toEqual(fresh);
-        expect(codes(report)).toEqual(expected);
-      };
-      await step([]);
+      await watch.expect([]);
       write("base.ts", base("\n  size<A>(xs: Kind<F, A>): number;"));
-      await step(["arrays.ts TS1360"]);
+      await watch.expect(["arrays.ts TS1360"]);
       write("base.ts", base(""));
-      await step([]);
+      await watch.expect([]);
     },
     60_000
   );
 
   // What was found in a module's exports is kept while neither it nor what it sees changes.
   it("after edits beside and in a module with an instance", async () => {
-    begin({}, { asks7: true });
-    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    begin({}, { asks7: true, files: {} });
     write(
       "show.ts",
       `${GUARD}/** @typeclass */\nexport interface Show<A> { show(a: A): string }\n`
@@ -581,26 +579,20 @@ export const other = showDot;${more}
 `;
     write("use.ts", use(""));
     watch = new Watch();
-    const step = async (expected: string[]): Promise<void> => {
-      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-      expect(report).toEqual(fresh);
-      expect(codes(report)).toEqual(expected);
-    };
-    await step([]);
+    await watch.expect([]);
     write("use.ts", use("\nexport const one = 1;"));
-    await step([]);
+    await watch.expect([]);
     write("shapes.ts", shapes("Shows a dot."));
-    await step(["use.ts TS9001"]);
+    await watch.expect(["use.ts TS9001"]);
     write("use.ts", use(""));
-    await step(["use.ts TS9001"]);
+    await watch.expect(["use.ts TS9001"]);
     write("shapes.ts", shapes("@impl Show<Dot>"));
-    await step([]);
+    await watch.expect([]);
   }, 60_000);
 
   // Which files have such a call is kept while nothing they see changes.
   it("after edits that decide whether a method left in the expansion is an extension's", async () => {
-    begin({}, { asks7: true });
-    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    begin({}, { asks7: true, files: {} });
     const kind = (type: string): string => `export const kind: ${type} = null!;\n`;
     write("kind.ts", kind("{ told(): string }"));
     write(
@@ -622,28 +614,22 @@ export const text = told("a");
     );
     write("beside.ts", "export const beside = 1;\n");
     watch = new Watch();
-    const step = async (expected: string[]): Promise<void> => {
-      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-      expect(report).toEqual(fresh);
-      expect(codes(report)).toEqual(expected);
-    };
-    await step([]);
+    await watch.expect([]);
     write("beside.ts", "export const beside = 2;\n");
-    await step([]);
+    await watch.expect([]);
     write("kind.ts", kind("string"));
-    await step(["use.ts TS2339"]);
+    await watch.expect(["use.ts TS2339"]);
     write("beside.ts", "export const beside = 3;\n");
-    await step(["use.ts TS2339"]);
+    await watch.expect(["use.ts TS2339"]);
     write("kind.ts", kind("{ told(): string }"));
-    await step([]);
+    await watch.expect([]);
   }, 60_000);
 
   // The method's file doesn't see the package's entry, which decides what can be imported from it.
   it.each([{}, { asks7: true as const }])(
     "after a linked package exports the function of an @opaque method: %j",
     async (typescript) => {
-      begin({}, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({}, { ...typescript, files: {} });
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
       fs.mkdirSync(at("node_modules"));
@@ -678,11 +664,9 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
       );
       watch = new Watch();
       const step = async (canImport: boolean): Promise<void> => {
-        const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-        expect(report).toEqual(fresh);
+        const report = await watch!.asCheck();
         expect(report.errors === 0).toBe(canImport);
         expect(codes(report).includes("use.ts TS9999")).toBe(!canImport);
-        checked.clear(); // it is kept for the files of `src`
       };
       await step(false);
       inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
@@ -693,8 +677,7 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
 
   // The contracts package stays loaded, and only a name that some macro has would say so.
   it("after an edit that drops the import of a macro an inlined method uses", async () => {
-    begin();
-    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    begin({}, { files: {} });
     const rest = `/** @typeclass */
 interface Add<A> {
   add(a: A, b: A): A;
@@ -715,16 +698,13 @@ export const total = (a: Money, b: Money) => addMoney.add(a, b);
     watch = new Watch();
     expect(codes(await watch.settled())).toEqual([]);
     write("money.ts", `${GUARD}${rest}`);
-    const [report, fresh] = await Promise.all([watch.settled(), check()]);
-    expect(report).toEqual(fresh);
-    expect(codes(report)).toEqual(["money.ts TS2552"]);
+    await watch.expect(["money.ts TS2552"]);
   }, 60_000);
 
   it.each([{}, { with7: true as const }, { asks7: true as const }])(
     "after an edit to a typeclass that only an @impl tag elsewhere names: %j",
     async (typescript) => {
-      begin({}, typescript);
-      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      begin({}, { ...typescript, files: {} });
       const typeclass = (name: string): string =>
         `${GUARD}/** @typeclass */\nexport interface ${name}<A> { show(a: A): string }\n`;
       write("tc.ts", typeclass("Show"));

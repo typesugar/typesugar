@@ -5,9 +5,8 @@ import type { Failures } from "./failure.js";
 import { canonical, type Opened, readDisk } from "./open.js";
 
 /**
- * `program`, open in 7 as `opened`, with other texts of some files and
- * the options in `changed`: to ask the project's
- * checker about code that isn't in the program. The other files are `program`'s.
+ * `program`, open in 7 as `opened`, with other texts of some files and the options in `changed`: to
+ * ask the project's checker about code that isn't in the program. The other files are `program`'s.
  */
 export function programWithTexts(
   program: ts.Program,

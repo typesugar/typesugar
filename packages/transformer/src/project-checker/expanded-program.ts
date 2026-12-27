@@ -7,13 +7,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import {
-  commentDirectives,
-  declaringFiles,
-  forEachDescendant,
-  getOrCreateWeak,
-  registerKeep,
-} from "@typesugar/core";
+import { addToList, commentDirectives, registerKeep } from "@typesugar/core";
 import type {
   ErrorsIfOptional,
   ExpandedProgram,
@@ -25,7 +19,9 @@ import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
 import { Known } from "./known.js";
 import { declaresForOthers, moduleSpecifiersIn } from "../module-graph.js";
-import { canonical, dispose, hasSameFiles, isInstalled, readDisk, unaffected } from "./open.js";
+import { isInstalled } from "../result-record.js";
+import { missingGlobals, needsOneOf } from "./missing-globals.js";
+import { canonical, dispose, hasSameFiles, readDisk, unaffected } from "./open.js";
 
 /** What 7.1 finds in the options. It gives their place in the tsconfig only for a program made from one. */
 const OPTION_ERRORS = { from: 5000, to: 5999 };
@@ -185,38 +181,14 @@ export class ProgramOf7 implements ExpandedProgram {
     this.affected = this.names.filter((name) => !isSame.has(name));
   }
 
-  /**
-   * Can there be an error of no file, when the last program had none? It is about a global type that
-   * some syntax needs and the project's `lib` doesn't have. To give them, 7 checks every file again.
-   */
+  /** Can there be an error of no file, when the last program had none? */
   private mayMissGlobals(): boolean {
     if (!this.affected) return true;
-    const files = this.affected.flatMap((name) => this.file(name) ?? []);
-    return this.missing().some((name) => {
-      const isNeededIn = NEEDS.get(name);
-      return !isNeededIn || files.some(isNeededIn);
-    });
-  }
-
-  /** The global types that syntax can need, and that the standard library doesn't have here. */
-  private missing(): readonly string[] {
-    return (this.globalsMissing ??= [
-      [ts.SymbolFlags.Type, GLOBAL_TYPES] as const,
-      [ts.SymbolFlags.Value, GLOBAL_VALUES] as const,
-    ].flatMap(([meaning, names]) => {
-      const checker = this.program.getTypeChecker() as ts.TypeChecker & {
-        resolveName(
-          name: string,
-          at: ts.Node | undefined,
-          meaning: ts.SymbolFlags,
-          excludeGlobals: boolean
-        ): ts.Symbol | undefined;
-      };
-      return names.filter((name) => {
-        const symbol = checker.resolveName(name, undefined, meaning, false);
-        return !symbol || !declaringFiles(symbol).some(this.isLibrary);
-      });
-    }));
+    this.globalsMissing ??= missingGlobals(this.program);
+    return needsOneOf(
+      this.globalsMissing,
+      this.affected.flatMap((name) => this.file(name) ?? [])
+    );
   }
 
   /** The files of A that only the macros' output for `file` imports. */
@@ -488,9 +460,7 @@ export class ProgramOf7 implements ExpandedProgram {
       const isAll = others.length === this.names.length;
       const asked = () => (others.length === 0 ? [] : ask(isAll ? undefined : others));
       for (const d of this.ask("checking the expanded program", asked).map(this.convert)) {
-        const list = files.get(d.file);
-        if (list) list.push(d);
-        else files.set(d.file, [d]);
+        addToList(files, d.file, d);
       }
       for (const name of this.names) {
         const file = this.file(name);
@@ -663,44 +633,6 @@ export class ProgramOf7 implements ExpandedProgram {
       this.keep(what, file.fileName, () => converted.filter((d) => d.file === file))
     );
   };
-}
-
-/** What a checker looks for among the globals because of syntax, and gives an error of no file without. */
-const GLOBAL_VALUES = ["Promise", "Symbol"];
-const GLOBAL_TYPES = [
-  ...["Array", "Boolean", "CallableFunction", "Function", "IArguments", "NewableFunction"],
-  ...["Number", "Object", "RegExp", "String", "TemplateStringsArray", "SymbolConstructor"],
-  ...["Awaited", "Extract", "Omit", "Record"],
-  ...["ImportAttributes", "ImportCallOptions", "ImportMeta"],
-  ...["Promise", "PromiseConstructorLike", "PromiseLike"],
-  ...["Generator", "Iterable", "IterableIterator", "Iterator", "IteratorObject"],
-  ...["IteratorReturnResult", "IteratorYieldResult"],
-  ...["AsyncGenerator", "AsyncIterable", "AsyncIterableIterator", "AsyncIterator"],
-  ...["AsyncIteratorObject", "AsyncDisposable", "Disposable"],
-  ...["ClassAccessorDecoratorContext", "ClassAccessorDecoratorResult"],
-  ...["ClassAccessorDecoratorTarget", "ClassDecoratorContext", "ClassFieldDecoratorContext"],
-  ...["ClassGetterDecoratorContext", "ClassMethodDecoratorContext", "ClassSetterDecoratorContext"],
-  "TypedPropertyDescriptor",
-];
-/** For what only the newest `lib` has: whether a file has the syntax that needs it. */
-const NEEDS: ReadonlyMap<string, (file: ts.SourceFile) => boolean> = new Map([
-  ["AsyncDisposable", hasUsing],
-  ["Disposable", hasUsing],
-]);
-
-const filesWithUsing = new WeakMap<ts.SourceFile, boolean>();
-function hasUsing(file: ts.SourceFile): boolean {
-  return getOrCreateWeak(filesWithUsing, file, () => findsUsing(file));
-}
-function findsUsing(file: ts.SourceFile): boolean {
-  if (!/\busing\b/.test(file.text)) return false;
-  let isFound = false;
-  forEachDescendant(file, (node) => {
-    // `await using` has this flag too.
-    isFound ||= ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Using) !== 0;
-    return !isFound;
-  });
-  return isFound;
 }
 
 /** Is it a file of the project that `program` doesn't have? */

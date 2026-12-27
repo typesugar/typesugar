@@ -14,6 +14,7 @@ type Internal = { -readonly [K in keyof ts.SourceFile]: ts.SourceFile[K] } & {
   ambientModuleNames: readonly string[];
   externalModuleIndicator: unknown;
   parseDiagnostics: readonly ts.DiagnosticWithLocation[];
+  lineMap: readonly number[] | undefined;
 };
 
 /** What the parser and the binder find. */
@@ -55,7 +56,7 @@ export function createLazyFile(
   file.moduleAugmentations = facts.augmentations;
   file.ambientModuleNames = facts.ambientModules;
   for (const name of [...facts.imports, ...facts.augmentations]) statementOf(name).parent = file;
-  (file as { lineMap?: unknown }).lineMap = undefined;
+  file.lineMap = undefined;
 
   const set = (key: string, value: unknown) =>
     Object.defineProperty(file, key, {

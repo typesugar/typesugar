@@ -33,6 +33,7 @@ import {
   withoutDeclarations,
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
+import { listingFoldersAgain } from "./watched-folders.js";
 import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
@@ -123,7 +124,6 @@ import {
   TS9706,
   TS9232,
   isLinkedSource,
-  isWithinDirectory,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -1484,61 +1484,14 @@ function watch(options: CliOptions): void {
     }
   };
 
-  // TypeScript lists a folder's files again when the folder's watcher says that something in it came
-  // or went, and until then has an error, TS6053, for a file that its own watcher said is gone. macOS
-  // can lose what the folder's has to say, while others begin or stop. So a file's says it to both.
-  const watchedFolders = new Set<{
-    readonly directory: string;
-    readonly callback: ts.DirectoryWatcherCallback;
-    readonly isRecursive: boolean;
-  }>();
-  const listAgain = (fileName: string): void => {
-    for (const { directory, callback, isRecursive } of [...watchedFolders]) {
-      const isIts = isRecursive
-        ? isWithinDirectory(directory, fileName)
-        : canonical(path.dirname(fileName)) === canonical(directory);
-      if (isIts) callback(directory);
-    }
-  };
-  // Nothing watches a file that is gone, but the folder it was in. So look whether it is back, too.
-  const gone = new Map<string, string>();
-  let lookingForGone: NodeJS.Timeout | undefined;
-  const lookForGone = (): void => {
-    for (const [key, fileName] of gone) {
-      if (!ts.sys.fileExists(fileName)) continue;
-      gone.delete(key);
-      if (!sourceWatchers.has(key)) listAgain(fileName);
-    }
-    if (gone.size > 0) return;
-    clearInterval(lookingForGone);
-    lookingForGone = undefined;
-  };
-
+  const listing = listingFoldersAgain(ts.sys, canonical);
   // Serve HKT-preprocessed text to the watch program, exactly as `build`
   // does — with the raw ts.sys, `F<A>` on a type parameter is TS2315 in watch.
   const watchSystem: ts.System = {
-    ...ts.sys,
-    watchDirectory: (directory, callback, recursive, options) => {
-      const folder = { directory, callback, isRecursive: recursive === true };
-      watchedFolders.add(folder);
-      const watcher = ts.sys.watchDirectory!(directory, callback, recursive, options);
-      return {
-        close: () => {
-          watchedFolders.delete(folder);
-          watcher.close();
-        },
-      };
-    },
+    ...listing,
     watchFile: (fileName, callback, pollingInterval, options) => {
       sourceWatchers.set(canonical(fileName), callback);
-      const onChange: ts.FileWatcherCallback = (name, kind, ...rest) => {
-        callback(name, kind, ...rest);
-        if (kind !== ts.FileWatcherEventKind.Deleted) return;
-        listAgain(name);
-        gone.set(canonical(name), name);
-        lookingForGone ??= setInterval(lookForGone, 500);
-      };
-      const watcher = ts.sys.watchFile!(fileName, onChange, pollingInterval, options);
+      const watcher = listing.watchFile!(fileName, callback, pollingInterval, options);
       return {
         close: () => {
           // The source left the program: its reads no longer count.
@@ -1903,13 +1856,7 @@ const createPlainBuilder: MakeBuilder = (...args: unknown[]) => {
   return Object.assign(builder, { getSourceFileByPath });
 };
 /** Makes a builder, and its program where it isn't given one. */
-type MakeBuilder = ts.CreateProgram<ts.BuilderProgram> &
-  ((
-    program: ts.Program,
-    host: ts.BuilderProgramHost,
-    old?: ts.BuilderProgram,
-    configErrors?: readonly ts.Diagnostic[]
-  ) => ts.BuilderProgram);
+type MakeBuilder = typeof ts.createAbstractBuilder;
 type InternalProgram = ts.Program & {
   getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
 };

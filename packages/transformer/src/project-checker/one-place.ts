@@ -41,6 +41,10 @@ export function placeOfSymbol(node: ts.Node): ts.Node {
   return firstPlace(from, `.${access.name.text}`, access);
 }
 
+/** The node to ask `method` about for the answer about `node`. */
+export const whereToAsk = (method: string, node: ts.Node): ts.Node =>
+  method === "getSymbolAtLocation" ? placeOfSymbol(node) : node;
+
 const isImport = (binding: Binding): boolean =>
   ts.isImportSpecifier(binding) || ts.isImportClause(binding) || ts.isNamespaceImport(binding);
 

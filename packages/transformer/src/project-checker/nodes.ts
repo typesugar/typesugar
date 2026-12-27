@@ -32,6 +32,11 @@ interface Pairs {
   isBroken?: boolean;
 }
 
+function pair({ to7, to6 }: Pairs, node: ts.Node, node7: Node7): void {
+  to7.set(node, node7);
+  to6.set(node7, node);
+}
+
 /** For the whole process: after an edit, both programs have most files as they were. */
 const pairsOfFiles = new WeakMap<ts.SourceFile, Pairs>();
 
@@ -134,7 +139,8 @@ export class Nodes {
     if (!node7)
       throw this.failures.record(`it names a node of ${handle.path} that it doesn't have`);
     const file = this.fileOf(handle);
-    const { to6, to7 } = this.file(file);
+    const pairs = this.file(file);
+    const { to6 } = pairs;
     const known = to6.get(node7);
     if (known) return known;
 
@@ -144,10 +150,7 @@ export class Nodes {
     let found = at && to6.get(at);
     for (let i = path.length - 1; found && i >= 0; i--) {
       const child = this.childLike(found, path[i]);
-      if (child) {
-        to6.set(path[i], child);
-        to7.set(child, path[i]);
-      }
+      if (child) pair(pairs, child, path[i]);
       found = child;
     }
     if (found || this.isBroken(file)) return found;
@@ -217,11 +220,7 @@ export class Nodes {
   }
 
   /** Pairs all the children at once: a file's nodes are mostly asked about together. */
-  private pairChildren({ to7, to6 }: Pairs, parent: ts.Node, parent7: Node7): void {
-    const pair = (node: ts.Node, node7: Node7): void => {
-      to7.set(node, node7);
-      to6.set(node7, node);
-    };
+  private pairChildren(pairs: Pairs, parent: ts.Node, parent7: Node7): void {
     const children7: Node7[] = [];
     parent7.forEachChild((child) => void children7.push(child));
     const docs7 = (parent7 as { jsDoc?: readonly Node7[] }).jsDoc;
@@ -232,12 +231,12 @@ export class Nodes {
       const same = children7[next];
       if (same && this.isPair(child, same)) {
         next++;
-        pair(child, same);
+        pair(pairs, child, same);
         continue;
       }
       const index = children7.findIndex((child7) => this.isPair(child, child7));
       if (index < 0) continue;
-      pair(child, children7[index]);
+      pair(pairs, child, children7[index]);
       next = index + 1;
     }
   }

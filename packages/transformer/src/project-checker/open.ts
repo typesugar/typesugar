@@ -5,15 +5,16 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isProjectSource, isSyntheticNode } from "@typesugar/core";
+import { collectedFrom, fileNameImported, isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
 import { Known } from "./known.js";
 import {
   carryModuleGraph,
-  declaresForOthers as isForOthers,
+  declaresForOthers,
   type ModuleGraph,
   moduleGraphOf,
 } from "../module-graph.js";
+import { isInstalled } from "../result-record.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
 type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
@@ -57,8 +58,8 @@ export function openProgram(
     changed(program, last, api.fs.createFileSystemLayer(texts));
   for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
-  const mayHaveOthers = !hasSameReferences(last.program, program);
-  if (!opened || (mayHaveOthers && otherFiles(opened.program7, program))) {
+  const mayDiffer = !hasSameReferences(last.program, program);
+  if (!opened || (mayDiffer && whatDiffers(opened.program7, program))) {
     if (opened) opened.snapshot.dispose();
     return openAnew(program, configFile, api);
   }
@@ -84,7 +85,7 @@ function hasSameReferences(before: ts.Program, now: ts.Program): boolean {
     const directives = [referencedFiles, typeReferenceDirectives, libReferenceDirectives];
     return JSON.stringify([
       ts.isExternalModule(file),
-      isForOthers(file),
+      declaresForOthers(file),
       [...importsOf(file), ...augmentationsOf(file)].map((name) => name.text),
       directives.map((of) => of.map((to) => [to.fileName, to.resolutionMode])),
     ]);
@@ -95,24 +96,36 @@ function hasSameReferences(before: ts.Program, now: ts.Program): boolean {
   });
 }
 
-/** With the same files: those that can't see one that has another text. */
+/** The files that `now` has another text of than `before`, with what they were. */
+export const editedFiles = (
+  before: ts.Program,
+  now: ts.Program
+): (readonly [was: ts.SourceFile, now: ts.SourceFile])[] =>
+  now.getSourceFiles().flatMap((file) => {
+    const was = before.getSourceFile(file.fileName);
+    return was && was !== file ? [[was, file] as const] : [];
+  });
+
+/**
+ * With the same files: those that can't see one that has another text.
+ * @param importedToo - what a file imports in another text than the program's
+ * @param isOther - for a file that is another one in a way that its text doesn't tell
+ */
 export function unaffected(
   before: ts.Program,
   now: ts.Program,
-  others?: Parameters<ModuleGraph["seeing"]>[1],
+  importedToo?: Parameters<ModuleGraph["seeing"]>[1],
   isOther: (file: ts.SourceFile) => boolean = () => false
 ): readonly ts.SourceFile[] {
   const files = now.getSourceFiles();
-  const was = (file: ts.SourceFile) => before.getSourceFile(file.fileName);
-  const changed = files.filter((file) => was(file) !== file || isOther(file));
-  if (changed.some((file) => isForOthers(was(file) ?? file))) return [];
-  const edited = changed.flatMap((file): [ts.SourceFile, ts.SourceFile][] =>
-    was(file) === file ? [] : [[was(file)!, file]]
-  );
-  if (!edited.some(([, file]) => isForOthers(file))) {
+  const edited = editedFiles(before, now);
+  const others = files.filter(isOther);
+  if ([...edited.map(([was]) => was), ...others].some(declaresForOthers)) return [];
+  if (!edited.some(([, file]) => declaresForOthers(file))) {
     carryModuleGraph(before, now, new Map(edited));
   }
-  const affected = moduleGraphOf(now).seeing(changed, others);
+  const changed = [...edited.map(([, file]) => file), ...others];
+  const affected = moduleGraphOf(now).seeing(changed, importedToo);
   return files.filter((file) => !affected.has(file));
 }
 
@@ -159,7 +172,7 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
     ({ program7 } = opened);
     notLoaded = notLoadedBy(program7, program);
   }
-  let other = otherFiles(program7, program, notLoaded);
+  let other = whatDiffers(program7, program, notLoaded);
   const [left] =
     !other && entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
   if (left)
@@ -168,8 +181,8 @@ function openAnew(program: ts.Program, configFile: string, api: Api): Opened | s
   return other ?? opened;
 }
 
-/** What is another file in 7's program, in words. */
-function otherFiles(
+/** Which file is another one in 7's program, in words. */
+function whatDiffers(
   program7: Sync.Program,
   program: ts.Program,
   notLoaded: ReadonlySet<ts.SourceFile> = notLoadedBy(program7, program)
@@ -183,7 +196,10 @@ function otherFiles(
   const added = names7.find((name) => !files.has(canonical(name)));
   if (added) return `it also loads ${added}`;
   // The order of an interface's members and overloads is that of the files it is declared in.
-  const merged = [...files].filter(([, file]) => declaresForOthers(program, file));
+  // Not of the library: 7 has files of its own.
+  const merged = [...files].filter(
+    ([, file]) => !program.isSourceFileDefaultLibrary(file) && declaresForOthers(file)
+  );
   const names = new Set(merged.map(([name]) => name));
   const merged7 = names7.map(canonical).filter((name) => names.has(name));
   const moved = merged.find(([name], i) => name !== merged7[i]);
@@ -225,9 +241,6 @@ function leadsOf(program: ts.Program, file: ts.SourceFile): string {
   return JSON.stringify(found.sort());
 }
 
-/** Is it a file of an installed package? A linked package's files have their real path. */
-export const isInstalled = (name: string): boolean => /[\\/]node_modules[\\/]/.test(name);
-
 export const canonical = (name: string): string =>
   ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase();
 
@@ -235,10 +248,6 @@ function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.Source
   const names = new Set<string>(program7.getSourceFileNames().map(canonical));
   return new Set(program.getSourceFiles().filter((file) => !names.has(canonical(file.fileName))));
 }
-
-/** Whether the file declares something that other files can declare too: 7 has library files of its own. */
-const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
-  !program.isSourceFileDefaultLibrary(file) && isForOthers(file);
 
 /**
  * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after
@@ -266,7 +275,7 @@ function rootsWithRuntime(program: ts.Program): string[] {
     ...first.typeReferenceDirectives.map(
       (r) => typesOf(r, first)?.resolvedTypeReferenceDirective?.resolvedFileName
     ),
-    ...implied(first).map((specifier) => targetOf(program, first, specifier)),
+    ...implied(first).map((specifier) => fileNameImported(program, first, specifier)),
   ].flatMap((name) => program.getSourceFile(name ?? "") ?? []);
   // Of a package installed twice, 7 loads one copy. As a root file it would be a second one.
   const added = loaded.filter((file) => !(file as { redirectInfo?: unknown }).redirectInfo);
@@ -296,7 +305,12 @@ function otherResolutions(
   const imports = program.getSourceFiles().flatMap((file) =>
     moduleNamesOf(file).map((specifier): Lead => {
       const mode = modeOf(file, specifier);
-      return { file, name: specifier.text, mode, target: targetOf(program, file, specifier) };
+      return {
+        file,
+        name: specifier.text,
+        mode,
+        target: fileNameImported(program, file, specifier),
+      };
     })
   );
   const asked = imports.filter(({ file }) => !notLoaded.has(file));
@@ -342,7 +356,8 @@ function withoutExtension(program: ts.Program): ResolutionEntry[] {
       const { text: name } = specifier;
       if (!ts.isExternalModuleNameRelative(name) || /\.\w+$/.test(name)) return [];
       const mode = program.getModeForUsageLocation(file, specifier);
-      const target = mode === ts.ModuleKind.ESNext ? targetOf(program, file, specifier) : undefined;
+      const target =
+        mode === ts.ModuleKind.ESNext ? fileNameImported(program, file, specifier) : undefined;
       return target === undefined ? [] : [{ file, name, mode, target }];
     })
   );
@@ -366,30 +381,10 @@ function modesIn7(
   return (file, specifier) => ts.getModeForUsageLocation(file, specifier, options7);
 }
 
-/** The file that an import leads typesugar to. */
-function targetOf(
-  program: ts.Program,
-  file: ts.SourceFile,
-  specifier: ts.StringLiteralLike
-): string | undefined {
-  const internal = program as unknown as {
-    getResolvedModule(
-      file: ts.SourceFile,
-      name: string,
-      mode: ts.ResolutionMode
-    ): { resolvedModule?: ts.ResolvedModule } | undefined;
-  };
-  const mode = program.getModeForUsageLocation(file, specifier);
-  return internal.getResolvedModule(file, specifier.text, mode)?.resolvedModule?.resolvedFileName;
-}
-
-const importsOf = (file: ts.SourceFile): readonly ts.StringLiteralLike[] =>
-  (file as unknown as { imports: readonly ts.StringLiteralLike[] }).imports;
+const importsOf = (file: ts.SourceFile) => collectedFrom(file).imports ?? [];
 
 /** `declare module "./other"` and `declare global` in a module. */
-const augmentationsOf = (file: ts.SourceFile): readonly (ts.StringLiteral | ts.Identifier)[] =>
-  (file as unknown as { moduleAugmentations: readonly (ts.StringLiteral | ts.Identifier)[] })
-    .moduleAugmentations;
+const augmentationsOf = (file: ts.SourceFile) => collectedFrom(file).moduleAugmentations ?? [];
 
 /**
  * The modules a file imports, or adds declarations to. Without the JSX runtime where the file

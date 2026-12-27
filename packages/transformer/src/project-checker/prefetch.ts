@@ -3,10 +3,10 @@
  */
 
 import * as ts from "typescript";
-import { getOrCreateWeak } from "@typesugar/core";
-import type { Api, Ast, Node7, Symbol7, Sync, Type7 } from "./api.js";
+import { addToList, getOrCreateWeak } from "@typesugar/core";
+import type { Api, Node7, Symbol7, Sync, Type7 } from "./api.js";
 import type { Nodes } from "./nodes.js";
-import { placeOfSymbol } from "./one-place.js";
+import { whereToAsk } from "./one-place.js";
 import type { Questions } from "./questions.js";
 
 /**
@@ -32,10 +32,6 @@ const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
 const isAhead = (method: string): method is Ahead =>
   (METHODS as readonly string[]).includes(method);
 
-/** The node to ask about for the answer about `node`. */
-export const whereToAsk = (method: string, node: ts.Node): ts.Node =>
-  method === "getSymbolAtLocation" ? placeOfSymbol(node) : node;
-
 /** Questions about a file before those that are usual for its places are asked. */
 const BEFORE_THE_USUAL = 3;
 
@@ -48,25 +44,28 @@ interface Habit {
 const isUsual = ({ asked, all }: Habit): boolean => asked * 2 > all;
 
 /**
- * By method and place, for the whole process: which questions the macros in use ask. It only
- * decides which are sent together.
+ * By method and sort of thing, for the whole process: which questions the macros in use ask. It
+ * only decides which are sent together.
  */
-const habits = ofEach(() => new Map<number, Habit>());
+const habits = new Map<string, Habit>();
 
-function habitOf(method: Ahead, place: Place): Habit {
-  const known = habits[method];
-  let habit = known.get(place.number);
-  if (!habit) known.set(place.number, (habit = { asked: 0, all: 0 }));
+function habitOf(method: string, sort: string | number): Habit {
+  const key = `${method} ${sort}`;
+  let habit = habits.get(key);
+  if (!habit) habits.set(key, (habit = { asked: 0, all: 0 }));
   return habit;
 }
+
+/** One of the methods that are asked about one node at a time. */
+type AboutNode = { gen(node: Node7): never };
+
+type AskedNodes = Record<Ahead, Set<ts.Node>>;
 
 /** The nodes of one file that stand in the same place. */
 interface Place {
   readonly number: number;
   readonly nodes: readonly ts.Node[];
-  readonly asked: Record<Ahead, Set<ts.Node>>;
-  /** The shorthand properties whose value's type was asked for. */
-  readonly typed: Set<ts.Node>;
+  readonly asked: AskedNodes;
 }
 
 interface AskedFile {
@@ -77,8 +76,6 @@ interface AskedFile {
   /** What is asked about it now. */
   readonly now: AskedNodes;
 }
-
-type AskedNodes = Record<Ahead, Set<ts.Node>>;
 
 /**
  * What the last program that worked on a file asked about it. A file that is expanded again after
@@ -135,33 +132,10 @@ export class InTheSamePlace {
       askedBefore.set(node.getSourceFile(), file.now);
       this.askTheUsual(file);
     } else if (file.count > BEFORE_THE_USUAL && asked.size === 1) {
-      habitOf(method, place).asked += 1;
+      habitOf(method, place.number).asked += 1;
     }
     if (!isEnough(asked.size, place.nodes.length) || this.questions.has(method, [node7])) return;
     this.ask({ ...ofEach(() => []), [method]: place.nodes });
-  }
-
-  /** The type of the value in `{ x }` is about to be asked for: `x` is the name of `property`. */
-  beforeTypeOfValue(property: ts.ShorthandPropertyAssignment): void {
-    const place = this.fileOf(property).places.get(placeOf(property));
-    if (!place || place.typed.has(property)) return;
-    place.typed.add(property);
-    if (!isEnough(place.typed.size, place.nodes.length)) return;
-    const { api, checker7, questions } = this;
-    const values = place.nodes.flatMap((node): [Symbol7, Node7][] => {
-      const node7 = this.nodes.of(node);
-      const name7 = this.nodes.of((node as ts.ShorthandPropertyAssignment).name);
-      const value = node7 && questions.known<Symbol7>("getShorthandAssignmentValueSymbol", [node7]);
-      if (!value || !name7) return [];
-      return questions.has("getTypeOfSymbolAtLocation", [value, name7]) ? [] : [[value, name7]];
-    });
-    if (values.length === 0) return;
-    const types = questions.send("getTypeOfSymbolAtLocation", () =>
-      api.process.batch(
-        ...values.map(([value, name]) => checker7.getTypeOfSymbolAtLocation.gen(value, name))
-      )
-    );
-    values.forEach((about, i) => questions.give("getTypeOfSymbolAtLocation", about, types[i]));
   }
 
   private fileOf(node: ts.Node): AskedFile {
@@ -183,7 +157,7 @@ export class InTheSamePlace {
   private askTheUsual({ places }: AskedFile): void {
     const usual = ofEach((method) =>
       [...places.values()].flatMap((place) => {
-        const habit = habitOf(method, place);
+        const habit = habitOf(method, place.number);
         const isWanted = isUsual(habit);
         habit.all += 1;
         if (place.asked[method].size > 0) habit.asked += 1;
@@ -201,43 +175,39 @@ export class InTheSamePlace {
       const type = node7 && this.questions.known<Type7>("getTypeAtLocation", [node7]);
       if (!type) continue;
       const sort = String(placeOf(node));
-      const types = places.get(sort);
-      if (types) types.push(type);
-      else places.set(sort, [type]);
+      addToList(places, sort, type);
     }
     return [...places].map(([sort, things]) => ({ sort, things }));
   }
 
+  /** 7's nodes to ask `method` about for the answers about `nodes`, without those it has answered. */
+  unknownAmong(method: Ahead, nodes: readonly ts.Node[]): readonly Node7[] {
+    return [...new Set(nodes.map((node) => whereToAsk(method, node)))].flatMap((node) => {
+      const node7 = this.nodes.of(node);
+      return node7 && !this.questions.has(method, [node7]) ? [node7] : [];
+    });
+  }
+
   private ask(about: Record<Ahead, readonly ts.Node[]>): void {
     const { api, checker7, questions } = this;
-    const unknown = ofEach((method) =>
-      [...new Set(about[method].map((node) => whereToAsk(method, node)))].flatMap((node) => {
-        const node7 = this.nodes.of(node);
-        return node7 && !questions.has(method, [node7]) ? [node7] : [];
-      })
-    );
-    const { getSymbolAtLocation: named, getTypeAtLocation: typed } = unknown;
-    const { getResolvedSignature: called, getContextualType: placed } = unknown;
-    const { getTypeFromTypeNode: written, getShorthandAssignmentValueSymbol: values } = unknown;
+    const unknown = ofEach((method) => this.unknownAmong(method, about[method]));
     if (METHODS.every((method) => unknown[method].length === 0)) return;
+    // The two that take a list, then the others, node by node.
+    const single = METHODS.slice(2).flatMap((method) =>
+      unknown[method].map((node) => ({ method, node }))
+    );
     const [symbols, types, ...others] = questions.send("the usual questions about a file", () =>
       api.process.batch(
-        checker7.getSymbolAtLocation.gen(named),
-        checker7.getTypeAtLocation.gen(typed),
-        ...called.map((node) => checker7.getResolvedSignature.gen(node as Ast.CallExpression)),
-        ...placed.map((node) => checker7.getContextualType.gen(node as Ast.Expression)),
-        ...written.map((node) => checker7.getTypeFromTypeNode.gen(node as Ast.TypeNode)),
-        ...values.map((node) => checker7.getShorthandAssignmentValueSymbol.gen(node))
+        checker7.getSymbolAtLocation.gen(unknown.getSymbolAtLocation),
+        checker7.getTypeAtLocation.gen(unknown.getTypeAtLocation),
+        ...single.map(({ method, node }) => (checker7[method] as unknown as AboutNode).gen(node))
       )
     );
     const give = (method: Ahead, answers: readonly unknown[]) =>
       unknown[method].forEach((node, i) => questions.give(method, [node], answers[i]));
     give("getSymbolAtLocation", symbols as (Symbol7 | undefined)[]);
     give("getTypeAtLocation", types as Type7[]);
-    give("getResolvedSignature", others);
-    give("getContextualType", others.slice(called.length));
-    give("getTypeFromTypeNode", others.slice(called.length + placed.length));
-    give("getShorthandAssignmentValueSymbol", others.slice(others.length - values.length));
+    single.forEach(({ method, node }, i) => questions.give(method, [node], others[i]));
     this.found(
       (symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []),
       this.byPlace(about.getTypeAtLocation)
@@ -297,7 +267,7 @@ function placesIn(file: ts.SourceFile, most: number): Map<number, Place> {
   if (most === 0) return places;
   for (const [number, nodes] of getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))) {
     if (nodes.length > most) continue;
-    places.set(number, { number, nodes, asked: ofEach(() => new Set()), typed: new Set() });
+    places.set(number, { number, nodes, asked: ofEach(() => new Set()) });
   }
   return places;
 }
@@ -305,10 +275,7 @@ function placesIn(file: ts.SourceFile, most: number): Map<number, Place> {
 function nodesByPlace(file: ts.SourceFile): ReadonlyMap<number, readonly ts.Node[]> {
   const places = new Map<number, ts.Node[]>();
   const visit = (node: ts.Node): void => {
-    const number = placeOf(node);
-    const nodes = places.get(number);
-    if (nodes) nodes.push(node);
-    else places.set(number, [node]);
+    addToList(places, placeOf(node), node);
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(file, visit);
@@ -331,6 +298,13 @@ interface List<T> {
   readonly asked: Set<T>;
 }
 
+interface ListOptions<T> {
+  /** What else the question is about, the same for all. */
+  readonly rest?: readonly unknown[];
+  /** For the answers of one message: they can be a list of their own. */
+  readonly found?: (things: readonly T[], answers: readonly unknown[]) => void;
+}
+
 /**
  * Things of one list, such as the exports of a module, the properties of a type or the types of
  * the arguments in a file: whoever asks something of many of them asks it of them all, and a
@@ -338,16 +312,17 @@ interface List<T> {
  */
 export class InTheSameList<T extends Symbol7 | Type7> {
   private readonly listOf = new Map<T, List<T>>();
+  private readonly rest: readonly unknown[];
+  private readonly found: ListOptions<T>["found"];
 
   constructor(
     private readonly method: string,
     private readonly ask: (all: readonly T[]) => readonly unknown[],
     private readonly questions: Questions,
-    /** What else the question is about, the same for all. */
-    private readonly rest: readonly unknown[] = [],
-    /** For the answers of one message: they can be a list of their own. */
-    private readonly found: (things: readonly T[], answers: readonly unknown[]) => void = () => {}
+    { rest = [], found }: ListOptions<T> = {}
   ) {
+    this.rest = rest;
+    this.found = found;
     questions.watch(method, ([thing, ...rest]) => {
       if (rest.every((part, i) => part === this.rest[i])) this.beforeAsking(thing as T);
     });
@@ -357,7 +332,7 @@ export class InTheSameList<T extends Symbol7 | Type7> {
     const usual = lists.flatMap(({ sort, things }) => {
       const all = [...new Set(things)].filter((t) => !this.listOf.has(t) && !this.isKnown(t));
       if (all.length === 0) return [];
-      const habit = listHabitOf(`${this.method} ${sort}`);
+      const habit = habitOf(this.method, sort);
       const isWanted = isUsual(habit);
       habit.all += 1;
       const list: List<T> = { all, habit, asked: new Set() };
@@ -385,15 +360,6 @@ export class InTheSameList<T extends Symbol7 | Type7> {
     const { method, questions, rest } = this;
     const answers = questions.send(method, () => this.ask(things));
     things.forEach((thing, i) => questions.give(method, [thing, ...rest], answers[i]));
-    this.found(things, answers);
+    this.found?.(things, answers);
   }
-}
-
-/** Those of {@link InTheSameList}, by method and sort, for the whole process as {@link habits} are. */
-const listHabits = new Map<string, Habit>();
-
-function listHabitOf(key: string): Habit {
-  let habit = listHabits.get(key);
-  if (!habit) listHabits.set(key, (habit = { asked: 0, all: 0 }));
-  return habit;
 }

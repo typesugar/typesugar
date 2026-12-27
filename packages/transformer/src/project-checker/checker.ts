@@ -10,11 +10,13 @@
 import * as ts from "typescript";
 import { isProjectSource, keepFor } from "@typesugar/core";
 import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
+import { AskingAhead, calledFor } from "./ahead.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { placeOfScope } from "./one-place.js";
-import { InTheSameList, InTheSamePlace, type OfOneSort, whereToAsk } from "./prefetch.js";
+import { placeOfScope, whereToAsk } from "./one-place.js";
+import { editedFiles } from "./open.js";
+import { InTheSamePlace } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -74,71 +76,6 @@ export function createChecker(
       (seven[method] as unknown as (...of: unknown[]) => T)(...about)
     );
 
-  const isA = (symbol: Symbol7, flag: ts.SymbolFlags) => ((symbol.flags as number) & flag) !== 0;
-  const isOf = (type: Type7, flags: ts.TypeFlags) => ((type.flags as number) & flags) !== 0;
-  const exported = new InTheSameList<Symbol7>(
-    "getAliasedSymbol",
-    (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
-    questions,
-    [],
-    (_, things) => members.add({ sort: "exported", things: defined(things as Symbol7[]) })
-  );
-  const aliases = new InTheSameList<Symbol7>(
-    "getImmediateAliasedSymbol",
-    (symbols) => api.process.batch(...symbols.map((s) => seven.getImmediateAliasedSymbol.gen(s))),
-    questions,
-    [],
-    // An import is often followed to its end, through the files that export it again.
-    (_, next) => {
-      const things = defined(next as Symbol7[]).filter((s) => isA(s, SymbolFlags.Alias));
-      aliases.add({ sort: "behind names", things });
-    }
-  );
-  const members = new InTheSameList<Symbol7>(
-    "getTypeOfSymbol",
-    (symbols) => seven.getTypeOfSymbol(symbols),
-    questions,
-    [],
-    // Whoever looks for a method in what a file imports looks in all of it, and at its functions.
-    (symbols, types) => {
-      const ofObjects = (has: (symbol: Symbol7) => boolean) =>
-        (types as Type7[]).filter((t, i) => isOf(t, ts.TypeFlags.Object) && has(symbols[i]));
-      const isProperty = (s: Symbol7) => isA(s, SymbolFlags.Property);
-      calls.add({ sort: "of names", things: ofObjects((s) => !isProperty(s)).map(called) });
-      properties7.add({ sort: "imported", things: ofObjects((s) => isA(s, SymbolFlags.Alias)) });
-    }
-  );
-  /** What a type is made of: a macro that looks into the types of some values does so for them all. */
-  const unionMembers = new InTheSameList<Type7>(
-    "getTypes",
-    (types) =>
-      api.process.batch(...types.map((t) => (t as unknown as Sync.UnionType).getTypes.gen())),
-    questions
-  );
-  const symbolsOfTypes = new InTheSameList<Type7>(
-    "getSymbol",
-    (types) => api.process.batch(...types.map((t) => t.getSymbol.gen())),
-    questions
-  );
-  const calls = new InTheSameList<Type7>(
-    "getSignaturesOfType",
-    (types) => {
-      const { Call } = api.sync.SignatureKind;
-      return api.process.batch(...types.map((t) => seven.getSignaturesOfType.gen(t, Call)));
-    },
-    questions,
-    [ts.SignatureKind.Call]
-  );
-  const properties7 = new InTheSameList<Type7>(
-    "getPropertiesOfType",
-    (types) => api.process.batch(...types.map((t) => seven.getPropertiesOfType.gen(t))),
-    questions
-  );
-  const indexInfos = new InTheSameList<Type7>(
-    "getIndexInfosOfType",
-    (types) => api.process.batch(...types.map((t) => seven.getIndexInfosOfType.gen(t))),
-    questions
-  );
   /** The most nodes in a place of a file that are asked about together. */
   const mostIn = (file: ts.SourceFile): number =>
     !asksAhead ? 0 : isProjectSource(program, file) ? Infinity : MOST_IN_A_LIBRARY;
@@ -149,67 +86,11 @@ export function createChecker(
     questions,
     mostIn,
     (symbols, types) => {
-      const things = symbols.filter((s) => isA(s, SymbolFlags.Alias));
-      for (const list of [exported, aliases, members]) list.add({ sort: "names", things });
-      members.add({ sort: "values", things: symbols.filter((s) => isA(s, SymbolFlags.Variable)) });
-      addTypes(types);
+      ahead.names(symbols);
+      ahead.types(types);
     },
-    before ? changedFiles(before, program) : []
+    before ? editedFiles(before, program) : []
   );
-  const called = (type: Type7) => sevenOf(calledFor(objects.type(type))) as Type7;
-  /** For {@link calls}, then the others: a function's properties are rarely asked for. */
-  const addTypes = (given: readonly OfOneSort<Type7>[]) => {
-    const { Object: ObjectType, Intersection, Union } = ts.TypeFlags;
-    const unions = given.map(({ sort, things }) => ({
-      sort,
-      things: things.filter((type) => isOf(type, Union)),
-    }));
-    unionMembers.add(...unions);
-    const lists = given.map(({ sort, things }, i) => ({
-      sort,
-      things: [
-        ...things,
-        ...unions[i].things.flatMap(
-          (type) => questions.known<readonly Type7[]>("getTypes", [type]) ?? []
-        ),
-      ],
-    }));
-    const structured = lists.map(({ sort, things }) => ({
-      sort,
-      things: [...new Set(things)].filter((type) => {
-        return isOf(type, ObjectType | Intersection) && !checker.isTupleType!(objects.type(type));
-      }),
-    }));
-    symbolsOfTypes.add(...structured);
-    calls.add(...structured.map(({ sort, things }) => ({ sort, things: things.map(called) })));
-    const others = structured.map(({ sort, things }) => ({
-      sort,
-      things: things.filter(
-        (type) =>
-          !questions.known<readonly Signature7[]>("getSignaturesOfType", [
-            called(type),
-            ts.SignatureKind.Call,
-          ])?.length
-      ),
-    }));
-    indexInfos.add(...others);
-    const withData = others.map(({ sort, things }) => ({
-      sort,
-      things: things.filter((type) => !checker.isArrayType!(objects.type(type))),
-    }));
-    properties7.add(...withData);
-    const lists7 = withData.map(({ sort, things }) => ({
-      sort,
-      things: things.flatMap(
-        (type) => questions.known<readonly Symbol7[]>("getPropertiesOfType", [type]) ?? []
-      ),
-    }));
-    members.add(...lists7.map(({ sort, things }) => ({ sort, things: data(things) })));
-  };
-  /** The properties whose types are asked for: a method is no data. */
-  const data = (symbols: readonly Symbol7[]) => symbols.filter((s) => !isA(s, SymbolFlags.Method));
-  /** An interface has signatures for every type argument, or for none: it is asked first. */
-  const calledFor = (type: ts.Type): ts.Type => (type as ts.TypeReference).target ?? type;
   const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
   /** A question about a node; undefined for a node that 7 can't know. */
@@ -278,17 +159,14 @@ export function createChecker(
     },
     aboutToAskSymbolsAt(asked) {
       const method = "getSymbolAtLocation";
-      const unknown = new Set<Node7>();
-      for (const node of asked) {
-        const written = ts.getParseTreeNode(node);
-        const node7 =
-          written && !ts.isSourceFile(written) && counterpart(whereToAsk(method, written));
-        if (node7 && !questions.has(method, [node7])) unknown.add(node7);
-      }
-      if (unknown.size === 0) return;
-      const list = [...unknown];
-      const symbols = questions.send(method, () => seven.getSymbolAtLocation(list));
-      list.forEach((node7, i) => questions.give(method, [node7], symbols[i]));
+      const written = asked.flatMap((node) => ts.getParseTreeNode(node) ?? []);
+      const unknown = inTheSamePlace.unknownAmong(
+        method,
+        written.filter((node) => !ts.isSourceFile(node))
+      );
+      if (unknown.length === 0) return;
+      const symbols = questions.send(method, () => seven.getSymbolAtLocation(unknown));
+      unknown.forEach((node7, i) => questions.give(method, [node7], symbols[i]));
     },
     getTypeAtLocation: (node) => typeAt("getTypeAtLocation", node) ?? errorType(),
     getTypeFromTypeNode: (node) => typeAt("getTypeFromTypeNode", node) ?? errorType(),
@@ -319,10 +197,6 @@ export function createChecker(
     // Of a symbol
     getTypeOfSymbolAtLocation(symbol, node) {
       const node7 = counterpart(node);
-      const written = ts.getParseTreeNode(node)?.parent;
-      if (node7 && written && ts.isShorthandPropertyAssignment(written)) {
-        inTheSamePlace.beforeTypeOfValue(written);
-      }
       return node7 ? objects.type(of("getTypeOfSymbolAtLocation", symbol, node7))! : errorType();
     },
     getTypeOfSymbol(symbol) {
@@ -343,7 +217,7 @@ export function createChecker(
     getMergedSymbol: symbolOf("getMergedSymbol") as ts.TypeChecker["getMergedSymbol"],
     getExportsOfModule(symbol) {
       const symbols = of<readonly Symbol7[]>("getExportsOfModule", symbol);
-      exported.add({ sort: "exports", things: symbols.filter((s) => isA(s, SymbolFlags.Alias)) });
+      ahead.exports(symbols);
       return objects.symbols(symbols);
     },
     tryGetMemberInModuleExports: (name, symbol) =>
@@ -358,7 +232,7 @@ export function createChecker(
     // Of a type
     getPropertiesOfType(type) {
       const symbols = of<readonly Symbol7[]>("getPropertiesOfType", type);
-      members.add({ sort: "properties", things: data(symbols) });
+      ahead.propertiesOfType(symbols);
       return objects.symbols(symbols);
     },
     getPropertyOfType: (type, name) => properties.named(type, name),
@@ -508,11 +382,10 @@ export function createChecker(
     { checker: checker as ts.TypeChecker, nodes, questions, failures },
     api.sync
   );
+  const ahead = new AskingAhead(api, seven, questions, objects);
   const scope = new Scope(program, api, seven, nodes, objects, questions, failures);
   return checker as ts.TypeChecker;
 }
-
-const defined = <T>(things: readonly (T | undefined)[]): T[] => things.flatMap((t) => t ?? []);
 
 /** The names that every object, and every function, has. */
 const FOR_ALL = ["Object", "Function", "CallableFunction", "NewableFunction"];
@@ -580,17 +453,3 @@ class Properties {
     return names;
   }
 }
-
-/**
- * The files of `before` that `now` has another text of, with the one it has. Not in
- * {@link createChecker}: what one of its functions uses, all of them keep, and so would each
- * program the one before it.
- */
-const changedFiles = (
-  before: ts.Program,
-  now: ts.Program
-): (readonly [ts.SourceFile, ts.SourceFile])[] =>
-  now.getSourceFiles().flatMap((file) => {
-    const was = before.getSourceFile(file.fileName);
-    return was && was !== file ? [[was, file] as const] : [];
-  });
