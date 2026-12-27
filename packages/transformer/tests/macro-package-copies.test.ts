@@ -392,10 +392,7 @@ export const theirs = onlyIn_nested();
 
   it("doctor names the versions, and where they are", () => {
     write("src/own.ts", called(pkg));
-    write(
-      "src/nested.ts",
-      called(`@typesugar/fixture-lib-${count}`)
-    );
+    write("src/nested.ts", called(`@typesugar/fixture-lib-${count}`));
     write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, include: ["src"] });
     const { check, loaded } = checkMacroPackages(root);
     expect(check.status).toBe("warn");
