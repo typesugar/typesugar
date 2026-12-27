@@ -22,6 +22,7 @@ import {
   previousMethod,
   receiverTypes,
   reportNearInstance,
+  reportOfferedChange,
   reportOnlyForWhole,
   reportOtherUse,
   isExtendFallbackCall,
@@ -61,6 +62,7 @@ import {
   type ResolveExtensionFn,
 } from "./rewriting.js";
 import type { VisitFn } from "./transformer-utils.js";
+import { writtenCallsOf } from "./written-calls.js";
 
 /** A `@derive` companion to emit as the method-sugar rewrite target. */
 interface CompanionPath {
@@ -286,6 +288,22 @@ export function tryResolveTypeclassMethod(
   }
 
   return preserveSourceMap(rewritten, node);
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** TS9054 for a method call that is written as the call of an instance's: `near.join(a, b)`, for `a.join(b)`. */
+export function reportWrittenMethod(ctx: MacroContextImpl, node: ts.CallExpression): void {
+  const { expression: callee, arguments: args } = node;
+  const { offered } = writtenCallsOf(ctx.sourceFile) ?? {};
+  if (!offered?.size || isSyntheticNode(node) || !ts.isPropertyAccessExpression(callee)) return;
+  const offers = offered.get(callee.name.getStart(ctx.sourceFile));
+  if (!offers) return;
+  const [value] = args;
+  const receiver = { type: ctx.typeChecker.getTypeAtLocation(value), expression: value };
+  const active = activeMethodTypeclasses(ctx);
+  const previous = previousMethod(ctx, callee.name.text, receiver.type, offers, active);
+  // The value is where the call starts in the source.
+  reportOfferedChange(ctx, offers, receiver, value, previous);
 }
 
 /** The code for the companion `matched`, or undefined after an error that says why there is none. */

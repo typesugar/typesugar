@@ -315,15 +315,16 @@ export {
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
   constantOf,
+  constantOffered,
   hasMethodInstance,
   instanceForMethod,
   isBuiltinMethodReceiver,
-  isOfferedInstance,
   methodInstanceReference,
   nearestOf,
   offeredInstance,
   previousMethod,
   receiverTypes,
+  reportOfferedChange,
   reportOnlyForWhole,
   type MethodInstance,
   type Receiver,

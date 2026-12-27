@@ -643,6 +643,79 @@ export const is = [...f("x", c, puppy), ...g(), h(2n)];`;
   });
 });
 
+describe.skipIf(!hasBuild)("TypeScript knows what a method of the instance that runs gives", () => {
+  const project = cliProjects();
+  const TAGS = [
+    ["bare", "/** @impl */ "],
+    ["long", "/** @impl Join<Money> */ "],
+  ];
+  const join = (tag: string, name: string, sign: string): string =>
+    `${tag}export const ${name}: Join<Money> = {
+  join2: (a, b) => ({ cents: ${sign}(a.cents + b.cents) }),
+  size: (a) => ${sign}a.cents,
+};\n`;
+  const texts: Files = {
+    "tc.ts": `import "typesugar/required";
+/** @typeclass */ export interface Join<A> { join2(a: A, b: A): A; size(a: A): number }
+export interface Money { cents: number }`,
+  };
+  for (const [kind, tag] of TAGS) {
+    texts[`${kind}.ts`] = `import type { Join, Money } from "./tc.js";\n${join(tag, "far", "-")}`;
+    for (const isNear of [true, false]) {
+      const head = `import "typesugar/required";
+import { far } from "./${kind}.js";
+import type { Join, Money } from "./tc.js";
+void far;
+${isNear ? join("/** @impl */ ", "near", "") : ""}const a: Money = { cents: 5 };\n`;
+      const name = `${isNear ? "near" : "alone"}-${kind}`;
+      texts[`good-${name}.ts`] = `${head}const out: number[] = [];
+for (const x of [a, a.join2(a)]) out.push(x.size());
+out.push(...[1, 2].map(() => a.join2(a)).map((m) => m.size()));
+const sum = a.join2(a);
+const f = () => sum;
+export const is = [...out, f().size()];\n`;
+      texts[`bad-${name}.ts`] = `${head}export const s: string = a.size();\na.join2("x");\n`;
+    }
+  }
+  const NAMES = TAGS.flatMap(([kind]) => [`near-${kind}`, `alone-${kind}`]);
+  const lineOf = (file: string, part: string): number =>
+    texts[file].split("\n").findIndex((l) => l.includes(part)) + 1;
+
+  it(
+    "a wrong use is an error, also where a nearer instance runs",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { output } = await project("types", texts).cli("check");
+      const errors = found(output).filter((e) => !e.endsWith("TS9054"));
+      expect(errors.map((e) => e.replace(/\((\d+),\d+\)/, ":$1"))).toEqual(
+        NAMES.flatMap((name) => {
+          const file = `bad-${name}.ts`;
+          return [
+            `${file}:${lineOf(file, "= a.size()")} TS2322`,
+            `${file}:${lineOf(file, `"x"`)} TS2345`,
+          ];
+        }).sort()
+      );
+    }
+  );
+
+  it("what follows the call has its methods too, and runs", { timeout: CLI_TIMEOUT }, async () => {
+    const good = Object.fromEntries(Object.entries(texts).filter(([f]) => !f.startsWith("bad-")));
+    good["all.ts"] =
+      NAMES.map((name, i) => `import { is as r${i} } from "./good-${name}.js";\n`).join("") +
+      `console.log(JSON.stringify([${NAMES.map((_, i) => `r${i}`)}]));`;
+    const { cli, dir } = project("follow", good);
+    const { failed, output } = await cli("build");
+    expect(failed, output).toBe(false);
+    const ran = execFileSync(process.execPath, [path.join(dir, "out", "all.js")], {
+      encoding: "utf-8",
+    });
+    const near = [5, 10, 10, 10, 10];
+    const alone = [-5, 10, 10, 10, 10];
+    expect(JSON.parse(ran)).toEqual([near, alone, near, alone]);
+  });
+});
+
 describe("where an error about a method is reported", () => {
   it("at the call, and not at the comment or the line before it", () => {
     const files: Files = {

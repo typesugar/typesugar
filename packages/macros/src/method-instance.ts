@@ -10,7 +10,7 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContext, OfferedMethod, StandaloneExtensionInfo } from "@typesugar/core";
+import type { MacroContext, OfferedMethod } from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
 import {
   findForArguments,
@@ -23,7 +23,7 @@ import {
 import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
-import { isOtherInstance, reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
+import { reportOtherInstance, type PreviousMethod } from "./previous-answers.js";
 import type { WantedArgument } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
@@ -186,26 +186,31 @@ export function hasMethodInstance({ result }: MethodInstance): boolean {
   return !!result.found || !!result.reference;
 }
 
-/** The import that offers `method`, if its call at `at` is a call of that import, as it was in 0.5. */
-export function isOfferedInstance(
+/**
+ * The constant that `x.m()` calls where an import offers the method. Undefined for an instance that
+ * a function makes, and for an error.
+ */
+export function constantOffered(
   ctx: MacroContext,
-  { qualifier, offers, methodName }: StandaloneExtensionInfo,
+  offers: OfferedMethod,
+  receiver: Receiver,
+  at: ts.Node
+): ResolvedInstance | undefined {
+  const instance = offeredInstance(ctx, offers, receiver, at);
+  return instance && constantOf(instance);
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** TS9054 at `at`, for a call of a method that is written with its {@link constantOffered}. */
+export function reportOfferedChange(
+  ctx: MacroContext,
+  offers: OfferedMethod,
   receiver: Receiver,
   at: ts.Node,
-  /** The typeclasses whose methods the file has without an import of an instance. */
-  active: { has(typeclass: TypeclassRef): boolean }
-): boolean {
-  if (!offers) return false;
+  previous: PreviousMethod
+): void {
   const instance = offeredInstance(ctx, offers, receiver, at);
-  const constant = instance && constantOf(instance);
-  if (!constant || constant.source !== "explicit-import" || constant.localName !== qualifier) {
-    return false;
-  }
-  // remove-in 0.7.0: the rest, with TS9054, which the expansion reports for one that isn't written
-  const { typeclass, result } = instance;
-  const { wanted } = askedFor(ctx, instance.type);
-  const method = previousMethod(ctx, methodName, receiver.type, offers, active);
-  return !isOtherInstance(ctx, at, { typeclass, wanted, isWidened: true, method }, result);
+  if (instance) reportChange(ctx, instance, at, instance.result, [], previous);
 }
 
 // remove-in 0.7.0: this, with TS9054

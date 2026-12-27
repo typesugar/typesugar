@@ -148,7 +148,10 @@ import {
 import { chainsOf } from "./optional-chain.js";
 import { writtenCallsOf } from "./written-calls.js";
 
-import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import {
+  reportWrittenMethod,
+  tryResolveTypeclassMethod as tryResolveTypeclassMethodFn,
+} from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
@@ -1614,6 +1617,7 @@ class MacroTransformer {
     }
 
     if (ts.isCallExpression(node)) {
+      reportWrittenMethod(this.ctx, node);
       const result = this.tryExpandExpressionMacro(node);
       if (result !== undefined) {
         return result;

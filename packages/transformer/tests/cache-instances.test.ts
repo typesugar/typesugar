@@ -560,7 +560,7 @@ export const eq = "a".equals("b");
     },
     edit: { "src/by.ts": `${EQ}${TAG}export const only: Eq<"a"> = ${SAME};\n` },
     before: 'eqString.equals("a", "b")',
-    after: 'only.equals("a", "b")',
+    after: "eq = true", // the body of `only.equals`
   },
   "the import that offers a method loses its tag": {
     files: {
