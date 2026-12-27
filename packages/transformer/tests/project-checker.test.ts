@@ -1169,7 +1169,9 @@ import { fieldNames, typeInfo } from "typesugar";
 import type { Task } from "./types.js";
 export const task = [fieldNames<Task>(), typeInfo<Task>()];
 `;
-    const files = { "main.ts": text, "types.js": types("() => void") };
+    // An expression that is too deep to go through by recursion.
+    const long = `export const long = ${Array(5000).fill("1").join(" + ")};\n`;
+    const files = { "main.ts": text, "types.js": types("() => void"), "long.js": long };
     // Without `checkJs`, 7 doesn't report the type that it can't read.
     const dir = makeProject(files, { allowJs: true });
     const [main, js] = ["main.ts", "types.js"].map((name) => path.join(dir, "src", name));
@@ -1181,7 +1183,7 @@ export const task = [fieldNames<Task>(), typeInfo<Task>()];
     fs.writeFileSync(js, types(unread));
     pipeline.invalidate(js);
     const edited = pipeline.transform(main);
-    const place = `${js}:3:15. Macros ask TypeScript 6's checker`;
+    const place = `/src/types.js:3:15. Macros ask TypeScript 6's checker`;
     const said = `it can't read the type \`${unread.match(/function.*void|module.*/)![0]}\` at `;
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(said));
     if (!unread.startsWith("{")) expect(warn).toHaveBeenCalledWith(expect.stringContaining(place));

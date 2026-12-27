@@ -135,7 +135,10 @@ export default defineConfig({ checker: "project" });
   whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
   the project is on 6 or 7.0, for example, or a comment in a JavaScript file has a type that 7 doesn't read,
-  `function(string): number` or `module:name`. Write `(a: string) => number` instead.
+  `function(string): number` or `module:name`. Write `(a: string) => number` and `import("name").Type`
+  instead.
+- **7 reads three types in a JavaScript comment as other ones:** `import("x")` without `typeof`, and a value's
+  name used as a type, are `any`; `...string` is `string[]`. Write `typeof import("x")` and `typeof value`.
 
 typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. It does
 so for the check of the expanded code too, whatever `checker` is. With `"project"`, on a machine with more than

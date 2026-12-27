@@ -113,7 +113,7 @@ function placeIn7(node: ts.Node): ts.TextRange {
   return isJSDocOverload(node) ? (node.parent as ts.JSDocOverloadTag).tagName : node;
 }
 
-/** Of each JavaScript file, the first type that {@link unreadType} is about. */
+/** What {@link unreadType} found in each file. */
 const unreadTypes = new WeakMap<ts.SourceFile, { readonly type: ts.Node | undefined }>();
 
 /**
@@ -123,17 +123,20 @@ const unreadTypes = new WeakMap<ts.SourceFile, { readonly type: ts.Node | undefi
  * reports a syntax error only with `checkJs`.
  */
 export function unreadType(file: ts.SourceFile): ts.Node | undefined {
-  const find = (node: ts.Node): ts.Node | undefined => {
-    if (ts.isJSDocFunctionType(node) || node.kind === ts.SyntaxKind.JSDocNamepathType) return node;
-    for (const doc of (node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? []) {
-      const found = find(doc);
-      if (found) return found;
-    }
-    return ts.forEachChild(node, find);
-  };
-  const known = unreadTypes.get(file) ?? { type: find(file) };
+  const known = unreadTypes.get(file) ?? { type: findUnreadType(file) };
   unreadTypes.set(file, known);
   return known.type;
+}
+
+/** Without recursion: an expression can have thousands of terms, each inside the next. */
+function findUnreadType(file: ts.SourceFile): ts.Node | undefined {
+  const left: ts.Node[] = [file];
+  for (let node = left.pop(); node; node = left.pop()) {
+    if (ts.isJSDocFunctionType(node) || node.kind === ts.SyntaxKind.JSDocNamepathType) return node;
+    ts.forEachChild(node, (child) => void left.push(child));
+    left.push(...((node as { jsDoc?: readonly ts.Node[] }).jsDoc ?? []));
+  }
+  return undefined;
 }
 
 export function isJSDocOverload(node: ts.Node): boolean {
