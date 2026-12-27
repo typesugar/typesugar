@@ -516,6 +516,10 @@ export interface Box<A> { value: A }
 /** @typeclass */ export interface JoinBack<A> extends JoinEmpty<A> { join(a: A, b: A): string; back(a: A): A }
 /** @typeclass */ export interface JoinWhole<A> extends JoinEmpty<A> { whole(a: A): A }
 /** @typeclass */ export interface Glue<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinLists<A> extends Join<A[]> { join(a: A[], b: A[]): string }
+/** @typeclass */ export interface Named<A> { nameOf(a: A): string }
+/** @typeclass */ export interface JoinNamed<A> extends Named<A> { join(a: A, b: A): string }
+/** @typeclass */ export interface JoinMore<A> extends JoinNamed<A> { join(a: A, b: A): string }
 export const by = (name: string): any => ({ join: () => name });`;
   const ACTIVE = `const on = true;
 /** @syntax-methods Join */ export const __typesugar_syntax_methods_Join = on;
@@ -523,9 +527,14 @@ export const by = (name: string): any => ({ join: () => name });`;
 /** @syntax-methods JoinBack */ export const __typesugar_syntax_methods_JoinBack = on;
 /** @syntax-methods JoinWhole */ export const __typesugar_syntax_methods_JoinWhole = on;
 /** @syntax-methods Glue */ export const __typesugar_syntax_methods_Glue = on;
-export type { Glue, Join, JoinBack, JoinEmpty, JoinWhole } from "./join.js";`;
+/** @syntax-methods JoinLists */ export const __typesugar_syntax_methods_JoinLists = on;
+/** @syntax-methods JoinNamed */ export const __typesugar_syntax_methods_JoinNamed = on;
+/** @syntax-methods JoinMore */ export const __typesugar_syntax_methods_JoinMore = on;
+export type { Glue, Join, JoinBack, JoinEmpty, JoinWhole } from "./join.js";
+export type { JoinLists, JoinMore, JoinNamed } from "./join.js";`;
   const TYPES =
-    "type Box, type Glue, type Join, type JoinBack, type JoinEmpty, type JoinWhole, type P";
+    "type Box, type Glue, type Join, type JoinBack, type JoinEmpty, type JoinLists, " +
+    "type JoinMore, type JoinNamed, type JoinWhole, type P";
   const instance = (name: string, type: string): string =>
     `/** @impl */ export const ${name}: ${type} = by("${name}");\n`;
   const LIB =
@@ -607,6 +616,13 @@ export const is = [
     expect(said(files(empty + near + glue))).toEqual(
       ambiguous("Join, JoinEmpty and Glue", "near.join(...) or empty.join(...) or glue.join(...)")
     );
+    // One that has the method for a list of the type.
+    expect(said(files(near + instance("lists", "JoinLists<P>")))).toEqual(
+      ambiguous("Join and JoinLists", "near.join(...) or lists.join(...)")
+    );
+    // What it extends itself doesn't count, if that has no such method.
+    const named = instance("named", "JoinNamed<P>");
+    expect(shows(files(instance("more", "JoinMore<P>") + named))).toEqual(["named", "named"]);
   });
 
   it("the combine of a type with a Semigroup and a Monoid that differ is the Semigroup's", () => {
@@ -649,6 +665,19 @@ export const is = p.combine(p);`,
     expect(diagnostics["main.ts"].filter((d) => d.startsWith("error"))).toEqual([
       expect.stringContaining("Call the one that you mean: P.Semigroup.combine(...) or combP"),
     ]);
+    // The one that extends the other comes first, and doesn't stand for both.
+    const { code } = transformAll({
+      "main.ts": `${HEAD}import "@typesugar/std/syntax/monoid";
+import "@typesugar/std/syntax/semigroup";
+import type { Monoid, Semigroup } from "typesugar";
+/** @derive(Monoid, Semigroup) */ interface P { a: string }
+const p: P = { a: "x" };
+export const is = [
+  p.combine(p),
+  extend(p).combine(p),
+];`,
+    });
+    expect(code["main.ts"].match(/P\.\w+\.combine/g)).toEqual(Array(2).fill("P.Semigroup.combine"));
   });
 
   it("an import with another method of the name doesn't hide what is active, nor the other way", () => {
@@ -769,6 +798,18 @@ export const is = [...f("x", c, puppy), ...g(), h(2n)];`;
     "is for a value that is narrowed from it: a parameter, a const, a property, by a type guard; syntax %s",
     (isActive) => {
       expect(shows(files(NARROWED, isActive))).toEqual(NAMES);
+    }
+  );
+
+  it.each([true, false])(
+    "one for the narrowed type itself comes before it: syntax %s",
+    (isActive) => {
+      const text = `type Circle = Extract<Shape, { kind: "circle" }>;
+/** @impl */ const circle: Name<Circle> = { who: () => "circle" };
+void circle;
+const f = (s: Shape): string => (s.kind === "circle" ? s.who() + extend(s).who() : s.who());
+export const is = [f({ kind: "circle", r: 1 }), f({ kind: "square", s: 1 })];`;
+      expect(shows(files(text, isActive))).toEqual(["circlecircle", "shape square"]);
     }
   );
 
