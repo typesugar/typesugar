@@ -974,13 +974,48 @@ export const is = [f(lib), g(lib, lib), h(lib), i(lib), Object.assign(new C(), l
     expect(is).toEqual(["owntrue", "owntrue", "ownfalse", ...Array(5).fill("owntrue")]);
   });
 
-  it("is left alone where an instance is only for a union that the type is a part of", () => {
+  describe("has the error of `summon` where an instance is only for a union that the type is a part of", () => {
+    const INSTANCES = `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export type Row = Record<string, ENTRY>;
+/** TAG */ export const either: Label<Row | OTHER> = { label: () => "either" };
+`;
+    const USES = `const f = (x: Row) => [x.label(), extend(x).label(), summon<Label<Row>>().label(x)];
+const g = (x: { row?: Row }) => x.row?.label();
+export { f, g, either };`;
+    const TOP = `import { extend, summon } from "typesugar";\n`;
+    const cases = ["@impl", "@impl Label<Row | OTHER>"].flatMap((tag) =>
+      ["undefined", "null", "string"].flatMap((other) =>
+        ["any", "() => string"].map((entry) => ({ tag, other, entry }))
+      )
+    );
+    it.each(cases)("$tag, $other, entries of $entry", ({ tag, other, entry }) => {
+      const instances = INSTANCES.replace("TAG", tag)
+        .replaceAll("OTHER", other)
+        .replace("ENTRY", entry);
+      const imported = `${TOP}import { either, type Label, type Row } from "./rows.js";\n${USES}`;
+      for (const files of [
+        { "main.ts": TOP + instances + USES },
+        { "main.ts": imported, "rows.ts": instances },
+      ]) {
+        const errors = transformAll(files as Files, ["main.ts"]).diagnostics["main.ts"];
+        const missing = expect.stringMatching(
+          /\[TS9001\] No instance found for `Label<Row>`[^]*either \(.*\) is for .*, not for Row alone/
+        );
+        // The declared type of `x.row` is `Row | undefined`, so an instance for that is one for it.
+        expect(errors).toEqual(Array(other === "undefined" ? 3 : 4).fill(missing));
+      }
+    });
+  });
+
+  it("is left alone where a generic instance fits and its part is missing", () => {
     const { code, diagnostics } = transformAll({
       "main.ts": `import { extend } from "typesugar";
 /** @typeclass */ interface Label<A> { label(a: A): string }
-/** @impl */ export const either: Label<Record<string, any> | string> = { label: () => "either" };
-const f = (x: Record<string, any>) => [x.label(), extend(x).label()];
-export const is = f({ label: () => "own" });`,
+/** @impl */ function labelRow<V>(V: Label<V>): Label<Record<string, V>> {
+  return { label: (r) => Object.values(r).map((v) => V.label(v)).join() };
+}
+const row: Record<string, any> = { label: () => "own" };
+export const is = [row.label(), extend(row).label()];`,
     });
     expect(diagnostics["main.ts"]).toEqual([]);
     expect(run(code, "main.ts").is).toEqual(["own", "own"]);
