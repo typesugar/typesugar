@@ -24,4 +24,4 @@ function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Outp
 | `makeSchema<F>(p, sp)`, `makeNativeSchema`                    | An instance: `/** @impl */ const mine: Schema<MySchema, A> = { validate: … }` |
 | `NativeSchema`, `ValidatorF`, `AssertF`, the `Validator` type | Nothing. A type guard is written `(x: unknown) => x is A`                     |
 
-`Validated` is in `@typesugar/fp`. For an invalid value, `parse` throws a `ValidationFailedError`, where `nativeSchema.parse` threw an `Error`. For an instance of your own, `parse` may need the types: `parse<MySchema, A>(s, x)`.
+`Validated` is in `@typesugar/fp`. For an invalid value, `parse` throws a `ValidationFailedError`, where `nativeSchema.parse` threw an `Error`.
