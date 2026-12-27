@@ -149,16 +149,16 @@ A library or a user can write the same argument by hand, and it means the same. 
 
 ### Errors
 
-If the instance fits and an argument doesn't, TypeScript's message is about the wrong one of the two: for `dijkstra(roads, "a", "b")` it says that `"b"` isn't assignable to `"a"`. So typesugar reports it instead:
+If an argument is of another type than the instance has, TypeScript's message can be about the wrong one of the two. For `dijkstra(links, "a", "b")`, where the nodes are numbers, it says that `"b"` isn't assignable to `"a"`. So typesugar reports it instead:
 
 ```
-error TS90xx: This call passes a string where `linksGraph` has a number
-  = note: linksGraph (roads-graph.ts:4) is the GraphLike<Links, number, Link> for `links`
+error TS9014: This call passes `string` where `linksGraph` has `number`
+  = note: linksGraph is the GraphLike<Links, number, Link> for this call
 ```
 
 That is the one message for such a call: TS9001 is only for a call that no instance is there for.
 
-**Where nothing can be written, typesugar says so.** A call that still changes after four rounds, one where another variable has the instance's name, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a message names the instance and says to pass it by hand.
+**Where nothing can be written, typesugar says so.** A call that still changes after four rounds, one where another variable has the instance's name, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a warning (TS9015) names the instance and says to pass it by hand.
 
 ## Published functions: `Implicit`
 
@@ -231,8 +231,9 @@ TS9001 says that no instance was found. It gets a note, with a fix where there i
 | Is of another copy of the typeclass                                          | "It is a `GraphLike` of @typesugar/graph 0.5.0 in …, and the function's is 0.6.0's"             |
 | Is for a base class                                                          | On #332 already                                                                                 |
 | Would fit if the enclosing function had it                                   | "`G` can be any type here. Give `size` a parameter: GL: GraphLike<G, N, E> = implicit()"        |
+| Is in another entry of the typeclass's package                               | "`pgPool` is in @typesugar/sql/pg, which this file doesn't import", with the import as a fix    |
 
-The search for these notes runs only when there is an error.
+The search for these notes runs only when there is an error. TS9001 no longer advises to derive an instance of a typeclass that has no derivation, such as `Connection<Pool>`.
 
 For an `@impl` in the middle of a sentence (`/** The nodes of a Links. @impl */`), which isn't a tag, the first note adds that it has to start a line. There is no warning for it by itself, as there is none for a misspelt tag.
 
@@ -249,7 +250,7 @@ Each wave is a pull request with its tests, docs, examples, playground and chang
 | 3    | The instance goes into the call, with its error                                    | L    | Every row of "found, but too late" gives the right type or the right error, in `check`, `build`, `watch`, the plugins and the editor |
 | 4    | Our own tags and both tests. The notes                                             | M    | No untagged instance in any package; each row of [Messages](#messages) has a test                                                    |
 
-PEP-077 Wave 3 needs 1. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them for graphs, and 1 and 2 for collections.
+PEP-077 Wave 3 needs 1, and 2 for PGlite, whose instance is for a class and its extensions. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them for graphs, and 1 and 2 for collections.
 
 ### Risks
 
@@ -261,7 +262,7 @@ PEP-077 Wave 3 needs 1. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them 
 
 - An instance for a type parameter alone is refused there. It is allowed with a [bound](#a-bound).
 - A generic instance is there for a typeclass with one type. It can have [several](#several-types); the first is its head.
-- A call that asks for a `Codec<User, null>` where there is only a `Codec<User, string>` is TS9001 there. It is still an error, TypeScript's or TS90xx, about the `null`. For `summon`, where the types are written, it stays TS9001.
+- A call that asks for a `Codec<User, null>` where there is only a `Codec<User, string>` is TS9001 there. It is still an error, TypeScript's or TS9014, about the `null`. For `summon`, where the types are written, it stays TS9001.
 
 Wave 2 changes the first two in its text, and Wave 3 the third.
 
