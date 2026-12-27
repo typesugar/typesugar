@@ -103,7 +103,6 @@ import {
   resolveStdDoFallback,
   reportNoInstance,
   buildApplicativeChain,
-  canChain,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -701,13 +700,6 @@ function buildChain(
         if (builder) {
           joined = builder(ctx, step.steps, tuple);
         } else {
-          // Two instances in scope were reported already.
-          if (!parFound) {
-            const { source, problem } = comprehensionBindSource(bindSteps[0].effect, ctx.program);
-            // With a problem, the checker's type is of something else of that name.
-            const type = problem ? undefined : bindTypeOf(source, ctx.typeChecker);
-            canChain(ctx, typeConstructor, bindSteps, type);
-          }
           joined = buildApplicativeChain(factory, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(

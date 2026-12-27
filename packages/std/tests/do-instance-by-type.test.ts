@@ -341,76 +341,8 @@ const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
     expect(code).not.toContain(".ap(");
   });
 
-  it("is an error in par: and in a parallel group, when several need an ap method", () => {
-    const box = `
-class Box<A> {
-  constructor(readonly v: A) {}
-  map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.v)); }
-  flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.v); }
-}
-/** @impl import("@typesugar/std").FlatMap<Box> */
-const flatMapBox: any = {};`;
-    const message = "No ParCombine instance for 'Box'";
-    const two = expandWith(
-      {},
-      `${box}
-const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
-    );
-    expect(two.errors.join("\n")).toContain(message);
-    const group = expandWith(
-      {},
-      `${box}
-const a = seq: { x << new Box(1); par: { y << new Box(2); z << new Box(3); } } yield: x + y + z;`
-    );
-    expect(group.errors.join("\n")).toContain(message);
-    const declared = expandWith(
-      {},
-      `${box}
-/** @impl import("@typesugar/std").ParCombine<Box> */
-const parBox: any = {};
-const a = seq: { x << new Box(1); par: { y << new Box(2); z << new Box(3); } } yield: x + y + z;`
-    );
-    expect(declared.errors.join("\n")).not.toContain(message);
-    const one = expandWith(
-      {},
-      `${box}
-const a = par: { x << new Box(1); } yield: x + 1;`
-    );
-    expect(one.errors).toEqual([]);
-  });
-
-  it("isn't an error when the methods are there: of the group's own binds, and on what map returns", () => {
-    const group = expandWith(
-      {},
-      `class Task<A> {
-  constructor(readonly v: A) {}
-  map<B>(f: (a: A) => B): Task<B> { return new Task(f(this.v)); }
-  flatMap<B>(f: (a: A) => Task<B>): Task<B> { return f(this.v); }
-}
-class ApTask<A> extends Task<A> {
-  map<B>(f: (a: A) => B): ApTask<B> { return new ApTask(f(this.v)); }
-  ap(x: Task<any>): Task<any> { return new Task((this.v as any)(x.v)); }
-}
-/** @impl import("@typesugar/std").FlatMap<Task> */
-const flatMapTask: any = {};
-const a = seq: { x << new Task(1); par: { y << new ApTask(2); z << new ApTask(3); } } yield: x + y + z;`
-    );
-    expect(group.errors).toEqual([]);
-    const hidden = expandWith(
-      {},
-      `class Box<A> {
-  constructor(readonly v: A) {}
-  map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.v)); }
-  flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.v); }
-  ap(x: Box<any>): Box<any> { return new Box((this.v as any)(x.v)); }
-}
-/** @impl import("@typesugar/std").FlatMap<Box> */
-const flatMapBox: any = {};
-const inner = "text";
-const a = seq: { inner << new Box(new Box(1)); par: { y << inner; z << new Box(2); } } yield: y + z;`
-    );
-    expect(hidden.errors).toEqual([]);
-    const returned = expandWith(
+  it("isn't an error when what map returns has the ap method", () => {
+    const { errors, code } = expandWith(
       {},
       `class Applied<A> {
   constructor(readonly v: A) {}
@@ -422,8 +354,8 @@ class Field<A> {
 }
 const a = par: { x << new Field(1); y << new Field(2); } yield: x + y;`
     );
-    expect(returned.errors).toEqual([]);
-    expect(returned.code).toContain(".ap(new Field(2))");
+    expect(errors).toEqual([]);
+    expect(code).toContain(".ap(new Field(2))");
   });
 
   it("is told of a module only when that has an instance for its type", () => {

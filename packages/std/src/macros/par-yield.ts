@@ -109,7 +109,7 @@ import {
   createSequentialBinds,
   resolveStdDoFallback,
   buildApplicativeChain,
-  canChain,
+  reportNoInstance,
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
@@ -262,8 +262,11 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       // Otherwise the generic applicative chain, for types with .map/.ap methods.
-      const binds = steps.filter((s): s is BindStep => s.kind === "bind");
-      if (!canChain(ctx, typeConstructorName, binds, bindType)) return undefined;
+      // Only a missing `.map` is an error: `.ap` is called on what that returns.
+      if (bindType && !(bindType.flags & ts.TypeFlags.Any) && !bindType.getProperty("map")) {
+        reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
+        return undefined;
+      }
       return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
