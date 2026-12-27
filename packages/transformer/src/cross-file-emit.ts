@@ -22,6 +22,7 @@
  *   a promise doesn't hold in a function that the promising one calls;
  * - a name in it may lead elsewhere: a file is gone, the options are others, or an import
  *   somewhere makes the functions of a library's `@opaque` type importable, or no longer does;
+ * - a macro looked for a package that wasn't there, and now is;
  * - a macro looked at every file of the project for it, and any has changed in any way;
  * - a macro reported something in it, and a file it imports, directly or not, has
  *   changed in any way: the cause may be gone;
@@ -43,6 +44,7 @@ import {
   TS9705,
   crossFileReadsOf,
   getProgramTypeRewrites,
+  resolveModuleFileName,
   usedDirectivesIn,
   type CrossFileReads,
   isLinkedSource,
@@ -241,7 +243,11 @@ export class CrossFileEmitter {
     const { files } = now;
     const changes = changesBetween(this.last, now);
     const { text, declared, stated } = changes;
-    if (text.size === 0 && !changes.isReshaped) return () => false;
+    const hasArrived = (file: ts.SourceFile): boolean =>
+      [...(this.expansions.get(file.fileName)?.reads?.missing ?? [])].some(
+        (name) => resolveModuleFileName(program, name, file) !== undefined
+      );
+    if (text.size === 0 && !changes.isReshaped) return hasArrived;
     const typed = this.otherTypes(changes, files, program.getTypeChecker());
     const isAnywhere =
       changes.isReshaped ||
@@ -278,8 +284,8 @@ export class CrossFileEmitter {
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.
-      const isNew = (name: string): boolean => !before.has(name) && (!name || files.has(name));
-      if ([...reads.packages].some(isNew)) return true;
+      const isNew = (name: string): boolean => !before.has(name) && files.has(name);
+      if ([...reads.packages].some(isNew) || hasArrived(file)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (

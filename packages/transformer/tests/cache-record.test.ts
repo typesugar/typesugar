@@ -605,8 +605,15 @@ describe("installed packages", () => {
       pipeline.getCacheKey();
       const lookedUp = vi.spyOn(VirtualCompilerHost.prototype, "resolveNow");
       onTestFinished(() => lookedUp.mockRestore());
-      pipeline.getCacheKey();
-      expect(new Set(lookedUp.mock.calls.map(([, spec]) => spec))).toEqual(new Set(["@acme/b"]));
+      const forKey = () => {
+        lookedUp.mockClear();
+        pipeline.getCacheKey();
+        return new Set(lookedUp.mock.calls.map(([, spec]) => spec));
+      };
+      expect(forKey()).toEqual(new Set(["@acme/b"]));
+      // After an edit, the Program is gone until a file is asked for.
+      pipeline.invalidate(path.join(p.dir, "src/main.ts"));
+      expect(forKey()).toEqual(new Set(["@acme/b"]));
     });
 
     it.each([
@@ -668,6 +675,61 @@ describe("installed packages", () => {
       arrive();
       expect(expand()).toBe(p.expand(false).code);
       expect(expand()).not.toBe(without);
+    });
+  });
+
+  describe("without a list: a link to a package that only another package had one to", () => {
+    /** `till` has `money`, as pnpm lays them out. `arrive` gives the project a link to it. */
+    const withTill = (texts: Record<string, string>, money: string, till: string, above = root) => {
+      const p = project(texts, {}, above);
+      const folderOf = (name: string): string => `node_modules/.store/${name}/node_modules`;
+      const link = (name: string, at: string): void =>
+        fs.symlinkSync(
+          path.join(p.dir, folderOf(name), name),
+          path.join(p.dir, at, name),
+          "junction"
+        );
+      put(p, "money", "1.0.0", money, folderOf("money"));
+      put(p, "till", "1.0.0", till, folderOf("till"));
+      link("money", folderOf("till"));
+      link("till", "node_modules");
+      return { p, arrive: () => link("money", "node_modules") };
+    };
+
+    it("another file imports it, for an `@opaque` type of it", () => {
+      const { p, arrive } = withTill(
+        {
+          "src/main.ts": `import { cash } from "till";\nexport const all = cash.doubled();\n`,
+          "src/other.ts": `import "money";\n`,
+        },
+        `/** @opaque number */\nexport interface Money { doubled(): number }\nexport declare function doubled(self: Money): number;\n`,
+        `import type { Money } from "money";\nexport declare const cash: Money;\n`,
+        unlisted
+      );
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      expect(expand()).toContain("all = cash.doubled()");
+      expect(p.expand().code).toBe(expand());
+      arrive();
+      expect(expand()).toContain("all = doubled(cash)");
+      expect(p.expand().code).toBe(expand());
+    });
+
+    it("no file imports it, for the instances of its typeclass", () => {
+      const { p, arrive } = withTill(
+        {
+          "src/main.ts": `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Label } from "till";\nexport const label = summon<Label<string>>();\n`,
+        },
+        `/** @typeclass */\nexport interface Label<A> { of(a: A): string }\n/** @impl Label<string> */\nexport declare const plain: Label<string>;\n`,
+        `export type { Label } from "money";\n`
+      );
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      expect(p.expand().code).toBe(without);
+      arrive();
+      expect(expand()).toContain("label = plain");
+      expect(p.expand().code).toBe(expand());
     });
   });
 
