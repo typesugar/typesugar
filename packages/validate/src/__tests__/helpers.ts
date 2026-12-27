@@ -1,9 +1,11 @@
 /** Expands sources with the REAL transformer, and runs and type-checks what it makes of them. */
+import { createRequire } from "node:module";
 import * as path from "path";
 import { buildSync } from "esbuild";
 import * as ts from "typescript";
 import { expect } from "vitest";
 import "../macros.js";
+import { isInvalid, NEL } from "@typesugar/fp";
 import * as runtime from "../index.js";
 // @ts-ignore -- load the transformer's built pipeline directly
 import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
@@ -50,6 +52,18 @@ export function program<K extends string>(
     return { code: r.code, errors: messages("error"), warnings: messages("warning") };
   };
 }
+
+/** Loads an installed package, for `run`. */
+export const load = createRequire(import.meta.url);
+
+export const errorsOf = (result: runtime.Checked<unknown>) =>
+  isInvalid(result) ? NEL.toArray(result.error) : [];
+
+/** Source that makes `same<A, B>(true)` a type error unless the two are one type. */
+export const SAME = `
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const same = <A, B>(_: Same<A, B>) => {};
+`;
 
 /** What the module exports. `load` gives what it imports, other than `@typesugar/validate`. */
 export function run(

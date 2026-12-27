@@ -110,7 +110,11 @@ function readBody<F, A>(S: Schema<F>, schema: Kind<F, A>, body: string): A {
 readBody(zodSchema, UserZ, body);
 
 // After
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 readBody(UserZ, body);

@@ -428,7 +428,7 @@ import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/ref
 
 ### @typesugar/validate {#validate}
 
-Zero-cost validation and schema macros.
+Zero-cost validation macros, and one `parse` for the schemas of every library.
 
 ```bash
 npm install @typesugar/validate
@@ -446,7 +446,7 @@ safeParse(schema, data); // the value, or every problem; also parseAsync and saf
 type How = Schema<S, A>; // typeclass: how to check with a schema of type S
 ```
 
-Instances for TypeBox: `@typesugar/validate/typebox` (`typebox`), `/sinclair-typebox` (`@sinclair/typebox`).
+Instances for TypeBox: `@typesugar/validate/typebox` for `typebox`, `@typesugar/validate/sinclair-typebox` for `@sinclair/typebox`.
 
 **Inspired by:** Zod, io-ts
 

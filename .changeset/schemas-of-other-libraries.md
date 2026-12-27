@@ -2,10 +2,14 @@
 "@typesugar/validate": minor
 ---
 
-**`parse(schema, data)` takes a schema of Zod, Valibot, ArkType, yup, joi, decoders or another library that implements [Standard Schema](https://standardschema.dev)**, or a type guard such as `is<User>()`. The result has the schema's type. `safeParse` gives a `ValidatedNel`, and `parseAsync` and `safeParseAsync` are for schemas that check asynchronously, as all of yup's do. A function of your own that takes any schema asks for a `Schema<S>`:
+**`parse(schema, data)` takes a schema of Zod, Valibot, ArkType, yup, joi, decoders or another library that implements [Standard Schema](https://standardschema.dev)**, or a type guard such as `is<User>()`. The result has the schema's type. `safeParse` gives a `ValidatedNel`, and `parseAsync` and `safeParseAsync` are for schemas that check asynchronously, as all of yup's do. A function of your own that takes any schema asks for a `Schema<S, A>`:
 
 ```typescript
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 ```

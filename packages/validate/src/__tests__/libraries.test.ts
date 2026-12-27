@@ -3,28 +3,16 @@
  * TypeBox, and the one that the guide shows how to write. The import of the entry is enough for
  * `parse` to find one, and the instance gives the type.
  */
-import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { isInvalid, NEL } from "@typesugar/fp";
 import type { Checked } from "../index.js";
-import { program, run, typeErrors } from "./helpers.js";
+import { errorsOf, load, program, run, SAME, typeErrors } from "./helpers.js";
 
-const load = createRequire(import.meta.url);
-const errorsOf = (result: Checked<unknown>) => (isInvalid(result) ? NEL.toArray(result.error) : []);
 const pathsOf = (result: Checked<unknown>) => errorsOf(result).map((error) => error.path);
 
-const SAME = `
-type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-const same = <A, B>(_: Same<A, B>) => {};
-`;
-
 describe.each([
-  ["typebox", `import Type from "typebox";`, "Type.Codec(Type.String()).Decode((s) => s.length)"],
-  [
-    "sinclair-typebox",
-    `import { Type } from "@sinclair/typebox";`,
-    "Type.Transform(Type.String()).Decode((s) => s.length)",
-  ],
+  ["typebox", `import Type from "typebox";`, "Codec"],
+  ["sinclair-typebox", `import { Type } from "@sinclair/typebox";`, "Transform"],
 ])("@typesugar/validate/%s", (entry, imports, codec) => {
   const main = `import "typesugar/required";
 import "@typesugar/validate/${entry}";
@@ -44,16 +32,22 @@ export const name = (data: unknown) => {
   same<typeof tags, { n: number }[]>(true);
   return name;
 };
+const Closed = Type.Intersect([Type.Object({ a: Type.String() }), Type.Object({ b: Type.String() })], {
+  unevaluatedProperties: false,
+});
+export const closed = (data: unknown) => safeParse(Closed, data);
 export const any = (data: unknown) => safeParse(Type.Any(), data);
 export const loose = (data: unknown): Checked<Date> => safeParse(Type.Unsafe<Date>(Type.String()), data);
 /** What a codec takes, as it doesn't run. */
-const Length = ${codec}.Encode((n) => "x".repeat(n));
+const Length = Type.${codec}(Type.String()).Decode((s) => s.length).Encode((n) => "x".repeat(n));
 export const encoded = (data: unknown) => {
   const text = parse(Length, data);
   same<typeof text, string>(true);
   return text;
 };
-export function check<S, A = Output<S>>(schema: S, data: unknown, how: Schema<S, A> = implicit()): Checked<A> {
+export function check<S, A = Output<S>>(
+  schema: S, data: unknown, how: Schema<S, A> = implicit()
+): Checked<NoInfer<A>> {
   return safeParse(schema, data, how);
 }
 export const through = (data: unknown): Checked<number> => check(Type.Number(), data);
@@ -95,6 +89,8 @@ export const read = (data: unknown) => parse({ type: "string" }, data);
     expect(() => m.name({ ...good, name: 1 })).toThrow(/^Validation failed: \$\.name: /);
     const bad = { name: "A", tags: [{ n: 1 }, { n: "x" }], "a/b~c": { 0: "x" } };
     expect(pathsOf(m.user(bad))).toEqual([["name"], ["tags", 1, "n"], ["a/b~c", "0"]]);
+    expect(pathsOf(m.closed({ a: "", b: "", c: 1, d: 2 }))).toEqual([["c"], ["d"]]);
+    // A set, because TypeBox 0.34 gives two errors for a property that is missing.
     expect(new Set(pathsOf(m.user({ tags: [{}] })).map(String))).toEqual(
       new Set(["name", "tags,0,n"])
     );
@@ -107,39 +103,28 @@ export const read = (data: unknown) => parse({ type: "string" }, data);
   });
 });
 
-it("an instance of your own, as the guide writes one for superstruct", () => {
+it("an instance of your own: the guide's, for superstruct", () => {
+  const guide = readFileSync(
+    new URL("../../../../docs/guides/validate.md", import.meta.url),
+    "utf8"
+  );
+  const [example] = guide.split("```typescript\n").filter((text) => text.includes(`"superstruct"`));
   const expand = program({
     main: `import "typesugar/required";
-import { NEL } from "@typesugar/fp";
-import { parse, type Schema } from "@typesugar/validate";
-import * as s from "superstruct";
+const data: unknown = { x: 1 };
+${example.slice(0, example.indexOf("```"))}
 ${SAME}
-/** @impl */
-export function superstruct<A, X>(): Schema<s.Struct<A, X>, A> {
-  return {
-    validate: (struct, data) => {
-      const [error, value] = struct.validate(data);
-      if (!error) return { value };
-      const [first, ...rest] = error.failures().map(({ path, message }) => ({ path, message }));
-      return { error: NEL.of(first, ...rest) };
-    },
-  };
-}
-
+same<typeof point, { x: number }>(true);
+export { point };
 const User = s.object({ name: s.string(), tags: s.array(s.object({ n: s.number() })) });
-export const read = (data: unknown) => {
-  const user = parse(User, data);
-  same<typeof user, { name: string; tags: { n: number }[] }>(true);
-  return user;
-};
+export const read = (data: unknown) => parse(User, data);
 export const byHand = (data: unknown): number => parse(s.number(), data, superstruct());
 `,
   });
   const { code, errors } = expand("main");
   expect([...errors, ...typeErrors({ main: code })]).toEqual([]);
-  const { read, byHand } = run(code, load);
-  const good = { name: "Ada", tags: [{ n: 1 }] };
-  expect(read(good)).toEqual(good);
+  const { point, read, byHand } = run(code, load);
+  expect(point).toEqual({ x: 1 });
   expect(() => read({ name: 1, tags: [{ n: "x" }] })).toThrow(/\$\.name: .*\$\.tags\[0\]\.n: /);
   expect(byHand(1)).toBe(1);
 });

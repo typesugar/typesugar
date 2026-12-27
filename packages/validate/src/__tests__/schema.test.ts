@@ -3,10 +3,8 @@
  * schema's type. The program is type-checked, transformed and run. It sees this package only as an
  * installed one: through its `.d.ts`.
  */
-import { createRequire } from "node:module";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { isInvalid, NEL } from "@typesugar/fp";
 import {
   type Checked,
   guardSchema,
@@ -15,7 +13,7 @@ import {
   type Schema,
   standardSchema,
 } from "../index.js";
-import { bundled, program, run, typeErrors } from "./helpers.js";
+import { bundled, errorsOf, load, program, run, SAME, typeErrors } from "./helpers.js";
 
 const SCHEMAS = `
 import { is, validate } from "@typesugar/validate";
@@ -53,11 +51,10 @@ import {
 import { implicit } from "typesugar";
 import * as z from "zod";
 import { isUser, schemas, slow, written, type User } from "./__e2e_schemas.js";
-
-type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-const same = <A, B>(_: Same<A, B>) => {};
-
-export function check<S>(schema: S, data: unknown, how: Schema<S> = implicit()): Checked<Output<S>> {
+${SAME}
+export function check<S, A = Output<S>>(
+  schema: S, data: unknown, how: Schema<S, A> = implicit()
+): Checked<NoInfer<A>> {
   return safeParse(schema, data, how);
 }
 export const each = (data: unknown): Record<string, Checked<User>> => ({
@@ -84,6 +81,8 @@ export function types(data: unknown) {
   same<typeof changed, number>(true);
   // @ts-expect-error -- the result has the schema's type, not the type of the place it goes to
   const wrong: number = parse(z.string(), data);
+  // @ts-expect-error -- so does that of a function of your own
+  const alsoWrong: Checked<number> = check(z.string(), data);
 }
 
 export const slowly = (data: unknown): Promise<{ name: string }> => parseAsync(slow, data);
@@ -94,7 +93,6 @@ export const length = (data: unknown) => parse(z.string().transform((s) => s.len
 
 const good = { name: "Ada", tags: [{ n: 1 }] };
 const bad = { name: 1, tags: [{ n: 1 }, { n: "x" }] };
-const errorsOf = (result: Checked<unknown>) => (isInvalid(result) ? NEL.toArray(result.error) : []);
 
 describe("one generic function for every library", () => {
   let codes: { schemas: string; main: string };
@@ -105,7 +103,6 @@ describe("one generic function for every library", () => {
     const [schemas, main] = [expand("schemas"), expand("main")];
     expect([...schemas.errors, ...main.errors]).toEqual([]);
     codes = { schemas: schemas.code, main: main.code };
-    const load = createRequire(import.meta.url);
     const made = run(codes.schemas, load);
     m = run(codes.main, (id) => (id === "./__e2e_schemas.js" ? made : load(id)));
   });

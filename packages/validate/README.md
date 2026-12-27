@@ -43,7 +43,7 @@ const point = parse(z.object({ x: z.number() }), data); // { x: number }
 const user = parse(isUser, data); // User
 ```
 
-For TypeBox, import `@typesugar/validate/typebox`, or `/sinclair-typebox` for `@sinclair/typebox`.
+For TypeBox, import `@typesugar/validate/typebox`, or `@typesugar/validate/sinclair-typebox` for `@sinclair/typebox`.
 
 ## Documentation
 

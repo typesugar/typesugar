@@ -209,12 +209,12 @@ Zod, Valibot, ArkType, decoders and `validate<T>()` need nothing more. For other
 
 ### TypeBox {#typebox}
 
-TypeBox doesn't implement Standard Schema, so its instance is an entry of its own. Import the one for your package:
+TypeBox doesn't implement Standard Schema, so it needs an instance of its own. Import the one for your package:
 
-| Package                   | Import                                 |
-| ------------------------- | -------------------------------------- |
-| `typebox` (1.0 and later) | `@typesugar/validate/typebox`          |
-| `@sinclair/typebox` 0.34  | `@typesugar/validate/sinclair-typebox` |
+| Package                  | Import                                 |
+| ------------------------ | -------------------------------------- |
+| `typebox`, from 1.3.34   | `@typesugar/validate/typebox`          |
+| `@sinclair/typebox` 0.34 | `@typesugar/validate/sinclair-typebox` |
 
 ```typescript
 import "@typesugar/validate/typebox";
@@ -224,17 +224,23 @@ import Type from "typebox";
 const point = parse(Type.Object({ x: Type.Number() }), data); // { x: number }
 ```
 
-The instance only checks: it fills in no defaults and runs no codecs or transforms, so the type is what `Static` gives. TypeBox 1 stops after 8 errors, unless you set `maxErrors` in its `Settings`.
+The instance only checks: it fills in no defaults and runs no codecs or transforms, so the type is what `Static` gives. TypeBox 1 stops after 8 errors, unless you call `Settings.Set({ maxErrors: … })` from `typebox/system`.
+
+The instance decides the type of the result, so an editor without typesugar's plugin shows `unknown` for it.
 
 ### In Your Own Functions
 
-A function that takes any schema needs to know how to check with it. It asks for that with a [`Schema<S>` instance](./typeclasses.md#generic-functions-implicit), which each call fills in:
+A function that takes any schema needs to know how to check with it. It asks for that with a [`Schema<S, A>` instance](./typeclasses.md#generic-functions-implicit), which each call fills in:
 
 ```typescript
 import { parse, type Output, type Schema } from "@typesugar/validate";
 import { implicit } from "typesugar";
 
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 
@@ -242,15 +248,7 @@ readBody(z.object({ x: z.number() }), body); // { x: number }
 readBody(is<User>(), body); // User
 ```
 
-`Output<S>` is the type that a schema of type `S` gives. It is `unknown` if the schema's type doesn't say, as for TypeBox. For those too, take the type from the instance:
-
-```typescript
-function readBody<S, A = Output<S>>(schema: S, body: string, how: Schema<S, A> = implicit()): A {
-  return parse(schema, JSON.parse(body), how);
-}
-
-readBody(Type.Object({ x: Type.Number() }), body); // { x: number }
-```
+`A` is what the instance gives. Its default, `Output<S>`, is read from the schema's own type. `NoInfer` makes `const n: number = readBody(z.string(), body)` an error.
 
 ### A Library Without Standard Schema
 
@@ -276,7 +274,7 @@ export function superstruct<A, X>(): Schema<s.Struct<A, X>, A> {
 const point = parse(s.object({ x: s.number() }), data); // { x: number }
 ```
 
-The instance decides the type of the result. An editor without typesugar's plugin shows `unknown` for it.
+As for TypeBox, an editor without typesugar's plugin shows `unknown` for the result.
 
 ## Zero-Cost
 
@@ -329,12 +327,13 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 `parse`, `safeParse`, `parseAsync` and `safeParseAsync` are [above](#schemas).
 
-| Function            | Description                                                    |
-| ------------------- | -------------------------------------------------------------- |
-| `standardSchema()`  | The `Schema` instance for every Standard Schema. Calls find it |
-| `guardSchema()`     | The `Schema` instance for every type guard. Calls find it      |
-| `formatPath(path)`  | A path as text: `$.tags[1]`                                    |
-| `asStandard(check)` | A checking function of your own as a `StandardValidator`       |
+| Function            | Description                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------- |
+| `standardSchema()`  | The `Schema` instance for every Standard Schema. Calls find it                                |
+| `guardSchema()`     | The `Schema` instance for every type guard. Calls find it                                     |
+| `typeboxSchema()`   | The `Schema` instance for [TypeBox](#typebox), from the entry for your package. Calls find it |
+| `formatPath(path)`  | A path as text: `$.tags[1]`                                                                   |
+| `asStandard(check)` | A checking function of your own as a `StandardValidator`                                      |
 
 ## What gets checked
 

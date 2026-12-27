@@ -1,4 +1,4 @@
-/** TypeBox 0.x (`@sinclair/typebox`). @module */
+/** TypeBox 0.34 (`@sinclair/typebox`). @module */
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Errors } from "@sinclair/typebox/errors";
 import { Check } from "@sinclair/typebox/value";
