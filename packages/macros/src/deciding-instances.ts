@@ -87,21 +87,21 @@ export function takesDecidingInstance(
 
 /**
  * Can a call that still needs an instance have left `type`? It gives `unknown`, and `a!`, `a ?? b`, `if (a)`
- * and `typeof a === "object"` make `{}` and `object` of that.
+ * and `typeof a === "object"` make `{}` and `object` of that. (Another `typeof` makes a type of it that
+ * looks like a real one: a call that was asked too early for that is asked again.)
  */
 function isUnknown(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive))
-    return true;
-  const isAnonymous =
-    type.flags & ts.TypeFlags.Object &&
-    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Anonymous;
-  return (
-    !!isAnonymous &&
-    type.getProperties().length === 0 &&
-    type.getCallSignatures().length === 0 &&
-    type.getConstructSignatures().length === 0 &&
-    checker.getIndexInfosOfType(type).length === 0
-  );
+  const { Any, Unknown, NonPrimitive } = ts.TypeFlags;
+  return !!(type.flags & (Any | Unknown | NonPrimitive)) || isEmptyObject(checker, type);
+}
+
+/** `{}`, and no class or interface without members. */
+function isEmptyObject(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (!(type.flags & ts.TypeFlags.Object)) return false;
+  if (!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Anonymous)) return false;
+  const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];
+  const members = [...type.getProperties(), ...checker.getIndexInfosOfType(type), ...signatures];
+  return members.length === 0;
 }
 
 /**

@@ -261,6 +261,22 @@ interface CallInstances {
   readonly argumentTypes: readonly (string | undefined)[];
 }
 
+/** Why a call had its instances taken out. */
+interface TakenOut {
+  /** What it seemed to need, by which types, and the types that it had got them by. */
+  readonly reason: string;
+  /**
+   * The places in its arguments that were still unknown when every call had its instances. No call can
+   * say them, so it doesn't wait for them.
+   */
+  readonly neverKnown: readonly string[];
+  /**
+   * The types of its arguments that it was asked by too early. A type can hide that it isn't known yet:
+   * `typeof a === "string"` makes a `string` of the `unknown` that a call without its instance gives.
+   */
+  readonly wrongTypes: string | undefined;
+}
+
 /** What a call asks for, whether its text has the types or not. */
 function wantedText(all: readonly WrittenInstance[]): string {
   return all.map((one) => textOf({ ...one, hasTypes: true })).join(", ");
@@ -274,16 +290,8 @@ class CallsOfFile {
   private readonly changeCounts = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
   private readonly instances = new Map<FillableCall, CallInstances>();
-  /**
-   * The places in the arguments of a call that were still unknown when every call had its instances. No
-   * call can say them, so the call doesn't wait for them.
-   */
-  private readonly neverKnown = new Map<FillableCall, readonly string[]>();
-  /**
-   * What a call seemed to need when its instances were last taken out, and the types that it had got
-   * them by. If both are the same again, it doesn't need it.
-   */
-  private readonly askedAgainFor = new Map<FillableCall, string>();
+  /** The calls that {@link check} took the instances out of, and why it last did. */
+  private readonly takenOut = new Map<FillableCall, TakenOut>();
   /** The calls that the next text has written in another way than the last one. */
   private changed = new Set<FillableCall>();
   private text: CallText;
@@ -412,10 +420,13 @@ class CallsOfFile {
       if (isDecided || this.changed.has(call)) continue;
       const node = this.nodeOf(call, search);
       if (!node || !search.mayAsk(node)) continue;
-      const never = this.neverKnown.get(call) ?? [];
+      const { neverKnown = [], wrongTypes } = this.takenOut.get(call) ?? {};
       open.push({
         node,
-        isReady: unknownPlaces(search.checker, node).every((place) => never.includes(place)),
+        isReady:
+          unknownPlaces(search.checker, node).every((place) => neverKnown.includes(place)) &&
+          (wrongTypes === undefined ||
+            wrongTypes !== argumentTexts(search.checker, node).join("; ")),
         ask: (last) => this.ask(call, node, search, last),
       });
     }
@@ -449,10 +460,12 @@ class CallsOfFile {
       const types = argumentTexts(search.checker, node);
       const isSame = argumentTypes.every((type, i) => type === undefined || type === types[i]);
       if (isSame && needs === wantedText(all)) continue;
-      const now = [needs, ...types, "by", ...argumentTypes].join("; ");
-      if (now === this.askedAgainFor.get(call)) continue;
-      this.askedAgainFor.set(call, now);
-      this.neverKnown.set(call, unknownPlaces(search.checker, node));
+      const reason = [needs, ...types, "by", ...argumentTypes].join("; ");
+      // It has been asked again for that, so it doesn't need it.
+      if (reason === this.takenOut.get(call)?.reason) continue;
+      const neverKnown = unknownPlaces(search.checker, node);
+      const wrongTypes = isSame ? undefined : argumentTypes.join("; ");
+      this.takenOut.set(call, { reason, neverKnown, wrongTypes });
       this.instances.delete(call);
       this.count(call);
       this.changed.add(call);
@@ -584,8 +597,10 @@ function asksOf(program: ts.Program, file: ts.SourceFile): readonly FillableCall
   const mayAsk = asker(program);
   const checker = program.getTypeChecker();
   // A function that such a call gives is known once that has its instance.
-  const isUnknown = (name: ts.Node): boolean =>
-    !!(checker.getTypeAtLocation(name).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+  const isUnknown = (name: ts.Node): boolean => {
+    const type = checker.getTypeAtLocation(name);
+    return type.getCallSignatures().length === 0 && type.getConstructSignatures().length === 0;
+  };
   return [...callsByName(file).values()].filter(
     (call) => mayAsk(call) || isUnknown(calledFunctionName(call)!)
   );
