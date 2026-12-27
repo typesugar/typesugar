@@ -84,7 +84,7 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import { appliedName, derivedCallOf, implTagOf } from "./instance-scanner.js";
+import { appliedName, derivedCallOf, implTagOf, implTextOf } from "./instance-scanner.js";
 import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { writtenType } from "./instance-emission.js";
@@ -1507,8 +1507,8 @@ function tagDisagrees(
 function reportUnusableFunction(ctx: MacroContext, decl: ts.FunctionDeclaration): void {
   if (isSyntheticNode(decl)) return;
   const { typeChecker, program } = ctx;
-  const comment = ts.getTextOfJSDocComment(implTagOf(decl)?.comment)?.trim();
-  const long = comment ? parseTypeclassInstantiation(comment) : null;
+  const comment = implTextOf(decl);
+  const long = parseTypeclassInstantiation(comment);
   const named = long ? implTypeclassAt(ctx, long.typeclassName, decl) : undefined;
   if (long && !named) return;
   try {
@@ -1522,7 +1522,7 @@ function reportUnusableFunction(ctx: MacroContext, decl: ts.FunctionDeclaration)
     const fault =
       read && "fault" in read
         ? read.fault
-        : named && made && tagAgreement(program, comment!, named, made, decl) === "differs"
+        : named && made && tagAgreement(program, comment, named, made, decl) === "differs"
           ? `it says ${comment}, but the function returns ${onOneLine(getNodeText(decl.type!))}`
           : undefined;
     if (!fault) return;

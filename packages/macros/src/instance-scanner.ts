@@ -189,9 +189,15 @@ export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
   );
 }
 
+/** What the `@impl` tag of a declaration says: `Ord<number>`, also in `@impl("Ord<number>")`. */
+export function implTextOf(target: ts.Node): string {
+  const text = ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "";
+  return text.replace(/^["'()\s]+|["'()\s]+$/g, "");
+}
+
 /** Does the `@impl` tag of a declaration say of which typeclass and type it is? */
 export function hasLongTag(target: ts.Node): boolean {
-  return !!ts.getTextOfJSDocComment(implTagOf(target)?.comment)?.trim();
+  return !!implTextOf(target);
 }
 
 /**
@@ -939,8 +945,7 @@ export class InstanceScanner {
 
   /** The typeclass that a long tag names. */
   private typeclassOfTag(checker: ts.TypeChecker, decl: ts.Node): TypeclassRef | undefined {
-    const text = ts.getTextOfJSDocComment(implTagOf(decl)?.comment)?.trim();
-    const parsed = text && parseTypeInstantiation(text);
+    const parsed = parseTypeInstantiation(implTextOf(decl));
     return parsed
       ? resolveTypeclassNameAt(checker, parsed.base, decl, this.scanProgram)
       : undefined;
