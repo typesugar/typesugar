@@ -417,10 +417,13 @@ function matchesMembers(matching: Matching, recv: ts.Type, param: ts.Type): bool
   const signatures = kinds.flatMap((kind) =>
     checker.getSignaturesOfType(param, kind).map((sig) => ({ sig, kind }))
   );
-  // Of a type with optional members only, a value has to have one. One without members that show (`Partial<T>`)
-  // says nothing here.
-  if (indexInfos.length + signatures.length === 0 && !wanted.some(({ given }) => given))
-    return false;
+  // Of a type with optional members only, a value has to have one. One without members that show (`Record<K, A[]>`,
+  // which a generic method returns) says nothing here, but what it is written with can.
+  if (indexInfos.length + signatures.length === 0 && !wanted.some(({ given }) => given)) {
+    const args =
+      wanted.length === 0 && recv.aliasSymbol === param.aliasSymbol && recv.aliasTypeArguments;
+    return !!args && param.aliasTypeArguments!.every((p, i) => next(args[i], p));
+  }
   const isClass = [own, param].some((type) => (type.symbol?.flags ?? 0) & ts.SymbolFlags.Class);
   if (!wanted.every(({ property, given }) => canBeProperty(property, given, isClass))) return false;
 

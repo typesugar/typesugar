@@ -46,6 +46,12 @@ declare class Identity<T> { map<U>(f: (a: T) => U): Identity<U>; extract(): T }
 declare class Constant<T> { map<U>(f: (a: T) => U): string; extract(): T }
 declare function extracted<A extends string>(self: Functor<A>): A;
 
+interface Groups<A> { by<K extends string>(f: (a: A) => K): Record<K, A[]> }
+declare class Grouped<T> { by<K extends string>(f: (a: T) => K): Record<K, T[]> }
+declare class Counted<T> { by<K extends string>(f: (a: T) => K): Record<K, number> }
+declare function grouped<A extends string>(self: Groups<A>): A;
+declare function patched<A extends Id>(self: Partial<A>): A;
+
 interface Nested<A> { value: A; inner: Nested<A[]> }
 declare class Nest<T> { value: T; inner: Nest<T[]> }
 declare function unnested<A extends string>(self: Nested<A>): A;
@@ -132,6 +138,8 @@ describe("a value and the first parameter of an extension function", () => {
     ["awaited", "Promise<string>"],
     ["extracted", "Identity<string>"],
     ["unnested", "Nest<string>"],
+    ["grouped", "Grouped<string>"],
+    ["patched", "Partial<Id & { name: string }>"],
     ["reveal", "OwnSecret"],
     ["orElse", "{ fallback: number; more: string }"],
     ["orElse", "{ fallback: number } & Id"],
@@ -189,6 +197,9 @@ describe("a value and the first parameter of an extension function", () => {
     ["extracted", "Identity<number>"],
     ["extracted", "Constant<string>"],
     ["unnested", "Nest<number>"],
+    ["grouped", "Grouped<number>"],
+    ["grouped", "Counted<string>"],
+    ["patched", "Partial<{ name: string }>"],
     ["reveal", "OpenSecret"],
     ["orElse", "Id"],
     ["byName", "number[]"],

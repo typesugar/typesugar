@@ -126,7 +126,6 @@ export const made = (n: number) => [new n.isEven(), Number(new n.isOdd())];
         "a.ts": `import { clamp, type isZero } from "@typesugar/std";
 ${own}export class Few extends Array<number> {
   first = () => super.head();
-  rest = () => this.tail();
   last() { return this.last(); }
   all = () => clamp(this.length, 0, 3);
 }
@@ -135,11 +134,37 @@ ${own}export class Few extends Array<number> {
       { options }
     );
     const { output } = await cli("check");
-    expect(found(output).filter((error) => error.endsWith(code)).length, output).toBe(8);
-    expect(output).toMatch(/does not exist on type ['`]Few/);
+    expect(found(output).filter((error) => error.endsWith(code)).length, output).toBe(7);
     expect(output).not.toContain("Add `import");
     expect((await cli("fix")).output).toContain("Nothing to fix");
   });
+
+  it.each([
+    ["without the declarations", {}],
+    ["with them", globals],
+  ])(
+    "are there for a class that extends Array, once the import is added, %s",
+    async (kind, options) => {
+      const { cli, dir } = project(
+        `few-${kind}`,
+        {
+          "a.ts": `import { clamp } from "@typesugar/std";
+class Few extends Array<number> {
+  rest = () => this.tail();
+}
+console.log(clamp(5, 0, 3), JSON.stringify(new Few(1, 2, 3).rest()));
+`,
+        },
+        { options }
+      );
+      const { output } = await cli("check");
+      expect(output).toMatch(/does not exist on type ['`]Few/);
+      expect(output).toContain('Add `import { tail } from "@typesugar/std"`');
+      await cli("fix");
+      expect((await cli("build")).output).not.toContain("error");
+      expect(run(dir, "a.js")).toBe("3 [2,3]");
+    }
+  );
 
   it("is only offered where the function takes any object", async () => {
     const { cli } = project("any-object", {
