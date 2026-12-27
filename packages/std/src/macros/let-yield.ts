@@ -701,9 +701,8 @@ function buildChain(
         if (builder) {
           joined = builder(ctx, step.steps, tuple);
         } else {
-          if (!isAmbiguousDoNotationInstance(parFound)) {
-            canChain(ctx, typeConstructor, bindSteps, bindType);
-          }
+          // Two instances in scope were reported already.
+          if (!parFound) canChain(ctx, typeConstructor, bindSteps, bindType);
           joined = buildApplicativeChain(factory, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(

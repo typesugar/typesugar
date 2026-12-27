@@ -363,6 +363,14 @@ const a = par: { x << new Box(1); y << new Box(2); } yield: x + y;`
 const a = seq: { x << new Box(1); par: { y << new Box(2); z << new Box(3); } } yield: x + y + z;`
     );
     expect(group.errors.join("\n")).toContain(message);
+    const declared = expandWith(
+      {},
+      `${box}
+/** @impl import("@typesugar/std").ParCombine<Box> */
+const parBox: any = {};
+const a = seq: { x << new Box(1); par: { y << new Box(2); z << new Box(3); } } yield: x + y + z;`
+    );
+    expect(declared.errors.join("\n")).not.toContain(message);
     const one = expandWith(
       {},
       `${box}
@@ -374,22 +382,34 @@ const a = par: { x << new Box(1); } yield: x + 1;`
   it("is told of a module only when that has an instance for its type", () => {
     const provider = `
 export interface Task<A> { readonly run: A }
-export declare function task<A>(a: A): Task<A>;`;
+export declare function task<A>(a: A): Task<A>;
+export interface Done<A> { readonly done: A }
+export interface Later<A> { readonly later: () => A }
+export type Job<A> = Done<A> | Later<A>;
+export declare function done<A>(a: A): Done<A>;`;
     const instances = `
-import type { Task } from "./__task";
+import type { Job, Task } from "./__task";
 /**
  * @impl import("@typesugar/std").FlatMap<Task>
  * @do-instance-module @my/lib
  */
-export declare const flatMapTask: { flatMap: Function; map: Function };`;
+export declare const flatMapTask: { flatMap: Function; map: Function };
+/**
+ * @impl import("@typesugar/std").FlatMap<Job>
+ * @do-instance-module @my/lib/jobs
+ */
+export declare const flatMapJob: { flatMap: Function; map: Function };`;
     const errorFor = (body: string) =>
       expandWith(
         { __task: provider, __instances: instances, __other: `import "./__instances";` },
-        `import { task } from "./__task";
+        `import { done, task } from "./__task";
 import "./__other";
 ${body}`
       ).errors.join("\n");
     expect(errorFor(`const a = seq: { x << task(1); } yield: x;`)).toContain(`import "@my/lib";`);
+    expect(errorFor(`const a = seq: { x << done(1); } yield: x;`)).toContain(
+      `import "@my/lib/jobs";`
+    );
     expect(
       errorFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
 const a = seq: { x << new own.Task(1); } yield: x;`)
