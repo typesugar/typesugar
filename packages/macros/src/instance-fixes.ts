@@ -636,12 +636,18 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
 function canLoadToo(program: ts.Program, file: ts.SourceFile, module: ts.SourceFile): boolean {
   if (module.isDeclarationFile) return true;
   const { files, hasMore } = loadedBy(program, module);
-  if (hasMore || files.has(file)) return false;
-  return program
-    .getSourceFiles()
-    .some(
-      (f) => !f.isDeclarationFile && loadedDirectly(program, f).some((l) => l.target === module)
-    );
+  return !hasMore && !files.has(file) && loadedModules(program).has(module);
+}
+
+const loadedInProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/** The files of `program` that another one loads. */
+function loadedModules(program: ts.Program): ReadonlySet<ts.SourceFile> {
+  return getOrCreateWeak(loadedInProgram, program, () => {
+    const files = program.getSourceFiles().filter((f) => !f.isDeclarationFile);
+    const targets = files.flatMap((f) => loadedDirectly(program, f).map(({ target }) => target));
+    return new Set(targets.filter((target) => target !== undefined));
+  });
 }
 
 /** Can `text`, a relative specifier that leads to nothing, name a script? `./a.css` can't. */
