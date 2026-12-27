@@ -598,6 +598,12 @@ export const x = ${call};
     }
   );
 
+  /** {@link NAMES}, with only a type from another file, which `specifier` leads to. */
+  const namesOfTypeFrom = (specifier: string): string =>
+    NAMES.replace("version, type User", "type User")
+      .replace("./user.ts", specifier)
+      .replace("export { version };", "");
+
   /** The missing files that webpack is told to watch for `src/index.ts`. */
   function missingFor({ dir, file }: ReturnType<typeof project>): string[] {
     const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
@@ -617,9 +623,7 @@ export const x = ${call};
 
   it("a file that would take the place of an imported one is watched", () => {
     const p = project({
-      "src/index.ts": NAMES.replace("version, type User", "type User")
-        .replace("./user.ts", "./user.js")
-        .replace("export { version };", ""),
+      "src/index.ts": namesOfTypeFrom("./user.js"),
       "src/user.d.ts": "export interface User { id: number }\n",
     });
     // TypeScript would take it before `user.d.ts`; webpack has never looked for it.
@@ -628,9 +632,7 @@ export const x = ${call};
 
   it("a package that another one imports, and that isn't there, is watched", () => {
     const p = project({
-      "src/index.ts": NAMES.replace("version, type User", "type User")
-        .replace("./user.ts", "users")
-        .replace("export { version };", ""),
+      "src/index.ts": namesOfTypeFrom("users"),
       "node_modules/users/package.json": `{ "name": "users", "version": "1.0.0", "types": "i.d.ts" }`,
       "node_modules/users/i.d.ts": `export * from "people";\nexport interface User { id: number }\n`,
     });

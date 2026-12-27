@@ -55,7 +55,7 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
   });
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: settings,
-    getScriptFileNames: () => Array.from(files.keys()),
+    getScriptFileNames: () => Array.from(files.keys()).filter((f) => !f.includes("node_modules")),
     getScriptVersion: (f) => String(versions.get(f) ?? 1),
     getScriptSnapshot: (f) => {
       const c = files.get(f) ?? ts.sys.readFile(f);
@@ -136,11 +136,11 @@ describe("a file changed while the project is open", () => {
   const at = (name: string) => path.join(VDIR, name);
   const main = at("ed-uses-global.ts");
   /** A project whose `main` uses a global `Later`, and its expanded text now. */
-  const setup = () => {
+  const setup = (imports = "") => {
     const files = new Map([
       [
         main,
-        `import { fieldNames } from "@typesugar/macros";\nexport const f = fieldNames<Later>();\n`,
+        `import { fieldNames } from "@typesugar/macros";\n${imports}export const f = fieldNames<Later>();\n`,
       ],
     ]);
     const session = fakeSession();
@@ -178,6 +178,19 @@ describe("a file changed while the project is open", () => {
     expect(transformed()).toContain(`["id"]`);
     edit(later, text);
     expect(transformed()).toBe(without);
+  });
+
+  it("gives the types of a package that an installed one imports, once it is there", () => {
+    const { files, transformed } = setup(`import type { Later } from "through";\n`);
+    const put = (pkg: string, text: string) => {
+      files.set(at(`node_modules/${pkg}/package.json`), `{ "name": "${pkg}", "types": "i.d.ts" }`);
+      files.set(at(`node_modules/${pkg}/i.d.ts`), text);
+    };
+    put("through", `export * from "deep";\n`);
+    const without = transformed();
+    expect(transformed()).toBe(without);
+    put("deep", "export interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
   });
 });
 

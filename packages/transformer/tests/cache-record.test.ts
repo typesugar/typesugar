@@ -70,6 +70,13 @@ function expectNoticed(p: Project, change: () => void): void {
   expect(p.expand()).toEqual(after);
 }
 
+/** Until the test ends, files written now are `later` milliseconds old. */
+function clockAt(later: number): void {
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + later);
+  onTestFinished(() => clock.mockRestore());
+}
+
 /** `Eq` of the fields that `type` has. */
 const eqOf = (type: string, imports = "") =>
   `import "typesugar/required";\nimport { derived, type Eq } from "typesugar";\n${imports}` +
@@ -507,13 +514,11 @@ describe("installed packages", () => {
   });
 
   describe("without a list: a package that another one imports is there later", () => {
+    const TWO_IMPORTS = `import type { Base, Glob } from "dep";\n`;
     /** `main.ts` has the fields of `Glob`, and those of `Base` once `deep` is there. */
-    const withoutDeep = () => {
+    const withoutDeep = (imports = TWO_IMPORTS) => {
       const p = project({
-        "src/main.ts": eqOf(
-          "Both",
-          `import type { Base, Glob } from "dep";\nexport interface Both extends Base, Glob {}\n`
-        ),
+        "src/main.ts": eqOf("Both", `${imports}export interface Both extends Base, Glob {}\n`),
       });
       put(p, "dep", "1.0.0", `export * from "deep";\nexport interface Glob { c: number }\n`);
       return p;
@@ -531,18 +536,58 @@ describe("installed packages", () => {
             types: "i.d.ts",
           }),
       ],
+      [
+        "its types, after its JavaScript",
+        (p: Project) => {
+          p.write("node_modules/deep/package.json", {
+            name: "deep",
+            version: "1.0.0",
+            types: "i.d.ts",
+          });
+          p.write("node_modules/deep/index.js", "");
+        },
+      ],
     ])("%s", (_, before) => {
       const p = withoutDeep();
       before(p);
       expectNoticed(p, () => put(p, "deep", "1.0.0", ONE));
     });
 
+    const IMPORTERS = [
+      ["a package", TWO_IMPORTS],
+      ["the project", `import type { Glob } from "dep";\nimport type { Base } from "deep";\n`],
+    ] as const;
+
+    it.each(IMPORTERS)("its types in a package of their own, for an import of %s", (_, imports) => {
+      const p = withoutDeep(imports);
+      p.write("node_modules/deep/package.json", { name: "deep", version: "1.0.0" });
+      p.write("node_modules/deep/index.js", "");
+      expectNoticed(p, () => put(p, "@types/deep", "1.0.0", ONE));
+    });
+
+    it.each(IMPORTERS)(
+      "the key for a host's own cache changes, for an import of %s",
+      (_, imports) => {
+        const p = withoutDeep(imports);
+        const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+        pipeline.transform(path.join(p.dir, "src/main.ts"));
+        const key = pipeline.getCacheKey();
+        expect(pipeline.getCacheKey()).toBe(key);
+        put(p, "deep", "1.0.0", ONE);
+        const later = pipeline.getCacheKey();
+        expect(later).not.toBe(key);
+        // Also for a host that asks only once another file has had the Program made again.
+        pipeline.invalidateAll();
+        pipeline.getProgram();
+        expect(pipeline.getCacheKey()).not.toBe(key);
+      }
+    );
+
     it.each([
       ["just now", 0],
       ["long ago, so that where an import leads is kept", 3_600_000],
     ])("in the middle of an install while a process runs, the folders written %s", (_, later) => {
-      const now = Date.now;
-      onTestFinished(vi.spyOn(Date, "now").mockImplementation(() => now() + later).mockRestore);
+      clockAt(later);
       const p = withoutDeep();
       const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
       const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
@@ -551,9 +596,50 @@ describe("installed packages", () => {
       expect(expand()).toBe(p.expand(false).code);
       fs.rmSync(path.join(p.dir, "node_modules/deep"), { recursive: true });
       expect(expand()).toBe(without);
+      // Now after the Program was made, and before the file is expanded with it.
       pipeline.invalidateAll();
       pipeline.getProgram();
       put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
+
+    it.each([
+      [
+        "what a link names",
+        (p: Project) => {
+          // Not beside a `node_modules` that is searched: only the link says to look there.
+          const store = path.join(p.dir, "node_modules/.store");
+          fs.mkdirSync(store);
+          fs.symlinkSync(
+            path.join(store, "deep"),
+            path.join(p.dir, "node_modules/deep"),
+            "junction"
+          );
+          return () => {
+            put(p, "deep", "1.0.0", ONE, "node_modules/.store");
+          };
+        },
+      ],
+      [
+        "what its package.json names",
+        (p: Project) => {
+          const manifest = { name: "deep", version: "1.0.0" };
+          p.write("node_modules/deep/package.json", { ...manifest, exports: {} });
+          p.write("node_modules/deep/i.d.ts", ONE);
+          const exports = { ".": { types: "./i.d.ts" } };
+          return () => p.write("node_modules/deep/package.json", { ...manifest, exports });
+        },
+      ],
+    ])("%s, long after where the import leads was kept", (_, prepare) => {
+      clockAt(3_600_000);
+      const p = withoutDeep();
+      const arrive = prepare(p);
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      expect(expand()).toBe(without);
+      arrive();
       expect(expand()).toBe(p.expand(false).code);
       expect(expand()).not.toBe(without);
     });

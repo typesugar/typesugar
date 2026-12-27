@@ -114,6 +114,7 @@ import {
   isInstallList,
   leadToTheSame,
   manifestOf,
+  shortHash,
   apartFromDependencies,
   type CurrentState,
   type ResultRecord,
@@ -2891,11 +2892,18 @@ export class TransformationPipeline {
   getCacheKey(): string {
     const { key, project } = this.now();
     const { forAll, installed } = this.withProjectConfig(() => project());
-    return `${key}-${forAll}-${installed}`;
+    // Where each leads now, not whether that has changed: the Program may have been made again since the
+    // host last asked, for one file only.
+    const imports = this.behindAll().imports.map(([file, spec, , mode]) => [
+      file,
+      spec,
+      this.leadsTo(file, spec, mode),
+    ]);
+    return `${key}-${forAll}-${installed}-${shortHash(JSON.stringify(imports))}`;
   }
 
   /**
-   * Files that aren't there, and would change what an import that `fileName` rests on leads
+   * Files and folders that aren't there, and would change what an import that `fileName` rests on leads
    * to: for a host that keeps its result and doesn't resolve imports as TypeScript does,
    * such as webpack for `import type`.
    */
@@ -2964,12 +2972,9 @@ export class TransformationPipeline {
     if (!program) return new Set();
     let found = linkedIn.get(program);
     if (!found) {
-      this.project();
-      const files = program
-        .getSourceFiles()
-        .filter((f) => !program.isSourceFileDefaultLibrary(f))
-        .map((f) => path.normalize(f.fileName))
-        .filter((f) => !isInstalled(f) && !this.projectFiles!.has(f) && this.currentHash(f));
+      const files = this.filesByOwner(program).others.filter(
+        (f) => !isInstalled(f) && this.currentHash(f)
+      );
       const folders = new Set(files.map((f) => path.dirname(f)));
       found = new Set([...files, ...installListsFor(folders)]);
       linkedIn.set(program, found);
@@ -3145,7 +3150,8 @@ export class TransformationPipeline {
         if (given?.module && target === undefined && !isProjectFile(given.module)) {
           const manifest = manifestOf(pathOf(given.module));
           if (manifest) dependencies.add(manifest);
-          continue;
+          // Its types may be installed later, in a package of their own.
+          if (!givesNoTypes(pathOf(given.module))) continue;
         }
         // Node's own modules, mostly. TypeScript takes these before a file of that name.
         if (given && !given.module && this.ambientModules().has(spec)) continue;
@@ -3209,7 +3215,7 @@ export class TransformationPipeline {
   /**
    * What every file depends on, though no import of its own leads there: the
    * project's files that declare something for all with what these import, and
-   * the packages that do. And the {@link missingForPackages}. Found once per Program.
+   * the packages that do, and the {@link untypedImports}. Found once per Program.
    */
   private behindAll(): Behind {
     const { program } = this;
@@ -3224,7 +3230,7 @@ export class TransformationPipeline {
       const imports = own
         .flatMap((f) => this.importsOf(f))
         .filter(([, , to]) => to !== null && !isInstalled(to));
-      imports.push(...this.missingForPackages(program));
+      imports.push(...this.untypedImports(program));
       const files = new Set([...own, ...installed]);
       behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
     }
@@ -3232,18 +3238,37 @@ export class TransformationPipeline {
   }
 
   /**
-   * The imports of installed and linked packages that lead nowhere, where no package manager's
-   * list would change once they do: what they name may be installed later.
+   * The imports that give no types: the package they name, or its types, may be installed later.
+   * Those of linked packages, and of installed ones that no package manager's list has: every file
+   * may rest on what a package gets from another. And where the project has no list either, its own
+   * imports of packages.
    */
-  private missingForPackages(program: ts.Program): ResolvedImport[] {
+  private untypedImports(program: ts.Program): ResolvedImport[] {
+    const unlisted = this.unlistedPackages();
+    const { own, others } = this.filesByOwner(program);
+    const isListed = installListsFor([this.projectFolder()]).length > 0;
+    const imports = [
+      ...others
+        .filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? ""))
+        .flatMap((f) => this.importsOf(f)),
+      ...(isListed ? [] : own)
+        .flatMap((f) => this.importsOf(f))
+        .filter(([, spec]) => !ts.isExternalModuleNameRelative(spec)),
+    ];
+    return imports.filter(([, spec, to]) => givesNoTypes(to) && !this.ambientModules().has(spec));
+  }
+
+  /** The files of the Program, without TypeScript's: the project's own, and those of packages. */
+  private filesByOwner(program: ts.Program): { own: string[]; others: string[] } {
     this.project();
-    return program
-      .getSourceFiles()
-      .filter((f) => !program.isSourceFileDefaultLibrary(f))
-      .map((f) => path.normalize(f.fileName))
-      .filter((f) => !this.projectFiles!.has(f) && installListsOf(f).length === 0)
-      .flatMap((f) => this.importsOf(f))
-      .filter(([, spec, to]) => to === null && !this.ambientModules().has(spec));
+    const own: string[] = [];
+    const others: string[] = [];
+    for (const f of program.getSourceFiles()) {
+      if (program.isSourceFileDefaultLibrary(f)) continue;
+      const file = path.normalize(f.fileName);
+      (this.projectFiles!.has(file) ? own : others).push(file);
+    }
+    return { own, others };
   }
 
   /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
@@ -3423,6 +3448,9 @@ const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
  */
 const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
   module !== undefined && !isInstalled(pathOf(module)!);
+
+/** Does an import that leads to `to` say nothing of types: is it missing, or JavaScript? */
+const givesNoTypes = (to: string | null): boolean => to === null || /\.[cm]?jsx?$/.test(to);
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
 

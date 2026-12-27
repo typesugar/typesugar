@@ -13,6 +13,7 @@
  */
 
 import * as ts from "typescript";
+import * as fs from "fs";
 import * as path from "path";
 import { importModeOf, settledFileStamp, type RawSourceMap } from "@typesugar/core";
 import { copyCompilerOptions, type WrittenFile } from "@typesugar/transformer-core";
@@ -214,23 +215,33 @@ const missingAfter = (looked: ts.ResolvedModuleWithFailedLookupLocations): reado
 /** Where an import leads. */
 interface LookedUp {
   readonly module: ts.ResolvedModule | undefined;
-  /** What would take the place of `module`, or its place if there is none. */
+  /**
+   * What would take the place of `module`, or its place if there is none. A folder stands for all
+   * the files that would be in it.
+   */
   readonly missing: readonly string[];
 }
 
-/** An import that leads nowhere, and what tells whether that is still so. */
+/** An import that leads nowhere, as long as what was searched and read for it is unchanged. */
 interface Nowhere extends LookedUp {
-  /** The stamps of the folders that `missing` would be in. */
-  readonly folders: ReadonlyMap<string, string | undefined>;
-  /** The files read to know where to look, such as a `package.json`, with their texts. */
-  readonly read: ReadonlyMap<string, string | undefined>;
+  /** The {@link settledFileStamp} of each folder searched and each file read, such as a `package.json`. */
+  readonly stamps: ReadonlyMap<string, string | undefined>;
+}
+
+/** What the link at `file` names, whether that is there or not; undefined if it is no link. */
+function linkTarget(file: string): string | undefined {
+  try {
+    return path.resolve(fs.realpathSync(path.dirname(file)), fs.readlinkSync(file));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * What has to come before any of `files` can: the file, or the first of the folders above it that
- * is missing too. With the stamps of the folders that these would be in.
+ * For each of `files`, none of which is there: the file, or the topmost folder above it that isn't
+ * there either. Where that is a link, also what it names, found in the same way.
  */
-function firstMissing(files: readonly string[]): Pick<Nowhere, "missing" | "folders"> {
+function firstMissing(files: readonly string[]): string[] {
   const known = new Map<string, boolean>();
   const isThere = (folder: string): boolean => {
     let is = known.get(folder);
@@ -238,19 +249,16 @@ function firstMissing(files: readonly string[]): Pick<Nowhere, "missing" | "fold
     return is;
   };
   const missing = new Set<string>();
-  for (let file of files) {
-    let folder = path.dirname(file);
-    while (!isThere(folder) && folder !== path.dirname(folder)) {
-      file = folder;
-      folder = path.dirname(folder);
-    }
+  const add = (file: string): void => {
+    const folder = path.dirname(file);
+    if (!isThere(folder) && folder !== path.dirname(folder)) return add(folder);
+    if (missing.has(file)) return;
     missing.add(file);
-  }
-  const folders = new Set([...missing].map((file) => path.dirname(file)));
-  return {
-    missing: [...missing],
-    folders: new Map([...folders].map((folder) => [folder, settledFileStamp(folder)])),
+    const target = linkTarget(file);
+    if (target !== undefined) add(target);
   };
+  files.forEach(add);
+  return [...missing];
 }
 
 /** An `import` and a `require` of one name in one file may lead to different ones. */
@@ -591,7 +599,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
 
   /**
    * The imports that led nowhere when last looked up. Every file's result rests on those of the
-   * installed packages, and to look one up takes long.
+   * installed packages, and to look one up takes a quarter of a millisecond.
    */
   private readonly nowhere = new Map<string, Nowhere>();
 
@@ -602,27 +610,37 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     this.nowhere.delete(place);
 
     const { compilerOptions, fileExists } = this.options;
-    const read = new Map<string, string | undefined>();
+    const stamps = new Map<string, string | undefined>();
+    const host = this.resolutionHost();
     const readFile = (name: string): string | undefined => {
-      const text = this.readFile(name);
-      read.set(name, text);
-      return text;
+      stamps.set(name, settledFileStamp(name));
+      return host.readFile(name);
     };
-    const host = { ...this.resolutionHost(), readFile };
-    const looked = resolveModule(specifier, file, compilerOptions, host, undefined, mode);
+    const looked = resolveModule(
+      specifier,
+      file,
+      compilerOptions,
+      { ...host, readFile },
+      undefined,
+      mode
+    );
     const module = looked.resolvedModule;
     // A host's own `fileExists` can know files that no folder on disk shows, such as an editor's.
     if (module || fileExists) return { module, missing: missingAfter(looked) };
-    const nowhere = { module, read, ...firstMissing(missingAfter(looked)) };
+    const missing = firstMissing(missingAfter(looked));
+    // After the search. A folder that has changed since it began has no stamp yet, so nothing is lost.
+    for (const folder of new Set(missing.map((name) => path.dirname(name)))) {
+      stamps.set(folder, settledFileStamp(folder));
+    }
+    const nowhere = { module, missing, stamps };
     this.nowhere.set(place, nowhere);
     return nowhere;
   }
 
-  private isStillNowhere({ folders, read }: Nowhere): boolean {
-    for (const [folder, stamp] of folders) {
-      if (stamp === undefined || settledFileStamp(folder) !== stamp) return false;
-    }
-    return [...read].every(([file, text]) => this.readFile(file) === text);
+  private isStillNowhere({ stamps }: Nowhere): boolean {
+    return [...stamps].every(
+      ([name, stamp]) => stamp !== undefined && settledFileStamp(name) === stamp
+    );
   }
 
   /** The files of the packages that a program has without an import of them (`types`, `typeRoots`). */
