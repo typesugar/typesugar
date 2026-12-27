@@ -82,6 +82,7 @@ export * from "./retired-form.js";
 export * from "./retired-decorator.js";
 export * from "./import-fixes.js";
 export * from "./project-source.js";
+export { fileImportsOf, type FileImports } from "./file-imports.js";
 
 // Resolution Scope Tracking
 export {

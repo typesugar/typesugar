@@ -198,6 +198,7 @@ export {
   writtenArguments,
 } from "./implicit-params.js";
 export { recordAddedInstances } from "./added-instances.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
 export {
   mayRunImplicit,
   programHasImplicits,

@@ -86,6 +86,15 @@ describe("programHasImplicits", () => {
     expect(has(files)).toBe(true);
   });
 
+  it("by a global name of the type, which needs no import", () => {
+    const files = {
+      "sugar.d.ts": SUGAR,
+      "globals.d.ts": `import type { Implicit } from "typesugar"; declare global { type Given<T> = Implicit<T> }`,
+      "lib.d.ts": `export declare function f(S?: Given<{}>): 1;`,
+    };
+    expect(has(files)).toBe(true);
+  });
+
   it("asks nothing about a declaration file that can't have one", () => {
     const program = programOf({
       "sugar.d.ts": SUGAR,
