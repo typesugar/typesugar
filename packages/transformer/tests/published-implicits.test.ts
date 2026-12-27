@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as std from "@typesugar/std";
 import { emitDeclarations } from "../src/declarations.js";
-import { cliProjects } from "./cli-project.js";
+import { cliProjects, linkPackagesWith7 } from "./cli-project.js";
 import {
   type Files,
   run,
@@ -69,8 +69,9 @@ const project = cliProjects();
 const BUNDLED = { module: "ESNext", moduleResolution: "Bundler", declaration: true };
 let made = 0;
 /** The `.d.ts` that a build writes for each of `files`. */
-const declarationsOf = (files: Files): Files => {
+const declarationsOf = (files: Files, has7 = false): Files => {
   const { dir } = project(`lib${made++}`, files, { options: BUNDLED });
+  if (has7) linkPackagesWith7(dir);
   const result = emitDeclarations({ project: path.join(dir, "tsconfig.json") });
   expect(result.diagnostics.map((d) => d.messageText)).toEqual([]);
   const read = (file: string) => fs.readFileSync(path.join(dir, "out", file), "utf-8");
@@ -116,6 +117,11 @@ describe("the declarations", () => {
     expect(dts).toContain("/** Shows it. */");
     // Three more: `ns.ops` and `laterNumber` have theirs from a call, and `Walker` has a property.
     expect(declared.length, dts).toBe(written.length + 3);
+  });
+  it("say it as often when the project has TypeScript 7.1", () => {
+    const { "lib.d.ts": by7 } = declarationsOf({ "lib.ts": LIB }, true);
+    const count = (text: string) => text.split("Implicit<").length;
+    expect(count(by7), by7).toBe(count(dts));
   });
   it("name the package that the project has it from", () => {
     const { "lib.d.ts": lib } = declarationsOf({
