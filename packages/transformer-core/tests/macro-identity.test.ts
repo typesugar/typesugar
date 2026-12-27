@@ -293,20 +293,24 @@ describe("what a macro package exports, however it declares it", () => {
   });
 
   const OBJECT = `export interface Settings { when(c: string): void }\nexport declare const settings: Settings;\n`;
+  const EXPORTED_AS = `export interface Settings { when(c: string): void }\ndeclare const s: Settings;\nexport { s as settings };\n`;
 
   it.each([
-    ["by name", `import { settings } from "@typesugar/settings"; settings.when("a");`],
-    ["renamed", `import { settings as s } from "@typesugar/settings"; s.when("a");`],
-    ["through a namespace import, no", `import * as n from "@typesugar/settings"; n.when("a");`],
+    ["by name", `import { settings } from "@typesugar/settings"; settings.when("a");`, when],
+    ["renamed", `import { settings as s } from "@typesugar/settings"; s.when("a");`, when],
+    ["not a namespace", `import * as n from "@typesugar/settings"; n.when("a");`, undefined],
     [
-      "another object of its type, no",
+      "not another object of its type",
       `import type { Settings } from "@typesugar/settings"; declare const settings: Settings; settings.when("a");`,
+      undefined,
     ],
-  ])("a member of an exported object, registered by both names: %s", (title, main) => {
+  ])("a member of an exported object, registered by both names: %s", (_what, main, expected) => {
     const calleeText = /(\w+\.when)\(/.exec(main)![1];
-    const { found, seen } = settings(OBJECT, main, calleeText);
-    expect(found).toBe(title.endsWith("no") ? undefined : when);
-    if (found) expect(seen).toEqual([calleeText.split(".")[0]]);
+    for (const declarations of [OBJECT, EXPORTED_AS]) {
+      const { found, seen } = settings(declarations, main, calleeText);
+      expect(found).toBe(expected);
+      if (found) expect(seen).toEqual([calleeText.split(".")[0]]);
+    }
   });
 
   it.each([

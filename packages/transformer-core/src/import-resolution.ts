@@ -884,6 +884,11 @@ function packageExportsOf(
   symbol: ts.Symbol
 ): ModuleExport[] {
   const own = resolveModuleSpecifier(sourceFile.fileName);
+  return exportsOf(typeChecker, symbol).filter(({ module }) => module !== own);
+}
+
+/** What `symbol` is exported as by each module it comes through, nearest first. */
+function exportsOf(typeChecker: ts.TypeChecker, symbol: ts.Symbol): ModuleExport[] {
   const out: ModuleExport[] = [];
   const seen = new Set<ts.Symbol>();
   for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
@@ -891,7 +896,7 @@ function packageExportsOf(
     for (const decl of s.getDeclarations() ?? []) {
       if (!isModuleExport(decl)) continue;
       const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
-      if (module && module !== own) out.push({ module, name: s.name });
+      if (module) out.push({ module, name: s.name });
     }
     s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
   }
@@ -931,13 +936,9 @@ function macroOfExportedObject(
   access: ts.PropertyAccessExpression,
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
-  let object = typeChecker.getSymbolAtLocation(access.expression);
-  if (object && object.flags & ts.SymbolFlags.Alias) object = typeChecker.getAliasedSymbol(object);
-  for (const decl of object?.getDeclarations() ?? []) {
-    if (!isModuleExport(decl)) continue;
-    const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
-    const name = `${object!.name}.${access.name.text}`;
-    const macro = module && globalRegistry.getByModuleExport(module, name, kind);
+  const object = typeChecker.getSymbolAtLocation(access.expression);
+  for (const { module, name } of object ? exportsOf(typeChecker, object) : []) {
+    const macro = globalRegistry.getByModuleExport(module, `${name}.${access.name.text}`, kind);
     if (macro) return macro;
   }
   return undefined;
