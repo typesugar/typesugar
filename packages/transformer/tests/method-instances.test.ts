@@ -11,6 +11,7 @@ import * as syntax from "@typesugar/std/syntax/show";
 import { CLI_TIMEOUT, cliProjects, foundLines, hasBuild } from "./cli-project.js";
 import {
   ALWAYS_EQUAL,
+  mainOf,
   ran,
   run,
   saidIn,
@@ -515,6 +516,48 @@ export const is = [${more}extend(x).show()];`,
   // `wide` offers only a `Show`, and std's is the best one. `extend` asks for a `Loud` too.
   expect(shows(files(""))).toEqual(["loud"]);
   expect(shows(files("x.show(), "))).toEqual(["5", "loud"]);
+});
+
+it("an import that typesugar adds for a call brings neither a syntax nor an extractor", () => {
+  // `price` has a type that main.ts has no name for: its companion is imported for the call.
+  const files = (more: string): Files => ({
+    "tell.ts": `/** @typeclass */ export interface Tell<A> { tell(a: A): string }
+/** @typeclass */ export interface Talk<A> { talk(a: A): string }`,
+    "foo.ts": `export class Foo { constructor(readonly v: number) {} }`,
+    "p.ts": `import type { Destructure } from "@typesugar/std";
+import { Foo } from "./foo.js";
+import type { Talk, Tell } from "./tell.js";
+export interface P { x: number }
+export namespace P {
+  /** @impl */ export const Tell: Tell<P> = { tell: () => "told" };
+  /** @impl */ export const Talk: Talk<P> = { talk: () => "talked" };
+}
+/** @syntax-methods Talk */ export const __typesugar_syntax_methods_Talk = P.Talk !== undefined;
+export type { Talk };
+/** @impl Destructure<typeof Foo, Foo, number> */
+export const fooParts: Destructure<typeof Foo, Foo, number> = { extract: (foo) => foo.v };`,
+    "price.ts": `import type { P } from "./p.js";
+export const price: P = { x: 1 };`,
+    "wide.ts": `import type { P } from "./p.js";
+import type { Tell } from "./tell.js";
+/** @impl */ export const wide: Tell<P | undefined> = { tell: () => "wide" };`,
+    "main.ts": `import { match } from "@typesugar/std";
+import { Foo } from "./foo.js";
+import { price } from "./price.js";
+import { wide } from "./wide.js";
+void wide;
+const foo = new Foo(1) as Foo | number;
+export const told = ${more};
+export const talked = price.talk();
+export const found = match(foo).case(Foo(v)).then(v).else(0);`,
+  });
+  const [without, withIt] = ["undefined", "price.tell()"].map((more) => mainOf(files(more)));
+  expect(withIt.said).toBe(without.said);
+  expect(withIt.code).toContain("told = P.Tell.tell(price)");
+  for (const { code } of [without, withIt]) {
+    expect(code).toContain("price.talk()");
+    expect(code).not.toContain("fooParts");
+  }
 });
 
 describe("two typeclasses with a method of one name", () => {
