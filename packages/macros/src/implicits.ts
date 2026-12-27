@@ -901,8 +901,7 @@ function instanceFor(
     const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
-    // TypeScript also takes a `Put<Set<A>, A>` for a set of numbers and a string: as one for either.
-    if (isWritten && (!result.found || isRefusedCall(ctx.typeChecker, callExpr))) {
+    if (isWritten && isRefusedCall(ctx.typeChecker, callExpr)) {
       const { found } = findDeciding(ctx, typeclass, wanted, types, callExpr, { target });
       if (found && reportOtherArgument(ctx, { call: callExpr, param, request, found })) {
         return undefined;
