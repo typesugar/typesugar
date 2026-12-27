@@ -250,6 +250,11 @@ export class Twice<G> { names = new Names<G>(); }`,
       give("the constructor", "N: Named<G>"),
     ],
     [
+      "for the constructor, in a getter",
+      `${NAMED}void Links; export class Twice<G> { constructor(readonly g: G) {} get name(): string { return named(this.g); } }`,
+      give("the constructor", "N: Named<G>"),
+    ],
+    [
       "for the constructor, in a default",
       `import { implicit } from "typesugar";
 import type { Named } from "./graph.js";
@@ -270,7 +275,7 @@ export class Twice<G> { constructor(readonly names = new Names<G>()) {} }`,
 });
 
 describe("a function with an instance parameter, used as a value (TS9018)", () => {
-  const MAKE = `import { implicit } from "typesugar";
+  const MAKE = `import { implicit, type Implicit } from "typesugar";
 import type { Named } from "./graph.js";
 class Maker { static of(a: string, N: Named<string> = implicit()): number { return N.nameOf(a).length; } }
 function make(a: string, N: Named<string> = implicit()): number { return N.nameOf(a).length; }
@@ -291,6 +296,16 @@ declare function each(all: string[], f: (a: string) => number): number;
     [
       "the first of two",
       "declare const g: (a: string) => number; const f: (a: string) => number = make || g;",
+      "make",
+    ],
+    [
+      "a type of which another member is no function",
+      "const f: string | ((a: string) => number) = make;",
+      "make",
+    ],
+    [
+      "a type whose own parameter can be left out",
+      "const f: (a: string, N?: Named<string>) => number = make;",
       "make",
     ],
     [
@@ -347,7 +362,11 @@ make(Names<string>);`;
   });
   it.each([
     ["a variable of its own type", "const f = make; void f;"],
-    ["a type that has it", "const f: (a: string, N?: Named<string>) => number = make;"],
+    ["a type that has it", "const f: (a: string, N: Named<string>) => number = make;"],
+    [
+      "a type that has it as one that a call fills in",
+      "const f: (a: string, N?: Implicit<Named<string>>) => number = make;",
+    ],
     ["a call", 'declare const n: Named<string>; make("a", n);'],
     ["a name in a type", "type T = typeof make;"],
     ["a comparison", "const same = make === undefined;"],
@@ -364,6 +383,25 @@ make(Names<string>);`;
       "satisfies, of the function itself",
       "const f = make satisfies (a: string) => number; void f;",
     ],
+    ...[
+      ["as const", "{ g: make } as const satisfies { g(a: string): number }"],
+      ["one of two values", "{ g: c ? make : make } satisfies { g(a: string): number }"],
+      ["one of two that are there", "{ g: make ?? make } satisfies { g(a: string): number }"],
+      ["what a function gives", "{ g: () => make } satisfies { g(): (a: string) => number }"],
+      [
+        "what a function returns",
+        "{ g() { return make; } } satisfies { g(): (a: string) => number }",
+      ],
+      ["a class", "{ G: Names } satisfies { G: new () => object }"],
+      [
+        "a function written there",
+        "{ g: (a: string, N: Named<string> = implicit()) => N.nameOf(a).length } satisfies { g(a: string): number }",
+      ],
+    ].map(([name, value]) => [
+      `satisfies, of ${name}`,
+      `class Names { constructor(readonly N: Named<string> = implicit()) {} }
+declare const c: boolean; const f = ${value}; void [f, c, Names];`,
+    ]),
     [
       "an overload that needs no instance",
       `declare function show(a: number): string;

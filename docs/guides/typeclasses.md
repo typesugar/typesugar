@@ -240,7 +240,12 @@ You can import `implicit` under another name or re-export it. By itself it only 
 - `undefined` as the argument for `S`: [TS9017](/errors/TS9017). It is a warning for a value that may be `undefined` (`S?: Show<A>` passed on).
 - The function as a value of a type without `S`, such as `const p: (n: number) => void = print`: [TS9018](/errors/TS9018). Write `(n) => print(n)`.
 
-Two kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)` and a tagged template.
+In these places nothing says so, and a default that is left out throws when it runs:
+
+- `print.apply(…)`, `print.bind(…)()` and a tagged template;
+- what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
+- a method that is called by way of an interface which doesn't show `S`;
+- a function inside another value, or in an array that is spread (`[...[print]]`).
 
 ### Lists of Mixed Types {#mixed-lists}
 

@@ -502,7 +502,7 @@ function appliedText(
   return `${sought.typeclass.name}<${[forText(ctx, sought), ...later].join(", ")}>`;
 }
 
-/** The function around `at` whose caller chooses a type parameter that `isSought`. For a field, the class. */
+/** The function around `at` whose caller chooses a type parameter that `isSought`. For a field or a getter, the class. */
 function callerOf(
   at: ts.Node,
   isSought: (param: ts.TypeParameterDeclaration) => boolean
@@ -511,11 +511,12 @@ function callerOf(
   | undefined {
   let around: ts.SignatureDeclaration | ts.ClassLikeDeclaration | undefined;
   for (let node = at; node && !ts.isSourceFile(node); node = node.parent) {
-    if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) continue;
+    // A getter has no parameters, and a setter's one is the value.
+    if (ts.isAccessor(node) || (!ts.isFunctionLike(node) && !ts.isClassLike(node))) continue;
     // A method, for a type parameter of its class.
     if (ts.isFunctionLike(node) || !around) around = node;
     const free = node.typeParameters?.find(isSought);
-    if (free) return ts.isAccessor(around) ? undefined : { around, free: free.name.text };
+    if (free) return { around, free: free.name.text };
   }
   return undefined;
 }

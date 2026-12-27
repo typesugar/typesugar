@@ -70,13 +70,19 @@ function hidesParameter(
   i: number
 ): boolean {
   const same = valueParameters(seen)[i];
-  if (!same) return true;
-  return !!(same.questionToken || same.dotDotDotToken) && !isImplicitParameter(same, checker);
+  return !same || canBeLeftOut(checker, same);
+}
+
+/** Can a call leave `param` out, with nothing to fill it in? */
+function canBeLeftOut(checker: ts.TypeChecker, param: ts.ParameterDeclaration): boolean {
+  const { questionToken, dotDotDotToken, initializer } = param;
+  return !!(questionToken || dotDotDotToken || initializer) && !isImplicitParameter(param, checker);
 }
 
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
   if (!ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return undefined;
+  if (keepsOwnType(checker, decl)) return undefined;
   const type = checker.getContextualType(decl);
   const signatures = type && checker.getNonNullableType(type).getCallSignatures();
   return type && { type, signatures: signatures!.flatMap((s) => s.getDeclaration() ?? []) };
@@ -116,14 +122,19 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const place = checker.getContextualType(value);
   if (!place || keepsOwnType(checker, value)) return;
   const type = checker.getNonNullableType(place);
-  const calls = isClass ? type.getConstructSignatures() : type.getCallSignatures();
+  const calls = (type.isUnion() ? type.types : [type]).flatMap((t) =>
+    isClass ? t.getConstructSignatures() : t.getCallSignatures()
+  );
   if (calls.length === 0) return;
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
-  const isGiven = ({ parameters }: ts.Signature): boolean =>
-    parameters.length > index || parameters.some((p) => isRest(p));
+  const isGiven = ({ parameters }: ts.Signature): boolean => {
+    const same = parameters[index]?.valueDeclaration;
+    const isLeftOut = !!same && ts.isParameter(same) && canBeLeftOut(checker, same);
+    return parameters.some(isRest) || (parameters.length > index && !isLeftOut);
+  };
   if (calls.some(isGiven)) return;
-  const args = calls[0].parameters.map(argumentName).join(", ");
+  const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");
   const text = value.getText();
   ctx
     .diagnostic(TS9018)
@@ -140,20 +151,47 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
     .emit();
 }
 
-/** Is `value` in a `satisfies` that takes nothing from its type: `const f = { g: make } satisfies Api`? */
+/**
+ * Does `value` keep its own type for all that use it? It does in a `satisfies` that has no other place around it:
+ * `const f = { g: make } satisfies Api`.
+ */
 function keepsOwnType(checker: ts.TypeChecker, value: ts.Expression): boolean {
-  let outer: ts.Node = value;
-  while (
-    ts.isParenthesizedExpression(outer.parent) ||
-    ts.isArrayLiteralExpression(outer.parent) ||
-    ts.isObjectLiteralExpression(outer.parent) ||
-    ts.isPropertyAssignment(outer.parent) ||
-    ts.isShorthandPropertyAssignment(outer.parent)
-  ) {
-    outer = outer.parent;
+  let whole: ts.Node = value;
+  let isChecked = false;
+  for (let next = holderOf(whole); next; next = holderOf(whole)) {
+    whole = next;
+    isChecked ||= ts.isSatisfiesExpression(whole);
   }
-  const { parent } = outer;
-  return ts.isSatisfiesExpression(parent) && !checker.getContextualType(parent);
+  return isChecked && !checker.getContextualType(whole as ts.Expression);
+}
+
+/** Does the operator give one of its two values, as `||` and `??` do? */
+function isEither(operator: ts.SyntaxKind): boolean {
+  return operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken;
+}
+
+/** What has the type of `node` in its own, if that is all it is: `{ a: node }`, `c ? node : b`, `() => node`. */
+function holderOf(node: ts.Node): ts.Node | undefined {
+  const { parent } = node;
+  if (ts.isReturnStatement(parent)) {
+    const around = ts.findAncestor(parent, ts.isFunctionLike);
+    return around && !around.type && !ts.isFunctionDeclaration(around) ? around : undefined;
+  }
+  const isPart =
+    ts.isParenthesizedExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ts.isSatisfiesExpression(parent) ||
+    ts.isConditionalExpression(parent) ||
+    (ts.isBinaryExpression(parent) && isEither(parent.operatorToken.kind)) ||
+    ts.isArrayLiteralExpression(parent) ||
+    ts.isSpreadElement(parent) ||
+    ts.isObjectLiteralExpression(parent) ||
+    ts.isSpreadAssignment(parent) ||
+    ts.isPropertyAssignment(parent) ||
+    ts.isShorthandPropertyAssignment(parent) ||
+    (ts.isAsExpression(parent) && ts.isConstTypeReference(parent.type)) ||
+    (ts.isArrowFunction(parent) && parent.body === node && !parent.type);
+  return isPart ? parent : undefined;
 }
 
 /** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */
