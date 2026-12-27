@@ -1,6 +1,6 @@
 /**
  * `value.f()` where `value` fits the first parameter of `f` by its members: `f` takes an `Iterable<A>`,
- * and the value is an instance of a class that can be iterated. Each was left as written, with TS2339.
+ * and the value is an instance of a class that can be iterated.
  */
 
 import { afterAll, expect, it } from "vitest";

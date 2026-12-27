@@ -1,6 +1,7 @@
 /** Which values can be passed to an extension function: what TypeScript says of the same call. */
 
-import * as ts from "typescript";
+import type * as ts from "typescript";
+import { createTestProgram } from "@typesugar/test-host";
 import { describe, expect, it } from "vitest";
 import { receiverMatchesFirstParam } from "../src/index.js";
 
@@ -22,6 +23,7 @@ declare function lookUp<K extends string, V>(self: ReadonlyMap<K, V>): V;
 declare function head<A>(self: readonly A[]): A;
 declare function byName<A extends number>(self: Record<string, A>): A;
 declare function byNumber<A extends string>(self: { [n: number]: A }): A;
+declare function bySymbol<A extends string>(self: { [key: symbol]: A }): A;
 declare function byId<A extends string>(self: { [id: \`id\${number}\`]: A }): A;
 declare function run<A extends string>(self: (n: number) => A): A;
 declare function make<A extends Id>(self: new () => A): A;
@@ -54,25 +56,22 @@ declare class OwnSecret extends Secret<string> { more: number }
 declare function reveal<A>(self: Secret<A>): A;
 interface Options<A> { fallback?: A }
 declare function orElse<A>(self: Options<A>): A;
-`;
 
-const LIB_FILES = new Map<string, ts.SourceFile | undefined>();
+declare function give<A extends string>(self: { value: A }): A;
+declare function listen<A extends string>(self: { on(f: (a: A) => void): void }): A;
+declare function merged<A>(self: { value: A; id: number }): A;
+interface P<A> { b: Q<A>; v: A }
+interface Q<A> { p: P<A> }
+declare class R { b: S; v: number }
+declare class S { p: R }
+declare function stale<A extends string, B>(self: { x: P<A> | { v: B }; y: Q<A> }): A;
+`;
 
 /** Whether `value` fits the first parameter of `name`, and whether TypeScript accepts the call. */
 function fits(name: string, value: string): { fits: boolean; compiles: boolean } {
-  const text = `${DECLARED}declare const value: ${value}; ${name}(value);`;
-  const file = ts.createSourceFile("/a.ts", text, ts.ScriptTarget.ES2022, true);
-  const options: ts.CompilerOptions = { strict: true, types: [], target: ts.ScriptTarget.ES2022 };
-  options.lib = ["lib.es2022.d.ts"];
-  const host = ts.createCompilerHost(options);
-  const program = ts.createProgram(["/a.ts"], options, {
-    ...host,
-    getSourceFile: (at, target) => {
-      if (at === file.fileName) return file;
-      if (!LIB_FILES.has(at)) LIB_FILES.set(at, host.getSourceFile(at, target));
-      return LIB_FILES.get(at);
-    },
-  });
+  const { program, sourceFile: file } = createTestProgram(
+    `${DECLARED}declare const value: ${value}; ${name}(value);`
+  );
   const checker = program.getTypeChecker();
   const { expression } = file.statements.at(-1) as ts.ExpressionStatement;
   const call = expression as ts.CallExpression;
@@ -122,6 +121,16 @@ describe("a value and the first parameter of an extension function", () => {
     ["reveal", "OwnSecret"],
     ["orElse", "{ fallback: number; more: string }"],
     ["orElse", "{ fallback: number } & Id"],
+    ["byName", "{ a: number } & { b: 1 }"],
+    ["byName", "{ [key: symbol]: number }"],
+    ["bySymbol", "{ [key: string]: string }"],
+    ["byNumber", "{ 0: string; a: number }"],
+    ["byNumber", "string"],
+    ["run", "(n: number | string) => string"],
+    ["run", "<T>(n: T) => string"],
+    ["run", "(...xs: number[]) => string"],
+    ["listen", "{ on(f: (a: string) => void): number }"],
+    ["merged", "{ value: string } & Id"],
   ])("fit: %s(%s)", (name, value) => {
     expect(fits(name, value)).toEqual({ fits: true, compiles: true });
   });
@@ -158,6 +167,15 @@ describe("a value and the first parameter of an extension function", () => {
     ["unnested", "Nest<number>"],
     ["reveal", "OpenSecret"],
     ["orElse", "Id"],
+    ["byName", "number[]"],
+    ["byName", "string"],
+    ["byName", "() => number"],
+    ["byNumber", "() => string"],
+    ["run", "(x: number, y: number) => string"],
+    ["give", "{ value?: string }"],
+    ["merged", "{ value: string } & { id: string }"],
+    // The first of the two asks about an `S` inside an `R`, which isn't a `P<string>`.
+    ["stale", "{ x: R; y: S }"],
   ])("don't fit: %s(%s)", (name, value) => {
     expect(fits(name, value)).toEqual({ fits: false, compiles: false });
   });

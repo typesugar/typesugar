@@ -42,10 +42,11 @@ describe("the result of an extension call, for every kind of type", () => {
   /**
    * The exceptions, by cause. The result of an extension call itself, with nothing after it, goes by its
    * declared type. Where that is one of these, it says nothing of the methods that the value has.
-   * Nor does a `T` that only what a method takes shows: `inferredFrom` doesn't read that.
+   * Nor does it where a method's parameter alone shows the type (`{ add(x: T): void }`), which `inferredFrom`
+   * doesn't read.
    */
   const SAYS_NOTHING =
-    /^(name|array inside|overloads)|\b(infer|conditional|mapped|indexed|phantom|Readonly|Partial|Omit|Pick|Awaited|NonNullable|Extract|ReturnType|InstanceType)\b|, method that takes$/;
+    /^(name|array inside|overloads)|\b(infer|conditional|mapped|indexed|phantom|Readonly|Partial|Omit|Pick|Awaited|NonNullable|Extract|ReturnType|InstanceType)\b|^receiver: object, method that takes$/;
   /** And a callback that calls an overloaded function goes by the first overload. */
   const isAccepted = ({ probe, kind, after, call }: Outcome): boolean =>
     (probe === "itself" && after === "" && SAYS_NOTHING.test(kind.split(" -> ").at(-1)!)) ||

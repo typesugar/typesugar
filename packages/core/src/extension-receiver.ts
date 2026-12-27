@@ -22,10 +22,10 @@ import { hasRestParameter } from "./checker-internals.js";
  * A generic signature's parameter types still mention its own type
  * parameters (`head<A>(arr: readonly A[])` has `readonly A[]`), and the
  * public checker API offers no way to infer/instantiate them, so a plain
- * `isTypeAssignableTo(number[], readonly A[])` is always false — which is why
- * every generic extension (`arr.head()`, `arr.chunk(2)`) was silently left
- * un-rewritten. For a generic signature, fall back to matching against the
- * parameter type with its type parameters erased to their constraints.
+ * `isTypeAssignableTo(number[], readonly A[])` is always false. For a generic
+ * signature, the two types are compared part by part, with its type parameters
+ * as wildcards. That can let through a value that TypeScript then refuses in
+ * the call, which is an error there.
  *
  * With `standsFor`, `receiverType` is a type that was recovered with the type
  * parameters of a call left in it (`B[]`), and the question is whether it could
@@ -136,12 +136,17 @@ export function inferredFrom(
   checker: ts.TypeChecker,
   param: ts.Type,
   arg: ts.Type,
-  depth = 0
+  depth = 0,
+  read = new Map<ts.Type, Set<ts.Type>>()
 ): Array<[parameter: ts.Type, type: ts.Type]> {
   if (depth > 8 || param === arg) return [];
   if (param.flags & ts.TypeFlags.TypeParameter) return [[param, arg]];
+  // Each method of a `Query<T>` that returns one shows the same again.
+  const readFor = read.get(param) ?? new Set<ts.Type>();
+  if (readFor.has(arg)) return [];
+  read.set(param, readFor.add(arg));
   const next = (p: ts.Type | undefined, a: ts.Type | undefined) =>
-    p && a ? inferredFrom(checker, p, a, depth + 1) : [];
+    p && a ? inferredFrom(checker, p, a, depth + 1, read) : [];
   if (param.isUnion() && arg.isUnion()) {
     // `A | undefined`, given `User | undefined`: the `A` is a `User`.
     const others = arg.types.filter((part) => !param.types.includes(part));
@@ -199,32 +204,42 @@ function propertyLike(
 
 /**
  * What `type` has by the keys of an index signature for `keyType` (`Record<string, T>`, `ArrayLike<T>`).
- * Undefined if it has no such keys. The fields of an object literal count, as they do for TypeScript.
+ * Undefined if it has no such keys. As for TypeScript, a type that is written as a list of its fields
+ * (an object literal's, for one) has them for its keys.
  */
 function typesByKey(
   checker: ts.TypeChecker,
   type: ts.Type,
   keyType: ts.Type
 ): ts.Type[] | undefined {
+  // A `Record<string, T>` has a `T` by every number too, and by every `id${number}`.
+  const isKeyOf = (key: ts.Type, all: ts.Type): boolean =>
+    checker.isTypeAssignableTo(key, all) ||
+    ((all.flags & ts.TypeFlags.String) !== 0 && (key.flags & ts.TypeFlags.Number) !== 0);
+  const infos = checker.getIndexInfosOfType(type);
+  const own = infos.filter((info) => isKeyOf(keyType, info.keyType));
+  if (own.length > 0) return own.map((info) => info.type);
+  if (!isListOfFields(type)) return undefined;
+  const isNumber = (keyType.flags & ts.TypeFlags.Number) !== 0;
+  const fields = type.getProperties().filter(({ name }) => {
+    // `[Symbol.iterator]`
+    if (name.startsWith("__@")) return false;
+    return isNumber
+      ? String(Number(name)) === name
+      : isKeyOf(checker.getStringLiteralType(name), keyType);
+  });
+  return [
+    ...infos.filter((info) => isKeyOf(info.keyType, keyType)).map((info) => info.type),
+    ...fields.map((field) => checker.getTypeOfSymbol(field)),
+  ];
+}
+
+/** An interface or a class can get more fields elsewhere, and a function isn't a list of them. */
+function isListOfFields(type: ts.Type): boolean {
+  if (type.isIntersection()) return type.types.every(isListOfFields);
   const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
   const isLiteral = ((type.symbol?.flags ?? 0) & literal) !== 0;
-  const fields = isLiteral ? type.getProperties() : [];
-  const held = [
-    ...checker.getIndexInfosOfType(type),
-    ...fields.map((field) => ({
-      keyType: checker.getStringLiteralType(field.name),
-      type: checker.getTypeOfSymbol(field),
-    })),
-  ];
-  const isString = ({ flags }: ts.Type): boolean => (flags & ts.TypeFlags.String) !== 0;
-  // A `Record<string, T>` has a `T` by every number too, and by every `id${number}`.
-  const isKey = (key: ts.Type): boolean =>
-    isString(keyType) ||
-    isString(key) ||
-    checker.isTypeAssignableTo(key, keyType) ||
-    checker.isTypeAssignableTo(keyType, key);
-  const types = held.filter((own) => isKey(own.keyType)).map((own) => own.type);
-  return types.length > 0 || isLiteral ? types : undefined;
+  return isLiteral && type.getCallSignatures().length + type.getConstructSignatures().length === 0;
 }
 
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
@@ -310,24 +325,32 @@ function matchesByParts(matching: Matching, recv: ts.Type, param: ts.Type, depth
   return matchesMembers(matching, recv, param);
 }
 
-/** The pairs of types whose members are compared for one receiver, which end a comparison that goes round. */
+/**
+ * The pairs of types whose members were compared for one receiver, so that a comparison ends, and isn't made twice.
+ * The wildcards aren't part of a pair: they are in `param`, or in `recv` where {@link matchesSignature} turns
+ * a comparison around, so a pair that has one is met in one direction only.
+ */
 class ComparedTypes {
-  private readonly answers = new Map<ts.Type, Map<ts.Type, boolean>>();
+  private readonly fitting: Array<readonly [recv: ts.Type, param: ts.Type]> = [];
+  private readonly others = new Map<ts.Type, Set<ts.Type>>();
   private readonly open: ts.Type[] = [];
 
   /** `compare()`, once for a pair. It is true for a pair that is being compared, as it is for TypeScript. */
   answer(recv: ts.Type, param: ts.Type, compare: () => boolean): boolean {
-    const forParam = this.answers.get(param) ?? new Map<ts.Type, boolean>();
-    this.answers.set(param, forParam);
-    const known = forParam.get(recv);
-    if (known !== undefined) return known;
+    if (this.fitting.some(([r, p]) => r === recv && p === param)) return true;
+    if (this.others.get(param)?.has(recv)) return false;
     // `interface Nested<A> { inner: Nested<A[]> }` goes on with new types without end.
     if (this.open.filter((type) => type.symbol === param.symbol).length > 2) return true;
-    forParam.set(recv, true);
+    const before = this.fitting.length;
+    this.fitting.push([recv, param]);
     this.open.push(param);
     const fits = compare();
     this.open.pop();
-    forParam.set(recv, fits);
+    if (!fits) {
+      // A no takes back each yes from inside, which can rest on this pair.
+      this.fitting.length = before;
+      this.others.set(param, (this.others.get(param) ?? new Set()).add(recv));
+    }
     return fits;
   }
 }
@@ -342,7 +365,8 @@ function matchesMembers(matching: Matching, recv: ts.Type, param: ts.Type): bool
   if (!(param.flags & ts.TypeFlags.Object)) return false;
   // A string has the members of `String`.
   const own = checker.getApparentType(recv);
-  if (!(own.flags & ts.TypeFlags.Object)) return false;
+  // The parts of `{ value: string } & { id: number }` can have the members between them.
+  if (!(own.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))) return false;
   const next = (r: ts.Type, p: ts.Type) => matchesErased(matching, r, p);
 
   const wanted = param.getProperties().map((property) => ({
@@ -427,9 +451,11 @@ function matchesSignature(matching: Matching, given: ts.Signature, sig: ts.Signa
     },
   };
   const takesMatch = given.getParameters().every((param, i) => {
+    // TypeScript compares the rest, a `...xs: number[]` with an `n: number` too, when it checks the call.
     if (!wanted[i] || isRest(given, i) !== isRest(sig, i)) return true;
     const [taken, passed] = [param, wanted[i]].map((p) => checker.getTypeOfSymbol(p));
-    // TypeScript compares the parameters of methods both ways.
+    // Either way: TypeScript does so for methods, and what `A extends Id` stands for can be less than any `Id`.
+    // For a function it goes one way only, which is an error at the call.
     return matchesErased(forBoth, taken, passed) || matchesErased(turned, passed, taken);
   });
   if (!takesMatch) return false;
