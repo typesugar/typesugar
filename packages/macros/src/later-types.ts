@@ -58,34 +58,74 @@ export function genericOtherFits(
     const { type, by } = asked;
     if (!type) return 1;
     if (matchHead(checker, own, type, params, new Map(bound))) return 3;
-    if (by === "written" && isComparable(checker, own, params)) return undefined;
-    return mayBe(checker, own, type) || mayBe(checker, type, own) ? 1 : undefined;
+    if (by === "summon" && isComparable(checker, own, params)) return undefined;
+    return mayGoWith(checker, own, type, bound, 1) ? 1 : undefined;
   });
   return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
 
+/** Could one of `a` and `b` serve as the other? Which way isn't known: a member gives it or takes it. */
+function mayGoWith(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  bound: Bindings,
+  depth: number
+): boolean {
+  return mayBe(checker, a, b, bound, depth) || mayBe(checker, b, a, bound, depth);
+}
+
 /**
- * Could a value of the type `given` be one of `needed`? By which members the two have: what is in
- * them only TypeScript can say.
+ * Could a value of the type `given` be one of `needed`? By which members the two have, and for a
+ * `depth` of 1 by the types of those members. `bound` says what a type parameter stands for. What
+ * a function takes and gives only TypeScript can say, and anything can stand for `void`.
  */
-function mayBe(checker: ts.TypeChecker, given: ts.Type, needed: ts.Type): boolean {
-  const { Any, Unknown, Never, Void, Instantiable, NonPrimitive } = ts.TypeFlags;
+function mayBe(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  bound: Bindings,
+  depth: number
+): boolean {
+  const known = (t: ts.Type): ts.Type => bound.get(t) ?? t;
+  const [given, needed] = [known(a), known(b)];
+  const again = (g: ts.Type, n: ts.Type): boolean => mayBe(checker, g, n, bound, depth);
+  const { Any, Unknown, Never, Void, Instantiable } = ts.TypeFlags;
   const isOpen = (t: ts.Type): boolean =>
     (t.flags & (Any | Unknown | Never | Void | Instantiable)) !== 0 || hasUnknownKeys(checker, t);
-  if (isOpen(given) || isOpen(needed)) return true;
-  if (given.isUnion()) return given.types.some((t) => mayBe(checker, t, needed));
-  if (needed.isUnion()) return needed.types.some((t) => mayBe(checker, given, t));
-  if (!isObject(given)) return checker.isTypeAssignableTo(given, needed);
-  if (needed.flags & NonPrimitive) return true;
-  const calls = (t: ts.Type): number => t.getCallSignatures().length;
+  // `A & { id: string }` has the members of what `A` stands for too.
+  const partsOf = (t: ts.Type): ts.Type[] =>
+    t.isIntersection() ? t.types.flatMap((part) => partsOf(known(part))) : [t];
+  const parts = partsOf(given);
+  if (parts.some(isOpen) || isOpen(needed)) return true;
+  if (given.isUnion()) return given.types.some((t) => again(t, needed));
+  if (needed.isUnion()) return needed.types.some((t) => again(given, t));
+  if (parts.length > 1 && parts.some((t) => again(t, needed))) return true;
+  // `string` or `object`: it has no type parameter in it.
+  if (!isObject(needed)) return checker.isTypeAssignableTo(given, needed);
+  if (isFunction(needed) && !parts.some(isFunction)) return false;
   // By its escaped name, a member can be `[Symbol.iterator]` too.
-  const names = new Set(given.getApparentProperties().map((p) => p.escapedName));
+  const own = new Map(
+    parts.flatMap((part) => part.getApparentProperties().map((p) => [p.escapedName, p]))
+  );
+  const isSame = (g: ts.Type | undefined, n: ts.Type | undefined): boolean =>
+    depth === 0 ||
+    parts.length > 1 ||
+    !g ||
+    !n ||
+    isFunction(g) ||
+    isFunction(n) ||
+    mayGoWith(checker, g, n, bound, depth - 1);
   return (
-    isObject(needed) &&
-    (calls(needed) === 0 || calls(given) > 0) &&
-    needed.getProperties().every((n) => isOptional(n) || names.has(n.escapedName))
+    isSame(given.getNumberIndexType(), needed.getNumberIndexType()) &&
+    needed.getProperties().every((n) => {
+      // `getPropertyOfType` has what every object has too, such as `toString`.
+      const g = own.get(n.escapedName) ?? checker.getPropertyOfType(given, n.name);
+      return g ? isSame(checker.getTypeOfSymbol(g), checker.getTypeOfSymbol(n)) : isOptional(n);
+    })
   );
 }
 
 const isObject = (t: ts.Type): boolean =>
   (t.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0;
+const isFunction = (t: ts.Type): boolean => t.getCallSignatures().length > 0;

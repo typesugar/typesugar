@@ -95,6 +95,22 @@ export const out = [summon<MapLike<Map<string, number>, string, number>>().get(m
       ]);
     }
   );
+  it.each([
+    "convert<Set<number>, readonly number[]>(new Set([1]))",
+    "readonlyOf(new Set([1]))",
+    "stringOf(new Set([1]))",
+  ])("serves for a wider type that is written: %s", (call) => {
+    const { out } = resultOf(`
+function readonlyOf(a: Set<number>, C: Implicit<Convert<Set<number>, readonly number[]>> = implicit()) { return C.convert(a); }
+interface Showable { toString(): string }
+function stringOf(a: Set<number>, C: Implicit<Convert<Set<number>, Showable>> = implicit()) { return C.convert(a); }
+export const out = ${call};
+export const used = [readonlyOf, stringOf];`);
+    expect(out).toEqual([1]);
+  });
+  it("and only for the type itself in summon, as nothing compares what that gives", () => {
+    expect(errorsOf("summon<Convert<Set<number>, readonly number[]>>();")).toContain("TS9001");
+  });
   it("is less specific than one for the types themselves", () => {
     const { out } =
       resultOf(`/** @impl */ const own: Convert<Set<number>, number[]> = { convert: () => [7] };
@@ -153,6 +169,8 @@ class Cat extends Dog { lives = 9; }
 class Box<A> { constructor(readonly value: A) {} }
 interface Check<A> { ok(a: A): boolean }
 interface Effect<A> { run(): A }
+class Name<A> { constructor(readonly of: A) {} }
+class Gift<A> { constructor(readonly gift: A) {} }
 /** @impl */ function boxed<A>(): Convert<Box<A>, Box<A | undefined>> { return { convert: (b) => b }; }
 /** @impl */ function pack<A>(): Convert<Map<A, A>, Box<A>> { return { convert: (m) => new Box([...m.keys()][0]) }; }
 /** @impl */ function litter<S extends Dog>(): Convert<S, S[]> { return { convert: (s) => [s] }; }
@@ -160,6 +178,9 @@ interface Effect<A> { run(): A }
 /** @impl */ function first<A>(): Convert<A[], A | undefined> { return { convert: (s) => s[0] }; }
 /** @impl */ function effect<A>(): Convert<WeakRef<Box<A>>, Effect<A>> { return null!; }
 /** @impl */ function partial<A>(): Convert<WeakSet<Box<A>>, Partial<A>> { return null!; }
+/** @impl */ function stored<A>(): Convert<WeakSet<Set<Box<A>>>, A & { id: string; at: Date }> { return null!; }
+/** @impl */ function name<A>(): Convert<Name<A>, string & { readonly __of: A }> { return null!; }
+/** @impl */ function gift<A>(): Convert<Gift<A>, A & { tag: 1 }> { return null!; }
 export const out: ${place} = convert(${from});`;
     it.each([
       ["number | undefined", "[5]"],
@@ -178,6 +199,9 @@ export const out: ${place} = convert(${from});`;
       ["Check<Dog>", "Promise.resolve(new Cat())"],
       ["Effect<void>", "new WeakRef(new Box(1))"],
       ["{ readonly name?: string }", "new WeakSet([new Box(new Dog())])"],
+      ["{ name: string; id: string }", "new WeakSet([new Set([new Box(new Dog())])])"],
+      ["string", "new Name(1)"],
+      ["Dog", "new Gift(new Cat())"],
     ])("%s from %s", (place, from) => {
       expect(allErrorsOf(main(place, from))).toBe("");
     });
@@ -235,6 +259,30 @@ export const out: ${place} = convert(${from});`;
       const { code } = resultOf(`${SEVERAL}export const out: ${place} = convert(new Set([1]));`);
       expect(code).toMatch(new RegExp(`out.* = .*\\b${used}\\(`));
     });
+    const TWO = (one: string, two: string, place: string) => `
+class From<A> { constructor(readonly value: A) {} }
+class Box<A> { constructor(readonly value: A) {} }
+/** @impl */ function one<A>(): Convert<From<A>, ${one}> { return null!; }
+/** @impl */ function two<A>(): Convert<From<A>, ${two}> { return null!; }
+export const out = (): ${place} => convert(new From(1));
+export const from = Box;`;
+    it.each([
+      ["A[]", "A[][]", "readonly number[]", "one"],
+      ["A[]", "A[][]", "readonly (number | null)[][]", "two"],
+      ["Box<A>", "Box<A[]>", "Box<number | null>", "one"],
+      ["Box<A>", "Box<A[]>", "Box<readonly number[]>", "two"],
+      ["A | null", "string", "string | undefined", "two"],
+      ["{ kind: 'one'; a: A }", "{ kind: 'two'; a: A }", "{ readonly kind: 'two' }", "two"],
+    ])("of %s and %s, for %s", (one, two, place, used) => {
+      const { code } = transformAll(files(TWO(one, two, place)));
+      expect(typecheck(code)).toEqual([]);
+      expect(code["main.ts"]).toContain(`= ${used}())`);
+    });
+    it("or an error that names both, where only a function's type tells them apart", () => {
+      expect(errorsOf(TWO("Promise<A>", "Promise<A[]>", "PromiseLike<number>"))).toContain(
+        "TS9052"
+      );
+    });
     it("and it is an error where two can be it", () => {
       expect(errorsOf(`${SEVERAL}const out: Iterable<unknown> = convert(new Set([1]));`)).toContain(
         "TS9052"
@@ -253,6 +301,13 @@ export const out = put(new Set([1]), ${from});`;
     // TypeScript makes it a set of strings and numbers for the call.
     expect(resultOf(main(`new Marked("a")`)).out).toBe(2);
     expect(allErrorsOf(main("new Date()"))).toMatch(NO_FIT);
+  });
+  it.each(["Iterable", "ArrayLike"])("takes a string for its %s", (type) => {
+    const { out } = resultOf(`/** @typeclass */ interface Put<C, V> { put(c: C, v: V): number }
+function put<C, V>(c: C, v: V, P: Implicit<Put<C, V>> = implicit()): number { return P.put(c, v); }
+/** @impl */ function parts<A>(): Put<Set<A>, ${type}<A>> { return { put: (s, v) => Array.from(v).filter((a) => s.has(a)).length }; }
+export const out = put(new Set(["a", "b"]), "abc");`);
+    expect(out).toBe(2);
   });
   it("reads a head that names its typeclass by import()", () => {
     expect(
