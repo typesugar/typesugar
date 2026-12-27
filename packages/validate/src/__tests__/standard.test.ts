@@ -5,17 +5,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
-import * as path from "node:path";
-import * as ts from "typescript";
 import { z } from "zod";
-import "../macros.js";
-import * as runtime from "../index.js";
 import { formatPath } from "../index.js";
-// @ts-ignore -- load the transformer's built pipeline directly
-import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
+import { DIR, program, run, typeErrors } from "./helpers.js";
 
-const DIR = path.resolve(__dirname, "../..");
-const FILE = path.join(DIR, "__standard.ts");
 const SOURCE = `
 import { validate } from "@typesugar/validate";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -45,43 +38,14 @@ export function formErrors(values: User) {
 }
 `;
 
-const OPTIONS: ts.CompilerOptions = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.ESNext,
-  moduleResolution: ts.ModuleResolutionKind.Bundler,
-  lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
-  strict: true,
-  skipLibCheck: true,
-  types: [],
-};
-
-/** Type errors of `FILE` with this text. */
-function typeErrors(text: string): string[] {
-  const host = ts.createCompilerHost(OPTIONS);
-  const { getSourceFile, fileExists } = host;
-  host.getSourceFile = (f, lang, ...rest) =>
-    f === FILE
-      ? ts.createSourceFile(f, text, lang, true)
-      : getSourceFile.call(host, f, lang, ...rest);
-  host.fileExists = (f) => f === FILE || fileExists.call(host, f);
-  const program = ts.createProgram([FILE], OPTIONS, host);
-  return program
-    .getSemanticDiagnostics(program.getSourceFile(FILE))
-    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-}
-
 describe("validate<T>() as a Standard Schema", () => {
   let code: string;
   let m: any;
 
   /** What a browser gets of `source`: its expansion, bundled with what it imports. */
   function bundled(source: string): string {
-    const pipeline = new TransformationPipeline(OPTIONS, [FILE], {
-      readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
-      fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-    });
     const { outputFiles } = buildSync({
-      stdin: { contents: pipeline.transform(FILE).code, resolveDir: DIR, loader: "ts" },
+      stdin: { contents: program({ source })("source").code, resolveDir: DIR, loader: "ts" },
       bundle: true,
       format: "esm",
       platform: "browser",
@@ -97,29 +61,14 @@ describe("validate<T>() as a Standard Schema", () => {
   ];
 
   beforeAll(() => {
-    const pipeline = new TransformationPipeline(OPTIONS, [FILE], {
-      readFile: (f: string) => (f === FILE ? SOURCE : ts.sys.readFile(f)),
-      fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-    });
-    const result = pipeline.transform(FILE);
-    expect(result.diagnostics.filter((d: any) => d.severity === "error")).toEqual([]);
-    code = result.code;
-    const js = ts.transpileModule(code, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-    const require = createRequire(FILE);
-    const mod = { exports: {} };
-    new Function("require", "module", "exports", js)(
-      (id: string) => (id === "@typesugar/validate" ? runtime : require(id)),
-      mod,
-      mod.exports
-    );
-    m = mod.exports;
+    const expanded = program({ app: SOURCE })("app");
+    expect(expanded.errors).toEqual([]);
+    code = expanded.code;
+    m = run(code, createRequire(import.meta.url));
   });
 
   it("has the types the libraries read, as written and as expanded", () => {
-    expect(typeErrors(SOURCE)).toEqual([]);
-    expect(typeErrors(code)).toEqual([]);
+    expect(typeErrors({ written: SOURCE, expanded: code })).toEqual([]);
   });
 
   it("is still the function it was, with the standard's property", () => {

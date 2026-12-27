@@ -60,5 +60,6 @@ export function validate(..._args: unknown[]): unknown {
 
 export * from "./types";
 export * from "./errors";
+export { formatPath } from "./path";
 export * from "./standard";
 export * from "./schema";

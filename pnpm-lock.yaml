@@ -1064,6 +1064,9 @@ importers:
       '@typesugar/transformer':
         specifier: workspace:*
         version: link:../transformer
+      esbuild:
+        specifier: ^0.20.0
+        version: 0.20.2
       hono:
         specifier: ^4
         version: 4.13.28

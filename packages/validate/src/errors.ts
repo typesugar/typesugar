@@ -1,4 +1,5 @@
-import { type ValidationError, formatPath } from "./types.js";
+import { formatPath } from "./path.js";
+import type { ValidationError } from "./types.js";
 
 /** Thrown by `assert<T>()` and `assertType<T>()`, with every problem found. */
 export class ValidationFailedError extends Error {

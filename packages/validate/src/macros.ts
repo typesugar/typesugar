@@ -31,6 +31,7 @@
  */
 
 import * as ts from "typescript";
+import { isPlainIdentifier, memberLabel } from "./path.js";
 import {
   checkAsWritten,
   defineExpressionMacro,
@@ -421,11 +422,6 @@ function lengthOf(f: ts.NodeFactory, x: ts.Expression): ts.Expression {
   return f.createPropertyAccessExpression(x, "length");
 }
 
-/** ASCII identifier test for property names (a name check, not code rewriting). */
-function isPlainIdentifier(name: string): boolean {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
-}
-
 /** `x.name` when `name` is an identifier, otherwise `x["name"]`. */
 function memberAccess(g: Gen, x: ts.Expression, name: string): ts.Expression {
   const f = g.ctx.factory;
@@ -433,10 +429,6 @@ function memberAccess(g: Gen, x: ts.Expression, name: string): ts.Expression {
   return isPlainIdentifier(name)
     ? f.createPropertyAccessExpression(r, f.createIdentifier(name))
     : f.createElementAccessExpression(r, f.createStringLiteral(name));
-}
-
-function memberLabel(name: string): string {
-  return isPlainIdentifier(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
 }
 
 /**
@@ -1464,11 +1456,12 @@ function structuralChecks(
     const propType = g.ctx.typeChecker.getTypeOfSymbolAtLocation(prop, g.callExpr);
     const acc = memberAccess(g, source, prop.name);
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+    const propPath = [...path, f.createStringLiteral(prop.name)];
     const c = checks(
       g,
       propType,
       acc,
-      [...path, f.createStringLiteral(prop.name)],
+      propPath,
       label + memberLabel(prop.name),
       mayBeAbsent(type, prop)
     );
@@ -1479,7 +1472,6 @@ function structuralChecks(
         ? [f.createIfStatement(not(f, or(f, skip)), f.createBlock(c, true))]
         : c;
     if (needsKeyTest(g, prop, propType)) {
-      const propPath = [...path, f.createStringLiteral(prop.name)];
       inner.push(
         f.createIfStatement(
           not(f, hasKey(g, source, prop.name)),
@@ -1683,7 +1675,7 @@ function checkArity(
 }
 
 /**
- * `name<T>()` is the generated function itself; `name<T>(value)` applies it
+ * `name<T>()` is `fn` itself; `name<T>(value)` applies it
  * to `value` on the spot (`(fn)(value)`), evaluating `value` exactly once. The type check and the
  * `.d.ts` read the call, whose type is a `ValidatedNel` and not the object that is one at run time.
  */
@@ -1780,15 +1772,18 @@ export const validateMacro = defineExpressionMacro({
       )
     );
     const check = withHelpers(g, arrow);
-    if (args.length > 0) return applyToArgument(ctx, check, args);
-    // The function itself can be handed to whatever takes a Standard Schema. The type is written
-    // out: inferred from the function it is `T | undefined`, as `Invalid` has `value?: undefined`.
-    const standard = f.createCallExpression(
-      ctx.ensureImport("asStandard", VALIDATE_MODULE),
-      [target.typeNode],
-      [check]
-    );
-    return applyToArgument(ctx, ctx.markPure(standard), args);
+    // Only the function that `validate<T>()` gives can be handed to what takes a Standard Schema.
+    // The type is written out: inferred from the function it is `T | undefined`, as `Invalid` has
+    // `value?: undefined`.
+    const asStandard = () =>
+      ctx.markPure(
+        f.createCallExpression(
+          ctx.ensureImport("asStandard", VALIDATE_MODULE),
+          [target.typeNode],
+          [check]
+        )
+      );
+    return applyToArgument(ctx, args.length > 0 ? check : asStandard(), args);
   },
 });
 

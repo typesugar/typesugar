@@ -73,6 +73,7 @@
     "@tanstack/form-core": "^1.33.6",
     "@typesugar/testing": "workspace:*",
     "@typesugar/transformer": "workspace:*",
+    "esbuild": "^0.20.0",
     "hono": "^4",
     "tsup": "^8.0.0",
     "unplugin-typesugar": "workspace:*",

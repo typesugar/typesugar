@@ -5,95 +5,24 @@
  * makes such a file slow); a test transforms its module and executes the
  * output against real values.
  */
-import { describe, it, expect } from "vitest";
-import * as path from "path";
+import { describe, it, expect, vi } from "vitest";
 import { inspect } from "util";
-import * as ts from "typescript";
 import { isInvalid, isValid } from "@typesugar/fp";
-import "../macros.js";
 import * as runtime from "../index.js";
-// @ts-ignore -- load the transformer's built pipeline directly
-import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
+import * as helpers from "./helpers.js";
+import { run, typeErrors, type Expanded } from "./helpers.js";
 
-const DIR = path.resolve(__dirname, "../..");
-const OPTIONS: ts.CompilerOptions = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.ESNext,
-  moduleResolution: ts.ModuleResolutionKind.Bundler,
-  strict: true,
-  skipLibCheck: true,
-  types: [],
-};
-
-interface Expanded {
-  code: string;
-  errors: string[];
-  warnings: string[];
-}
-
-/** One program over `sources` (module name -> body); returns the expansion of one module. */
-function program<K extends string>(
-  sources: Record<K, string>,
-  options: ts.CompilerOptions = {}
-): (name: K) => Expanded {
-  const files = new Map<string, string>();
-  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
-  for (const [name, body] of Object.entries<string>(sources)) {
-    files.set(
-      fileOf(name),
-      `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`
-    );
-  }
-  let pipeline: InstanceType<typeof TransformationPipeline> | undefined;
-  return (name) => {
-    pipeline ??= new TransformationPipeline({ ...OPTIONS, ...options }, [...files.keys()], {
-      readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
-      fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
-    });
-    const r = pipeline.transform(fileOf(name));
-    const messages = (severity: string) =>
-      (r.diagnostics ?? [])
-        .filter((d: any) => d.severity === severity)
-        .map((d: any) => String(d.message ?? d.messageText));
-    return { code: r.code, errors: messages("error"), warnings: messages("warning") };
-  };
-}
-
-function run(code: string): Record<string, any> {
-  const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  const req = (id: string) => {
-    if (id === "@typesugar/validate") return runtime;
-    throw new Error("unexpected require: " + id);
-  };
-  new Function("require", "module", "exports", js)(req, mod, mod.exports);
-  return mod.exports;
-}
-
-/** Type errors of generated modules, checked together in one program. */
-function typecheckOutput(codes: Record<string, string>): string[] {
-  const files = new Map(
-    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
+/** {@link helpers.program} of modules that import the macros. */
+const program: typeof helpers.program = (sources, options) =>
+  helpers.program(
+    Object.fromEntries(
+      Object.entries<string>(sources).map(([name, body]) => [
+        name,
+        `import { is, assert, assertType, validate } from "@typesugar/validate";\n${body}`,
+      ])
+    ) as typeof sources,
+    options
   );
-  const options = { ...OPTIONS, noEmit: true };
-  const host = ts.createCompilerHost(options);
-  const { getSourceFile, fileExists } = host;
-  host.getSourceFile = (f, lang, ...rest) =>
-    files.has(f)
-      ? ts.createSourceFile(f, files.get(f)!, lang, true)
-      : getSourceFile.call(host, f, lang, ...rest);
-  host.fileExists = (f) => files.has(f) || fileExists.call(host, f);
-  const p = ts.createProgram([...files.keys()], options, host);
-  return [...files.keys()].flatMap((f) => {
-    const sf = p.getSourceFile(f)!;
-    return [...p.getSyntacticDiagnostics(sf), ...p.getSemanticDiagnostics(sf)].map(
-      (d) =>
-        `${path.basename(f)} TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
-    );
-  });
-}
 
 // ---------------------------------------------------------------------------
 // What each type accepts. `is`, `validate` and `assert` must agree on every value.
@@ -758,7 +687,7 @@ describe("generated code", () => {
       "taggedUnion",
       "syntaxTree",
     ] as const;
-    expect(typecheckOutput(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
+    expect(typeErrors(Object.fromEntries(names.map((n) => [n, expand(n).code])))).toEqual([]);
   });
 
   it("uses the real globals in a file that has its own Date, Array, Error, ...", () => {
@@ -771,10 +700,7 @@ describe("generated code", () => {
   });
 
   it("emits a repeated type once, so size doesn't double at each level", () => {
-    const { code } = expand("repeated");
-    expect(code.length).toBeLessThan(20_000);
-    // The path is made only for an error, so that a deep value costs no more than its size.
-    expect(code).toMatch(/\(\) => \[\.\.\.path_\d+\(\), "b"\]/);
+    expect(expand("repeated").code.length).toBeLessThan(20_000);
     const m = build("repeated");
     let value: unknown = { x: 1 };
     let wrong: unknown = { x: "1" };
@@ -786,5 +712,22 @@ describe("generated code", () => {
     expect(m.g(wrong)).toBe(false);
     expect(m.v(value)).toEqual({ value });
     expect(m.v(wrong).error.head.path).toEqual([...Array(10).fill("b"), "x"]);
+  });
+
+  it("makes a path only for an error, so a deep value costs no more than its size", () => {
+    const { v } = build("repeated");
+    const spreads = (x: unknown): number => {
+      const spread = vi.spyOn(Array.prototype, Symbol.iterator);
+      v(x);
+      const { length } = spread.mock.calls;
+      spread.mockRestore();
+      return length;
+    };
+    const nested = (x: unknown) => {
+      for (let i = 0; i < 10; i++) x = { a: x, b: x };
+      return x;
+    };
+    expect(spreads(nested({ x: 1 }))).toBe(0);
+    expect(spreads(nested({ x: "1" }))).toBeGreaterThan(0);
   });
 });
