@@ -12,4 +12,4 @@ If a package of your workspace still has `@typesugar/std` 0.4.0, its files now g
 
 `typesugar doctor` names the macro packages that have several versions, and `typesugar doctor --verbose` lists every version that is loaded, with its folder.
 
-For macro authors, `MacroRegistry` has five new members, `loadFrom`, `copyFor`, `shareMacros`, `loadedFolders` and `filesFoundFor`, and `getLabelMacro` takes the file that the import leads to. A macro that your code registers itself, before the loader brings one with the same module and name, is kept without a conflict.
+For macro authors, `MacroRegistry` has five new members, `loadFrom`, `copyFor`, `shareMacros`, `loadedFolders` and `filesFoundFor`, and `getLabelMacro` takes the files that the import leads to. A macro that your code registers itself, before the loader brings one with the same module and name, is kept without a conflict.

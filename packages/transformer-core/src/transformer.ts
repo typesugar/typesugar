@@ -98,6 +98,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  forgetFoundFor,
 } from "./import-resolution.js";
 
 import {
@@ -310,7 +311,9 @@ class MacroTransformer {
     private ctx: MacroContextImpl,
     private verbose: boolean,
     private expansionTracker?: ExpansionTracker
-  ) {}
+  ) {
+    forgetFoundFor(ctx.sourceFile);
+  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {

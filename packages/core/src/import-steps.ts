@@ -20,22 +20,57 @@ interface Origins {
  * leads through. Then, for each `import` and `export` on the way, what the loader finds for it, which
  * decides where `paths` in a tsconfig leads TypeScript to files that nothing was loaded from.
  *
- * `from` is the file that uses `symbol`, and `member` what it reads from it: `which`, of the namespace
- * in `ns.which`.
+ * `from` is the file that uses `symbol`. `namespaces` are what it is read from, the nearest first,
+ * each with the name that is read: `ns` with `which`, in `ns.which`.
  */
 export function* filesOfImport(
   checker: ts.TypeChecker,
   from: ts.SourceFile,
   symbol: ts.Symbol,
-  member?: string
+  namespaces: Iterable<{ readonly symbol: ts.Symbol; readonly member: string }> = []
 ): Generator<string> {
   // Without the files' syntax, and enough nearly always.
   yield* filesLeadingTo(checker, symbol);
-  if (!(symbol.flags & ts.SymbolFlags.Alias)) return;
-  const steps = [...importSteps(checker, from, symbol, member)];
+  const read: { symbol: ts.Symbol; member?: string }[] = [{ symbol }];
+  for (const namespace of namespaces) {
+    yield* filesLeadingTo(checker, namespace.symbol);
+    read.unshift(namespace);
+  }
+  const imported = read.filter((one) => one.symbol.flags & ts.SymbolFlags.Alias);
+  yield* filesOfSteps(
+    imported.flatMap((one) => [...importSteps(checker, from, one.symbol, one.member)])
+  );
+}
+
+/** {@link filesOfImport}, for the `exported` symbol of the module that `import "module"` names. */
+export function* filesOfSideEffectImport(
+  checker: ts.TypeChecker,
+  specifier: ts.StringLiteral,
+  exported: ts.Symbol
+): Generator<string> {
+  yield* filesLeadingTo(checker, exported);
+  yield* filesOfSteps([
+    originsOf(checker, specifier, exported.name),
+    ...importSteps(checker, specifier.getSourceFile(), exported),
+  ]);
+}
+
+/** The files of `steps`, which are in the order that the import leads through them. */
+function* filesOfSteps(steps: readonly Origins[]): Generator<string> {
   for (const { files } of steps) yield* files;
+  /** Package → the file that the loader found for it. */
+  const installed = new Map<string, string>();
   for (const specifier of steps.flatMap((step) => step.specifiers)) {
-    yield* globalRegistry.filesFoundFor(specifier.text, specifier.getSourceFile().fileName);
+    const writtenIn = specifier.getSourceFile().fileName;
+    const found = [...globalRegistry.filesFoundFor(specifier.text, writtenIn)];
+    // A checkout may see versions of its own, that nothing loads. The installed package, for which
+    // TypeScript reads the checkout, sees those that are loaded.
+    const instead = installed.get(packageNameOfFile(writtenIn) ?? "");
+    if (instead !== undefined && !ts.isExternalModuleNameRelative(specifier.text)) {
+      found.push(...globalRegistry.filesFoundFor(specifier.text, instead));
+    }
+    for (const file of found) installed.set(packageNameOfFile(file) ?? "", file);
+    yield* found;
   }
 }
 

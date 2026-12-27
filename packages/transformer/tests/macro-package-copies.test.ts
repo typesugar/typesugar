@@ -624,7 +624,16 @@ export function mark(target: unknown, context?: unknown): void {}
 export interface Named<A> { readonly of: A }
 `
     );
-    options.paths = { [pkg]: ["./checkout/index.ts"] };
+    write(
+      "checkout/syntax.ts",
+      `/** @syntax-labels say */
+export const say = { __typesugarLabel: "say" } as const;
+`
+    );
+    options.paths = {
+      [pkg]: ["./checkout/index.ts"],
+      [`${pkg}/syntax`]: ["./checkout/syntax.ts"],
+    };
   }
 
   it("a checkout of the package that `paths` leads to: the version that the file finds", () => {
@@ -635,8 +644,8 @@ export interface Named<A> { readonly of: A }
       [workspace]: usesAll(pkg),
       [own]: usesAll(pkg),
     });
-    for (const line of written("workspace").slice(0, -1)) expect(code[workspace]).toContain(line);
-    for (const line of written("own").slice(0, -1)) expect(code[own]).toContain(line);
+    for (const line of written("workspace")) expect(code[workspace]).toContain(line);
+    for (const line of written("own")) expect(code[own]).toContain(line);
     for (const line of written("own", false).slice(0, -1)) {
       expect(code["src/user.ts"]).toContain(line);
     }
@@ -662,6 +671,77 @@ export interface Named<A> { readonly of: A }
       [own]: called(pkg),
     });
     expect(code["src/user.cts"]).toContain('called = "own"');
+  });
+
+  it.each([
+    ["by name", "{ say } from", "say"],
+    ["renamed", "{ say as tell } from", "tell"],
+    ["all at once", "", "say"],
+  ])("also a label that a project file passes on: %s", (_, names, label) => {
+    leadToCheckout();
+    const through = (passOn: string) => `/** @syntax-labels say */\n${passOn}\n`;
+    const text = `import ${names} "./through.js";\n${label}: {\n  1;\n}\nexport {};\n`;
+    const code = expand({
+      [own]: text,
+      "src/through.ts": through(`export { say } from "${pkg}/syntax";`),
+      [workspace]: text,
+      "packages/other/src/through.ts": through(`export * from "${pkg}/syntax";`),
+    });
+    expect(code[own]).toContain('saidBy = "own"');
+    expect(code[workspace]).toContain('saidBy = "workspace"');
+  });
+
+  it("a checkout of a macro package that passes on a version of its own: the installed one's", () => {
+    // `lib` passes on its nested version; `paths` leads to a checkout of it, with a third version.
+    const name = `@typesugar/fixture-lib-${count}`;
+    installVersion("checkout/node_modules", "unloaded", REGISTERS);
+    write("checkout/package.json", { name, version: "2.0.0" });
+    write("checkout/index.d.ts", `export { which } from "${pkg}";\n`);
+    write(
+      "checkout/syntax.d.ts",
+      `/** @syntax-labels say */\nexport { say } from "${pkg}/syntax";\n`
+    );
+    options.paths = {
+      [name]: ["./checkout/index.d.ts"],
+      [`${name}/syntax`]: ["./checkout/syntax.d.ts"],
+    };
+    const code = expand({
+      [own]: called(pkg),
+      [nested]: `import { which } from "${name}";
+import * as all from "${name}";
+import "${name}/syntax";
+export const called = which();
+export const inNamespace = all.which();
+say: {
+  called;
+}
+`,
+    });
+    expect(code[own]).toContain('called = "own"');
+    expect(code[nested]).toContain('called = "nested"');
+    expect(code[nested]).toContain('inNamespace = "nested"');
+    expect(code[nested]).toContain('saidBy = "nested"');
+  });
+
+  it("a package that is linked to another loaded version while a pipeline runs on", () => {
+    fs.rmSync(path.join(root, "node_modules", pkg), { recursive: true });
+    installVersion("packages/first/node_modules", "first", REGISTERS);
+    const first = "packages/first/src/first.ts";
+    const later = "packages/later/src/later.ts";
+    const tagged = `import { which, mark } from "${pkg}";
+export const called = which();
+/** @mark */
+export function Tagged(): void {}
+`;
+    for (const file of [first, workspace, later]) write(file, tagged);
+    write("tsconfig.json", { compilerOptions: COMPILER_OPTIONS, files: [first, workspace, later] });
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    const code = (file: string) => pipeline.transform(path.join(root, file)).code;
+    expect([first, workspace].map(code).join()).toContain('byTagged = "workspace"');
+    expect(code(later)).toContain('byTagged = "first"');
+    link(`packages/other/node_modules/${pkg}`, `packages/later/node_modules/${pkg}`);
+    pipeline.invalidate(path.join(root, later));
+    expect(code(later)).toContain('byTagged = "workspace"');
   });
 
   it("two namespaces that lead to one checkout, from files that find other versions", () => {

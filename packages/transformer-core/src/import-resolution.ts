@@ -762,13 +762,18 @@ function copySeenBy(
 }
 
 /**
- * What {@link filesFoundForImports} gave, as every tag asks for it. It holds until another macro is
- * loaded: what the loader once found stays, and a package that is installed later gets loaded.
+ * What {@link filesFoundForImports} gave, as every tag asks for it. It holds for one transform of the
+ * file ({@link forgetFoundFor}), and until another macro is loaded.
  */
 const foundForImports = new WeakMap<
   ts.SourceFile,
   { readonly version: number | undefined; readonly files: readonly string[] }
 >();
+
+/** Another package may be installed since the last transform of `sourceFile`. */
+export function forgetFoundFor(sourceFile: ts.SourceFile): void {
+  foundForImports.delete(sourceFile);
+}
 
 function filesFoundForImports(sourceFile: ts.SourceFile): readonly string[] {
   const { version } = globalRegistry as { version?: number };
@@ -788,17 +793,25 @@ function filesFoundForImports(sourceFile: ts.SourceFile): readonly string[] {
  * The files that say which version of a macro `symbol` is. `on` is what it is written on, as in
  * `ns.which`: the imports are those of `ns`.
  */
-function* filesSaying(
+function filesSaying(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   symbol: ts.Symbol,
   on?: ts.Expression
-): Generator<string> {
-  yield* filesOfImport(typeChecker, sourceFile, symbol);
+): Iterable<string> {
+  return filesOfImport(typeChecker, sourceFile, symbol, namespacesIn(typeChecker, symbol, on));
+}
+
+/** What `symbol` is read from in `on`, the nearest first, each with the name that is read from it. */
+function* namespacesIn(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  on: ts.Expression | undefined
+): Generator<{ symbol: ts.Symbol; member: string }> {
   let member = symbol.name;
   for (let at = on; at; ) {
-    const imported = typeChecker.getSymbolAtLocation(at);
-    if (imported) yield* filesOfImport(typeChecker, sourceFile, imported, member);
+    const namespace = typeChecker.getSymbolAtLocation(at);
+    if (namespace) yield { symbol: namespace, member };
     if (!ts.isPropertyAccessExpression(at)) return;
     member = at.name.text;
     at = at.expression;

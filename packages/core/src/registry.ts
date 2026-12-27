@@ -436,19 +436,27 @@ class MacroRegistryImpl implements MacroRegistry {
 
   copyFor<M extends MacroDefinition>(macro: M, files: Iterable<string>): M | undefined {
     if (macro.kind === "labeled-block") return macro;
-    const pkg = packageOfSpecifier(macro.module);
-    if (!this.foldersOf.has(pkg)) return macro;
-    let folder: string | undefined;
-    for (const file of files) {
-      const ofFile = packageNameOfFile(file) === pkg ? packageFolderOfFile(file) : undefined;
-      if (ofFile === undefined) continue;
-      const loaded = this.loadedFolderFor(pkg, ofFile);
-      folder = loaded ?? folder ?? ofFile;
-      if (loaded) break;
-    }
+    const folder = this.folderFor(packageOfSpecifier(macro.module), files);
     if (folder === undefined) return macro;
     const key = moduleKey(macro.kind, macro.module, macro.exportName ?? macro.name);
     return this.copyIn(this.byModule.get(key), folder) as M | undefined;
+  }
+
+  /**
+   * The folder of `pkg` that `files` lead to: the first that is loaded, else the first. Undefined when
+   * no file is one of the package's, or the loader brought no macro of it.
+   */
+  private folderFor(pkg: string, files: Iterable<string>): string | undefined {
+    if (!this.foldersOf.has(pkg)) return undefined;
+    let first: string | undefined;
+    for (const file of files) {
+      const folder = packageNameOfFile(file) === pkg ? packageFolderOfFile(file) : undefined;
+      if (folder === undefined) continue;
+      const loaded = this.loadedFolderFor(pkg, folder);
+      if (loaded !== undefined) return loaded;
+      first ??= folder;
+    }
+    return first;
   }
 
   /** The folder that the macros of `pkg` in `folder` were loaded from: itself, or one that stands for it. */
@@ -671,10 +679,13 @@ class MacroRegistryImpl implements MacroRegistry {
     return this.byBareName(name, "type") as TypeMacro | undefined;
   }
 
-  getLabelMacro(pkg: string, exportName: string, file?: string): LabelMacro | undefined {
-    const folder = file === undefined ? undefined : packageFolderOfFile(file);
-    const loaded = folder && this.loadedFolderFor(pkg, folder);
-    return this.copyIn(this.labelIdentities.get(labelKey(pkg, exportName)), loaded ?? folder);
+  getLabelMacro(
+    pkg: string,
+    exportName: string,
+    files: Iterable<string> = []
+  ): LabelMacro | undefined {
+    const copies = this.labelIdentities.get(labelKey(pkg, exportName));
+    return copies && this.copyIn(copies, this.folderFor(pkg, files));
   }
 
   getLabelMacrosForSyntaxModule(specifier: string): readonly LabelMacro[] {

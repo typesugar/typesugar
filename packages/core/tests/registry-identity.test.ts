@@ -256,9 +256,9 @@ describe("two installed versions of a package", () => {
       () => two,
       () => registry.register(second)
     );
-    expect(registry.getLabelMacro("pkg", "a", `${two}/syntax.d.ts`)).toBe(second);
+    expect(registry.getLabelMacro("pkg", "a", [`${two}/syntax.d.ts`])).toBe(second);
     expect(registry.getLabelMacro("pkg", "b")).toBe(second);
-    expect(registry.getLabelMacro("pkg", "b", `${one}/syntax.d.ts`)).toBeUndefined();
+    expect(registry.getLabelMacro("pkg", "b", [`${one}/syntax.d.ts`])).toBeUndefined();
     // Where imports don't resolve, both versions are one offer of a label.
     const file = ts.createSourceFile("/app/a.ts", `import "pkg/syntax";`, ts.ScriptTarget.Latest);
     const { bindings, problems } = computeFileLabelScope(file, undefined, registry);
@@ -277,7 +277,7 @@ describe("two installed versions of a package", () => {
     );
     expect(registry.getAll()).toEqual([own, ownLabel]);
     expect(registry.copyFor(own, [`${two}/index.d.ts`])).toBe(own);
-    expect(registry.getLabelMacro("pkg", "a", `${two}/syntax.d.ts`)).toBe(ownLabel);
+    expect(registry.getLabelMacro("pkg", "a", [`${two}/syntax.d.ts`])).toBe(ownLabel);
     expect(() => registry.register(macroOf("2"))).toThrow(/already registered/);
   });
 

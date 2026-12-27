@@ -820,10 +820,10 @@ export interface MacroRegistry {
    * macro (PEP-066 §6). Labeled-block macros and attribute macros with
    * `triggerLabels` both answer here.
    *
-   * `file` is the one of `pkg` that the import leads to: it says which version of the package is
-   * meant, where several are installed. Undefined when that version's macros aren't loaded.
+   * `files` are those that the import leads to, which say which version of the package is meant, as
+   * for {@link copyFor}. Undefined when that version's macros aren't loaded.
    */
-  getLabelMacro(pkg: string, exportName: string, file?: string): LabelMacro | undefined;
+  getLabelMacro(pkg: string, exportName: string, files?: Iterable<string>): LabelMacro | undefined;
 
   /**
    * The label macros whose `syntaxModule` is exactly `specifier`: the
