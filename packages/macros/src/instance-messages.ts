@@ -379,8 +379,9 @@ function failureText(
     case "ambiguous":
       break;
   }
-  const [whole] = instancesForWhole(ctx, sought);
-  notes.push(...forWholeNotes(ctx, sought));
+  const wholes = instancesForWhole(ctx, sought);
+  const [whole] = wholes;
+  notes.push(...wholes.map((one) => forWholeNote(ctx, one, sought.type)));
   if (isField) return { notes };
   const untagged = untaggedOnTheWay(ctx, failure);
   const type = whole && ctx.typeChecker.typeToString(whole.resolved.forType);
@@ -392,13 +393,10 @@ function failureText(
  * An instance for a union isn't one for the types in it: `either ("./lib.js") is for
  * string | number, not for string alone`.
  */
-export function forWholeNotes(ctx: MacroContext, sought: InstanceType): string[] {
+function forWholeNote(ctx: MacroContext, whole: PlacedInstance, type: ts.Type): string {
   const { typeChecker: checker } = ctx;
-  const part = checker.typeToString(sought.type);
-  return instancesForWhole(ctx, sought).map((whole) => {
-    const all = checker.typeToString(whole.resolved.forType);
-    return `${nameOf(whole)} (${placeOf(whole)}) is for ${all}, not for ${part} alone`;
-  });
+  const [all, part] = [whole.resolved.forType, type].map((t) => checker.typeToString(t));
+  return `${nameOf(whole)} (${placeOf(whole)}) is for ${all}, not for ${part} alone`;
 }
 
 /** `instance` may not have its value yet where it is used. */
@@ -659,10 +657,11 @@ export function reportNoInstance(ctx: MacroContext, at: ts.Node, none: NoInstanc
   const lacksTag = untaggedText(ctx, none.sought);
   const remedy = derivationRemedy(ctx, typeclass, derivation, none.derive);
   const instead = lacksTag.help ? undefined : none.instead;
+  const wholes = type ? instancesForWhole(ctx, { typeclass, type }) : [];
   const notes = [
     ...derivationNotes(ctx, derivation, what, attempts),
     ...(forParameter ? [forParameter] : []),
-    ...(type ? forWholeNotes(ctx, { typeclass, type }) : []),
+    ...wholes.map((whole) => forWholeNote(ctx, whole, type!)),
     ...lacksTag.notes,
     ...remedy.notes,
     ...(none.unread ?? []).map(({ exportName, forTypeString }) => {

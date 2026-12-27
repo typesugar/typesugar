@@ -967,7 +967,6 @@ export function broughtIn(
   seen.add(found);
   const { sought, instance, needs } = found;
   const rest = needs.flatMap((need) => broughtIn(ctx, need, searchWithout, found, seen));
-  if (instance.place !== 3) return rest;
   const instead = insteadOf(found, goalOf(sought.type), (without) =>
     lookUpPart(ctx, sought, searchWithout(without))
   );

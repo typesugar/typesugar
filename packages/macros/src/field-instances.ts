@@ -455,7 +455,7 @@ export function ownInstance(
 }
 
 /** One kind of value in a union of primitives, with the instance for it. */
-export interface KindCase {
+interface KindCase {
   /** What `typeof` gives for it. */
   readonly kind: PrimitiveKind;
   readonly found: Found;
@@ -553,7 +553,7 @@ export interface FieldLookup extends OwnLookup, OldField {
 
 // remove-in 0.7.0: this, with TS9054
 /** What 0.5.0 did with such a field. */
-export interface OldField {
+interface OldField {
   /** It handled it in place, whatever was in scope ({@link FieldUse.isNew}). */
   readonly isNew?: boolean;
   /** A copy: it made it with an instance for a similar type too, or in place if there was none. */
@@ -671,7 +671,7 @@ export function fieldFailure(failure: Failure): FieldFailure {
 }
 
 // ============================================================================
-// Lookups of other types by the derives that use no generic instances yet
+// Lookups of other types by the derives other than `Eq` and `Clone`
 // ============================================================================
 
 /** Is `resolved` for `t` itself, or only for a type with the same fields? */
