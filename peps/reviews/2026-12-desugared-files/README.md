@@ -109,7 +109,8 @@ A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` 
 
 - TS9001 comes with a TS2345 where the instance is missing.
 - `check --check=expanded` says "Parameter 'a' implicitly has an 'any' type" for a JavaScript file.
-- `lib.labelOf`, through `import * as lib`, got a specialized copy of the function, and `labelOf` in the same file the shared one. So the two weren't the same function.
+- Two uses weren't the same function where typesugar had specialized the call in one: `labelOf` beside `lib.labelOf` (`import * as lib`), or a function of the file itself.
+- A shared function for places with different results, `first<A>(a: A): A` for numbers and for strings, takes and gives `string | number`. It runs, but `check --check=expanded` has two false TS2322.
 - An imported `let` is read when it is called. JavaScript reads it where it is used.
 
 **Time** to look for such uses in every file of a package, with no file left out:
