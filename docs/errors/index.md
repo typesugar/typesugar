@@ -126,6 +126,7 @@ compiler.
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 | [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
+| [TS9708](./TS9708.md) | Warning | `'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros` |
 
 ## Internal
 

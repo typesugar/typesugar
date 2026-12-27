@@ -66,7 +66,7 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
-  hasImplicitParameters,
+  programHasImplicits,
   untypedInitializer,
   builtOn,
   isMethodCall,
@@ -523,7 +523,7 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  if (!hasImplicitParameters(ctx)) return;
+  if (!programHasImplicits(ctx)) return;
   const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
