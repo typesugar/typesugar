@@ -280,6 +280,7 @@ export {
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
+  pathsTo,
   jsValueToExpression,
   numberToExpression,
   bigintToExpression,

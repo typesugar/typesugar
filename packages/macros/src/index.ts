@@ -184,12 +184,19 @@ export {
   operatorActivation,
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
-export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
-  hasImplicitDefaults,
+  implicitPackage,
+  isImplicitDefault,
+  isImplicitParameter,
+  lacksImplicitType,
+} from "./implicit-names.js";
+export { type FillableCall, implicitLeft, valueParameters } from "./implicit-params.js";
+export {
   mayRunImplicit,
+  programHasImplicits,
   reportUnfilledDefaults,
 } from "./unfilled-implicits.js";
+export { isTypeReference } from "./type-arguments.js";
 export {
   summonAllMacro,
   hasImplicitParams,
@@ -558,6 +565,7 @@ export {
   // Extension registration stubs (deprecated, use @extension instead)
   // Implicit parameter resolution stub
   implicit,
+  type Implicit,
   // Comptime stub
   comptime,
   // Derive stub
