@@ -605,6 +605,43 @@ export function implicitRequests(
     };
     return !!(actual.flags & Never) || !from.some(hasUnknown);
   };
+  /**
+   * The type that the arguments themselves have for `parameter`, where `actual` is another one because
+   * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
+   * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
+   * `Round`). That matters for the first type, which finds the instance, also where it is a `T[]`.
+   */
+  const ownType = (wanted: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || callExpr.typeArguments) return undefined;
+    if (!isFirst && !own.includes(wanted)) return undefined;
+    const types = own.includes(wanted) ? typesFor(wanted) : typesOfWhole(wanted, actual);
+    if (types.includes(actual)) return undefined;
+    return (
+      sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
+    );
+  };
+  /** What the arguments have in the places of `parameter`. */
+  const typesFor = (parameter: ts.Type): ts.Type[] => {
+    const types: ts.Type[] = [];
+    for (const { declared, arg } of evidence(parameter).from) {
+      matchTypeParameters(checker, declared, checker.getTypeAtLocation(arg), (p, type, taken) => {
+        if (p === parameter && type && !taken) types.push(type);
+      });
+    }
+    return types;
+  };
+  /** The types of the arguments for `wanted` itself, such as `T[]`, that are an array as `actual` is. */
+  const typesOfWhole = (wanted: ts.Type, actual: ts.Type): ts.Type[] => {
+    const args = new Set<ts.Expression>();
+    matchTypeParameters(checker, wanted, undefined, (p) => {
+      if (!own.includes(p)) return;
+      evidence(p).from.forEach(({ declared, arg }) => declared === wanted && args.add(arg));
+    });
+    const targetOf = (type: ts.Type) => (isTypeReference(type) ? type.target : undefined);
+    const target = targetOf(actual);
+    const types = [...args].map((arg) => checker.getTypeAtLocation(arg));
+    return target ? types.filter((type) => targetOf(type) === target) : [];
+  };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
     const node = typeclassNodeOf(params[index], checker);
@@ -631,7 +668,9 @@ export function implicitRequests(
         const empty = said.empty && (fromEmpty || mentions(checker, type, Any | Unknown | Never));
         return { type, ...said, empty, fromEmpty };
       };
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) return wants(actual);
+      if (actual && !(actual.flags & ts.TypeFlags.Any)) {
+        return wants(ownType(parameter, actual, n === 0) ?? actual);
+      }
       const given = explicit(parameter) ?? bound().get(parameter);
       if (given) return wants(given);
       // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
@@ -676,6 +715,33 @@ export function implicitRequests(
       type && { typeclass, wanted: [{ ...first, type }, ...rest], declared, target, passed, given }
     );
   };
+}
+
+/** The one of `types` that is as good as `actual`: each can be passed for the other. */
+function sameShape(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  return types.find(
+    (type) => checker.isTypeAssignableTo(type, actual) && checker.isTypeAssignableTo(actual, type)
+  );
+}
+
+/** What `types`, those of a call's arguments, are together, if `actual` is more than that. */
+function narrower(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  const { Any, Unknown, Never } = ts.TypeFlags;
+  // An empty `[]` gets its type from the rest of the call.
+  if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
+  const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
+  const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
+  // Where they don't go together, TypeScript takes the first, and refuses the others.
+  const widest = bases.find((type) => bases.every((other) => goes(other, type))) ?? bases[0];
+  return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 
 /** Is `arg` a new collection (`new Set()`), whose `unknown` is for want of a value? */
@@ -902,14 +968,16 @@ function instanceFor(
   try {
     const types = typesToTry(ctx.typeChecker, wanted[0]);
     // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
-    const isRefused =
-      decidingArguments(callExpr).length > 0 ? isRefusedCall(ctx.typeChecker, callExpr) : undefined;
-    const find = isRefused === false ? findDeciding : findForArguments;
+    const isInCall = decidingArguments(callExpr).length > 0;
+    const isRefused = isInCall && isRefusedCall(ctx.typeChecker, callExpr);
+    const find = isInCall && !isRefused ? findDeciding : findForArguments;
     const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     if (result.ambiguous) return undefined;
-    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types)) return undefined;
     const { found } = result;
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types, !!found)) {
+      return undefined;
+    }
     if (found && rest.length > 0) {
       reportUnknownResult(ctx, { call: callExpr, param, request, found });
     }
@@ -1157,7 +1225,10 @@ export function transformImplicitsCall(
   for (let i = providedArgs; i <= lastFilledIn; i++) {
     const given = written?.[i];
     if (!isFilledIn[i]) {
-      if (!written && isRequiredArgument(params[i], ctx.typeChecker)) return undefined;
+      const symbol = resolvedSig?.getParameters()[i];
+      if (!written && isRequiredArgument(ctx.typeChecker, callExpr, params[i], symbol)) {
+        return undefined;
+      }
       // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
       newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
