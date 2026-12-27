@@ -432,7 +432,7 @@ function isNothing(node: ts.TypeNode): boolean {
 }
 
 /** One type, though a literal of an enum or a `const` can have a fresh and a regular object. */
-function isSameLiteral(a: ts.Type, b: ts.Type): boolean {
+export function isSameLiteral(a: ts.Type, b: ts.Type): boolean {
   const regular = (t: ts.Type) => (t as Partial<ts.FreshableType>).regularType ?? t;
   return regular(a) === regular(b);
 }

@@ -14,7 +14,7 @@ Do-notation whose binds hold different types passes `typesugar check` and `types
 
 A name that an enclosing block binds is no longer taken for an outer variable of that name. In `seq: { t << load(); u << (seq: { v << t.inner; } yield: v); }`, the inner block called the instance for the type of the outer `t.inner`, when there was one. It now goes by what `t` is bound with, so `v << t` works too. Where that can't be told, the output is as it was, with a warning. Where the inner value's own type has no instance, such as a subclass of `Promise` or a `readonly` array, the block is now the error TS9225, as it already was without the outer variable: declare the value as the type that has one.
 
-The same goes for `= implicit()`: `show(t)` in `seq: { t << users; }` took the instance for the type of an outer `t`, and `check` passed when TypeScript accepts one type for the other. Such a call also gets no specialized copy, as the copy would have the outer variable's type.
+The same goes for `= implicit()`: `show(t)` in `seq: { t << users; }` took the instance for the type of an outer `t`, and `check` passed when TypeScript accepts one type for the other. It now takes the one for the type of the bound `t`, or, where that can't be told, the same as before with a warning. Where the bound value's own type has no instance, the call is the error TS9001: an `Admin` with only a `Show<User>` in scope, as for any variable of that type. Such a call gets no specialized copy where the copy would have the outer variable's type.
 
 Of a type with two type arguments, such as `Result<A, E>`, a bound name now has the type that the value's own `map` passes. In a function with a `Show<A>` and a `Show<E>` parameter, `= implicit()` takes `Show<A>` for it, where it took neither.
 

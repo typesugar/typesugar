@@ -534,7 +534,7 @@ function implicitRequests(
     });
     return found;
   };
-  /** The two of {@link evidence} together, for `type`. */
+  /** `by` and `empty` of {@link evidence}, for all the type parameters in `type`. */
   const evidenceFor = (type: ts.Type): Pick<WantedArgument, "by" | "empty"> => {
     if (callExpr.typeArguments) return { by: "call" };
     const found = evidenceIn(type);
@@ -574,7 +574,7 @@ function implicitRequests(
     const types: { readonly type: ts.Type | undefined; readonly isOuter: boolean }[] = [];
     for (const { declared, arg } of evidence(parameter).from) {
       bindings().match(declared, arg, (p, type, taken, isOuter = false) => {
-        // What a callback takes is up to the call.
+        // What a callback takes was inferred from the outer variable, and proves nothing.
         if (p !== parameter || (taken && isOuter)) return;
         if (saysOfType(checker, type, taken) === "nothing") return;
         types.push({ type: type ?? undefined, isOuter });

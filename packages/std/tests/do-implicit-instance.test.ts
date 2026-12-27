@@ -190,6 +190,13 @@ declare function same<X>(x: X): X;
     ["an outer variable", "one(named)", "one(named, showNamed)", []],
     ["a call whose type isn't known", "one(same(t))", "one(same(t), showNamed)", [HIDDEN]],
     ["a list, for a list", "list([t])", "list([t], showNames)", [HIDDEN]],
+    ["a value given through call", "one.call(0, t)", "one.call(0, t, showUser)", []],
+    [
+      "a call whose type isn't known, through call",
+      "one.call(0, same(t))",
+      "one.call(0, same(t), showNamed)",
+      [HIDDEN],
+    ],
   ])("%s, where the binding hides a variable of another type", (_what, call, expected, said) => {
     const { code, diagnostics } = transformShared(`${NAMED}
 declare const t: Named;
@@ -217,6 +224,18 @@ const f = (t: ${outer}) => { return seq: { t << xs; } yield: { ${call} }; };
 `);
     expect(diagnostics.map((d) => d.message)).toEqual(said);
     expect(code).toContain(expected);
+  });
+
+  it("only a copy that would have the hidden variable's type isn't made", () => {
+    const { code } = transformShared(`${NO_ANY}
+/** @impl Show<string> */
+const showString: Show<string> = { show: (a) => "str:" + a };
+function label(n: number, s: string, S: Show<string> = implicit()): string { return S.show(s) + n; }
+declare const t: object;
+declare const xs: string[];
+const r = seq: { t << xs; } yield: { label(1, t) + one(t) };
+`);
+    expect(code).toMatch(/__typesugar___label\w*\(1, t\) \+ one\(t, showString\)/);
   });
 
   it("a property whose type is literals, where the binding hides a variable of another type", () => {
