@@ -79,19 +79,11 @@ export function takesDecidingInstance(
   );
 }
 
-/** An instance that is in the call: is it still the one for its arguments, or have these changed since? */
-export type InCall = "kept" | "old" | undefined;
-
 /**
- * One for each parameter after the arguments of `call`, up to the last that has one. Undefined if an
- * `old` one has to be out of the call to be asked for again: what TypeScript has for its first type may
- * be from the instance itself.
+ * One for each parameter after the arguments of `call`, up to the last that has one. `call` has none in it
+ * yet: what TypeScript then has for a type could be from the instance itself.
  */
-export function decidingInstances(
-  ctx: MacroContext,
-  call: FillableCall,
-  inCall: (index: number) => InCall
-): readonly (Deciding | "kept")[] | undefined {
+export function decidingInstances(ctx: MacroContext, call: FillableCall): readonly Deciding[] {
   const checker = ctx.typeChecker;
   const signature = checker.getResolvedSignature(call);
   const decl = signature?.getDeclaration() as ts.SignatureDeclaration | undefined;
@@ -101,15 +93,10 @@ export function decidingInstances(
   if (!exact) return [];
   const requestFor = implicitRequests(ctx, call, decl, args, signature);
   const rest = valueParameters(decl).slice(count);
-  let isSure = true;
-  const found = rest.map((param, i): Deciding | "kept" => {
-    if (inCall(i) === "kept") return "kept";
+  const found = rest.map((param, i): Deciding => {
     const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
-    if (!request) return undefined;
-    if (inCall(i) === "old" && !request.isOwn()) isSure = false;
-    return decidingInstance(ctx, call, decl, request);
+    return request && decidingInstance(ctx, call, decl, request);
   });
-  if (!isSure) return undefined;
   while (found.length > 0 && !found[found.length - 1]) found.pop();
   const symbols = signature!.getParameters().slice(count);
   const forgets = found.some((_, i) => isRequiredArgument(checker, call, rest[i], symbols[i]));
@@ -191,8 +178,8 @@ function typeArguments(
 }
 
 /**
- * What `request` wants, without what it only has from an instance that is in the call. A type that
- * the arguments don't say is the one that the place of the call has, or a default; else it is open.
+ * What `request` wants, by what is known without an instance. A type that the arguments don't say is
+ * the one that the place of the call has, or a default; else it is open.
  */
 function knownWithout(
   checker: ts.TypeChecker,

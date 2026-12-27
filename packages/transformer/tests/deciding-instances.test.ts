@@ -410,10 +410,19 @@ function pick<T, R>(c: T[], x: T, F: First<T[], R> = implicit()): R { return F.f
 function firstTwo<T, R>(c: T[], d: T[], F: First<T[], R> = implicit()): R { return F.first([...d, ...c]); }
 function first<C, R>(c: C, F: First<C, R> = implicit()): R { return F.first(c); }
 function headOf<T, R>(c: T[], F: First<T[], R> = implicit()): R { return F.first(c); }
+function pickMap<T, R, O>(c: T[], x: T, f: (r: R) => O, F: First<T[], R> = implicit()): O { return f(F.first([x, ...c])); }
+function pickBy<T, R>(c: T[], x: T, o: { by(r: R): unknown }, F: First<T[], R> = implicit()): R { return F.first([x, ...c]); }
 function pushR<T, A>(c: readonly T[], a: A, S: Sink<readonly T[], A> = implicit()): void { S.add(c, a); }
+/** @impl */ function roFirst<A>(): First<readonly A[], A> { return { first: (c) => c[0] }; }
+function mapR<T, A, B>(c: readonly T[], f: (a: A) => B, F: First<readonly T[], A> = implicit()): B { return f(F.first(c)); }
+function pickR<T, R>(c: T[], x: T, F: First<readonly T[], R> = implicit()): R { return F.first([x, ...c]); }
+class Held<A> { constructor(readonly v: A) {} }
+/** @impl */ const ofNumber: First<Held<{ v: number }>, "number"> = { first: () => "number" };
+/** @impl */ function ofAny<A>(): First<Held<A>, "any"> { return { first: () => "any" }; }
 class My<T> extends Array<T> { z = 1 }
 declare const wide: string | number, animal: Animal, dog: Dog, pair: [Set<number>, string];
-export const usedToo = [arrFirst, roSink, pick, firstTwo, first, headOf, pushR, My, wide, animal, dog, pair];
+export const usedToo = [arrFirst, roSink, pick, pickMap, pickBy, firstTwo, first, headOf, pushR, My, wide, animal, dog, pair];
+export const usedAlso = [roFirst, mapR, pickR, ofNumber, ofAny];
 `;
     it.each([
       ["const n: number = pick([1], null); n;", "Type 'number | null' is not assignable"],
@@ -439,6 +448,27 @@ export const usedToo = [arrFirst, roSink, pick, firstTwo, first, headOf, pushR, 
       "const r: { a: number } = first([{ a: 1, b: 2 }]); r;",
       "const r: { a: number } = headOf([{ a: 1, b: 2 }]); r;",
       "const r: { a: number } | string = first([{ a: 1, b: 2 }]); r;",
+      // What a callback is given is from the instance.
+      "const xs: number[] = [1]; mapR(xs, (a) => a.toFixed()).length; mapR([[1]], ([a]) => a.toFixed()).length;",
+      "mapR([[1]], (a) => pick(a, a[0])).toFixed(); mapR([[[1]]], (a) => mapR(a, (b) => pick(b, first(b)))).toFixed();",
+      "pickMap([1], 2, (r) => r.toFixed()).length; pickMap([1], 2, (r) => ({ r })).r.toFixed();",
+      "pickMap([1], 2, (r) => [r].map((n) => n.toFixed()))[0].length;",
+      "pickBy([1], 2, { by: (r) => r.toFixed() }).toFixed(); pickBy([1], 2, { by(r) { return r.toFixed(); } });",
+      // The instance of one call decides what another is given.
+      "pick(first(pickR([[[1]]], [[1]])), pickR(first([[1]]), first([1]))).toFixed();",
+      "const a = pick([1], 2), b = pick([a], a), c = pick([b], a), d = pick([c], b), e = pick([d], c); pick([d], e).toFixed();",
+      "pick([first([1])], first([first([[1]])[0]])).toFixed(); pick([1], pick([1], pick([1], pick([1], 1)))).toFixed();",
+      "const cfg = { v: first([1]) }; interface Row { v: typeof cfg.v } declare const held: Held<Row>; const r: 'number' = first(held); r;",
+      "const cfg = { v: first([1]) }; type Row = typeof cfg; const make = (): Held<Row> => new Held(cfg); const r: 'number' = first(make()); r;",
+      "class Row { v = first([1]) } const r: 'number' = first(new Held(new Row())); r;",
+      "function row() { return { v: first([1]) }; } const r: 'number' = first(new Held(row())); r;",
+      "const o = first([{ pick, first }]); o.pick([1], 2).toFixed(); pick([o.first([1])], 1).toFixed();",
+      "let late; late = first([1]); pick([late], late).toFixed(); const all = []; all.push(first([1])); pick(all, 1).toFixed();",
+      "const back = (n: number): number => pick([n], first([forth(n)])), forth = (n: number) => n > 3 ? first([n]) : back(n + 1); back(1).toFixed();",
+      "for (const v of [first([1])]) { const { w } = { w: { v } }; const r: 'number' = first(new Held(w)); r; }",
+      "const got = first([1]); pickMap([got], got, (r) => r.toFixed() + got.toFixed()).length;",
+      "const box = { got: first([1]) }; class Has { it = box.got; two() { return pick([this.it], box.got).toFixed(); } } new Has();",
+      "const got = first([1]); interface Row extends Array<typeof got> {} declare const row: Row; pick(row, 2).toFixed(); headOf(row).toFixed();",
     ])("isn't one: %s", (code) => {
       expect(errorsOf(PICKS + code)).toEqual([]);
     });

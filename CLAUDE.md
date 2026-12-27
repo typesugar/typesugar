@@ -140,7 +140,8 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   same reason it adds the instance that says a type which nothing else in a call does:
   `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). That is chosen
   while the call has no instance in it (`deciding-instances.ts`), as one in it says something of
-  the call's types too, and again when an argument has another type by then. Where TypeScript makes
+  the call's types too, and only once nothing that its types rest on is still open
+  (`open-calls.ts`: `const n = first(xs); pick([n], 1)` asks for `pick` last). Where TypeScript makes
   another one of a generic instance than the call asks for, its types are written too:
   `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
