@@ -30,7 +30,6 @@ import {
   chooseExtensionMatch,
   findImportedExtensionMatches,
   inactiveExtensionImportTags,
-  objectWritingMember,
   type ExtensionImportEnv,
 } from "@typesugar/macros";
 
@@ -954,6 +953,27 @@ function macroOfExportedObject(
     if (found) return macroOf(found);
   }
   return undefined;
+}
+
+/**
+ * The variable that `member` is written at: in its value, or in its type in a
+ * `.d.ts`. None when it is also written elsewhere, as for `flag ? config : own`.
+ */
+function objectWritingMember(
+  typeChecker: ts.TypeChecker,
+  member: ts.Symbol
+): ts.Symbol | undefined {
+  const [variable, ...others] = new Set((member.getDeclarations() ?? []).map(variableWriting));
+  return variable && others.length === 0
+    ? typeChecker.getSymbolAtLocation(variable.name)
+    : undefined;
+}
+
+function variableWriting({ parent: owner }: ts.Declaration): ts.VariableDeclaration | undefined {
+  if (!ts.isObjectLiteralExpression(owner) && !ts.isTypeLiteralNode(owner)) return undefined;
+  let { parent } = owner;
+  while (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) parent = parent.parent;
+  return ts.isVariableDeclaration(parent) ? parent : undefined;
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */

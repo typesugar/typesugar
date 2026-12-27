@@ -19,7 +19,7 @@ import {
   getTypeclassesDeclaringMethod,
   getMethodCandidates,
   getOpMapForTypeclass,
-  hasOwnMethod,
+  hasOwnMember,
   derivedTypeclassesOf,
   type ResolvedInstance,
   type MethodCall,
@@ -210,7 +210,7 @@ export function tryResolveTypeclassMethod(
   // Mirrors the equivalent guard in `tryRewriteExtensionMethod`; recomputed
   // here rather than shared because this function runs as an independent
   // sibling dispatcher, not nested inside that one.
-  const existingProp = hasMember(ctx, receiverType, methodName);
+  const existingProp = hasOwnMember(ctx.typeChecker, receiverType, methodName);
   let forceRewrite = false;
   if (existingProp) {
     const potentialExt = resolveExtensionFromImports(node, methodName, receiverType);
@@ -341,11 +341,6 @@ export function tryResolveTypeclassMethod(
   return preserveSourceMap(rewritten, node);
 }
 
-/** Has `type` a member `name`, or an index signature that gives a method for it? */
-function hasMember(ctx: MacroContextImpl, type: ts.Type, name: string): boolean {
-  return type.getProperty(name) !== undefined || hasOwnMethod(ctx.typeChecker, type, name);
-}
-
 /**
  * The type a typeclass method-sugar call (`p.clone()`) will have after its
  * rewrite, for a call the checker typed as an error: when exactly one
@@ -368,7 +363,7 @@ export function rewrittenSugarCall(
 ): RewrittenCall | undefined {
   const methodName = call.expression.name.text;
   const receiver = call.expression.expression;
-  if (hasMember(ctx, receiverType, methodName)) return undefined;
+  if (hasOwnMember(ctx.typeChecker, receiverType, methodName)) return undefined;
 
   const candidates = activatedCandidates(ctx, methodName);
   if (candidates.length === 0) return undefined;

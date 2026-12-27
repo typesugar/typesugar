@@ -28,13 +28,16 @@ import {
   type MacroContext,
   linkedType,
 } from "@typesugar/core";
-import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
+import {
+  findImportedExtensionMatches,
+  findLocalExtensionMatches,
+  hasOwnMember,
+} from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
 import { operatorRewriteKind } from "./operator-chain-types.js";
 import { isMadeWithSugar } from "./sugared-types.js";
-import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
-import { getMethodCandidates } from "./typeclass-index.js";
+import { operatorActivation } from "./syntax-activation.js";
 
 /** What {@link rewrittenSyntax} asks about a body: the checker, and the program its types are from. */
 export interface RewriteCheckHost extends Pick<MacroContext, "typeChecker" | "program"> {
@@ -186,9 +189,9 @@ function failed(_node: ts.Node, message: string): never {
 /**
  * Is `callee` a macro: a name (or a namespace's member) that the file imports,
  * under its own name or another, from a macro's package, or a member of such an
- * export (`config.when`)? Without `host.isMacro`: one that stands for an export
- * named like a registered expression or tagged-template macro, and is not
- * declared in the project. A false positive only costs an inlining.
+ * export (`config.when`)? Without `host.isMacro`: one that is not declared in
+ * the project, and has the name of a registered expression or tagged-template
+ * macro, or of the member that one is. A false positive only costs an inlining.
  */
 function isMacro(
   host: RewriteCheckHost,
@@ -202,66 +205,19 @@ function isMacro(
   if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
   if (host.isMacro) return host.isMacro(callee, name.text);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-    return importedNames(checker, symbol).some(isMacroName);
+    const seen = new Set<ts.Symbol>();
+    for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
+      if (isMacroName(s.name)) return true;
+      seen.add(s);
+      s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
+    }
+    return false;
   }
-  if (
-    isMacroName(name.text) &&
-    (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
-    (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
-  ) {
-    return true;
-  }
-  return ts.isPropertyAccessExpression(callee) && isMacroOfObject(checker, callee, symbol);
-}
-
-/** Is `access` a macro that is a member of an exported object, `config.when`, by the names of both? */
-function isMacroOfObject(
-  checker: ts.TypeChecker,
-  { expression, name }: ts.PropertyAccessExpression,
-  member: ts.Symbol | undefined
-): boolean {
-  // Before anything is asked: this is for every method that a body calls.
-  if (!globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`))) return false;
-  const isMemberOf = (object: string) => isMacroName(`${object}.${name.text}`);
-  const writtenIn = member && objectWritingMember(checker, member);
-  if (writtenIn && isMemberOf(writtenIn.name)) return true;
-  const object = ts.isIdentifier(expression) ? checker.getSymbolAtLocation(expression) : undefined;
-  return (
-    object !== undefined &&
-    (object.flags & ts.SymbolFlags.Alias) !== 0 &&
-    importedNames(checker, object).some(isMemberOf)
-  );
-}
-
-/** The names of what `binding` imports: in this file, and at each step to its declaration. */
-function importedNames(checker: ts.TypeChecker, binding: ts.Symbol): string[] {
-  const steps = new Set<ts.Symbol>();
-  for (let s: ts.Symbol | undefined = binding; s && !steps.has(s); ) {
-    steps.add(s);
-    s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
-  }
-  return [...steps].map((s) => s.name);
-}
-
-/**
- * The variable that `member` is written at: in its value, or in its type in a
- * `.d.ts`. None when it is also written elsewhere, as for `flag ? config : own`.
- */
-export function objectWritingMember(
-  typeChecker: ts.TypeChecker,
-  member: ts.Symbol
-): ts.Symbol | undefined {
-  const [variable, ...others] = new Set((member.getDeclarations() ?? []).map(variableWriting));
-  return variable && others.length === 0
-    ? typeChecker.getSymbolAtLocation(variable.name)
-    : undefined;
-}
-
-function variableWriting({ parent: owner }: ts.Declaration): ts.VariableDeclaration | undefined {
-  if (!ts.isObjectLiteralExpression(owner) && !ts.isTypeLiteralNode(owner)) return undefined;
-  let { parent } = owner;
-  while (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) parent = parent.parent;
-  return ts.isVariableDeclaration(parent) ? parent : undefined;
+  const declarations = symbol?.getDeclarations() ?? [];
+  if (!declarations.every((d) => d.getSourceFile().isDeclarationFile)) return false;
+  return ts.isIdentifier(callee) || isNamespace(checker, callee.expression)
+    ? isMacroName(name.text)
+    : globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */
@@ -326,13 +282,6 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return true;
   }
 
-  const apparent = checker.getApparentType(receiver);
-  if (checker.getPropertyOfType(apparent, name)) return false;
-  if (checker.getIndexInfoOfType(apparent, ts.IndexKind.String)) {
-    // `handlers.save()` on a Record calls an entry, unless a typeclass
-    // whose method syntax the file activates has a method of that name.
-    const activated = program && activatedMethodTypeclasses(program, sourceFile);
-    return !!activated && getMethodCandidates(program, activated, name).length > 0;
-  }
+  if (hasOwnMember(checker, receiver, name)) return false;
   return !checker.getSymbolAtLocation(access.name);
 }

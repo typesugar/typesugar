@@ -40,6 +40,7 @@ import {
   reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
+  hasOwnMember,
   hasOwnMethod,
   isBuiltInMethod,
   isExtendFallbackCall,
@@ -779,7 +780,7 @@ function hasMethod(
     ts.TypeFlags.Instantiable;
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
-    if (apparent.getProperty(methodName) || hasOwnMethod(checker, part, methodName)) return "yes";
+    if (hasOwnMember(checker, part, methodName)) return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&

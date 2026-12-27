@@ -36,10 +36,12 @@ describe.each([
     "{ [name: string]: ((n: number) => number) | undefined }",
     "Record<string, ((n: number) => number) | ((n: 1) => string)>",
     "Record<`${string}me`, (n: number) => number>",
-    "Record<string, any>",
+    "Record<string, Function>",
+    "Record<string, any> & { same(n: number): number }",
     "Record<string, (n: number) => number> | { same(n: number): number }",
     "Readonly<Record<string, (n: number) => number>> & { tag: 1 }",
     "{ same: any }",
+    "{ same: Function }",
   ])("stays out of the way of %s", (type) => {
     expect(call(type, provider)).toBe("ops.same(1);");
   });
@@ -47,6 +49,8 @@ describe.each([
   it.each([
     "Record<string, number>",
     "Record<string, unknown>",
+    "Record<string, any>",
+    "{ id: number; [more: string]: any }",
     "Record<`on${string}`, (n: number) => number>",
     "Record<number, (n: number) => number>",
     "((n: number) => number)[]",

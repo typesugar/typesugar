@@ -32,7 +32,6 @@ export const configWhenMacro = defineExpressionMacro({
     ),
 });
 
-// It never ran: the decorator was left in the output, where it does nothing.
 export const configWhenAttribute = defineRetiredDecorator({
   name: "config.when",
   module: "@typesugar/core",

@@ -148,6 +148,28 @@ export class Account { constructor(public balance: number) {} take(n: number) { 
     );
   });
 
+  it("derives the instance, with the error that says to write the tag", () => {
+    const of = (written: string, binding: string) => {
+      const t = transformAll({
+        "main.ts": `import { summon } from "typesugar";
+import { Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+${binding}
+@${written}(Eq)
+export class P { constructor(public x: number) {} }
+export const same = [summon<Eq<P>>().equals(new P(1), new P(1)), new P(1) === new P(1)];
+`,
+      });
+      expect(t.diagnostics["main.ts"]).toEqual([
+        expect.stringContaining("`@derive` as a decorator was removed"),
+      ]);
+      return t.code["main.ts"].replace(/^import .*$/gm, "");
+    };
+    const through = of("T.derive", `import * as T from "typesugar";`);
+    expect(through).toBe(of("derive", `import { derive } from "typesugar";`));
+    expect(through).not.toContain("summon");
+  });
+
   it("is TypeScript's own for a member that has a macro's name", () => {
     const t = transformAll({
       "main.ts": `import { invariant } from "@typesugar/contracts";

@@ -313,22 +313,24 @@ function receiverOwnMember(
   // native" and the call was offered to every import's `.bind`.
   // `ops.save(1)` of an `ops: Record<string, F>` calls the entry `save`.
   const { checker, sourceFile } = env;
-  let own: ReturnType<typeof ownMember>;
+  let own: ts.Symbol | undefined;
   try {
     own = ownMember(checker, receiverType, methodName);
+    if (!own && hasMethodEntry(checker, receiverType, methodName)) {
+      return { hasNativeMember: true, hasNativeMethod: true };
+    }
   } catch {
     // getApparentType can throw on an unusual receiver; the type's own
     // property table is the same question without it (no degradation).
     own = receiverType.getProperty(methodName);
   }
-  const hasNativeMember = own !== undefined && !isStub(own);
+  const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
   let hasNativeMethod = false;
-  const { Method, Function } = ts.SymbolFlags;
-  if (own && hasNativeMember && isSymbol(own) && own.flags & (Method | Function)) {
+  if (own && hasNativeMember && own.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Function)) {
     hasNativeMethod = true;
   } else if (own && hasNativeMember) {
     try {
-      hasNativeMethod = isCallable(checker, own);
+      hasNativeMethod = isCallable(checker, checker.getTypeOfSymbol(own));
     } catch (error) {
       // Can't tell: treat the member as a method, so the receiver keeps it.
       hasNativeMethod = true;
@@ -342,44 +344,45 @@ function receiverOwnMember(
   return { hasNativeMember, hasNativeMethod };
 }
 
+function ownMember(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Symbol | undefined {
+  return checker.getPropertyOfType(checker.getApparentType(checker.getNonNullableType(type)), name);
+}
+
 /**
- * The member `name` of a value of `type`: its symbol, or the index signature that gives it. One of
- * `Record<string, number>` gives no member that a call could mean, and stops no extension.
+ * Does an index signature of `type` give a method `name`, as that of `Record<string, () => void>`
+ * does? Not one of type `any`: it doesn't say that there is a method, and `row.mapValues(f)` on a
+ * `Record<string, any>` of data means the extension.
  */
-function ownMember(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  name: string
-): ts.Symbol | ts.IndexInfo | undefined {
+function hasMethodEntry(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const apparent = checker.getApparentType(checker.getNonNullableType(type));
-  const property = checker.getPropertyOfType(apparent, name);
-  if (property) return property;
   const indexes = checker.getIndexInfosOfType(apparent);
-  if (indexes.length === 0) return undefined;
+  if (indexes.length === 0) return false;
   const key = checker.getStringLiteralType(name);
-  return indexes.find(
-    (index) => checker.isTypeAssignableTo(key, index.keyType) && isCallable(checker, index)
+  return indexes.some(
+    ({ keyType, type: entry }) =>
+      (entry.flags & ts.TypeFlags.Any) === 0 &&
+      checker.isTypeAssignableTo(key, keyType) &&
+      isCallable(checker, entry)
   );
 }
 
-function isCallable(checker: ts.TypeChecker, member: ts.Symbol | ts.IndexInfo): boolean {
-  const type = checker.getNonNullableType(
-    isSymbol(member) ? checker.getTypeOfSymbol(member) : member.type
-  );
+function isCallable(checker: ts.TypeChecker, member: ts.Type): boolean {
+  const type = checker.getNonNullableType(member);
   // For a union of unrelated function types, when every member is callable: it
-  // has no call signatures of its own. TypeScript lets `any` be called.
+  // has no call signatures of its own.
   return (type.isUnion() ? type.types : [type]).every(
-    (t) => (t.flags & ts.TypeFlags.Any) !== 0 || t.getCallSignatures().length > 0
+    (t) => t.getCallSignatures().length > 0 || isUntypedFunction(checker, t)
   );
 }
 
-function isSymbol(member: ts.Symbol | ts.IndexInfo): member is ts.Symbol {
-  return !("keyType" in member);
-}
-
-/** Does a type have `member` only for a call of an extension to type-check, as with std's `declare global`? */
-function isStub(member: ts.Symbol | ts.IndexInfo): boolean {
-  return isSymbol(member) && isGlobalAugmentationStub(member);
+/** Is `type` `any` or the global `Function`, which TypeScript lets be called with anything? */
+function isUntypedFunction(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.flags & ts.TypeFlags.Any) return true;
+  const symbol = type.getSymbol();
+  return (
+    symbol?.name === "Function" &&
+    symbol === checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false)
+  );
 }
 
 /**
@@ -388,7 +391,16 @@ function isStub(member: ts.Symbol | ts.IndexInfo): boolean {
  */
 export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
   const own = ownMember(checker, type, name);
-  return own !== undefined && !isStub(own) && isCallable(checker, own);
+  if (!own) return hasMethodEntry(checker, type, name);
+  return !isGlobalAugmentationStub(own) && isCallable(checker, checker.getTypeOfSymbol(own));
+}
+
+/**
+ * Has a value of `type` a member `name` of its own, which no typeclass method replaces? A field
+ * counts, and an entry of an index signature when it is a method.
+ */
+export function hasOwnMember(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  return ownMember(checker, type, name) !== undefined || hasMethodEntry(checker, type, name);
 }
 
 /** Has an array, a string or another of the common built-in values a method `name`? */

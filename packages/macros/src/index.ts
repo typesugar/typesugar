@@ -169,7 +169,7 @@ export {
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
 export { canChange } from "./can-change.js";
-export { objectWritingMember, rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
+export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
 export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
@@ -329,6 +329,7 @@ export {
   extensionCallSite,
   type ExtensionCallSite,
   hasExtensionNamed,
+  hasOwnMember,
   hasOwnMethod,
   isBuiltInMethod,
   extensionImportUses,
