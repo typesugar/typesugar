@@ -94,7 +94,7 @@ for (const { set, files, options } of jobs) {
 const kind = (r) =>
   /only visible as/.test(r)
     ? "instance from a .d.ts"
-    : /function is imported/.test(r)
+    : /function is (imported|declared in another file)/.test(r)
       ? "function imported"
       : r
           .replace(/its body calls \S+/, "its body calls X")
