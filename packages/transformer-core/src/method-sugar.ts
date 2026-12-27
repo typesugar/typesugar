@@ -16,6 +16,7 @@ import {
   bestMethods,
   hasMethodInstance,
   instanceForMethod,
+  getMethodCandidates,
   isBuiltinMethodReceiver,
   methodInstanceReference,
   previousMethod,
@@ -217,11 +218,12 @@ export function tryResolveTypeclassMethod(
     .filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
   // remove-in 0.7.0: this and its calls, with TS9054
   const reportChange = (): void => {
-    // `extend` has done it. An import that only offers the method did nothing in 0.5.
-    if (isExtend || offers) return;
+    // `extend` has done it.
+    if (isExtend) return;
     reportOtherUse(ctx, at, node, {
       text: `${methodName}()`,
-      candidates,
+      // An import that only offers the method did nothing in 0.5.
+      candidates: getMethodCandidates(ctx.program, active, methodName),
       // A generic function's own instance is for operators only.
       types: types
         .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
@@ -231,11 +233,9 @@ export function tryResolveTypeclassMethod(
   };
   if (!chosen) {
     const use = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
-    if (
-      !reportOnlyForWhole(ctx, typeclasses, value, at) &&
-      !reportNearInstance(ctx, at, `${use} on '${typeName}'`, candidates, types)
-    ) {
-      reportChange();
+    reportChange();
+    if (!reportOnlyForWhole(ctx, typeclasses, value, at)) {
+      reportNearInstance(ctx, at, `${use} on '${typeName}'`, candidates, types);
     }
     return undefined;
   }

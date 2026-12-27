@@ -976,6 +976,31 @@ export const is = [
     expect(shows(files(FAR))).toBe("far");
   });
 
+  it("TS9054 beside the error that an instance is only for a part, as for extend", () => {
+    const files: Files = {
+      "name.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export enum Color { Red, Blue }
+export const nameNumber: Name<number> = { who: () => "number" };`,
+      "syntax.ts": `/** @syntax-methods Name */ export const __typesugar_syntax_methods_Name = true;
+export type { Name } from "./name.js";`,
+      "color.ts": `import type { Color, Name } from "./name.js";
+/** @impl */ export const nameColor: Name<Color> = { who: () => "color" };`,
+      "main.ts": `${HEAD}import { nameColor } from "./color.js";
+import type { Name } from "./name.js";
+import "./syntax.js";
+void nameColor;
+export type N = Name<number>;
+const n: number = 1;
+export const is = [
+  n.who(),
+  extend(n).who(),
+];`,
+    };
+    const { located } = transformAll(files);
+    const codes = located["main.ts"].map((d) => `${d.line} ${/TS9\d+/.exec(d.message)?.[0]}`);
+    expect(codes).toEqual(["10 TS9054", "10 TS9001", "11 TS9054", "11 TS9001"]);
+  });
+
   it("the equals of an Ord, for a type that has no Eq", () => {
     const ord = `/** @impl */ export const ordM: Ord<M> = { equals: () => "ord" } as never;`;
     const text = main(`import { ordM, type M } from "./far.js";`, "", "m.equals(m)");
