@@ -261,6 +261,8 @@ export interface MethodUse {
   // remove-in 0.7.0: this, with TS9054
   /** How many arguments the instance's method gets. Undefined where that isn't known. */
   readonly argumentCount?: number;
+  /** The types that the call can be for, where the receiver is a class: `User`, of `User.fromJson()`. */
+  readonly types?: readonly ts.Type[];
 }
 
 /**
@@ -317,7 +319,7 @@ export function firstForMethod<V extends { readonly type: ts.Type }, T extends F
 
 /** What the call gets of the instances that `summon` finds: nothing, one, or several. Reports nothing. */
 export function instancesForMethod(ctx: AskingContext, use: MethodUse): readonly MethodInstance[] {
-  const views = receiverTypes(ctx, use.receiver).map((type) => ({ type }));
+  const views = (use.types ?? receiverTypes(ctx, use.receiver)).map((type) => ({ type }));
   const find = (typeclass: TypeclassRef, type: ts.Type) =>
     instanceForMethod(ctx, typeclass, type, use.at);
   return firstForMethod(ctx, use, views, find)?.instances ?? [];
@@ -409,8 +411,7 @@ export function constantForMethod(
 export function reportMethodChange(
   ctx: MacroContext,
   use: MethodUse,
-  now: MethodNow | undefined,
-  types?: readonly ts.Type[]
+  now: MethodNow | undefined
 ): void {
   const { method, receiver, at, argumentCount } = use;
   const instead = (): MethodNow => {
@@ -418,7 +419,7 @@ export function reportMethodChange(
     if (typeof extension === "object") return { extension };
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
-  reportOtherMethod(ctx, at, methodBefore(ctx, use, types), now ?? instead());
+  reportOtherMethod(ctx, at, methodBefore(ctx, use), now ?? instead());
 }
 
 // remove-in 0.7.0: this, with TS9054
@@ -445,8 +446,10 @@ function importsOf(ctx: MacroContext): ExtensionImportEnv {
  * What 0.5 went by for the call. It didn't look for the type that a value is narrowed from, and
  * the type of `it` in `it?.label()` had its `undefined`. For `extend("a")` it was `string` first.
  */
-function methodBefore(ctx: MacroContext, use: MethodUse, types?: readonly ts.Type[]): MethodBefore {
-  const { method, receiver, isExtend = false, argumentCount } = use;
+function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
+  const { method, receiver, argumentCount } = use;
+  // No instance was for a class itself: `extend(User).m()` went on as `User.m()`.
+  const isExtend = !!use.isExtend && !use.types;
   const { program, sourceFile, typeChecker: checker } = ctx;
   const active = activatedMethodTypeclasses(program, sourceFile);
   const start = receiver.expression && chainStart(receiver.expression);
@@ -456,7 +459,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse, types?: readonly ts.Typ
   const before = { ...importsOf(ctx), isBefore: true };
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(receiver.type), receiver.type])]
-    : [receiver.type];
+    : (use.types ?? [receiver.type]);
   return {
     method,
     receiver,
@@ -465,7 +468,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse, types?: readonly ts.Typ
     typeclasses: getTypeclassesDeclaringMethod(program, method)
       .map((c) => c.typeclass)
       .filter((tc) => isExtend || active.has(tc)),
-    types: (types ?? written)
+    types: written
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )

@@ -1665,6 +1665,56 @@ export const is = [() => x.equals(x)];`;
       expect(says[0]).not.toContain("help");
     });
 
+    it("the file's own, for a method that is called on a class or on its companion", () => {
+      const user = `import type { Json } from "@typesugar/std";
+/** @derive(Json) */ export class User { constructor(readonly name: string) {} }
+/** @derive(Json) */ export interface Role { readonly name: string }
+export namespace Role { export const none = 0; }`;
+      const main = `import "@typesugar/std/syntax/json";
+import type { Json } from "@typesugar/std";
+import { Role, User } from "./user.js";
+const mine: Json<User> = { toJson: () => "", fromJson: () => new User("mine") };
+const myRole: Json<Role> = { toJson: () => "", fromJson: () => ({ name: "myRole" }) };
+void [mine, myRole];
+const Alias = User;
+const x = { name: "derived" };
+export const is = [
+  () => User.fromJson(x).name,
+  () => Alias.fromJson(x).name,
+  () => Role.fromJson(x).name,
+];`;
+      const { is, says } = both({ "user.ts": user, "main.ts": main });
+      expect(is).toEqual(["derived", "derived", "derived"]);
+      expect(says).toEqual(
+        [
+          ["User.Json", "mine"],
+          ["User.Json", "mine"],
+          ["Role.Json", "myRole"],
+        ].map(([now, before]) =>
+          expect.stringContaining(
+            `now uses ${now}. typesugar 0.5 used ${before}\n  = help: To use it, add`
+          )
+        )
+      );
+    });
+
+    it("the file's own, for `extend(User).show(x)`, which is `User.show(x)`", () => {
+      const user = `import type { Show } from "@typesugar/std";
+/** @derive(Show) */ export class User { constructor(readonly name: string) {} }`;
+      const main = `import "@typesugar/std/syntax/show";
+import { extend } from "typesugar";
+import type { Show } from "@typesugar/std";
+import { User } from "./user.js";
+const mine: Show<User> = { show: () => "mine" };
+void mine;
+const x = new User("a");
+export const is = [() => User.show(x), () => extend(User).show(x)];`;
+      const { is, says } = both({ "user.ts": user, "main.ts": main });
+      expect(is).toEqual(['User(name = "a")', 'User(name = "a")']);
+      const now = expect.stringContaining("now uses User.Show. typesugar 0.5 used mine");
+      expect(says).toEqual([now, now]);
+    });
+
     it("nothing where it is the same", () => {
       const named = 'import { label } from "./labels.js";';
       const tagged = '/** @extension */ import { either } from "./labels.js";';
