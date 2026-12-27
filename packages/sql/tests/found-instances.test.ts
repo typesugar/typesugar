@@ -173,6 +173,7 @@ describe("what is passed by hand", () => {
   ])("stays: an adapter that is %s", (_, adapter) => {
     const code = unchanged(`
       class Adapter {
+        readonly log: string[] = [];
         async query(sql: string, params: readonly unknown[]): Promise<Record<string, unknown>[]> { return []; }
         async execute(sql: string, params: readonly unknown[]) { return 0; }
         async begin() {}

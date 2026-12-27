@@ -313,8 +313,8 @@ export class ConnectionIO<A> {
    * ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile());
    * ```
    *
-   * The transformer passes the instance. Without it, give it as the second argument:
-   * `kyselyQuery()`.
+   * The transformer passes the instance. Without the transformer, pass it as the second
+   * argument: `kyselyQuery()`.
    */
   static fromQueryable<Q, A = SqlRow[]>(
     query: Q,
@@ -322,7 +322,11 @@ export class ConnectionIO<A> {
   ): ConnectionIO<A>;
   static fromQueryable<Q, A>(query: Q, queryable?: Queryable<Q>): ConnectionIO<A> {
     if (!queryable) {
-      throw missingInstance("ConnectionIO.fromQueryable", "Queryable", "kyselyQuery()", "kysely");
+      throw missingInstance(
+        "ConnectionIO.fromQueryable",
+        "Queryable",
+        'kyselyQuery() from "@typesugar/sql/kysely"'
+      );
     }
     return new ConnectionIO({
       _tag: "ExecuteQueryable",
@@ -528,19 +532,17 @@ class Sessions {
   constructor(readonly acquire: () => Promise<Session>) {}
 }
 
-/** For a call that the transformer didn't fill in; `example` is from `entry`. */
-function missingInstance(
-  call: string,
-  typeclass: string,
-  example: string,
-  entry: string
-): TypeError {
+/** For a call that the transformer didn't fill in. `example` names an instance and its entry. */
+function missingInstance(call: string, typeclass: string, example: string): TypeError {
   return new TypeError(
     `${call}: no ${typeclass} instance for this value. The typesugar transformer passes it; ` +
-      `without the transformer, pass it as the second argument, such as ${example} from ` +
-      `"@typesugar/sql/${entry}"`
+      `without the transformer, pass it as the second argument, such as ${example}`
   );
 }
+
+// remove-in 0.7.0: with DbConnection
+/** `T & NotAny<T>` takes what `T` does, except a value of type `any`. */
+type NotAny<T> = 0 extends 1 & T ? never : unknown;
 
 /**
  * Transactor — runs ConnectionIO programs on a database.
@@ -554,8 +556,8 @@ export class Transactor {
   constructor(sessions: Sessions);
   // remove-in 0.7.0: with DbConnection
   /**
-   * @deprecated Use `Transactor.fromPool(pool, instance)` or
-   * `Transactor.fromConnection(client, instance)`.
+   * @deprecated Use `Transactor.fromPool` with the driver's own pool, or
+   * `Transactor.fromConnection` with its client, and import the driver's entry.
    */
   constructor(
     getConnection: () => Promise<DbConnection>,
@@ -580,9 +582,14 @@ export class Transactor {
     this.acquire = dbConnectionSessions(source, releaseConnection, options);
   }
 
-  // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value.
-  /** @deprecated Pass the driver's own pool. */
-  static fromPool(pool: DbConnectionPool, options?: TransactorOptions): Transactor;
+  // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value, and
+  // generic because TypeScript prefers the next one for a value that isn't exactly a parameter's
+  // type, such as an adapter without `savepoint`.
+  /** @deprecated Pass the driver's own pool, and import its entry. */
+  static fromPool<Lent extends DbConnection, Returned extends DbConnection>(
+    pool: { connect(): Promise<Lent>; release(connection: Returned): Promise<void> },
+    options?: TransactorOptions
+  ): Transactor;
   /**
    * Run programs on the connections of a driver's pool. Each program has one to itself
    * from its first statement to its last.
@@ -593,7 +600,8 @@ export class Transactor {
    * const xa = Transactor.fromPool(new pg.Pool());
    * ```
    *
-   * The transformer passes the instance. Without it, give it as the second argument: `pgPool`.
+   * The transformer passes the instance. Without the transformer, pass it as the second
+   * argument: `pgPool`.
    */
   static fromPool<P>(pool: P, instance?: Implicit<ConnectionPool<P>>): Transactor;
   static fromPool(
@@ -605,7 +613,11 @@ export class Transactor {
     }
     const old = pool as DbConnectionPool;
     if (typeof old?.connect !== "function" || typeof old.release !== "function") {
-      throw missingInstance("Transactor.fromPool", "ConnectionPool", "pgPool", "pg");
+      throw missingInstance(
+        "Transactor.fromPool",
+        "ConnectionPool",
+        'pgPool from "@typesugar/sql/pg"'
+      );
     }
     return new Transactor(
       () => old.connect(),
@@ -614,9 +626,12 @@ export class Transactor {
     );
   }
 
-  // remove-in 0.7.0: with DbConnection. It is first because the next one takes any value.
-  /** @deprecated Pass the driver's own client. */
-  static fromConnection(connection: DbConnection, options?: TransactorOptions): Transactor;
+  // remove-in 0.7.0: with DbConnection. First and generic for the reasons at `fromPool`.
+  /** @deprecated Pass the driver's own client, and import its entry. */
+  static fromConnection<C extends DbConnection>(
+    connection: C & NotAny<C>,
+    options?: TransactorOptions
+  ): Transactor;
   /**
    * Run programs on one connection of a driver. They run one after the other, however
    * many are started at once, because statements on one connection share its transaction.
@@ -629,8 +644,8 @@ export class Transactor {
    * const xa = Transactor.fromConnection(new Database("app.db"));
    * ```
    *
-   * The transformer passes the instance. Without it, give it as the second argument:
-   * `betterSqlite3`.
+   * The transformer passes the instance. Without the transformer, pass it as the second
+   * argument: `betterSqlite3`.
    */
   static fromConnection<C>(connection: C, instance?: Implicit<Connection<C>>): Transactor;
   static fromConnection(
@@ -644,7 +659,11 @@ export class Transactor {
     }
     const old = connection as DbConnection;
     if (typeof old?.query !== "function" || typeof old.begin !== "function") {
-      throw missingInstance("Transactor.fromConnection", "Connection", "pgClient", "pg");
+      throw missingInstance(
+        "Transactor.fromConnection",
+        "Connection",
+        'pgClient from "@typesugar/sql/pg"'
+      );
     }
     return new Transactor(
       new Sessions(
