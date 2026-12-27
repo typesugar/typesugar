@@ -3635,7 +3635,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         );
         if (!operandOf) return false;
         const { activated, tracker } = operatorActivation(program, sourceFile);
-        const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+        const ctx = askingContext(program, sourceFile);
         return (
           operatorRewriteResult(
             ctx,
@@ -3669,7 +3669,7 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       // type by its flags, one instance from scope, the operands' declared
       // types for a narrowed operand, and a right operand that fits.
       const { tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       if (
         operatorRewriteResult(
           ctx,
@@ -3800,7 +3800,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value) return false;
       const { activated, tracker } = operatorActivation(program, sourceFile);
       if (activated.size === 0) return false;
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       try {
         if (diagnostic.code === 2322) {
@@ -3837,7 +3837,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       if (!value || !call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return [];
       const args = call.arguments ?? ts.factory.createNodeArray<ts.Expression>();
       const { activated, tracker } = operatorActivation(program, sourceFile);
-      const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+      const ctx = askingContext(program, sourceFile);
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       // Throws propagate: the framework then keeps the original diagnostic.
       // An overloaded callee: the parameter types below are the overload
@@ -4091,7 +4091,7 @@ function rewrittenValueMisuse(
 ): ts.Diagnostic | undefined {
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
-  const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
+  const ctx = askingContext(program, sourceFile);
   const hooks = filterChainHooks(sourceFile, tracker, rule);
   const result = operatorRewriteResult(ctx, binary, activated, hooks);
   if (!result || result === true) return undefined;
