@@ -174,6 +174,15 @@ export declare function query<C>(c: C, sql: string, on?: Implicit<Connection<C>>
 - What is built without the transformer, such as our own runtime packages, writes it in the source: `on: Implicit<Connection<C>> = implicit()`. A test checks our packages.
 - It is also for an overload, an interface and a function type, which can't have a default either.
 
+**Some defaults don't show in any type**, so a call from another project leaves the instance out, and the function throws when it runs. In the first two, the parameter's type is written elsewhere, and `Implicit<…>` there fixes it:
+
+- a function that gets its type from a variable: `const f: F = (a, S = implicit()) => …`;
+- an implementation whose overloads don't have the parameter;
+- a default inside a pattern or an expression: `{ S = implicit() }`, `x ?? implicit()`;
+- a function in a JavaScript file that is typed by JSDoc.
+
+Wave 4 reports each where it is declared.
+
 **Why a type and not a tag.** A tag before the parameter, as `@impl` is one, would need no import. But TypeScript drops comments from every type that it infers: a method of an object literal, a class expression, a list of functions and what a function returns would lose theirs without a word. It keeps the type in all of them (tried with 6.0.3 and 7.1.2), and `removeComments` doesn't touch it. The price is a longer hover, and a `.d.ts` that names a typesugar package, which the library depends on already for `implicit`.
 
 ## One instance for many types
@@ -248,7 +257,7 @@ Each wave is a pull request with its tests, docs, examples, playground and chang
 | 1    | `Implicit<…>`: read from a parameter's type, written by our builds. `new` fills in | M    | A function published by `typesugar build` and one built by tsup get their instance in another project                                |
 | 2    | Generic instances with several types and with a bound                              | M    | `mapLike` and `zodSchema` above are found, from source and from a `.d.ts`                                                            |
 | 3    | The instance goes into the call, with its error                                    | L    | Every row of "found, but too late" gives the right type or the right error, in `check`, `build`, `watch`, the plugins and the editor |
-| 4    | Our own tags and both tests. The notes                                             | M    | No untagged instance in any package; each row of [Messages](#messages) has a test                                                    |
+| 4    | Our own tags and both tests. The notes, and errors for defaults that no call sees  | M    | No untagged instance in any package; each row of [Messages](#messages) and each form that no call sees has a test                    |
 
 PEP-077 Wave 3 needs 1, and 2 for PGlite, whose instance is for a class and its extensions. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them for graphs, and 1 and 2 for collections.
 
@@ -270,7 +279,7 @@ Wave 2 changes the first two in its text, and Wave 3 the third.
 
 - **Fields of `@derive(Ord)` and `@derive(Hash)`**: PEP-073 Wave 2 has all derives look for their fields' instances, as `Eq` and `Clone` do.
 - **An instance that also counts for the typeclass that its own extends** (`WeightedGraphLike` for `GraphLike`): PEP-073 Wave 5.
-- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript reports it.
+- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. Wave 4 reports it.
 - **Instances of requirements with several types** (`<K>(m: MapLike<…>) => …` as a requirement of a generic instance): refused with TS9012 until something needs it.
 
 ## Decisions
