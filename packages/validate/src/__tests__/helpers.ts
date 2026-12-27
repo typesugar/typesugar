@@ -1,0 +1,88 @@
+/** Expands sources with the REAL transformer, and runs and type-checks what it makes of them. */
+import * as path from "path";
+import * as ts from "typescript";
+import "../macros.js";
+import * as runtime from "../index.js";
+// @ts-ignore -- load the transformer's built pipeline directly
+import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
+
+/** Where the sources seem to be, for what they import. */
+export const DIR = path.resolve(__dirname, "../..");
+
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
+
+export interface Expanded {
+  code: string;
+  errors: string[];
+  warnings: string[];
+}
+
+/** One program over `sources` (module name -> text); returns the expansion of one module. */
+export function program<K extends string>(
+  sources: Record<K, string>,
+  options: ts.CompilerOptions = {}
+): (name: K) => Expanded {
+  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
+  const files = new Map(
+    Object.entries<string>(sources).map(([name, text]) => [fileOf(name), text])
+  );
+  let pipeline: InstanceType<typeof TransformationPipeline> | undefined;
+  return (name) => {
+    pipeline ??= new TransformationPipeline({ ...OPTIONS, ...options }, [...files.keys()], {
+      readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
+      fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
+    });
+    const r = pipeline.transform(fileOf(name));
+    const messages = (severity: string) =>
+      (r.diagnostics ?? [])
+        .filter((d: any) => d.severity === severity)
+        .map((d: any) => String(d.message ?? d.messageText));
+    return { code: r.code, errors: messages("error"), warnings: messages("warning") };
+  };
+}
+
+/** What the module exports. `load` gives what it imports, other than `@typesugar/validate`. */
+export function run(
+  code: string,
+  load = (id: string): unknown => {
+    throw new Error("unexpected require: " + id);
+  }
+): Record<string, any> {
+  const js = ts.transpileModule(code, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, any> };
+  const req = (id: string) => (id === "@typesugar/validate" ? runtime : load(id));
+  new Function("require", "module", "exports", js)(req, mod, mod.exports);
+  return mod.exports;
+}
+
+/** Type errors of modules (name -> text), checked together in one program. */
+export function typeErrors(codes: Record<string, string>): string[] {
+  const files = new Map(
+    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
+  );
+  const options = { ...OPTIONS, noEmit: true };
+  const host = ts.createCompilerHost(options);
+  const { getSourceFile, fileExists } = host;
+  host.getSourceFile = (f, lang, ...rest) =>
+    files.has(f)
+      ? ts.createSourceFile(f, files.get(f)!, lang, true)
+      : getSourceFile.call(host, f, lang, ...rest);
+  host.fileExists = (f) => files.has(f) || fileExists.call(host, f);
+  const p = ts.createProgram([...files.keys()], options, host);
+  return [...files.keys()].flatMap((f) => {
+    const sf = p.getSourceFile(f)!;
+    return [...p.getSyntacticDiagnostics(sf), ...p.getSemanticDiagnostics(sf)].map(
+      (d) =>
+        `${path.basename(f)} TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
+    );
+  });
+}

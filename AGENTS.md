@@ -293,3 +293,8 @@ For detailed documentation beyond this overview:
 - **Code quality**: `.cursor/rules/code-quality-checklist.mdc`
 - **HKT conventions**: `.cursor/rules/hkt-conventions.mdc`
 - **Zero-cost guidelines**: `.cursor/rules/zero-cost-guidelines.mdc`
+
+## Builds are cached across checkouts
+
+`pnpm build` in a package takes its `dist` from a cache in your home folder when any checkout on the machine has built the
+same inputs (`scripts/build-cached.mjs`). `TYPESUGAR_BUILD_CACHE=0` builds it afresh. CI never uses the cache.
