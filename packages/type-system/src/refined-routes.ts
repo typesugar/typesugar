@@ -559,7 +559,7 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     if (ts.isObjectLiteralExpression(inner)) {
       if (!isAlone && !inner.properties.some(ts.isSpreadAssignment)) return;
       const wanted = expected ?? checker.getContextualType(node);
-      if (wanted) spreadInto(partsOfLiteral(inner), wanted, isAlone || undefined);
+      if (wanted) spreadInto(writtenParts(inner), wanted, isAlone || undefined);
       return;
     }
     const type = checker.getTypeAtLocation(node);
@@ -599,7 +599,7 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
     const source = checker.getTypeAtLocation(node.expression);
     const inner = unwrap(node.expression);
     if (ts.isObjectLiteralExpression(inner) && isAny(source)) {
-      spreadInto(partsOfLiteral(inner), target);
+      spreadInto(writtenParts(inner), target);
       return;
     }
     const held = types.claimedByCast(source, target);
@@ -921,7 +921,7 @@ interface ObjectPart {
   readonly value?: ts.Expression;
 }
 
-function partsOfLiteral(literal: ts.ObjectLiteralExpression): readonly ObjectPart[] {
+function writtenParts(literal: ts.ObjectLiteralExpression): readonly ObjectPart[] {
   return literal.properties.map((property) => {
     if (ts.isSpreadAssignment(property)) return { spread: property.expression };
     const { name } = property;

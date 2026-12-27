@@ -47,27 +47,83 @@ export function mentions(
 }
 
 /** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
-export function holds(
+export function holds(checker: ts.TypeChecker, type: ts.Type, flags: ts.TypeFlags): boolean {
+  return !placesOf(checker, type, flags).next().done;
+}
+
+/**
+ * Where in `type` one of `flags` is, by the numbers of the parts: `.1.0` for the `unknown` in
+ * `{ v: number; w: Box<unknown> }`. They are the same in another program, but for the order of a union.
+ * Ends with `more` where `type` has more parts than are looked at.
+ */
+export function* placesOf(
   checker: ts.TypeChecker,
   type: ts.Type,
-  flags: ts.TypeFlags,
-  seen = new Set<ts.Type>()
-): boolean {
-  if (type.flags & flags || seen.size > 100) return true;
-  if (seen.has(type) || hasNoTypeParameters(type)) return false;
-  seen.add(type);
+  flags: ts.TypeFlags
+): Generator<string, void> {
+  let count = 0;
+  /** A type can hold itself, so not into one of those that it is `inside`. */
+  function* walk(one: ts.Type, place: string, inside: readonly ts.Type[]): Generator<string, void> {
+    if (one.flags & flags) return yield place;
+    if (inside.includes(one) || hasNoTypeParameters(one)) return;
+    if (++count > 100) return yield "more";
+    const within = [...inside, one];
+    for (const [i, part] of partsOf(checker, one).entries()) {
+      yield* walk(part, `${place}.${i}`, within);
+      if (count > 100) return;
+    }
+  }
+  yield* walk(type, "", []);
+}
+
+/** The types that `type` is made of: type arguments, or the types of its members and signatures. */
+function partsOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  if (type.isUnionOrIntersection()) return type.types;
+  return isTypeReference(type) ? checker.getTypeArguments(type) : typesOfMembers(checker, type);
+}
+
+function typesOfMembers(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
   const signatures = type.getCallSignatures();
-  const parts = type.isUnionOrIntersection()
-    ? [...type.types]
-    : isTypeReference(type)
-      ? [...checker.getTypeArguments(type)]
-      : [
-          ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
-          ...checker.getIndexInfosOfType(type).map((index) => index.type),
-          ...signatures.map((s) => s.getReturnType()),
-          ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
-        ];
-  return parts.some((part) => holds(checker, part, flags, seen));
+  return [
+    ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
+    ...checker.getIndexInfosOfType(type).map((index) => index.type),
+    ...signatures.map((s) => s.getReturnType()),
+    ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
+  ];
+}
+
+const fullTexts = new WeakMap<ts.Type, string>();
+
+/**
+ * `type` as text, to compare it with one of another program. The name of a class or interface
+ * doesn't say what its members are, so the types of those are in it too, where the source can
+ * change them: not for one of a `.d.ts`.
+ */
+export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
+  let text = fullTexts.get(type);
+  if (text !== undefined) return text;
+  const named = ts.SymbolFlags.Class | ts.SymbolFlags.Interface;
+  const textOf = (one: ts.Type): string =>
+    checker.typeToString(one, undefined, ts.TypeFormatFlags.NoTruncation);
+  const texts = [textOf(type)];
+  const seen = new Set([type]);
+  const add = (parts: readonly ts.Type[]): void => parts.forEach((part) => seen.add(part));
+  // A set also gives what is added while it is gone through.
+  for (const one of seen) {
+    if (seen.size > 100) break;
+    const declarations = one.symbol?.flags & named ? (one.symbol.declarations ?? []) : undefined;
+    if (one.isUnionOrIntersection() || isTypeReference(one)) add(partsOf(checker, one));
+    if (declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+      const members = typesOfMembers(checker, one);
+      add(members);
+      texts.push(...members.map(textOf));
+    } else if (!declarations && one.flags & ts.TypeFlags.Object) {
+      add(partsOf(checker, one));
+    }
+  }
+  text = texts.join("; ");
+  fullTexts.set(type, text);
+  return text;
 }
 
 /** Does `type` depend on a type parameter? No instance is declared for such a type. */

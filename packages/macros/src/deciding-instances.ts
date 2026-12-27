@@ -4,18 +4,18 @@
  * written into the text that the program is made from (transformer-core's function-calls.ts), and
  * taken out again when the call is transformed.
  *
- * A call is asked about again after each change. The answer rests on its arguments and its place, not
- * on what is written there already: the order of the changes doesn't matter.
+ * Which one a call gets is asked while it has none: TypeScript knows its types from the arguments then.
+ * An instance in the call says something of them too. `put(numbers, "a", setSink())` is one of a set of
+ * numbers and strings, because TypeScript infers the `A` of `setSink<A>()` also from the `"a"`. The call
+ * asks for the one for `numbers` though. So the types are written where TypeScript makes another one of
+ * it ({@link madeTypes}): `setSink<number>()`.
  *
- * A generic instance is written without its types, `setSink()`, and TypeScript infers them, also from
- * the other arguments: `put(numbers, "a", setSink())` makes one for a set of numbers and strings. It is
- * the one for `numbers` though. So `types` says which one the call asks for, `made` which one is in it,
- * and where the two differ the types are written too: `setSink<number>()`.
+ * Whether a call got the right one is asked at the end with it in the call. That can say another one
+ * wrongly, for the same reason, so then the call is asked once more without.
  */
 
 import * as ts from "typescript";
-import { createCodePrinter, type MacroContext } from "@typesugar/core";
-import type { GenericInstance } from "./generic-instance.js";
+import { argumentType, createCodePrinter, type MacroContext } from "@typesugar/core";
 import {
   buildImplicitScopeFromDecl,
   findInImplicitScope,
@@ -35,6 +35,7 @@ import {
   type FillableCall,
   filledArguments,
   hasImplicitParams,
+  writtenParts,
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";
@@ -42,13 +43,15 @@ import { writtenType } from "./instance-emission.js";
 import { findDeciding } from "./instance-lookup.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
 import {
+  fullTypeText,
+  holds,
   matchTypeParameters,
+  placesOf,
   typeclassArguments,
   typesToTry,
   type WantedArgument,
 } from "./type-arguments.js";
-import { type Bindings, matchHead } from "./type-matching.js";
-import { typeclassRefFromTypeName, type TypeclassRef } from "./typeclass-identity.js";
+import { typeclassRefFromTypeName } from "./typeclass-identity.js";
 
 /** What goes into a call for a parameter; undefined for one that isn't decided this way. */
 export type Deciding =
@@ -66,8 +69,6 @@ export interface GenericDeciding {
   readonly needs: number;
   /** Its type arguments, as the call can write them. Undefined if it can't, as for a type that isn't exported. */
   readonly types: string | undefined;
-  /** Those of the one that is in the call already, as TypeScript has inferred them. */
-  readonly made: string | undefined;
 }
 
 /** Has one of these functions an implicit parameter whose typeclass has several types? */
@@ -85,8 +86,131 @@ export function takesDecidingInstance(
   );
 }
 
-/** One for each parameter after the arguments of `call`, up to the last that has one. */
-export function decidingInstances(ctx: MacroContext, call: FillableCall): readonly Deciding[] {
+const Unknown = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+
+/**
+ * Where the {@link passedTypes} of `call` have a type that TypeScript doesn't know ({@link placesOf}).
+ * What rests on a call that still needs an instance is `unknown`; so can be what the user gives that type.
+ */
+export function unknownPlaces(checker: ts.TypeChecker, call: FillableCall): readonly string[] {
+  return passedTypes(checker, call).flatMap((type, i) =>
+    type ? [...placesOf(checker, type, Unknown)].map((place) => i + place) : []
+  );
+}
+
+/** The {@link passedTypes} of `call`, to compare them with those in another program. */
+export function argumentTexts(
+  checker: ts.TypeChecker,
+  call: FillableCall
+): readonly (string | undefined)[] {
+  return passedTypes(checker, call).map((type) => type && fullTypeText(checker, type));
+}
+
+/**
+ * The types that `call` passes for the ones that decide an instance, for a callback the one that it
+ * returns. Undefined for a callback that gets what isn't known yet: an instance can still say it.
+ */
+function passedTypes(
+  checker: ts.TypeChecker,
+  call: FillableCall
+): readonly (ts.Type | undefined)[] {
+  const typesOf = (value: ts.Node): readonly (ts.Type | undefined)[] => {
+    const parts = writtenParts(value);
+    if (parts) return parts.flatMap(typesOf);
+    if (!ts.isFunctionLike(value)) return [checker.getTypeAtLocation(value)];
+    const waits = value.parameters.some(
+      (parameter) => !parameter.type && !isKnown(checker, checker.getTypeAtLocation(parameter))
+    );
+    return [waits ? undefined : checker.getSignatureFromDeclaration(value)?.getReturnType()];
+  };
+  const args = writtenArguments(call);
+  const decl = checker.getResolvedSignature(call)?.getDeclaration();
+  const signature = decl && checker.getSignatureFromDeclaration(decl);
+  // After a spread, which parameter an argument is for isn't known.
+  if (!signature || args.some(ts.isSpreadElement)) return args.flatMap(typesOf);
+  return args.filter((_, i) => isDeciding(checker, signature, i)).flatMap(typesOf);
+}
+
+/**
+ * Can what goes into the parameter at `index` say a type that an instance is for? `xs` and `f` can in
+ * `log<C, T, A>(ctx: C, xs: T[], f: (x: T) => A, S: Show<A> = implicit())`, and `ctx` can't. A call that
+ * waited for a `ctx` which is `any` would be asked too early, and again at the end.
+ */
+function isDeciding(checker: ts.TypeChecker, signature: ts.Signature, index: number): boolean {
+  const type = argumentType(checker, signature, index);
+  const own = type && typeParametersIn(checker, type);
+  const deciding = decidingTypeParameters(checker, signature);
+  return !own || !deciding || own.some((parameter) => deciding.has(parameter));
+}
+
+const decidingOf = new WeakMap<ts.Signature, ReadonlySet<ts.Type> | undefined>();
+
+/**
+ * The type parameters that the implicit parameters of `signature` have, and those that can say
+ * something of one: `T` of `A` where both are in the type of one parameter, or `A` has a constraint
+ * or default with `T`. Undefined if TypeScript has to work out which those are.
+ */
+function decidingTypeParameters(
+  checker: ts.TypeChecker,
+  signature: ts.Signature
+): ReadonlySet<ts.Type> | undefined {
+  if (decidingOf.has(signature)) return decidingOf.get(signature);
+  const { parameters } = signature.getDeclaration();
+  let isAll = true;
+  const parametersIn = (type: ts.Type | undefined): readonly ts.Type[] => {
+    const found = type && typeParametersIn(checker, type);
+    if (type && !found) isAll = false;
+    return found ?? [];
+  };
+  const deciding = new Set(
+    parameters.flatMap((parameter) => {
+      const node = isImplicitParameter(parameter, checker) && typeclassNodeOf(parameter, checker);
+      return node ? parametersIn(checker.getTypeFromTypeNode(node)) : [];
+    })
+  );
+  const linked = [
+    ...parameters.map((_, i) => [argumentType(checker, signature, i)]),
+    ...(signature.typeParameters ?? []).map((parameter) => [
+      parameter,
+      parameter.getConstraint(),
+      checker.getDefaultFromTypeParameter(parameter),
+    ]),
+  ].map((types) => types.flatMap(parametersIn));
+  for (let size = -1; size !== deciding.size; ) {
+    size = deciding.size;
+    for (const group of linked) {
+      if (group.some((one) => deciding.has(one))) group.forEach((one) => deciding.add(one));
+    }
+  }
+  const result = isAll ? deciding : undefined;
+  decidingOf.set(signature, result);
+  return result;
+}
+
+/** Undefined if TypeScript has to work out which they are, as for a conditional type. */
+function typeParametersIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] | undefined {
+  const found = new Set<ts.Type>();
+  let isAll = true;
+  const add = (parameter: ts.Type): void => void found.add(parameter);
+  const isOther = (): void => void (isAll = false);
+  matchTypeParameters(checker, type, undefined, add, false, 0, new Set(), isOther);
+  return isAll ? [...found] : undefined;
+}
+
+function isKnown(checker: ts.TypeChecker, type: ts.Type): boolean {
+  return !holds(checker, type, Unknown);
+}
+
+/**
+ * One for each parameter after the arguments of `call`, up to the last that has one. While `call` has
+ * instances in it, what TypeScript has for a type can be from those.
+ */
+export function decidingInstances(
+  ctx: MacroContext,
+  call: FillableCall,
+  /** Leaves out one for a type that isn't known, as a callback that still waits returns. */
+  onlyKnown = false
+): readonly Deciding[] {
   const checker = ctx.typeChecker;
   const signature = checker.getResolvedSignature(call);
   const decl = signature?.getDeclaration() as ts.SignatureDeclaration | undefined;
@@ -96,10 +220,12 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
   if (!exact) return [];
   const requestFor = implicitRequests(ctx, call, decl, args, signature);
   const rest = valueParameters(decl).slice(count);
-  const added = decidingArguments(call);
-  const found = rest.map((param, i) => {
+  const found = rest.map((param, i): Deciding => {
     const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
-    return request && decidingInstance(ctx, call, decl, request, added[i]);
+    if (!request) return undefined;
+    const { type } = request.wanted[0];
+    if (onlyKnown && !(type && isKnown(checker, type))) return undefined;
+    return decidingInstance(ctx, call, decl, request);
   });
   while (found.length > 0 && !found[found.length - 1]) found.pop();
   const symbols = signature!.getParameters().slice(count);
@@ -111,8 +237,7 @@ function decidingInstance(
   ctx: MacroContext,
   call: FillableCall,
   decl: ts.SignatureDeclaration,
-  request: ImplicitRequest,
-  added: ts.Expression | undefined
+  request: ImplicitRequest
 ): Deciding {
   const { typeclass, target } = request;
   const wanted = knownWithout(ctx.typeChecker, call, decl, request);
@@ -134,39 +259,48 @@ function decidingInstance(
   if (!found) return whole && { instance: whole };
   const { resolved } = found.instance;
   const { generic } = resolved;
+  const { bound, needs } = found;
   if (!generic) return { instance: resolved };
-  const textOf = (bound: Bindings | undefined) => bound && typeArguments(ctx, generic, bound, call);
   return {
     instance: resolved,
     generic: {
-      needs: found.needs.length,
-      types: textOf(found.bound),
-      made: textOf(added && madeFor(checker, generic, typeclass, added)),
+      needs: needs.length,
+      types: typeArguments(ctx, generic.params, (parameter) => bound?.get(parameter), call),
     },
   };
 }
 
-/** What the type parameters of `generic` stand for in the instance that `added` is. */
-function madeFor(
-  checker: ts.TypeChecker,
-  { head, params }: GenericInstance,
-  typeclass: TypeclassRef,
-  added: ts.Expression
-): Bindings | undefined {
-  const [first] = typeclassArguments(checker, checker.getTypeAtLocation(added), typeclass);
-  const bound: Bindings = new Map();
-  return first && matchHead(checker, head.type, first, params, bound) ? bound : undefined;
+/** The type arguments that TypeScript has inferred for `setSink()`, the instance at `index` in `call`. */
+export function madeTypes(
+  ctx: MacroContext,
+  call: FillableCall,
+  index: number
+): string | undefined {
+  const { typeChecker: checker } = ctx;
+  const added = decidingArguments(call)[index];
+  if (!added || !ts.isCallExpression(added)) return undefined;
+  const decl = checker.getResolvedSignature(added)?.getDeclaration() as
+    | ts.SignatureDeclaration
+    | undefined;
+  const declared = decl && checker.getSignatureFromDeclaration(decl);
+  if (!declared?.typeParameters) return undefined;
+  const bound = new Map<ts.Type, ts.Type>();
+  const made = checker.getTypeAtLocation(added);
+  matchTypeParameters(checker, declared.getReturnType(), made, (parameter, type) => {
+    if (type && !bound.has(parameter)) bound.set(parameter, type);
+  });
+  return typeArguments(ctx, declared.typeParameters, (p) => bound.get(p), call);
 }
 
 function typeArguments(
   ctx: MacroContext,
-  { params }: GenericInstance,
-  bound: Bindings,
+  params: readonly ts.Type[],
+  typeFor: (parameter: ts.Type) => ts.Type | undefined,
   at: ts.Node
 ): string | undefined {
   const printer = createCodePrinter({ removeComments: true });
   const texts = params.map((parameter) => {
-    const type = bound.get(parameter);
+    const type = typeFor(parameter);
     const node = type && writtenType(ctx, type, at);
     return node && printer.printNode(ts.EmitHint.Unspecified, node, ctx.sourceFile);
   });
@@ -174,8 +308,8 @@ function typeArguments(
 }
 
 /**
- * What `request` wants, without what it only has from an instance that is in the call. A type that
- * the arguments don't say is the one that the place of the call has, or a default; else it is open.
+ * What `request` wants, by what is known without an instance. A type that the arguments don't say is
+ * the one that the place of the call has, or a default; else it is open.
  */
 function knownWithout(
   checker: ts.TypeChecker,

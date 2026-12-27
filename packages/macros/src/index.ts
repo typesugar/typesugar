@@ -190,6 +190,7 @@ export {
   implicitLeft,
   takesInstance,
   valueParameters,
+  writtenArguments,
 } from "./implicit-params.js";
 export {
   reportHiddenInstance,
@@ -208,7 +209,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
-export { decidingInstances, takesDecidingInstance } from "./deciding-instances.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
