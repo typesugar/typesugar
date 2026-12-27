@@ -12,6 +12,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import {
+  computeFileLabelScope,
   createRegistry,
   defineExpressionMacro,
   defineAttributeMacro,
@@ -199,5 +200,99 @@ describe("module-qualified macro identity", () => {
     expect(registry.getExpression("config.when")).toBe(aliased);
     // A label is identified by (package of its syntax module, label name).
     expect(registry.getLabelMacro("@test/multi", "m2")).toBe(multi);
+  });
+});
+
+describe("two installed versions of a package", () => {
+  const macroOf = (description: string) =>
+    defineExpressionMacro({ name: "go", module: "pkg", description, expand: id });
+  const labelOf = (description: string, label: string[]) =>
+    defineLabeledBlockMacro({
+      name: "steps",
+      label,
+      syntaxModule: "pkg/syntax",
+      description,
+      expand: () => [],
+    });
+  const [one, two] = ["/app/node_modules/pkg", "/app/node_modules/lib/node_modules/pkg"];
+
+  it("each keeps its macro, and a file of the package says which", () => {
+    const registry = createRegistry();
+    const [first, second] = [macroOf("1"), macroOf("2")];
+    registry.loadFrom(
+      () => one,
+      () => registry.register(first)
+    );
+    registry.loadFrom(
+      () => two,
+      () => registry.register(second)
+    );
+    expect(registry.getAll()).toEqual([first]);
+    expect(registry.getExpression("go")).toBe(first);
+    expect(registry.copyFor(first, [`${two}/index.d.ts`])).toBe(second);
+    expect(registry.copyFor(second, ["/app/src/a.ts", `${one}/index.d.ts`])).toBe(first);
+    expect(registry.copyFor(second, ["/app/src/a.ts"])).toBe(second);
+  });
+
+  it("a version that isn't loaded has no macros", () => {
+    const registry = createRegistry();
+    const macro = macroOf("1");
+    registry.loadFrom(
+      () => one,
+      () => registry.register(macro)
+    );
+    expect(registry.copyFor(macro, [`${one}/index.d.ts`])).toBe(macro);
+    expect(registry.copyFor(macro, [`${two}/index.d.ts`])).toBeUndefined();
+  });
+
+  it("a macro or a label that only the other version has isn't there", () => {
+    const registry = createRegistry();
+    const [first, second] = [labelOf("1", ["a"]), labelOf("2", ["a", "b"])];
+    registry.loadFrom(
+      () => one,
+      () => registry.register(first)
+    );
+    registry.loadFrom(
+      () => two,
+      () => registry.register(second)
+    );
+    expect(registry.getLabelMacro("pkg", "a", [`${two}/syntax.d.ts`])).toBe(second);
+    expect(registry.getLabelMacro("pkg", "b")).toBe(second);
+    expect(registry.getLabelMacro("pkg", "b", [`${one}/syntax.d.ts`])).toBeUndefined();
+    // Where imports don't resolve, both versions are one offer of a label.
+    const file = ts.createSourceFile("/app/a.ts", `import "pkg/syntax";`, ts.ScriptTarget.Latest);
+    const { bindings, problems } = computeFileLabelScope(file, undefined, registry);
+    expect(problems).toEqual([]);
+    expect(bindings.get("a")?.macro).toBe(first);
+    expect(bindings.get("b")?.macro).toBe(second);
+  });
+
+  it("a macro that no loader brought is the only one: what a loader brings is left out", () => {
+    const registry = createRegistry();
+    const [own, ownLabel] = [macroOf("1"), labelOf("1", ["a"])];
+    for (const macro of [own, ownLabel]) registry.register(macro);
+    registry.loadFrom(
+      () => two,
+      () => [macroOf("2"), labelOf("2", ["a"])].forEach((macro) => registry.register(macro))
+    );
+    expect(registry.getAll()).toEqual([own, ownLabel]);
+    expect(registry.copyFor(own, [`${two}/index.d.ts`])).toBe(own);
+    expect(registry.getLabelMacro("pkg", "a", [`${two}/syntax.d.ts`])).toBe(ownLabel);
+    expect(() => registry.register(macroOf("2"))).toThrow(/already registered/);
+  });
+
+  it("two definitions from one folder are a conflict, and a macro stays in its first folder", () => {
+    const registry = createRegistry();
+    const macro = macroOf("1");
+    const load = (folder: string, loaded: ReturnType<typeof macroOf>) =>
+      registry.loadFrom(
+        () => folder,
+        () => registry.register(loaded)
+      );
+    load(one, macro);
+    expect(() => load(one, macroOf("2"))).toThrow(/already registered/);
+    load(two, macro);
+    expect(registry.copyFor(macro, [`${one}/index.d.ts`])).toBe(macro);
+    expect([...registry.loadedFolders()]).toEqual([one]);
   });
 });
