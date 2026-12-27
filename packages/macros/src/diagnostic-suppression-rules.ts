@@ -54,13 +54,7 @@ import {
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { askingContext } from "./instance-resolver.js";
-import {
-  instanceForMethod,
-  instancesForMethod,
-  isBuiltinMethodReceiver,
-  isOnlyForWhole,
-  receiverTypes,
-} from "./method-instance.js";
+import { isBuiltinMethodReceiver, isInstanceCall } from "./method-instance.js";
 import {
   chooseExtensionMatch,
   extensionImportUses,
@@ -339,7 +333,7 @@ function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
 /**
  * Is `methodName` a method that the transformer calls on an instance of a
  * typeclass with active method syntax? Decided by the lookup that the rewrite
- * uses (`instanceForMethod`). Activation alone isn't enough: with
+ * uses (`isInstanceCall`). Activation alone isn't enough: with
  * `import "@typesugar/std/syntax/eq"` and no instance in scope the call is
  * left as written, a TypeError at run time, and `typesugar build` used to
  * hide its TS2339 while `typesugar check` reported it.
@@ -353,28 +347,15 @@ function resolveInstanceMethod(
 ): boolean {
   // The rewrite resolves the instance from scope (method-sugar.ts), so this
   // does too: without the program it can't, and suppresses nothing.
-  if (!program) return false;
-  const candidates = typeclassesForMethod(methodName, program);
-  if (!candidates) return false;
-
-  if (isBuiltinMethodReceiver(receiverType)) return false;
-  const ctx = askingContext(program, sourceFile);
-
-  for (const candidate of candidates) {
-    const tc = candidate.typeclass;
-    if (!isMethodSyntaxActive(sourceFile, tc, program)) continue;
-    try {
-      const types = receiverTypes(ctx, { type: receiverType, expression: receiverOf(call) });
-      if (types.some((type) => instanceForMethod(ctx, tc, type, call))) return true;
-      // Reported by typesugar, with the instance that there is.
-      if (isOnlyForWhole(ctx, tc, receiverType, call)) return true;
-    } catch (e) {
-      if (isDiagnosticSuppressionAuditEnabled()) {
-        console.error(`[DiagnosticSuppression] resolveInstanceMethod: ${e}`);
-      }
-    }
+  if (!program || isBuiltinMethodReceiver(receiverType)) return false;
+  const receiver = { type: receiverType, expression: receiverOf(call) };
+  try {
+    const ctx = askingContext(program, sourceFile);
+    return isInstanceCall(ctx, { method: methodName, receiver, at: call });
+  } catch (e) {
+    reportCheckerFailure("ExtensionMethodCall", `lookup of the instance failed: ${e}`);
+    return false;
   }
-  return false;
 }
 
 /**
@@ -858,14 +839,9 @@ function resolveExtensionFromImports(
   // that lookup is said at the call.
   if (offers && program) {
     const call = location.parent;
-    const ctx = askingContext(program, sourceFile);
     const receiver = { type: receiverType, expression: receiverOf(call) };
-    if (
-      instancesForMethod(ctx, offers, receiver, methodName, call).length === 0 &&
-      !offers.typeclasses.some((tc) => isOnlyForWhole(ctx, tc, receiverType, call))
-    ) {
-      return false;
-    }
+    const use = { method: methodName, receiver, at: call, offers };
+    if (!isInstanceCall(askingContext(program, sourceFile), use)) return false;
   }
   try {
     return isImportExtensionInScopeAt(checker, location, match.ext);

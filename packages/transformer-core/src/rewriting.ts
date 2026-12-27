@@ -47,10 +47,7 @@ import {
   extendedValue,
   constantOf,
   hasMethodInstance,
-  activatedMethodTypeclasses,
-  instanceExtended,
   instancesForMethod,
-  typeclassesOfMethod,
   type MethodInstance,
   isMadeWithSugar,
   sugaredReceiverType,
@@ -932,7 +929,8 @@ function rewrittenExtendCall(ctx: MacroContextImpl, call: MethodCall): Rewritten
   const value = extendedValue(checker, extended);
   if (!value) return undefined;
   const receiver = { type: checker.getTypeAtLocation(value), expression: value };
-  const [found, another] = instanceExtended(ctx, receiver, name.text, call);
+  const use = { method: name.text, receiver, at: call, isExtend: true };
+  const [found, another] = instancesForMethod(ctx, use);
   if (another) return {};
   return found && callOfInstance(ctx, call, found, checker.getBaseTypeOfLiteralType(found.type));
 }
@@ -1000,9 +998,8 @@ function rewrittenExtensionCall(
   if (!ext) return undefined;
   if (ext.offers) {
     const receiver = { type: receiverType, expression: call.expression.expression };
-    const active = activatedMethodTypeclasses(ctx.program, ctx.sourceFile);
-    const from = typeclassesOfMethod(ctx, methodName, receiverType, ext.offers, active);
-    const [instance, another] = instancesForMethod(ctx, from, receiver, methodName, call);
+    const use = { method: methodName, receiver, at: call, offers: ext.offers };
+    const [instance, another] = instancesForMethod(ctx, use);
     if (!instance) return undefined;
     if (another) return {};
     // The import's own signatures say as much, if the instance is for the same type.

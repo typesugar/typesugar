@@ -103,7 +103,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -315,9 +314,9 @@ export {
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
-  bestMethods,
   constantOf,
   constantForMethod,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
   instancesForMethod,
@@ -328,10 +327,10 @@ export {
   reportAmbiguousMethod,
   reportMethodChange,
   reportOnlyForWhole,
-  typeclassesOfMethod,
+  typeclassesOfMethodFor,
   writtenInstance,
   type MethodInstance,
-  type MethodTypeclasses,
+  type MethodUse,
   type Receiver,
 } from "./method-instance.js";
 export type { Place } from "./instance-lookup.js";

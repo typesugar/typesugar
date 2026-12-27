@@ -39,9 +39,7 @@ import {
   askingContext,
   assignedType,
   chooseExtensionMatch,
-  activatedMethodTypeclasses,
   constantForMethod,
-  typeclassesOfMethod,
   type ExtensionCalls,
   extensionCallSite,
   type ExtensionCallSite,
@@ -524,9 +522,7 @@ class CallSearch {
   ): string | undefined {
     const { program, file } = this;
     const ctx = (this.asking ??= askingContext(program, file));
-    const active = activatedMethodTypeclasses(program, file);
-    const typeclasses = typeclassesOfMethod(ctx, method, receiver.type, offers, active);
-    const constant = constantForMethod(ctx, typeclasses, receiver, method, at);
+    const constant = constantForMethod(ctx, { method, receiver, at, offers });
     if (!constant) return undefined;
     const { source, localName, exportName, importSpecifier, typeOnlyImport } = constant;
     const isImport = source === "explicit-import" && localName && !typeOnlyImport;

@@ -13,7 +13,8 @@
 import * as ts from "typescript";
 
 import {
-  bestMethods,
+  activatedMethodTypeclasses,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
   getMethodCandidates,
@@ -28,14 +29,14 @@ import {
   reportOnlyForWhole,
   reportOtherUse,
   isExtendFallbackCall,
-  typeclassesOfMethod,
+  typeclassesOfMethodFor,
   writtenInstance,
   getTypeclassesDeclaringMethod,
   getOpMapForTypeclass,
   derivedTypeclassesOf,
   type MethodCall,
   type MethodInstance,
-  type MethodTypeclasses,
+  type MethodUse,
   type RewrittenCall,
 } from "@typesugar/macros";
 
@@ -47,7 +48,6 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   cloneWithoutComments,
-  TypeclassRefSet,
   sameTypeclassRef,
   type MacroDefinition,
   type OfferedMethod,
@@ -178,32 +178,19 @@ export function tryResolveTypeclassMethod(
   /** An import of an instance offers the method, whatever is activated. */
   const offers = ext?.offers;
 
-  const active = activeMethodTypeclasses(ctx);
+  const active = activatedMethodTypeclasses(ctx.program, ctx.sourceFile);
   if (active.size === 0 && !isExtend && !offers) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType, offers);
-  const typeclassesFor = (type: ts.Type): MethodTypeclasses =>
-    isExtend
-      ? {
-          typeclasses: getTypeclassesDeclaringMethod(ctx.program, methodName).map(
-            (c) => c.typeclass
-          ),
-        }
-      : typeclassesOfMethod(ctx, methodName, type, offers, active);
-  const typeclasses = [
-    ...new TypeclassRefSet(
-      views.flatMap(({ type }) => {
-        const { typeclasses: own, inheriting = [] } = typeclassesFor(type);
-        return [...own, ...inheriting];
-      })
-    ),
-  ];
+  const value = { type: receiverType, expression: receiver };
+  const use = { method: methodName, receiver: value, at: node, offers, isExtend };
+  const types = views.map((view) => view.type);
+  const typeclasses = typeclassesOfMethodFor(ctx, use, types);
   if (typeclasses.length === 0) return undefined;
   const candidates = typeclasses.map((typeclass) => ({ typeclass }));
 
   const typeName = ctx.typeChecker.typeToString(views[0].type);
-  const value = { type: receiverType, expression: receiver };
-  const chosen = chosenInstances(ctx, node, methodName, views, typeclassesFor);
+  const chosen = chosenInstances(ctx, node, use, views);
   const [matched, ...tied] = chosen?.instances ?? [];
   if (chosen && tied.length > 0) {
     const named = [matched, ...tied].map((one) => ({
@@ -214,9 +201,7 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
-  const types = views
-    .map((v) => v.type)
-    .filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
+  const askedTypes = types.filter((t) => isExtend || offers || !isBuiltinMethodReceiver(t));
   // remove-in 0.7.0: this and its calls, with TS9054
   const reportChange = (): void => {
     // `extend` has done it.
@@ -226,17 +211,17 @@ export function tryResolveTypeclassMethod(
       // An import that only offers the method did nothing in 0.5.
       candidates: getMethodCandidates(ctx.program, active, methodName),
       // A generic function's own instance is for operators only.
-      types: types
+      types: askedTypes
         .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
         .flatMap((t) => [...new Set([t, widenLiteralType(ctx.typeChecker, t)])]),
       isLeft: !matched,
     });
   };
   if (!chosen) {
-    const use = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
+    const text = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
     reportChange();
-    if (!reportOnlyForWhole(ctx, typeclasses, value, at)) {
-      reportNearInstance(ctx, at, `${use} on '${typeName}'`, candidates, types);
+    if (!reportOnlyForWhole(ctx, typeclasses, receiverType, at)) {
+      reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     }
     return undefined;
   }
@@ -244,8 +229,7 @@ export function tryResolveTypeclassMethod(
   const factory = ctx.factory;
   let instance: ts.Expression | undefined;
   if ("result" in matched) {
-    const previous = previousMethod(ctx, methodName, receiverType, offers, active);
-    instance = methodInstanceReference(ctx, matched, node, previous);
+    instance = methodInstanceReference(ctx, matched, node, previousMethod(ctx, use));
   } else {
     reportChange();
     instance = companionExpression(ctx, node, methodName, matched);
@@ -290,12 +274,8 @@ export function reportWrittenMethod(ctx: MacroContextImpl, node: ts.CallExpressi
   if (!offers) return;
   const [value] = args;
   const receiver = { type: ctx.typeChecker.getTypeAtLocation(value), expression: value };
-  const active = activeMethodTypeclasses(ctx);
-  const previous = previousMethod(ctx, callee.name.text, receiver.type, offers, active);
   // The value is where the call starts in the source.
-  const { text: method } = callee.name;
-  const typeclasses = typeclassesOfMethod(ctx, method, receiver.type, offers, active);
-  reportMethodChange(ctx, typeclasses, receiver, method, value, previous);
+  reportMethodChange(ctx, { method: callee.name.text, receiver, at: value, offers });
 }
 
 /** The code for the companion `matched`, or undefined after an error that says why there is none. */
@@ -369,13 +349,10 @@ export function rewrittenSugarCall(
   const receiver = call.expression.expression;
   if (receiverType.getProperty(methodName)) return undefined;
 
-  const active = activeMethodTypeclasses(ctx);
-  if (active.size === 0) return undefined;
+  if (activatedMethodTypeclasses(ctx.program, ctx.sourceFile).size === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
-  const chosen = chosenInstances(ctx, call, methodName, views, (type) =>
-    typeclassesOfMethod(ctx, methodName, type, undefined, active)
-  );
+  const chosen = chosenInstances(ctx, call, { method: methodName }, views);
   if (!chosen) return undefined;
   const [instance, another] = chosen.instances;
   // An error, which the call's own rewrite reports.
@@ -405,13 +382,6 @@ function widenLiteralType(checker: ts.TypeChecker, t: ts.Type): ts.Type {
   const isLiteral = (m: ts.Type) => (m.flags & ts.TypeFlags.Literal) !== 0;
   if (!(t.isUnion() ? t.types.every(isLiteral) : isLiteral(t))) return t;
   return checker.getBaseTypeOfLiteralType(t);
-}
-
-/** The typeclasses whose methods the file has without an import of an instance: those with active syntax, and its own. */
-function activeMethodTypeclasses({ sourceFile: { fileName } }: MacroContextImpl): TypeclassRefSet {
-  const active = globalResolutionScope.getActivatedMethodSyntax(fileName);
-  const own = globalResolutionScope.getDefinedTypeclasses(fileName);
-  return own.size === 0 ? active : new TypeclassRefSet([...active, ...own]);
 }
 
 /** A type to resolve the method's instance for. */
@@ -495,29 +465,21 @@ function isPlainReference(e: ts.Expression): boolean {
   );
 }
 
-/** The instances that the call is of, for the first of the `views` that has any: several if they tie. */
+/** The instances that the call is of, a `@derive`'s too that `summon` doesn't find: several if they tie. */
 function chosenInstances(
   ctx: MacroContextImpl,
   call: ts.CallExpression,
-  method: string,
-  views: readonly ReceiverView[],
-  typeclassesFor: (type: ts.Type) => MethodTypeclasses
-):
-  | { view: ReceiverView; instances: readonly (MethodInstance | MethodSugarInstance)[] }
-  | undefined {
-  for (const view of views) {
-    const { typeclasses, inheriting = [] } = typeclassesFor(view.type);
-    for (const some of [typeclasses, inheriting]) {
-      const all = some.flatMap(
-        (tc): MethodInstance | MethodSugarInstance | [] =>
-          findMethodInstance(ctx, tc, view.type, call) ??
-          derivedMethodInstance(ctx, call, view.type, tc) ??
-          []
-      );
-      if (all.length > 0) return { view, instances: bestMethods(ctx, all, method) };
-    }
-  }
-  return undefined;
+  use: Pick<MethodUse, "method" | "offers" | "isExtend">,
+  views: readonly ReceiverView[]
+) {
+  return firstForMethod(
+    ctx,
+    use,
+    views,
+    (typeclass, type): MethodInstance | MethodSugarInstance | undefined =>
+      findMethodInstance(ctx, typeclass, type, call) ??
+      derivedMethodInstance(ctx, call, type, typeclass)
+  );
 }
 
 /** The instance that `summon` gives for the type, or undefined with a warning if the lookup fails. */

@@ -3372,23 +3372,6 @@ function extendWithoutMethodMessage(
   );
 }
 
-/**
- * What `extend(value).method()` gets: the instance that `summon` gives, of all the typeclasses
- * that declare the method. Several if that is ambiguous ({@link instancesForMethod}), and none if
- * the call is what `value.method()` is. `call` is where it is asked for: a `@derive`
- * further down in the file counts if its instance is there when the call runs. Reports nothing.
- */
-export function instanceExtended(
-  ctx: MacroContext,
-  value: Receiver,
-  method: string,
-  call: ts.CallExpression
-): readonly MethodInstance[] {
-  const candidates = getTypeclassesDeclaringMethod(ctx.program, method);
-  const typeclasses = candidates.map((c) => c.typeclass);
-  return instancesForMethod(ctx, { typeclasses }, value, method, call);
-}
-
 export const extendMacro = defineExpressionMacro({
   name: "extend",
   module: "@typesugar/typeclass",
@@ -3463,7 +3446,8 @@ export const extendMacro = defineExpressionMacro({
       const type = ctx.typeChecker.getBaseTypeOfLiteralType(valueType);
       const text = `${methodName}()`;
       const receiver = { type: valueType, expression: value };
-      const [found, ...tied] = instanceExtended(ctx, receiver, methodName, callExpr);
+      const use = { method: methodName, receiver, at: callExpr, isExtend: true };
+      const [found, ...tied] = instancesForMethod(ctx, use);
       if (tied.length > 0) {
         const named = [found, ...tied].map((one) => ({
           typeclass: one.typeclass,
