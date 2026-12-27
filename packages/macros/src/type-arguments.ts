@@ -271,6 +271,18 @@ export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type)
   return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
 
+/**
+ * The types to look for an instance for, the first first. Literal arguments infer a literal type
+ * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for: then its base type. One that is
+ * written is meant.
+ */
+export function typesToTry(
+  checker: ts.TypeChecker,
+  { by, type }: WantedArgument & { readonly type: ts.Type }
+): readonly ts.Type[] {
+  return by === "written" ? [type] : [type, checker.getBaseTypeOfLiteralType(type)];
+}
+
 /** A typeclass argument that a call asks for. */
 export interface WantedArgument {
   /** Undefined when the call doesn't say, and the checker has no signature for it. */

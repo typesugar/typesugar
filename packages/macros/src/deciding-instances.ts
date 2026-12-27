@@ -29,7 +29,12 @@ import {
 } from "./implicit-params.js";
 import { findDeciding } from "./instance-lookup.js";
 import type { ResolvedInstance } from "./instance-resolver.js";
-import { matchTypeParameters, typeclassArguments, type WantedArgument } from "./type-arguments.js";
+import {
+  matchTypeParameters,
+  typeclassArguments,
+  typesToTry,
+  type WantedArgument,
+} from "./type-arguments.js";
 import { typeclassRefFromTypeName } from "./typeclass-identity.js";
 
 /** What goes into a call for a parameter; undefined for one that isn't decided this way. */
@@ -66,14 +71,17 @@ export function decidingInstances(ctx: MacroContext, call: FillableCall): readon
   const { count, exact } = filledArguments(checker, args);
   if (!exact) return [];
   const requestFor = implicitRequests(ctx, call, decl, args, signature);
-  const found = valueParameters(decl)
-    .slice(count)
-    .map((param, i) => {
-      const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
-      return request && decidingInstance(ctx, call, decl, request);
-    });
+  const rest = valueParameters(decl).slice(count);
+  const found = rest.map((param, i) => {
+    const request = isImplicitParameter(param, checker) ? requestFor(count + i) : undefined;
+    return request && decidingInstance(ctx, call, decl, request);
+  });
   while (found.length > 0 && !found[found.length - 1]) found.pop();
-  return found;
+  // An `undefined` in its place would hide that the call forgets it.
+  const isForgotten = rest
+    .slice(0, found.length)
+    .some((p) => !isImplicitParameter(p, checker) && !checker.isOptionalParameter(p));
+  return isForgotten ? [] : found;
 }
 
 function decidingInstance(
@@ -97,7 +105,7 @@ function decidingInstance(
     const isMeant = !other && !assumed && implicitParamSymbol(ctx, entry, call) !== "shadowed";
     return isMeant ? { parameter: entry.name } : undefined;
   }
-  const types = [first.type, checker.getBaseTypeOfLiteralType(first.type)];
+  const types = typesToTry(checker, first);
   const how = { target, isQuiet: true };
   const { found, whole } = findDeciding(ctx, typeclass, wanted, types, call, how);
   if (found) return { instance: found.instance.resolved, needs: found.needs.length };
