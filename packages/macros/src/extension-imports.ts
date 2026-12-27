@@ -381,7 +381,11 @@ function isCallable(checker: ts.TypeChecker, member: ts.Type): boolean {
  */
 function isUntypedFunction(checker: ts.TypeChecker, type: ts.Type): boolean {
   if (type.flags & ts.TypeFlags.Any) return true;
-  if (type.flags & ts.TypeFlags.Never || type.getConstructSignatures().length > 0) return false;
+  // `null` too: without `strictNullChecks` it is assignable to everything.
+  const { Never, Null, Undefined } = ts.TypeFlags;
+  if (type.flags & (Never | Null | Undefined) || type.getConstructSignatures().length > 0) {
+    return false;
+  }
   const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
   return !!symbol && checker.isTypeAssignableTo(type, checker.getDeclaredTypeOfSymbol(symbol));
 }

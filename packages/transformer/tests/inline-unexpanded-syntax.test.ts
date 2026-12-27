@@ -350,6 +350,20 @@ describe("ordinary code in a body is copied as before", () => {
       4,
     ],
     [
+      "an entry of a Record<string, any>",
+      "return row.save(1) + S.size(a);",
+      "row: Record<string, any>",
+      "{ save: (n: number) => n }",
+      4,
+    ],
+    [
+      "a private method",
+      "return new (class { #one() { return 1; } two() { return this.#one() * 2; } })().two() + n + S.size(a);",
+      "n: number",
+      "1",
+      6,
+    ],
+    [
       "a loop with a label",
       "const g = () => { let n = 0; outer: for (const x of xs) { for (const y of xs) { if (y > 1) continue outer; n += y; } } return n; };\n return g() + S.size(a);",
       "xs: number[]",

@@ -37,7 +37,8 @@ import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
 import { operatorRewriteKind } from "./operator-chain-types.js";
 import { isMadeWithSugar } from "./sugared-types.js";
-import { operatorActivation } from "./syntax-activation.js";
+import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
+import { getMethodCandidates } from "./typeclass-index.js";
 
 /** What {@link rewrittenSyntax} asks about a body: the checker, and the program its types are from. */
 export interface RewriteCheckHost extends Pick<MacroContext, "typeChecker" | "program"> {
@@ -283,5 +284,12 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return true;
   }
 
-  return !hasOwnMember(checker, receiver, name);
+  if (hasOwnMember(checker, receiver, name)) return false;
+  if (checker.getIndexInfoOfType(checker.getApparentType(receiver), ts.IndexKind.String)) {
+    // `row.save()` on a `Record<string, any>` calls an entry, unless a typeclass
+    // whose method syntax the file activates has a method of that name.
+    const activated = program && activatedMethodTypeclasses(program, sourceFile);
+    return !!activated && getMethodCandidates(program, activated, name).length > 0;
+  }
+  return !checker.getSymbolAtLocation(access.name);
 }

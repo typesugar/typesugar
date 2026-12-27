@@ -68,6 +68,15 @@ it.each(["{ same: number }", "{ same: undefined }", "{ same: new () => object }"
   }
 );
 
+it("a function is called instead of a field of type null without strictNullChecks", () => {
+  const { code } = transformOne(
+    `import { same } from "./lib";\ndeclare const ops: { same: null };\nexport const r = ops.same(1);\n`,
+    { "lib.ts": LIB },
+    { strict: false }
+  );
+  expect(exportLine(code, "r")).toContain("= same(ops, 1);");
+});
+
 it("a typeclass's method syntax stays out of the way of an entry too", () => {
   const code = (type: string) =>
     transformOne(`import type { Eq } from "@typesugar/std";
