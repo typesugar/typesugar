@@ -853,6 +853,45 @@ export const is = [...f("a"), ...f(1), summon<Name<string | number>>().who(v)];`
   });
 });
 
+describe("an imported function of the method's name, beside an import that offers the method", () => {
+  // Neither comes before the other: the call is ambiguous, whatever tag the instance has.
+  it.each([
+    [
+      "a bare tag",
+      "/** @impl */ export const eqP: Eq<P> = { equals: () => true, notEquals: () => false };",
+    ],
+    [
+      "a long tag",
+      "/** @impl Eq<P> */ export const eqP = { equals: (a: P, b: P) => a === b, notEquals: (a: P, b: P) => a !== b };",
+    ],
+    [
+      "derived<...>()",
+      `import { derived } from "typesugar";\nexport const eqP = derived<Eq<P>>();`,
+    ],
+  ])("is an error: %s", (_, instance) => {
+    const errors = said({
+      "p.ts": `import type { Eq } from "@typesugar/std";
+export interface P { x: number }
+${instance}
+export function equals(a: P, b: P): boolean { return a.x - b.x < 1; }`,
+      "main.ts": `import { equals, eqP, type P } from "./p.js";
+const p: P = { x: 1 };
+export const is = [p.equals(p), equals(p, p), eqP.equals(p, p)];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+
+  it("is an error for one of std's functions that make an instance", () => {
+    const errors = said({
+      "util.ts": `export const equals = (a: number[], b: number[]): string => "util" + a + b;`,
+      "main.ts": `import { eqArray, eqNumber } from "@typesugar/std";
+import { equals } from "./util.js";
+export const is = [eqArray(eqNumber).equals([1], [1]), [1].equals([1])];`,
+    });
+    expect(errors).toEqual([expect.stringContaining("Ambiguous extension method 'equals'")]);
+  });
+});
+
 describe("a value that may have the method as an entry", () => {
   const PACKAGES_EQ = { ...PACKAGES, "@typesugar/std/syntax/eq": {} };
   /**

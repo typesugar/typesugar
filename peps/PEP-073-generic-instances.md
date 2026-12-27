@@ -178,7 +178,7 @@ The functions:
 3. the other exports of the modules it imports
 4. the package that declares the typeclass
 
-**An instance that the typeclass's package declares is always in place 4**, whichever import brings it, unless the file imports it by name. So it makes no difference whether `Eq` is imported from `typesugar`, which re-exports the type without std's instances, or from `@typesugar/std`. What the package exports in a namespace, `TC.eqMoney`, is in place 4 like its other exports. A typeclass that the project declares for itself has no place 4.
+**An instance that the typeclass's package declares is always in place 4**, whichever import brings it, unless the file imports it by name. So it makes no difference whether `Eq` is imported from `typesugar`, which re-exports the type without std's instances, or from `@typesugar/std`. What the package exports in a namespace, `TC.eqMoney`, is in place 4 like its other exports, so two instances for one type, `eqMoney` and `alt.eqMoney`, are TS9052. A typeclass that the project declares for itself has no place 4.
 
 A type's own companion, `Money.Eq`, is found through the type, and is as near as the type's name is. If the file doesn't have the name, it counts as place 4. That of a type declared in a function, or in another block, is usable only where the type's name can be read. There it competes as any other instance does.
 
