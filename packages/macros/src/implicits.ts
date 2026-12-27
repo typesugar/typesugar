@@ -2,8 +2,9 @@
  * Implicit Parameters — `= implicit()` default parameter pattern
  *
  * Provides automatic typeclass instance resolution at call sites.
- * Functions declare implicit parameters using `= implicit()` as a default value.
- * The transformer detects these at call sites by inspecting the callee's
+ * Functions declare implicit parameters using `= implicit()` as a default value, or
+ * with the type `Implicit<…>` where there are no defaults (an overload, a `.d.ts`).
+ * The transformer detects these at calls and at `new` by inspecting the callee's
  * declaration through TypeScript's type checker, then fills in the missing
  * arguments with resolved instances.
  *
@@ -105,17 +106,19 @@ import { reportOtherInstance } from "./previous-answers.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   calledName,
-  filledArguments,
-  type FillableCall,
-  implicitCallTarget,
+  insideImplicitType,
   isImplicitDefault,
   isImplicitParameter,
   type NamedTypeNode,
-  spreadWrittenOut,
   typeclassNodeOf,
   typeNameOf,
+} from "./implicit-names.js";
+import {
+  type FillableCall,
+  filledArguments,
+  implicitCallTarget,
+  spreadWrittenOut,
   valueParameters,
-  withoutImplicit,
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
@@ -610,7 +613,7 @@ function implicitRequests(
     // `@typesugar/std`'s) is the same typeclass (CLAUDE.md "by identity").
     const typeclass = typeclassRefFromTypeName(checker, typeNameOf(node));
     const inSignature = signature?.getParameters()[index];
-    const target = inSignature && withoutImplicit(checker, typeAt(inSignature));
+    const target = inSignature && insideImplicitType(checker, typeAt(inSignature));
     const atCall = target ? typeclassArguments(checker, target, typeclass) : [];
     const annotated = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
     const declared = declaredArguments(checker, node, annotated);

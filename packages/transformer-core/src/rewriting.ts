@@ -38,7 +38,6 @@ import {
   extensionCallSite,
   implicitLeft,
   mayRunImplicit,
-  mayUseImplicit,
   reportUnfilledDefaults,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
@@ -511,8 +510,7 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  const { program, typeChecker: checker } = ctx;
-  if (!mayUseImplicit(program)) return;
+  const { typeChecker: checker } = ctx;
   const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;

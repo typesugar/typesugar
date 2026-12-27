@@ -11,45 +11,40 @@ import * as ts from "typescript";
 import { pathsTo } from "@typesugar/core";
 import {
   implicitPackage,
-  isImplicitDefault,
-  mayUseImplicit,
-  typeclassNodeOf,
+  isImplicitParameter,
+  isTypeReference,
+  lacksImplicitType,
 } from "@typesugar/macros";
 
 /** `file`, one of `program` as the macros left it, with those types. `file` itself if it needs none. */
 export function withImplicitTypes(program: ts.Program, file: ts.SourceFile): ts.SourceFile {
-  if (!mayUseImplicit(program) || /\.[cm]?jsx?$/.test(file.fileName)) return file;
+  if (/\.[cm]?jsx?$/.test(file.fileName)) return file;
   const checker = program.getTypeChecker();
-  const isLeft = (node: ts.Node): node is LeftParameter =>
-    ts.isParameter(node) &&
-    node.type !== undefined &&
-    isImplicitDefault(node.initializer, checker) &&
-    typeclassNodeOf(node, checker) === node.type;
-  const paths = pathsTo(file, isLeft);
+  const isLacking = (node: ts.Node): node is ts.ParameterDeclaration =>
+    ts.isParameter(node) && lacksImplicitType(node, checker);
+  const paths = pathsTo(file, isLacking);
   if (paths.size === 0) return file;
   const visit = (node: ts.Node): ts.Node => {
     if (!paths.has(node)) return node;
     const visited = ts.visitEachChild(node, visit, undefined);
-    return isLeft(node) ? withType(visited as LeftParameter, implicitType(checker, node)) : visited;
+    return isLacking(node)
+      ? withType(visited as ts.ParameterDeclaration, implicitType(checker, node))
+      : visited;
   };
   return visit(file) as ts.SourceFile;
 }
 
-/** One with a default and a type that isn't `Implicit<…>` yet. */
-type LeftParameter = ts.ParameterDeclaration & {
-  readonly type: ts.TypeNode;
-  readonly initializer: ts.Expression;
-};
-
 /** `import("typesugar").Implicit<Show<A>>`: the file's own names don't matter then. */
-function implicitType(checker: ts.TypeChecker, { type, initializer }: LeftParameter): ts.TypeNode {
+function implicitType(checker: ts.TypeChecker, param: ts.ParameterDeclaration): ts.TypeNode {
   const { factory } = ts;
-  const module = factory.createStringLiteral(implicitPackage(checker, initializer));
+  const call = param.initializer!;
+  // `S = implicit<Show<number>>()` has its type there.
+  const type = param.type ?? (ts.isCallExpression(call) ? call.typeArguments?.[0] : undefined);
   return factory.createImportTypeNode(
-    factory.createLiteralTypeNode(module),
+    factory.createLiteralTypeNode(factory.createStringLiteral(implicitPackage(checker, call))),
     undefined,
     factory.createIdentifier("Implicit"),
-    [type]
+    [type ?? factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)]
   );
 }
 
@@ -62,5 +57,41 @@ function withType(param: ts.ParameterDeclaration, type: ts.TypeNode): ts.Paramet
     param.questionToken,
     type,
     param.initializer
+  );
+}
+
+/** What {@link writesImplicit} looks at, at most: a type can grow without end. */
+const MOST_TYPES = 1000;
+
+/**
+ * Is there a function with a parameter that calls fill in, in what is written of `type`? Not in
+ * a type that has a name: that is written by it. A type that is too big to say counts as one with.
+ */
+export function writesImplicit(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  seen = new Set<ts.Type>()
+): boolean {
+  if (seen.has(type)) return false;
+  if (seen.size >= MOST_TYPES) return true;
+  seen.add(type);
+  const inside = (types: readonly ts.Type[] | undefined): boolean =>
+    types?.some((t) => writesImplicit(checker, t, seen)) ?? false;
+  if (type.aliasSymbol) return inside(type.aliasTypeArguments);
+  if (type.isUnionOrIntersection()) return inside(type.types);
+  if (isTypeReference(type) && inside(checker.getTypeArguments(type))) return true;
+  const { symbol } = type;
+  const { Class, Interface } = ts.SymbolFlags;
+  if (!symbol) return false;
+  if (symbol.flags & (Class | Interface) && !symbol.declarations?.some(ts.isClassExpression)) {
+    return false;
+  }
+  const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];
+  return (
+    signatures.some(
+      (signature) =>
+        signature.getDeclaration()?.parameters.some((p) => isImplicitParameter(p, checker)) ||
+        inside([signature.getReturnType()])
+    ) || inside(type.getProperties().map((property) => checker.getTypeOfSymbol(property)))
   );
 }

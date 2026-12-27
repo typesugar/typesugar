@@ -6,14 +6,8 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext } from "@typesugar/core";
-import {
-  type FillableCall,
-  filledArguments,
-  isImplicitDefault,
-  isImplicitParameter,
-  unfilledDefault,
-  valueParameters,
-} from "./implicit-params.js";
+import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
+import { type FillableCall, filledArguments, valueParameters } from "./implicit-params.js";
 
 /**
  * Report each parameter that the call of `decl` leaves to a default that would
@@ -42,8 +36,8 @@ export function reportUnfilledDefaults(
     if (problem === "overloaded") {
       ctx.reportError(
         callExpr,
-        `${what}The overload that is called doesn't have it to fill in, only the implementation ` +
-          `has '= implicit()', where it throws. Write ` +
+        `${what}The overload that is called doesn't say that calls fill it in. Only the ` +
+          `implementation has '= implicit()', where it throws. Write ` +
           `'${param.name.getText()}?: Implicit<${param.type?.getText() ?? "…"}>' in the overload, ` +
           `or pass the instance explicitly.`
       );
