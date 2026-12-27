@@ -336,7 +336,7 @@ function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
  * one generic type share a symbol, and are told apart by their arguments, also
  * where no field has them: `Page<string>` isn't `Page<User>`.
  */
-function isSameTypeIdentity(
+export function isSameTypeIdentity(
   checker: ts.TypeChecker,
   fieldType: ts.Type,
   candidateType: ts.Type | undefined

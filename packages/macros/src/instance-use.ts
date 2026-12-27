@@ -6,7 +6,7 @@
 import type * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { buildFound } from "./instance-emission.js";
-import type { ImportedInstance } from "./extension-imports.js";
+import type { CalledExtension } from "./extension-imports.js";
 import type { TryDerive } from "./instance-fixes.js";
 import { isOnlyMissing, type ForArguments, type NotFound } from "./instance-lookup.js";
 import {
@@ -60,8 +60,8 @@ export interface MethodBefore {
   /** The typeclasses whose nearest instance it took, and the types that it looked for, in turn. */
   readonly typeclasses: readonly TypeclassRef[];
   readonly types: readonly ts.Type[];
-  /** The import that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
-  readonly imported?: ImportedInstance;
+  /** The extension that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
+  readonly extension?: CalledExtension | "ambiguous";
   readonly isExtend: boolean;
   /** With the receiver. Undefined where that isn't known. */
   readonly argumentCount?: number;

@@ -71,7 +71,7 @@ interface Callee {
   /** `same`, or `ops` for `ops.same`. */
   readonly root: string;
   readonly member?: string;
-  // remove-in 0.7.0: this, with `WrittenCalls.offered`
+  // remove-in 0.7.0: this, with `WrittenCalls.methods`
   /** For an instance, whose method an import offers. */
   readonly offers?: OfferedMethod;
 }
@@ -254,8 +254,11 @@ class CallsOfFile {
       qualifiers: new Set(qualifiers),
       chains: text.chains,
       // remove-in 0.7.0: this, with TS9054
-      offered: new Map(
-        [...callees].flatMap(([call, { offers }]) => (offers ? [[text.nameOf(call), offers]] : []))
+      methods: new Map(
+        [...callees].map(([call, { offers }]) => [
+          text.nameOf(call),
+          { method: call.expression.name.text, offers },
+        ])
       ),
       source: this.base.text,
       rangeOf: (start, end) => text.rangeOf(start, end),

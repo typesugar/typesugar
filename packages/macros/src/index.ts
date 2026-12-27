@@ -337,6 +337,7 @@ export {
   methodInstanceReference,
   receiverTypes,
   reportAmbiguousMethod,
+  reportExtensionCall,
   reportMethodChange,
   reportOnlyForWhole,
   typeclassesOfMethodFor,

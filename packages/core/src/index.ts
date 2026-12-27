@@ -237,6 +237,7 @@ export {
   isInstantiable,
   isMissingMarker,
   isShortCircuitUndefined,
+  orUndefined,
   mappedTypeConstraint,
   setSymbolOfPrintedName,
   symbolOfPrintedName,

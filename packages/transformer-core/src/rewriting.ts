@@ -44,6 +44,7 @@ import {
   isImportExtensionInScopeAt,
   hasOwnMethod,
   mayHoldMethod,
+  reportExtensionCall,
   isBuiltInMethod,
   isExtendFallbackCall,
   extendedValue,
@@ -423,6 +424,15 @@ export function tryRewriteExtensionMethod(
     console.log(
       `[typesugar] Rewriting standalone extension: ${typeName}.${methodName}() → ${qual}(...)`
     );
+  }
+
+  // remove-in 0.7.0: this, with TS9054
+  if (!isExtendFallbackCall(node)) {
+    const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
+    const value = { type: receiverType, expression: receiver };
+    const argumentCount = rewrittenArgumentCount(node);
+    const use = { method: methodName, receiver: value, at, argumentCount };
+    reportExtensionCall(ctx, use);
   }
 
   const { qualifier } = standaloneExt;

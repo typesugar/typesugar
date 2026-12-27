@@ -629,8 +629,8 @@ Another extension after a typeclass's method can be an error, as typesugar can't
 method returns. Call it as a function then: `shout(extend(point).show())`.
 
 Where `summon` gives an error, such as for two instances that fit equally well, `extend(value).method()` gives
-the same one. Where there is neither an instance nor an extension, it calls the value's own `method`. If the
-value has none, or typesugar can't tell its type (`any`), the call is an error that says what is missing.
+the same one. Where no instance and no extension fits, it calls the value's own `method`. If the value has none,
+or typesugar can't tell its type (`any`), the call is an error that says what is missing.
 
 It works on concrete types only. On an unconstrained type parameter (`function f<T>(x: T)`)
 there is no instance to choose, and `extend(x).show()` is an error. Take the instance as a
