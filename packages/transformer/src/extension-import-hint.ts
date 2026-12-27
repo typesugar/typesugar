@@ -5,13 +5,12 @@
 
 import * as ts from "typescript";
 import {
-  acceptsArgumentCount,
   forEachDescendant,
   isInOptedOutScope,
   modulesExporting,
-  receiverMatchesFirstParam,
   resolveModuleFileName,
   rewrittenArgumentCount,
+  takesExtensionCall,
   topLevelNames,
 } from "@typesugar/core";
 import { operatorActivation } from "@typesugar/macros";
@@ -19,9 +18,6 @@ import { callOf } from "./untyped-as-written.js";
 
 /** TypeScript's "Property '{0}' does not exist on type '{1}'.", and the same with a suggestion. */
 export const NO_SUCH_PROPERTY: ReadonlySet<number> = new Set([2339, 2551]);
-
-export const importHint = (name: string, module: string): string =>
-  `Add \`import { ${name} } from "${module}"\` to call its '${name}' as a method.`;
 
 /**
  * The module to import the method `name` from, a node of the text as written. The program has another
@@ -72,10 +68,6 @@ function moduleOfExtension(
     const member = symbol && checker.tryGetMemberInModuleExports(callee.name.text, symbol);
     if (!member) return false;
     const signatures = checker.getTypeOfSymbolAtLocation(member, callee).getCallSignatures();
-    return signatures.some(
-      (signature) =>
-        receiverMatchesFirstParam(checker, value, signature, callee) &&
-        (count === undefined || acceptsArgumentCount(signature, count))
-    );
+    return signatures.some((sig) => takesExtensionCall(checker, sig, value, count, callee));
   });
 }

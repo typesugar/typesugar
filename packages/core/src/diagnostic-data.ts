@@ -250,6 +250,8 @@ export interface ImportName {
   typeOnly?: boolean;
   /** It is the module's default export, which `name` names here (`import name from`). Alone. */
   isDefault?: boolean;
+  /** The module to import it from, where that is known. */
+  module?: string;
 }
 
 /**

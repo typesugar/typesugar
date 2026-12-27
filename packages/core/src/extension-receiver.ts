@@ -95,6 +95,24 @@ export function acceptsArgumentCount(sig: ts.Signature, count: number): boolean 
 }
 
 /**
+ * Can `sig` be called as an extension of a value of type `receiver`, with `count` arguments in all, the
+ * value included? Undefined: any number ({@link rewrittenArgumentCount}).
+ */
+export function takesExtensionCall(
+  checker: ts.TypeChecker,
+  sig: ts.Signature,
+  receiver: ts.Type,
+  count: number | undefined,
+  at: ts.Node,
+  standsFor?: TypeArguments
+): boolean {
+  return (
+    (count === undefined || acceptsArgumentCount(sig, count)) &&
+    receiverMatchesFirstParam(checker, receiver, sig, at, standsFor)
+  );
+}
+
+/**
  * The return type of an uninstantiated generic signature, usable as the
  * receiver type of the next call in a chain. A type reference
  * (`Effect<B, E>`) is kept as it is: the next extension's first-parameter

@@ -211,15 +211,12 @@ function namesSomethingElse(program: ts.Program, name: string): boolean {
  * uses, exports the name ({@link otherModulesExporting}), something else is
  * imported under it, several packages export it, or the index doesn't have it. Safe when, besides, the
  * file already uses typesugar. The other modules' fixes follow, for a person
- * to choose.
- *
- * `fits`: the caller knows by its type that the export is for the code that lacks it.
+ * to choose. A single name whose `module` is known has the one fix.
  */
 export function addImportFixes(
   program: ts.Program,
   sourceFile: ts.SourceFile,
-  names: readonly ImportName[],
-  { fits = false }: { fits?: boolean } = {}
+  names: readonly ImportName[]
 ): DiagnosticFix[] {
   // The program's own file: a file parsed for its text alone has no module
   // format, and resolves a package's CommonJS types under NodeNext.
@@ -229,10 +226,10 @@ export function addImportFixes(
     others.some((o) => o.length > 0) || names.some((n) => namesSomethingElse(program, n.name));
   const byModule = new Map<string, ImportName[]>();
   for (const n of names) {
-    const [module, ...rest] = modulesExporting(program, from, n.name);
+    const [module, ...rest] = n.module ? [n.module] : modulesExporting(program, from, n.name);
     if (!module) return [];
     // A name the index doesn't know may be any word.
-    if (!fits && indexedModules(n.name).length === 0) ambiguous = true;
+    if (!n.module && indexedModules(n.name).length === 0) ambiguous = true;
     // Two packages with a name of their own, neither in use here yet.
     if (rest.length > 0 && module !== UMBRELLA && !imports(sourceFile, module)) ambiguous = true;
     const list = byModule.get(module);
@@ -255,8 +252,13 @@ export function addImportFixes(
     safe: !ambiguous && usesTypesugar(sourceFile),
     edits,
   };
-  return names.length === 1 ? [fix, ...importsFrom(sourceFile, names[0], others[0])] : [fix];
+  if (names.length > 1 || names[0].module) return [fix];
+  return [fix, ...importsFrom(sourceFile, names[0], others[0])];
 }
+
+/** The advice to import an extension, beside the fix that does it. */
+export const extensionImportHint = (name: string, module: string): string =>
+  `Add \`import { ${name} } from "${module}"\` to call its '${name}' as a method.`;
 
 /** A fix to review per module: import `name` from it. */
 function importsFrom(

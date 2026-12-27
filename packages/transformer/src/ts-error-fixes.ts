@@ -12,14 +12,14 @@ import * as ts from "typescript";
 import {
   addImportFixes,
   deriveNamesOf,
+  extensionImportHint,
   forEachDescendant,
-  modulesExporting,
   packageNameOfFile,
   topLevelNames,
   type DiagnosticFix,
 } from "@typesugar/core";
 import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
-import { importHint, moduleForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
+import { moduleForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -91,7 +91,7 @@ export function tsErrorHelp(
   if (NO_SUCH_PROPERTY.has(code)) {
     const name = nodeStartingAt(sourceFile, start);
     const module = name && moduleForMethod(name, program);
-    return module && importHint(name.getText(sourceFile), module);
+    return module && extensionImportHint(name.getText(sourceFile), module);
   }
   const isClash = CANT_BE_MERGED.has(code);
   if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
@@ -258,15 +258,9 @@ function extensionImportFixes(
   program: ts.Program
 ): DiagnosticFix[] {
   const module = moduleForMethod(node, program);
-  if (!module) return [];
-  const name = node.getText(sourceFile);
-  const file = program.getSourceFile(sourceFile.fileName) ?? sourceFile;
-  // The first fix imports from the first module. That one's function may not take the value.
-  if (modulesExporting(program, file, name)[0] !== module) return [];
-  return addImportFixes(program, sourceFile, [{ name, typeOnly: false }], { fits: true }).slice(
-    0,
-    1
-  );
+  return module
+    ? addImportFixes(program, sourceFile, [{ name: node.getText(sourceFile), module }])
+    : [];
 }
 
 /** Is `name` read as a value anywhere in the file? */

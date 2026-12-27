@@ -392,6 +392,7 @@ export {
 export {
   receiverMatchesFirstParam,
   acceptsArgumentCount,
+  takesExtensionCall,
   eraseGenericReturnType,
   inferredFrom,
   rewrittenArgumentCount,

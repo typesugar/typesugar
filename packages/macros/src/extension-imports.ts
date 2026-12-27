@@ -51,7 +51,7 @@ import {
   acceptsArgumentCount,
   isJSDocTagAtLineStart,
   isSyntheticNode,
-  receiverMatchesFirstParam,
+  takesExtensionCall,
   rewrittenArgumentCount,
   type MacroContext,
   type OfferedMethod,
@@ -744,11 +744,7 @@ export function extensionCallSignatures(
   }
   const sigs = fnType
     .getCallSignatures()
-    .filter(
-      (sig) =>
-        (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-        receiverMatchesFirstParam(checker, receiverType, sig, at)
-    );
+    .filter((sig) => takesExtensionCall(checker, sig, receiverType, argumentCount, at));
   const plain = sigs.find((sig) => !sig.getTypeParameters()?.length);
   return plain ? [plain, ...sigs.filter((sig) => sig !== plain)] : sigs;
 }
@@ -1164,8 +1160,7 @@ export function checkImportedSymbolForExtension(
 
   const identType = typeChecker.getTypeOfSymbolAtLocation(symbol, ident);
   const fits = (sig: ts.Signature) =>
-    (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
-    receiverMatchesFirstParam(typeChecker, receiverType, sig, ident, standsFor);
+    takesExtensionCall(typeChecker, sig, receiverType, argumentCount, ident, standsFor);
 
   if (ident.text === methodName) {
     for (const sig of identType.getCallSignatures()) {

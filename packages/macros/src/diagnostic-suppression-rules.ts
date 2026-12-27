@@ -66,6 +66,7 @@ import {
   findImportedExtensionMatches,
   importClauseBindings,
   findLocalExtensionMatches,
+  isGlobalAugmentationStub,
   localExtensionDeclarations,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
@@ -294,7 +295,7 @@ function isCallbackOfRewrittenCall(
       checker.getApparentType(checker.getNonNullableType(receiverType)),
       callee.name.text
     );
-    if (own && !isGlobalAugmentationStubSymbol(own)) return false;
+    if (own && !isGlobalAugmentationStub(own)) return false;
   } catch (e) {
     reportCheckerFailure("ExtensionMethodCall callback", e);
     return false;
@@ -323,19 +324,6 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
       return node;
     }
   }
-}
-
-/** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
-function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
-    for (let n: ts.Node | undefined = d.parent; n; n = n.parent) {
-      if (ts.isModuleDeclaration(n) && (n.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-        return true;
-    }
-    return false;
-  });
 }
 
 /**
