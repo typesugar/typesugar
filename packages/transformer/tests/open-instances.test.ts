@@ -65,6 +65,14 @@ function resultOf(main: string, others?: Files): { out: unknown; code: string } 
 }
 const errorsOf = (main: string): string =>
   (transformErrors(transformAll(files(main)))["main.ts"] ?? []).join("\n");
+/** No instance, one that an argument doesn't go with, or what TypeScript says of the types. */
+const NO_FIT = /TS9001|TS9014|^main\.ts: /;
+/** TypeScript's too: it has the instance in the call, and says what is wrong with its other types. */
+function allErrorsOf(main: string): string {
+  const transformed = transformAll(files(main));
+  const own = transformErrors(transformed)["main.ts"] ?? [];
+  return [...own, ...typecheck(transformed.code)].join("\n");
+}
 
 describe("an instance for several types", () => {
   it("is found by the first, and the others agree", () => {
@@ -165,7 +173,7 @@ export const out: ${place} = convert(${from});`;
       // The parameter of a method can be narrower, too.
       ["Check<Dog>", "Promise.resolve(new Cat())"],
     ])("%s from %s", (place, from) => {
-      expect(errorsOf(main(place, from))).toBe("");
+      expect(allErrorsOf(main(place, from))).toBe("");
     });
     it.each([
       ["number", "[5]"],
@@ -183,7 +191,7 @@ export const out: ${place} = convert(${from});`;
       ["Iterable<Date>", "new Set([1])"],
       ["() => number[]", "new Set([1])"],
     ])("not %s from %s", (place, from) => {
-      expect(errorsOf(main(place, from))).toContain("TS9001");
+      expect(allErrorsOf(main(place, from))).toMatch(NO_FIT);
     });
     // Whether a value takes an `A` or gives one, however deep in it that is.
     const made = (type: string, place: string, from: string) => `
@@ -222,7 +230,7 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["(a: A, b: A) => void", "(...all: Cat[]) => void", "Dog"],
       ["(...all: A[]) => void", "(a: Cat, b: Cat) => void", "Dog"],
     ])("%s is a %s, from a %s", (type, place, from) => {
-      expect(errorsOf(made(type, place, from))).toBe("");
+      expect(allErrorsOf(made(type, place, from))).toBe("");
     });
     it.each([
       ["Check<A>[]", "Check<Dog>[]", "Cat"],
@@ -250,9 +258,9 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
       ["Box<A>", "new () => unknown", "Dog"],
       ["Secret<A>", "{ get(): Dog; secret: Dog }", "Dog"],
     ])("%s isn't a %s, from a %s", (type, place, from) => {
-      expect(errorsOf(made(type, place, from))).toContain("TS9001");
+      expect(allErrorsOf(made(type, place, from))).toMatch(NO_FIT);
     });
-    const LISTED = `/** @impl */ function listed<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
+    const LISTED = `/** @impl */ function elements<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
 /** @impl */ function later<A>(): Convert<A[], Promise<A>> { return { convert: async (a) => a[0] }; }
 `;
     it.each([
@@ -264,7 +272,7 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
         "async function f(): Promise<number | null> { return convert([1]); } f();",
       ],
     ])("in %s", (_, code) => {
-      expect(errorsOf(LISTED + code)).toBe("");
+      expect(allErrorsOf(LISTED + code)).toBe("");
     });
     it.each([
       [
@@ -280,7 +288,7 @@ export const out: ${place} = convert(Promise.resolve(new ${from}()));`;
         "async function f() { const s: string = await convert([1]); return s; } f();",
       ],
     ])("not for %s, if it is another type", (_, code) => {
-      expect(errorsOf(LISTED + code)).toContain("TS9001");
+      expect(allErrorsOf(LISTED + code)).toMatch(NO_FIT);
     });
     it("of two, the one that can be it", () => {
       const { out } =
@@ -298,8 +306,8 @@ function put<C, V>(c: C, v: V, P: Implicit<Put<C, V>> = implicit()): number { re
 /** @impl */ function boxes<A>(): Put<Set<A>, Box<A>> { return { put: (s, b) => s.add(b.value).size }; }
 export const out = put(new Set([1]), ${from});`;
     expect(resultOf(main("new Marked(2)")).out).toBe(2);
-    expect(errorsOf(main(`new Marked("a")`))).toContain("TS9001");
-    expect(errorsOf(main("new Date()"))).toContain("TS9001");
+    expect(allErrorsOf(main(`new Marked("a")`))).toMatch(NO_FIT);
+    expect(allErrorsOf(main("new Date()"))).toMatch(NO_FIT);
   });
   it("reads a head that names its typeclass by import()", () => {
     expect(

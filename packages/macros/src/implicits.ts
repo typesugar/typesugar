@@ -898,19 +898,16 @@ function instanceFor(
         ? [concreteTsType]
         : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
     const isWritten = writtenArguments(callExpr).length < (callExpr.arguments ?? []).length;
-    const isRefused = isWritten && isRefusedCall(ctx.typeChecker, callExpr);
-    const searchWith = (find: typeof findDeciding) =>
-      find(ctx, typeclass, wanted, types, callExpr, { target });
-    const again = () => searchWith(isWritten ? findDeciding : findForArguments);
-    let result = again();
-    if (result.found && isRefused) {
-      if (reportOtherArgument(ctx, { call: callExpr, param, request, found: result.found })) {
+    const again = () => findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+    const result = again();
+    if (result.ambiguous) return undefined;
+    // TypeScript also takes a `Put<Set<A>, A>` for a set of numbers and a string: as one for either.
+    if (isWritten && (!result.found || isRefusedCall(ctx.typeChecker, callExpr))) {
+      const { found } = findDeciding(ctx, typeclass, wanted, types, callExpr, { target });
+      if (found && reportOtherArgument(ctx, { call: callExpr, param, request, found })) {
         return undefined;
       }
-      // Not an argument is in the way, but `B extends null`: the instance isn't for these types.
-      result = searchWith(findForArguments);
     }
-    if (result.ambiguous) return undefined;
     const { found } = result;
     if (found && rest.length > 0) {
       reportUnknownResult(ctx, { call: callExpr, param, request, found });
