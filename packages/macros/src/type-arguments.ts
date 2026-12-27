@@ -300,7 +300,7 @@ export interface WantedArgument {
  * (`call("a", [])`), what the instance gives only has to be able to be one.
  * Any other `null` is meant: a `Handler<Dog, null>` gives a null.
  */
-export function fitsUse(
+function fitsUse(
   checker: ts.TypeChecker,
   own: ts.Type,
   { type, fromEmpty }: Pick<WantedArgument, "fromEmpty"> & { readonly type: ts.Type },
