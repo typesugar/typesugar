@@ -19,9 +19,13 @@
  * unnoticed, because vitest passes without it. So would a suite that skips itself
  * because a build is missing, so only the files in SKIPS_IN_CI may skip tests.
  *
+ * Warns when much of the time went to files that test-times.json doesn't have: the
+ * shards are then split by guesswork. update-test-times.mjs refreshes it.
+ *
  * With a baseline, prints each file whose counts differ and fails if a file has
  * fewer passed or more skipped tests. After a deliberate deletion, read the list.
  */
+import { readFileSync } from "node:fs";
 import { loadResults, testFiles } from "./test-results.mjs";
 
 /** Test files the root vitest run leaves out, and why. */
@@ -61,6 +65,27 @@ function checkEachFileRan(suites) {
   }
 }
 
+/** The share of the shards' test time that may be in files test-times.json doesn't have. */
+const MAX_UNRECORDED = 0.15;
+
+function checkRecordedTimes(shards) {
+  const recorded = JSON.parse(readFileSync(new URL("./test-times.json", import.meta.url), "utf8"));
+  let total = 0;
+  let unrecorded = 0;
+  for (const [file, { seconds }] of shards) {
+    total += seconds;
+    if (!(file in recorded)) unrecorded += seconds;
+  }
+  const percent = Math.round((100 * unrecorded) / total);
+  console.log(`shards: ${percent}% of the test time is in files without a recorded time`);
+  if (unrecorded > MAX_UNRECORDED * total) {
+    console.log(
+      `::warning::scripts/test-times.json is out of date (${percent}% of the test time is not in it), ` +
+        "so the shards are uneven. Refresh it with scripts/update-test-times.mjs."
+    );
+  }
+}
+
 function compare(suites, baseline) {
   for (const suite of new Set([...baseline.keys(), ...suites.keys()])) {
     const now = suites.get(suite) ?? new Map();
@@ -91,6 +116,7 @@ for (const [suite, files] of suites) {
   console.log(`${suite}: ${files.size} files, ${sum("passed")} passed, ${sum("skipped")} skipped`);
 }
 checkEachFileRan(suites);
+if (suites.has("shards")) checkRecordedTimes(suites.get("shards"));
 if (baselineDir) compare(suites, loadResults(baselineDir));
 
 for (const problem of problems) console.error(`✗ ${problem}`);
