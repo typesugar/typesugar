@@ -190,6 +190,12 @@ interface Start {
   readonly text: string | undefined;
 }
 
+/** An instance as a call has it in the text: `near(undefined!)`, by the `name` `near`. */
+interface WrittenInstance {
+  readonly name: string;
+  readonly text: string;
+}
+
 /** The calls of a file that are written in another way, by the text that they were found in. */
 class CallsOfFile {
   private readonly callees = new Map<MethodCall, Callee>();
@@ -197,7 +203,7 @@ class CallsOfFile {
   private readonly starts = new Map<ChainLink, Start>();
   private readonly changes = new Map<ts.Node, number>();
   /** The instances that calls get for their types ({@link decidingInstances}). */
-  private readonly instances = new Map<FillableCall, readonly string[]>();
+  private readonly instances = new Map<FillableCall, readonly WrittenInstance[]>();
   private text: CallText;
 
   private constructor(
@@ -266,9 +272,10 @@ class CallsOfFile {
 
   /** Is `name` in a call that is written? An earlier round can have added an import for another one. */
   private isUsed(name: string): boolean {
-    const roots = [...this.callees.values()].map(({ root }) => root);
-    const written = [...roots, ...[...this.instances.values()].flat()];
-    return written.some((text) => text.split(/[.(]/, 1)[0] === name);
+    const functions = [...this.callees.values()].map(({ root }) => root);
+    const instances = [...this.instances.values()].flat().map((written) => written.name);
+    // `Money.Join` is in the import of `Money`.
+    return [...functions, ...instances].some((written) => written.split(".")[0] === name);
   }
 
   /** Finds what each call is, by the types there are with the others written. Is one another now? */
@@ -308,7 +315,8 @@ class CallsOfFile {
       if (!node || !this.canChange(call) || !search.mayAsk(node)) continue;
       const before = this.instances.get(call);
       const after = search.instancesFor(node);
-      if (after?.join() === before?.join()) continue;
+      const textOf = (all?: readonly WrittenInstance[]) => all?.map(({ text }) => text).join();
+      if (textOf(after) === textOf(before)) continue;
       this.count(call);
       if (after && this.canChange(call)) this.instances.set(call, after);
       else this.instances.delete(call);
@@ -617,19 +625,20 @@ class CallSearch {
   }
 
   /** The instances that `call` needs for its types, as the text has them. */
-  instancesFor(call: FillableCall): readonly string[] | undefined {
+  instancesFor(call: FillableCall): readonly WrittenInstance[] | undefined {
     // An instance that isn't known yet, for TypeScript to infer nothing from.
     const open = isJavaScript(this.file) ? "/** @type {never} */ (undefined)" : "undefined!";
     const instances = decidingInstances(this.askingAs(), call);
-    const written = instances.map((one) => {
-      if (!one) return "undefined";
-      if ("parameter" in one) return one.parameter;
+    const written = instances.flatMap((one): readonly WrittenInstance[] => {
+      if (!one) return [{ name: "undefined", text: "undefined" }];
+      if ("parameter" in one) return [{ name: one.parameter, text: one.parameter }];
       const name = this.nameOfInstance(one.instance, call);
-      if (name === undefined || one.needs === undefined) return name;
-      return `${name}(${Array(one.needs).fill(open).join(", ")})`;
+      if (name === undefined) return [];
+      const { needs } = one;
+      const args = needs === undefined ? "" : `(${Array(needs).fill(open).join(", ")})`;
+      return [{ name, text: name + args }];
     });
-    if (written.length === 0 || written.includes(undefined)) return undefined;
-    return written as string[];
+    return written.length > 0 && written.length === instances.length ? written : undefined;
   }
 
   /** What the file calls an instance `at` a place, with an import where it has no name for it. */
@@ -699,7 +708,7 @@ class CallText {
     private readonly base: ts.SourceFile,
     callees: ReadonlyMap<MethodCall, Callee>,
     private readonly starts: ReadonlyMap<ChainLink, Start>,
-    instances: ReadonlyMap<FillableCall, readonly string[]>,
+    instances: ReadonlyMap<FillableCall, readonly WrittenInstance[]>,
     imports: readonly ts.ImportDeclaration[]
   ) {
     this.last = lastCalls(callees);
@@ -716,7 +725,10 @@ class CallText {
       // The inner call's first, where two end at one place: `f(new Foo)`.
       ...[...instances]
         .sort(([a], [b]) => b.pos - a.pos)
-        .map(([call, written]) => this.argumentsAfter(call, written, callees)),
+        .map(([call, written]) => {
+          const texts = written.map(({ text }) => text);
+          return this.argumentsAfter(call, texts, callees);
+        }),
     ].sort((a, b) => a.start - b.start || b.end - a.end);
     const end = base.text.length;
     this.writeRange(0, end);
