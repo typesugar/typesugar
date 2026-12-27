@@ -19,9 +19,13 @@
  * unnoticed, because vitest passes without it. So would a suite that skips itself
  * because a build is missing, so only the files in SKIPS_IN_CI may skip tests.
  *
+ * Warns when test-times.json is far from the times measured, in files it doesn't have
+ * or in others: the shards are then uneven. update-test-times.mjs refreshes it.
+ *
  * With a baseline, prints each file whose counts differ and fails if a file has
  * fewer passed or more skipped tests. After a deliberate deletion, read the list.
  */
+import { readFileSync } from "node:fs";
 import { loadResults, testFiles } from "./test-results.mjs";
 
 /** Test files the root vitest run leaves out, and why. */
@@ -61,6 +65,28 @@ function checkEachFileRan(suites) {
   }
 }
 
+/** How far the recorded times may be off, as a share of the shards' test time. */
+const MAX_OFF = 0.3;
+
+function checkRecordedTimes(shards) {
+  const recorded = JSON.parse(readFileSync(new URL("./test-times.json", import.meta.url), "utf8"));
+  const files = [...shards].map(([file, { seconds }]) => ({ seconds, was: recorded[file] ?? 0 }));
+  const sum = (of) => files.reduce((total, file) => total + of(file), 0);
+  const total = sum((f) => f.seconds);
+  if (total === 0) return;
+  // A slower runner takes longer over every file, which leaves the split as even as it was.
+  const speed = total / (sum((f) => f.was) || total);
+  const off = sum((f) => Math.max(0, f.seconds - f.was * speed)) / total;
+  const percent = Math.round(100 * off);
+  console.log(`shards: ${percent}% of the test time is not where test-times.json has it`);
+  if (off > MAX_OFF) {
+    console.log(
+      `::warning::scripts/test-times.json is out of date (${percent}% of the test time is not where it has it), ` +
+        "so the shards are uneven. Refresh it with scripts/update-test-times.mjs."
+    );
+  }
+}
+
 function compare(suites, baseline) {
   for (const suite of new Set([...baseline.keys(), ...suites.keys()])) {
     const now = suites.get(suite) ?? new Map();
@@ -91,6 +117,7 @@ for (const [suite, files] of suites) {
   console.log(`${suite}: ${files.size} files, ${sum("passed")} passed, ${sum("skipped")} skipped`);
 }
 checkEachFileRan(suites);
+if (suites.has("shards")) checkRecordedTimes(suites.get("shards"));
 if (baselineDir) compare(suites, loadResults(baselineDir));
 
 for (const problem of problems) console.error(`✗ ${problem}`);
