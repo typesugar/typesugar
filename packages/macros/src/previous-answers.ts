@@ -532,7 +532,7 @@ function methodThen(
   { method, receiver, typeclasses, types, extension, isExtend, isOwn }: MethodBefore,
   now: Found | undefined
 ): MethodThen {
-  if (isOwn) return "own";
+  if (isOwn && !isExtend) return "own";
   const isThis = (tc: TypeclassRef, t: ts.Type): boolean =>
     !!now && sameTypeclassRef(tc, now.sought.typeclass) && t === now.sought.type;
   const nearestFor = (asked: readonly ts.Type[]) =>
@@ -564,7 +564,9 @@ function methodThen(
   if (isExtend) {
     // `extend(x)` asked first, and then it was as for `x`.
     const [first] = nearestFor(types.slice(0, 1));
-    if (first || isRefused) return first;
+    if (first) return first;
+    if (isOwn) return "own";
+    if (isRefused) return undefined;
     const then = extended ?? nearestFor(types.slice(1))[0];
     if (then) return then;
   } else {

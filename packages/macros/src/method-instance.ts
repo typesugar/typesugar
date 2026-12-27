@@ -14,6 +14,7 @@ import { isTypeDeclaration } from "./instance-scanner.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
+  isSyntheticNode,
   sameTypeclassRef,
   TypeclassRefSet,
   type MacroContext,
@@ -44,6 +45,7 @@ import { isExportedToFile, type ResolvedInstance } from "./instance-resolver.js"
 import { useInstance, type InstanceUse, type MethodBefore } from "./instance-use.js";
 import { declaredReceiverTypes } from "./operator-chain-types.js";
 // remove-in 0.7.0: this, with TS9054
+import { mayNameInstance, tryExtractInstanceFromSource } from "./instance-extraction.js";
 import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previous-answers.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
@@ -485,10 +487,23 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .map(asBefore),
-    isOwn: !isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method),
+    isOwn:
+      (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
+      wasInlined(ctx, receiver.expression, method),
     extension: calledExtension(before, use.at, method, asked, argumentCount),
     again: () => instancesForMethod(ctx, use),
   };
+}
+
+// remove-in 0.7.0: this, with TS9054
+/**
+ * Did 0.5.0 put the body of the value's own `method` here? It took a constant with a type like
+ * `Record<string, any>` for an instance, whose type is written the same way (`Eq<Point>`).
+ */
+function wasInlined(ctx: MacroContext, value: ts.Expression | undefined, method: string): boolean {
+  if (!value || !ts.isIdentifier(value) || isSyntheticNode(value)) return false;
+  if (!mayNameInstance(value)) return false;
+  return !!tryExtractInstanceFromSource(ctx, value)?.methods.has(method);
 }
 
 // remove-in 0.7.0: this, with TS9054

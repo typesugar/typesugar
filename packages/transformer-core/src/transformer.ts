@@ -1621,8 +1621,10 @@ class MacroTransformer {
       // The visited arguments are memoised so that, if inlining does not
       // fire, the later normal descent reuses them instead of expanding the
       // same macros twice.
-      const inlineInput = this.withPreVisitedArgs(node);
-      const derivedInlineResult = tryInlineDerivedInstanceCallFn(this.ctx, inlineInput);
+      // The `x` of `extend(x).m()` is a value to extend, and no instance: an extension comes first.
+      const inlineInput = isExtendFallbackCall(node) ? undefined : this.withPreVisitedArgs(node);
+      const derivedInlineResult =
+        inlineInput && tryInlineDerivedInstanceCallFn(this.ctx, inlineInput);
       if (derivedInlineResult !== undefined) {
         this.forgetPreVisitedArgs(node);
         if (

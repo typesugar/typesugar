@@ -1850,6 +1850,35 @@ export const is = [() => box?.of.who()];`;
       expect(both(files)).toEqual({ is: ["own"], says: [] });
     });
 
+    it.each(["Record<string, any>", "Map<string, any>"])(
+      "a constant's own, where its type is written %s",
+      (type) => {
+        const files = (use: string, of = type): Files => ({
+          "names.ts": `/** @typeclass */ export interface Name<A> { who(a: A): string }
+export const nameAny: Name<${of}> = { who: () => "nameAny" };
+export const make = (): any => ({ who: () => "own" });`,
+          "main.ts": `import { extend } from "typesugar";
+import { make } from "./names.js";
+/** @extension */ import { nameAny } from "./names.js";
+const own = (): any => ({ who: () => "own" });
+const x: ${type} = own();
+let y: ${type} = make();
+export const is = [() => ${use}];`,
+        });
+        // `extend(x)` looked for an instance of the type itself first.
+        for (const before of [files("x.who()"), files("extend(x).who()", `${type} | number`)]) {
+          const { is, says } = both(before);
+          expect(is).toEqual(["nameAny"]);
+          expect(says).toEqual([
+            expect.stringContaining("now uses nameAny. typesugar 0.5 called the value's own"),
+          ]);
+        }
+        for (const use of ["y.who()", "extend(x).who()", "extend(y).who()"]) {
+          expect(both(files(use))).toEqual({ is: ["nameAny"], says: [] });
+        }
+      }
+    );
+
     it("nothing where it is the same", () => {
       const named = 'import { label } from "./labels.js";';
       const tagged = '/** @extension */ import { either } from "./labels.js";';
