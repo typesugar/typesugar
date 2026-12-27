@@ -31,6 +31,15 @@ export default defineConfig({
         "**/__tests__/**",
       ],
     }),
+    {
+      // The first source that the plugin expands takes several seconds. Here that doesn't
+      // count against the time limit of the test that asks for it.
+      name: "expand-before-tests",
+      async configureServer(server) {
+        if (process.env.CI)
+          await server.transformRequest("/packages/std/src/index.ts", { ssr: true });
+      },
+    },
   ],
   resolve: {
     alias: {

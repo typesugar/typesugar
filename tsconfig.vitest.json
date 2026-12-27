@@ -1,7 +1,16 @@
 {
-  // The project of the typesugar plugin in vitest.config.ts. The plugin skips the test files
-  // that tsconfig.json lists, so loading them only slows the first test that needs a source
-  // file. TypeScript wants at least one file; the plugin adds the others as tests load them.
+  // The project of the typesugar plugin in vitest.config.ts: the sources that it expands.
+  // For a source that isn't listed or imported by a listed one, the plugin builds its
+  // TypeScript program again.
   "extends": "./tsconfig.base.json",
-  "files": ["packages/effect/src/index.ts"]
+  "include": ["packages/*/src/**/*.ts"],
+  // The packages that the plugin skips, and the test files.
+  "exclude": [
+    "packages/core",
+    "packages/transformer*",
+    "packages/unplugin-typesugar",
+    "packages/vscode",
+    "**/__tests__",
+    "**/*.test.ts"
+  ]
 }
