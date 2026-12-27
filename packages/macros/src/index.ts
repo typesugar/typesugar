@@ -291,6 +291,7 @@ export {
   type ScannerCheckerFailure,
   isTypeDeclaration,
 } from "./instance-scanner.js";
+export { reportOnlyExtending, type OperatorUse } from "./instance-messages.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,

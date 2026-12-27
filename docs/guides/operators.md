@@ -67,6 +67,18 @@ files that already activate the typeclass or declare it, or in
 `Object.is(a, b)` instead: it is a call, so it is never rewritten, in a file that
 activates Eq or one that doesn't.
 
+<!-- remove-in 1.0.0: the next two paragraphs and the code between them, with TS9805 -->
+
+An operator uses an instance of its own typeclass only. `Ord` extends `Eq`, but a type that has
+just an `Ord` keeps JavaScript's `===`, with a warning ([TS9805](/errors/TS9805)):
+
+```
+warning [TS9805] This === compares references: no instance for `Eq<Version>` in scope
+  = help: `ordVersion` is an `Ord<Version>`, which extends `Eq<Version>`. To use it here, declare: /** @impl */ const eqVersion: Eq<Version> = ordVersion;
+```
+
+Declare that instance, or derive an `Eq` if `===` should compare all fields.
+
 Typeclasses define methods with `@op` JSDoc tags, which the transformer uses to dispatch operators:
 
 ```typescript

@@ -10,7 +10,6 @@
  */
 
 import * as ts from "typescript";
-import { isTypeDeclaration } from "./instance-scanner.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
@@ -34,6 +33,7 @@ import {
   foundText,
   instancesForWhole,
   isOnlyMissing,
+  matchAmongTypeclasses,
   matchOf,
   type Failure,
   type ForArguments,
@@ -51,7 +51,7 @@ import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previo
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
-import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
+import { extendedTypeclasses, type TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
@@ -119,19 +119,12 @@ function bestMethods(
 ): readonly MethodInstance[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
-    const best = bestOf(ctx, fitting, matchAmongTypeclasses);
+    const best = bestOf(ctx, fitting, (one) => matchAmongTypeclasses(one.typeclass, one.match!));
     return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
   const loose = all.filter(hasMethodInstance);
   return loose.length > 0 ? loose : all.slice(0, 1);
-}
-
-/** The `Eq` and the `Ord` that a type derives stand for its one declaration: they are two instances here. */
-function matchAmongTypeclasses({ typeclass, match }: MethodInstance): Match {
-  const { identity } = match!;
-  const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
-  return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
 }
 
 /**
@@ -171,18 +164,15 @@ function withoutOverrides(
   return first ? [first] : tied;
 }
 
-/** What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`) and has `method` from. */
-function basesWith(ctx: AskingContext, { symbol }: TypeclassRef, method: string): TypeclassRef[] {
-  const { typeChecker: checker } = ctx;
-  if (!symbol) return [];
-  const type = checker.getDeclaredTypeOfSymbol(symbol);
-  if (!type.isClassOrInterface()) return [];
-  return checker.getBaseTypes(type).flatMap((base) => {
-    const [own] = checker.getTypeArguments(base as ts.TypeReference);
-    if (!own || own !== type.typeParameters?.[0] || !base.getProperty(method)) return [];
-    const typeclass = { name: base.symbol.name, symbol: base.symbol };
-    return [typeclass, ...basesWith(ctx, typeclass, method)];
-  });
+/** The typeclasses that `typeclass` has `method` from. */
+function basesWith(
+  { typeChecker: checker }: AskingContext,
+  typeclass: TypeclassRef,
+  method: string
+): readonly TypeclassRef[] {
+  const hasMethod = ({ symbol }: TypeclassRef): boolean =>
+    !!symbol && !!checker.getDeclaredTypeOfSymbol(symbol).getProperty(method);
+  return extendedTypeclasses(checker, typeclass).filter(hasMethod);
 }
 
 /** Is there no instance, and not two, or one that can't be used here? */

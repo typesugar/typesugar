@@ -106,6 +106,7 @@ import {
 import {
   derivationNotes,
   derivationRemedy,
+  extendingHelp,
   reportNoInstance,
   untaggedText,
   type FailureText,
@@ -2775,6 +2776,7 @@ export function summonInstanceExpression(
       isInitializer,
       fix,
       untagged: () => untaggedText(ctx, sought),
+      extending: () => (sought ? extendingHelp(ctx, sought, errorNode) : []),
     });
     return derived;
   }
@@ -3134,7 +3136,7 @@ function derivedInstanceExpression(
     const builder = ctx.diagnostic(TS9107).at(callExpr);
     builder.withArgs({ ...withArgs, field, fieldType });
     for (const n of derivationNotes(ctx, result, `${tcName}<${typeText}>`)) builder.note(n);
-    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx), callExpr);
     for (const note of remedy.notes) builder.note(note);
     builder
       .fix(remedy.fix)
@@ -3679,7 +3681,7 @@ export function tryExpandGenericDerive(
   typeclass: TypeclassRef,
   deriveName: string,
   typeName: string,
-  node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration
+  node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration
 ): GenericDeriveExpansion | null {
   if (!hasGenericDerivation(typeclass)) return null;
 
@@ -3690,7 +3692,7 @@ export function tryExpandGenericDerive(
     // misleading "Unknown derive: 'Eq'". The caller reports a thrown error as
     // "GenericDerivation failed for <TC>: ..." and stops trying other paths.
     const notes = derivationNotes(ctx, result, `${deriveName}<${typeName}>`);
-    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx));
+    const remedy = derivationRemedy(ctx, typeclass, result, derivationForFix(ctx), node);
     throw new GenericDeriveError(deriveName, typeName, result, notes, remedy);
   }
 
@@ -3724,7 +3726,7 @@ export function tryExpandGenericDerive(
 
   const statements: ts.Statement[] = [];
   // A member of an object or a class shadows nothing, so nothing is hoisted.
-  const isMember = !!node && isInFunctionOrBlock(node);
+  const isMember = isInFunctionOrBlock(node);
   const isExported =
     node?.modifiers?.some((m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
   const nsModifiers = isExported

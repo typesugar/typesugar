@@ -1067,6 +1067,8 @@ export const floatingNumber: Floating<number> = {
  * - Left inverse: `combine(invert(a), a) === empty()`
  * - Right inverse: `combine(a, invert(a)) === empty()`
  *
+ * `combine` is restated for the group/ops marker, as in {@link Monoid}.
+ *
  * @example
  * ```typescript
  * const additiveGroup: Group<number> = {
@@ -1078,13 +1080,8 @@ export const floatingNumber: Floating<number> = {
  *
  * @typeclass
  */
-export interface Group<A> {
-  /** The identity element */
-  empty(): A;
-  /**
-   * Associative binary operation
-   * @op +
-   */
+export interface Group<A> extends Monoid<A> {
+  /** @op + */
   combine(a: A, b: A): A;
   /** Inverse operation: combine(invert(a), a) === empty() */
   invert(a: A): A;

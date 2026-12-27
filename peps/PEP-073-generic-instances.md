@@ -610,7 +610,7 @@ Until then only the typeclass that is asked for is looked at. Beside a hand-writ
 
 **It also ends a second lookup.** For some instances only their own members say what they are for, because the tag can't be read as a type. Today a lookup of its own finds those, after all the others, and with an order of its own: the file, then the imports. From Wave 5 on they compete as every other instance does, by the best match and then by place. That changes answers: one for exactly this type is then taken before one that only covers it, and two that are equal in both are TS9052. So it belongs to the wave that changes answers.
 
-It is built with Wave 5, as operators get the common lookup there, and Wave 5 still needs its own yes. **A small pull request before it improves the messages**: TS9009, TS9001 and TS9106 name the instance that was passed over, and `===` and `!==` warn where a type has only an instance of a typeclass that extends `Eq`. Wave 5 takes these messages out again, because the rule makes them unnecessary.
+It is built with Wave 5, as operators get the common lookup there, and Wave 5 still needs its own yes. **A small pull request before it improves the messages**: TS9009, TS9001 and TS9106 name the instance that was passed over, and an operator that stays JavaScript's, such as `===`, warns with TS9805 where a type has only an instance of a typeclass that extends the operator's. Wave 5 takes these messages out again, because the rule makes them unnecessary: everything that `git grep "remove-in 1.0.0"` marks with TS9805, which is the lookup, the messages, the code and its page, and two passages of the guides. If Wave 5 is released earlier, that release takes them out.
 
 ### The other derives
 

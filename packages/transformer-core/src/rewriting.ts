@@ -15,6 +15,8 @@ import {
   getOperatorCandidates,
   getTypeclassesDeclaringMethod,
   reportNearInstance,
+  reportOnlyExtending,
+  type OperatorUse,
   resolveOperatorInstance,
   buildInstanceReferenceAt,
   reportOtherUse,
@@ -1444,9 +1446,9 @@ export function tryRewriteTypeclassOperator(
   let dispatchTypes: ts.Type[] | undefined;
   const typesToTry = (): ts.Type[] =>
     (dispatchTypes ??= declaredDispatchTypes(ctx, node, leftType, rightType, chainHooks(ctx)));
-  /** No activated typeclass rewrote this: warn if an inactive one would have. */
-  const hintIfInactiveMatch = (): undefined => {
-    if (!mayHint) return undefined;
+  /** No activated typeclass rewrote this: warn if an inactive one would have. False if none would. */
+  const hintIfInactiveMatch = (): boolean => {
+    if (!mayHint) return false;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
       for (const operandType of [leftType, ...typesToTry()]) {
@@ -1465,12 +1467,12 @@ export function tryRewriteTypeclassOperator(
         `typesugar could not check whether '${opString}' on '${typeName}' needs a ` +
           `typeclass operator-syntax import (${error}).`
       );
-      return undefined;
+      return true;
     }
     if (inactive) {
       emitOperatorSyntaxNotActivatedHint(ctx, node.operatorToken, opString, typeName, inactive);
     }
-    return undefined;
+    return !!inactive;
   };
 
   // Resolve an instance for the operand type from scope (no global registry).
@@ -1520,17 +1522,17 @@ export function tryRewriteTypeclassOperator(
     };
   }
 
+  const operatorUse = (): OperatorUse => ({
+    text: opString,
+    candidates,
+    types: [leftType, ...typesToTry()],
+    ...nativeComparison(node),
+    fits: (candidate, { forType }) =>
+      !candidates[candidate].rightOperandIsSelf ||
+      ctx.typeChecker.isTypeAssignableTo(rightType, forType),
+  });
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void =>
-    reportOtherUse(ctx, node.operatorToken, node, {
-      text: opString,
-      candidates,
-      types: [leftType, ...typesToTry()],
-      ...nativeComparison(node),
-      fits: (candidate, { forType }) =>
-        !candidates[candidate].rightOperandIsSelf ||
-        ctx.typeChecker.isTypeAssignableTo(rightType, forType),
-    });
+  const reportChange = (): void => reportOtherUse(ctx, node.operatorToken, node, operatorUse());
   if (!matched) {
     if (
       reportDerivedWithoutInstance(ctx, node, opString, typeName, candidates, [
@@ -1544,7 +1546,11 @@ export function tryRewriteTypeclassOperator(
     const types = [leftType, ...typesToTry()];
     if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
     reportChange();
-    return hintIfInactiveMatch();
+    // remove-in 1.0.0: this, with TS9805
+    if (!hintIfInactiveMatch()) {
+      reportOnlyExtending(ctx, node.operatorToken, node, operatorUse());
+    }
+    return undefined;
   }
 
   // The instance was resolved from the LEFT operand only. For a method whose
@@ -1985,22 +1991,23 @@ export function tryRewriteTypeclassUnaryOperator(
     }
     matched = { typeclass: candidate.typeclass, method: candidate.method, resolved: result };
   }
+  const operatorUse: OperatorUse = { text: opString, candidates, types: [operandType] };
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void =>
-    reportOtherUse(ctx, node, node, { text: opString, candidates, types: [operandType] });
+  const reportChange = (): void => reportOtherUse(ctx, node, node, operatorUse);
   if (!matched) {
     const use = `'${opString}' on '${typeName}'`;
     if (reportNearInstance(ctx, node, use, candidates, [operandType], node)) return undefined;
     reportChange();
-    if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
-      inactive = findInactiveOperatorMatch(ctx, {
-        operator: opString,
-        arity: "unary",
-        activated: activatedForOps,
-        operandType,
-      });
+      if (mayHint) {
+        inactive = findInactiveOperatorMatch(ctx, {
+          operator: opString,
+          arity: "unary",
+          activated: activatedForOps,
+          operandType,
+        });
+      }
     } catch (error) {
       ctx.reportWarning(
         node,
@@ -2010,6 +2017,8 @@ export function tryRewriteTypeclassUnaryOperator(
       return undefined;
     }
     if (inactive) emitOperatorSyntaxNotActivatedHint(ctx, node, opString, typeName, inactive);
+    // remove-in 1.0.0: this, with TS9805
+    else reportOnlyExtending(ctx, node, node, operatorUse);
     return undefined;
   }
 

@@ -40,9 +40,8 @@ export function projectFolder(name: string): string {
   return root;
 }
 
-/** Makes a test file's projects, by name, with this repo's packages. */
-export function cliProjects() {
-  const root = projectFolder("cli");
+/** Makes a test file's projects, by name, in `root`, with the packages that it has. */
+export function cliProjects(root = projectFolder("cli")) {
   return (name: string, texts: Record<string, string>, settings?: Settings): CliProject =>
     cliProject(path.join(root, name), texts, settings);
 }

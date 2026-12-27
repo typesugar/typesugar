@@ -30,7 +30,7 @@ import {
   type TypeclassRef,
   mentions,
 } from "@typesugar/core";
-import { typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
+import { extendedTypeclasses, typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
 import {
   extractOpsFromJSDoc,
   getStandardTypeclassOpInfos,
@@ -580,6 +580,29 @@ export function getTypeclassesDeclaringMethod(
   return allEntries(buildIndex(program))
     .filter((info) => info.methodNames.has(methodName))
     .map((info) => ({ typeclass: info.ref, method: methodName }));
+}
+
+// remove-in 1.0.0: this, with TS9805
+/**
+ * The typeclasses of the program that extend `typeclass`, directly or not, where each is applied
+ * to one type. By the `extends` clauses of the declarations.
+ */
+export function getTypeclassesExtending(
+  program: ts.Program,
+  typeclass: TypeclassRef
+): readonly TypeclassRef[] {
+  const { checker, bySymbol } = buildIndex(program);
+  const isForOneType = (symbol: ts.Symbol): boolean => {
+    const type = checker.getDeclaredTypeOfSymbol(symbol);
+    return type.isClassOrInterface() && type.typeParameters?.length === 1;
+  };
+  if (!typeclass.symbol || !isForOneType(typeclass.symbol)) return [];
+  return [...bySymbol.values()].flatMap(({ ref }) =>
+    isForOneType(ref.symbol!) &&
+    extendedTypeclasses(checker, ref).some((base) => sameTypeclassRef(base, typeclass))
+      ? [ref]
+      : []
+  );
 }
 
 /**

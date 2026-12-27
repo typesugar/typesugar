@@ -51,6 +51,7 @@ import {
   instanceScanner,
   isAutomatic,
   isExportedAsType,
+  isTypeDeclaration,
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
@@ -72,6 +73,7 @@ import {
   typesToTry,
 } from "./type-matching.js";
 import { sameTypeclassRef, typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
+import { getTypeclassesExtending } from "./typeclass-index.js";
 
 // ============================================================================
 // Instances, and how near they are
@@ -503,6 +505,16 @@ export interface Match extends Fits {
 export function matchOf({ instance, fit, otherFits }: Fitting): Match {
   const { resolved, place, identity } = instance;
   return { fit, otherFits, head: headOf(resolved), isGeneric: !!resolved.generic, place, identity };
+}
+
+/**
+ * `match`, to compare it with those of other typeclasses. The `Eq` and the `Ord` that a type
+ * derives stand for its one declaration: they are two instances here.
+ */
+export function matchAmongTypeclasses(typeclass: TypeclassRef, match: Match): Match {
+  const { identity } = match;
+  const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
+  return isDerived ? { ...match, identity: typeclassCacheKey(typeclass) } : match;
 }
 
 /**
@@ -942,6 +954,32 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   }
   const found = all.map((i) => placed(ctx, tc, i)).filter((i) => !!fittingFor(ctx, sought, i));
   return firstOfEach(found, (i) => originKey(i.resolved));
+}
+
+// remove-in 1.0.0: this, with TS9805
+/**
+ * The instance of a typeclass that extends the one sought, for the same type: a `Monoid<P>`, where a
+ * `Semigroup<P>` is asked for. For a message. Several if they fit equally well and are equally near.
+ * Not the one that `at` is part of, which can't be made from itself. Nor one that only the package of
+ * its typeclass has: which of those the program has depends on what other files import.
+ */
+export function extendingInstances(
+  ctx: AskingContext,
+  { typeclass, type }: InstanceType,
+  at: ts.Node
+): readonly Found[] {
+  const without: Without = ({ resolved: { origin } }) => !!ts.findAncestor(at, (n) => n === origin);
+  const where: Where = { without, nearOnly: true, at };
+  const all = getTypeclassesExtending(ctx.program, typeclass).flatMap((extending) =>
+    fittingInstances(ctx, extending, goalOf(type), where).map((fitting) => ({ extending, fitting }))
+  );
+  const best = bestOf(ctx, all, (one) =>
+    matchAmongTypeclasses(one.extending, matchOf(one.fitting))
+  );
+  return best.flatMap(({ extending, fitting }) => {
+    const found = withNeeds(ctx, { typeclass: extending, type }, fitting, newSearch({ at }));
+    return isFound(found) ? [found] : [];
+  });
 }
 
 // ============================================================================

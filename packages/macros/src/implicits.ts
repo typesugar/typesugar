@@ -59,7 +59,7 @@ import { declaringFileOf } from "@typesugar/core";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { findForArguments, findInstance, foundText, isFound, nameOf } from "./instance-lookup.js";
-import { reportNoInstance, untaggedText } from "./instance-messages.js";
+import { extendingHelp, reportNoInstance, untaggedText } from "./instance-messages.js";
 import {
   typeclassRefFromTypeName,
   sameTypeclassRef,
@@ -975,6 +975,7 @@ export function transformImplicitsCall(
         isInitializer: false,
         fix,
         untagged: () => untaggedText(ctx, sought),
+        extending: () => extendingHelp(ctx, sought, callExpr),
       });
       newArgs.push(derived);
       continue;
