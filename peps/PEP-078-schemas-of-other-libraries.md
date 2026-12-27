@@ -218,7 +218,7 @@ checkUser(data); // as today
 useForm({ validators: { onChange: checkUser } }); // TanStack Form
 ```
 
-The output gains one call: `/*#__PURE__*/ asStandard((value: unknown) => { … })`. `validate<User>(data)`, which checks a value at once, doesn't change. `is` and `assert` don't get the property, because they don't report errors as values.
+The output gains one call, `/*#__PURE__*/ asStandard<User>((value: unknown) => { … })`, and its import: so `@typesugar/validate` is needed at run time, as it is for `assert<T>()`. `validate<User>(data)`, which checks a value at once, doesn't change. `is` and `assert` don't get the property, because they don't report errors as values.
 
 **Why no new macro**, such as `standardSchema<T>()`: it would be a second way to make a validator from a type, and every router would need to be told which one to use.
 

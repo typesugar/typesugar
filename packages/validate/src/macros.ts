@@ -1187,11 +1187,14 @@ function hoistedChecks(
         undefined,
         [
           helperParam(f, v, f.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword)),
-          helperParam(f, parent, keysType(f)),
+          helperParam(f, parent, f.createFunctionTypeNode(undefined, [], keysType(f))),
           helperParam(f, f.createIdentifier("errors"), errorsType(f)),
         ],
         f.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-        f.createBlock(body(v, [f.createSpreadElement(parent)]), true)
+        f.createBlock(
+          body(v, [f.createSpreadElement(f.createCallExpression(parent, undefined, []))]),
+          true
+        )
       )
     );
   }
@@ -1199,7 +1202,15 @@ function hoistedChecks(
     f.createExpressionStatement(
       f.createCallExpression(name, undefined, [
         x,
-        f.createArrayLiteralExpression(path),
+        // A function, so that a valid value costs no arrays however deep it is.
+        f.createArrowFunction(
+          undefined,
+          undefined,
+          [],
+          undefined,
+          f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+          f.createArrayLiteralExpression(path)
+        ),
         f.createIdentifier("errors"),
       ])
     ),

@@ -145,7 +145,7 @@ app.post("/users", sValidator("json", UserSchema), handler);
 app.post("/users", sValidator("json", validate<User>()), handler);
 ```
 
-`validate<T>()` is a [Standard Schema](https://standardschema.dev), as a Zod schema is, so tRPC, Hono,
+`validate<T>()` is a [Standard Schema](https://standardschema.dev), as a Zod schema is, so Hono,
 TanStack Form and the other libraries that accept one accept both.
 
 ## Type Inference

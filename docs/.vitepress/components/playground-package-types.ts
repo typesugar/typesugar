@@ -7,6 +7,7 @@
  */
 
 import type * as Monaco from "monaco-editor";
+import standardSchemaTypes from "../../../packages/validate/node_modules/@standard-schema/spec/dist/index.d.ts?raw";
 
 // ---------------------------------------------------------------------------
 // 1. Load all real .d.ts files from the monorepo packages via Vite glob
@@ -156,6 +157,16 @@ declare namespace ts {
 export = ts;
 export as namespace ts;
 `,
+});
+
+// @standard-schema/spec — `validate<T>()`'s type in @typesugar/validate's .d.ts
+packageTypeFiles.push({
+  path: "node_modules/@standard-schema/spec/package.json",
+  content: JSON.stringify({ name: "@standard-schema/spec", types: "./dist/index.d.ts" }),
+});
+packageTypeFiles.push({
+  path: "node_modules/@standard-schema/spec/dist/index.d.ts",
+  content: standardSchemaTypes,
 });
 
 // effect — user-facing, needed for examples and @typesugar/effect's .d.ts

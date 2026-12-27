@@ -1,5 +1,7 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { type List, type ValidatedNel, isValid } from "@typesugar/fp";
+import type { List, ValidatedNel } from "@typesugar/fp";
+// Not from the package's main entry: that reaches `node:readline`, which a browser bundle can't have.
+import { isValid } from "@typesugar/fp/data";
 import type { ValidationError } from "./types.js";
 
 /**

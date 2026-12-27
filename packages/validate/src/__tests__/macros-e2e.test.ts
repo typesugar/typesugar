@@ -771,7 +771,10 @@ describe("generated code", () => {
   });
 
   it("emits a repeated type once, so size doesn't double at each level", () => {
-    expect(expand("repeated").code.length).toBeLessThan(20_000);
+    const { code } = expand("repeated");
+    expect(code.length).toBeLessThan(20_000);
+    // The path is made only for an error, so that a deep value costs no more than its size.
+    expect(code).toMatch(/\(\) => \[\.\.\.path_\d+\(\), "b"\]/);
     const m = build("repeated");
     let value: unknown = { x: 1 };
     let wrong: unknown = { x: "1" };

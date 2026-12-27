@@ -326,6 +326,8 @@ const isUser = (value: unknown): value is User => {
 
 (Parentheses trimmed.) A recursive type, or a larger type used in several places, becomes one function that each use calls, so the output doesn't repeat its checks.
 
+`is<T>()` imports nothing. `validate<T>()` and `assert<T>()` import a few lines from `@typesugar/validate` when they run: what makes the function a Standard Schema, and the error class. So for those two, list the package in `dependencies`, not `devDependencies`. `validate<T>(value)` imports nothing.
+
 A `Schema` instance passed to a generic function such as `processBody` above
 is specialized (the dictionary is eliminated and `parse` is inlined) only when
 the compiler can see the instance's source: an instance you declare with
@@ -365,18 +367,19 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 ### Functions
 
-| Function                                                                                  | Description                                     |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `formatPath(path)`                                                                        | A path as text: `$.tags[1]`                     |
-| `nativeSchema`                                                                            | Pre-built Schema instance for native validators |
-| `makeSchema<F>(parse, safeParse)`                                                         | Create a Schema instance                        |
-| `makeNativeSchema(parse, safeParse)`                                                      | Create a NativeSchema instance                  |
-| `parseOrElse(S)`                                                                          | Parse with fallback value                       |
-| `parseMap(S)`                                                                             | Parse and transform result                      |
-| `parseChain(S)`                                                                           | Chain two parsers                               |
-| `parseAll(S)`                                                                             | Parse array of values                           |
-| `safeParseAll(S)`                                                                         | Parse array with error accumulation             |
-| `nativeParseOrElse(S)`, `nativeParseMap(S)`, `nativeParseAll(S)`, `nativeSafeParseAll(S)` | The same operations for a `NativeSchema`        |
+| Function                                                                                  | Description                                              |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `formatPath(path)`                                                                        | A path as text: `$.tags[1]`                              |
+| `asStandard(check)`                                                                       | A checking function of your own as a `StandardValidator` |
+| `nativeSchema`                                                                            | Pre-built Schema instance for native validators          |
+| `makeSchema<F>(parse, safeParse)`                                                         | Create a Schema instance                                 |
+| `makeNativeSchema(parse, safeParse)`                                                      | Create a NativeSchema instance                           |
+| `parseOrElse(S)`                                                                          | Parse with fallback value                                |
+| `parseMap(S)`                                                                             | Parse and transform result                               |
+| `parseChain(S)`                                                                           | Chain two parsers                                        |
+| `parseAll(S)`                                                                             | Parse array of values                                    |
+| `safeParseAll(S)`                                                                         | Parse array with error accumulation                      |
+| `nativeParseOrElse(S)`, `nativeParseMap(S)`, `nativeParseAll(S)`, `nativeSafeParseAll(S)` | The same operations for a `NativeSchema`                 |
 
 ## What gets checked
 

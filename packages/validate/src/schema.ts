@@ -28,7 +28,8 @@
 import type { Kind, TypeFunction } from "@typesugar/type-system";
 import type { ValidatedNel } from "@typesugar/fp";
 import type { NonEmptyList } from "@typesugar/fp";
-import { Valid, Invalid, invalidNel, isValid } from "@typesugar/fp";
+// Not from the main entry, as in `standard.ts`.
+import { Valid, Invalid, invalidNel, isValid } from "@typesugar/fp/data";
 
 /** Build a NonEmptyList (`{ head, tail }`, Nil = null) from a non-empty array. */
 function nelFromArray<A>(xs: readonly A[]): NonEmptyList<A> {

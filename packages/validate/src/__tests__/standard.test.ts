@@ -3,6 +3,7 @@
  * The program is type-checked, transformed and run.
  */
 import { beforeAll, describe, expect, it } from "vitest";
+import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import * as ts from "typescript";
@@ -72,6 +73,23 @@ function typeErrors(text: string): string[] {
 describe("validate<T>() as a Standard Schema", () => {
   let code: string;
   let m: any;
+
+  /** What a browser gets of `source`: its expansion, bundled with what it imports. */
+  function bundled(source: string): string {
+    const pipeline = new TransformationPipeline(OPTIONS, [FILE], {
+      readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
+      fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
+    });
+    const { outputFiles } = buildSync({
+      stdin: { contents: pipeline.transform(FILE).code, resolveDir: DIR, loader: "ts" },
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      write: false,
+      logLevel: "silent",
+    });
+    return outputFiles[0].text;
+  }
   const bad = { name: 1, tags: [{ n: 1 }, { n: "x" }] };
   const issues = [
     { path: ["name"], message: "expected string" },
@@ -113,8 +131,18 @@ describe("validate<T>() as a Standard Schema", () => {
     expect(standard.validate(bad)).toEqual({ issues });
   });
 
-  it("can be left out of a bundle that doesn't use it, and `validate<T>(value)` doesn't make one", () => {
-    expect(code).toMatch(/checkUser = \/\*\s*#__PURE__\s*\*\/ ?asStandard<User>\(/);
+  it("is bundled for a browser, and left out when nothing uses it", () => {
+    const made = (rest: string) =>
+      bundled(`import { validate } from "@typesugar/validate";
+        const check = validate<{ n: string }>();
+        ${rest}`);
+    const used = made("export { check };");
+    expect(used).toContain("~standard");
+    expect(used).not.toContain("node:");
+    expect(made("export const other = 1;")).not.toMatch(/standard|expected/i);
+  });
+
+  it("adds nothing to `validate<T>(value)`", () => {
     expect(code.match(/asStandard</g)).toHaveLength(1);
   });
 
