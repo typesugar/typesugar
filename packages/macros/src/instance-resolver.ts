@@ -2183,6 +2183,8 @@ export function brandMatchesForType(forTypeName: string, brand: string): boolean
  */
 export interface ResolvedDoNotationInstance {
   exportName: string;
+  /** Its name where it is declared: `box` for `export { box as boxFlatMap }`, `export default box` and `Boxes.box`. */
+  declaredName?: string;
   /** Resolved file path for an imported instance; undefined for local-file hits. */
   modulePath?: string;
   /**
@@ -2339,8 +2341,11 @@ function resolveDoNotationInstanceUncached(
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
   const forTypeName = baseTypeName(hit.instance.forTypeString);
+  const { exportName, origin } = hit.instance;
+  const isNamed = origin && ts.isVariableDeclaration(origin) && ts.isIdentifier(origin.name);
   return {
-    exportName: hit.instance.exportName,
+    exportName,
+    declaredName: isNamed ? origin.name.text : undefined,
     modulePath: hit.modulePath,
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,

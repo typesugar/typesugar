@@ -286,6 +286,7 @@ export {
   buildInstanceReference,
   buildInstanceReferenceAt,
   buildModuleReferenceAt,
+  buildDottedReference,
   buildImportedReference,
   clearResolverCache,
   findInstanceInScopeByName,
@@ -474,6 +475,7 @@ export {
 } from "./diagnostic-suppression-rules.js";
 
 export { BindingTypes } from "./binding-types.js";
+export { isGenericDeclaration } from "./type-declarations.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {

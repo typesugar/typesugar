@@ -16,6 +16,7 @@ import {
 } from "@typesugar/core";
 import {
   BindingTypes,
+  buildDottedReference,
   getDoInstanceModule,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
@@ -806,7 +807,7 @@ function mappedTypeNode(ctx: MacroContext, value: ts.Expression): ts.TypeNode | 
 }
 
 /**
- * An instance whose `@do-methods` names ITSELF as the static receiver
+ * An instance whose `@do-methods` names ITSELF (by its declared name) as the static receiver
  * (`style=static receiver=flatMapOption`: std's Iterable instances, fp's
  * Option/Either/IO/List instances) is called by name in the emitted chain,
  * but the user's file usually only imports the type/constructors (or a side-
@@ -826,7 +827,8 @@ export function importSelfReceiver(
   brand: string,
   bind: ts.Node
 ): DoNotationMeta {
-  if (doMeta.style !== "static" || doMeta.receiver !== scoped.exportName) return doMeta;
+  const ownName = scoped.declaredName ?? scoped.exportName;
+  if (doMeta.style !== "static" || doMeta.receiver !== ownName) return doMeta;
   if (!scoped.modulePath && !scoped.specifier) return doMeta;
   const from = scoped.specifier ?? scoped.homeModule;
   if (!from) {
@@ -837,8 +839,10 @@ export function importSelfReceiver(
     );
     return doMeta;
   }
-  const receiverId = ctx.ensureImport(scoped.exportName, from);
-  return { ...doMeta, receiver: receiverId.text };
+  // `Boxes.box`, of an exported namespace, is read from the import of `Boxes`.
+  const [imported, ...members] = scoped.exportName.split(".");
+  const receiver = [ctx.ensureImport(imported, from).text, ...members].join(".");
+  return { ...doMeta, receiver };
 }
 
 /**
@@ -857,7 +861,7 @@ export function createStaticCall(
 ): ts.CallExpression {
   return factory.createCallExpression(
     factory.createPropertyAccessExpression(
-      factory.createIdentifier(receiver),
+      buildDottedReference(factory, receiver),
       factory.createIdentifier(method)
     ),
     undefined,
@@ -914,7 +918,7 @@ export function createMetadataJoin(
 ): ts.Expression {
   const join = factory.createCallExpression(
     factory.createPropertyAccessExpression(
-      factory.createIdentifier(doMeta.receiver!),
+      buildDottedReference(factory, doMeta.receiver!),
       factory.createIdentifier(doMeta.all!)
     ),
     undefined,

@@ -3266,7 +3266,8 @@ export function comprehensionBindSource(
           (decl
             ? `Rename it, so that it doesn't share its name with an outer variable, and state its type: `
             : `State its type: `) +
-          `\`<< (name as SomeType)\`.`,
+          // `<< (name as Box<number>)` is a syntax error: `<` and a call signature to TypeScript.
+          `\`<< (<SomeType>${id.text})\`.`,
       };
     }
     if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) break;

@@ -423,7 +423,7 @@ Built-in `FlatMap` instances:
 
 From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
-Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable.
+Iterables and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable. The bind has to be typed `Iterable` or `AsyncIterable`: declare a `Set`, a `Map` or a generator as one (`const tags: Iterable<string> = new Set(…)`).
 
 ### par: (ParCombine typeclass)
 

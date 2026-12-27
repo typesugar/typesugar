@@ -9,6 +9,7 @@
  * comprehension failed with TS9225 "No FlatMap instance for 'Ok'".
  */
 import * as path from "node:path";
+import * as ts from "typescript";
 import { describe, it, expect } from "vitest";
 
 import "@typesugar/macros";
@@ -394,4 +395,56 @@ ${body}`
 const a = seq: { x << new own.Task(1); } yield: x;`)
     ).not.toContain("@my/lib");
   });
+});
+
+describe("an instance that is called by name, exported under another name", () => {
+  const INSTANCE = `/**
+ * @impl import("@typesugar/std").FlatMap<Box>
+ * @do-methods style=static receiver=box
+ */`;
+  const BOX = `export class Box<A> { constructor(readonly value: A) {} }`;
+  const USE = `const r = seq: { a << new Box(1); } yield: a + 1;`;
+
+  it.each([
+    [
+      "renamed",
+      `${BOX}\n${INSTANCE}\nconst box: any = {};\nexport { box as boxFlatMap };`,
+      /import \{ boxFlatMap \} from "\.\/box"/,
+      "boxFlatMap.map(",
+    ],
+    [
+      "the default export",
+      `${BOX}\n${INSTANCE}\nconst box: any = {};\nexport default box;`,
+      /import \{ default as (\w+) \} from "\.\/box"/,
+      "$1.map(",
+    ],
+    [
+      "in a namespace",
+      `${BOX}\nexport namespace Boxes {\n${INSTANCE}\nexport const box: any = {};\n}`,
+      /import \{ Boxes \} from "\.\/box"/,
+      "Boxes.box.map(",
+    ],
+  ])("%s", (_, module, imports, call) => {
+    const { errors, code } = expandWith(
+      { "./box": module },
+      `import { Box } from "./box";\n${USE}`
+    );
+    expect(errors).toEqual([]);
+    const [, name = ""] = code.match(imports) ?? [];
+    expect(code).toMatch(imports);
+    expect(code).toContain(call.replace("$1", name));
+  });
+});
+
+it("a bind of a bound name that hides an outer variable: the error's suggestion parses", () => {
+  const { errors } = expandWith(
+    {},
+    `declare const box: number[];
+const r = seq: { box << [[1]]; b << (seq: { c << box; } yield: c); } yield: b;`
+  );
+  const [suggested] = errors.join().match(/(?<=`)<< .+?(?=`)/) ?? [];
+  expect(suggested).toBe("<< (<SomeType>box)");
+  const block = `seq: { c ${suggested!.replace("SomeType", "Array<number>")}; }`;
+  const { parseDiagnostics } = ts.createSourceFile("a.ts", block, ts.ScriptTarget.Latest) as any;
+  expect(parseDiagnostics).toEqual([]);
 });
