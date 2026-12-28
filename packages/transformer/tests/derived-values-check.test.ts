@@ -160,10 +160,26 @@ export const wrong = has(links, "one");
     ]);
     expect(said).toContain("`string` where `linksGraph` has `number`");
     // Here only the program with the derived code has the type of the argument.
-    const derived = `${typed}export const wrongs = [
+    const derived = `${typed}class Box<G> {
+  constructor(private readonly graph: G) {}
+  has<N>(node: N, GL: GraphLike<G, N> = implicit()): boolean {
+    return GL.nodes(this.graph).includes(node);
+  }
+}
+/** @typeclass */
+interface Sized<A> { size(a: A): number }
+export const wrongs = [
   has(links, Pt(1)),
   has([1], Pt(1)),
+  new Box([1]).has(Pt(1)),
 ];
+/** @impl */
+const linksSized: Sized<typeof links> = { size: () => Number(has([1], Pt(1))) };
+export const expected = has(
+  [1],
+  // @ts-expect-error a number is wanted
+  Pt(1)
+);
 `;
     const wrong = project(
       "argument-derived",
@@ -173,11 +189,15 @@ export const wrong = has(links, "one");
     const { output } = await wrong.cli("check");
     expect(errorsIn(output), output).toEqual([
       "own.ts(16,33) TS9014",
-      "own.ts(18,19) TS2345",
-      "own.ts(19,17) TS2345",
+      "own.ts(26,19) TS2345",
+      "own.ts(27,17) TS2345",
+      "own.ts(28,25) TS2345",
+      "own.ts(31,76) TS2345",
       "use.ts(15,33) TS9014",
-      "use.ts(17,19) TS2345",
-      "use.ts(18,17) TS2345",
+      "use.ts(25,19) TS2345",
+      "use.ts(26,17) TS2345",
+      "use.ts(27,25) TS2345",
+      "use.ts(30,76) TS2345",
     ]);
     expect(output).toContain("Give the value a type annotation");
   });
