@@ -20,7 +20,7 @@ import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const OPS = `import "typesugar/required";
-import { type Eq, type Ord, type Show, implicit } from "typesugar";
+import { type Eq, type Implicit, type Ord, type Show, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
 export function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
   return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
@@ -54,8 +54,8 @@ export function over<A>(self: A, by: number): A;
 export function over<A>(self: A, by: string, S?: Show<A>): A[];
 export function over(self: unknown, by: unknown): unknown { return typeof by === "number" ? self : [self]; }
 export function plus(self: number, by: number): number;
-export function plus<A>(self: A, by: A, S?: Show<A>): string;
-export function plus(self: unknown, by: unknown, S: Show<any> = implicit()): unknown { return typeof self === "number" ? self + Number(by) : S.show(self); }
+export function plus<A>(self: A, by: A, S?: Implicit<Show<A>>): string;
+export function plus(self: unknown, by: unknown, S?: Show<any>): unknown { return typeof self === "number" ? self + Number(by) : S!.show(self); }
 export const three = 3;
 export const ops = { eq<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); } };
 export function between<A>(self: A, low: A, high: A, O: Ord<A> = implicit()): boolean {
@@ -366,7 +366,6 @@ describe("= implicit() in a call that is written as a method", () => {
     const rows = CALLS.map(([method], i) => ({ method, errors: errorsAt(lineOfRow + 2 * i), i }));
     const wrong = rows.filter(({ errors }) => errors.length > 0);
     expect(wrong.map(({ method, errors }) => [method, errors[0].split(" ")[0]])).toEqual([
-      ["(1).plus(2)", "implicit():"],
       ["p.constant([p, r])", "[TS9001]"],
       ["({ at: 1 }).shown()", "[TS9001]"],
       ["p.same(JSON.parse(''))", "[TS9001]"],
@@ -384,23 +383,16 @@ describe("= implicit() in a call that is written as a method", () => {
   });
 
   it.each([
-    ["p.same(q, undefined)", "same(p, q, undefined)", "undefined is passed for 'E'"],
-    ["p.same(q, maybe)", "same(p, q, maybe)", "what is passed for 'E' may be undefined"],
-    ["p.given()", "given(p)", "'S' is not filled in here, so its default throws"],
-    ["p.pre()", "pre(p)", "Its default does more than call typesugar's implicit()"],
-    ["p.over2()", "over2(p)", "The overload that is called doesn't say that calls fill it in"],
+    ["p.same(q, undefined)", "same(p, q, undefined)", "`undefined` is passed for `E`"],
+    ["p.same(q, maybe)", "same(p, q, maybe)", "What may be `undefined` is passed for `E`"],
   ])("%s says what the function call says, alone in its file", (method, call, message) => {
-    const ops = `import { type Eq, type Show, implicit } from "typesugar";
+    const ops = `import { type Eq, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
-export const given = <A,>(self: A, { S = implicit() }: { S?: Show<A> } = {}): string => S.show(self);
-export const pre = <A,>(self: A, S: Show<A> = (globalThis as { S?: Show<A> }).S ?? implicit()): string => S.show(self);
-export function over2<A>(self: A): string;
-export function over2<A>(self: A, S: Show<A> = implicit()): string { return S.show(self); }
 `;
     const saidOf = (written: string): string[] => {
       const main = `import type { Eq } from "typesugar";
 import { type P, p, q } from "./point.js";
-import { same, given, pre, over2 } from "./ops.js";
+import { same } from "./ops.js";
 const maybe = undefined as Eq<P> | undefined;
 export const result = ${written};
 `;
@@ -1166,7 +1158,7 @@ export const result = one.clone().same(one);
 ${IMPORTS}export const result = extend(p).same(q, undefined);
 `;
     expect(errorOf(main)).toMatch(
-      /^\[extend\(p\)\.same\(q, undefined\)\].*undefined is passed for 'E'/
+      /^\[extend\(p\)\.same\(q, undefined\)\].*`undefined` is passed for `E`/
     );
   });
 
@@ -1865,28 +1857,30 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
   });
 });
 
-describe("a call of a function that a JavaScript comment types", () => {
-  const changed = (files: Record<string, string>, name: string) => {
+describe("a function that a JavaScript comment types", () => {
+  const transformed = (files: Record<string, string>, name: string) => {
     const all = transformAll({ "ops.ts": OPS, ...files }, undefined, { allowJs: true });
-    expect(transformErrors(all)).toEqual({});
-    return all.code[name];
+    return { code: all.code[name], errors: transformErrors(all) };
   };
+  const callback = (params: string) =>
+    `/** @callback Cb\n * @this {void}\n${params} * @returns {string} */\n`;
 
   it.each([
-    ["without parameter names", "/** @param {function(string): number} cb */"],
+    ["without parameter names", "/** @param {function(string): string} cb */"],
+    ["with a `@this`", `${callback(" * @param {string} a\n")}/** @param {Cb} cb */`],
     [
-      "with a `@this`",
-      "/** @callback Cb\n * @this {void}\n * @param {string} a\n * @returns {number} */\n/** @param {Cb} cb */",
+      "with an instance",
+      `/** @param {function(string, import("typesugar").Implicit<{}>): string} cb */`,
     ],
-  ])("is left as written: %s", (_, comment) => {
+  ])("has its calls left as written: %s", (_, comment) => {
     // Without the import, no call in the file could have an implicit parameter to look for.
     const old = `import "./ops.js";
 ${comment}
-export function old(cb) { return cb(""); }\n`;
-    expect(changed({ "old.js": old }, "old.js")).toBe(old);
+export function old(cb) { return cb("", {}); }\n`;
+    expect(transformed({ "old.js": old }, "old.js")).toEqual({ code: old, errors: {} });
   });
 
-  it("is one of the function after `extend()`", () => {
+  it("has its calls left as written after `extend()`", () => {
     const files = {
       "near.js": `/** @type {function(number, number): boolean} */
 export const near = (a, b) => Math.abs(a - b) < 1;\n`,
@@ -1895,6 +1889,20 @@ import { near } from "./near.js";
 const n: number = 3;
 export const y = extend(n).near(4);\n`,
     };
-    expect(changed(files, "main.ts")).toContain("near(n, 4)");
+    const { code, errors } = transformed(files, "main.ts");
+    expect(errors).toEqual({});
+    expect(code).toContain("near(n, 4)");
+  });
+
+  it.each([
+    ["without parameter names", "/** @type {function(number): string} */"],
+    ["with a `@this`", `${callback(" * @param {number} a\n")}/** @type {Cb} */`],
+  ])("can't have an instance filled in, as the comment doesn't show it: %s", (_, comment) => {
+    const show = `import { implicit } from "typesugar";
+${comment}
+export const show = (a, S = implicit()) => S.show(a);\n`;
+    expect(transformed({ "show.js": show }, "show.js").errors).toEqual({
+      "show.js": [expect.stringContaining("Calls see the type of its place")],
+    });
   });
 });

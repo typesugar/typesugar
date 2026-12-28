@@ -12,6 +12,10 @@ import { isImplicitParameter, nameOf } from "./implicit-names.js";
 /** A call whose `= implicit()` parameters are filled in. */
 export type FillableCall = ts.CallExpression | ts.NewExpression;
 
+export function isFillableCall(node: ts.Node): node is FillableCall {
+  return ts.isCallExpression(node) || ts.isNewExpression(node);
+}
+
 /**
  * The parameters a call's arguments line up with: the declared parameters
  * without a leading `this` parameter, which is a type annotation and takes no
@@ -154,6 +158,20 @@ export function spreadWrittenOut(
     }
   }
   return out;
+}
+
+/** Has a function-like declaration any parameters that calls fill in? */
+export function hasImplicitParams(
+  decl: ts.SignatureDeclaration,
+  checker?: ts.TypeChecker
+): boolean {
+  return valueParameters(decl).some((param) => isImplicitParameter(param, checker));
+}
+
+/** Has the function with `signature` any? */
+export function takesInstance(checker: ts.TypeChecker, signature: ts.Signature): boolean {
+  const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+  return !!decl?.parameters && hasImplicitParams(decl, checker);
 }
 
 /**
