@@ -317,18 +317,24 @@ function all<T extends ts.Node>(
 export function placeTypeOf(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
   const holders: ts.Node[] = [value];
   for (let next = holderOf(value); next; next = holderOf(next)) holders.push(next);
-  if (!holders.some(ts.isSatisfiesExpression)) {
-    const { parent } = value;
-    const isInArray = ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent);
-    return checker.getContextualType(
-      isInArray ? (parent.parent as ts.Expression) : (value as ts.Expression)
-    );
-  }
+  if (!holders.some(ts.isSatisfiesExpression)) return writtenPlaceType(checker, value);
   let type = checker.getContextualType(holders.at(-1) as ts.Expression);
   for (let i = holders.length - 1; type && i > 0; i--) {
     type = partOf(checker, checker.getNonNullableType(type), holders[i], holders[i - 1]);
   }
   return type;
+}
+
+/** TypeScript's contextual type, and that of what is spread into an array, which it doesn't give. */
+function writtenPlaceType(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
+  const { parent } = value;
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
+    return writtenPlaceType(checker, parent.parent);
+  }
+  const type = checker.getContextualType(value);
+  if (type || !ts.isArrayLiteralExpression(parent)) return type;
+  const array = writtenPlaceType(checker, parent);
+  return array && checker.getIndexTypeOfType(array, ts.IndexKind.Number);
 }
 
 /** What `type`, that of `holder`, says of `part` in it ({@link holderOf}). Nothing where that isn't plain. */

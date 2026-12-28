@@ -34,17 +34,20 @@ export interface LostInstance {
   readonly path: readonly Step[];
 }
 
-/** Deeper than this, a type repeats itself: `interface T<A> { next: T<A[]> }`. */
-const MAX_STEPS = 10;
+/** A type inside itself more often than this only repeats: `interface T<A> { next: T<A[]> }`. */
+const MAX_NESTED = 2;
+/** Of what is compared for one value. Two classes with many generic methods have no end otherwise. */
+const MAX_PAIRS = 500;
 
-/** The pairs that lose nothing, for each checker. */
-const harmless = new WeakMap<ts.TypeChecker, Map<ts.Type, Set<ts.Type>>>();
+/** What each two types lose, or that they lose nothing. */
+type Results = Map<ts.Type, Map<ts.Type, LostInstance | undefined>>;
+const resultsOf = new WeakMap<ts.TypeChecker, Results>();
 
 type Asking = { readonly program: ts.Program; readonly typeChecker: ts.TypeChecker };
 
 /**
  * The first function in a value of the type `source` that loses its instance in a place of the type
- * `target`. `replaced` are the members of the value that others in the place come after.
+ * `target`. `at` is the value, and `replaced` the members that something else is written for.
  */
 export function findLostInstance(
   { program, typeChecker: checker }: Asking,
@@ -53,46 +56,67 @@ export function findLostInstance(
   target: ts.Type,
   replaced: ReadonlySet<string> = new Set()
 ): LostInstance | undefined {
-  const known = getOrCreateWeak(harmless, checker, () => new Map<ts.Type, Set<ts.Type>>());
-  const seen: [ts.Type, ts.Type][] = [];
+  const known = getOrCreateWeak(resultsOf, checker, (): Results => new Map());
+  const found: Results = new Map();
+  /** The declarations of the two types that are being compared, and of those around them. */
+  const around: [ts.Symbol, ts.Symbol][] = [];
+  let pairs = 0;
   let isCutShort = false;
 
   const inType = (
     from: ts.Type,
     to: ts.Type,
-    path: readonly Step[],
     without?: ReadonlySet<string>
   ): LostInstance | undefined => {
     if (from === to || !canHoldFunctions(from) || !canHoldFunctions(to)) return undefined;
-    if (path.length > MAX_STEPS) {
-      isCutShort = true;
-      return undefined;
+    if (without) return inStructure(from, to, without);
+    for (const results of [known, found]) {
+      const ofFrom = results.get(from);
+      if (ofFrom?.has(to)) return ofFrom.get(to);
     }
-    if (known.get(from)?.has(to) || seen.some(([a, b]) => a === from && b === to)) return undefined;
-    if (!without) seen.push([from, to]);
-    if (from.isUnion()) return first(from.types, (t) => inType(t, to, path));
-    if (to.isUnion()) return inUnion(from, to, path);
-    return (
-      inSignatures(from, to, path, false) ??
-      inSignatures(from, to, path, true) ??
-      inMembers(from, to, path, without)
-    );
+    // Nothing, while it is compared: a type can be inside itself.
+    record(found, from, to, undefined);
+    const lost = from.isUnion()
+      ? first(from.types, (t) => inType(t, to))
+      : to.isUnion()
+        ? inUnion(from, to)
+        : inStructure(from, to);
+    record(found, from, to, lost);
+    return lost;
   };
 
   /** Lost only if it is for each type of the union that the value can be used as. */
-  const inUnion = (from: ts.Type, to: ts.UnionType, path: readonly Step[]) => {
+  const inUnion = (from: ts.Type, to: ts.UnionType) => {
     const fitting = to.types.filter((t) => checker.isTypeAssignableTo(from, t));
     const all = (fitting.length > 0 ? fitting : to.types).filter(canHoldFunctions);
-    const lost = all.map((t) => inType(from, t, path));
+    const lost = all.map((t) => inType(from, t));
     return lost.every((l) => l) ? lost[0] : undefined;
   };
 
-  const inSignatures = (
-    from: ts.Type,
-    to: ts.Type,
-    path: readonly Step[],
-    isClass: boolean
-  ): LostInstance | undefined => {
+  const inStructure = (from: ts.Type, to: ts.Type, without?: ReadonlySet<string>) => {
+    const nested = around.filter(([a, b]) => a === from.symbol && b === to.symbol).length;
+    if (nested === MAX_NESTED || ++pairs > MAX_PAIRS) {
+      isCutShort = true;
+      return undefined;
+    }
+    around.push([from.symbol, to.symbol]);
+    const lost = isMadeAlike(from, to)
+      ? undefined
+      : (inSignatures(from, to, false) ??
+        inSignatures(from, to, true) ??
+        inMembers(from, to, without));
+    around.pop();
+    return lost;
+  };
+
+  /** Two types of one declaration, such as `Box<A>` and `Box<B>`, can only differ by what they are made with. */
+  const isMadeAlike = (from: ts.Type, to: ts.Type): boolean => {
+    const [own, others] = [argumentsOf(from), argumentsOf(to)];
+    if (from.symbol !== to.symbol || own.length === 0) return false;
+    return own.every((t, i) => !others[i] || (!inType(t, others[i]) && !inType(others[i], t)));
+  };
+
+  const inSignatures = (from: ts.Type, to: ts.Type, isClass: boolean): LostInstance | undefined => {
     const kind = isClass ? ts.SignatureKind.Construct : ts.SignatureKind.Call;
     const own = checker.getSignaturesOfType(from, kind);
     const calls = own.length > 0 ? checker.getSignaturesOfType(to, kind) : [];
@@ -104,57 +128,43 @@ export function findLostInstance(
         const [signature] = own;
         const param = valueParameters(signature.getDeclaration())[index];
         const isOther = isPassed(place, index);
-        return {
-          signature,
-          index,
-          param,
-          isClass,
-          place,
-          placeType: to,
-          isOther,
-          path: withoutLibraryMembers(path),
-        };
+        return { signature, index, param, isClass, place, placeType: to, isOther, path: [] };
       }
-      if (own.length > 1) return undefined;
-      return inSignature(own[0], place, path);
+      return own.length > 1 ? undefined : inSignature(own[0], place);
     });
   };
 
   /** In what the function gives, and in what it takes: there the place gives the value. */
-  const inSignature = (own: ts.Signature, place: ts.Signature, path: readonly Step[]) =>
-    inType(own.getReturnType(), place.getReturnType(), [...path, { to: "result" }]) ??
+  const inSignature = (own: ts.Signature, place: ts.Signature) =>
+    behind({ to: "result" }, inType(own.getReturnType(), place.getReturnType())) ??
     first(own.parameters.slice(0, place.parameters.length), (symbol, i) => {
       const other = place.parameters[i];
       if (isRest(symbol) || isRest(other)) return undefined;
-      const step: Step = { to: "parameter", symbol };
-      return inType(typeOf(other), typeOf(symbol), [...path, step]);
+      return behind({ to: "parameter", symbol }, inType(typeOf(other), typeOf(symbol)));
     });
 
   const inMembers = (
     from: ts.Type,
     to: ts.Type,
-    path: readonly Step[],
     without?: ReadonlySet<string>
   ): LostInstance | undefined => {
-    const element: Step = { to: "element" };
-    if (checker.isTupleType(to) && checker.isTupleType(from)) {
+    const inElement = (a: ts.Type | undefined, b: ts.Type | undefined) =>
+      a && b && behind({ to: "element" }, inType(a, b));
+    const inArguments = () => {
       const others = argumentsOf(to);
-      return first(
-        argumentsOf(from),
-        (t, i) => others[i] && inType(t, others[i], [...path, element])
-      );
-    }
+      return first(argumentsOf(from), (t, i) => inElement(t, others[i]));
+    };
+    if (checker.isTupleType(to) && checker.isTupleType(from)) return inArguments();
     if (checker.isArrayType(to)) {
-      const [a, b] = [from, to].map((t) => checker.getIndexTypeOfType(t, ts.IndexKind.Number));
-      return a && b && inType(a, b, [...path, element]);
+      return inElement(
+        checker.getIndexTypeOfType(from, ts.IndexKind.Number),
+        checker.getIndexTypeOfType(to, ts.IndexKind.Number)
+      );
     }
     // `Promise<F>`, `Map<string, F>`: what is in it, without their methods. An `Element` has nothing in it.
     if (isLibrary(from.symbol) && isLibrary(to.symbol)) {
-      const [own, others] = [argumentsOf(from), argumentsOf(to)];
-      if (own.length === 0) return undefined;
-      if (from.symbol === to.symbol) {
-        return first(own, (t, i) => others[i] && inType(t, others[i], [...path, element]));
-      }
+      if (argumentsOf(from).length === 0) return undefined;
+      if (from.symbol === to.symbol) return inArguments();
     }
     const index = checker.getIndexTypeOfType(to, ts.IndexKind.String);
     const names = index
@@ -162,16 +172,22 @@ export function findLostInstance(
       : checker.getPropertiesOfType(to).filter((p) => !(p.flags & ts.SymbolFlags.Prototype));
     const indexed = index && checker.getIndexTypeOfType(from, ts.IndexKind.String);
     return (
-      (indexed && inType(indexed, index, [...path, element])) ??
+      inElement(indexed, index) ??
       first(names, ({ name }) => {
         const symbol = without?.has(name) ? undefined : checker.getPropertyOfType(from, name);
         const other = checker.getPropertyOfType(to, name);
         const wanted = other ? typeOf(other) : index;
-        return (
-          symbol && wanted && inType(typeOf(symbol), wanted, [...path, { to: "member", symbol }])
-        );
+        return symbol && wanted && behind({ to: "member", symbol }, inType(typeOf(symbol), wanted));
       })
     );
+  };
+
+  /** What is lost in something that `step` leads to. */
+  const behind = (step: Step, lost: LostInstance | undefined): LostInstance | undefined => {
+    if (!lost) return undefined;
+    // `all[…]` for a function in a `Map`, not the parameter of `all.forEach` where it was seen.
+    const isInside = step.to === "member" && isLibrary(step.symbol);
+    return { ...lost, path: isInside ? [{ to: "element" }] : [step, ...lost.path] };
   };
 
   /** Which parameter for an instance of `own` a call in the place leaves out, or passes another thing for. */
@@ -214,20 +230,24 @@ export function findLostInstance(
       : [];
   const isLibrary = (symbol: ts.Symbol | undefined): boolean =>
     !!symbol && declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
-  /** `all[…]` for a function in a `Map`, not the parameter of `all.forEach` where it was seen. */
-  const withoutLibraryMembers = (path: readonly Step[]): readonly Step[] => {
-    const i = path.findIndex((step) => step.to === "member" && isLibrary(step.symbol));
-    return i < 0 ? path : [...path.slice(0, i), { to: "element" }];
-  };
-
-  const lost = inType(source, target, [], replaced.size > 0 ? replaced : undefined);
-  if (!lost && !isCutShort) {
-    for (const [from, to] of seen) {
-      if (!known.has(from)) known.set(from, new Set());
-      known.get(from)!.add(to);
-    }
-  }
+  const lost = inType(source, target, replaced.size > 0 ? replaced : undefined);
+  if (replaced.size > 0) return lost;
+  // Where something is lost or left out, what was compared on the way can rest on that.
+  if (lost || isCutShort) record(known, source, target, lost);
+  else
+    for (const [from, all] of found)
+      for (const to of all.keys()) record(known, from, to, undefined);
   return lost;
+}
+
+function record(
+  results: Results,
+  from: ts.Type,
+  to: ts.Type,
+  lost: LostInstance | undefined
+): void {
+  const ofFrom = results.get(from) ?? new Map<ts.Type, LostInstance | undefined>();
+  results.set(from, ofFrom.set(to, lost));
 }
 
 /** A string or an `unknown` has none, and what a type parameter stands for isn't known. */

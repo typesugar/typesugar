@@ -741,6 +741,69 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(read(dir, "src/main.ts")).toBe(source("/** What two bags run.\n * @impl */"));
   });
 
+  describe("a function that loses its instance as a value (TS9018)", () => {
+    const LABEL = `${GUARD}import { implicit, type Implicit } from "typesugar";
+export interface Label<A> { label(a: A): string }
+/** @impl */ export const labelNumber: Label<number> = { label: (n) => "#" + n };
+export function labelOf<A>(a: A, L: Label<A> = implicit()): string { return L.label(a); }
+export function isLong<A>(a: A, L: Label<A> = implicit()): boolean { return L.label(a).length > 2; }
+export function fmtNum(a: number, L: Label<number> = implicit()): string { return L.label(a); }
+export function over(a: number, L?: Implicit<Label<number>>): string;
+export function over(a: number, wide: boolean, L?: Implicit<Label<number>>): string;
+export function over(a: number, b?: unknown, L?: unknown): string {
+  return ((L ?? b) as Label<number>).label(a);
+}
+export type F = (a: number) => string;
+`;
+    const main = (use: string) =>
+      `${GUARD}import { type F, fmtNum, isLong, labelOf, over } from "./label.js";\n${use}\n`;
+
+    it("fixes one that is given a name, a member, a result, a default and an element", async () => {
+      const uses = `const f: F = labelOf;
+const o: { f: F; labelOf: F } = { f: fmtNum, labelOf };
+const back = (): F => labelOf;
+const later = async (): Promise<F> => labelOf;
+const byDefault = (g: F = labelOf): string => g(5);
+const cast = labelOf as F;
+const either: F = Math.random() < 2 ? labelOf : fmtNum;
+const list: F[] = [labelOf];
+const first: F = over;
+console.log(f(1), o.f(2), o.labelOf(3), back()(4), byDefault(), cast(6), either(7), list[0](8), first(9), (await later())(10));`;
+      const dir = makeProject({ "src/label.ts": LABEL, "src/main.ts": main(uses) });
+      const { output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toBe("#1 #2 #3 #4 #5 #6 #7 #8 #9 #10\n");
+      const fixed = read(dir, "src/main.ts");
+      expect(fixed).toContain("{ f: (a) => fmtNum(a), labelOf: (a) => labelOf(a) }");
+      expect(fixed).toContain("const cast = ((a) => labelOf(a)) as F;");
+      expect(fixed).toContain("? ((a) => labelOf(a)) : ((a) => fmtNum(a))");
+    });
+
+    it("offers it for an argument, which can be compared with another", async () => {
+      const uses = `declare function pipe<A, B, C>(f: (a: A) => B, g: (b: B) => C): (a: A) => C;
+(globalThis as any).pipe = (f: any, g: any) => (a: any) => g(f(a));
+const each = (all: number[], f: F): string => all.map((a) => f(a)).join();
+console.log([1, 2].map(labelOf), [1, 22].filter(isLong), each([3], labelOf));
+console.log(await Promise.resolve(4).then(labelOf));
+console.log(pipe(labelOf<number>, (s) => s.length)(55), pipe(fmtNum, (s) => s.length)(6));`;
+      const dir = makeProject({ "src/label.ts": LABEL, "src/main.ts": main(uses) });
+      const { document } = await cliJson(dir, "check");
+      const fixes = document.diagnostics.map((d) => [d.code, d.fixes[0]] as const);
+      expect(fixes.map(([code, fix]) => [code, fix.safe])).toEqual(
+        Array(6).fill(["TS9018", false])
+      );
+      let text = read(dir, "src/main.ts");
+      for (const { edits } of fixes.map(([, fix]) => fix).reverse()) {
+        const [{ start, end, newText }] = edits;
+        text = text.slice(0, start.offset) + newText + text.slice(end.offset);
+      }
+      write(dir, "src/main.ts", text);
+      expect((await cliJson(dir, "check")).document.diagnostics).toEqual([]);
+      const { stdout } = await cli(dir, "run", "src/main.ts");
+      expect(stdout).toBe('[ "#1", "#2" ] [ 22 ] #3\n#4\n3 2\n'.replaceAll('"', "'"));
+      expect(text).toContain("pipe((a: number) => labelOf<number>(a), (s) => s.length)");
+    });
+  });
+
   it("removes the options that are gone, and only typesugar's (TS2353)", async () => {
     const dir = makeProject({
       "src/macro.ts": `import { defineExpressionMacro } from "@typesugar/core";

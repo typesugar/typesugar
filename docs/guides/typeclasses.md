@@ -238,15 +238,16 @@ You can import `implicit` under another name or re-export it. By itself it only 
 
 - A default that does more than call it (`cfg.show ?? implicit()`), one inside a destructured parameter (`{ S = implicit() }`), and one that an overload or the function's type doesn't show: [TS9016](/errors/TS9016), where the function is declared.
 - `undefined` as the argument for `S`: [TS9017](/errors/TS9017). It is a warning for a value that may be `undefined` (`S?: Show<A>` passed on).
-- The function as a value of a type without `S`, such as `const p: (n: number) => void = print`: [TS9018](/errors/TS9018). Write `(n) => print(n)`.
+- The function as a value of a type without `S`, such as `const p: (n: number) => void = print` or `[1, 2].map(print)`: [TS9018](/errors/TS9018), with the fix `(value) => print(value)`. So is a value that has the function in it: `const table = { print }`, and then `const api: { print: (n: number) => void } = table`.
 
 In these places nothing says so, and a default that is left out throws when it runs:
 
 - `print.apply(…)`, `print.bind(…)()` and a tagged template;
 - what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
+- a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter: its type no longer has the function;
 - a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
+- an overloaded function of which only some overloads have `S`;
 - a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
-- a function inside another value, or in an array that is spread (`[...[print]]`);
 - a default that TS9016 is about, in a package: only the package's own build reports it.
 
 ### Lists of Mixed Types {#mixed-lists}

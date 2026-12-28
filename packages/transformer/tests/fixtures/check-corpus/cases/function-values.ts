@@ -93,6 +93,16 @@ const named = new Map([["a", fmtNum]]);
 export const inMap: ReadonlyMap<string, F> = /*!TS9018*/named;
 const listed = [fmtNum];
 export const inArray: readonly F[] = /*!TS9018*/listed;
+export const spreadArray: F[] = [.../*!TS9018*/listed];
+export const spreadElement: F[] = [...[/*!TS9018*/labelOf]];
+export class Box<A> {
+  constructor(readonly value: A) {}
+  map<B>(f: (a: A) => B): Box<B> {
+    return new Box(f(this.value));
+  }
+}
+const boxed = new Box(fmtNum);
+export const unboxed: Box<F> = /*!TS9018*/boxed;
 const make = () => fmtNum;
 export const made: () => F = /*!TS9018*/make;
 export const classes: { Db: new (n: number) => Db } = { ...{ /*!TS9018*/Db } };
@@ -107,6 +117,7 @@ export const taker: (f: typeof labelOf) => string = /*!TS9018*/use;
 
 // Nothing is lost.
 export const own = labelOf;
+export const sameBox: Box<typeof fmtNum> = boxed;
 export const checked = { f: labelOf } satisfies { f: F };
 export const passes: (a: number, L: Label<number>) => string = labelOf;
 export const fills: (a: number, L?: Implicit<Label<number>>) => string = labelOf;

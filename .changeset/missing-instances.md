@@ -16,7 +16,7 @@
 
 - TS9016: a default that no call can fill in, such as `{ S = implicit() }`. It is reported where the function is declared, so a library finds it before its users do. Before, each call was an error, and in another package none was.
 - TS9017: `undefined` passed for such a parameter. This was TS9999.
-- TS9018: the function used as a value of a type without the parameter, as in `const make: (pool: Pool) => Transactor = Transactor.fromPool`. This passed the check and threw when it was called. Write `(pool) => Transactor.fromPool(pool)`. A class with such a constructor, as in `make(HashSet<number>)`, is reported too.
+- TS9018: the function used as a value of a type without the parameter, as in `const make: (pool: Pool) => Transactor = Transactor.fromPool` or `promise.then(print)`. This passed the check and threw when it was called. The fix is a function that calls it, `(pool) => Transactor.fromPool(pool)`, and `typesugar fix` writes it, except for an argument, where it is offered. A function inside another value is found too, as in `const api: Api = table`, and so is a class with such a constructor, as in `make(HashSet<number>)`. `[1, 2].map(print)`, where `map` passes an index for the instance, says this in place of TypeScript's TS2345.
 
 **fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `arrayMeta`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
 

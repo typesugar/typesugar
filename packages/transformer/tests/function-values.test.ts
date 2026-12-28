@@ -144,3 +144,15 @@ describe("a function in a value", () => {
     expect(helpOf(use)).toBe(help);
   });
 });
+
+it("comes to an end where the types have none", () => {
+  // Each method gives another type of its class, so comparing them all takes 20 to the power of the depth.
+  const methods = Array.from({ length: 20 }, (_, i) => `m${i}<B>(f: (a: A) => B): this_<B[]>;`);
+  const classOf = (name: string) =>
+    `interface ${name}<A> { value: A; ${methods.join(" ").replaceAll("this_", name)} }`;
+  const main = `${IMPORTS}${classOf("Seq")} ${classOf("List")}
+declare const seq: Seq<string>; const list: List<unknown> = seq as List<unknown>; void list;
+declare const other: Seq<number>; const wide: List<unknown> = other; void wide;`;
+  const { located } = transformAll({ "lib.ts": LIB, "main.ts": main }, ["main.ts"]);
+  expect(located["main.ts"]).toEqual([]);
+});
