@@ -218,7 +218,7 @@ function entriesOf({ program, sourceFile }: AskingContext, tc: TypeclassRef): En
   if (!declaring) return [];
   return packageEntriesOf(program, declaring).flatMap((specifier) => {
     const fileName =
-      packageModule(program, specifier, sourceFile, declaring)?.fileName ??
+      packageModule(program, specifier, sourceFile)?.fileName ??
       resolveModuleFileName(program, specifier, sourceFile);
     return fileName && /\.[cm]?tsx?$/.test(fileName) ? [{ specifier, fileName }] : [];
   });

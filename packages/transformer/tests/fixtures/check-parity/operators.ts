@@ -14,10 +14,10 @@ declare const a: V, b: V;
 declare function make(o: { k: V }): V;
 
 export const nested: V = a + make({ /*!TS2322*/k: 5 });
-// Hidden: the opted-out operator is not rewritten.
+// The opted-out operator is not rewritten.
 /** @derive(Semigroup) */
 export interface P { x: string }
-export function off(p: P, q: P) { "use no typesugar operators"; return /*!TS2365@expanded*/p + q; }
+export function off(p: P, q: P) { "use no typesugar operators"; return /*!TS2365*/p + q; }
 
 // Valid in both, wherever the value goes.
 export const direct: V = a * b;

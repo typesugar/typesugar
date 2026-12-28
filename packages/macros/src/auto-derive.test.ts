@@ -715,9 +715,9 @@ describe("built-in Clone derivation", () => {
       "Shape"
     );
     expect(text).toBe(
-      "({ clone: (a: Shape): Shape => ({ ...a, pts: a.pts.slice(), " +
+      "({ clone(a: Shape): Shape { return { ...a, pts: a.pts.slice(), " +
         "rows: a.rows.map(e => e.slice()), " +
-        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }) })"
+        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }; } })"
     );
   });
 
@@ -726,7 +726,7 @@ describe("built-in Clone derivation", () => {
       `export interface Pt { x: number; y: number; label?: string }`,
       "Pt"
     );
-    expect(text).toBe("({ clone: (a: Pt): Pt => ({ ...a }) })");
+    expect(text).toBe("({ clone(a: Pt): Pt { return { ...a }; } })");
   });
 
   it("clones nested objects, arrays of objects, and nullable fields; the clone is independent", () => {
@@ -780,7 +780,7 @@ describe("built-in Clone derivation", () => {
     );
     // Variants with the same clone share a case group.
     expect(text).toBe(
-      "({ clone: (a: CloneAB): CloneAB => { switch (a.type) {\n" +
+      "({ clone(a: CloneAB): CloneAB { switch (a.type) {\n" +
         '        case "A":\n' +
         '        case "C": return { ...a, xs: a.xs.slice() };\n' +
         '        case "B": return { ...a };\n' +
@@ -800,8 +800,9 @@ describe("built-in Clone derivation", () => {
       "Tree"
     );
     expect(text).toBe(
-      "(() => { const cloneTree = (a: Tree): Tree => ({ ...a, children: a.children.map(cloneTree), " +
-        "...(a.parent && { parent: cloneTree(a.parent) }) }); return { clone: cloneTree }; })()"
+      "(() => { function cloneTree(a: Tree): Tree { return { ...a, children: a.children.map(cloneTree), " +
+        "...(a.parent && { parent: cloneTree(a.parent) }) }; } " +
+        "return { clone(a: Tree): Tree { return cloneTree(a); } }; })()"
     );
     const t = { value: 1, children: [{ value: 2, children: [] }] };
     const c = clone(t);
@@ -818,10 +819,10 @@ describe("built-in Clone derivation", () => {
       "Geom"
     );
     expect(text).toBe(
-      "(() => { const cloneGeom = (a: Geom): Geom => { switch (a.type) {\n" +
+      "(() => { function cloneGeom(a: Geom): Geom { switch (a.type) {\n" +
         '    case "Point": return { ...a, coordinates: a.coordinates.slice() };\n' +
         '    case "Collection": return { ...a, geometries: a.geometries.map(cloneGeom) };\n' +
-        "} }; return { clone: cloneGeom }; })()"
+        "} } return { clone(a: Geom): Geom { return cloneGeom(a); } }; })()"
     );
     const g = { type: "Collection", geometries: [{ type: "Point", coordinates: [1, 2] }] };
     const c = clone(g);
@@ -835,7 +836,7 @@ describe("built-in Clone derivation", () => {
       `export interface Bag { data: any; meta: unknown; list: any[] }`,
       "Bag"
     );
-    expect(text).toBe("({ clone: (a: Bag): Bag => ({ ...a, list: a.list.slice() }) })");
+    expect(text).toBe("({ clone(a: Bag): Bag { return { ...a, list: a.list.slice() }; } })");
     expect(warnings.filter((w) => w.includes("derived Clone"))).toEqual([]);
     const data = { deep: [1] };
     const bag = { data, meta: data, list: [data] };
@@ -854,7 +855,9 @@ describe("built-in Clone derivation", () => {
        export interface Bag { data: any; n: number }`,
       "Bag"
     );
-    expect(text).toBe("({ clone: (a: Bag): Bag => ({ ...a, data: cloneAny.clone(a.data) }) })");
+    expect(text).toBe(
+      "({ clone(a: Bag): Bag { return { ...a, data: cloneAny.clone(a.data) }; } })"
+    );
   });
 
   it("Date, Map, Set, RegExp, typed arrays and Record values are copied into new ones", () => {
@@ -893,8 +896,8 @@ describe("built-in Clone derivation", () => {
       "T"
     );
     expect(text).toBe(
-      "({ clone: (a: T): T => ({ ...a, pair: [{ ...a.pair[0], xs: a.pair[0].xs.slice() }, a.pair[1]] as typeof a.pair, " +
-        "bbox: a.bbox.slice() as typeof a.bbox }) })"
+      "({ clone(a: T): T { return { ...a, pair: [{ ...a.pair[0], xs: a.pair[0].xs.slice() }, a.pair[1]] as typeof a.pair, " +
+        "bbox: a.bbox.slice() as typeof a.bbox }; } })"
     );
     const v = { pair: [{ xs: [1] }, 2], bbox: [1, 2] };
     const c = clone(v);
@@ -925,7 +928,7 @@ describe("built-in Clone derivation", () => {
       "var Address = { Clone: { clone: (a) => ({ ...a, lines: a.lines.slice() }) } };"
     );
     expect(text).toBe(
-      "({ clone: (a: Person): Person => ({ ...a, address: Address.Clone.clone(a.address) }) })"
+      "({ clone(a: Person): Person { return { ...a, address: Address.Clone.clone(a.address) }; } })"
     );
   });
 });

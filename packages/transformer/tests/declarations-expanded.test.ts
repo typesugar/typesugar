@@ -397,6 +397,65 @@ export const isUser = is<User>();
       expect(result.files).toEqual([]);
       expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
     });
+
+    it("returns none for an import that only the expansion uses", () => {
+      const dir = makeProject(
+        { outDir: "out", noUnusedLocals: true },
+        {
+          "src/point.ts": `import type { Eq } from "typesugar";
+export interface Point { x: number }
+/** @impl Eq<Point> */
+export const eqPoint: Eq<Point> = {
+  equals: (a, b) => a.x === b.x,
+  notEquals: (a, b) => a.x !== b.x,
+};
+`,
+          "src/index.ts": `import { summon, type Eq } from "typesugar";
+import { eqPoint, type Point } from "./point.js";
+export const eq = summon<Eq<Point>>();
+`,
+        }
+      );
+      const { diagnostics, files } = emitDeclarations({ cwd: dir });
+      expect(diagnostics).toEqual([]);
+      expect(files).toHaveLength(2);
+    });
+
+    it("returns errors that only the expansion shows", () => {
+      const POINT = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point {
+  x: number;
+}
+
+export const equal: number = Point.Eq;
+export const both: [string, number] = [1, Point.Eq];
+`;
+      const dir = makeProject({ outDir: "out" }, { "src/index.ts": POINT });
+      const result = emitDeclarations({ cwd: dir });
+      // The `1` is an error as written too: said once.
+      expect(result.diagnostics.map((d) => d.code)).toEqual([2322, 2322, 2322]);
+      expect(result.files).toEqual([]);
+    });
+
+    it("returns an error that only the expansion shows where a macro warns too", () => {
+      const source = `import { compileWarning } from "typesugar";
+import "@typesugar/std/syntax/do";
+const lengthOf = (text: string) => text.length;
+export const r = seq: { a << Promise.resolve(1); } yield: lengthOf(compileWarning("why") ?? a);
+`;
+      const dir = makeProject({ outDir: "out" }, { "src/index.ts": source });
+      const { diagnostics, files } = emitDeclarations({ cwd: dir });
+      const at = source.indexOf("compileWarning(");
+      const { Error, Warning } = ts.DiagnosticCategory;
+      expect(diagnostics.map((d) => [d.code, d.category, d.start])).toEqual([
+        [9999, Warning, at],
+        // `compileWarning` gives `undefined`.
+        [2869, Error, at],
+        [2345, Error, at],
+      ]);
+      expect(files).toEqual([]);
+    });
   });
 
   describe("declarations keep an @opaque type the source infers", () => {

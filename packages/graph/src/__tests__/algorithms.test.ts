@@ -26,7 +26,7 @@ import {
   addEdge,
   removeNode,
   removeEdge,
-} from "../index.js";
+} from "./on-graph.js";
 
 // ---------------------------------------------------------------------------
 // Graph construction & query

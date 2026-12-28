@@ -48,6 +48,26 @@ for (const [name, takesTagArguments] of [
 
 afterAll(() => setCfgConfig({}));
 
+/** The name that the first import of `source` has, in a program with `item` as the module `./item`. */
+function programOf(source: string, item?: string) {
+  const fileName = "/virtual/used.ts";
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  const other = "/virtual/item.ts";
+  const host = ts.createCompilerHost({});
+  host.directoryExists = () => true;
+  host.fileExists = (name) => name === fileName || (name === other && item !== undefined);
+  host.getSourceFile = (name) =>
+    name === fileName
+      ? file
+      : name === other && item !== undefined
+        ? ts.createSourceFile(other, item, ts.ScriptTarget.Latest, true)
+        : undefined;
+  const program = ts.createProgram([fileName], { noLib: true, types: [] }, host);
+  const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
+  const [{ name: imported }] = (bindings as ts.NamedImports).elements;
+  return { checker: program.getTypeChecker(), imported };
+}
+
 function expand(source: string) {
   const { code, diagnostics } = transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" });
   // TS9232: only a decorator gives it, and `fixed` reads it.
@@ -196,15 +216,36 @@ describe("an import that only a class member's tag uses", () => {
     [`cfgAttr("!debug")`, true],
     ["deprecated", false],
   ])("counts as used by the tag @%s: %s", (tag, used) => {
-    const file = ts.createSourceFile(
-      "/virtual/used.ts",
-      `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`,
-      ts.ScriptTarget.Latest,
-      /* setParentNodes */ true
+    const { checker, imported } = programOf(
+      `import { cfgAttr } from "typesugar";\nclass C {\n/** @${tag} */\nf() {}\n}\n`
     );
-    const bindings = (file.statements[0] as ts.ImportDeclaration).importClause!.namedBindings;
-    expect(isImportUsedByJSDocTag((bindings as ts.NamedImports).elements[0].name)).toBe(used);
+    expect(isImportUsedByJSDocTag(imported, checker)).toBe(used);
   });
+
+  it.each([
+    ["it", "", "Item", true],
+    ["another type, declared nearer", "interface Item {}", "Item", false],
+    ["it, beside a nearer value", "const Item = 1;", "Item", true],
+    ["it by `typeof`, beside a nearer type", "interface Item {}", "typeof Item", true],
+    ["another value by `typeof`", "const Item = 1;", "typeof Item", false],
+  ])("counts as used by a tag whose text means %s", (_, nearer, text, used) => {
+    const { checker, imported } = programOf(
+      `import { Item } from "./item";\nnamespace Shop {\n${nearer}\n/** @impl Show<${text}> */\nconst show = 1;\n}\n`
+    );
+    expect(isImportUsedByJSDocTag(imported, checker)).toBe(used);
+  });
+
+  // A typeclass, or a derive macro.
+  it.each(["export type Item = 1;", "export const Item = 1;"])(
+    "counts as used by a derive's list: %s",
+    (item) => {
+      const { checker, imported } = programOf(
+        `import { Item } from "./item";\n/** @derive(Item) */\ninterface P { n: number }\n`,
+        item
+      );
+      expect(isImportUsedByJSDocTag(imported, checker)).toBe(true);
+    }
+  );
 });
 
 describe("a tag's argument that is not a literal", () => {
@@ -265,6 +306,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a sentence", `/** Dev only. @cfgAttr("nope") */`, "cfgAttr"],
     ["another tag", `/** @pure @effect("io") */`, "effect"],
     ["a bullet", `/**\n * - @effect("io") writes\n */`, "effect"],
+    ["a bullet that is a star", `/**\n * * @effect("io") writes\n */`, "effect"],
     ["a sentence above a reference", `/**\n * Like @effect("io")\n * @see f\n */`, "effect"],
     ["the text of a parameter", `/** @param x like @effect("io") */`, "effect"],
     ["code in backticks", `/** Like \`g\`: @effect("io") */`, "effect"],
@@ -299,6 +341,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["an example's code", `/**\n * @example\n * const a = 1; // @effect("io")\n */`],
     ["a reference", `/** @see @effect("io") */`],
     ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
+    ["a line of such a comment", `/**\n * /**\n *  * @cfgAttr("x")\n *  *\\/\n */`],
   ])("is no warning for %s", (_, comment) => {
     expect(warnings(`${SUGAR}${TYPES}${comment}\nexport function f() {}\n`)).toEqual([]);
   });
