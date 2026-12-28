@@ -555,7 +555,7 @@ import type { Eq, Numeric, Ord } from "@typesugar/std";`,
     ],
     [
       "sql",
-      `import type { Get, Meta, Put } from "@typesugar/sql";`,
+      `import { Get, Meta, Put } from "@typesugar/sql";`,
       {
         "Get<boolean[]>": "Get.array(Get.boolean)",
         "Put<boolean[]>": "Put.array(Put.boolean)",
