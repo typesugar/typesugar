@@ -265,6 +265,10 @@ function firstMissing(files: readonly string[]): string[] {
 export const importKey = (specifier: string, mode: ts.ResolutionMode): string =>
   `${mode ?? ""} ${specifier}`;
 
+/** A key for where the name of a package leads: the same for any file of a folder. */
+export const packagePlace = (file: string, name: string, mode: ts.ResolutionMode): string =>
+  `${path.dirname(file)}\0${importKey(name, mode)}`;
+
 /**
  * A CompilerHost wrapper that serves preprocessed content to TypeScript.
  *
@@ -592,6 +596,29 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return this.lookUp(file, specifier, mode).module;
   }
 
+  /**
+   * Where `specifier` in `file` leads now, for a caller that needs only a file of the project's own:
+   * one in `node_modules` may be given or left out. To look there is most of the work for a name that
+   * isn't there. {@link nowhere} saves it, but not for a host with its own `fileExists`, so for that one
+   * those folders are left out.
+   */
+  resolveOwn(
+    file: string,
+    specifier: string,
+    mode: ts.ResolutionMode
+  ): ts.ResolvedModule | undefined {
+    if (!this.options.fileExists) return this.resolveNow(file, specifier, mode);
+    const directoryExists = (folder: string): boolean => path.basename(folder) !== "node_modules";
+    return resolveModule(
+      specifier,
+      file,
+      this.options.compilerOptions,
+      { ...this.resolutionHost(), directoryExists },
+      undefined,
+      mode
+    ).resolvedModule;
+  }
+
   /** What would take the place of what an import leads to, or its place if it leads nowhere. */
   placesBefore(file: string, specifier: string, mode: ts.ResolutionMode): readonly string[] {
     return this.lookUp(file, specifier, mode).missing;
@@ -604,7 +631,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   private readonly nowhere = new Map<string, Nowhere>();
 
   private lookUp(file: string, specifier: string, mode: ts.ResolutionMode): LookedUp {
-    const place = `${path.dirname(file)}\0${importKey(specifier, mode)}`;
+    const place = packagePlace(file, specifier, mode);
     const known = this.nowhere.get(place);
     if (known && this.isStillNowhere(known)) return known;
     this.nowhere.delete(place);

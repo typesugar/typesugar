@@ -274,11 +274,14 @@ describe("a Transactor on a driver's own client", () => {
   });
 
   it("says what is missing when there is no instance", () => {
-    expect(() => Transactor.fromPool(new ClientPool(new Client()) as never)).toThrow(
+    expect(() => Transactor.fromPool(new ClientPool(new Client()))).toThrow(
       /no ConnectionPool instance.*@typesugar\/sql\/pg/
     );
-    expect(() => Transactor.fromConnection(new Client() as never)).toThrow(
-      /no Connection instance/
+    expect(() => Transactor.fromConnection(new Client())).toThrow(
+      /no Connection instance.*@typesugar\/sql\/pg/
+    );
+    expect(() => ConnectionIO.fromQueryable({ sql: "SELECT 1" })).toThrow(
+      /no Queryable instance.*@typesugar\/sql\/kysely/
     );
   });
 });
