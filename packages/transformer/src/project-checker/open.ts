@@ -5,15 +5,18 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { collectedFrom, fileNameImported, isProjectSource, isSyntheticNode } from "@typesugar/core";
-import type { Api, Sync } from "./api.js";
-import { Known } from "./known.js";
 import {
-  carryModuleGraph,
+  collectedFrom,
   declaresForOthers,
-  type ModuleGraph,
-  moduleGraphOf,
-} from "../module-graph.js";
+  fileNameImported,
+  isProjectSource,
+  isSyntheticNode,
+} from "@typesugar/core";
+import type { Api, Sync } from "./api.js";
+import { unreadType } from "./jsdoc-nodes.js";
+import { Known } from "./known.js";
+import { isJavaScript, placeOf } from "./nodes.js";
+import { carryModuleGraph, type ModuleGraph, moduleGraphOf } from "../module-graph.js";
 import { isInstalled } from "../result-record.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
@@ -59,7 +62,7 @@ export function openProgram(
   for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
   const mayDiffer = !hasSameReferences(last.program, program);
-  if (!opened || (mayDiffer && whatDiffers(opened.program7, program))) {
+  if (!opened || misread(program) || (mayDiffer && whatDiffers(opened.program7, program))) {
     if (opened) opened.snapshot.dispose();
     return openAnew(program, configFile, api);
   }
@@ -139,7 +142,19 @@ function changed(
   return { program, program7, snapshot: now, others: [], known: new Known(), made };
 }
 
+/** A type that 7 would take for another one, in words. */
+function misread(program: ts.Program): string | undefined {
+  for (const file of program.getSourceFiles()) {
+    const type = isJavaScript(file) ? unreadType(file) : undefined;
+    if (type)
+      return `it can't read the type \`${type.getText(file)}\` at ${placeOf(file, type.pos)}`;
+  }
+  return undefined;
+}
+
 function openAnew(program: ts.Program, configFile: string, api: Api): Opened | string {
+  const unread = misread(program);
+  if (unread) return unread;
   const { process: server } = api;
   const { options } = server.parseConfigFile(configFile);
   // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.

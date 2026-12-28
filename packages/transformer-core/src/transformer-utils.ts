@@ -24,9 +24,29 @@ export function safeGetNodeText(node: ts.Node, sourceFile?: ts.SourceFile): stri
   }
 }
 
+export function isJavaScript(file: ts.SourceFile): boolean {
+  return /\.[cm]?jsx?$/.test(file.fileName);
+}
+
 /** A statement like `"use strict";` or `"use client";`. */
 export function isDirective(s: ts.Statement): boolean {
   return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
+}
+
+/** How many directives `statements` starts with. One that isn't first any more is ignored. */
+export function prologueLength(statements: readonly ts.Statement[]): number {
+  const end = statements.findIndex((s) => !isDirective(s));
+  return end < 0 ? statements.length : end;
+}
+
+/** Where the first statement goes that isn't an import: after the directives and the leading imports. */
+export function endOfImports(statements: readonly ts.Statement[]): number {
+  let end = prologueLength(statements);
+  // A NotEmittedStatement is the placeholder with a removed macro import's comments.
+  const isImport = (s: ts.Statement): boolean =>
+    ts.isImportDeclaration(s) || s.kind === ts.SyntaxKind.NotEmittedStatement;
+  while (end < statements.length && isImport(statements[end])) end++;
+  return end;
 }
 
 /**

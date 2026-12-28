@@ -97,4 +97,69 @@ export function f<T>(x: T): string { return extend(x).show(); }`);
     expect(msg).toContain("type parameter");
     expect(msg).toContain("implicit()");
   });
+
+  describe("where there is nothing to call", () => {
+    const run = (call: string) =>
+      transformAndRun(`import { extend } from "typesugar";
+import { clamp } from "@typesugar/std";
+/** @typeclass */
+interface Label<A> { label(a: A): string }
+/** @impl */
+const labelNumber: Label<number> = { label: (n) => "n" + n };
+/** @extension */
+function shout(self: string): string { return self + "!"; }
+interface Note { text: string; own(): string; maybe?: () => string }
+const note: Note = { text: "note", own: () => "own" };
+const untyped: any = "untyped";
+const missing = undefined as string | undefined;
+const byName: Record<string, () => string> = { first: () => "first" };
+const nothing = undefined as Record<string, any> | undefined;
+declare global { interface Date { stub(): string } }
+const part: string | number = Math.random() > 2 ? "part" : 1;
+export const call = () => ${call};`);
+
+    it.each([
+      ["extend(note).label()", "'Note' has no method 'label', and there is no Label instance"],
+      ["extend([note]).label()", "'Note[]' has no method 'label'"],
+      ["extend(note).nosuch()", "there is no extension 'nosuch' in scope that takes it"],
+      ["extend(note).shout()", "there is no extension 'shout' in scope that takes it"],
+      ["extend(part).toUpperCase()", "'string | number' has no method 'toUpperCase'"],
+      ["extend(missing).trim()", "check the value first"],
+      // An entry of the type may be a method, and `undefined` has none.
+      ["extend(nothing).first()", "check the value first"],
+      ["extend(new Date()).stub()", "'Date' has no method 'stub'"],
+      ["extend(untyped).label()", "typesugar can't tell the type of the value"],
+      ["extend(untyped).shout()", "typesugar can't tell the type of the value"],
+      ["extend(note as any).nosuch()", "typesugar can't tell the type of the value"],
+      [
+        "(<T extends { own(): string }>(value: T) => extend(value).label())(note)",
+        "'T' has no method 'label'",
+      ],
+    ])("%s is one error", (call, message) => {
+      const { errors, warnings, exports } = run(call);
+      expect(errors).toEqual([expect.stringContaining(message)]);
+      expect(warnings).toEqual([]);
+      // What the error is for.
+      expect(() => (exports as { call(): unknown }).call()).toThrow();
+    });
+  });
+
+  it("a method of the value's own is called", () => {
+    const { errors, exports } = transformAndRun(`import { extend } from "typesugar";
+/** @typeclass */
+interface Label<A> { label(a: A): string }
+const byName: Record<string, () => string> = { first: () => "first" };
+const tagged = Object.assign(() => 1, { tag: () => "tag" });
+const half: string | number = Math.random() > 2 ? "part" : 0.5;
+const maybe = undefined as number | undefined;
+const generic = <T extends { own(): string }>(value: T) => extend(value).own();
+class Note { own() { return "own"; } label() { return extend(this).own(); } }
+export const all = [
+  extend(new Note()).own(), extend(new Note()).label(), extend(byName).first(), extend(tagged).tag(),
+  extend(half).toString(), extend(maybe ?? 2).toFixed(1), extend("a" as string).toUpperCase(),
+  extend([1, 2]).map((n: number) => n + 1), generic(new Note()),
+];`);
+    expect(errors).toEqual([]);
+    expect(exports?.all).toEqual(["own", "own", "first", "tag", "0.5", "2.0", "A", [2, 3], "own"]);
+  });
 });

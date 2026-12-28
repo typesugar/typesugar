@@ -4,18 +4,31 @@
 import * as ts from "typescript";
 import { declaringFiles, packageNameOfSourceFile, sameTypeclassDeclaration } from "@typesugar/core";
 
-/** A type's declaration with type parameters. */
-export type GenericDeclaration = (
+export type TypeDeclaration =
   | ts.InterfaceDeclaration
-  | ts.TypeAliasDeclaration
   | ts.ClassDeclaration
-) & { readonly typeParameters: ts.NodeArray<ts.TypeParameterDeclaration> };
+  | ts.TypeAliasDeclaration;
 
-export function isGenericDeclaration(d: ts.Declaration): d is GenericDeclaration {
+/** Is it a declaration that `@derive` can stand on? */
+export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
   return (
-    (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-    (d.typeParameters?.length ?? 0) > 0
+    ts.isInterfaceDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
   );
+}
+
+type GenericDeclaration = TypeDeclaration & {
+  readonly typeParameters: ts.NodeArray<ts.TypeParameterDeclaration>;
+};
+
+export function isGenericDeclaration(decl: ts.Declaration): decl is GenericDeclaration {
+  return isTypeDeclaration(decl) && !!decl.typeParameters?.length;
+}
+
+/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
+export function needsArguments(decl: ts.Declaration): boolean {
+  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
 }
 
 /**

@@ -2,7 +2,7 @@
  * Tests for TransformCache and DependencyGraph
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -34,6 +34,15 @@ describe("hashContent", () => {
     const hash2 = hashContent("test content");
 
     expect(hash1).toBe(hash2);
+  });
+
+  it("keeps one function that tells any two texts apart, loaded in time or not", async () => {
+    vi.resetModules();
+    const { hashContent, initHasher } = await import("../src/cache.js");
+    const before = hashContent("Aa");
+    expect(hashContent("BB")).not.toBe(before); // of one length, and the same to a 31-based hash
+    await initHasher();
+    expect(hashContent("Aa")).toBe(before);
   });
 
   it("produces different hashes for different content", () => {
