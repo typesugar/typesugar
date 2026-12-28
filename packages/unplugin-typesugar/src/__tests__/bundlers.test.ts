@@ -636,7 +636,47 @@ describe("Vite's hot updates", () => {
   const PART = (n: number) =>
     `export const part: number = ${n};\nif (import.meta.hot) import.meta.hot.accept();\n`;
 
-  /** A server for a page that \`main.ts\` loads, and one that isn't open: \`index.ts\`. Gives what an edit sends. */
+  interface Environment {
+    transformRequest(url: string): Promise<{ code: string } | null>;
+    hot: { send(payload: { type: string }): void };
+  }
+  async function createServer(
+    root: string,
+    resolveId: (id: string) => string | null,
+    plugin: object = unplugin.vite(),
+    server = {}
+  ) {
+    const vite = (await import(pathToFileURL(vite7.resolve("vite")).href)) as {
+      createServer(options: Record<string, unknown>): Promise<{
+        transformRequest(url: string): Promise<{ code: string } | null>;
+        watcher: { getWatched(): Record<string, string[]> };
+        environments: { client: Environment; ssr: Environment };
+        close(): Promise<void>;
+      }>;
+    };
+    return vite.createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false, ...server },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [{ name: "money", enforce: "pre", resolveId }, plugin],
+    });
+  }
+
+  interface ViteHooks {
+    hotUpdate(
+      this: { environment: object },
+      edit: { file: string; timestamp: number; modules: object[] }
+    ): Array<{ id: string }> | undefined;
+  }
+  /** The files whose modules the plugin adds to those of `file`, which was edited at `timestamp`. */
+  const namedAfter = (plugin: ViteHooks, environment: object, file: string, timestamp: number) =>
+    plugin.hotUpdate
+      .call({ environment }, { file, timestamp, modules: [] })
+      ?.map(({ id }) => path.normalize(id));
+
+  /** A server for a page that `main.ts` loads, and one that isn't open: `index.ts`. Gives what an edit sends. */
   async function serve(tsconfig: "listed" | "only references") {
     const { dir, file, write, resolveId } = usesImportOfAnother();
     write(
@@ -652,22 +692,7 @@ describe("Vite's hot updates", () => {
       const references = [{ path: "./tsconfig.app.json" }];
       write("tsconfig.json", JSON.stringify({ files: [], references, compilerOptions }));
     }
-    const { createServer } = (await import(pathToFileURL(vite7.resolve("vite")).href)) as {
-      createServer(options: Record<string, unknown>): Promise<{
-        transformRequest(url: string): Promise<{ code: string } | null>;
-        watcher: { getWatched(): Record<string, string[]> };
-        environments: { client: { hot: { send(payload: { type: string }): void } } };
-        close(): Promise<void>;
-      }>;
-    };
-    const server = await createServer({
-      root: dir,
-      configFile: false,
-      logLevel: "silent",
-      server: { middlewareMode: true, ws: false },
-      optimizeDeps: { noDiscovery: true },
-      plugins: [{ name: "money", enforce: "pre", resolveId }, unplugin.vite()],
-    });
+    const server = await createServer(dir, resolveId);
     const { hot } = server.environments.client;
     const sent: string[] = [];
     hot.send = (payload) => void sent.push(payload.type);
@@ -707,6 +732,49 @@ describe("Vite's hot updates", () => {
       }
     }
   );
+
+  const RESTING = `import { load } from "money";\nexport const all = load.doubled();\n`;
+
+  it("tell a page whose file fails that an edit elsewhere mends it", async () => {
+    const { dir, file, write, resolveId, dropImport } = usesImportOfAnother();
+    write("src/a.ts", RESTING);
+    const before = fs.readFileSync(file("src/b.ts"), "utf8");
+    const plugin = unplugin.vite() as object as ViteHooks;
+    const server = await createServer(dir, resolveId, plugin, { watch: null });
+    try {
+      const { client } = server.environments;
+      const named = (timestamp: number) => namedAfter(plugin, client, file("src/b.ts"), timestamp);
+      const open = () => client.transformRequest("/src/a.ts");
+      await open();
+      dropImport();
+      expect(named(1)).toEqual([file("src/a.ts")]);
+      await expect(open()).rejects.toThrow("TS9228");
+      write("src/b.ts", before);
+      expect(named(2)).toEqual([file("src/a.ts")]);
+      expect((await open())?.code).toContain("doubled(load)");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("name a file for each environment, when two edits are asked about in turns", async () => {
+    const { dir, file, write, resolveId, dropImport } = usesImportOfAnother();
+    write("src/a.ts", RESTING);
+    write("src/c.ts", `export const c = 1;\n`);
+    const plugin = unplugin.vite() as object as ViteHooks;
+    const server = await createServer(dir, resolveId, plugin, { watch: null });
+    try {
+      const { client, ssr } = server.environments;
+      for (const environment of [client, ssr]) await environment.transformRequest("/src/a.ts");
+      dropImport();
+      write("src/c.ts", `export const c = 2;\n`);
+      expect(namedAfter(plugin, client, file("src/b.ts"), 1)).toEqual([file("src/a.ts")]);
+      namedAfter(plugin, client, file("src/c.ts"), 1);
+      expect(namedAfter(plugin, ssr, file("src/b.ts"), 1)).toEqual([file("src/a.ts")]);
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe("webpack", () => {

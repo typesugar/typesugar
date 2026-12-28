@@ -163,8 +163,7 @@ export class TransformCache {
   /** Maximum cache size (LRU eviction) */
   private maxSize: number;
 
-  /** Access order for LRU eviction */
-  /** The files, the one asked for last at the end. */
+  /** The files, the one asked for last at the end: the first ones are evicted. */
   private readonly accessOrder = new Set<string>();
 
   constructor(options: { maxSize?: number } = {}) {

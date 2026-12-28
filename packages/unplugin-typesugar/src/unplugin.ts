@@ -359,8 +359,13 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const configTexts = new Map<string, string | undefined>();
   /** Whether the config files have been read before. */
   let reloading = false;
-  /** Vite: the last edit, which it asks about for each environment, and the files that it may change. */
-  let edit: { file: string; timestamp: number; dependents: ReadonlySet<string> } | undefined;
+  /**
+   * Vite: the last edit of each file, and the files that it may change. Vite asks for each environment,
+   * and about files that are saved together in turns.
+   */
+  const edits = new Map<string, { timestamp: number; dependents: ReadonlySet<string> }>();
+  /** Is this Vite's dev server? */
+  let isDevServer = false;
   /** Rollup: the text of each TypeScript file that had nothing to expand. */
   const unexpanded = new Map<string, string>();
   /** The results of each view that still held when this build first asked. */
@@ -518,8 +523,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     { file, timestamp, modules }: { file: string; timestamp: number; modules: readonly M[] },
     graph: ModuleGraph<M>
   ): M[] | undefined {
-    if (edit?.timestamp !== timestamp || edit.file !== file) {
-      edit = { file, timestamp, dependents: fileChanged(path.normalize(file)) };
+    let edit = edits.get(file);
+    if (edit?.timestamp !== timestamp) {
+      edit = { timestamp, dependents: fileChanged(path.normalize(file)) };
+      edits.set(file, edit);
     }
     const isOutdated = (dep: string, module: M): boolean =>
       includes(module.id ?? dep) &&
@@ -632,6 +639,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       shouldTransformCachedModule,
       configResolved(config) {
         if (config.root) root = config.root;
+        isDevServer = config.command === "serve";
       },
       // Vitest 5 keeps transformed modules on disk, keyed by the module's own
       // text. The output also depends on the types of other files and on
@@ -759,6 +767,12 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         return null;
       }
       if (errors.length > 0) {
+        if (isDevServer) {
+          // Vite takes no `meta` from a transform that throws. With that of the last one that worked, the
+          // edit that undoes the error would seem to change nothing.
+          const info = (this as Partial<ViteContext>).getModuleInfo?.(id);
+          if (info) info.meta = { ...info.meta, typesugar: outputHash(result) };
+        }
         const message = errors.map(located).join("\n");
         // this.error() throws in Rollup and Vite. In webpack it records an
         // error and returns, and the throw below would report it again.
@@ -867,6 +881,11 @@ const hasOutput = (
   info: { readonly meta: Record<string, unknown> } | undefined,
   result: TransformResult | undefined
 ): boolean => !!result && info?.meta.typesugar === outputHash(result);
+
+/** The part of the context of Vite's `transform` used here. */
+interface ViteContext {
+  getModuleInfo(id: string): { meta: Record<string, unknown> } | null;
+}
 
 /** The part of Vite's modules used here. */
 interface ViteModule {
