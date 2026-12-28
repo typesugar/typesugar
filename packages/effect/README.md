@@ -65,7 +65,8 @@ composes the layers in dependency order (here
 
 The package also has typeclass instances for Effect's data types: `+`, `<` and `===` on `BigDecimal`,
 `Duration` and `DateTime` through [std's operators](https://typesugar.org/guides/effect#typeclass-instances),
-and `seq:` over `Option`, `Either`, `Stream` and `STM`.
+and `seq:` over `Option`, `Either`, `Stream` and `STM`. With them, the functions of `@typesugar/collections` take a
+`HashSet`, a `HashMap` and a `Chunk`: `union(a, b)`.
 
 ## Documentation
 

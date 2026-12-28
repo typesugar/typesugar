@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Chunk, HashMap as EffectMap, HashSet as EffectSet } from "effect";
+import { Chunk } from "effect";
 import * as Immutable from "immutable";
 import {
   HashMap,
@@ -7,18 +7,13 @@ import {
   arraySeqOf,
   contains,
   difference,
-  drop,
   filterEntries,
   getOrElse,
   hashMapLike,
   hashMutableMapLike,
   hashMutableSetLike,
   hashSetLike,
-  head,
   intersection,
-  isSubsetOf,
-  last,
-  mapValues,
   nativeMapLike,
   nativeMutableMapLike,
   nativeMutableSetLike,
@@ -48,33 +43,17 @@ import {
   orderedPersistentSetLike,
   orderedSetLike,
 } from "../src/immutable.js";
+import {
+  mapLaws,
+  mutableMapLaws,
+  mutableSetLaws,
+  persistentMapLaws,
+  persistentSetLaws,
+  same,
+  seqLaws,
+  setLaws,
+} from "./laws.js";
 import { eqNumber, eqString, hashBy, hashString, makeEq, ordNumber } from "@typesugar/std";
-
-type Entry = readonly [string, number];
-
-// Effect's collections, as someone who has only the typeclasses would write them.
-const effectSet: PersistentSetLike<EffectSet.HashSet<string>, string> = {
-  has: EffectSet.has,
-  size: EffectSet.size,
-  withItems: (_s, items) => EffectSet.fromIterable(items),
-  add: EffectSet.add,
-  remove: EffectSet.remove,
-};
-const effectMap: PersistentMapLike<EffectMap.HashMap<string, number>, string, number> = {
-  get: (m, k) => {
-    const found = EffectMap.get(m, k);
-    return found._tag === "Some" ? found.value : undefined;
-  },
-  has: EffectMap.has,
-  size: EffectMap.size,
-  withEntries: (_m, entries) => EffectMap.fromIterable(entries),
-  set: EffectMap.set,
-  remove: EffectMap.remove,
-};
-const chunkSeq: Seq<Chunk.Chunk<string>, string> = {
-  length: Chunk.size,
-  nth: (s, i) => (i >= 0 && i < Chunk.size(s) ? Chunk.unsafeGet(s, i) : undefined),
-};
 
 const newHashSet = (): HashSet<string> => new HashSet(eqString, hashString);
 const newCaseInsensitiveSet = (): HashSet<string> =>
@@ -84,142 +63,8 @@ const newCaseInsensitiveSet = (): HashSet<string> =>
   );
 const newHashMap = (): HashMap<string, number> => new HashMap(eqString, hashString);
 
-const ITEMS = [[], ["a"], ["a", "b"], ["b", "c", "b"], ["c", "a", "d", "a"]];
 // Immutable.js's `Set` and `Map` keep the order of up to eight.
 const MANY = [..."qwertyuiop"];
-const same = (a: Iterable<unknown>, b: Iterable<unknown>): void =>
-  expect([...a].map((x) => JSON.stringify(x)).sort()).toEqual(
-    [...b].map((x) => JSON.stringify(x)).sort()
-  );
-
-/** `SetLike`'s laws, and the functions on sets against native sets. */
-function setLaws<S extends Iterable<string>>(empty: S, SL: SetLike<S, string>): void {
-  const of = (items: string[]): S => SL.withItems(empty, items);
-  for (const xs of ITEMS) {
-    const s = of(xs);
-    const native = new Set(xs);
-    same(s, native);
-    expect(SL.size(s)).toBe(native.size);
-    for (const k of ["a", "b", "c", "d", "e"]) expect(SL.has(s, k)).toBe(native.has(k));
-    for (const ys of ITEMS) {
-      const other = of(ys);
-      same(union(s, other, SL), new Set([...xs, ...ys]));
-      same(
-        intersection(s, other, SL),
-        [...native].filter((k) => ys.includes(k))
-      );
-      same(
-        difference(s, other, SL),
-        [...native].filter((k) => !ys.includes(k))
-      );
-      expect(isSubsetOf(s, other, SL)).toBe(xs.every((k) => ys.includes(k)));
-      same(other, new Set(ys));
-    }
-    same(s, native);
-  }
-  same(empty, []);
-}
-
-function mapLaws<M extends Iterable<Entry>>(empty: M, ML: MapLike<M, string, number>): void {
-  const entries: Entry[] = [
-    ["a", 1],
-    ["b", 2],
-    ["a", 3],
-    ["c", 0],
-  ];
-  const m = ML.withEntries(empty, entries);
-  same(m, new Map(entries));
-  expect(ML.size(m)).toBe(3);
-  expect([ML.get(m, "a"), ML.get(m, "c"), ML.get(m, "x")]).toEqual([3, 0, undefined]);
-  expect([ML.has(m, "c"), ML.has(m, "x")]).toEqual([true, false]);
-  expect([getOrElse(m, "c", 9, ML), getOrElse(m, "x", 9, ML)]).toEqual([0, 9]);
-  same(
-    mapValues(m, (v, k) => v + k.length, ML),
-    [
-      ["a", 4],
-      ["b", 3],
-      ["c", 1],
-    ]
-  );
-  same(
-    filterEntries(m, (k, v) => k !== "b" && v > 0, ML),
-    [["a", 3]]
-  );
-  same(m, new Map(entries));
-  same(empty, []);
-}
-
-function persistentSetLaws<S extends Iterable<string>>(
-  empty: S,
-  SL: PersistentSetLike<S, string>
-): void {
-  const one = SL.add(empty, "a");
-  const two = SL.add(one, "b");
-  same(SL.add(two, "a"), ["a", "b"]);
-  same(SL.remove(two, "a"), ["b"]);
-  same(SL.remove(two, "x"), ["a", "b"]);
-  same(two, ["a", "b"]);
-  same(one, ["a"]);
-  same(empty, []);
-}
-
-function mutableSetLaws<S extends Iterable<string>>(s: S, SL: MutableSetLike<S, string>): void {
-  SL.add(s, "a");
-  SL.add(s, "b");
-  SL.add(s, "a");
-  same(s, ["a", "b"]);
-  expect([SL.delete(s, "a"), SL.delete(s, "a")]).toEqual([true, false]);
-  same(s, ["b"]);
-  SL.clear(s);
-  same(s, []);
-}
-
-function persistentMapLaws<M extends Iterable<Entry>>(
-  empty: M,
-  ML: PersistentMapLike<M, string, number>
-): void {
-  const one = ML.set(empty, "a", 1);
-  same(ML.set(one, "a", 2), [["a", 2]]);
-  same(ML.remove(one, "a"), []);
-  same(ML.remove(one, "x"), [["a", 1]]);
-  same(one, [["a", 1]]);
-  same(empty, []);
-}
-
-function mutableMapLaws<M extends Iterable<Entry>>(
-  m: M,
-  ML: MutableMapLike<M, string, number>
-): void {
-  ML.set(m, "a", 1);
-  ML.set(m, "a", 2);
-  ML.set(m, "b", 3);
-  same(m, [
-    ["a", 2],
-    ["b", 3],
-  ]);
-  expect([ML.delete(m, "a"), ML.delete(m, "a")]).toEqual([true, false]);
-  ML.clear(m);
-  same(m, []);
-}
-
-function seqLaws<S extends Iterable<string>>(of: (items: string[]) => S, SQ: Seq<S, string>): void {
-  for (const xs of [[], ["a"], ["a", "b", "c", "d"]]) {
-    const s = of(xs);
-    expect(SQ.length(s)).toBe(xs.length);
-    for (let i = -2; i < 6; i++) expect(SQ.nth(s, i)).toBe(xs[i]);
-    expect(head(s, SQ)).toBe(xs[0]);
-    expect(last(s, SQ)).toBe(xs[xs.length - 1]);
-    for (let n = 0; n < 6; n++) {
-      expect(take(s, n, SQ)).toEqual(xs.slice(0, n));
-      expect(drop(s, n, SQ)).toEqual(xs.slice(n));
-    }
-    expect(take(s, 1.5, SQ)).toEqual(xs.slice(0, 1.5));
-    expect(drop(s, 1.5, SQ)).toEqual(xs.slice(1.5));
-    expect(drop(s, Infinity, SQ)).toEqual([]);
-    expect(take(s, -1, SQ)).toEqual([]);
-    expect(drop(s, -1, SQ)).toEqual(xs);
-  }
-}
 
 describe("SetLike", () => {
   it("Set", () => setLaws(new Set<string>(), nativeSetLike<string>()));
@@ -229,12 +74,10 @@ describe("SetLike", () => {
   it("Immutable.js's Set", () => setLaws(Immutable.Set<string>(), immutableSetLike<string>()));
   it("Immutable.js's OrderedSet", () =>
     setLaws(Immutable.OrderedSet<string>(), orderedSetLike<string>()));
-  it("Effect's HashSet", () => setLaws(EffectSet.empty<string>(), effectSet));
 
   it("PersistentSetLike", () => {
     persistentSetLaws(Immutable.Set<string>(), immutablePersistentSetLike<string>());
     persistentSetLaws(Immutable.OrderedSet<string>(), orderedPersistentSetLike<string>());
-    persistentSetLaws(EffectSet.empty<string>(), effectSet);
   });
 
   it("MutableSetLike", () => {
@@ -296,12 +139,10 @@ describe("MapLike", () => {
     const kept = filterEntries(m, (k) => k !== MANY[0], orderedMapLike<string, number>());
     expect([...kept.keys()]).toEqual(MANY.slice(1));
   });
-  it("Effect's HashMap", () => mapLaws(EffectMap.empty<string, number>(), effectMap));
 
   it("PersistentMapLike", () => {
     persistentMapLaws(Immutable.Map<string, number>(), immutablePersistentMapLike());
     persistentMapLaws(Immutable.OrderedMap<string, number>(), orderedPersistentMapLike());
-    persistentMapLaws(EffectMap.empty<string, number>(), effectMap);
   });
 
   it("MutableMapLike", () => {
@@ -320,7 +161,6 @@ describe("Seq", () => {
   it("readonly array", () => seqLaws<readonly string[]>((xs) => xs, arraySeqOf()));
   it("string", () => seqLaws((xs) => xs.join(""), stringSeq));
   it("Immutable.js's List", () => seqLaws((xs) => Immutable.List(xs), listSeqOf<string>()));
-  it("Effect's Chunk", () => seqLaws((xs) => Chunk.fromIterable(xs), chunkSeq));
 });
 
 describe("anything iterable", () => {
