@@ -421,6 +421,45 @@ const s = seq: { a << [1]; b << [2]; } yield: { a + b };`
   expect(code).toContain("[1].flatMap(");
 });
 
+describe("an instance for the bind's own type, whatever its tag calls that", () => {
+  const LIB = { lib: `export declare class Task<A> { a: A }` };
+  const IMPORTS = `import * as N from "./lib.js";\nimport { Task as T } from "./lib.js";\n`;
+  const BLOCK = `
+declare const t: T<number>;
+const s = seq: { a << t; b << t; } yield: { a + b };`;
+
+  it.each(["N.Task", "T"])("the nearest one is used: FlatMap<%s>", (type) => {
+    const { errors, code } = expandWith(
+      {
+        ...LIB,
+        far: `import { Task } from "./lib.js";${staticInstance("FlatMap<Task>", "far").replace("declare", "export declare")}`,
+      },
+      `${IMPORTS}import "./far.js";${staticInstance(`FlatMap<${type}>`, "near")}${BLOCK}`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("near.flatMap(t");
+  });
+
+  it.each(["N.Task", "T"])("two as near are ambiguous: FlatMap<%s>", (type) => {
+    const { errors } = expandWith(
+      LIB,
+      `${IMPORTS}import { Task } from "./lib.js";${staticInstance("FlatMap<Task>", "one")}${staticInstance(`FlatMap<${type}>`, "two")}${BLOCK}`
+    );
+    expect(errors).toEqual([
+      expect.stringContaining("Ambiguous FlatMap instance for 'Task': one, two"),
+    ]);
+  });
+
+  it.each(["N.Task", "T"])("it comes before a tag of its name: FlatMap<%s>", (type) => {
+    const { errors, code } = expandWith(
+      LIB,
+      `${IMPORTS}interface TaskF { readonly _tag: "Task" }${staticInstance("FlatMap<TaskF>", "byTag")}${staticInstance(`FlatMap<${type}>`, "exact")}${BLOCK}`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("exact.flatMap(t");
+  });
+});
+
 describe("an instance for a tag in the namespace of its type", () => {
   it("is taken before a tag that is named after it", () => {
     const { errors, code } = expandWith(
