@@ -169,13 +169,14 @@ export class BindingTypes {
     if (ts.isCallOrNewExpression(node)) {
       const inCallee = search(node.expression);
       if (inCallee || node.typeArguments) return inCallee;
+      const inArguments = node.arguments?.reduce(
+        (found: ts.Identifier | undefined, argument) => found ?? search(argument),
+        undefined
+      );
+      if (!inArguments) return undefined;
       const callee = this.checker.getTypeAtLocation(node.expression);
-      if (this.fromSignatures(signaturesFor(node, callee), returned)) return undefined;
-      for (const argument of node.arguments ?? []) {
-        const name = search(argument);
-        if (name) return name;
-      }
-      return undefined;
+      const says = this.fromSignatures(signaturesFor(node, callee), returned);
+      return says ? undefined : inArguments;
     }
     return ts.forEachChild(node, search);
   }

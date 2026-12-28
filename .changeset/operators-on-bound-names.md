@@ -1,4 +1,5 @@
 ---
+"@typesugar/core": patch
 "@typesugar/macros": patch
 "@typesugar/transformer-core": patch
 "@typesugar/std": patch
@@ -17,5 +18,5 @@ It was JavaScript's own, without a word: `===` compared references, `<` was fals
 variable with the name of a bind no longer decides which instance is used.
 
 So does an operator on what a `match` arm binds, on what a comprehension gives (`points[0] === p`), and on what a derived
-constructor makes, if the other operand has a type. When neither has one, a warning says that the operator is
-JavaScript's own, and how to state the type.
+constructor makes, if the other operand has a type. When neither has one, the new warning TS9238 says that the
+operator is JavaScript's own, and how to state the type.

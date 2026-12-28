@@ -61,20 +61,26 @@ export function operandTypeOf(
   return (isAny ? types.typeOf(operand) : type) ?? typeChecker.getAnyType();
 }
 
-/**
- * The type that says which instance `left OP right` is for: that of `left`. Where `left` has none
- * until a macro is expanded ({@link isUntypedUntilExpanded}), such as what a comprehension gives, it is
- * the type of `right`. The check of the expanded code says so if they turn out to be different types.
- * `any` when neither is known.
- */
-export function dispatchTypeOf(
+/** The type of `operand` once the operators in it are rewritten; `any` when nothing tells. */
+export function rewrittenTypeOf(
   ctx: AskingContext,
-  { left, right }: ts.BinaryExpression,
+  operand: ts.Expression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type {
-  if (!isOperandUnknownYet(ctx, left)) return operandTypeOf(ctx, left);
-  return rewrittenOperandType(ctx, right, activated, hooks) ?? operandTypeOf(ctx, right);
+  return rewrittenOperandType(ctx, operand, activated, hooks) ?? operandTypeOf(ctx, operand);
+}
+
+/**
+ * The operand whose type says which instance `left OP right` is for: `left`. Where that has no type
+ * until a macro is expanded ({@link isUntypedUntilExpanded}), such as what a comprehension gives, it
+ * is `right`. The check of the expanded code says so if they turn out to be different types.
+ */
+export function dispatchOperand(
+  ctx: Pick<AskingContext, "typeChecker" | "program">,
+  { left, right }: ts.BinaryExpression
+): ts.Expression {
+  return isOperandUnknownYet(ctx, left) ? right : left;
 }
 
 /** Is the type of `operand` unknown only because the macro that it comes from isn't expanded yet? */
@@ -87,11 +93,12 @@ export function isOperandUnknownYet(
   return isAny && isUntypedUntilExpanded(operand, ctx.program);
 }
 
-/** Can `operand` be null or undefined, by its type? One that isn't known yet can. */
-export function mayBeNullish(
+/** Can `operand` be null or undefined, by its type? One that isn't known yet can, an operator's result can't. */
+function mayBeNullish(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): boolean {
+  if (isPrimitiveTypedBinary(operand)) return false;
   return admitsNullish(operandTypeOf(ctx, operand)) || isOperandUnknownYet(ctx, operand);
 }
 
@@ -195,8 +202,7 @@ export function rewrittenChainType(
     }
     stack.pop();
     if (cache.has(top.node)) continue;
-    const from = isOperandUnknownYet(ctx, top.node.left) ? top.node.right : top.node.left;
-    const left = chainOperandType(ctx, from, activated, hooks);
+    const left = chainOperandType(ctx, dispatchOperand(ctx, top.node), activated, hooks);
     cache.set(top.node, left ? chainStepType(ctx, top.node, left, activated, hooks) : null);
   }
   return chainOperandType(ctx, expr, activated, hooks) ?? undefined;
@@ -323,8 +329,7 @@ function rightOperandType(
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   if (isSyntheticNode(node.right)) return undefined;
-  const t =
-    rewrittenOperandType(ctx, node.right, activated, hooks) ?? operandTypeOf(ctx, node.right);
+  const t = rewrittenTypeOf(ctx, node.right, activated, hooks);
   return admitsNullish(t) ? ctx.typeChecker.getNonNullableType(t) : t;
 }
 
@@ -588,9 +593,7 @@ export function dictionaryOperatorDispatch(
     if (!step?.resolved.binding) return undefined;
     let nullable = false;
     try {
-      nullable =
-        (!isPrimitiveTypedBinary(node.left) && mayBeNullish(ctx, node.left)) ||
-        (!isPrimitiveTypedBinary(node.right) && mayBeNullish(ctx, node.right));
+      nullable = mayBeNullish(ctx, node.left) || mayBeNullish(ctx, node.right);
     } catch (error) {
       hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
       nullable = true;
@@ -763,9 +766,9 @@ function leftOperandType(
   const checker = ctx.typeChecker;
   let left: ts.Type | undefined;
   try {
-    left =
-      rewrittenOperandType(ctx, node.left, activated, hooks) ??
-      (isPrimitiveTypedBinary(node.left) ? undefined : dispatchTypeOf(ctx, node, activated, hooks));
+    left = isPrimitiveTypedBinary(node.left)
+      ? rewrittenOperandType(ctx, node.left, activated, hooks)
+      : rewrittenTypeOf(ctx, dispatchOperand(ctx, node), activated, hooks);
     if (!left || (left.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) {
       return undefined;
     }

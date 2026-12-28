@@ -83,9 +83,9 @@ export {
 export {
   rewrittenChainType,
   operandTypeOf,
-  dispatchTypeOf,
+  rewrittenTypeOf,
+  dispatchOperand,
   isOperandUnknownYet,
-  mayBeNullish,
   rewrittenOperandType,
   operatorRewriteResult,
   dictionaryOperatorDispatch,

@@ -81,6 +81,7 @@ compiler.
 | [TS9234](./TS9234.md) | Warning | `This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds` |
 | [TS9235](./TS9235.md) | Error | `The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
 | [TS9236](./TS9236.md) | Error | `'{name}' isn't expanded here: it only works {where}` |
+| [TS9238](./TS9238.md) | Warning | `'{operator}' is JavaScript's own here: the type of {operands} isn't known before macros are expanded` |
 
 ## Derive
 
