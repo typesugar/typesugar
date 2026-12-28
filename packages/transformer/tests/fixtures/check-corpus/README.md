@@ -49,11 +49,6 @@ outside the CLI.
   the check reports it itself, as TS9228 (`opaque-missed.ts`).
 - **W6:** the rule unit tests are deleted with their rules; their cases live on here.
 
-neverthrow F21 is a separate case in the test file, not here: it needs a macro package in
-`node_modules` (a class-based `Result` registered with `registerResultSource`). The expanded check
-passes it; today's check fails it (`it.fails` until the expanded check is the default, W6). The
-same fixture checks that an error only in a specialised copy is reported at the call.
-
 ## Cases and where they came from
 
 | Case                     | Rules it exercises                                         | From                                    |

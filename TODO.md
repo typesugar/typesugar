@@ -77,7 +77,8 @@ typesugar, not just Result. Tracked inline in `src/macros/specialize.ts`.
 
 - [ ] **Return-type-driven auto-specialization** — The transformer needs to detect when a
       function returning `Result<E, T>` is assigned to a different type (Option, Either, bare T)
-      and automatically trigger specialization without an explicit `specialize()` call.
+      and automatically trigger specialization without an explicit `specialize()` call. The return
+      type picks the typeclass instance (PEP-062 Wave 4).
 
 ### Package implementation
 
@@ -201,5 +202,4 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
   - `hkt.ts:184` walking files for a type-constructor name;
   - `findTypeSymbol`'s name fallback in `implicit()`;
   - `implicits.ts` `findEmittableInstanceByName`;
-  - `tryReturnTypeDrivenSpecialize`'s `returnTypeName !== "Either"`.
 - [ ] `generateHKTExpandedType` parses `fullSignatureText` without checking for parse errors.

@@ -280,7 +280,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      `comptimeInEditor` is on; `cfg` reads per-host configuration until item 14). F21
      joins it as an `it.fails` case: a class-based `Result` registered with
      `registerResultSource`, no neverthrow dependency (re-pointed when PEP-062 Wave 4
-     replaces `registerResultSource` with `ApplicativeError` instances).
+     replaces `registerResultSource` with `ApplicativeError` instances). (The case and
+     `registerResultSource` were removed on 2026-12-28; see PEP-062 row 10.)
      _Success:_ the report gives per-project time and memory for each mode and a class for
      every difference; the corpus passes on today's model apart from its `it.fails`
      cases.
@@ -482,7 +483,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - `match: switch`: TS2366 (no ending return) on the function's return type, 3 in
        neverthrow's consumer; TS6198/TS6133 on bindings only its guards use (`match-switch.ts`).
      - The specialiser keeps `r.value` on a bound `ok(...)` in a return-type-specialised copy
-       (TS2551, placed at the call; F21 describe).
+       (TS2551, placed at the call; F21 describe). Gone with that specialisation (2026-12-28).
      - The operator rewrite in a generic function (`c.multiply(c.add(a, b), k)`) gives its
        operands no source positions.
      - Fluent `match` bindings are synthesized; their errors are placed on the name in the
@@ -554,6 +555,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        guard has shown about `r.value` still holds.
      - Return-type-driven specialisation (F21) calls a constructor the file may not import, so
        the checked text imports it under an alias the file doesn't use (`__Some_checked`).
+       Removed with that specialisation (2026-12-28).
      - `TransformResult.checked` holds the text and its map, for the hosts: `check`, `build`,
        the pipeline's strict check (the bundlers), `transformCode`'s `strictOutput`, the
        tsserver plugin, the ESLint processor and the playground.
@@ -759,7 +761,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        Under a union key it is (TS2540).
      - A literal returned through return-type-driven specialisation widens: where the function
        returns `Option<"a">`, the kept `__Some_checked("a")` can be an `Option<string>`, a
-       false TS2322.
+       false TS2322. Gone with that specialisation (2026-12-28).
      - The source check, which `check` and `build` still use by default, narrows by a
        `match: switch` pattern as by an object, so code that reads the matched value itself is
        rejected, on main as well:
