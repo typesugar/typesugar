@@ -1,310 +1,136 @@
 /**
- * Schema Typeclass - Universal Validation Interface
- *
- * A typeclass that abstracts over validation libraries (Zod, Valibot, ArkType, native).
- * Enables library-agnostic validation code with zero-cost specialization.
- *
- * ## Zero-Cost Philosophy
- *
- * Auto-specialization eliminates the Schema dictionary at compile time.
- * Generic validation code compiles down to direct library-specific calls with no overhead.
- *
- * @example
- * ```typescript
- * // Library-agnostic validation function
- * function processBody<F, A>(S: Schema<F>, schema: Kind<F, A>, data: unknown): A {
- *   return S.parse(schema, data);
- * }
- *
- * // Auto-specialized at a call site with a known instance, this becomes:
- * function processBody_zod(schema: ZodType<User>, data: unknown): User {
- *   return schema.parse(data);
- * }
- * ```
+ * `Schema`: one way to check data with a schema of any validation library, and with a type guard.
  *
  * @module @typesugar/validate/schema
  */
 
-import type { Kind, TypeFunction } from "@typesugar/type-system";
-import type { ValidatedNel } from "@typesugar/fp";
-import type { NonEmptyList } from "@typesugar/fp";
-// Not from the main entry, as in `standard.ts`.
-import { Valid, Invalid, invalidNel, isValid } from "@typesugar/fp/data";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { Invalid, invalidNel, isInvalid, Valid } from "@typesugar/fp";
+import { toArray, unsafeFromArray } from "@typesugar/fp/data/nonempty-list";
+import { implicit, type Implicit } from "@typesugar/typeclass";
+import { ValidationFailedError } from "./errors.js";
+import type { Checked, ValidationError } from "./types.js";
 
-/** Build a NonEmptyList (`{ head, tail }`, Nil = null) from a non-empty array. */
-function nelFromArray<A>(xs: readonly A[]): NonEmptyList<A> {
-  let tail: any = null;
-  for (let i = xs.length - 1; i > 0; i--) tail = { head: xs[i], tail };
-  return { head: xs[0], tail };
-}
-import type { ValidationError } from "./types.js";
-
-// ============================================================================
-// Schema Typeclass Interface
-// ============================================================================
+/** What a schema of type `S` gives, where its type says it: by Standard Schema, or as a type guard. */
+export type Output<S> = S extends StandardSchemaV1
+  ? StandardSchemaV1.InferOutput<S>
+  : S extends (value: unknown) => value is infer A
+    ? A
+    : unknown;
 
 /**
- * Schema typeclass for validation libraries.
+ * How to check data with a schema of type `S`, which gives an `A`.
  *
- * `F` is a type-level function representing the schema type constructor.
- * For example:
- * - `ZodF` where `Kind<ZodF, User>` = `ZodType<User>`
- * - `ValibotF` where `Kind<ValibotF, User>` = `BaseSchema<User>`
- * - `ValidatorF` where `Kind<ValidatorF, User>` = `(x: unknown) => x is User`
+ * @typeclass
  */
-export interface Schema<F> {
-  /**
-   * Parse data and return the validated value, or throw on failure.
-   */
-  readonly parse: <A>(schema: Kind<F, A>, data: unknown) => A;
-
-  /**
-   * Parse data and return a `ValidatedNel` with accumulated errors.
-   */
-  readonly safeParse: <A>(schema: Kind<F, A>, data: unknown) => ValidatedNel<ValidationError, A>;
-}
-
-// ============================================================================
-// Native Validator Types
-// ============================================================================
-
-/**
- * Type-level function marker for native validators.
- *
- * Note: TypeScript's HKT encoding via phantom kind markers doesn't handle
- * type predicates well. We use a phantom marker type here and provide
- * specialized `NativeSchema` interface for proper typing.
- */
-export interface ValidatorF {
-  readonly _brand: "ValidatorF";
+export interface Schema<S, A = Output<S>> {
+  /** Checks `data`. A library that checks asynchronously returns a promise. */
+  readonly validate: (schema: S, data: unknown) => Checked<A> | Promise<Checked<A>>;
 }
 
 /**
- * A type guard function that validates unknown data as type A.
- */
-export type Validator<A> = (value: unknown) => value is A;
-
-/**
- * Specialized Schema interface for native validators.
+ * Zod, Valibot, ArkType, yup, joi and every other library that implements Standard Schema.
  *
- * This provides proper typing for validators since the generic HKT encoding
- * doesn't work well with TypeScript's type predicate syntax.
+ * @impl
  */
-export interface NativeSchema {
-  readonly parse: <A>(validator: Validator<A>, data: unknown) => A;
-  readonly safeParse: <A>(
-    validator: Validator<A>,
-    data: unknown
-  ) => ValidatedNel<ValidationError, A>;
-}
-
-/**
- * Type-level function for assertion validators.
- * `Kind<AssertF, A>` resolves to an assertion function `(x: unknown) => A`.
- */
-export interface AssertF extends TypeFunction {
-  readonly __kind__: unknown;
-  readonly _: (value: unknown) => this["__kind__"];
-}
-
-// ============================================================================
-// Native Schema Instance
-// ============================================================================
-
-/**
- * Schema instance for native typesugar validators (is<T>()).
- *
- * This works with validators generated by the `is<T>()` macro.
- *
- * The `@impl` tag marks it as a typeclass instance, so passing it to a generic
- * function auto-specializes the call (its methods are inlined).
- *
- * @impl Schema<ValidatorF>
- */
-export const nativeSchema: NativeSchema = {
-  // Expression-bodied and self-contained (no module-level helpers), so
-  // specialization can inline it at the call site.
-  parse: <A>(validator: Validator<A>, data: unknown): A =>
-    validator(data)
-      ? data
-      : (() => {
-          throw new Error("Validation failed");
-        })(),
-
-  safeParse: <A>(validator: Validator<A>, data: unknown): ValidatedNel<ValidationError, A> => {
-    if (validator(data)) {
-      return Valid(data);
-    }
-    return invalidNel({ path: [], message: "Validation failed" });
-  },
-};
-
-// ============================================================================
-// Derived Operations (Generic HKT)
-// ============================================================================
-
-/**
- * Parse or return a default value.
- */
-export function parseOrElse<F>(
-  S: Schema<F>
-): <A>(schema: Kind<F, A>, data: unknown, fallback: A) => A {
-  return (schema, data, fallback) => {
-    const result = S.safeParse(schema, data);
-    return isValid(result) ? result.value : fallback;
+export function standardSchema<S extends StandardSchemaV1>(): Schema<S> {
+  return {
+    validate: (schema, data) => {
+      const result = schema["~standard"].validate(data) as
+        | StandardSchemaV1.Result<Output<S>>
+        | Promise<StandardSchemaV1.Result<Output<S>>>;
+      return isPromise(result) ? Promise.resolve(result).then(checked) : checked(result);
+    },
   };
 }
 
 /**
- * Parse and map the result.
+ * A type guard: `is<T>()`, one of your own, or what Ajv's `compile` returns.
+ *
+ * @impl
  */
-export function parseMap<F>(
-  S: Schema<F>
-): <A, B>(schema: Kind<F, A>, data: unknown, f: (a: A) => B) => B {
-  return (schema, data, f) => f(S.parse(schema, data));
-}
-
-/**
- * Chain two parsers - parse with the first, then parse the result with the second.
- */
-export function parseChain<F>(
-  S: Schema<F>
-): <A, B>(schemaA: Kind<F, A>, schemaB: Kind<F, B>, data: unknown) => B {
-  return (schemaA, schemaB, data) => {
-    const a = S.parse(schemaA, data);
-    return S.parse(schemaB, a);
+export function guardSchema<S extends (value: unknown) => value is any>(): Schema<S> {
+  return {
+    validate: (guard, data) => {
+      const answer: unknown = guard(data);
+      // Ajv types its asynchronous checks as guards too. A promise is truthy, so every value would pass.
+      if (isPromise(answer))
+        refuse(answer, "This type guard returned a promise, not true or false.");
+      return answer ? Valid(data as Output<S>) : invalidNel(UNEXPLAINED);
+    },
   };
 }
 
-/**
- * Validate multiple values with the same schema.
- */
-export function parseAll<F>(S: Schema<F>): <A>(schema: Kind<F, A>, data: unknown[]) => A[] {
-  return (schema, data) => data.map((d) => S.parse(schema, d));
+/** The error where the schema says only that the value is wrong. */
+const UNEXPLAINED: ValidationError = { path: [], message: "Validation failed" };
+
+function checked<A>(result: StandardSchemaV1.Result<A>): Checked<A> {
+  if (!result.issues) return Valid(result.value);
+  const errors = result.issues.map(({ path = [], message }) => ({
+    path: path.map((step) => (typeof step === "object" ? step.key : step)),
+    message,
+  }));
+  return Invalid(unsafeFromArray(errors.length > 0 ? errors : [UNEXPLAINED]));
 }
 
-/**
- * Safely validate multiple values, collecting all errors.
- */
-export function safeParseAll<F>(
-  S: Schema<F>
-): <A>(schema: Kind<F, A>, data: unknown[]) => ValidatedNel<ValidationError, A[]> {
-  return <A>(schema: Kind<F, A>, data: unknown[]) => {
-    const results = data.map((d) => S.safeParse(schema, d));
-    const errors: ValidationError[] = [];
-    const values: A[] = [];
-
-    for (const result of results) {
-      if (isValid(result)) {
-        values.push(result.value);
-      } else {
-        const nel: any = result.error;
-        errors.push(nel.head);
-        let current: any = nel.tail;
-        // PEP-014 Wave 2: List uses null-based Nil
-        while (current !== null) {
-          errors.push(current.head);
-          current = current.tail;
-        }
-      }
-    }
-
-    if (errors.length > 0) {
-      return Invalid(nelFromArray(errors));
-    }
-
-    return Valid(values);
-  };
+/** Any promise, also one of another realm or a library's own: taken for a result, it would be a valid value. */
+function isPromise<A>(value: A | Promise<A>): value is Promise<A> {
+  return typeof (value as Partial<Promise<A>> | undefined)?.then === "function";
 }
 
-// ============================================================================
-// Derived Operations (Native Validators)
-// ============================================================================
-
-/**
- * Parse or return a default value (native validators).
- */
-export function nativeParseOrElse(
-  S: NativeSchema
-): <A>(validator: Validator<A>, data: unknown, fallback: A) => A {
-  return (validator, data, fallback) => {
-    const result = S.safeParse(validator, data);
-    return isValid(result) ? result.value : fallback;
-  };
+/** Throws because of a promise that nobody will wait for: if it failed later, Node.js would end the process. */
+function refuse(promise: Promise<unknown>, why: string): never {
+  promise.then(undefined, () => {});
+  throw new TypeError(why);
 }
 
-/**
- * Parse and map the result (native validators).
- */
-export function nativeParseMap(
-  S: NativeSchema
-): <A, B>(validator: Validator<A>, data: unknown, f: (a: A) => B) => B {
-  return (validator, data, f) => f(S.parse(validator, data));
+// The last parameter says twice that calls fill it in: the default for this source, and `Implicit` for
+// the `.d.ts`, which has no defaults.
+
+/** Checks `data` and gives the value. Throws a {@link ValidationFailedError} with every problem. */
+export function parse<S, A = Output<S>>(
+  schema: S,
+  data: unknown,
+  how: Implicit<Schema<S, A>> = implicit()
+): NoInfer<A> {
+  return valueOrThrow(safeParse(schema, data, how));
 }
 
-/**
- * Validate multiple values with the same validator (native validators).
- */
-export function nativeParseAll(
-  S: NativeSchema
-): <A>(validator: Validator<A>, data: unknown[]) => A[] {
-  return (validator, data) => data.map((d) => S.parse(validator, d));
+/** Checks `data` and gives the value, or every problem. */
+export function safeParse<S, A = Output<S>>(
+  schema: S,
+  data: unknown,
+  how: Implicit<Schema<S, A>> = implicit()
+): Checked<NoInfer<A>> {
+  const result = how.validate(schema, data);
+  if (!isPromise(result)) return result;
+  // Zod also answers with a promise after a check has thrown.
+  return refuse(
+    result,
+    "This schema checks asynchronously, or one of its checks threw an error. " +
+      "Use parseAsync or safeParseAsync: they wait for the answer, and show the error."
+  );
 }
 
-/**
- * Safely validate multiple values, collecting all errors (native validators).
- */
-export function nativeSafeParseAll(
-  S: NativeSchema
-): <A>(validator: Validator<A>, data: unknown[]) => ValidatedNel<ValidationError, A[]> {
-  return <A>(validator: Validator<A>, data: unknown[]) => {
-    const results = data.map((d) => S.safeParse(validator, d));
-    const errors: ValidationError[] = [];
-    const values: A[] = [];
-
-    for (const result of results) {
-      if (isValid(result)) {
-        values.push(result.value);
-      } else {
-        const nel: any = result.error;
-        errors.push(nel.head);
-        let current: any = nel.tail;
-        // PEP-014 Wave 2: List uses null-based Nil
-        while (current !== null) {
-          errors.push(current.head);
-          current = current.tail;
-        }
-      }
-    }
-
-    if (errors.length > 0) {
-      return Invalid(nelFromArray(errors));
-    }
-
-    return Valid(values);
-  };
+/** As {@link parse}, for a schema that checks asynchronously, or one that may. */
+export async function parseAsync<S, A = Output<S>>(
+  schema: S,
+  data: unknown,
+  how: Implicit<Schema<S, A>> = implicit()
+): Promise<NoInfer<A>> {
+  return valueOrThrow(await how.validate(schema, data));
 }
 
-// ============================================================================
-// Instance Creator
-// ============================================================================
-
-/**
- * Create a Schema instance from parse and safeParse functions.
- */
-export function makeSchema<F>(
-  parse: <A>(schema: Kind<F, A>, data: unknown) => A,
-  safeParse: <A>(schema: Kind<F, A>, data: unknown) => ValidatedNel<ValidationError, A>
-): Schema<F> {
-  return { parse, safeParse };
+/** As {@link safeParse}, for a schema that checks asynchronously, or one that may. */
+export async function safeParseAsync<S, A = Output<S>>(
+  schema: S,
+  data: unknown,
+  how: Implicit<Schema<S, A>> = implicit()
+): Promise<Checked<NoInfer<A>>> {
+  return how.validate(schema, data);
 }
 
-/**
- * Create a NativeSchema instance from parse and safeParse functions.
- */
-export function makeNativeSchema(
-  parse: <A>(validator: Validator<A>, data: unknown) => A,
-  safeParse: <A>(validator: Validator<A>, data: unknown) => ValidatedNel<ValidationError, A>
-): NativeSchema {
-  return { parse, safeParse };
+function valueOrThrow<A>(result: Checked<A>): A {
+  if (isInvalid(result)) throw new ValidationFailedError(toArray(result.error));
+  return result.value;
 }

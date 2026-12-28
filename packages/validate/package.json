@@ -65,7 +65,7 @@
     "@standard-schema/spec": "^1.1.0",
     "@typesugar/core": "workspace:*",
     "@typesugar/fp": "workspace:*",
-    "@typesugar/type-system": "workspace:*",
+    "@typesugar/typeclass": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
@@ -73,11 +73,16 @@
     "@tanstack/form-core": "^1.33.6",
     "@typesugar/testing": "workspace:*",
     "@typesugar/transformer": "workspace:*",
+    "arktype": "^3.0.11",
+    "decoders": "^2.13.1",
     "esbuild": "^0.20.0",
     "hono": "^4",
+    "joi": "^18.3.2",
     "tsup": "^8.0.0",
     "unplugin-typesugar": "workspace:*",
+    "valibot": "^1.6.0",
     "vitest": "^3.0.0",
+    "yup": "^1.7.1",
     "zod": "^4"
   },
   "files": [

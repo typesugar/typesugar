@@ -1,9 +1,9 @@
 # PEP-078: One `Schema` Typeclass for Every Validation Library
 
-**Status:** Draft
+**Status:** Accepted. Waves 1 and 2 are built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** PEP-076 (finding instances), PEP-077 (sql) and PEP-079 (graph and collections), each in its own pull request; [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-067](PEP-067-schema-providers.md) (schema providers), [PEP-040](PEP-040-tool-schemas.md) (tool schemas)
+**Related:** [PEP-076](PEP-076-finding-instances.md) (finding instances), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-067](PEP-067-schema-providers.md) (schema providers), [PEP-040](PEP-040-tool-schemas.md) (tool schemas)
 **Diagram:** [flow](PEP-078-schemas-of-other-libraries-flow.html) (open in a browser; click a step)
 **Evidence:** [programs and output](reviews/2026-12-validation-libraries/README.md)
 
@@ -110,7 +110,11 @@ function readBody<F, A>(S: Schema<F>, schema: Kind<F, A>, body: string): A {
 readBody(zodSchema, UserZ, body);
 
 // After
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 readBody(UserZ, body);
@@ -129,9 +133,9 @@ parseAsync(schema, data); // a promise of the value
 safeParseAsync(schema, data); // a promise of the ValidatedNel
 ```
 
-Each takes the instance as its last parameter, `/** @implicit */ how: Schema<S, A> = implicit()`.
+Each takes the instance as its last parameter, `how: Implicit<Schema<S, A>> = implicit()`.
 
-**Asynchronous schemas.** The standard's type says `Result | Promise<Result>` for every schema, so the compiler can't tell them apart. `parse` and `safeParse` throw a `TypeError` that names `parseAsync` if they get a promise, which is what the standard tells callers to do. They don't return the promise, because `isValid` of a promise would be a wrong answer. `parseAsync` and `safeParseAsync` take both kinds.
+**Asynchronous schemas.** The standard's type says `Result | Promise<Result>` for every schema, so the compiler can't tell them apart. `parse` and `safeParse` throw a `TypeError` that names `parseAsync` if they get a promise, which is what the standard tells callers to do. They don't return the promise, because `isValid` of a promise would be a wrong answer. `parseAsync` and `safeParseAsync` take both kinds. A type guard that returns a promise is no guard, so all four refuse it with a `TypeError`.
 
 **These go**, because the job has another form ([PEP-070](PEP-070-one-form-per-feature.md)):
 
@@ -177,7 +181,7 @@ parse(Type.Object({ name: Type.String() }), data);
 It is never in the main entry: without the library installed its types are `any`, and an instance for `any` could fit everything. A package of its own is only for support that needs run-time code or macros.
 
 - **TypeBox** gets one, last. It has the most users of the libraries that nothing else covers.
-- **Effect Schema** belongs in `@typesugar/effect`. Until it is there, `Schema.toStandardSchemaV1(s)` does it.
+- **Effect Schema** belongs in `@typesugar/effect`. Until it is there, `Schema.standardSchemaV1(s)` does it for Effect 3, which `@typesugar/effect` supports, and `Schema.toStandardSchemaV1(s)` for Effect 4.
 - **yup and joi** need no more. Use `parseAsync` for yup, and `schema.options({ abortEarly: false })` for all of joi's errors.
 - **superstruct and io-ts** get none. The guide shows how to write one, with superstruct as its example, and a test compiles it.
 
@@ -195,11 +199,11 @@ Measured on the branch of PEP-073's Wave 1 (#332), for a goal `Schema<ZodObject<
 
 So even an instance per library wouldn't work: Zod has a class for each kind of schema.
 
-PEP-076 plans to take all three of these. None is built yet:
+PEP-076 takes all three of these. They are its Waves 1 to 3:
 
 1. **An instance for every type that meets a bound**, the third row. TS9012's reason holds only for a parameter without a constraint. Checking a constraint is one question to the checker, whether the type is assignable to it, and makes no new type. Such an instance is less specific than any that names a type, so the named one wins. Rust writes it `impl<T: Std> Schema for T`.
 2. **A second parameter that the instance decides**, the last row. typesugar chooses the instance and writes it into the call before the program is made. TypeScript then infers `A` from it, so superstruct, io-ts and TypeBox get their types too. The default `A = Output<S>` stays for an editor without our plugin.
-3. **`= implicit()` in a published function.** Declaration emit drops the initializer, so callers of a published `parse` get `undefined` today. A tag that the `.d.ts` keeps says it instead: `/** @implicit */ how: Schema<S, A> = implicit()`.
+3. **`= implicit()` in a published function.** Declaration emit drops the initializer, so callers of a published `parse` get `undefined` today. A type that the `.d.ts` keeps says it instead: `how: Implicit<Schema<S, A>> = implicit()`.
 
 ## `validate<T>()` is a Standard Schema
 
@@ -256,15 +260,15 @@ Today `path` is a string, `$.tags[1].n`. A form library needs the parts, and the
 
 ## Plan
 
-| Wave | What                                                                                                  | Size | Needs   | Done when                                                                                                                                       |
-| ---- | ----------------------------------------------------------------------------------------------------- | ---- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | `path` as an array, `formatPath`, and `validate<T>()` as a Standard Schema                            | M    | None    | The standard's own type accepts `validate<T>()`. Hono's `sValidator` and TanStack Form take one. `is`, `validate` and `assert` still agree      |
-| 2    | `Schema<S, A>`, the two instances and the four functions. `Schema<F>`, `NativeSchema` and the rest go | M    | PEP-076 | One generic function takes schemas of all six libraries and a type guard, from a published package, with the right types and no instance passed |
-| 3    | `@typesugar/validate/typebox`, and the guide's superstruct example                                    | S    | Wave 2  | Both libraries' schemas give their type without type arguments                                                                                  |
+| Wave | What                                                                                                  | Size | Needs          | Done when                                                                                                                                       |
+| ---- | ----------------------------------------------------------------------------------------------------- | ---- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `path` as an array, `formatPath`, and `validate<T>()` as a Standard Schema                            | M    | None           | The standard's own type accepts `validate<T>()`. Hono's `sValidator` and TanStack Form take one. `is`, `validate` and `assert` still agree      |
+| 2    | `Schema<S, A>`, the two instances and the four functions. `Schema<F>`, `NativeSchema` and the rest go | M    | PEP-076        | One generic function takes schemas of all six libraries and a type guard, from a published package, with the right types and no instance passed |
+| 3    | `@typesugar/validate/typebox`, and the guide's superstruct example                                    | S    | PEP-076 Wave 3 | Both libraries' schemas give their type without type arguments                                                                                  |
 
 Each wave updates the guide, the Zod migration page, the reference, the README, the examples and the playground.
 
-**Risks.** Wave 2 can't be finished before PEP-076 is built. If it chose another form for the instances, only the two declarations would change. TypeBox has two packages with different types (`@sinclair/typebox` and `typebox`), so Wave 3 may need two instances. The libraries are development dependencies only, but a new major version of one can break our tests.
+**Risks.** TypeBox has two packages with different types (`@sinclair/typebox` and `typebox`), so Wave 3 may need two instances. The libraries are development dependencies only, but a new major version of one can break our tests.
 
 ## Decisions
 

@@ -428,11 +428,11 @@ function debug() {
 
 ### Type Safety & Contracts
 
-| Package                                                   | Description                                      |
-| --------------------------------------------------------- | ------------------------------------------------ |
-| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types       |
-| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant` |
-| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                         |
+| Package                                                   | Description                                              |
+| --------------------------------------------------------- | -------------------------------------------------------- |
+| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types               |
+| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant`         |
+| [@typesugar/validate](/reference/packages#validate)       | Validation macros, and `parse` for any library's schemas |
 
 ### Data Structures & Algorithms
 
