@@ -7,6 +7,7 @@
 
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
+import { hasRestParameter } from "./checker-internals.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
@@ -199,26 +200,26 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
  * that is a tuple it is found by its place; in an array, or in a union of tuples
  * of which some are shorter (Deno's `it`), it is any of the elements' types.
  */
-function argumentType(
+export function argumentType(
   checker: ts.TypeChecker,
   signature: ts.Signature,
   index: number,
-  location: ts.Node
+  location?: ts.Node
 ): ts.Type | undefined {
+  const typeOf = (symbol: ts.Symbol): ts.Type =>
+    location
+      ? checker.getTypeOfSymbolAtLocation(symbol, location)
+      : checker.getTypeOfSymbol(symbol);
   const parameters = signature.getParameters();
   const last = parameters.at(-1);
   if (!last) return undefined;
-  // A parameter the checker made has no declaration.
-  const declaration = last.valueDeclaration;
-  const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
+  const isRest = hasRestParameter(signature);
   const rest = isRest ? parameters.length - 1 : parameters.length;
-  if (index < rest) return checker.getTypeOfSymbolAtLocation(parameters[index], location);
+  if (index < rest) return typeOf(parameters[index]);
   if (!isRest) return undefined;
-  const list = checker.getTypeOfSymbolAtLocation(last, location);
+  const list = typeOf(last);
   const element = checker.getPropertyOfType(list, String(index - rest));
-  return element
-    ? checker.getTypeOfSymbolAtLocation(element, location)
-    : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
+  return element ? typeOf(element) : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
 }
 
 // =============================================================================

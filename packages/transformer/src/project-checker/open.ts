@@ -5,17 +5,18 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { collectedFrom, fileNameImported, isProjectSource, isSyntheticNode } from "@typesugar/core";
+import {
+  collectedFrom,
+  declaresForOthers,
+  fileNameImported,
+  isProjectSource,
+  isSyntheticNode,
+} from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
 import { unreadType } from "./jsdoc-nodes.js";
 import { Known } from "./known.js";
 import { isJavaScript, placeOf } from "./nodes.js";
-import {
-  carryModuleGraph,
-  declaresForOthers,
-  type ModuleGraph,
-  moduleGraphOf,
-} from "../module-graph.js";
+import { carryModuleGraph, type ModuleGraph, moduleGraphOf } from "../module-graph.js";
 import { isInstalled } from "../result-record.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};

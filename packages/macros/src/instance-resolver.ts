@@ -76,14 +76,16 @@ import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
-import { COVERS, EXACT, NEAR, WHOLE_PRIMITIVE, type Fit } from "./type-matching.js";
+import { COVERS, EXACT, WHOLE_PRIMITIVE, type Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
+  otherFit,
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
   membersServe,
   type TypeParameterUses,
+  widened,
   type WantedArgument,
 } from "./type-arguments.js";
 
@@ -2084,33 +2086,13 @@ export function otherFits(
       ? instanceArguments(checker, tc, instance, wanted.length, target)
       : undefined;
   if (!own) return wanted.slice(1).map(() => COVERS);
-  const fits: Fit[] = [];
-  for (let i = 1; i < wanted.length; i++) {
-    const isFor = (type: WantedArgument, exact: boolean): boolean =>
-      instanceArgumentFits(checker, own.read[i], () => own.uses()[i], type, {
-        exact,
-        first: false,
-      });
-    const wide = widened(checker, wanted[i]);
-    const { type } = wanted[i];
-    const isNamed = (): boolean => !!type && isNamedOnly(ctx, tc, instance, i, type);
-    if (isFor(wanted[i], true) || isNamed()) fits.push(EXACT);
-    else if (isFor(wide, true)) fits.push(NEAR);
-    else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(COVERS);
-    else return undefined;
-  }
-  return fits;
-}
-
-/**
- * A literal argument infers a literal type, which instances rarely name. An
- * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
- * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
- */
-function widened(checker: ts.TypeChecker, wanted: WantedArgument): WantedArgument {
-  const { type, by } = wanted;
-  const isOpen = by === "nothing" || by === "written";
-  return { ...wanted, type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type };
+  const fits = wanted.slice(1).map((asked, at) => {
+    const i = at + 1;
+    const { type } = asked;
+    if (type && isNamedOnly(ctx, tc, instance, i, type)) return EXACT;
+    return otherFit(checker, own.read[i], () => own.uses()[i], asked);
+  });
+  return fits.every((fit) => fit !== undefined) ? fits : undefined;
 }
 
 /**

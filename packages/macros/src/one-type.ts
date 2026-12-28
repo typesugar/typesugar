@@ -388,7 +388,7 @@ function isClassMember(p: ts.Symbol): boolean {
   return p.declarations?.some(isIn) ?? false;
 }
 
-function isOptional(field: ts.Symbol): boolean {
+export function isOptional(field: ts.Symbol): boolean {
   return (field.flags & ts.SymbolFlags.Optional) !== 0;
 }
 
