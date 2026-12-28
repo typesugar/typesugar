@@ -87,6 +87,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
+| `either-errors.ts`       | ComprehensionBlock                                         | new                                     |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `placed-errors.ts`       | none; errors easy to lose or misplace in a rewritten file  | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |

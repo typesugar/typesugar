@@ -581,29 +581,8 @@ export const flatMapOption = {
     (fa as any) !== null ? fa : f(null),
 };
 /**
- * Create FlatMap instance for Either with a fixed error type E.
- */
-export function flatMapEither<E>() {
-  return {
-    _tag: "Either" as const,
-    map: <A, B>(fa: Either<E, A>, f: (a: A) => B): Either<E, B> =>
-      isRight(fa) ? Right(f(fa.right)) : (fa as Left<E, B>),
-    flatMap: <A, B>(fa: Either<E, A>, f: (a: A) => Either<E, B>): Either<E, B> =>
-      isRight(fa) ? f(fa.right) : (fa as Left<E, B>),
-    /** FlatMap extends Apply: the first Left of `fab`, `fa`, or the function applied. */
-    ap: <A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>): Either<E, B> => {
-      if (isLeft(fab)) return fab as Left<E, B>;
-      return isRight(fa) ? Right(fab.right(fa.right)) : (fa as Left<E, B>);
-    },
-  };
-}
-
-/**
- * FlatMap instance for Either, usable by do-notation scope resolution
- * (PEP-052). The factory above fixes `E` at the TYPE level, but the returned
- * dictionary is uniform in `E` at runtime (`map`/`flatMap` only touch the
- * `Right` branch), so this single scanner-visible const serves every error
- * type — the factory remains for callers who want `E` pinned in the types.
+ * The FlatMap instance for Either. Its members are generic in the error type,
+ * so the code that do-notation makes of them keeps the types of the errors.
  */
 /**
  * @impl import("@typesugar/std").FlatMap<EitherF>
@@ -611,11 +590,30 @@ export function flatMapEither<E>() {
  * @do-instance-module @typesugar/fp
  */
 export const flatMapEitherInstance = {
-  ...flatMapEither<unknown>(),
+  _tag: "Either" as const,
+  map: <E, A, B>(fa: Either<E, A>, f: (a: A) => B): Either<E, B> =>
+    isRight(fa) ? Right(f(fa.right)) : (fa as Left<E, B>),
+  flatMap: <E, A, E2, B>(fa: Either<E, A>, f: (a: A) => Either<E2, B>): Either<E | E2, B> =>
+    isRight(fa) ? f(fa.right) : (fa as Left<E, B>),
+  /** FlatMap extends Apply: the first Left of `fab`, `fa`, or the function applied. */
+  ap: <E, A, E2, B>(fab: Either<E, (a: A) => B>, fa: Either<E2, A>): Either<E | E2, B> => {
+    if (isLeft(fab)) return fab as Left<E, B>;
+    return isRight(fa) ? Right(fab.right(fa.right)) : (fa as Left<E2, B>);
+  },
   /** `x << fa || alt` / `?? alt` in `seq:`: `fa` if it is Right, else `f(left)`. */
   orElse: <E, A, E2>(fa: Either<E, A>, f: (e: E) => Either<E2, A>): Either<E2, A> =>
     isRight(fa) ? (fa as unknown as Either<E2, A>) : f((fa as Left<E, A>).left),
 };
+
+/** {@link flatMapEitherInstance}, with the error type fixed to `E`. */
+export function flatMapEither<E>(): {
+  readonly _tag: "Either";
+  map<A, B>(fa: Either<E, A>, f: (a: A) => B): Either<E, B>;
+  flatMap<A, B>(fa: Either<E, A>, f: (a: A) => Either<E, B>): Either<E, B>;
+  ap<A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>): Either<E, B>;
+} {
+  return flatMapEitherInstance;
+}
 /**
  * FlatMap instance for IO.
  */
