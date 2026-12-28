@@ -19,6 +19,7 @@ import type {
 } from "@typesugar/collections";
 import { Chunk, HashMap, HashSet, Option } from "effect";
 
+// `satisfies`, as a constant that is typed as an instance is one that lacks its `@impl` tag.
 const set = {
   has: HashSet.has,
   size: HashSet.size,

@@ -23,20 +23,12 @@ import {
 } from "effect";
 import "../src/macros.js";
 import { numericEffectBigDecimal } from "../src/index.js";
-import { runEmitted, singleFilePipeline } from "./shared-pipeline.js";
+import { singleFilePipeline } from "./shared-pipeline.js";
 
-const req = createRequire(import.meta.url);
-const { expand } = singleFilePipeline("__effect_instances_input.ts", {
+const { expand, run } = singleFilePipeline("__effect_instances_input.ts", {
   target: ts.ScriptTarget.ES2022,
   strict: true,
 });
-
-/** Run the program, which must expand without an error or a warning, and return its exports. */
-function run(src: string): Record<string, any> {
-  const { code, errors, warnings } = expand(src);
-  expect([...errors, ...warnings]).toEqual([]);
-  return runEmitted(code, req);
-}
 
 const operators = `
 import type { Eq, Ord, Numeric, Fractional, Semigroup, Hash } from "@typesugar/std";

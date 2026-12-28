@@ -22,15 +22,7 @@ import {
   readonlySetLike,
   sorted,
   stringSeq,
-  take,
   union,
-  type MapLike,
-  type MutableMapLike,
-  type MutableSetLike,
-  type PersistentMapLike,
-  type PersistentSetLike,
-  type Seq,
-  type SetLike,
 } from "../src/index.js";
 import {
   immutableMapLike,

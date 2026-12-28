@@ -2,8 +2,10 @@
  * What the end-to-end tests share: the pipeline the build uses, over one source
  * file held in memory, and a way to run what it emits.
  */
+import { createRequire } from "module";
 import * as path from "path";
 import * as ts from "typescript";
+import { expect } from "vitest";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 
@@ -39,14 +41,22 @@ export function singleFilePipeline(name: string, options: ts.CompilerOptions) {
     pipeline.invalidate(file);
   };
 
+  const expand = (src: string): Expanded => {
+    load(src);
+    const r = pipeline.transform(file);
+    const diags: any[] = r.diagnostics ?? [];
+    const messages = (severity: string) =>
+      diags.filter((d) => d.severity === severity).map((d) => String(d.message ?? d.messageText));
+    return { code: r.code, errors: messages("error"), warnings: messages("warning") };
+  };
+
   return {
-    expand(src: string): Expanded {
-      load(src);
-      const r = pipeline.transform(file);
-      const diags: any[] = r.diagnostics ?? [];
-      const messages = (severity: string) =>
-        diags.filter((d) => d.severity === severity).map((d) => String(d.message ?? d.messageText));
-      return { code: r.code, errors: messages("error"), warnings: messages("warning") };
+    expand,
+    /** Run the program, which must expand without an error or a warning, and return its exports. */
+    run(src: string): Record<string, any> {
+      const { code, errors, warnings } = expand(src);
+      expect([...errors, ...warnings]).toEqual([]);
+      return runEmitted(code, createRequire(import.meta.url));
     },
     /** The type errors of `src` as written, which is what the default check reports. */
     typeErrors(src: string): string[] {

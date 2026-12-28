@@ -2,7 +2,6 @@
  * `@typesugar/collections`' typeclasses for Effect's collections: their laws, and
  * programs that find the instances through the real transformer.
  */
-import { createRequire } from "node:module";
 import { Chunk, Data, HashMap, HashSet, Option } from "effect";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -21,7 +20,7 @@ import {
   effectPersistentSetLike,
   effectSetLike,
 } from "../src/index.js";
-import { runEmitted, singleFilePipeline } from "./shared-pipeline.js";
+import { singleFilePipeline } from "./shared-pipeline.js";
 
 describe("the laws", () => {
   it("HashSet", () => {
@@ -49,18 +48,10 @@ describe("the laws", () => {
   });
 });
 
-const { expand } = singleFilePipeline("__effect_collections_input.ts", {
+const { run } = singleFilePipeline("__effect_collections_input.ts", {
   target: ts.ScriptTarget.ES2022,
   strict: true,
 });
-const req = createRequire(import.meta.url);
-
-/** Run the program, which must expand without an error or a warning, and return its exports. */
-function run(src: string): Record<string, any> {
-  const { code, errors, warnings } = expand(src);
-  expect([...errors, ...warnings]).toEqual([]);
-  return runEmitted(code, req);
-}
 
 const imports = `
 import "@typesugar/effect";
